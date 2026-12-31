@@ -11,6 +11,9 @@ use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
 use collections::map::HashMap;
 use env::args;
 use io::stdout;
@@ -30,8 +33,32 @@ fn small_word(int n) -> Vec<byte> {
     return bytes;
 }
 
+// A standalone page for a Linux host with V enabled. No imports or data
+// slots, so the same bytes work at any page-aligned load address.
+fn vector_page() -> Result<unit, Error> {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Sub, 0, 1));
+    let b = Block::new(k.signature());
+    b.exit = Exit::Return(b.push(Node::Vector(k, [0, 1, 2])));
+    let m = Module::rvv();
+    let _ = m.graph("subtract", new Graph([b], Width::I64))?;
+    let plan = m.plan(4096)?;
+    if !plan.requires_rvv() || plan.entry("subtract")? != 0 || plan.size != 4096 {
+        raise Error::BadBody;
+    }
+    let bytes = plan.link(65536, HashMap::new())?;
+    if write_all(stdout(), bytes).is_err() {
+        raise Error::Unsupported("image write failed");
+    }
+    return Ok(());
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 2 && argv[1] == "--rvv-page" {
+        vector_page()?;
+        return Ok(());
+    }
     if argv.len() != 3 && (argv.len() != 4 || argv[3] != "--layout") {
         raise Error::BadBody;
     }

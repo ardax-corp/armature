@@ -1,11 +1,20 @@
 # Link a flat image
 
 Use `armature::image::Module` to place generated Linux code and data at a
-known address. It supports System V x86-64, AAPCS64 and baseline RV64 LP64D.
+known address. It supports System V x86-64, AAPCS64 and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
 with a system loader, debug information or unwind tables, use the
 [object writers](modules.md).
+
+For RISC-V, choose `Module::new(Native::Lp64d)` for scalar code or
+`Module::rvv()` for V 1.0. Both report ELF machine 243. Preserve
+`plan.requires_rvv()` alongside any serialized bytes so the receiving
+process can check the ISA before execution. Raw artifacts and framed
+artifacts supplied by the host must match the selected profile.
+`define_compiled` checks the profile of a compiled body automatically.
+The [Linux JIT](jit.md#select-risc-v-vectors-on-linux) checks the plan
+against the current thread. Cross-compilation and linking need no probe.
 
 ## Compile and bind
 

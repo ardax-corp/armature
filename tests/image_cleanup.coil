@@ -20,10 +20,23 @@ fn caller() -> Graph {
 test("plain and cleanup frames mix without invalidating prior plans") {
     let personality = "__gcc_personality_v0";
     let actions: Vec<OnUnwind> = [new OnUnwind(0, 1, "release")];
-    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
-        let plain = Module::new(cpu);
+    for (cpu, vector) in [
+        (Native::SystemV64, false),
+        (Native::Aapcs64, false),
+        (Native::Lp64d, false),
+        (Native::Lp64d, true),
+    ] {
+        let plain = if vector {
+            Module::rvv()
+        } else {
+            Module::new(cpu)
+        };
         assert!(plain.graph_cleanup("outer", caller(), actions).is_err());
-        let m = Module::unwind(cpu);
+        let m = if vector {
+            Module::rvv_unwind()
+        } else {
+            Module::unwind(cpu)
+        };
         let first = Function::new([Width::I64], Width::I64);
         first.output = 0;
         let _ = m.function("first", first)?;
@@ -35,6 +48,7 @@ test("plain and cleanup frames mix without invalidating prior plans") {
         let _ = m.function("last", first)?;
         let _ = m.graph_cleanup("second", caller(), actions)?;
         let p = m.debug_plan(4096)?;
+        assert!(p.requires_rvv() == vector && before.requires_rvv() == vector);
         assert!(p.imports().len() == 4);
         assert!(p.frame_offset() == p.readonly + 32);
         assert!(p.entry(personality).is_err());

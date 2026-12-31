@@ -19,7 +19,14 @@ fn emit_guest(string arch, string mode, ptr words, int count) -> Result<unit, st
     if mode == "--layout" {
         let info = plan.readonly.show() + " " + plan.writable.show() + " " + plan.size.show() + " " +
                    plan.frame_offset().show() + " " + entry.show();
-        let _ = println(info);
+        // The launcher must confirm the execution profile before mapping.
+        let _ = println(
+            info + if plan.requires_rvv() {
+                " rvv"
+            } else {
+                " base"
+            },
+        );
         return Ok(());
     }
     if mode != "--image" {

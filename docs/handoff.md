@@ -183,7 +183,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 
 | Input | Contract |
 | --- | --- |
-| `target` | Linux `x86_64`, `aarch64` or `riscv64` (baseline LP64D). |
+| `target` | Linux `x86_64`, `aarch64`, `riscv64` or [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux). |
 | `symbols` | Comma-separated definition names followed by import names, in signature order. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
@@ -224,8 +224,9 @@ native bridge must catch the exception before returning to Coil. See the
 [typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
 and after transferring an owner to a nested call. Add `--cross` on x86-64
-Linux to execute the same program under QEMU on AArch64 and RV64. These
-guest checks use C++ hooks. The public Coil runtime test runs natively.
+Linux to execute the same program under QEMU on AArch64, baseline RV64
+and RV64 with V enabled. The launcher checks the image profile reported
+by the compiler before starting each guest. These checks use C++ hooks. The public Coil runtime test runs natively.
 
 ## Copy position-independent text from C
 
@@ -1680,7 +1681,7 @@ host permission, runtime symbol or jump table is required.
 
 ## Handle cleanup on unwind (1.22)
 
-On Linux `x86_64`, `aarch64` and `riscv64`, use
+On Linux `x86_64`, `aarch64`, `riscv64` and `riscv64+v`, use
 `ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
 (unwind tables). The release index counts from zero across all definitions
 and imports. It must name a nonthrowing imported `void release(int64_t)`

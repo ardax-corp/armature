@@ -68,6 +68,46 @@ callbacks. A native exception must be caught inside the native bridge,
 before control returns to Coil. Only throw across generated functions
 built with unwind support.
 
+## Select RISC-V vectors on Linux
+
+`host()?` always selects the baseline ABI. To use V where available,
+choose the writer before submitting any definitions. This example also
+works on x86-64 and AArch64.
+
+```coil
+use armature::image::Module;
+use armature::jit::{has_rvv, host, LoadError};
+
+fn writer() -> Result<Module, LoadError> {
+    if has_rvv() {
+        return Ok(Module::rvv());
+    }
+    return Ok(Module::new(host()?));
+}
+```
+
+For stack walking use `Module::rvv_unwind()` and `Module::unwind(host()?)`.
+For typed images choose `riscv64+v` or `riscv64` on RV64. The vector
+profile applies to the whole plan, even if a particular entry is scalar.
+Keep a separate baseline plan if you need a fallback after compilation.
+
+Rebuild the native shim when updating the loader. Its
+`armature_jit_has_rvv()` checks Linux's V hardware capability and requires
+the current vector state to be on according to `PR_RISCV_V_GET_CONTROL`.
+It returns zero if either check fails, including when the kernel or
+emulator lacks the query. It never changes the thread's vector settings.
+The loader checks before allocating and again before each `with_entry`
+callback for vector plans. On RV64 a failed check returns
+`LoadError::RequiresRvv` without invoking the callback. The baseline path
+skips both probes. See [RISC-V requirements](riscv64.md#opting-into-the-vector-extension)
+for raw code published outside the loader.
+
+Run `scripts/check-jit-image.sh --cross` with Linux cross compilers and
+QEMU to check feature reporting and execute an RVV subtraction kernel
+from a newly published page with VLEN 128 and 512. The kernel test sets
+V explicitly in QEMU and uses the low-level mapping API. Separate tests
+simulate Linux vector-control responses and changes between calls.
+
 ## Walk the stack
 
 Choose `Module::unwind(host()?)` in place of `Module::new(host()?)` when

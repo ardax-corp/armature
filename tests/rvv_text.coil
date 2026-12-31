@@ -12,6 +12,7 @@ use armature::vector::Kernel;
 use armature::vector::Shape;
 use armature::vector::Step;
 use tests::assert;
+use collections::map::HashMap;
 
 fn subtract() -> Graph {
     let k = Kernel::new(Shape::I32x4, 2);
@@ -21,7 +22,7 @@ fn subtract() -> Graph {
     return new Graph([b], Width::I64);
 }
 
-test("RVV is explicit for closed text, never inferred for JIT images") {
+test("RVV is explicit for closed text and preserved in image plans") {
     let vector = Module::rvv_text();
     let base = Module::new(Native::Lp64d);
     let packed = compile(TargetSpec::parse("riscv64+v")?, false, subtract())?;
@@ -45,6 +46,53 @@ test("RVV is explicit for closed text, never inferred for JIT images") {
         }
     }
     assert!(vset);
-    assert!((base.plan(4096)?).closed_text()? == plain);
-    assert!(vector.plan(4096).is_err() && vector.debug_plan(4096).is_err());
+    let baseline = base.plan(4096)?;
+    assert!(!baseline.requires_rvv() && baseline.closed_text()? == plain);
+    for plan in [vector.plan(4096)?, vector.debug_plan(4096)?] {
+        assert!(plan.requires_rvv() && plan.machine() == baseline.machine());
+        assert!(plan.closed_text()? == text && plan.entry("b")? == entries[1]);
+    }
+}
+
+test("the selected RVV profile survives scalar-only plans and unwind tables") {
+    let block = Block::new([Width::I64]);
+    block.exit = Exit::Return(0);
+    let scalar = new Graph([block], Width::I64);
+    let spec = TargetSpec::parse("riscv64+v")?;
+    for tables in [false, true] {
+        let writer = if tables {
+            Module::rvv_unwind()
+        } else {
+            Module::rvv()
+        };
+        let _ = writer.graph("first", scalar)?;
+        let old = writer.plan(65536)?;
+        assert!(old.requires_rvv() && old.machine() == 243);
+        let wrong = compile(TargetSpec::parse("riscv64")?, tables, subtract())?;
+        assert!(writer.define_compiled("second", wrong).is_err());
+        assert!(writer.define_compiled("second", compile(spec, tables, subtract())?)? == 1);
+        let _ = writer.graph("third", subtract())?;
+        let plan = writer.plan(65536)?;
+        let debug = writer.debug_plan(65536)?;
+        assert!(plan.requires_rvv() && debug.requires_rvv());
+        assert!(old.entry("second").is_err() && debug.function_ranges().is_some());
+        assert!((plan.frame_offset() > 0) == tables && plan.closed_text().is_err() == tables);
+        let bytes = plan.link_prefix(65536, HashMap::new())?;
+        assert!(bytes == debug.link_prefix(131072, HashMap::new())?);
+        let second = plan.entry("second")?;
+        let third = plan.entry("third")?;
+        let vector = false;
+        for i in 0..third - second {
+            assert!(bytes[second + i] == bytes[third + i]);
+            if i % 4 == 0 && ((bytes[second + i] as int) & 0x7f) == 0x57 {
+                vector = true;
+            }
+        }
+        assert!(vector);
+    }
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let writer = Module::unwind(cpu);
+        let _ = writer.graph("first", scalar)?;
+        assert!(!(writer.debug_plan(4096)?).requires_rvv());
+    }
 }

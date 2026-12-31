@@ -75,6 +75,8 @@ static void exercise(int64_t page, int64_t ro, int64_t rw, int64_t size, unsigne
 }
 
 int main(void) {
+    int64_t rvv = armature_jit_has_rvv();
+    assert(rvv == 0 || (rvv == 1 && armature_jit_machine() == 243));
     int64_t p = armature_jit_page();
     assert(p == sysconf(_SC_PAGESIZE) && p >= 4096 && !(p & (p - 1)));
     assert(armature_jit_reserve(0) == -EINVAL);

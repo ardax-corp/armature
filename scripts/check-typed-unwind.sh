@@ -8,13 +8,16 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
 targets=(x86_64)
-if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64); fi
+if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64 riscv64+v); fi
 for arch in "${targets[@]}"; do
     compiler=(c++ -fPIE -pie)
     run=()
     if [[ $arch != x86_64 ]]; then
-        compiler=("$arch-linux-gnu-g++" -static)
-        run=("qemu-$arch")
+        compiler=("${arch%+v}-linux-gnu-g++" -static)
+        run=("qemu-${arch%+v}")
+        if [[ $arch == riscv64+v ]]; then
+            run+=(-cpu rv64,v=true,vlen=128,vext_spec=v1.0)
+        fi
     fi
     for mode in throwing conditional pair_cleanup managed_pairs; do
         source="tests/typed_$mode.cpp"
@@ -25,6 +28,9 @@ for arch in "${targets[@]}"; do
             options=()
             if ((flags < 2)); then options+=(-DNO_CLEANUP); fi
             "$work/host" "$arch" "$flags" "$mode" >"$work/function.o"
+            if [[ $arch == riscv64+v ]]; then
+                readelf -A "$work/function.o" | grep -F '_v1p0_' >/dev/null
+            fi
             "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables \
                 -fomit-frame-pointer -Wl,-z,text -DPAIR_TYPED "${options[@]}" "$source" "$work/function.o" -o "$work/run"
             "${run[@]}" "$work/run"

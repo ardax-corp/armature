@@ -7,6 +7,18 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 
+#if defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+#include <sys/auxv.h>
+#include <sys/prctl.h>
+
+/* Some LP64D sysroots predate the Linux 6.5 vector-control UAPI. */
+#ifndef PR_RISCV_V_GET_CONTROL
+#define PR_RISCV_V_GET_CONTROL 70
+#define PR_RISCV_V_VSTATE_CTRL_CUR_MASK 3
+#define PR_RISCV_V_VSTATE_CTRL_ON 2
+#endif
+#endif
+
 int64_t armature_jit_machine(void) {
 #if defined(__linux__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
 # if defined(__x86_64__)
@@ -18,6 +30,20 @@ int64_t armature_jit_machine(void) {
 # endif
 #endif
     return 0;
+}
+
+int64_t armature_jit_has_rvv(void) {
+#if defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+    /* Linux assigns the single-letter HWCAP bits in alphabetical order.
+     * A process-wide hardware bit alone cannot authorize this thread. */
+    const unsigned long vector = 1UL << ('V' - 'A');
+    if (armature_jit_machine() != 243 || !(getauxval(AT_HWCAP) & vector)) return 0;
+    int state = prctl(PR_RISCV_V_GET_CONTROL, 0UL, 0UL, 0UL, 0UL);
+    return state >= 0 &&
+           (state & PR_RISCV_V_VSTATE_CTRL_CUR_MASK) == PR_RISCV_V_VSTATE_CTRL_ON;
+#else
+    return 0;
+#endif
 }
 
 int64_t armature_jit_page(void) {

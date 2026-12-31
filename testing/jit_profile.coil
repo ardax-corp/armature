@@ -1,0 +1,60 @@
+// The simulated host exposes a non-executable page, even on real RV64.
+use armature::builtins::Native;
+use armature::image::Module;
+use armature::image::Plan;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::jit::LoadError;
+use armature::jit::load;
+use collections::map::HashMap;
+
+extern "armature_jit" {
+    fn test_rvv_state(int state) -> int;
+}
+
+fn build(Module m) -> Result<Plan, LoadError> {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    if let Err(err) = m.function("identity", f) {
+        raise LoadError::Link(err);
+    }
+    return match m.plan(4096) {
+        Ok(plan) => Ok(plan),
+        Err(err) => Err(LoadError::Link(err)),
+    };
+}
+
+fn forbidden(int address) -> int {
+    panic "borrowed an entry on a thread without V";
+}
+
+fn main() {
+    let imports: HashMap<string, int> = HashMap::new();
+    let exports: Vec<string> = ["identity"];
+    let vector = build(Module::rvv())?;
+    match load(vector, imports, exports) {
+        Err(LoadError::RequiresRvv) => {},
+        default => {
+            panic "missing RVV guard at load time";
+        },
+    }
+    let _ = test_rvv_state(1);
+    let code = load(vector, imports, exports)?;
+    let _ = test_rvv_state(0);
+    match code.with_entry("identity", forbidden) {
+        Err(LoadError::RequiresRvv) => {},
+        default => {
+            panic "missing RVV guard at entry";
+        },
+    }
+    let _ = test_rvv_state(1);
+    let _ = code.with_entry("identity", fn (int address) => address > 0)?;
+    let _ = test_rvv_state(0);
+    code.close()?;
+    let scalar = load(build(Module::new(Native::Lp64d))?, imports, exports)?;
+    let _ = scalar.with_entry("identity", fn (int address) => address > 0)?;
+    scalar.close()?;
+    if test_rvv_state(0) != 4 {
+        panic "unexpected feature checks on the scalar path";
+    }
+}

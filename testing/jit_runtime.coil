@@ -83,6 +83,7 @@ fn compare(
 ) {
     let frames = image.plan.frame_offset();
     if image.plan.page_size() != page ||
+       image.plan.requires_rvv() != serial.plan.requires_rvv() ||
        image.plan.size != serial.plan.size ||
        frames != serial.plan.frame_offset() ||
        (frames != 0) != ((flags & 2) != 0) ||
@@ -143,7 +144,7 @@ fn main() {
     }
     let exports: Vec<string> = ["update"];
     // Reject invalid destinations before producing or loading any code.
-    for rejected in ["x86_64-windows", "aarch64-macos", "riscv64+v"] {
+    for rejected in ["x86_64-windows", "aarch64-macos"] {
         if compile_typed_image(rejected, names, history_program(), history_words(), 0, None, page)
             .is_ok() {
             panic "accepted an unsupported JIT target";
@@ -158,6 +159,29 @@ fn main() {
     }
     let source = "0\t-1\t10\t1\thistory.coil\n" + "0\t33\t11\t3\thistory.coil\n" +
                  "1\t-1\t20\t1\thistory.coil\n" + "1\t42\t21\t3\thistory.coil\n";
+    // Cross-compile only. The same scalar input may give identical bytes
+    // for both profiles, but a V body must never hit the baseline cache.
+    let bindings: HashMap<string, int> = HashMap::new();
+    for i in 2..symbols.len() {
+        let _ = bindings.insert(symbols[i], 8 * i);
+    }
+    for flags in [0, 3] {
+        let cache = TypedCache::new(Memory::new(1048576).store());
+        let baseline = cached_history(cache, "riscv64", names, page, flags, Some(source));
+        let direct = compile_history("riscv64+v", names, page, flags, Some(source));
+        if baseline.plan.requires_rvv() ||
+           !direct.plan.requires_rvv() ||
+           direct.plan.machine() != 243 {
+            panic "incorrect RISC-V image profile";
+        }
+        let cold = cached_history(cache, "riscv64+v", names, page, flags | (2 << 16), Some(source));
+        compare(direct, cold, page, bindings, flags, true);
+        let warm = cached_history(cache, "riscv64+v", names, page, flags, Some(source));
+        compare(direct, warm, page, bindings, flags, true);
+        if cache.hits != 2 || cache.misses != 4 {
+            panic "RISC-V profile cache mismatch";
+        }
+    }
     for flags in 0..4 {
         for debug in [false, true] {
             let locations = if debug {

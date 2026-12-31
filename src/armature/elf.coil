@@ -14,6 +14,7 @@ use armature::dwarf::relocation as debug_types;
 use armature::dwarf::InlineSite;
 use armature::dwarf::build_inline;
 use armature::elf_unwind::with_profile;
+use armature::elf_unwind::rv_profile;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::define_protected;
@@ -865,7 +866,23 @@ impl Module {
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
     pub static fn unwind(Native cpu) -> Module {
         let (target, frames, profile) = with_profile(cpu);
-        let module = Module::create_for(target, Some((cpu, false)));
+        return Module::framed_target(cpu, false, target, frames, profile);
+    }
+
+    /// Pair the V instruction selector and ELF attributes with LP64D cleanup rules.
+    pub static fn rvv_unwind() -> Module {
+        let (target, frames, profile) = rv_profile(Rv64::with_v());
+        return Module::framed_target(Native::Lp64d, true, target, frames, profile);
+    }
+
+    static fn framed_target(
+        Native cpu,
+        bool vector,
+        ElfTarget target,
+        Frames frames,
+        Profile profile,
+    ) -> Module {
+        let module = Module::create_for(target, Some((cpu, vector)));
         module.profile = Some(profile);
         module.frames = Some(frames);
         return module;

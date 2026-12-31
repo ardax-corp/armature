@@ -1935,9 +1935,6 @@ fn compile_output(
             if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
                 raise "invalid image page size";
             }
-            if spec.riscv_v {
-                raise "typed images require baseline riscv64";
-            }
         }
         let cpu = match spec.linux_abi() {
             Some(value) => value,
@@ -1946,7 +1943,11 @@ fn compile_output(
             },
         };
         let writer = if spec.riscv_v {
-            Image::rvv_text()
+            if (flags & 2) != 0 {
+                Image::rvv_unwind()
+            } else {
+                Image::rvv()
+            }
         } else if (flags & 2) != 0 {
             Image::unwind(cpu)
         } else {

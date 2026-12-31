@@ -20,17 +20,28 @@ case $mode in
         ;;
     *) exit 2 ;;
 esac
-for arch in x86_64 aarch64 riscv64; do
+targets=(x86_64 aarch64 riscv64)
+if [[ $mode == typed ]]; then targets+=(riscv64+v); fi
+for arch in "${targets[@]}"; do
+    profile=base
     cc=cc
     compiler=(g++)
     run=()
     if [[ $arch != x86_64 ]]; then
-        cc="$arch-linux-gnu-gcc"
-        compiler=("$arch-linux-gnu-g++" -static)
-        run=("qemu-$arch")
+        cc="${arch%+v}-linux-gnu-gcc"
+        compiler=("${arch%+v}-linux-gnu-g++" -static)
+        run=("qemu-${arch%+v}")
+        if [[ $arch == riscv64+v ]]; then
+            profile=rvv
+            run+=(-cpu rv64,v=true,vlen=128,vext_spec=v1.0)
+        fi
     fi
     "$emit" "$arch" "${options[@]}" >"$work/image"
     layout=$("$emit" "$arch" --layout)
+    if [[ $mode == typed ]]; then
+        [[ ${layout##* } == "$profile" ]] || { echo "wrong guest ISA for $arch" >&2; exit 1; }
+        layout=${layout% *}
+    fi
     printf 'static const Layout layout = {%s};\n' "${layout// /,}" >"$work/cleanup_layout.h"
     for source in linux_jit linux_frames; do
         "$cc" -std=c11 "${flags[@]}" -c "runtime/$source.c" -o "$work/$source.o"

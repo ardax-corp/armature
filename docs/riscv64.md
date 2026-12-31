@@ -145,12 +145,14 @@ does no runtime feature detection. `Rv64::baseline()`, `new Lp64d()`
 and `linux_elf("riscv64")` keep using scalar instructions.
 
 To compile several graphs into one movable code buffer, create an
-`armature::image::Module` with `Module::rvv_text()`, add each graph with
+`armature::image::Module` with `Module::rvv()`, add each graph with
 `graph(name, body)?` and call `closed_text()?` for bytes and entry offsets.
 The [C text API](handoff.md#copy-position-independent-text-from-c) selects
 the same profile with `riscv64+v`. Use `Module::new(Native::Lp64d)` or
-`riscv64` for the scalar fallback. The RVV writer rejects `plan` and
-`debug_plan` because the native JIT checks the machine type alone.
+`riscv64` for the scalar fallback. Use `plan` or `debug_plan` to keep the ISA
+requirement with a loadable image. The [Linux JIT](jit.md#select-risc-v-vectors-on-linux)
+checks for V support before publishing or lending an entry. For unwind
+tables, construct the module with `Module::rvv_unwind()`.
 
 The following example adds two arrays of four 32-bit words. Both raw
 code and the linkable object use the selected feature profile. The C
@@ -176,10 +178,11 @@ fn main() {
 
 Use the same CPU with `ir::generate` and `graph::generate_graph` or
 pass `riscv64_elf(cpu)` to `Module::with_target`. For [stack walking](modules.md#linux-stack-walking),
-obtain a fresh `(format, frames)` pair from
-`armature::elf_unwind::riscv64_target(cpu)` and pass both values to
-`Module::with_unwind(format, frames)?`. This preserves the chosen
-instruction set and architecture attributes. The [Coil archive
+use `armature::elf::Module::rvv_unwind()` to keep the V profile, ELF
+attributes and exception cleanup rules together. This also supports
+[managed releases on unwind](handoff.md#handle-cleanup-on-unwind-122).
+Run `scripts/check-typed-unwind.sh --cross` after building the shared
+library to exercise the generated landing pads under QEMU. The [Coil archive
 driver](coil.md#reduce-an-integer-vector) accepts `riscv64+v` with
 `--unwind-tables`. The vector example
 also accepts an explicit profile on its command line.

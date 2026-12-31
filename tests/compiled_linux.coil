@@ -170,6 +170,12 @@ test("RISC-V attributes distinguish baseline from V in plain and framed modules"
             assert!(module.define_compiled("entry", good)? == 0);
             let _ = expected.graph("entry", caller())?;
             assert!(module.finish() == expected.finish());
+            if tables && v {
+                let builtin = Elf::rvv_unwind();
+                assert!(builtin.define_compiled("entry", bad).is_err());
+                assert!(builtin.define_compiled("entry", good)? == 0);
+                assert!(builtin.finish() == expected.finish());
+            }
         }
     }
 }

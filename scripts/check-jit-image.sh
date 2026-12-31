@@ -21,6 +21,15 @@ for arch in "${targets[@]}"; do
     flags=(-std=c11 -O2 -Wall -Wextra -Werror -Iruntime -I"$work" runtime/linux_jit.c)
     "${compiler[@]}" "${flags[@]}" tests/jit_memory.c -o "$work/memory"
     "${run[@]}" "$work/memory"
+    if [[ $arch == riscv64 ]]; then
+        "${compiler[@]}" "${flags[@]}" tests/jit_rvv.c -Wl,--wrap=getauxval,--wrap=prctl -o "$work/rvv"
+        "${run[@]}" "$work/rvv"
+        "$work/emit" --rvv-page >"$work/rvv.bin"
+        "${compiler[@]}" "${flags[@]}" tests/jit_vector.c -o "$work/vector"
+        for bits in 128 512; do
+            "${run[@]}" -cpu "rv64,v=true,vlen=$bits,vext_spec=v1.0" "$work/vector" <"$work/rvv.bin"
+        done
+    fi
     "${compiler[@]}" -std=c11 -O2 -Wall -Wextra -Werror -Iruntime \
         runtime/linux_frames.c tests/jit_frames.c -o "$work/frames"
     "${run[@]}" "$work/frames"

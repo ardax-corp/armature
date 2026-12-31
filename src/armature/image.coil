@@ -12,6 +12,7 @@ use armature::compiled::Platform;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::elf_unwind::with_profile;
+use armature::elf_unwind::rv_profile;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::emit_cleanup;
@@ -79,6 +80,7 @@ class Plan {
     unwind_at: int,
     unwind_size: int,
     cpu: Native,
+    riscv_v: bool,
     symbols: HashMap<string, int>,
     template: Vec<byte>,
     bindings: Vec<Pointer>,
@@ -139,6 +141,12 @@ impl Plan {
             Native::Aapcs64 => 183,
             Native::Lp64d => 243,
         };
+    }
+
+    /// The profile is a module-wide execution requirement, even when a
+    /// specific function happened to use only scalar instructions.
+    pub fn requires_rvv() -> bool {
+        return self.riscv_v;
     }
 
     pub fn page_size() -> int {
@@ -294,26 +302,36 @@ impl Module {
             Native::Aapcs64 => elf_target(Target::Aapcs64),
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
-        return Module::create(cpu, target, None);
+        return Module::create(cpu, false, target, None);
     }
 
-    /// Explicit RV64+V code generation. Only closed text can leave this
-    /// writer, since the Linux JIT checks the machine, not ISA extensions.
+    /// Explicit RV64+V code generation, with the same LP64D calling convention.
+    pub static fn rvv() -> Module {
+        return Module::create(Native::Lp64d, true, riscv64_elf(Rv64::with_v()), None);
+    }
+
+    /// Compatibility name for callers that only request closed text.
     pub static fn rvv_text() -> Module {
-        let m = Module::create(Native::Lp64d, riscv64_elf(Rv64::with_v()), None);
-        m.riscv_v = true;
-        return m;
+        return Module::rvv();
     }
 
     /// Record the frame rules emitted by the target for every function.
     pub static fn unwind(Native cpu) -> Module {
         let (format, frames, profile) = with_profile(cpu);
-        let module = Module::create(cpu, format, Some(frames));
+        let module = Module::create(cpu, false, format, Some(frames));
         module.profile = Some(profile);
         return module;
     }
 
-    static fn create(Native cpu, ElfTarget target, Option<Frames> frames) -> Module {
+    /// Emit RV64+V instructions and record the corresponding unwind rules.
+    pub static fn rvv_unwind() -> Module {
+        let (format, frames, profile) = rv_profile(Rv64::with_v());
+        let module = Module::create(Native::Lp64d, true, format, Some(frames));
+        module.profile = Some(profile);
+        return module;
+    }
+
+    static fn create(Native cpu, bool vector, ElfTarget target, Option<Frames> frames) -> Module {
         let unit = Unit::new(
             target.instruction_bytes,
             target.machine,
@@ -321,7 +339,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(cpu, unit, false, frames, None);
+        return new Module(cpu, unit, vector, frames, None);
     }
 
     fn record(int id) -> int {
@@ -472,7 +490,7 @@ impl Module {
     }
 
     /// Emit position-independent code and offsets in definition order.
-    /// No loadable Plan escapes when an ISA extension is selected.
+    /// The caller must preserve any ISA requirements when copying raw code.
     pub fn closed_text() -> Result<(Vec<byte>, Vec<int>), Error> {
         let plan = self.layout_image(4096, false)?;
         let bytes = plan.closed_text()?;
@@ -484,17 +502,11 @@ impl Module {
     }
 
     pub fn plan(int page) -> Result<Plan, Error> {
-        if self.riscv_v {
-            raise Error::Unsupported("RVV requires closed text");
-        }
         return self.layout_image(page, false);
     }
 
     /// Retain function ranges for debuggers without changing image bytes.
     pub fn debug_plan(int page) -> Result<Plan, Error> {
-        if self.riscv_v {
-            raise Error::Unsupported("RVV requires closed text");
-        }
         return self.layout_image(page, true);
     }
 
@@ -694,6 +706,7 @@ impl Module {
                 unwind_at,
                 unwind_size,
                 self.cpu,
+                self.riscv_v,
                 symbols,
                 out.finish(),
                 bindings,

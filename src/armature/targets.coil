@@ -17,7 +17,6 @@ use armature::builtins::Native;
 use armature::builtins::elf_target;
 use armature::Target;
 use armature::builtins::riscv64_elf;
-use armature::elf_unwind::riscv64_target;
 use armature::rv64::Rv64;
 
 // Capturing the module by value would give each closure a snapshot.
@@ -464,21 +463,20 @@ impl TargetSpec {
                 raise "unsupported target";
             },
         };
-        if tables && !self.riscv_v {
-            return Ok(Destination::Linux(Elf::unwind(native)));
-        }
-        let built = if self.riscv_v && tables {
-            let (format, frames) = riscv64_target(Rv64::with_v());
-            Elf::with_unwind(format, frames)
-        } else {
-            let format = match native {
-                Native::SystemV64 => elf_target(Target::SystemV64),
-                Native::Aapcs64 => elf_target(Target::Aapcs64),
-                Native::Lp64d => riscv64_elf(new Rv64(self.riscv_v)),
+        if tables {
+            let writer = if self.riscv_v {
+                Elf::rvv_unwind()
+            } else {
+                Elf::unwind(native)
             };
-            Elf::with_target(format)
+            return Ok(Destination::Linux(writer));
+        }
+        let format = match native {
+            Native::SystemV64 => elf_target(Target::SystemV64),
+            Native::Aapcs64 => elf_target(Target::Aapcs64),
+            Native::Lp64d => riscv64_elf(new Rv64(self.riscv_v)),
         };
-        return match built {
+        return match Elf::with_target(format) {
             Ok(m) => Ok(Destination::Linux(m)),
             Err(_) => {
                 raise "invalid ELF target";

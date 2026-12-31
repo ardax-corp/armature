@@ -48,9 +48,6 @@ impl CleanupCalls {
                 raise "handle cleanup requires a Linux ELF target";
             },
         };
-        if spec.riscv_v {
-            raise "handle cleanup requires baseline riscv64";
-        }
         for name in names {
             if name == "_Unwind_Resume" || name == "__gcc_personality_v0" {
                 raise "reserved handle cleanup symbol " + name;
@@ -84,7 +81,12 @@ impl CleanupCalls {
         int definitions,
     ) -> Result<CleanupCalls, string> {
         let cpu = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
-        let writer = Destination::Elf(new Session(Module::unwind(cpu)));
+        let module = if spec.riscv_v {
+            Module::rvv_unwind()
+        } else {
+            Module::unwind(cpu)
+        };
+        let writer = Destination::Elf(new Session(module));
         return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
     }
 

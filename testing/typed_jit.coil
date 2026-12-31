@@ -1,7 +1,9 @@
 // Host example for the typed word stream in tests/typed_jit_host.cpp.
 // Run with scripts/check-typed-jit.sh on a native Linux target.
 use armature::builtins::Native;
+use armature::jit::has_rvv;
 use armature::jit::host;
+use armature::jit::LoadError;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug_lines;
 use coil::handoff::compile_typed_image;
@@ -50,9 +52,9 @@ fn main() {
     let _ = imports.insert("__gcc_personality_v0", typed_personality());
     let _ = imports.insert("_Unwind_Resume", typed_resume());
 
-    for flags in [2, 3] { // unwind with optimization off and on
+    for (arch, flags) in [(target, 2), (target, 3), ("riscv64+v", 3)] {
         let invalid = compile_typed_image(
-            target,
+            arch,
             symbols,
             typed_words(1),
             typed_count(),
@@ -71,7 +73,7 @@ fn main() {
             },
         }
         let image = match compile_typed_image(
-            target,
+            arch,
             symbols,
             typed_words(0),
             typed_count(),
@@ -104,7 +106,30 @@ fn main() {
                 panic "unexpected managed call location";
             }
         }
-        let code = load_debug_lines(image.plan, imports, ["outer"], image.rows)?;
+        let vector = arch == "riscv64+v";
+        if image.plan.requires_rvv() != vector {
+            panic "wrong managed image profile";
+        }
+        let opened = load_debug_lines(image.plan, imports, ["outer"], image.rows);
+        if vector && (target != "riscv64" || !has_rvv()) {
+            match opened {
+                Err(LoadError::WrongMachine(243, _)) => {
+                    if target == "riscv64" {
+                        panic "wrong host machine";
+                    }
+                },
+                Err(LoadError::RequiresRvv) => {
+                    if target != "riscv64" {
+                        panic "expected host machine check first";
+                    }
+                },
+                default => {
+                    panic "expected guarded RVV debug load rejection";
+                },
+            }
+            continue;
+        }
+        let code = opened?;
         let passed = code.with_entry("outer", fn (int entry) => typed_run(entry))?;
         code.close()?;
         if passed != 1 {
