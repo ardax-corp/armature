@@ -124,7 +124,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    support dependent operations, early returns, nested joins and acyclic
    calls between integer and Boolean helpers. Only failures on the
    selected path release the owner before a trap.
-   [Fallible sharing](docs/coil.md#handle-a-failed-row-share) and
+   [Fallible sharing](docs/coil.md#handle-a-failed-row-share),
+   [string compaction](docs/coil.md#handle-failed-string-compaction) and
    [fallible reads](docs/coil.md#handle-a-failed-row-length-or-read)
    release live owners before reporting runtime failures. Linux
    x86-64 tests rethrow the original error from the reporter. Extend

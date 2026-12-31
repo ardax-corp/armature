@@ -114,3 +114,5 @@ scripts/check-direct-live.sh "$@"
 scripts/check-direct-guards.sh "$@"
 scripts/check-direct-try-row.sh "$@"
 scripts/check-direct-try-replace.sh "$@"
+scripts/check-direct-try-keep.sh "$@"
+scripts/check-direct-keep-unwind.sh

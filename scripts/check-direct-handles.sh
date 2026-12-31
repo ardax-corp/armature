@@ -224,6 +224,8 @@ roots=write_text
 hooks=(--typed "${base[@]}" --retain-return test_retain --keep-text test_keep)
 reject 'requires --keep-text' "$work/input.ccoil" write_text x86_64 "${base[@]}" --retain-return retain
 reject 'requires --retain-return' "$work/input.ccoil" write_text x86_64 "${base[@]}" --keep-text compact
+reject "requires --retain-return" "$work/input.ccoil" write_text x86_64 "${base[@]}" --try-keep-text compact
+reject "cannot be combined" "$work/input.ccoil" write_text x86_64 "${base[@]}" --retain-return retain --keep-text keep --try-keep-text compact
 check_operators direct_keep "${1:-}"
 names=(write_text)
 macros=(PUT_TEXT)

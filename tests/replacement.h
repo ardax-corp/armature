@@ -48,6 +48,7 @@ H test_retain(H h) {
     ++refs[h];
     return h;
 }
+#ifndef TRY_KEEP
 H test_keep(H h) {
     if (h != SOURCE || refs[h] != 2 + (slot == SOURCE)) __builtin_trap();
     record(3);
@@ -55,6 +56,7 @@ H test_keep(H h) {
     ++refs[prepared];
     return prepared;
 }
+#endif
 #elif !defined(TRY_SHARE)
 H test_share(H h) {
     if (h != SOURCE || !refs[h]) __builtin_trap();
@@ -65,7 +67,7 @@ H test_share(H h) {
 #endif
 
 static H prepared_handle(void) {
-#ifdef TRY_SHARE
+#if defined(TRY_SHARE) || defined(TRY_KEEP)
     // A nonzero owner need not fit in a signed or unsigned 32-bit word.
     if (prepared == COPY) return INT64_MIN;
 #endif
@@ -73,6 +75,15 @@ static H prepared_handle(void) {
 }
 
 void test_release(H h) {
+#ifdef TRY_KEEP
+    if (events == 23) {
+        // Failed compaction releases the retained input before any length check.
+        if (h != SOURCE || refs[h] != 2 + (slot == SOURCE)) __builtin_trap();
+        record(6);
+        drop(h);
+        return;
+    }
+#endif
     if (h == VECTOR) record(7);
     else if (transfer && events == 1) {
         if (h != SOURCE) __builtin_trap();

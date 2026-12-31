@@ -408,7 +408,7 @@ the following reason codes.
 
 | Reason | Coil panic | Trigger |
 | --- | --- | --- |
-| 0 | runtime helper failure | Missing [per-context static slot](#use-per-context-coil-statics) or [failed row hook](#handle-a-failed-row-length-or-read) |
+| 0 | runtime helper failure | Missing [per-context static slot](#use-per-context-coil-statics), [failed row hook](#handle-a-failed-row-length-or-read) or [failed string compaction](#handle-failed-string-compaction) |
 | 1 | integer overflow | Signed addition, subtraction, multiplication, exponentiation or negation outside I64, or MIN divided by −1 |
 | 2 | division by zero | Zero divisor in division or remainder |
 | 3 | negative exponent | Integer exponent below zero, including for bases 0 and ±1 |
@@ -2078,7 +2078,8 @@ The ordinary preparation hooks must return a valid owner. They may
 return the same handle or a different one. For rows, use
 [`--try-share-row`](#handle-a-failed-row-share) if preparation can fail.
 For strings, keep the original buffer or copy a small view according
-to the host’s retention policy. All hooks must return normally.
+to the host’s retention policy. Use [`--try-keep-text`](#handle-failed-string-compaction)
+if the copy can fail. All preparation hooks must return normally.
 
 On success the replacement hook takes the prepared owner. Install it
 and release the previous slot owner exactly once, even for equal handles.
@@ -2117,6 +2118,46 @@ target/direct-keep
 The producer accepts the complete single-block Coil preparation, store
 and cleanup sequences for these entries. It rejects arbitrary host
 calls, uniqueness assertions and mismatched cleanup records.
+
+### Handle failed string compaction
+
+Use `--try-keep-text try_keep` in place of `--keep-text` when preparing
+a string for a managed vector slot can fail. Keep `--retain-return` so
+the runtime receives a temporary owner independent of the caller’s
+borrow. The two keep options are mutually exclusive.
+
+The hook has C signature `int64_t try_keep(int64_t retained)`.
+It follows the [conditional transfer contract](handoff.md#fallible-handle-calls-19).
+
+| Hook result | Runtime responsibility | Generated code |
+| --- | --- | --- |
+| Same nonzero handle | Transfer the retained owner unchanged | Check bounds and transfer the owner to the slot on success |
+| Different nonzero handle | Consume the retained input and return one owner of the new string | Check bounds and transfer the new owner on success |
+| Zero | Leave the retained input valid | Release the input, skip the length query and store, then report reason 0 at the keep operation |
+
+If preparation succeeds but the index is invalid, the generated code
+releases the prepared owner and reports reason 5 at the store. Both
+failures leave the slot unchanged, even when it already holds the source
+string. A trap follows if the reporter returns or is absent.
+
+Run this example on Linux x86-64 after [building the host](#build-and-try-the-rust-host).
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/text_rows.coil write_text x86_64 report --typed \
+    --array-len test_length --array-replace test_replace --try-keep-text try_keep \
+    --retain-return test_retain --release test_release --debug-lines --optimize \
+    --unwind-tables >target/direct-try-keep.o
+cc -std=c11 -O2 tests/direct_try_keep.c target/direct-try-keep.o -o target/direct-try-keep
+target/direct-try-keep
+```
+
+Run `scripts/check-direct-try-keep.sh` to inject failures. The
+[C++ example](../tests/direct_keep_unwind.cpp) catches an exception
+inside the hook and returns zero. The reporter rethrows the saved
+exception after cleanup. Run `scripts/check-direct-keep-unwind.sh` on
+Linux x86-64 to check that the caller can reuse the vector after catching
+the exception. Never unwind out of the keep hook with a live owner.
 
 ### Use captured bodies in a Rust driver
 
