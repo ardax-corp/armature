@@ -17,13 +17,21 @@ extern _Bool patch_x86(word *, word *, word, word) METHOD("patch_x86");
 extern _Bool patch_arm(word *, word *, word, word) METHOD("patch_arm");
 
 extern word x86_rr(word *, word *, word, word, word, _Bool) METHOD("x86_rr");
-extern word *finish(word *, word *) METHOD("finish");
+extern word *finish_buffer(word *, word *);
 
 static word stores, cause, retains;
 static word context[1], original, bytes[64], length, unique, attempts;
 static word stop_at, panics, last, previous;
+static word copy[64], shares;
+static word *shared = bytes;
+word *coil_native_cow(word *ctx, word *array, word exclusive) {
+    if (ctx != context || *ctx || array != bytes || exclusive) __builtin_trap();
+    ++shares;
+    if (!shared) *ctx = 1;
+    return shared;
+}
 word coil_native_rc(word *ctx, word *array, word action) {
-    if (ctx != context || *ctx || array != bytes || action != 0) __builtin_trap();
+    if (ctx != context || *ctx || array != shared || !array || action != 0) __builtin_trap();
     ++retains;
     return 0;
 }
@@ -129,9 +137,18 @@ int main(void) {
     length = 0;
     x86_rr(context, code, 0x0faf, 10, 9, 1);
     x86_rr(context, code, 0x89, 1, 0, 0);
-    word *result = finish(context, code);
+    word *result = finish_buffer(context, code);
     if (result != bytes || retains != 1 || length != 7 ||
         result[0] != 0x4d || result[1] != 0x0f || result[2] != 0xaf || result[3] != 0xd1 ||
         result[4] != 0x40 || result[5] != 0x89 || result[6] != 0xc8) return 12;
+    if (shares != 1) return 13;
+    // A pinned field can yield a different vector. Transfer the share,
+    // leave the original field intact and retain nothing on a bailout.
+    shared = copy;
+    if (finish_buffer(context, code) != copy || retains != 2 || shares != 2 ||
+        code[5] != (word)bytes) return 14;
+    shared = 0;
+    if (finish_buffer(context, code) || retains != 2 || shares != 3 ||
+        panics != 7 || !*context || code[5] != (word)bytes) return 15;
     return 0;
 }

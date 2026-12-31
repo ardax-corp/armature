@@ -3892,6 +3892,44 @@ impl Reader {
         return Ok(dst);
     }
 
+    // Returning a vector field may require sharing a pinned buffer.
+    // Match the entire productload, cow.share, safepoint, rc.inc sequence
+    // before transferring the alias. The borrowed field stays with its parent.
+    fn share_field_result(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+    ) -> Result<int, string> {
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        let field = self.heap_def(defs)?;
+        let parent = self.word()?;
+        self.borrowed_argument(entry, parent)?;
+        let slot = self.word()?;
+        self.expect(14)?;
+        let share = self.heap_def(defs)?;
+        self.pad_word(field)?;
+        self.expect(0)?;
+        self.pad_word(0xffffffff)?;
+        self.expect(15)?;
+        let alias = self.heap_def(defs)?;
+        self.pad_word(share)?;
+        self.reference_count(defs, 52, share)?;
+
+        let address = self.field_address(block, parent, slot, handler + "!field", field, trace);
+        self.load_word(block, Width::I64, address, 0);
+        block.outputs.push(field);
+        let zero = self.temporary(block, Node::Const(Width::I64, 0));
+        block.nodes.push(Node::Direct(handler + "!cow", [context, field, zero], Width::I64));
+        block.outputs.push(alias);
+        self.check_bail(block, handler, context, trace, share);
+        return Ok(alias);
+    }
+
     // An input is shared across a child call, a unit variant
     // and a parent allocation. Only the share has a compiler home. The
     // child needs a second cleanup word until the parent acquires it.
@@ -6041,6 +6079,22 @@ impl Reader {
                     self.runtime_index(source, block, handler, context, trace, true, dst, width)?;
                     writes = true;
                     continue;
+                }
+                if tag == 11 &&
+                   i == 0 &&
+                   n == 1 &&
+                   count == 4 &&
+                   runtime &&
+                   kind == 3 &&
+                   !owned &&
+                   !niche &&
+                   !niche_result &&
+                   self.at + 12 < self.data.len() &&
+                   self.data[self.at + 12] as int == 14 {
+                    retained = self.share_field_result(entry, block, handler, context, trace)?;
+                    products = true;
+                    checked_helpers = true;
+                    break;
                 }
                 if tag == 11 &&
                    i == 0 &&

@@ -9,12 +9,15 @@ targets=(x86_64)
 if [[ ${1:-} == --cross ]]; then
     targets+=(aarch64 riscv64)
 fi
-coil compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+"${COIL:-coil}" compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$work/driver.ccoil"
-coil compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+"${COIL:-coil}" compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off testing/self_block.coil -o "$work/block.ccoil"
-coil compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
+"${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/buffers.coil -o "$work/buffers.ccoil"
+target/archive-build/debug/armature-select "$work/block.ccoil" --closure \
+    finish_buffer "$work/finish.cnmir" >/dev/null
+python3 -B testing/share_return.py "$work/finish.cnmir"
 target/archive-build/debug/armature-select "$work/buffers.ccoil" --closure \
     batch,choose_batch,select_batch,last_batch "$work/buffers.cnmir" >/dev/null
 python3 -B testing/buffers.py "$work/buffers.cnmir"
@@ -48,7 +51,7 @@ target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     'armature::graph::Block::new$own' "$work/new-own.cnmir" >/dev/null
 python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
-emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr,armature::Code::finish
+emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr
 widths=armature::ir::single_result,armature::ir::buffer_result,armature::ir::mixed64,armature::ir::two_fields,armature::ir::record_width,armature::ir::floating,armature::ir::signature_only,armature::ir::width_bytes
 for arch in "${targets[@]}"; do
     for fixture in emit builder block new call result operands scan division literal value flow reserve fill buffers columns encode references move rows prepend extend shifted; do
@@ -91,7 +94,16 @@ for arch in "${targets[@]}"; do
             scripts/archive-object.sh "$archive" --closure "$names" "$arch" \
                 "$work/code.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
                 2>"$work/$mode" || { cat "$work/$mode" >&2; exit 1; }
-            scripts/run-linux-fixture.sh "$arch" "$work/test" "tests/self_$fixture.c" "$work/code.o" || {
+            objects=("$work/code.o")
+            if [[ $fixture == emit ]]; then
+                # The driver can inline every Code::finish call. Exercise the
+                # same method through a stable test entry on the live buffer.
+                scripts/archive-object.sh "$work/block.ccoil" --closure finish_buffer "$arch" \
+                    "$work/finish.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
+                    2>>"$work/$mode" || { cat "$work/$mode" >&2; exit 1; }
+                objects+=("$work/finish.o")
+            fi
+            scripts/run-linux-fixture.sh "$arch" "$work/test" "tests/self_$fixture.c" "${objects[@]}" || {
                 status=$?
                 echo "Self-emission failed for $arch $fixture ($mode), exit $status" >&2
                 exit "$status"

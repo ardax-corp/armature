@@ -3192,6 +3192,16 @@ Scalar functions can borrow several fields at once. For example, `bundle_x`
 checks each sample before reading its coordinate, without retaining either
 sample. A failed read exits before the next read.
 
+A vector field returned by a borrowed accessor can require a copy.
+For the single-block sequence `productload`, `cow.share`, safepoint and
+`rc.inc`, the adapter checks the field access and calls
+`coil_native_cow(context, field, 0)`. It checks the context for failure
+before retaining the returned handle once. A pinned vector may produce a
+different handle. The original field stays with its parent. Release the
+result independently. The [buffer accessor](../testing/self_block.coil)
+and [native test](../tests/self_emit.c) exercise sharing, copying and
+failure with `--coil-unwind panic`.
+
 For `bundle_choose`, Coil retains both references in the entry block and
 drops one on each return path. Armature verifies that both branches
 contain only a release and a return of the other field. Since the caller
@@ -3764,10 +3774,11 @@ for vectors of shared objects.
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
 its byte and word emitters, offset query, constant emitters, register
-encoder, branch patchers and buffer finalizer. It extracts
+encoder and branch patchers. It extracts
 `armature::ssa::Builder::push` and verifies that a failed insertion leaves
-the next SSA ID unchanged. A [separate entry point](../testing/self_block.coil)
-tests block-local numbering through `armature::graph::Block::push` even
+the next SSA ID unchanged. [Dedicated test entries](../testing/self_block.coil)
+exercise block-local numbering through `armature::graph::Block::push` and
+return the emitter's live buffer through `armature::Code::finish` even
 when Coil inlines every call in the driver. The [call result test](../tests/self_call.c)
 exercises all three call forms and the fallback in `armature::ir::call_result`.
 It checks nested reads, retain counts and failed allocations. The

@@ -1,4 +1,5 @@
-// Keep an entry point when Coil inlines every Block::push in the driver.
+// Stable archive entries even when the driver inlines every call.
+use armature::Code;
 use armature::graph::Block;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -9,7 +10,15 @@ fn insert(Block block, Node node) -> int {
     return block.push(node);
 }
 
+#[inline(never)]
+fn finish_buffer(Code code) -> Vec<byte> {
+    return code.finish();
+}
+
 fn main() {
+    let code = Code::reserve(1);
+    code.emit(42);
+    println(finish_buffer(code).len().show())?;
     let block = Block::new([Width::I64]);
     println(insert(block, Node::Const(Width::I64, 42)).show())?;
     println(block.nodes.len().show())?;
