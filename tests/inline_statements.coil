@@ -1,0 +1,240 @@
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_inline;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::compile;
+use armature::inline_debug::expand;
+use armature::inline_debug::statements;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn watch(int id) -> Watch {
+    return new Watch(id, "input", Scalar::I64);
+}
+
+// Each segment has two instructions under one watch, then a point at
+// its exclusive end. Inlining turns the call at that point into a jump.
+fn piece(string path, string callee, int calls) -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let source: Vec<Source> = Vec::new();
+    let ranges: Vec<Statement> = Vec::new();
+    let input = 0;
+    for i in 0..(calls + 1) {
+        let sum = b.push(Node::Apply(Binary::Add, input, 1));
+        let bits = b.push(Node::Apply(Binary::Xor, sum, input));
+        let end = bits + 1;
+        ranges.push(new Statement(0, sum, end, [watch(input)]));
+        ranges
+            .push(new Statement(0, end, end, [watch(input), new Watch(bits, "bits", Scalar::I64)]));
+        // Only the column changes inside the statement.
+        source.push(new Source(path, i + 1, 3));
+        source.push(new Source(path, i + 1, 9));
+        source.push(new Source(path, i + 1, 17));
+        if i < calls {
+            input = b.push(Node::Direct(callee, [input, bits], w));
+        } else {
+            input = b.push(Node::Apply(Binary::Sub, bits, input));
+        }
+    }
+    b.exit = Exit::Return(input);
+    source.push(new Source(path, calls + 2, 1));
+    return statements(new Graph([b], w), source, ranges);
+}
+
+test("nested repeated expansion relocates both ends and keeps interior source positions") {
+    let root = piece("root", "wrapper", 2)?;
+    let wrapper = piece("wrapper", "leaf", 1)?;
+    let leaf = piece("leaf", "", 0)?;
+    let bottom = expand(root, "wrapper", expand(wrapper, "leaf", leaf)?)?;
+    let top = expand(expand(root, "wrapper", wrapper)?, "leaf", leaf)?;
+    let paths = [
+        "root", "wrapper", "leaf", "wrapper", "root", "wrapper", "leaf", "wrapper", "root",
+    ];
+    let lines = [1, 1, 1, 2, 2, 1, 1, 2, 3];
+    for input in [top, bottom] {
+        assert!(input.graph.blocks.len() == paths.len() && input.stops.len() == 18);
+        for i in 0..paths.len() {
+            let b = input.graph.blocks[i];
+            let first = input.stops[2 * i];
+            let point = input.stops[2 * i + 1];
+            assert!(first.block == i && point.block == i);
+            assert!(first.before == b.params.len() && first.until == first.before + 2);
+            assert!(point.before == first.until && point.until == point.before);
+            let id = first.values[0].id;
+            if let Node::Apply(Binary::Add, lhs, rhs) = b.nodes[0] {
+                assert!(id == lhs && lhs != rhs);
+            } else {
+                panic "missing statement start";
+            }
+            assert!(b.nodes[1] == Node::Apply(Binary::Xor, first.before, id));
+            assert!(point.values[0].id == id && point.values[1].id == first.before + 1);
+        }
+        for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"] {
+            let spec = TargetSpec::parse(arch)?;
+            let out = compile(spec, input)?;
+            let marker = if spec.isa() == Isa::X86_64 {
+                1
+            } else {
+                4
+            };
+            let scopes = out.scopes(8);
+            let rows = out.rows(8);
+            let sites = out.sites(8);
+            assert!(scopes.len() == 18 && sites.len() == 4);
+            let last = 0;
+            for i in 0..paths.len() {
+                let span = scopes[2 * i];
+                let point = scopes[2 * i + 1];
+                assert!(span.start >= last && span.end > span.start + marker);
+                assert!(span.end == point.start && point.end == point.start + marker);
+                assert!(span.id == 8 && point.id == 8 && point.end <= out.artifact.bytes.len());
+                assert!(span.variables.len() == 1 && point.variables.len() == 2);
+                assert!(span.variables[0].name == "input" && point.variables[1].name == "bits");
+                assert!(span.variables[0].location == point.variables[0].location);
+                last = point.end;
+                let path = "root";
+                for site in sites {
+                    if site.start <= span.start && span.start < site.end {
+                        assert!(site.id == 8 && point.end <= site.end);
+                        path = site.name;
+                    }
+                }
+                assert!(path == paths[i]);
+                let seen = 0;
+                for row in rows {
+                    if span.start <= row.offset && row.offset < point.end {
+                        assert!(row.id == 8 && row.path == path && row.line == lines[i]);
+                        if seen == 0 {
+                            assert!(row.offset == span.start && row.column == 3);
+                        } else if seen == 1 {
+                            assert!(
+                                row.offset > span.start && row.offset < span.end && row.column == 9,
+                            );
+                        } else {
+                            assert!(row.offset == point.start && row.column == 17);
+                        }
+                        seen += 1;
+                    }
+                }
+                assert!(seen == 3);
+            }
+            let _ = encode_jit_inline(
+                4096,
+                marker,
+                ["f"],
+                [0],
+                [out.artifact.bytes.len()],
+                out.rows(0),
+                out.scopes(0),
+                out.sites(0),
+            )?;
+        }
+    }
+}
+
+test("adjacent ranges can reach a terminator and dead blocks are validated before pruning") {
+    let w = Width::I64;
+    let start = Block::new([w, w]);
+    start.exit = Exit::Jump(new Edge(2, [0, 1]));
+    let dead = Block::new([w]);
+    dead.exit = Exit::Return(0);
+    let b = Block::new([w, w]);
+    let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+    let bits = b.push(Node::Apply(Binary::Xor, sum, 0));
+    b.exit = Exit::Jump(new Edge(3, [0, bits]));
+    let finish = Block::new([w, w]);
+    finish.exit = Exit::Return(finish.push(Node::Apply(Binary::Add, 0, 1)));
+    let g = new Graph([start, dead, b, finish], w);
+    let a = new Source("f", 5, 1);
+    let rows: Vec<Source> = [a, new Source("dead", 1, 1), a, a, a, a, a];
+    let x = watch(0);
+    let first = new Statement(2, 2, 3, [x]);
+    let next = new Statement(2, 3, 4, [x]);
+    let end = new Statement(2, 4, 4, [x]);
+    let removed = new Statement(1, 1, 1, [x]);
+    let input = statements(g, rows, [removed, first, next, end])?;
+    assert!(input.graph.blocks.len() == 3 && input.stops.len() == 3);
+    for stop in input.stops {
+        assert!(stop.block == 1);
+    }
+    let out = compile(TargetSpec::parse("x86_64")?, input)?;
+    let scopes = out.scopes(0);
+    assert!(scopes.len() == 3);
+    assert!(scopes[0].end == scopes[1].start && scopes[1].end == scopes[2].start);
+    // Removing the middle watch leaves no explicit marker or source
+    // change at its start. The first range must still end at that PC.
+    let sparse = statements(g, rows, [first, end])?;
+    let other = compile(TargetSpec::parse("x86_64")?, sparse)?;
+    let spans = other.scopes(0);
+    assert!(spans.len() == 2 && spans[0].end == scopes[0].end);
+    assert!(spans[0].end < spans[1].start);
+    let both = new Statement(2, 2, 4, [x]);
+    assert!(statements(g, rows, [both, next]).is_err());
+    assert!(statements(g, rows, [both, new Statement(2, 3, 3, [x])]).is_err());
+    assert!(statements(g, rows, [first, first]).is_err());
+    assert!(statements(g, rows, [next, first]).is_err());
+    assert!(statements(g, rows, [first, removed]).is_err());
+    for bad in [
+        new Statement(1, 1, 2, [x]),
+        new Statement(2, 1, 2, [x]),
+        new Statement(2, 3, 2, [x]),
+        new Statement(2, 3, 5, [x]),
+        new Statement(2, 2, 3, []),
+        new Statement(2, 2, 3, [watch(sum)]),
+        new Statement(2, 2, 4, [watch(1)]),
+        new Statement(2, 2, 3, [new Watch(0, "x", Scalar::F64)]),
+    ] {
+        assert!(statements(g, rows, [bad]).is_err());
+    }
+}
+
+test("a point may precede a call or temporary clobber but a statement cannot include it") {
+    let w = Width::I64;
+    let p = new Source("caller", 4, 2);
+    for op in [
+        Node::Direct("change", [1], w),
+        Node::Call(1, [0], w),
+        Node::Apply(Binary::Shl, 0, 1),
+        Node::Apply(Binary::DivS, 0, 1),
+        Node::Unary(Unary::ByteSwap, 1),
+    ] {
+        let b = Block::new([w, w]);
+        let first = b.push(Node::Apply(Binary::Add, 0, 1));
+        let hazard = b.push(op);
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, hazard, 0)));
+        let g = new Graph([b], w);
+        let source: Vec<Source> = [p, p, p, p];
+        let x = watch(0);
+        let safe = new Statement(0, first, hazard, [x]);
+        let point = new Statement(0, hazard, hazard, [x]);
+        assert!(statements(g, source, [safe, point]).is_ok());
+        assert!(statements(g, source, [new Statement(0, first, hazard + 1, [x])]).is_err());
+    }
+}
+
+test("a host cannot move a stale endpoint through a call expansion") {
+    let caller = piece("root", "leaf", 1)?;
+    let leaf = piece("leaf", "", 0)?;
+    let point = caller.stops[0];
+    for bad in [
+        new Statement(1, point.before, point.until, point.values),
+        new Statement(0, point.before, -1, point.values),
+        new Statement(0, point.before, 9223372036854775807, point.values),
+    ] {
+        let stale = new Mapped(caller.graph, caller.positions, caller.spans, [bad]);
+        assert!(expand(stale, "leaf", leaf).is_err());
+        assert!(expand(caller, "leaf", stale).is_err());
+    }
+}

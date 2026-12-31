@@ -5,6 +5,7 @@ use armature::dwarf::Scope;
 use armature::dwarf::Variable;
 use armature::inspect::Watch;
 use armature::inspect::locate;
+use armature::inspect::stable;
 use armature::inspect::check_watches;
 use armature::passes::live_until;
 use armature::graph::exit_inputs;
@@ -55,20 +56,29 @@ class Stop {
     pub values: Vec<Watch>,
 }
 
+/// Half-open instruction range within one block. A zero-length range
+/// requests just the marker at before, like Stop.
+class Statement {
+    pub block: int,
+    pub before: int,
+    pub until: int,
+    pub values: Vec<Watch>,
+}
+
 class Mapped {
     pub graph: Graph,
     pub positions: Vec<Vec<Source>>,
     pub spans: Vec<Expansion>,
-    pub stops: Vec<Stop>,
+    pub stops: Vec<Statement>,
 }
 
 /// Supply each block's nodes followed by its exit, in graph order.
 /// Remove unreachable blocks and their source positions together.
 fn mapped(Graph g, Vec<Source> positions) -> Result<Mapped, string> {
-    return watched(g, positions, Vec::new());
+    return statements(g, positions, Vec::new());
 }
 
-fn validate_stops(Graph g, Vec<Stop> stops, Vec<Vec<Width>> types) -> Result<(), string> {
+fn validate_stops(Graph g, Vec<Statement> stops, Vec<Vec<Width>> types) -> Result<(), string> {
     let cursor = 0;
     while cursor < stops.len() {
         let i = stops[cursor].block;
@@ -79,13 +89,23 @@ fn validate_stops(Graph g, Vec<Stop> stops, Vec<Vec<Width>> types) -> Result<(),
         let last = live_until(b.params.len(), b.nodes, exit_inputs(b.exit));
         let names: HashMap<string, int> = HashMap::new();
         let previous = b.params.len() - 1;
+        let limit = b.params.len();
         while cursor < stops.len() && stops[cursor].block == i {
             let stop = stops[cursor];
             if stop.before <= previous || stop.before > types[i].len() || stop.values.len() == 0 {
                 raise "invalid or unordered watch stop";
             }
-            check_watches(stop.values, stop.before, stop.before, types[i], last, names)?;
+            if stop.before < limit || stop.until < stop.before || stop.until > types[i].len() {
+                raise "invalid or overlapping inline statement";
+            }
+            for id in stop.before..stop.until {
+                if !stable(b.nodes[id - b.params.len()]) {
+                    raise "split inline statement around calls or temporary register changes";
+                }
+            }
+            check_watches(stop.values, stop.before, stop.until, types[i], last, names)?;
             previous = stop.before;
+            limit = stop.until;
             cursor += 1;
         }
     }
@@ -95,6 +115,16 @@ fn validate_stops(Graph g, Vec<Stop> stops, Vec<Vec<Width>> types) -> Result<(),
 /// Attach sparse watches using the original block and value IDs. Validate
 /// before pruning so unreachable code cannot hide malformed requests.
 fn watched(Graph g, Vec<Source> positions, Vec<Stop> stops) -> Result<Mapped, string> {
+    let ranges: Vec<Statement> = Vec::with_capacity(stops.len());
+    for stop in stops {
+        ranges.push(new Statement(stop.block, stop.before, stop.before, stop.values));
+    }
+    return statements(g, positions, ranges);
+}
+
+/// Keep watches visible to an exclusive endpoint. Accept stable operations
+/// only, so inlining cannot split a range at a call.
+fn statements(Graph g, Vec<Source> positions, Vec<Statement> stops) -> Result<Mapped, string> {
     if stops.len() > 0 {
         validate_stops(g, stops, checked_types(g)?)?;
     } else if validate_graph(g).is_err() {
@@ -135,11 +165,11 @@ fn watched(Graph g, Vec<Source> positions, Vec<Stop> stops) -> Result<Mapped, st
     if cursor != positions.len() {
         raise "extra graph source positions";
     }
-    let live: Vec<Stop> = Vec::with_capacity(stops.len());
+    let live: Vec<Statement> = Vec::with_capacity(stops.len());
     for stop in stops {
         let block = ids[stop.block];
         if block >= 0 {
-            live.push(new Stop(block, stop.before, stop.values));
+            live.push(new Statement(block, stop.before, stop.until, stop.values));
         }
     }
     return Ok(new Mapped(retain_reachable(g, ids, count), sources, [], live));
@@ -170,6 +200,17 @@ fn queries(Mapped input) -> Result<Vec<(int, int, int)>, string> {
         if stop.values.len() == 0 {
             raise "empty inline watch group";
         }
+        // A host can supply a modified map. Bound the length before
+        // translating it to the possibly renumbered continuation.
+        if stop.block < 0 || stop.block >= input.graph.blocks.len() {
+            raise "invalid inline watch block";
+        }
+        let block = input.graph.blocks[stop.block];
+        if stop.before < block.params.len() ||
+           stop.until < stop.before ||
+           stop.until > block.params.len() + block.nodes.len() {
+            raise "invalid inline watch bounds";
+        }
         for value in stop.values {
             result.push((stop.block, stop.before, value.id));
         }
@@ -184,8 +225,8 @@ fn remap_stops(
     Mapped body,
     Vec<(int, int)> calls,
     ValueMap values,
-) -> Result<Vec<Stop>, string> {
-    let ordered: Vec<Stop> = Vec::with_capacity(
+) -> Result<Vec<Statement>, string> {
+    let ordered: Vec<Statement> = Vec::with_capacity(
         caller.stops.len() + calls.len() * body.stops.len(),
     );
     let cursor = 0;
@@ -207,7 +248,7 @@ fn remap_stops(
         ordered.push(caller.stops[i]);
     }
 
-    let stops: Vec<Stop> = Vec::with_capacity(ordered.len());
+    let stops: Vec<Statement> = Vec::with_capacity(ordered.len());
     for i in 0..values.result.len() {
         let row = values.result[i];
         let j = 0;
@@ -215,7 +256,8 @@ fn remap_stops(
             if stops.len() >= ordered.len() {
                 raise "extra mapped watch";
             }
-            let group = ordered[stops.len()].values;
+            let original = ordered[stops.len()];
+            let group = original.values;
             if group.len() > row.len() - j {
                 raise "incomplete mapped watch group";
             }
@@ -229,7 +271,10 @@ fn remap_stops(
                 watches.push(new Watch(id, v.name, v.kind));
                 j += 1;
             }
-            stops.push(new Stop(i, before, watches));
+            // A validated range contains no calls. Its nodes move together
+            // even if the block gains parameters or splits before the start.
+            let length = original.until - original.before;
+            stops.push(new Statement(i, before, before + length, watches));
         }
     }
     if ordered.len() != stops.len() {
@@ -331,7 +376,7 @@ fn expand(Mapped caller, string name, Mapped body) -> Result<Mapped, string> {
         }
         rows.push(row);
     }
-    let stops: Vec<Stop> = Vec::new();
+    let stops: Vec<Statement> = Vec::new();
     if let Some(mapping) = values {
         stops = remap_stops(caller, body, calls, mapping)?;
     }
@@ -402,14 +447,18 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         // line from fragmenting integer emission or the DWARF line table.
         let bounds: Vec<(int, int)> = Vec::new();
         let positions = input.positions[i];
+        let endpoint = -1;
         for j in 0..positions.len() {
             let id = b.params.len() + j;
             if cursor < stops.len() && stops[cursor].block == i && stops[cursor].before == id {
+                // Record a point here and a zero-byte boundary at the end.
+                // This leaves source changes inside the statement visible.
                 bounds.push((id, id));
+                endpoint = stops[cursor].until;
                 cursor += 1;
                 continue;
             }
-            if j > 0 {
+            if j > 0 && id != endpoint {
                 let a = positions[j - 1];
                 let b = positions[j];
                 if a.line == b.line && a.column == b.column && a.path == b.path {
@@ -463,6 +512,27 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
                 let (id, until) = marks.bounds[j];
                 if until != SOURCE_ONLY {
                     let (_, end) = marks.ranges[j];
+                    let limit = stops[cursor].until;
+                    if limit > id {
+                        // Non-overlap bounds this search to one pass per block.
+                        let k = j + 1;
+                        while k < marks.bounds.len() {
+                            let (boundary, _) = marks.bounds[k];
+                            if boundary >= limit {
+                                break;
+                            }
+                            k += 1;
+                        }
+                        if k >= marks.bounds.len() {
+                            raise "missing inline statement end";
+                        }
+                        let (boundary, _) = marks.bounds[k];
+                        if boundary != limit {
+                            raise "misplaced inline statement end";
+                        }
+                        let (finish, _) = marks.ranges[k];
+                        end = finish;
+                    }
                     if end <= pc || end > offsets[i + 1] {
                         raise "invalid inline watch marker";
                     }

@@ -650,6 +650,50 @@ block and changed their IDs.
    frame. The [integration script](../scripts/check-inline-graph.sh)
    illustrates how to find the same offsets in a DWARF dump.
 
+### Step through an inlined statement
+
+For a local that should stay visible through several instructions, use
+`armature::inline_debug::statements(graph, positions, ranges)?`. Import
+`Statement` from `armature::inline_debug`. Each
+`new Statement(block, before, until, values)` uses the same block,
+start and watches as a `Stop`. The last position is **exclusive**.
+For example, the [nested graph](../examples/inline_graph.coil) watches
+the first block argument with
+`new Statement(0, zero, negative + 1, [local(0, "scaled")])`.
+The value remains visible through the comparison and disappears before
+the branch. Run this example from the repository root.
+
+```sh
+mkdir -p target
+coil package --fold-calls off --root src --root ../coil-stdlib/src \
+  examples/inline_graph.coil -o target/inline-graph
+target/inline-graph x86_64 --statements > target/inline-statements.o
+llvm-dwarfdump --debug-info --debug-line target/inline-statements.o
+```
+
+- Use the original graph's local IDs. For the end of a block use
+  `block.params.len() + block.nodes.len()`. To mix point watches and
+  ranges, set `until` equal to `before` for a point.
+- Keep ranges ordered and disjoint within a block. Adjacent ranges can
+  share an endpoint. A value must already exist at the start and stay
+  live at the end. Stop before the last use. Follow the
+  [stable operation rules](modules.md#step-through-a-statement) and
+  split at calls, even calls you intend to inline.
+- Call `expand` and `compile` as for point watches. Each copy receives
+  its own ranges. Changes of source line or column inside a range are
+  preserved. The start emits a marker and the end adds no instruction.
+  When an immediate folds into the next operation, a range may cover
+  only its marker.
+- `watched` still accepts `Vec<Stop>`. The resulting `Mapped.stops`
+  now holds `Statement` records, including point watches. Code that
+  constructs `Mapped` directly or annotates the vector type must use
+  `Vec<Statement>`. Prefer the factories so the graph and positions
+  are validated together.
+
+Run `scripts/check-inline-graph.sh --cross` to check the DWARF scopes
+on Linux and macOS targets and step through the Linux x86-64 example
+in GDB. At the exclusive endpoint GDB should no longer list the local.
+
 ## Passing private fields to a fixed callee
 
 Use `armature::field_calls::FieldCall` when you control both ends of a

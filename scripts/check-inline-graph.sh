@@ -25,9 +25,10 @@ if [[ ${1:-} == --cross ]]; then
     targets+=(aarch64 riscv64 x86_64-macos aarch64-macos)
 fi
 dwarf=${LLVM_DWARFDUMP:-llvm-dwarfdump}
-for mode in lines watched; do
+for mode in lines watched statements; do
     options=()
     if [[ $mode == lines ]]; then options+=(--lines-only); fi
+    if [[ $mode == statements ]]; then options+=(--statements); fi
     for arch in "${targets[@]}"; do
         obj="$work/$arch-$mode.o"
         "$work/emit" "$arch" "${options[@]}" > "$obj"
@@ -58,25 +59,40 @@ tool = os.getenv("LLVM_ADDR2LINE", "llvm-addr2line")
 for file in sorted(Path(sys.argv[1]).glob("*.meta")):
     text = file.read_text()
     assert text.count("DW_TAG_inlined_subroutine") >= 2, text
-    if file.stem.endswith("-watched"):
-        assert text.count("DW_TAG_variable") == 7, text
-        assert text.count("DW_TAG_lexical_block") == 5, text
+    ranges = file.stem.endswith("-statements")
+    if not file.stem.endswith("-lines"):
+        assert text.count("DW_TAG_variable") == 7 + ranges, text
+        assert text.count("DW_TAG_lexical_block") == 5 + ranges, text
     else:
         assert "DW_TAG_variable" not in text, text
     rows = {}
     for pc, line in re.findall(r"^(0x\w+)\s+(\d+)\s+\d+\s+.*is_stmt(?! end_sequence)", text, re.M):
         rows.setdefault(int(line), pc)
-    if file.stem.endswith("-watched"):
+    if not file.stem.endswith("-lines"):
         stride = 1 if file.stem.startswith("x86_64") else 4
         blocks = re.findall(r"DW_TAG_lexical_block\s+DW_AT_low_pc\s+\((0x\w+)\)\s+DW_AT_high_pc\s+\((0x\w+)\)", text)
         stops = {int(start, 16): int(end, 16) for start, end in blocks}
-        assert len(stops) == 5 and all(b - a == stride for a, b in stops.items()), stops
-        for line in (15, 13, 9, 5, 6):
-            assert int(rows[line], 16) in stops, (rows, stops)
+        assert len(stops) == 5 + ranges, stops
+        for line in ([11] if ranges else []) + [15, 13, 9, 5, 6]:
+            pc = int(rows[line], 16)
+            assert pc in stops, (rows, stops)
+            size = stops[pc] - pc
+            assert size % stride == 0 and size >= stride, stops
+            # The comparison emits instructions. The increment can fold
+            # into the following add, leaving just the start marker.
+            if ranges and line == 11:
+                assert size > stride, (file, line, stops)
+            elif not ranges or line < 11:
+                assert size == stride, (file, line, stops)
         if file.stem == "x86_64-watched":
             with (file.parent / "stops").open("w") as out:
                 for line in (15, 13, 9, 5, 6):
                     print(line, rows[line], file=out)
+        if file.stem == "x86_64-statements":
+            with (file.parent / "ranges").open("w") as out:
+                for line, name, value in [(11, "scaled", 9), (15, "square", 81), (13, "magnitude", 9)]:
+                    start = int(rows[line], 16)
+                    print(start, stops[start], name, value, file=out)
     # Inspect both branches and each continuation. Each return drops
     # exactly one logical frame despite there being no physical call.
     for line in (13, 15, 9, 5, 6):
@@ -191,4 +207,49 @@ for (line, body), (number, frame, values) in zip(stops, expected):
     actual = {k: int(v) for k, v in re.findall(r"^(\w+) = (.+)$", body, re.M)}
     assert values == actual, (body, values)
 print("GDB verified both nested branches, caller continuations and final results")
+PYTHON
+
+# The first two inputs exercise both inlined branches. Inspect every PC
+# through each interval, including its exclusive endpoint.
+python3 - "$work" <<'PYTHON'
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+
+work = Path(sys.argv[1])
+commands = ["set disable-randomization off", "set pagination off", "set width 0", "set language c"]
+ranges = {}
+for row in (work / "ranges").read_text().splitlines():
+    start, end, name, value = row.split()
+    commands += [f"tbreak *observed_score+{start}", "continue" if ranges else "run",
+                 "set $base = (unsigned long)&observed_score",
+                 f"while (unsigned long)$pc - $base < {end}",
+                 f'printf "BEGIN {name} pc=%lu\\n", (unsigned long)$pc - $base',
+                 "bt 1", "info locals", r"echo END step\n", "stepi", "end",
+                 f'printf "BEGIN {name} pc=%lu\\n", (unsigned long)$pc - $base',
+                 "info locals", r"echo END step\n"]
+    ranges[name] = int(start), int(end), int(value)
+commands.append("continue")
+script = work / "ranges.gdb"
+script.write_text("\n".join(commands) + "\n")
+run = subprocess.run([os.getenv("GDB", "gdb"), "-nx", "-batch", "-x", str(script),
+                      str(work / "statements")], text=True, stdout=subprocess.PIPE,
+                     stderr=subprocess.STDOUT, timeout=30)
+log = run.stdout
+assert run.returncode == 0 and "exited normally" in log, log
+for name, (start, end, value) in ranges.items():
+    steps = re.findall(rf"BEGIN {name} pc=(\d+)\n(.*?)END step\n", log, re.S)
+    pcs = [int(pc) for pc, _ in steps]
+    assert pcs[0] == start and pcs[-1] == end, log
+    if name == "scaled":
+        assert len(set(pcs)) >= 3, log
+    for pc, body in steps:
+        actual = dict(re.findall(r"^(\w+) = (.+)$", body, re.M))
+        if int(pc) < end:
+            assert "adjust_score" in body and actual == {name: str(value)}, log
+        else:
+            assert not actual, log
+    print("GDB verified inlined", name, "across instruction steps and at scope exit")
 PYTHON

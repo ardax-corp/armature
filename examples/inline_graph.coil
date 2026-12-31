@@ -22,10 +22,12 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::inline_debug::Mapped;
 use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
 use armature::inline_debug::Stop;
 use armature::inline_debug::compile;
 use armature::inline_debug::expand;
 use armature::inline_debug::mapped;
+use armature::inline_debug::statements;
 use armature::inline_debug::watched;
 use armature::inspect::Watch;
 use armature::ir::Binary;
@@ -86,7 +88,7 @@ fn middle(bool lines_only) -> Result<Mapped, string> {
     return watched(graph, source, [new Stop(0, sum, [local(0, "input"), local(score, "score")])]);
 }
 
-fn inner(bool lines_only) -> Result<Mapped, string> {
+fn inner(bool lines_only, bool ranges) -> Result<Mapped, string> {
     let w = Width::I64;
     let entry = Block::new([w]);
     let zero = entry.push(Node::Const(w, 0));
@@ -121,6 +123,20 @@ fn inner(bool lines_only) -> Result<Mapped, string> {
     if lines_only {
         return mapped(graph, source);
     }
+    if ranges {
+        // The incoming value survives the comparison for the outgoing edges.
+        // Each computed local remains live while the increment is prepared.
+        // Stop before the add that consumes its last use.
+        return statements(
+            graph,
+            source,
+            [
+                new Statement(0, zero, negative + 1, [local(0, "scaled")]),
+                new Statement(1, seven, seven + 1, [local(magnitude, "magnitude")]),
+                new Statement(2, increment, increment + 1, [local(square, "square")]),
+            ],
+        );
+    }
     return watched(
         graph,
         source,
@@ -131,8 +147,8 @@ fn inner(bool lines_only) -> Result<Mapped, string> {
     );
 }
 
-fn object(string arch, bool lines_only) -> Result<Vec<byte>, string> {
-    let body = expand(middle(lines_only)?, "adjust_score", inner(lines_only)?)?;
+fn object(string arch, bool lines_only, bool ranges) -> Result<Vec<byte>, string> {
+    let body = expand(middle(lines_only)?, "adjust_score", inner(lines_only, ranges)?)?;
     let graph = expand(outer(lines_only)?, "scaled_score", body)?;
     let output = compile(TargetSpec::parse(arch)?, graph)?;
     let scopes = output.scopes(0);
@@ -162,10 +178,11 @@ fn object(string arch, bool lines_only) -> Result<Vec<byte>, string> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let lines_only = argv.len() == 3 && argv[2] == "--lines-only";
-    if argv.len() != 2 && !lines_only {
-        raise "expected target name and optional --lines-only";
+    let ranges = argv.len() == 3 && argv[2] == "--statements";
+    if argv.len() != 2 && !lines_only && !ranges {
+        raise "expected target name and optional --lines-only or --statements";
     }
-    if write_all(stdout(), object(argv[1], lines_only)?).is_err() {
+    if write_all(stdout(), object(argv[1], lines_only, ranges)?).is_err() {
         raise "cannot write inline graph";
     }
 }
