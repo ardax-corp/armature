@@ -8,6 +8,8 @@ use compiler::native_mir::{
 };
 use std::collections::{BTreeSet, HashMap};
 
+#[path = "numeric.rs"]
+mod numeric;
 #[path = "row_failure.rs"]
 mod row_failure;
 #[path = "live_edges.rs"]
@@ -1368,6 +1370,10 @@ impl Group {
                         continue;
                     }
                     Inst::HostInvoke { native_id, dest_hi, layout, args, .. } => {
+                        if numeric::emit(f, inst, id, out, &mut next)? {
+                            ids.insert(dest, next - 1);
+                            continue;
+                        }
                         let slot = atomic_index(*native_id)
                             .ok_or_else(|| format!("unsupported instruction in {}: {inst:?}", b.id))?;
                         let callee = calls.atomics[slot].ok_or_else(|| {

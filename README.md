@@ -56,7 +56,9 @@ runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
 to send selected scalar functions directly from Coil's frontend, including
-[checked integer arithmetic](docs/handoff.md#checked-arithmetic-111).
+[checked integer arithmetic](docs/handoff.md#checked-arithmetic-111),
+[wrapping arithmetic and square root](docs/coil.md#numeric-intrinsics)
+and [F32 bit conversions](docs/coil.md#convert-between-a-c-float-and-its-bits).
 The [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
 [vector values](docs/handoff.md#vector-values-119),

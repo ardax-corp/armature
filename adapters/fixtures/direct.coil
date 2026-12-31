@@ -159,7 +159,16 @@ fn typed_two_powers(int x, int n, int y) -> int {
     return (a ^ b) + n;
 }
 
+use prelude::num::wrapping_add;
+
+#[inline(never)]
+fn typed_checked_wrapped(int a, int b) -> int {
+    let sum = wrapping_add(a, b);
+    return sum + b;
+}
+
 fn main() {
+    let _ = typed_checked_wrapped(1, 2);
     let _ = typed_checked_power(3, 5);
     let _ = typed_two_powers(2, 4, 3);
     let _ = typed_flag_word(false);

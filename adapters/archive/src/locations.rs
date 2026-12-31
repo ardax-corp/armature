@@ -45,6 +45,14 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
                 // In the typed subset these are validated loader reads,
                 // removed together with the corresponding release sequence.
                 MirInst::LoadStatic { .. } if checked => continue,
+                // Pure numeric hosts become inline instructions. They have
+                // no call or trap site, even when adjacent arithmetic checks.
+                MirInst::HostInvoke {
+                    native_id: common::NUM_SQRT_ID | common::NUM_WRAPPING_ADD_ID
+                        | common::NUM_WRAPPING_SUB_ID | common::NUM_WRAPPING_MUL_ID
+                        | common::NUM_WRAPPING_NEG_ID | common::NUM_MUL_FITS_ID
+                        | common::FFI_F32_BITS_ID | common::FFI_F32_FROM_BITS_ID, ..
+                } if checked => continue,
                 // Inlined memory accesses have no call or trap site.
                 MirInst::HostInvoke { native_id: common::MEM_LOAD8_ID..=common::MEM_STORE64_ID | common::MEM_COPY_ID, .. }
                     if checked => continue,

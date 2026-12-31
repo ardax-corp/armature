@@ -41,7 +41,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         fi
     done
     if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
-        roots_with_combo="$roots,typed_checked_combo"
+        roots_with_combo="$roots,typed_checked_combo,typed_checked_wrapped"
         "$host" "$work/direct.ccoil" "$roots_with_combo" "$arch" report --typed --optimize --unwind-tables >"$work/shared.o"
         options=(--optimize --unwind-tables --debug-lines)
         "$host" "$work/direct.ccoil" "$roots_with_combo" "$arch" report --typed "${options[@]}" >"$work/traps.o"
@@ -97,6 +97,7 @@ fi
 test ! -s "$work/bad.o"
 grep -q 'conflicts with import' "$work/error"
 echo "direct typed math imports passed"
+scripts/check-direct-num.sh "$@"
 scripts/check-direct-pairs.sh "$@"
 scripts/check-direct-switch.sh "$@"
 scripts/check-direct-callbacks.sh "$@"

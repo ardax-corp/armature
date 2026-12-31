@@ -46,6 +46,14 @@ for line, op in enumerate(("add", "sub", "mul", "neg", "div", "rem", "left", "ri
     assert lines[branch] == lines[hard_trap] == 35 + 5 * line, (arch, op, lines)
 
 
+# A wrapping host followed by a checked sum has just one reporter.
+# The entry row belongs to the host, but only line 167 may trap.
+name = "typed_checked_wrapped"
+start = symbols[name]
+branch, = [pc for pc in calls if start <= pc < start + len(code[name])]
+hard_trap = start + code[name].index(bytes.fromhex(opcode))
+assert lines[start] == 166 and lines[branch] == lines[hard_trap] == 167, (arch, name, lines)
+
 # Negative exponents and both product checks share the expression site.
 name = "typed_checked_power"
 start = symbols[name]
@@ -73,6 +81,7 @@ trap = signal.SIGILL if arch == "x86_64" else signal.SIGTRAP
 combo_sites = []
 power_sites = []
 for call, reason in [
+    ("wrapped(MAXIMUM-1,1)", 1),
     ("add(MAXIMUM,1)", 1), ("sub(MINIMUM,1)", 1), ("mul(MINIMUM,-1)", 1),
     ("neg(MINIMUM)", 1), ("div(MINIMUM,-1)", 1), ("div(1,0)", 2),
     ("combo(MAXIMUM,1)", 1), ("combo(1,0)", 2), ("combo(MINIMUM+1,-1)", 1),

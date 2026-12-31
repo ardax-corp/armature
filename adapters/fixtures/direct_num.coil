@@ -1,0 +1,77 @@
+use prelude::ffi::f32_bits;
+use prelude::ffi::f32_from_bits;
+use prelude::num::wrapping_add;
+use prelude::num::wrapping_sub;
+use prelude::num::wrapping_mul;
+use prelude::num::wrapping_neg;
+use prelude::num::mul_fits;
+use prelude::num::sqrt;
+
+#[inline(never)]
+fn num_add(int a, int b) -> int {
+    return wrapping_add(a, b);
+}
+
+#[inline(never)]
+fn num_sub(int a, int b) -> int {
+    return wrapping_sub(a, b);
+}
+
+#[inline(never)]
+fn num_mul(int a, int b) -> int {
+    return wrapping_mul(a, b);
+}
+
+#[inline(never)]
+fn num_neg(int a) -> int {
+    return wrapping_neg(a);
+}
+
+#[inline(never)]
+fn num_fits(int a, int b) -> bool {
+    return mul_fits(a, b);
+}
+
+#[inline(never)]
+fn num_chain(int a, int b, int c) -> int {
+    let sum = wrapping_add(a, b);
+    let delta = wrapping_sub(c, a);
+    let product = wrapping_mul(sum, delta);
+    if mul_fits(sum, delta) {
+        return wrapping_add(product, c);
+    }
+    return wrapping_neg(wrapping_sub(product, b));
+}
+
+#[inline(never)]
+fn num_sqrt(float x) -> float {
+    return sqrt(x);
+}
+
+#[inline(never)]
+fn num_bits(float x) -> int {
+    return f32_bits(x);
+}
+
+#[inline(never)]
+fn num_from_bits(int x) -> float {
+    return f32_from_bits(x);
+}
+
+#[inline(never)]
+fn num_round(float x) -> float {
+    return f32_from_bits(f32_bits(x));
+}
+
+fn main() {
+    let _ = num_add(1, 2);
+    let _ = num_sub(2, 3);
+    let _ = num_mul(3, 4);
+    let _ = num_neg(4);
+    let _ = num_fits(5, 6);
+    let _ = num_chain(5, 6, 7);
+    let _ = num_sqrt(4.0);
+    let _ = num_bits(-0.0);
+    let _ = num_from_bits(9);
+    let _ = num_round(0.1);
+}

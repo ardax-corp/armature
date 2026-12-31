@@ -197,8 +197,9 @@ This preserves the rounding points even with `--optimize`.
 
 ### Convert between a C float and its bits
 
-Both importers lower Coil’s `prelude::ffi::{f32_bits, f32_from_bits}`
-directly. No runtime helper or memory access permission is required.
+The text and binary MIR readers and the direct typed producer lower
+Coil’s `prelude::ffi::{f32_bits, f32_from_bits}` directly.
+No runtime helper or memory access permission is required.
 The [floating fixture](../adapters/fixtures/floating.coil) provides two
 C-callable examples.
 
@@ -314,7 +315,8 @@ blocks, missing phi inputs and invalid definitions fail import.
 
 ## Numeric intrinsics
 
-Both the text and binary MIR readers recognize six scalar `prelude::num` operations.
+The text and binary MIR readers and the [direct typed producer](#send-coil-scalars-directly-to-the-typed-interface)
+recognize six scalar `prelude::num` operations.
 All lower to ordinary Armature IR without linking a runtime helper.
 
 | Coil operation | Result |
@@ -1156,6 +1158,31 @@ constants, scalar comparisons, logical negation, integer AND/OR/XOR,
 floating addition, subtraction, multiplication, division and negation,
 direct calls, [callback dispatch](#dispatch-borrowed-function-parameters-directly),
 branches, joins and loops.
+
+The [numeric intrinsics](#numeric-intrinsics) and
+[F32 bit conversions](#convert-between-a-c-float-and-its-bits) also work
+with `--typed`. The producer checks each host operation’s argument count,
+input types and single-result signature. It emits ordinary typed instructions.
+You can use all eight operations in a freestanding object without `--libm`
+or `--allow-memory`. For example, build the
+[numeric fixture](../adapters/fixtures/direct_num.coil) on Linux x86-64.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+roots=num_add,num_sub,num_mul,num_neg,num_fits,num_chain,num_sqrt,num_bits,num_from_bits,num_round
+"$host" --source adapters/fixtures/direct_num.coil "$roots" x86_64 \
+    --typed --optimize --debug-lines --unwind-tables >target/direct-num.o
+cc -std=c11 -O2 tests/direct_num.c target/direct-num.o -o target/direct-num
+target/direct-num
+```
+
+Run `scripts/check-direct-num.sh --cross` with Clang, LLD and QEMU to
+compare source and archive output on all built-in targets and run the
+Linux cases. Inlined numeric operations keep the function entry row
+without adding call or trap rows. For example, in
+[`typed_checked_wrapped`](../adapters/fixtures/direct.coil) a wrapping
+sum may overflow silently. The following ordinary addition still reports
+its own MIR destination and source location if it overflows.
 
 With `--typed --optimize --balance-switches`, the producer can turn
 seven or more integer equality tests on one value into a

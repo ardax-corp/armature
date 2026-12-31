@@ -29,7 +29,7 @@ for flags in 0 3; do
         clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_direct_atomics.c \
             "$fixtures/$arch-direct_atomics-$flags.o" "$fixtures/$arch-atomic_helpers.o" -o "$output"
         "$output"
-        for group in direct_try_row direct_try_replace direct_try_keep; do
+        for group in direct_num direct_try_row direct_try_replace direct_try_keep; do
             output="$fixtures/$arch-$group-$flags.exe"
             clang -std=c11 -O2 -Wall -Wextra -Werror "tests/$group.c" \
                 "$fixtures/$arch-$group-$flags.o" -o "$output"

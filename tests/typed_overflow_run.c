@@ -13,6 +13,8 @@ long long report(long long reason, long long site) {
 #define MINIMUM (-MAXIMUM - 1)
 int main(void) {
     if (typed_checked_combo(5, 2) != 3 || typed_checked_combo(5, -2) != -1) return 2;
+    // The first sum wraps, the following signed addition must still check.
+    if (typed_checked_wrapped(MAXIMUM, 1) != MINIMUM + 1) return 3;
     (void)TEST_CALL;
     return 1;
 }
