@@ -93,7 +93,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
    bypasses format 35 for scalar groups including checked arithmetic and
-   optional math calls. Extend it to managed calls while preserving source locations.
+   optional math calls and [fixed C imports](docs/coil.md#link-a-scalar-c-extern).
+   Extend it to managed calls while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)

@@ -95,5 +95,6 @@ if "$host" "$work/math.ccoil" power_of x86_64 pow --typed --libm >"$work/bad.o" 
     exit 1
 fi
 test ! -s "$work/bad.o"
-grep -q 'conflicts with math import' "$work/error"
+grep -q 'conflicts with import' "$work/error"
 echo "direct typed math imports passed"
+scripts/check-direct-ffi.sh "$@"

@@ -1,6 +1,7 @@
 //! Exercise the library in a compiler process without an intermediate file.
 mod bridge;
 mod frontend;
+mod externs;
 mod locations;
 mod selection;
 mod typed;
@@ -26,7 +27,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm]] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory]] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
@@ -34,22 +35,36 @@ fn run() -> Result<(), String> {
     let mut lines = false;
     let mut typed = false;
     let mut libm = false;
-    for (i, option) in options.iter().enumerate() {
+    let mut bindings = externs::Bindings::default();
+    let mut libc = false;
+    let mut memory = false;
+    let mut options = options.iter().enumerate();
+    while let Some((i, option)) = options.next() {
         match option.as_str() {
             "--optimize" => optimize = true,
             "--unwind-tables" => tables = true,
             "--typed" => typed = true,
+            "--allow-libc" => libc = true,
+            "--allow-memory" => memory = true,
+            "--extern" => {
+                let mut arg = || options.next().map(|(_, v)| v.as_str())
+                    .ok_or("expected --extern NAME SYMBOL SIG");
+                bindings.add(arg()?, arg()?, arg()?)?;
+            }
             "--libm" => libm = true,
             "--debug-lines" => lines = true,
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
+    if !typed && (!bindings.is_empty() || libc || memory) {
+        return Err("extern options require --typed in the in-process host".into());
+    }
     if libm && !typed {
         return Err("--libm requires --typed in the in-process host".into());
     }
     let (bodies, ids, debug) = if source {
-        frontend::compile(path, target, roots, lines, typed)?
+        frontend::compile(path, target, roots, lines, typed, libc)?
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
@@ -67,7 +82,7 @@ fn run() -> Result<(), String> {
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
-        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, libm)
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, libm, &bindings, memory)
             .map_err(|e| format!("typed handoff: {e}"))?
     } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?

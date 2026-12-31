@@ -1081,7 +1081,7 @@ the full source map in source mode.
 ### Send Coil scalars directly to the typed interface
 
 After [building the host](#build-and-try-the-rust-host), pass `--typed`
-to send a closed group of scalar functions through Armature's
+to send a group of scalar functions through Armature's
 [typed interface](handoff.md). With `--source`, this avoids encoding
 or decoding a native MIR archive section. For example, compile and run
 the [scalar and loop fixture](../adapters/fixtures/direct.coil) on
@@ -1158,6 +1158,29 @@ target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src
 cc -std=c11 -O2 tests/math_ops.c target/direct-math.o -lm -o target/direct-math
 target/direct-math
 ```
+
+For fixed C calls, use one [`--extern NAME SYMBOL RESULT[,PARAM...]`](#link-a-scalar-c-extern)
+per declaration. In source mode, pass `--allow-libc` for trusted sources
+using `extern "c"`. With an archive, that grant is checked when compiling
+the archive. For example, on x86-64 Linux,
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/extern32.coil copy_sign,scale_two,exponent x86_64 \
+    --typed --allow-libc --debug-lines --unwind-tables --optimize \
+    --extern copysignf copysignf f32,f32,f32 --extern ldexpf ldexpf f32,f32,i32 \
+    --extern ilogbf ilogbf i32,f32 >target/direct-extern.o
+cc -std=c11 -O2 tests/extern32.c target/direct-extern.o -lm -o target/direct-extern
+target/direct-extern
+```
+
+All [scalar binding types](#link-a-scalar-c-extern) are supported.
+Use a distinct destination symbol for each binding and match the actual
+target C prototype. Add `--allow-memory` for raw pointers. In this host
+that option only permits pointer bindings. The caller owns pointer
+validity and lifetime. Direct linkage bypasses Coil's dynamic loader.
+The host accepts only the recognized loader setup and cleanup, and
+rejects variadic calls, by-value structs and unrelated cleanup.
 
 The exact compiled MIR determines eligibility. Managed operations,
 indirect calls, multiword results, cleanup bodies and panic

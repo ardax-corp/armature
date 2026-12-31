@@ -19,10 +19,11 @@ fn triple(target: &str) -> Result<&'static str, String> {
 }
 
 pub fn compile(
-    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool,
+    path: &str, target: &str, roots: Vec<PathBuf>, lines: bool, typed: bool, libc: bool,
 ) -> Result<(Vec<native_mir::NativeBody>, HashMap<String, u32>, common::ProgramDebug), String> {
     let mut pipeline = Pipeline::new();
     let mut grants = pipeline.host_grants().clone();
+    grants.allow_libc = libc;
     grants.target = Some(triple(target)?.into());
     pipeline.set_host_grants(grants);
     pipeline.bind_project_root(std::env::current_dir().map_err(|e| e.to_string())?, roots);

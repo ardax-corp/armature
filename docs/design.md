@@ -93,6 +93,16 @@ before writing block records. It appends the required F64 signatures
 after any trap reporter, then emits ordinary calls with source positions.
 The math symbols require no new protocol feature or target hook.
 
+The [direct C adapter](../adapters/archive/src/externs.rs) checks each
+binding against the original declaration, including signedness. Only
+functions with cleanup need a bitmap of suppressed MIR definitions.
+Each linked call must have three rooted loader words with matching
+clears and releases, and the cleanup pad must release precisely those
+homes before resuming the unwind. Suppressed definitions receive no
+local IDs. Escaping uses therefore fail translation. The adapter converts
+scalar carriers around an ordinary typed call and records the call's
+own word offset for debugging. ABI placement stays in the backend.
+
 Signed arithmetic carries a literal site
 and optional reporter. The Coil library splits blocks at checks and
 passes only live values to each continuation. Call and trap

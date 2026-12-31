@@ -13,3 +13,10 @@ for flags in 0 3; do
         "$output"
     done
 done
+if [[ ${3:-} == --direct ]]; then
+    for name in extern_bool extern_integers extern_void extern_ptr; do
+        output="$fixtures/$arch-$name.exe"
+        clang -std=c11 -O2 -Wall -Wextra -Werror "tests/$name.c" "$fixtures/$arch-$name.o" -o "$output"
+        "$output"
+    done
+fi

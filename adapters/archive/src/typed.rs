@@ -1,5 +1,6 @@
-//! Translate a closed scalar subset of Coil MIR to the public typed 1.12
+//! Translate a scalar subset of Coil MIR to the public typed 1.12
 //! protocol. No archive encoding, target registers or stack offsets here.
+use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
     BlockId, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
     MirInst as Inst, MirTy as Ty, MirUnaryOp, NativeBody, Terminator, ValueId,
@@ -10,13 +11,13 @@ use std::collections::{BTreeSet, HashMap};
 const CHECKED: i64 = 99;
 const IPOW: i64 = 100;
 const FEATURE_POWER: i64 = 2048;
-const CONST: i64 = 1;
-const CALL: i64 = 2;
-const PROMOTE: i64 = 3;
-const DEMOTE: i64 = 4;
+pub(crate) const CONST: i64 = 1;
+pub(crate) const CALL: i64 = 2;
+pub(crate) const PROMOTE: i64 = 3;
+pub(crate) const DEMOTE: i64 = 4;
 const NOT: i64 = 64;
-const ZEXT: i64 = 70;
-const TO_BOOL: i64 = 71;
+pub(crate) const ZEXT: i64 = 70;
+pub(crate) const TO_BOOL: i64 = 71;
 const BOOL_I32: i64 = 72;
 const BITCAST: i64 = 73;
 const SAT_I64: i64 = 80;
@@ -183,13 +184,14 @@ fn math_index(op: &Bin) -> Option<usize> {
 }
 
 pub struct Group {
-    pub imports: Vec<&'static str>,
+    pub imports: Vec<String>,
     pub words: Vec<i64>,
     pub sites: HashMap<(usize, ValueId), i64>,
 }
 
 impl Group {
-    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool, libm: bool) -> Result<Self, String> {
+    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool, libm: bool,
+        bindings: &Bindings, memory: bool) -> Result<Self, String> {
         let mut group = Self {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
@@ -202,7 +204,7 @@ impl Group {
             }
             let f = &body.mir;
             if f.entry.index() != 0 || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
-                || f.cleanup.is_some() || f.opaque_words || !f.homes.is_empty()
+                || f.opaque_words
                 || f.wait_owners.is_some() || f.emit_refusal.is_some()
             {
                 return Err(format!("{}: expected a standalone scalar body", body.name));
@@ -236,12 +238,13 @@ impl Group {
                     math[slot] = Some(bodies.len() as i64 + group.words[6]);
                     group.words[6] += 1;
                     group.words.extend([5, 2, 5, 5]); // F64 (F64, F64)
-                    group.imports.push(name);
+                    group.imports.push(name.into());
                 }
             }
         }
+        let first = bindings.signatures(&mut group.words, &mut group.imports, memory)?;
         for (i, body) in bodies.iter().enumerate() {
-            let power = group.body(&body.mir, i, &labels, lines, reporter, &math)
+            let power = group.body(&body.mir, i, &labels, lines, reporter, &math, bindings, first)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             if power {
                 // Older readers still accept groups without powers.
@@ -254,8 +257,9 @@ impl Group {
 
     fn body(
         &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
-        math: &[Option<i64>; MATH.len()],
+        math: &[Option<i64>; MATH.len()], bindings: &Bindings, first: i64,
     ) -> Result<bool, String> {
+        let skipped = loader_values(f)?;
         let mut power = false;
         let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
@@ -294,6 +298,7 @@ impl Group {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
+                if !skipped.is_empty() && skipped[dest.index()] { continue; }
                 let ty = scalar(f.ty(dest))?;
                 match inst {
                     Inst::Phi { .. } => continue,
@@ -418,6 +423,11 @@ impl Group {
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
                         out.extend([65, id(src)?]);
                     }
+                    Inst::ExternCall { .. } => {
+                        if skipped.is_empty() { return Err("missing extern loader".into()); }
+                        let site = bindings.emit(f, inst, first, id, out, &mut next)?;
+                        if lines { self.sites.insert((index, dest), site); }
+                    }
                     Inst::Call { target, args, dest_hi: None, dest_more, .. } if dest_more.is_empty() => {
                         let callee = labels.get(&target.0).ok_or("missing call target")?;
                         if lines {
@@ -476,7 +486,7 @@ mod tests {
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
         f.verify()?;
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new() };
-        group.body(f, 0, &HashMap::new(), false, -1, &[None; MATH.len()])?;
+        group.body(f, 0, &HashMap::new(), false, -1, &[None; MATH.len()], &Bindings::default(), 0)?;
         Ok(group.words)
     }
 

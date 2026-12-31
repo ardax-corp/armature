@@ -37,6 +37,9 @@ pub fn write_mapped(
         }
         for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
             let dest = match inst {
+                // In the typed subset these are validated loader reads,
+                // removed together with the corresponding release sequence.
+                MirInst::LoadStatic { .. } if checked => continue,
                 MirInst::Bin {
                     dest, ty: MirTy::I64,
                     op: MirBinOp::Add | MirBinOp::Sub | MirBinOp::Mul | MirBinOp::Div
