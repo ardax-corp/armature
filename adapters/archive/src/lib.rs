@@ -32,12 +32,12 @@ fn eligible(body: &NativeBody) -> Result<(), String> {
     if f.debug_keep || f.keep_lines {
         return Err("requires debug or coverage instrumentation".into());
     }
-    if f.params.len() > 256 || !matches!(f.ret_ty, Some(MirTy::I64 | MirTy::F64))
+    let scalar = |ty| matches!(ty, MirTy::I64 | MirTy::F64 | MirTy::Bool);
+    if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
         || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
-        || f.params.iter().any(|p| !matches!(f.types.get(p.index()), Some(MirTy::I64 | MirTy::F64)))
+        || f.params.iter().any(|&p| !scalar(f.ty(p)))
     {
-        // The native implementation ABI passes Bool as I64, unlike C.
-        return Err("expected I64/F64 parameters and one I64/F64 result".into());
+        return Err("expected I64/F64/Bool parameters and one I64/F64/Bool result".into());
     }
     f.verify()?;
     if !typed::live_calls::safe(f) {
@@ -51,6 +51,11 @@ fn eligible(body: &NativeBody) -> Result<(), String> {
 /// excluding tail calling conventions, runtime entries, debugger stops,
 /// stack checks and any body requiring extra instrumentation or unwind data.
 /// The host remains responsible for entry wrappers and fallback on refusal.
+///
+/// I64 and F64 use their ordinary scalar ABI. Pass Bool as a normalized
+/// I32 (0 or 1). For a Bool result only bit zero of the I32 is significant.
+/// A host using I64 words must normalize inputs before narrowing and mask
+/// results with 1 before widening. This also works with C `_Bool` callers.
 ///
 /// The outer error denotes a target, runtime or object failure. Each inner
 /// error declines only that request. No body is installed by this call.
@@ -134,7 +139,6 @@ mod tests {
     fn refuses_incompatible_conventions_effects_and_unverified_bodies() {
         let ordinary = binary(MirTy::I64, Bin::Xor);
         let mut cases = vec![
-            binary(MirTy::Bool, Bin::BitAnd),
             binary(MirTy::I64, Bin::Add), // checked, may report an overflow
             binary(MirTy::I64, Bin::Div),
         ];
@@ -143,6 +147,8 @@ mod tests {
             |f: &mut MirFunc| f.keep_lines = true,
             |f: &mut MirFunc| f.opaque_words = true,
             |f: &mut MirFunc| f.types[0] = MirTy::HeapRef,
+            |f: &mut MirFunc| f.ret_ty = Some(MirTy::HeapRef),
+            |f: &mut MirFunc| f.params[0] = ValueId(100),
             |f: &mut MirFunc| f.ret_hi_ty = Some(MirTy::I64),
             |f: &mut MirFunc| f.homes.push(MirTy::I64),
             |f: &mut MirFunc| f.blocks[0].term = None,
@@ -156,6 +162,36 @@ mod tests {
         assert_eq!(output.len(), requests.len());
         for refusal in output { assert!(!refusal.unwrap_err().is_empty()); }
         assert!(compile_leaves(&[ordinary], &[0], "x86_64-windows", true).is_err());
+    }
+
+    #[test]
+    fn booleans_cross_register_and_stack_argument_boundaries() {
+        let mut stack = binary(MirTy::Bool, Bin::BitAnd);
+        let f = &mut stack.mir;
+        f.params = (0..9).map(ValueId).collect();
+        f.types = vec![MirTy::Bool; 10];
+        f.blocks[0].insts[0] = MirInst::Bin {
+            dest: ValueId(9), ty: MirTy::Bool, op: Bin::BitAnd, lhs: ValueId(0), rhs: ValueId(8),
+        };
+        f.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(9)), hi: None, more: vec![],
+        });
+        let mut mixed = binary(MirTy::I64, Bin::Xor);
+        let f = &mut mixed.mir;
+        f.types[2] = MirTy::Bool;
+        f.ret_ty = Some(MirTy::Bool);
+        f.blocks[0].insts[0] = MirInst::Cmp {
+            dest: ValueId(2), ty: MirTy::I64, op: compiler::native_mir::MirCmpOp::Lt,
+            lhs: ValueId(0), rhs: ValueId(1),
+        };
+        let bodies = [binary(MirTy::Bool, Bin::BitOr), stack, mixed];
+        for arch in ["x86_64", "aarch64"] {
+            for optimize in [false, true] {
+                let results = compile_leaves(&bodies, &[0, 1, 2], arch, optimize).unwrap();
+                assert_eq!(results.len(), 3);
+                for result in results { assert!(!result.unwrap().bytes.is_empty()); }
+            }
+        }
     }
 
     #[test]

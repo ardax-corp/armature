@@ -25,11 +25,11 @@ scripts/check-mixed.sh
 
 The check packages [the fixture](../adapters/fixtures/mixed.coil) twice,
 with and without an explicit request. It checks that the compiler
-installed both the integer and floating-point functions, declined a
-checked addition and produced identical output. To try a package manually:
+installed six integer, floating-point and boolean functions, declined
+two checked arithmetic functions and produced identical output. To try a package manually:
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=leaf_bits,leaf_blend,needs_check \
+LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=leaf_bits,leaf_blend,leaf_pick,leaf_invert,leaf_different,leaf_stack,needs_check,needs_bool_check \
   target/mixed-build/debug/coil package --no-build-cache --strip-debug \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed.coil -o target/mixed-demo
@@ -57,9 +57,23 @@ CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu \
   scripts/check-mixed.sh --aarch64
 ```
 
-Both builds should print `251` followed by `4.5` when run directly.
-The script captures this output and checks for the two definitions and
-the checked-add fallback. With the tested revision the integer and
+Both builds should print the following values, one per line.
+
+```text
+251
+4.5
+true
+false
+107
+251
+245
+255
+-256
+```
+
+The fixture tests an unordered comparison with NaN, signed zero, boolean
+results passed into other calls and a ninth integer-class argument passed
+on the stack. With the tested revision the integer and
 floating-point bodies occupied 14 and 26 bytes on x86-64, and 16 and
 20 on AArch64. These sizes exclude the Coil wrappers.
 
@@ -88,13 +102,21 @@ debug tables and instrumentation. A normal
 Coil wrapper performs the entry stack check, cancellation check and any
 required GC safepoint before calling the private Armature body. Both
 driver entries and direct callers use this wrapper. This adds a call
-and a second stack frame. The experiment falls back above 1,024 MIR
+and a second stack frame. The scalar path skips the usual block and
+loop analyses and reserves no array-view scratch space. On x86-64 this
+removed a 160-byte stack adjustment and reduced the wrappers for
+`leaf_bits` and `leaf_blend` from 79 and 80 bytes to 58 and 59 bytes.
+The experiment falls back above 1,024 MIR
 values to limit spill space until the adapter reports frame sizes.
 
-The producer verifies MIR and accepts
-only nontrapping scalar leaves with forward control flow, I64 or F64
-parameters and one I64 or F64 result. A boolean can be internal to a
-function. Coil's native boolean ABI widens it at the boundary, so such
-signatures stay with Coil. The ELF reader rejects text relocations.
+The producer verifies MIR and accepts only nontrapping scalar leaves with
+forward control flow, I64, F64 or Bool parameters and one result of any
+of these types. The external Coil signature stays unchanged. The wrapper
+converts a word-sized Boolean argument to I32 zero or one by testing the
+whole word for nonzero. For a Boolean result it takes bit zero of the I32
+and zero-extends that bit to I64. The same rules apply to stack arguments
+and register arguments.
+
+The ELF reader rejects text relocations.
 It relies on the trusted producer for instruction semantics. These raw
 bodies carry no external data, source records or unwind tables.

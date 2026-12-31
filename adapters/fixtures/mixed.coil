@@ -15,8 +15,59 @@ fn needs_check(int x, int y) -> int {
     return x + y;
 }
 
+#[inline(never)]
+fn leaf_pick(bool take, int a, int b) -> int {
+    return if take {
+        a
+    } else {
+        b
+    };
+}
+
+#[inline(never)]
+fn leaf_invert(bool value) -> bool {
+    return !value;
+}
+
+#[inline(never)]
+fn leaf_different(float a, float b) -> bool {
+    return a != b;
+}
+
+// The ninth integer-class argument is on the stack on both Linux ABIs.
+#[inline(never)]
+fn leaf_stack(int a, int b, int c, int d, int e, int f, int g, int h, bool take) -> int {
+    let bits = a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;
+    return if take {
+        bits
+    } else {
+        bits ^ -1
+    };
+}
+
+#[inline(never)]
+fn needs_bool_check(bool up, int value) -> int {
+    return if up {
+        value + 3
+    } else {
+        value - 3
+    };
+}
+
 fn main() {
     let value = leaf_bits(-1, 7);
     println(needs_check(value, 3).show())?;
     println(leaf_blend(11.0, 2.0).show())?;
+
+    let zero = leaf_blend(1.0, 1.0);
+    let nan = zero / zero;
+    let unordered = leaf_different(nan, nan);
+    let same = leaf_different(zero, -zero);
+    println(unordered.show())?;
+    println(same.show())?;
+    println(needs_check(leaf_pick(unordered, 100, -100), leaf_pick(same, 9, 7)).show())?;
+    println(needs_bool_check(leaf_invert(same), value).show())?;
+    println(needs_bool_check(leaf_invert(unordered), value).show())?;
+    println(leaf_stack(1, 2, 4, 8, 16, 32, 64, 128, unordered).show())?;
+    println(leaf_stack(1, 2, 4, 8, 16, 32, 64, 128, same).show())?;
 }

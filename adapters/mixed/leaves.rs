@@ -59,3 +59,47 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
     }
     result
 }
+
+// The private entry follows the target's scalar C ABI. Coil callers still
+// see the original signature, including its word-sized boolean convention.
+pub(super) fn signature(module: &impl Module, f: &MirFunc) -> Signature {
+    let mut sig = impl_signature(module, f, false, false);
+    for (arg, &id) in sig.params.iter_mut().zip(&f.params) {
+        if f.ty(id) == MirTy::Bool {
+            *arg = AbiParam::new(types::I32);
+        }
+    }
+    if f.ret_ty == Some(MirTy::Bool) {
+        sig.returns[0] = AbiParam::new(types::I32);
+    }
+    sig
+}
+
+impl Lower<'_> {
+    // The provider has verified that this body has no homes, managed
+    // values, cleanup or loops. Skip the normal per-block MIR analysis.
+    pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef) -> Result<(), String> {
+        // Lower reserves scratch space for array views. Neither the scalar
+        // wrapper nor its cold panic path accesses that slot.
+        self.b.func.sized_stack_slots[self.view_slot].size = 0;
+        let entry = self.b.current_block().expect("leaf entry");
+        let mut args = self.b.block_params(entry).to_vec();
+        self.pinned = true;
+        self.entry_checks(self.body_index.is_some_and(|i| self.plan.may_gc.contains(&i)));
+        for (arg, &id) in args.iter_mut().zip(&f.params) {
+            if f.ty(id) == MirTy::Bool {
+                let truth = self.b.ins().icmp_imm_u(IntCC::NotEqual, *arg, 0);
+                *arg = self.b.ins().uextend(types::I32, truth);
+            }
+        }
+        let call = self.b.ins().call(leaf, &args);
+        let mut value = self.b.inst_results(call)[0];
+        if f.ret_ty == Some(MirTy::Bool) {
+            let bit = self.b.ins().band_imm_u(value, 1);
+            value = self.b.ins().uextend(types::I64, bit);
+        }
+        self.leave();
+        self.b.ins().return_(&[value]);
+        self.finish_body(f)
+    }
+}

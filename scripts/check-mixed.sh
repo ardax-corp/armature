@@ -19,10 +19,13 @@ case ${1:-} in
         ;;
     *) echo "usage: $0 [--aarch64]" >&2; exit 2 ;;
 esac
+defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack)
+fallback=(needs_check needs_bool_check)
 for mode in mixed baseline; do
     unset COIL_ARMATURE_LEAVES
     if [[ $mode == mixed ]]; then
-        export COIL_ARMATURE_LEAVES=leaf_bits,leaf_blend,needs_check
+        COIL_ARMATURE_LEAVES=$(IFS=,; echo "${defined[*]},${fallback[*]}")
+        export COIL_ARMATURE_LEAVES
     fi
     "$compiler" "${options[@]}" -o "$work/$mode" 2>"$work/$mode.log" || {
         cat "$work/$mode.log" >&2
@@ -32,10 +35,13 @@ for mode in mixed baseline; do
     "${runner[@]}" "$work/$mode" >"$work/$mode.out"
 done
 if grep -q '^armature: defined ' "$work/baseline.log"; then exit 1; fi
-grep -q '^armature: defined leaf_bits ' "$work/mixed.log"
-grep -q '^armature: defined leaf_blend ' "$work/mixed.log"
-grep -q '^armature: fallback needs_check ' "$work/mixed.log"
+for name in "${defined[@]}"; do
+    grep -q "^armature: defined $name " "$work/mixed.log"
+done
+for name in "${fallback[@]}"; do
+    grep -q "^armature: fallback $name " "$work/mixed.log"
+done
+printf '%s\n' 251 4.5 true false 107 251 245 255 -256 >"$work/expected.out"
+cmp "$work/expected.out" "$work/baseline.out"
 cmp "$work/baseline.out" "$work/mixed.out"
-grep -qx '251' "$work/mixed.out"
-grep -qx '4.5' "$work/mixed.out"
 echo "mixed Coil package passed"
