@@ -82,9 +82,9 @@ using the same Coil capture with `--optimize --unwind-tables --debug-lines`.
 
 | Target | Float format 35 | Float typed | Integer format 35 | Integer typed |
 | --- | ---: | ---: | ---: | ---: |
-| x86-64 | 294 | 284 | 253 | 322 |
-| AArch64 | 224 | 216 | 240 | 304 |
-| RV64 | 260 | 252 | 228 | 288 |
+| x86-64 | 294 | 284 | 253 | 300 |
+| AArch64 | 224 | 216 | 240 | 292 |
+| RV64 | 260 | 252 | 228 | 280 |
 
 With source lines enabled the typed path emits a separate failure block
 per check so each trap can carry its own source location. Format 35
@@ -101,12 +101,17 @@ The separate columns reproduce the previous layout by adding
 
 | Target | Separate | Shared | Separate with reporter | Shared with reporter |
 | --- | ---: | ---: | ---: | ---: |
-| x86-64 | 322 | 281 | 433 | 318 |
-| AArch64 | 304 | 252 | 424 | 292 |
-| RV64 | 288 | 236 | 396 | 272 |
+| x86-64 | 300 | 259 | 411 | 296 |
+| AArch64 | 292 | 240 | 412 | 280 |
+| RV64 | 280 | 228 | 388 | 264 |
 
 Sharing saves 41 to 52 bytes without a reporter and 115 to 132 bytes
-with one. The shared loop still uses 8 to 28 more bytes than format 35.
+with one. The [branch simplifier](blocks.md#simplifying-branches)
+lets a branch consume the comparison directly, eliminating a redundant
+Bool conversion in the loop. This saves another 22 bytes on x86-64,
+12 on AArch64 and 8 on RV64 compared with `74c9f51`. The shared loop
+matches format 35 in size on AArch64 and RV64. On x86-64 two register
+moves around the high multiply account for the remaining six bytes.
 These sizes measure code only, excluding debug and unwind sections.
 They do not measure execution time or compiler memory.
 

@@ -5,6 +5,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::ir::Binary;
+use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_comparison;
@@ -95,6 +96,41 @@ fn value(Block b, Vec<Option<int>> params, int id) -> Option<int> {
     return literal(b, params, id);
 }
 
+// A branch already tests Bool or I32 for nonzero. Look through one
+// conversion when the source width is known without an inference table.
+// Keep the original value for calls, outgoing arguments and other users.
+fn branch_input(Block b, int id) -> int {
+    let n = b.params.len();
+    if id < n {
+        return id;
+    }
+    let node = b.nodes[id - n];
+    if let Node::Convert(Conversion::BoolToI32, v) = node {
+        return v;
+    }
+    if let Node::Convert(Conversion::ToBool, v) = node {
+        if v < n {
+            if b.params[v] == Width::I32 {
+                return v;
+            }
+        } else {
+            let source = b.nodes[v - n];
+            if let Node::Apply(op, _, _) = source {
+                if is_comparison(op) {
+                    return v;
+                }
+            }
+            if let Node::Const(Width::I32, _) = source {
+                return v;
+            }
+            if let Node::Convert(Conversion::BoolToI32, flag) = source {
+                return flag;
+            }
+        }
+    }
+    return id;
+}
+
 fn decision(Block b, Vec<Option<int>> params, int id) -> Option<bool> {
     if let Some(n) = value(b, params, id) {
         return Some(n != 0);
@@ -158,7 +194,7 @@ fn propagate_branches(Graph g) -> Graph {
         match b.exit {
             Exit::Jump(e) => flow.send(b, params, e),
             Exit::Branch(id, yes, no) => {
-                let known = decision(b, params, id);
+                let known = decision(b, params, branch_input(b, id));
                 if known != Some(false) {
                     flow.send(b, params, yes);
                 }
@@ -183,6 +219,7 @@ fn rewrite(Graph g, Vec<Vec<Option<int>>> rows) -> Graph {
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
         if let Exit::Branch(id, yes, no) = b.exit {
+            let cond = branch_input(b, id);
             let known = if same_edge(yes, no) {
                 Some(true)
             } else {
@@ -191,21 +228,24 @@ fn rewrite(Graph g, Vec<Vec<Option<int>>> rows) -> Graph {
                 } else {
                     rows[i]
                 };
-                decision(b, params, id)
+                decision(b, params, cond)
             };
-            if let Some(taken) = known {
+            if known.is_some() || cond != id {
                 if out.len() == 0 {
                     out = Vec::with_capacity(g.blocks.len());
                     for j in 0..i {
                         out.push(g.blocks[j]);
                     }
                 }
-                let edge = if taken {
-                    yes
-                } else {
-                    no
+                let exit = match known {
+                    Some(taken) => if taken {
+                        Exit::Jump(yes)
+                    } else {
+                        Exit::Jump(no)
+                    },
+                    None => Exit::Branch(cond, yes, no),
                 };
-                out.push(new Block(b.params, b.nodes, Exit::Jump(edge)));
+                out.push(new Block(b.params, b.nodes, exit));
                 continue;
             }
         }

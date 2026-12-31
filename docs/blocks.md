@@ -376,6 +376,18 @@ a branch with a jump in three cases.
   same order. A branch that sends different values to a shared block
   still selects between those values.
 
+For dynamic conditions, the pass also bypasses redundant Bool conversions.
+For example, if `cmp` is the I32 result of an integer comparison, a
+branch on `Node::Convert(Conversion::ToBool, cmp)` can test `cmp` directly.
+The same applies to I32 parameters and literals. A branch on
+`Conversion::BoolToI32` can test the original Bool. I64 and I128 inputs
+still need a full-width nonzero test.
+
+Follow this pass with `remove_dead_values` to discard conversions that
+have no remaining uses. This lets a target combine the comparison and
+branch. If you also pass the Bool to a function or another block, that
+use keeps its declared type and value.
+
 The pass examines local definitions only. It keeps block and value IDs,
 calls, stores and all nodes in place. It returns the input graph if no
 branch changes. After a change it shares the existing node lists.

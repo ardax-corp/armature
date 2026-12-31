@@ -148,3 +148,103 @@ test("merge equal I32 bit patterns and keep conflicting arguments independent") 
     assert!(matches!(Exit::Jump(_), out.blocks[1].exit));
     assert!(matches!(Exit::Branch(_, _, _), out.blocks[2].exit));
 }
+
+use armature::ir::Conversion;
+use armature::graph::generate_graph;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use armature::rv64::Lp64d;
+
+test("branch through a boolean conversion emits the direct integer comparison") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cmp = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    let yes = new Edge(1, [0]);
+    let no = new Edge(1, [1]);
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    entry.exit = Exit::Branch(cmp, yes, no);
+    let g = new Graph([entry, end], w);
+    let x = generate_graph(new SystemV(), g)?;
+    let a = generate_graph(new Aapcs(), g)?;
+    let r = generate_graph(new Lp64d(), g)?;
+    let flag = entry.push(Node::Convert(Conversion::ToBool, cmp));
+    entry.exit = Exit::Branch(flag, yes, no);
+    let simplified = transform_graph(g, propagate_branches)?;
+    assert!(matches!(Exit::Branch(3, _, _), entry.exit));
+    let compact = transform_graph(simplified, remove_dead_values)?;
+    assert!(compact.blocks[0].nodes.len() == 1);
+    assert!(generate_graph(new SystemV(), compact)? == x);
+    assert!(generate_graph(new Aapcs(), compact)? == a);
+    assert!(generate_graph(new Lp64d(), compact)? == r);
+}
+
+test("bypass only branch-compatible widths and preserve boolean edge arguments") {
+    for w in [Width::I32, Width::I64, Width::I128] {
+        let b = Block::new([w, Width::Bool]);
+        let flag = b.push(Node::Convert(Conversion::ToBool, 0));
+        b.exit = Exit::Branch(flag, new Edge(1, [flag]), new Edge(1, [1]));
+        let end = Block::new([Width::Bool]);
+        end.exit = Exit::Return(0);
+        let g = new Graph([b, end], Width::Bool);
+        let out = transform_graph(g, simplify_branches)?;
+        let compact = transform_graph(out, remove_dead_values)?;
+        if let Exit::Branch(condition, yes, _) = compact.blocks[0].exit {
+            assert!(yes.args[0] == flag);
+            assert!(
+                condition == if w == Width::I32 {
+                    0
+                } else {
+                    flag
+                },
+            );
+        } else {
+            raise "expected dynamic branch";
+        }
+    }
+}
+
+test("propagate branch facts through comparison and boolean conversions") {
+    let w = Width::I32;
+    let b = Block::new([w]);
+    let eq = b.push(Node::Apply(Binary::Eq, 0, 0));
+    let flag = b.push(Node::Convert(Conversion::ToBool, eq));
+    let on = b.push(Node::Const(Width::Bool, 1));
+    let no = new Edge(0, [0]);
+    b.exit = Exit::Branch(flag, new Edge(1, [on, 0]), no);
+    let check = Block::new([Width::Bool, w]);
+    let word = check.push(Node::Convert(Conversion::BoolToI32, 0));
+    check.exit = Exit::Branch(word, new Edge(2, [1]), new Edge(0, [1]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([b, check, end], w);
+    let out = transform_graph(g, propagate_branches)?;
+    assert!(matches!(Exit::Jump(_), out.blocks[0].exit));
+    let local = transform_graph(g, simplify_branches)?;
+    assert!(matches!(Exit::Branch(0, _, _), local.blocks[1].exit));
+    assert!(matches!(Exit::Jump(_), out.blocks[1].exit));
+}
+
+test("test only the declared bits when bypassing I32 to Bool") {
+    let w = Width::I32;
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    for n in [4294967296, -1] {
+        let b = Block::new([w, w]);
+        let literal = b.push(Node::Const(w, n));
+        let flag = b.push(Node::Convert(Conversion::ToBool, literal));
+        b.exit = Exit::Branch(flag, new Edge(1, [0]), new Edge(1, [1]));
+        let out = transform_graph(new Graph([b, end], w), simplify_branches)?;
+        if let Exit::Jump(edge) = out.blocks[0].exit {
+            assert!(
+                edge.args[0] == if n == -1 {
+                    0
+                } else {
+                    1
+                },
+            );
+        } else {
+            raise "missed literal condition";
+        }
+    }
+}
