@@ -1,0 +1,130 @@
+use tests::assert;
+use armature::cse::reuse_values;
+use armature::cse::reuse_graph_values;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+
+test("scratch candidates remain local as successive blocks shrink by different amounts") {
+    let w = Width::I64;
+    let blocks: Vec<Block> = Vec::new();
+    for i in 0..6 {
+        let b = Block::new([w, w]);
+        let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+        for _ in 0..(130 - 25 * i) {
+            sum = b.push(Node::Apply(Binary::Add, 1, 0));
+        }
+        let n = b.push(Node::Const(w, 257));
+        let value = b.push(Node::Apply(Binary::Sub, sum, n));
+        let again = b.push(Node::Apply(Binary::Sub, sum, n));
+        b.exit = if i == 5 {
+            Exit::Return(again)
+        } else {
+            Exit::Jump(new Edge(i + 1, [value, sum]))
+        };
+        blocks.push(b);
+    }
+    let g = new Graph(blocks, w);
+    let out = transform_graph(g, reuse_graph_values)?;
+    for i in 0..6 {
+        let b = out.blocks[i];
+        assert!(b.nodes.len() == 3);
+        assert!(b.nodes[0] == Node::Apply(Binary::Add, 0, 1));
+        assert!(b.nodes[1] == Node::Const(w, 257));
+        assert!(b.nodes[2] == Node::Apply(Binary::Sub, 2, 3));
+        if i == 5 {
+            assert!(b.exit == Exit::Return(4));
+        } else {
+            if let Exit::Jump(edge) = b.exit {
+                assert!(edge.target == i + 1 && edge.args.len() == 2);
+                assert!(edge.args[0] == 4 && edge.args[1] == 2);
+            } else {
+                assert!(false);
+            }
+        }
+    }
+    assert!(g.blocks[0].nodes.len() == 134);
+}
+
+test("literal equality requires matching widths and both full words") {
+    let f = Function::new(Vec::new(), Width::I128);
+    let literals: Vec<Node> = [
+        Node::Const(Width::I32, 1),
+        Node::Const(Width::I64, 1),
+        Node::Const(Width::I64, 65),
+        Node::Const(Width::I64, 0x4000000000000041),
+        Node::Const(Width::F64, 0x4000000000000041),
+        Node::WideConst(65, 0),
+        Node::WideConst(65, 0x4000000000000000),
+        Node::WideConst(0x4000000000000041, 0x4000000000000000),
+        Node::WideConst(0x4000000000000000, 0x4000000000000041),
+    ];
+    for literal in literals {
+        let _ = f.push(literal);
+        f.output = f.push(literal);
+    }
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes == literals && out.output == literals.len() - 1);
+}
+
+test("IDs separated by 64 stay distinct after rewriting despite overlapping literal hints") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let zero = f.push(Node::Const(w, 0));
+    let _ = f.push(Node::Const(w, 0));
+    // After removing the duplicate, the dynamic loads occupy IDs 2..67.
+    // ID 65 then shares the low six bits of the literal's ID.
+    let first = f.push(Node::Load(w, 0));
+    for _ in 0..62 {
+        let _ = f.push(Node::Load(w, 0));
+    }
+    let dynamic = f.push(Node::Load(w, 0));
+    let other = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::Apply(Binary::Add, first, 0));
+    let sum = f.push(Node::Apply(Binary::Add, other, 0));
+    let swapped = f.push(Node::Apply(Binary::Add, 0, other));
+    let _ = f.push(Node::Apply(Binary::Sub, dynamic, sum));
+    let diff = f.push(Node::Apply(Binary::Sub, swapped, dynamic));
+    f.output = f.push(Node::Apply(Binary::Add, diff, zero));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 70 && out.output == 70);
+    assert!(out.nodes[66] == Node::Apply(Binary::Add, 2, 0));
+    assert!(out.nodes[67] == Node::Apply(Binary::Add, 66, 0));
+    assert!(out.nodes[68] == Node::Apply(Binary::Sub, 65, 68));
+    assert!(out.nodes[69] == Node::Apply(Binary::Sub, 68, 65));
+}
+
+test("a call separates matching expressions but subsequent local reuse still works") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    for _ in 0..3 {
+        let _ = f.push(Node::Apply(Binary::Mul, 0, 1));
+        let product = f.push(Node::Apply(Binary::Mul, 1, 0));
+        f.output = f.push(Node::Direct("observe", [product], w));
+    }
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 6 && out.output == 7);
+    for i in 0..3 {
+        assert!(out.nodes[2 * i] == Node::Apply(Binary::Mul, 0, 1));
+        assert!(out.nodes[2 * i + 1] == Node::Direct("observe", [2 + 2 * i], w));
+    }
+}
+
+test("an all-ones key cannot match the empty slot or a different signed value") {
+    let w = Width::I64;
+    let f = Function::new(Vec::new(), w);
+    for n in [-1, -1, 65535, 65535] {
+        f.output = f.push(Node::Const(w, n));
+    }
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 2 && out.output == 1);
+    assert!(out.nodes[0] == Node::Const(w, -1));
+    assert!(out.nodes[1] == Node::Const(w, 65535));
+}

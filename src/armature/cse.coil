@@ -26,33 +26,10 @@ fn commutes(Binary op) -> bool {
            op == Binary::MulHighS;
 }
 
-fn same(Node a, Node b) -> bool {
-    if a == b {
-        return true;
-    }
-    if let Node::Apply(op, x, y) = a {
-        if let Node::Apply(other, p, q) = b {
-            return op == other && x == q && y == p && commutes(op);
-        }
-    }
-    return false;
-}
-
-// A symmetric key finds reversed operands without changing the order
-// chosen by the frontend for instruction selection.
+// Binary operations and scalar literals are handled inline in rewrite.
 fn key(Node node) -> int {
     return match node {
-        // Bit 6 marks possible identity operands. Every supported
-        // integer width has at least five shift-count bits. A literal
-        // with any other low pattern cannot be zero, one, all ones
-        // or a multiple of its width.
-        Node::Const(_, n) => if (n & 31) <= 1 || (n & 31) == 31 {
-            (n & 63) | 64
-        } else {
-            n & 63
-        },
         Node::WideConst(lo, hi) => ((lo ^ hi) & 63) | 64,
-        Node::Apply(_, x, y) => ((x ^ y) * 7 + (x & y)) & 63,
         Node::Unary(op, x) => if op == Unary::Sqrt {
             -1
         } else {
@@ -219,106 +196,152 @@ fn scratch() -> Candidates {
     return new Candidates(table);
 }
 
-fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
-    if b.nodes.len() == 0 {
-        return None;
+// A lone operation has no local producer to reuse. Only an
+// idempotent bitwise operation can forward a parameter by itself.
+fn can_rewrite(Vec<Node> nodes) -> bool {
+    if nodes.len() == 1 {
+        if let Node::Apply(op, x, y) = nodes[0] {
+            return x == y && (op == Binary::And || op == Binary::Or);
+        }
+        return false;
     }
+    return nodes.len() > 1;
+}
+
+fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
     let params = b.params.len();
     let start = params;
     // A single bit per ID modulo 64 avoids inspecting operand nodes in
     // arithmetic chains. Collisions only trigger an exact literal check.
     let literals = 0;
     let ids: Vec<int> = Vec::new();
-    let out = new Block(b.params, Vec::new(), Exit::Unset);
+    let nodes = b.nodes;
     for i in 0..b.nodes.len() {
         let id = params + i;
         let node = b.nodes[i];
-        if ids.len() != 0 {
-            node = remap_node(node, ids);
-            id = params + out.nodes.len();
+        let changed = ids.len() != 0;
+        if changed {
+            id = params + nodes.len();
         }
-        let slot = key(node);
-        if slot == -2 {
-            // Don't introduce a new live range across a call.
-            start = id + 1;
-            literals = 0;
-        } else if slot >= 0 {
-            if slot >= 64 {
+        let slot = -1;
+        let replacement = -1;
+        if let Node::Apply(op, a, c) = node {
+            // Remap operands directly. Construct a new node only on a miss.
+            if changed {
+                a = ids[a];
+                c = ids[c];
+            }
+            if a == c && (op == Binary::And || op == Binary::Or) {
+                replacement = a;
+            } else if literals != 0 && (literals & ((1 << (a & 63)) | (1 << (c & 63)))) != 0 {
+                replacement = identity(nodes, params, start, op, a, c);
+            }
+            if replacement < 0 && op == Binary::Or {
+                replacement = reassembled(nodes, params, start, a, c);
+            }
+            if replacement < 0 {
+                // Use the same slot for either operand order.
+                slot = ((a ^ c) * 7 + (a & c)) & 63;
+                let previous = table.slots[slot] - base;
+                if previous >= start {
+                    if let Node::Apply(kind, p, q) = nodes[previous - params] {
+                        if ((a == p && c == q) || (a == q && c == p && commutes(op))) && kind == op {
+                            replacement = previous;
+                        }
+                    }
+                }
+            }
+            if changed && replacement < 0 {
+                node = Node::Apply(op, a, c);
+            }
+        } else if let Node::Const(w, n) = node {
+            // Only zero, one, all ones or multiples of the operand
+            // width can be identities. Check the low five bits first.
+            if (n & 31) <= 1 || (n & 31) == 31 {
                 literals = literals | (1 << (id & 63));
-                slot = slot & 63;
             }
+            slot = n & 63;
             let previous = table.slots[slot] - base;
-            let nodes = if ids.len() == 0 {
-                b.nodes
-            } else {
-                out.nodes
-            };
-            // Project directly from a local constructor. Unlike a table
-            // hit, the selected field may itself be a parameter. Do not
-            // extend its lifetime across a call to recover the field.
-            let replacement = -1;
-            if let Node::Convert(kind, x) = node {
-                replacement = original_bits(nodes, params, start, kind, x);
-            } else if let Node::Apply(op, a, b) = node {
-                if a == b && (op == Binary::And || op == Binary::Or) {
-                    replacement = a;
-                } else if literals != 0 && (literals & ((1 << (a & 63)) | (1 << (b & 63)))) != 0 {
-                    replacement = identity(nodes, params, start, op, a, b);
-                }
-                if replacement < 0 && op == Binary::Or {
-                    replacement = reassembled(nodes, params, start, a, b);
-                }
-            } else if let Node::Unary(op, x) = node {
-                replacement = repeated_unary(nodes, params, start, op, x);
-            } else if let Node::Word(pair, index) = node {
-                if pair >= start {
-                    replacement = match nodes[pair - params] {
-                        Node::Words(x, y) => if index == 0 {
-                            x
-                        } else {
-                            y
-                        },
-                        Node::Join(x, y) => if index == 0 {
-                            x
-                        } else {
-                            y
-                        },
-                        default => -1,
-                    };
-                }
-            }
-            if replacement < 0 && previous >= start && same(nodes[previous - params], node) {
-                replacement = previous;
-            }
-            if replacement >= 0 {
-                // Only allocate the map and copy the prefix on the first hit.
-                if ids.len() == 0 {
-                    ids = Vec::with_capacity(params + b.nodes.len());
-                    out.nodes = Vec::with_capacity(b.nodes.len() - 1);
-                    for p in 0..id {
-                        ids.push(p);
-                    }
-                    for j in 0..i {
-                        out.nodes.push(b.nodes[j]);
+            if previous >= start {
+                if let Node::Const(t, v) = nodes[previous - params] {
+                    if v == n && t == w {
+                        replacement = previous;
                     }
                 }
-                ids.push(replacement);
-                continue;
             }
+        } else {
+            if changed {
+                node = remap_node(node, ids);
+            }
+            slot = key(node);
+            if slot == -2 {
+                start = id + 1;
+                literals = 0;
+            } else if slot >= 0 {
+                if slot >= 64 {
+                    literals = literals | (1 << (id & 63));
+                    slot = slot & 63;
+                }
+                if let Node::Convert(kind, x) = node {
+                    replacement = original_bits(nodes, params, start, kind, x);
+                } else if let Node::Unary(op, x) = node {
+                    replacement = repeated_unary(nodes, params, start, op, x);
+                } else if let Node::Word(pair, index) = node {
+                    if pair >= start {
+                        replacement = match nodes[pair - params] {
+                            Node::Words(x, y) => if index == 0 {
+                                x
+                            } else {
+                                y
+                            },
+                            Node::Join(x, y) => if index == 0 {
+                                x
+                            } else {
+                                y
+                            },
+                            default => -1,
+                        };
+                    }
+                }
+                let previous = table.slots[slot] - base;
+                if replacement < 0 && previous >= start && nodes[previous - params] == node {
+                    replacement = previous;
+                }
+            }
+        }
+        if replacement >= 0 {
+            // Only allocate the map and copy the prefix on the first hit.
+            if ids.len() == 0 {
+                ids = Vec::with_capacity(params + b.nodes.len());
+                nodes = Vec::with_capacity(b.nodes.len() - 1);
+                for p in 0..id {
+                    ids.push(p);
+                }
+                for j in 0..i {
+                    nodes.push(b.nodes[j]);
+                }
+            }
+            ids.push(replacement);
+            continue;
+        }
+        if slot >= 0 {
             table.slots[slot] = base + id;
         }
         if ids.len() != 0 {
-            ids.push(out.push(node));
+            ids.push(id);
+            nodes.push(node);
         }
     }
     if ids.len() == 0 {
         return None;
     }
-    out.exit = remap_exit(b.exit, ids);
-    return Some(out);
+    return Some(new Block(b.params, nodes, remap_exit(b.exit, ids)));
 }
 
 fn reuse_values(Function f) -> Function {
+    if !can_rewrite(f.nodes) {
+        return f;
+    }
     if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), scratch(), 0) {
         if let Exit::Return(id) = b.exit {
             return new Function(f.params, f.result, b.nodes, id);
@@ -332,6 +355,9 @@ fn reuse_graph_values(Graph g) -> Graph {
     let table = scratch();
     let base = 0;
     for i in 0..g.blocks.len() {
+        if !can_rewrite(g.blocks[i].nodes) {
+            continue;
+        }
         if let Some(b) = rewrite(g.blocks[i], table, base) {
             g.blocks[i] = b;
         }

@@ -913,7 +913,10 @@ A 64-entry table bounds lookup storage for the whole graph. Collisions
 can evict a candidate, so the pass may leave some duplicates. It builds
 an ID map only for blocks where it finds a match. A 64-bit mask tracks
 possible literal operands. A mask hit still requires a check of the
-actual value and width.
+actual value and width. Binary operations remap their two operands
+before lookup so a successful match needs no temporary instruction.
+Single-node blocks skip lookup unless the operation can forward a
+parameter directly (`x & x` or `x | x`).
 
 Run `scripts/check-identities.sh --cross` on Linux with Clang, LLD,
 binutils and QEMU to compare the [four example functions](../testing/identities.coil)
@@ -927,6 +930,42 @@ metadata. These examples deliberately contain long chains of identities.
 | x86-64 | 843 | 254 |
 | AArch64 | 856 | 316 |
 | RV64 | 1,696 | 348 |
+
+### Measure the cost of local value reuse
+
+Run the [benchmark](../scripts/bench-reuse.py) from a checkout with Python
+3.8 or newer. Set `COIL` and `COIL_STDLIB` if the compiler and standard
+library are outside `.tools/coil` and `../coil-stdlib/src`. The optional
+baseline needs Git and tar. Choose a trusted revision with compatible IR
+and pass APIs, since the script builds and runs that revision locally.
+
+```sh
+scripts/bench-reuse.py --release --baseline 7666ad0 --samples 9 --nodes 65536
+```
+
+The [driver](../benchmarks/reuse.coil) checks the transformed nodes,
+return value and graph edges before timing the raw passes. The node budget
+is a minimum per workload per sample for each pass. Graphs repeat the same
+block eight times, or 256 times for the single-add case. The script alternates
+the order of the two builds between samples and prints the median and median
+absolute deviation in nanoseconds per input node, plus input and retained
+nodes per block. Use `--baseline 15a4e5b` to compare against the version
+before identity simplification. That version retains the entire identity
+chain, so compare output counts as well as time.
+
+One run of the command above pinned to a single logical CPU on an AMD
+EPYC 9V74 (Linux x86-64, Coil 0.1.0, call folding off) produced these
+medians. Both builds retained the same nodes. The numbers isolate pass
+cost and exclude verification and machine code generation. Expect
+variation on shared hosts, especially for the smallest functions.
+
+| Workload | Function 7666ad0 | Function optimized | Graph 7666ad0 | Graph optimized |
+| --- | ---: | ---: | ---: | ---: |
+| Single add | 1078 | 45 | 587 | 26 |
+| Add parameter | 130 | 58 | 97 | 62 |
+| Add successive literals | 92 | 64 | 104 | 68 |
+| Add zero | 326 | 255 | 297 | 187 |
+| Commuted duplicates | 229 | 95 | 233 | 109 |
 
 ## Validate and optimize
 

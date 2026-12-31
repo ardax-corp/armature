@@ -1,0 +1,139 @@
+// Time only the local reuse pass. The checked transform both warms the pass
+// and verifies the output before any measurements.
+use armature::cse::reuse_values;
+use armature::cse::reuse_graph_values;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use clock::mono_nanos;
+use conv::parse_int;
+use env::args;
+use io::sync::println;
+
+fn chain(string kind, bool simplified) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let x = 0;
+    let n = if kind == "tiny" {
+        1
+    } else {
+        256
+    };
+    let zero = if kind == "identity" {
+        f.push(Node::Const(w, 0))
+    } else {
+        -1
+    };
+    for i in 0..n {
+        if kind == "identity" {
+            if !simplified {
+                x = f.push(Node::Apply(Binary::Add, x, zero));
+            }
+        } else if kind == "duplicate" {
+            let a = f.push(Node::Apply(Binary::Add, x, 1));
+            let b = if simplified {
+                a
+            } else {
+                f.push(Node::Apply(Binary::Add, 1, x))
+            };
+            x = f.push(Node::Apply(Binary::Add, a, b));
+        } else {
+            let y = if kind == "literal" {
+                f.push(Node::Const(w, i + 2))
+            } else {
+                1
+            };
+            x = f.push(Node::Apply(Binary::Add, x, y));
+        }
+    }
+    f.output = x;
+    return f;
+}
+
+fn blocks(Function f, int count) -> Graph {
+    let body: Vec<Block> = Vec::new();
+    for i in 0..count {
+        let exit = if i + 1 == count {
+            Exit::Return(f.output)
+        } else {
+            Exit::Jump(new Edge(i + 1, [f.output, 1]))
+        };
+        body.push(new Block(f.params, f.nodes, exit));
+    }
+    return new Graph(body, f.result);
+}
+
+fn bench(string kind, int budget) -> Result<unit, Error> {
+    let f = chain(kind, false);
+    let expected = chain(kind, true);
+    let check = transform(f, reuse_values)?;
+    // A baseline may predate the identity rule.
+    if kind == "identity" && check.nodes == f.nodes {
+        expected = f;
+    }
+    if check.nodes != expected.nodes || check.output != expected.output {
+        raise Error::BadBody;
+    }
+    let count = if kind == "tiny" {
+        256
+    } else {
+        8
+    };
+    let g = blocks(f, count);
+    let verified = transform_graph(g, reuse_graph_values)?;
+    let carry: Vec<int> = [expected.output, 1];
+    for i in 0..count {
+        let block = verified.blocks[i];
+        if block.nodes != expected.nodes {
+            raise Error::BadBody;
+        }
+        if let Exit::Jump(edge) = block.exit {
+            if edge.target != i + 1 || edge.args != carry {
+                raise Error::BadBody;
+            }
+        } else if i != count - 1 || block.exit != Exit::Return(expected.output) {
+            raise Error::BadBody;
+        }
+    }
+
+    let batch = f.nodes.len() * count;
+    let rounds = (budget + batch - 1) / batch;
+    let checksum = 0;
+    let start = mono_nanos();
+    for _ in 0..(rounds * count) {
+        checksum += reuse_values(f).nodes.len();
+    }
+    let middle = mono_nanos();
+    for _ in 0..rounds {
+        // Keep the original blocks shared, including on the first rewrite.
+        let result = reuse_graph_values(new Graph(g.blocks, g.result));
+        checksum += result.blocks[count - 1].nodes.len();
+    }
+    let end = mono_nanos();
+    if checksum != expected.nodes.len() * rounds * (count + 1) {
+        raise Error::BadBody;
+    }
+    let _ = println(
+        kind + " " + f.nodes.len().show() + " " + expected.nodes.len().show() + " " +
+        (batch * rounds).show() + " " + (middle - start).show() + " " + (end - middle).show(),
+    );
+    return Ok(());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let budget = parse_int(argv[1])?;
+    for kind in ["tiny", "dynamic", "literal", "identity", "duplicate"] {
+        if bench(kind, budget).is_err() {
+            raise "unexpected reuse result for " + kind;
+        }
+    }
+}
