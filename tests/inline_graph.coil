@@ -1,4 +1,10 @@
 use armature::dwarf::encode_jit_inline;
+use armature::dwarf::Scalar;
+use armature::dwarf::Location;
+use armature::inline_debug::Stop;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use tests::matches;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -291,6 +297,28 @@ test("long branch replay replaces rather than appends the inline block offsets")
         }
     }
     assert!(tail);
+
+    // The retry changes the PC of a stop after the long gap. Check both
+    // the line table and the actual RV64 NOP at the final address.
+    let stopped = watched(
+        new Graph([entry, gap, other], w),
+        positions,
+        [new Stop(2, 1, [new Watch(0, "x", Scalar::I32)])],
+    )?;
+    let replay = compile(TargetSpec::parse("riscv64")?, expand(caller, "large", stopped)?)?;
+    let ranges = replay.scopes(0);
+    assert!(ranges.len() == 1);
+    let pc = ranges[0].start;
+    assert!(pc > 4096 && ranges[0].end == pc + 4);
+    let bytes = replay.artifact.bytes;
+    assert!(bytes[pc] == 0x13 && bytes[pc + 1] == 0 && bytes[pc + 2] == 0 && bytes[pc + 3] == 0);
+    let found = false;
+    for row in replay.rows(0) {
+        if row.offset == pc {
+            found = row.path == "b" && row.line == 4;
+        }
+    }
+    assert!(found);
 }
 
 test("changing reachability cannot reindex an attached source table") {
@@ -309,4 +337,71 @@ test("changing reachability cannot reindex an attached source table") {
     ret.exit = Exit::Return(0);
     let body = mapped(new Graph([ret], w), [p])?;
     assert!(expand(caller, "leaf", body).is_err());
+}
+
+test("an inlined branch predicate has a register at its terminator stop") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(b.push(Node::Direct("min", [0, 1], w)));
+    let p = new Source("caller", 3, 1);
+    let caller = mapped(new Graph([b], w), [p, p])?;
+    let entry = Block::new([w, w]);
+    let cond = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(cond, new Edge(1, [0]), new Edge(2, [1]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w]);
+    no.exit = Exit::Return(0);
+    let q = new Source("min", 1, 1);
+    let callee = watched(
+        new Graph([entry, yes, no], w),
+        [q, q, q, q],
+        [new Stop(0, cond + 1, [new Watch(cond, "less", Scalar::I32)])],
+    )?;
+    let joined = expand(caller, "min", callee)?;
+    for arch in profiles() {
+        let out = compile(TargetSpec::parse(arch)?, joined)?;
+        let site = out.sites(3)[0];
+        let scope = out.scopes(3)[0];
+        assert!(site.start < scope.start && scope.end <= site.end);
+        assert!(matches!(Location::Register(_), scope.variables[0].location));
+    }
+}
+
+test("floating watches distinguish call results from live-through arguments after expansion") {
+    for (w, kind) in [(Width::F32, Scalar::F32), (Width::F64, Scalar::F64)] {
+        let b = Block::new([w]);
+        let result = b.push(Node::Direct("square", [0], w));
+        let total = b.push(Node::Float(FloatOp::Add, result, 0));
+        b.exit = Exit::Return(total);
+        let p = new Source("caller", 1, 2);
+        let stop = new Stop(
+            0,
+            total,
+            [new Watch(result, "square", kind), new Watch(0, "arg", kind)],
+        );
+        let caller = watched(new Graph([b], w), [p, p, p], [stop])?;
+        let c = Block::new([w]);
+        c.exit = Exit::Return(c.push(Node::Float(FloatOp::Mul, 0, 0)));
+        let q = new Source("square", 1, 2);
+        let callee = watched(
+            new Graph([c], w),
+            [q, q],
+            [new Stop(0, 1, [new Watch(0, "x", kind)])],
+        )?;
+        let joined = expand(caller, "square", callee)?;
+        for arch in profiles() {
+            let out = compile(TargetSpec::parse(arch)?, joined)?;
+            let scopes = out.scopes(2);
+            let site = out.sites(2)[0];
+            assert!(
+                scopes.len() == 2 && scopes[0].start >= site.start && scopes[0].end <= site.end,
+            );
+            assert!(scopes[1].start >= site.end);
+            let vars = scopes[1].variables;
+            assert!(vars.len() == 2 && vars[0].kind == kind && vars[1].kind == kind);
+            assert!(matches!(Location::Register(_), vars[0].location));
+            assert!(vars[0].location != vars[1].location);
+        }
+    }
 }

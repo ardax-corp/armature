@@ -761,7 +761,7 @@ The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
 ## Inspect inline calls
 
 Use [source-aware graph inlining](blocks.md#preserve-source-locations-through-inlining)
-to generate the tables automatically. For custom transformations, follow
+to generate the tables automatically, including [selected variable watches](blocks.md#watch-variables-through-inlining). For custom transformations, follow
 the steps below.
 
 When an optimizer places a callee's instructions inside its caller, GDB

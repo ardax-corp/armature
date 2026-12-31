@@ -1,13 +1,22 @@
 // Side tables use node ordinals, independent of SSA value numbering.
 // The normal graph and inliner carry no per-node debugging fields.
 use armature::Artifact;
-use armature::Code;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::inspect::Watch;
+use armature::inspect::locate;
+use armature::inspect::check_watches;
+use armature::passes::live_until;
+use armature::graph::exit_inputs;
+use armature::fp::SOURCE_ONLY;
+use collections::map::HashMap;
 use armature::dwarf::Line;
 use armature::dwarf::InlineSite;
 use armature::graph::Graph;
 use armature::graph::validate_graph;
 use armature::inlining::Expansions;
-use armature::inlining::inline_recorded;
+use armature::inlining::inline_values;
+use armature::inlining::ValueMap;
 use armature::inspect_target::Profile;
 use armature::inspect::checked_types;
 use armature::inspect::graph_profile;
@@ -16,9 +25,10 @@ use armature::reachability::reachable_ids;
 use armature::reachability::retain_reachable;
 use armature::fp::Markers;
 use armature::scalar_graph::GraphMarkers;
-use armature::scalar_graph::emit_mapped_graph;
+use armature::scalar_graph::emit_mapped_mode;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectFormat;
+use armature::ir::Error;
 use armature::ir::Width;
 use armature::ir::buffer_result;
 use text::Searchable;
@@ -37,16 +47,57 @@ class Expansion {
     pub call: Source,
 }
 
+/// A marker before a node or exit. Both before and the watched IDs
+/// include the block parameters, as returned by Block.push.
+class Stop {
+    pub block: int,
+    pub before: int,
+    pub values: Vec<Watch>,
+}
+
 class Mapped {
     pub graph: Graph,
     pub positions: Vec<Vec<Source>>,
     pub spans: Vec<Expansion>,
+    pub stops: Vec<Stop>,
 }
 
 /// Supply each block's nodes followed by its exit, in graph order.
 /// Remove unreachable blocks and their source positions together.
 fn mapped(Graph g, Vec<Source> positions) -> Result<Mapped, string> {
-    if validate_graph(g).is_err() {
+    return watched(g, positions, Vec::new());
+}
+
+fn validate_stops(Graph g, Vec<Stop> stops, Vec<Vec<Width>> types) -> Result<(), string> {
+    let cursor = 0;
+    while cursor < stops.len() {
+        let i = stops[cursor].block;
+        if i < 0 || i >= g.blocks.len() || (cursor > 0 && i <= stops[cursor - 1].block) {
+            raise "invalid or unordered watch block";
+        }
+        let b = g.blocks[i];
+        let last = live_until(b.params.len(), b.nodes, exit_inputs(b.exit));
+        let names: HashMap<string, int> = HashMap::new();
+        let previous = b.params.len() - 1;
+        while cursor < stops.len() && stops[cursor].block == i {
+            let stop = stops[cursor];
+            if stop.before <= previous || stop.before > types[i].len() || stop.values.len() == 0 {
+                raise "invalid or unordered watch stop";
+            }
+            check_watches(stop.values, stop.before, stop.before, types[i], last, names)?;
+            previous = stop.before;
+            cursor += 1;
+        }
+    }
+    return Ok(());
+}
+
+/// Attach sparse watches using the original block and value IDs. Validate
+/// before pruning so unreachable code cannot hide malformed requests.
+fn watched(Graph g, Vec<Source> positions, Vec<Stop> stops) -> Result<Mapped, string> {
+    if stops.len() > 0 {
+        validate_stops(g, stops, checked_types(g)?)?;
+    } else if validate_graph(g).is_err() {
         raise "invalid source graph";
     }
     let (ids, count) = reachable_ids(g);
@@ -84,7 +135,14 @@ fn mapped(Graph g, Vec<Source> positions) -> Result<Mapped, string> {
     if cursor != positions.len() {
         raise "extra graph source positions";
     }
-    return Ok(new Mapped(retain_reachable(g, ids, count), sources, []));
+    let live: Vec<Stop> = Vec::with_capacity(stops.len());
+    for stop in stops {
+        let block = ids[stop.block];
+        if block >= 0 {
+            live.push(new Stop(block, stop.before, stop.values));
+        }
+    }
+    return Ok(new Mapped(retain_reachable(g, ids, count), sources, [], live));
 }
 
 fn check_layout(Mapped input) -> Result<(), string> {
@@ -104,6 +162,82 @@ fn check_layout(Mapped input) -> Result<(), string> {
     return Ok(());
 }
 
+fn queries(Mapped input) -> Result<Vec<(int, int, int)>, string> {
+    // The inliner checks numeric IDs against its verified graph. Defer
+    // physical availability checks to compilation of the final layout.
+    let result: Vec<(int, int, int)> = Vec::with_capacity(input.stops.len());
+    for stop in input.stops {
+        if stop.values.len() == 0 {
+            raise "empty inline watch group";
+        }
+        for value in stop.values {
+            result.push((stop.block, stop.before, value.id));
+        }
+    }
+    return Ok(result);
+}
+
+// Interleave the original watch groups in expansion order. The inliner
+// only sees numeric queries, independent of source names and DWARF types.
+fn remap_stops(
+    Mapped caller,
+    Mapped body,
+    Vec<(int, int)> calls,
+    ValueMap values,
+) -> Result<Vec<Stop>, string> {
+    let ordered: Vec<Stop> = Vec::with_capacity(
+        caller.stops.len() + calls.len() * body.stops.len(),
+    );
+    let cursor = 0;
+    for (block, node) in calls {
+        let before = caller.graph.blocks[block].params.len() + node;
+        while cursor < caller.stops.len() {
+            let p = caller.stops[cursor];
+            if p.block > block || (p.block == block && p.before > before) {
+                break;
+            }
+            ordered.push(p);
+            cursor += 1;
+        }
+        for stop in body.stops {
+            ordered.push(stop);
+        }
+    }
+    for i in cursor..caller.stops.len() {
+        ordered.push(caller.stops[i]);
+    }
+
+    let stops: Vec<Stop> = Vec::with_capacity(ordered.len());
+    for i in 0..values.result.len() {
+        let row = values.result[i];
+        let j = 0;
+        while j < row.len() {
+            if stops.len() >= ordered.len() {
+                raise "extra mapped watch";
+            }
+            let group = ordered[stops.len()].values;
+            if group.len() > row.len() - j {
+                raise "incomplete mapped watch group";
+            }
+            let (before, _) = row[j];
+            let watches: Vec<Watch> = Vec::with_capacity(group.len());
+            for v in group {
+                let (at, id) = row[j];
+                if at != before {
+                    raise "split mapped watch group";
+                }
+                watches.push(new Watch(id, v.name, v.kind));
+                j += 1;
+            }
+            stops.push(new Stop(i, before, watches));
+        }
+    }
+    if ordered.len() != stops.len() {
+        raise "missing mapped watch";
+    }
+    return Ok(stops);
+}
+
 /// Expand all direct calls to one fixed definition. Both inputs can
 /// already contain inline history. A call splits its block before the
 /// inserted body and adds a continuation after it.
@@ -114,8 +248,18 @@ fn expand(Mapped caller, string name, Mapped body) -> Result<Mapped, string> {
     check_layout(caller)?;
     check_layout(body)?;
     let trace = new Expansions(Vec::new());
-    let graph = match inline_recorded(caller.graph, name, body.graph, Some(trace)) {
+    let values: Option<ValueMap> = None;
+    if caller.stops.len() > 0 || body.stops.len() > 0 {
+        values = Some(new ValueMap(queries(caller)?, queries(body)?, Vec::new()));
+    }
+    let graph = match inline_values(caller.graph, name, body.graph, Some(trace), values) {
         Ok(g) => g,
+        Err(Error::Unsupported(reason)) => {
+            raise "cannot inline " + name + " (" + reason + ")";
+        },
+        Err(Error::SignatureMismatch(_)) => {
+            raise "incompatible inline signature for " + name;
+        },
         Err(_) => {
             raise "cannot inline " + name;
         },
@@ -187,7 +331,11 @@ fn expand(Mapped caller, string name, Mapped body) -> Result<Mapped, string> {
         }
         rows.push(row);
     }
-    let result = new Mapped(graph, rows, spans);
+    let stops: Vec<Stop> = Vec::new();
+    if let Some(mapping) = values {
+        stops = remap_stops(caller, body, calls, mapping)?;
+    }
+    let result = new Mapped(graph, rows, spans, stops);
     check_layout(result)?;
     return Ok(result);
 }
@@ -196,6 +344,7 @@ class Output {
     pub artifact: Artifact,
     lines: Vec<Line>,
     calls: Vec<InlineSite>,
+    locals: Vec<Scope>,
 }
 
 impl Output {
@@ -207,6 +356,14 @@ impl Output {
         return rows;
     }
 
+    pub fn scopes(int id) -> Vec<Scope> {
+        let result: Vec<Scope> = Vec::with_capacity(self.locals.len());
+        for s in self.locals {
+            result.push(new Scope(id, s.start, s.end, s.variables));
+        }
+        return result;
+    }
+
     pub fn sites(int id) -> Vec<InlineSite> {
         let sites: Vec<InlineSite> = Vec::with_capacity(self.calls.len());
         for p in self.calls {
@@ -215,9 +372,6 @@ impl Output {
         return sites;
     }
 }
-
-// Observe the code cursor without inserting an instruction.
-fn observe(Code code) {}
 
 /// Resolve source positions after branch relaxation. A folded node has
 /// no address of its own and yields to the next emitting node.
@@ -237,6 +391,9 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         raise "inline debugging requires a scalar result";
     }
     let types = checked_types(g)?;
+    let stops = input.stops;
+    validate_stops(g, stops, types)?;
+    let cursor = 0;
     let blocks: Vec<Option<Markers>> = Vec::with_capacity(g.blocks.len());
     for b in g.blocks {
         let i = blocks.len();
@@ -246,6 +403,12 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         let bounds: Vec<(int, int)> = Vec::new();
         let positions = input.positions[i];
         for j in 0..positions.len() {
+            let id = b.params.len() + j;
+            if cursor < stops.len() && stops[cursor].block == i && stops[cursor].before == id {
+                bounds.push((id, id));
+                cursor += 1;
+                continue;
+            }
             if j > 0 {
                 let a = positions[j - 1];
                 let b = positions[j];
@@ -253,14 +416,13 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
                     continue;
                 }
             }
-            let id = b.params.len() + j;
-            bounds.push((id, id));
+            bounds.push((id, SOURCE_ONLY));
         }
-        blocks.push(Some(new Markers(bounds, observe, Vec::with_capacity(bounds.len()), [])));
+        blocks.push(Some(new Markers(bounds, target.marker, Vec::with_capacity(bounds.len()), [])));
     }
     let offsets: Vec<int> = Vec::with_capacity(blocks.len() + 1);
     let trace = new GraphMarkers(blocks, Vec::new());
-    let artifact = match emit_mapped_graph(
+    let artifact = match emit_mapped_mode(
         target.machine,
         target.scalar,
         g,
@@ -269,6 +431,7 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         None,
         Some(trace),
         offsets,
+        stops.len() > 0,
     ) {
         Ok(a) => a,
         Err(_) => {
@@ -279,6 +442,8 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         raise "missing block boundaries";
     }
     let lines: Vec<Line> = Vec::new();
+    let scopes: Vec<Scope> = Vec::with_capacity(stops.len());
+    cursor = 0;
     for i in 0..blocks.len() {
         if let Some(marks) = blocks[i] {
             if marks.ranges.len() != marks.bounds.len() {
@@ -295,7 +460,20 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
                         continue;
                     }
                 }
-                let (id, _) = marks.bounds[j];
+                let (id, until) = marks.bounds[j];
+                if until != SOURCE_ONLY {
+                    let (_, end) = marks.ranges[j];
+                    if end <= pc || end > offsets[i + 1] {
+                        raise "invalid inline watch marker";
+                    }
+                    let variables: Vec<Variable> = Vec::new();
+                    for v in stops[cursor].values {
+                        let location = locate(target, g.blocks[i], trace.plans[i], v)?;
+                        variables.push(new Variable(v.name, v.kind, location));
+                    }
+                    scopes.push(new Scope(0, pc, end, variables));
+                    cursor += 1;
+                }
                 let p = input.positions[i][id - g.blocks[i].params.len()];
                 lines.push(new Line(0, pc, p.path, p.line, p.column));
             }
@@ -311,5 +489,8 @@ fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
         let p = span.call;
         sites.push(new InlineSite(0, start, end, span.name, p.path, p.line, p.column));
     }
-    return Ok(new Output(artifact, lines, sites));
+    if cursor != stops.len() {
+        raise "missing inline watch marker";
+    }
+    return Ok(new Output(artifact, lines, sites, scopes));
 }

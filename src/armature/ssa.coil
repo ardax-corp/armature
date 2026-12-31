@@ -388,12 +388,29 @@ fn scheduled_graph(Procedure p) -> Result<Graph, Error> {
 }
 
 fn adapt(Procedure p, bool scheduled) -> Result<Graph, Error> {
-    if p.blocks.len() == 1 {
+    return adapt_rows(p, scheduled, Vec::new());
+}
+
+/// Resolve sparse (block-local position, procedure-global value) queries
+/// against the same IDs used to rewrite each block. Watches are observers:
+/// they never add live-ins, edge arguments, or synthetic uses.
+fn localize_values(Procedure p, Vec<Vec<(int, int)>> rows) -> Result<Graph, Error> {
+    if rows.len() != p.blocks.len() {
+        raise Error::Unsupported("stale inline watch blocks");
+    }
+    return adapt_rows(p, false, rows);
+}
+
+fn adapt_rows(Procedure p, bool scheduled, Vec<Vec<(int, int)>> rows) -> Result<Graph, Error> {
+    if p.blocks.len() == 1 && rows.len() == 0 {
         let single = new Graph(p.blocks, p.result);
         validate_graph(single)?;
         return Ok(single);
     }
     let facts = analyze(p)?;
+    if rows.len() > 0 && (scheduled || facts.flow.order.len() != p.blocks.len()) {
+        raise Error::Unsupported("inline watches require reachable blocks in input order");
+    }
     let extras = facts.live_inputs();
     let ids = filled(facts.owner.len(), -1);
     let blocks: Vec<Block> = Vec::with_capacity(p.blocks.len());
@@ -424,6 +441,31 @@ fn adapt(Procedure p, bool scheduled) -> Result<Graph, Error> {
             ids[next] = local;
             next = next + 1;
             local = local + 1;
+        }
+        if rows.len() > 0 {
+            for i in 0..rows[index].len() {
+                let (before, value) = rows[index][i];
+                if before < b.params.len() ||
+                   before > b.params.len() + b.nodes.len() ||
+                   value < 0 ||
+                   value >= ids.len() {
+                    raise Error::Unsupported("invalid SSA watch");
+                }
+                let id = ids[value];
+                // The scratch map still contains IDs from earlier blocks.
+                // A nonlocal value must name this block's exact live-in.
+                if facts.owner[value] != index {
+                    let slot = id - b.params.len();
+                    if slot < 0 || slot >= extras[index].len() || extras[index][slot] != value {
+                        raise Error::Unsupported("watched value lost during inlining");
+                    }
+                }
+                let position = before + extras[index].len();
+                if id < 0 || id >= position {
+                    raise Error::Unsupported("watched value unavailable at this position");
+                }
+                rows[index][i] = (position, id);
+            }
         }
         blocks.push(rewrite(b, params, ids, extras));
     }

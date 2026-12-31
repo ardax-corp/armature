@@ -27,7 +27,7 @@ through instructions, request [statement ranges](docs/modules.md#step-through-a-
 or [track saved values across calls](docs/modules.md#step-over-a-call).
 On Linux, inspect [suspended callers](docs/modules.md#inspect-a-suspended-caller)
 in linked programs and [live JIT images](docs/jit.md#inspect-suspended-jit-callers).
-[Preserve source locations through inlining](docs/blocks.md#preserve-source-locations-through-inlining)
+Preserve [source locations](docs/blocks.md#preserve-source-locations-through-inlining) and [watched variables](docs/blocks.md#watch-variables-through-inlining) through inlining
 or [describe inlined calls](docs/modules.md#inspect-inline-calls) for a custom optimizer.
 For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking),
 [macOS compact unwind](docs/modules.md#macos-compact-unwind) and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).

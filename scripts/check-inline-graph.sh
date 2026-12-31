@@ -25,22 +25,26 @@ if [[ ${1:-} == --cross ]]; then
     targets+=(aarch64 riscv64 x86_64-macos aarch64-macos)
 fi
 dwarf=${LLVM_DWARFDUMP:-llvm-dwarfdump}
-for arch in "${targets[@]}"; do
-    obj="$work/$arch.o"
-    "$work/emit" "$arch" > "$obj"
-    # LLVM reports childless DIEs with DW_CHILDREN_yes only as a warning.
-    "$dwarf" --verify "$obj" 2>&1 | tee "$work/verify"
-    if grep -q 'DW_CHILDREN_yes.*no children' "$work/verify"; then exit 1; fi
-    "$dwarf" --debug-info --debug-line "$obj" > "$work/$arch.meta"
-    # No external callee definitions are provided at link time.
-    case "$arch" in
-        x86_64)
-            cc -O0 -g "$work/host.c" "$obj" -o "$work/native"
-            "$work/native" ;;
-        aarch64|riscv64)
-            "$arch-linux-gnu-gcc" -O2 -static "$work/host.c" "$obj" -o "$work/$arch"
-            "qemu-$arch" "$work/$arch" ;;
-    esac
+for mode in lines watched; do
+    options=()
+    if [[ $mode == lines ]]; then options+=(--lines-only); fi
+    for arch in "${targets[@]}"; do
+        obj="$work/$arch-$mode.o"
+        "$work/emit" "$arch" "${options[@]}" > "$obj"
+        # LLVM reports childless DIEs with DW_CHILDREN_yes only as a warning.
+        "$dwarf" --verify "$obj" 2>&1 | tee "$work/verify"
+        if grep -q 'DW_CHILDREN_yes.*no children' "$work/verify"; then exit 1; fi
+        "$dwarf" --debug-info --debug-line "$obj" > "$work/$arch-$mode.meta"
+        # No external callee definitions are provided at link time.
+        case "$arch" in
+            x86_64)
+                cc -O0 -g "$work/host.c" "$obj" -o "$work/$mode"
+                "$work/$mode" ;;
+            aarch64|riscv64)
+                "$arch-linux-gnu-gcc" -O2 -static "$work/host.c" "$obj" -o "$work/$arch"
+                "qemu-$arch" "$work/$arch" ;;
+        esac
+    done
 done
 
 python3 - "$work" <<'PYTHON'
@@ -54,18 +58,33 @@ tool = os.getenv("LLVM_ADDR2LINE", "llvm-addr2line")
 for file in sorted(Path(sys.argv[1]).glob("*.meta")):
     text = file.read_text()
     assert text.count("DW_TAG_inlined_subroutine") >= 2, text
-    assert "DW_TAG_variable" not in text, text
+    if file.stem.endswith("-watched"):
+        assert text.count("DW_TAG_variable") == 7, text
+        assert text.count("DW_TAG_lexical_block") == 5, text
+    else:
+        assert "DW_TAG_variable" not in text, text
     rows = {}
     for pc, line in re.findall(r"^(0x\w+)\s+(\d+)\s+\d+\s+.*is_stmt(?! end_sequence)", text, re.M):
         rows.setdefault(int(line), pc)
+    if file.stem.endswith("-watched"):
+        stride = 1 if file.stem.startswith("x86_64") else 4
+        blocks = re.findall(r"DW_TAG_lexical_block\s+DW_AT_low_pc\s+\((0x\w+)\)\s+DW_AT_high_pc\s+\((0x\w+)\)", text)
+        stops = {int(start, 16): int(end, 16) for start, end in blocks}
+        assert len(stops) == 5 and all(b - a == stride for a, b in stops.items()), stops
+        for line in (15, 13, 9, 5, 6):
+            assert int(rows[line], 16) in stops, (rows, stops)
+        if file.stem == "x86_64-watched":
+            with (file.parent / "stops").open("w") as out:
+                for line in (15, 13, 9, 5, 6):
+                    print(line, rows[line], file=out)
     # Inspect both branches and each continuation. Each return drops
     # exactly one logical frame despite there being no physical call.
-    for line in (13, 15, 9, 5):
+    for line in (13, 15, 9, 5, 6):
         assert line in rows, (file, rows)
         frames = subprocess.check_output([tool, "-f", "-i", "-e", str(file.with_suffix(".o")),
                                           rows[line]], text=True).splitlines()
-        expected = [("observed_score", 5 if line == 5 else 4)]
-        if line != 5:
+        expected = [("observed_score", line if line in (5, 6) else 4)]
+        if line not in (5, 6):
             expected.insert(0, ("scaled_score", 9 if line == 9 else 8))
         if line in (13, 15):
             expected.insert(0, ("adjust_score", line))
@@ -93,7 +112,7 @@ bt 4
 echo END trace\n
 continue
 GDB
-"${GDB:-gdb}" -nx -batch -x "$work/check.gdb" "$work/native" > "$work/log" 2>&1 || {
+"${GDB:-gdb}" -nx -batch -x "$work/check.gdb" "$work/lines" > "$work/log" 2>&1 || {
     cat "$work/log" >&2
     exit 1
 }
@@ -112,4 +131,64 @@ for branch, line in (("square", 15), ("negative", 13)):
         assert re.search(rf"^#{level}\s+.*\b{name}\b.*inline_graph\.coil:{source}\b", trace[1], re.M), log
     assert re.search(r"^#3\s+.*\bmain\b", trace[1], re.M), log
 print("GDB verified both nested paths of the inlined graph")
+PYTHON
+
+cat >"$work/locals.gdb" <<'GDB'
+set disable-randomization off
+set pagination off
+set width 0
+set language c
+GDB
+# One source line can include several statement PCs. Select the row carrying
+# each one-instruction watch rather than also stopping on the return branch.
+while read -r line offset; do
+    cat >>"$work/locals.gdb" <<GDB
+break *observed_score+$offset
+commands
+silent
+echo BEGIN $line\\n
+bt 4
+info locals
+echo END stop\\n
+continue
+end
+GDB
+done < "$work/stops"
+echo run >>"$work/locals.gdb"
+"${GDB:-gdb}" -nx -batch -x "$work/locals.gdb" "$work/watched" > "$work/locals" 2>&1 || {
+    cat "$work/locals" >&2
+    exit 1
+}
+python3 - "$work/locals" <<'PYTHON'
+from pathlib import Path
+import re
+import sys
+
+log = Path(sys.argv[1]).read_text()
+assert "exited normally" in log, log
+expected = []
+for original in (2, -4, -1):
+    value = original + 1
+    scaled = value * 3
+    if scaled < 0:
+        expected.append((13, "adjust_score", dict(magnitude=-scaled)))
+        score = -scaled + 7
+    else:
+        expected.append((15, "adjust_score", dict(square=scaled * scaled)))
+        score = scaled * scaled + 7
+    adjusted = score + value
+    expected += [
+        (9, "scaled_score", dict(input=value, score=score)),
+        (5, "observed_score", dict(original=original, adjusted=adjusted)),
+        (6, "observed_score", dict(total=original + adjusted)),
+    ]
+stops = re.findall(r"BEGIN (\d+)\n(.*?)END stop\n", log, re.S)
+assert len(stops) == len(expected), log
+for (line, body), (number, frame, values) in zip(stops, expected):
+    assert int(line) == number, log
+    assert re.search(rf"^#0\s+.*\b{frame}\b.*inline_graph\.coil:{number}\b", body, re.M), body
+    # Exact sets catch both stale callee names and lost live-through values.
+    actual = {k: int(v) for k, v in re.findall(r"^(\w+) = (.+)$", body, re.M)}
+    assert values == actual, (body, values)
+print("GDB verified both nested branches, caller continuations and final results")
 PYTHON

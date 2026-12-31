@@ -727,6 +727,10 @@ class CallFrame {
     pub fp_mask: int,
 }
 
+// A line boundary can share a block with breakpoint requests. Negative
+// ends are outside the value ID space and consume no instruction bytes.
+const SOURCE_ONLY = -1;
+
 // A marker never runs inside an argument shuffle or a temporary call
 // frame. Flush pending integer instructions before recording its range.
 shared class Markers {
@@ -768,7 +772,9 @@ impl Markers {
         if i < self.bounds.len() {
             let (before, until) = self.bounds[i];
             if id == before {
-                self.emit(code);
+                if until != SOURCE_ONLY {
+                    self.emit(code);
+                }
                 let end = if until == before || start == code.offset() {
                     code.offset()
                 } else {

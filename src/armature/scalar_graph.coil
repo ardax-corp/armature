@@ -558,7 +558,7 @@ fn emit_marked_graph(
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
     Option<GraphMarkers> markers,
 ) -> Result<Artifact, Error> {
-    return emit_graph_impl(m, t, g, types, saves, unshared, markers, false, Vec::new());
+    return emit_graph_impl(m, t, g, types, saves, unshared, markers, false, Vec::new(), true);
 }
 
 /// Record one function-relative byte offset per block followed by the
@@ -575,8 +575,24 @@ fn emit_mapped_graph(
     Option<GraphMarkers> markers,
     Vec<int> offsets,
 ) -> Result<Artifact, Error> {
+    return emit_mapped_mode(m, t, g, types, saves, unshared, markers, offsets, false);
+}
+
+// Source-only maps preserve deferred comparisons. Watch stops also
+// need the branch predicate to have a physical location at the exit.
+fn emit_mapped_mode(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+    Vec<int> offsets,
+    bool watches,
+) -> Result<Artifact, Error> {
     offsets.clear();
-    let result = emit_graph_impl(m, t, g, types, saves, unshared, markers, true, offsets);
+    let result = emit_graph_impl(m, t, g, types, saves, unshared, markers, true, offsets, watches);
     if let Ok(artifact) = result {
         offsets.push(artifact.bytes.len());
     } else {
@@ -595,6 +611,7 @@ fn emit_graph_impl(
     Option<GraphMarkers> markers,
     bool mapped,
     Vec<int> offsets,
+    bool watches,
 ) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
@@ -625,7 +642,7 @@ fn emit_graph_impl(
         }
     }
     // A watched branch predicate needs a real home before the terminator.
-    let fuse = markers.is_none() || mapped;
+    let fuse = markers.is_none() || !watches;
     let first = plan_blocks(m, t, allocation, types, sig, fuse);
     let (plans, cursor, aligned, frame, has_locals) = match first {
         Err(Error::FrameLimit(id)) => {

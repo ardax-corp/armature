@@ -19,6 +19,7 @@ use armature::reachability::mapped;
 use armature::reachability::remove_unreachable;
 use armature::ssa::Builder;
 use armature::ssa::localize;
+use armature::ssa::localize_values;
 use armature::ssa::rewrite_exit;
 
 fn redirect(Exit exit, Vec<int> targets) -> Exit {
@@ -29,13 +30,77 @@ fn redirect(Exit exit, Vec<int> targets) -> Exit {
     };
 }
 
+/// Queries are sorted by (block, before), with one entry per watched
+/// value. Both positions and values include the block parameter prefix.
+/// The result keeps duplicates in input order, once per expansion.
+shared class ValueMap {
+    pub caller: Vec<(int, int, int)>,
+    pub body: Vec<(int, int, int)>,
+    pub result: Vec<Vec<(int, int)>>,
+}
+
+fn check_queries(Graph g, Vec<(int, int, int)> queries) -> Result<unit, Error> {
+    let block = -1;
+    let position = -1;
+    for (b, before, value) in queries {
+        if b < 0 || b >= g.blocks.len() || b < block || (b == block && before < position) {
+            raise Error::Unsupported("invalid or unordered inline watch");
+        }
+        let params = g.blocks[b].params.len();
+        if before < params ||
+           before > params + g.blocks[b].nodes.len() ||
+           value < 0 ||
+           value >= before {
+            raise Error::Unsupported("invalid inline watch position or value");
+        }
+        block = b;
+        position = before;
+    }
+    return Ok(());
+}
+
+// Record the position before adding live-ins, and the procedure-global
+// value ID. A removed call ends its segment with a jump. Its continuation
+// begins with one result parameter or a synthetic unit constant.
+fn collect_queries(
+    Vec<(int, int, int)> queries,
+    int cursor,
+    int block,
+    int removed,
+    Vec<int> ids,
+    Vec<Vec<(int, int)>> rows,
+) -> int {
+    let row: Vec<(int, int)> = Vec::new();
+    while cursor < queries.len() {
+        let (index, before, value) = queries[cursor];
+        if index != block || before > ids.len() {
+            break;
+        }
+        row.push((before - removed, ids[value]));
+        cursor += 1;
+    }
+    rows.push(row);
+    return cursor;
+}
+
 fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
+    return append_traced(out, body, start, args, None);
+}
+
+fn append_traced(
+    Builder out,
+    Graph body,
+    int start,
+    Vec<int> args,
+    Option<ValueMap> values,
+) -> int {
     let resume = start + body.blocks.len();
     let targets: Vec<int> = Vec::with_capacity(body.blocks.len());
     for i in start..resume {
         targets.push(i);
     }
     out.end(Exit::Jump(new Edge(start, args)));
+    let cursor = 0;
     for b in body.blocks {
         let first = out.begin(b.params);
         let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
@@ -44,6 +109,10 @@ fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
         }
         for node in b.nodes {
             ids.push(out.push(remap_node(node, ids)));
+        }
+        if let Some(map) = values {
+            let block = map.result.len() - start;
+            cursor = collect_queries(map.body, cursor, block, 0, ids, map.result);
         }
         let exit = rewrite_exit(b.exit, ids, Vec::new());
         if let Exit::Return(v) = exit {
@@ -80,6 +149,16 @@ fn inline_recorded(
     string name,
     Graph body,
     Option<Expansions> calls,
+) -> Result<Graph, Error> {
+    return inline_values(caller, name, body, calls, None);
+}
+
+fn inline_values(
+    Graph caller,
+    string name,
+    Graph body,
+    Option<Expansions> calls,
+    Option<ValueMap> values,
 ) -> Result<Graph, Error> {
     let types = verify_graph(caller)?;
     validate_graph(body)?;
@@ -125,7 +204,7 @@ fn inline_recorded(
     if live.blocks.len() != caller.blocks.len() || callee.blocks.len() != body.blocks.len() {
         // Source maps were already compacted when attached. Reapplying
         // that permutation would invalidate their block indices.
-        if calls.is_some() {
+        if calls.is_some() || values.is_some() {
             raise Error::Unsupported("stale mapped graph reachability");
         }
         return inline_calls(live, name, callee);
@@ -139,6 +218,13 @@ fn inline_recorded(
     if !returns {
         raise Error::Unsupported("inline body has no reachable return");
     }
+    let pending: Option<ValueMap> = None;
+    if let Some(map) = values {
+        check_queries(caller, map.caller)?;
+        check_queries(body, map.body)?;
+        pending = Some(new ValueMap(map.caller, map.body, Vec::with_capacity(next)));
+    }
+    let cursor = 0;
     let out = Builder::new(caller.blocks[0].params);
     let index = 0;
     for b in caller.blocks {
@@ -152,13 +238,25 @@ fn inline_recorded(
             ids.push(first + ids.len());
         }
         let start = targets[index] + 1;
+        let removed = 0;
         for node in b.nodes {
             if let Node::Direct(symbol, args, _) = node {
                 if symbol == name {
                     if let Some(trace) = calls {
                         trace.calls.push((index, ids.len() - b.params.len()));
                     }
-                    let result = append_body(out, body, start, remap_args(args, ids));
+                    if let Some(map) = pending {
+                        cursor = collect_queries(
+                            map.caller,
+                            cursor,
+                            index,
+                            removed,
+                            ids,
+                            map.result,
+                        );
+                        removed = ids.len();
+                    }
+                    let result = append_traced(out, body, start, remap_args(args, ids), pending);
                     ids.push(result);
                     start = start + body.blocks.len() + 1;
                     continue;
@@ -166,10 +264,22 @@ fn inline_recorded(
             }
             ids.push(out.push(remap_node(node, ids)));
         }
+        if let Some(map) = pending {
+            cursor = collect_queries(map.caller, cursor, index, removed, ids, map.result);
+        }
         out.end(redirect(rewrite_exit(b.exit, ids, Vec::new()), targets));
         index = index + 1;
     }
-    let result = localize(out.finish(caller.result))?;
+    let procedure = out.finish(caller.result);
+    let result = match pending {
+        Some(map) => localize_values(procedure, map.result)?,
+        None => localize(procedure)?,
+    };
     validate_graph(result)?;
+    if let Some(map) = values {
+        if let Some(trace) = pending {
+            map.result = trace.result;
+        }
+    }
     return Ok(result);
 }

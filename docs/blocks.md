@@ -595,8 +595,8 @@ see all three logical functions in GDB.
    Folded nodes and empty inline bodies have no separate instruction to
    break on. A fused branch uses the exit position.
 4. Define `output.artifact` in your ELF or Mach-O module. Use the returned
-   function ID for both `output.rows(id)` and `output.sites(id)`. Pass those
-   vectors and an empty `Vec<Scope>` to
+   function ID for `output.rows(id)`, `output.scopes(id)` and
+   `output.sites(id)`. Pass those vectors in that order to
    [`finish_debug_inline`](modules.md#inspect-inline-calls). For a Linux
    JIT image, pass the same tables to
    [`load_debug_inline`](jit.md#inspect-suspended-jit-callers).
@@ -604,14 +604,48 @@ see all three logical functions in GDB.
 For a custom DWARF target, use `compile_with(profile, input)?` with
 an `armature::inspect_target::Profile` whose machine and scalar calling
 convention cover any remaining calls. Consecutive nodes with identical
-coordinates in one block share a single line entry.
-
-This path records source coordinates without inserting breakpoint
-instructions. It does not track variable watches through the expansion.
+coordinates in one block share a single line entry unless a requested stop
+needs a distinct address. With `mapped`, source positions add no marker
+instructions and `output.scopes(id)` is empty.
 For custom passes that already know their final byte ranges, supply
 [`InlineSite` records directly](modules.md#inspect-inline-calls).
 Run `scripts/check-inline-graph.sh --cross` to check both paths through
 the example, including the source lines after each return.
+
+### Watch variables through inlining
+
+Use `armature::inline_debug::watched(graph, positions, stops)?` in place
+of `mapped` on any caller or callee that needs locals. The other steps
+stay the same. In the [example](../examples/inline_graph.coil) the caller
+adds its original input to the result of an inlined call. At the addition,
+GDB can show both values even though the inliner moved them into a new
+block and changed their IDs.
+
+1. Before expansion, collect one `new Stop(block, before, values)` for
+   each breakpoint. Import `Stop` from `armature::inline_debug`. Use the
+   original block index and the value ID returned by `block.push` for
+   the operation about to execute. For the terminator use
+   `block.params.len() + block.nodes.len()`. Order stops by block and
+   then strictly increasing ID. Combine all watches at one stop.
+2. Each stop takes one or more
+   [`armature::inspect::Watch`](modules.md#inspect-allocated-values) values.
+   For example, `new Watch(0, "original", Scalar::I64)` describes the
+   first I64 block parameter. Names must be unique within a stop. Each
+   value must already be defined, have the specified type and remain live
+   at the stop. Watches do not extend lifetimes. Invalid stops are checked
+   even in unreachable blocks, then discarded with those blocks.
+3. Expand and compile. A stop before an expanded call belongs to the caller,
+   just before control enters the callee. Each copy of the callee gets
+   its own stops. To inspect a result, request it at the next operation
+   or the caller's exit. Armature follows live values into the continuation
+   and reports an error if it cannot recover a requested location.
+4. Use `output.scopes(id)` to find the marker's function-relative byte
+   offset. Each stop emits one target NOP and locations cover only that
+   instruction. A source line can also include other instructions. In GDB,
+   use `break *observed_score+OFFSET` with the actual offset, then
+   `info locals`. To inspect another inline frame's locals, stop in that
+   frame. The [integration script](../scripts/check-inline-graph.sh)
+   illustrates how to find the same offsets in a DWARF dump.
 
 ## Passing private fields to a fixed callee
 

@@ -2,9 +2,9 @@
 // observed_score(x):
 //   input = x + 1
 //   adjusted = scaled_score(input)
-//   return x + adjusted
-// scaled_score(input):
-//   scaled = input * 3
+//   total = x + adjusted
+//   return total
+// scaled_score(input): scaled = input * 3
 //   score = adjust_score(scaled)
 //   return score + input
 // adjust_score(scaled):
@@ -14,7 +14,7 @@
 //   square = scaled * scaled
 //   return square + 7
 use armature::builtins::linux_elf;
-use armature::dwarf::Scope;
+use armature::dwarf::Scalar;
 use armature::elf::Module as Elf;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -22,9 +22,12 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::inline_debug::Mapped;
 use armature::inline_debug::Source;
+use armature::inline_debug::Stop;
 use armature::inline_debug::compile;
 use armature::inline_debug::expand;
 use armature::inline_debug::mapped;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -38,7 +41,13 @@ fn at(int line, int column) -> Source {
     return new Source("examples/inline_graph.coil", line, column);
 }
 
-fn outer() -> Result<Mapped, string> {
+fn local(int id, string name) -> Watch {
+    return new Watch(id, name, Scalar::I64);
+}
+
+// Stops reference the original local SSA IDs, before any expansion.
+// Both continuations need an input that survived the nested call.
+fn outer(bool lines_only) -> Result<Mapped, string> {
     let w = Width::I64;
     let b = Block::new([w]);
     let one = b.push(Node::Const(w, 1));
@@ -46,10 +55,22 @@ fn outer() -> Result<Mapped, string> {
     let adjusted = b.push(Node::Direct("scaled_score", [input], w));
     let sum = b.push(Node::Apply(Binary::Add, 0, adjusted));
     b.exit = Exit::Return(sum);
-    return mapped(new Graph([b], w), [at(3, 18), at(3, 16), at(4, 17), at(5, 15), at(5, 6)]);
+    let graph = new Graph([b], w);
+    let source: Vec<Source> = [at(3, 18), at(3, 16), at(4, 17), at(5, 16), at(6, 6)];
+    if lines_only {
+        return mapped(graph, source);
+    }
+    return watched(
+        graph,
+        source,
+        [
+            new Stop(0, sum, [local(0, "original"), local(adjusted, "adjusted")]),
+            new Stop(0, sum + 1, [local(sum, "total")]),
+        ],
+    );
 }
 
-fn middle() -> Result<Mapped, string> {
+fn middle(bool lines_only) -> Result<Mapped, string> {
     let w = Width::I64;
     let b = Block::new([w]);
     let factor = b.push(Node::Const(w, 3));
@@ -57,10 +78,15 @@ fn middle() -> Result<Mapped, string> {
     let score = b.push(Node::Direct("adjust_score", [scaled], w));
     let sum = b.push(Node::Apply(Binary::Add, score, 0));
     b.exit = Exit::Return(sum);
-    return mapped(new Graph([b], w), [at(7, 23), at(7, 21), at(8, 14), at(9, 19), at(9, 6)]);
+    let graph = new Graph([b], w);
+    let source: Vec<Source> = [at(7, 42), at(7, 40), at(8, 14), at(9, 19), at(9, 6)];
+    if lines_only {
+        return mapped(graph, source);
+    }
+    return watched(graph, source, [new Stop(0, sum, [local(0, "input"), local(score, "score")])]);
 }
 
-fn inner() -> Result<Mapped, string> {
+fn inner(bool lines_only) -> Result<Mapped, string> {
     let w = Width::I64;
     let entry = Block::new([w]);
     let zero = entry.push(Node::Const(w, 0));
@@ -91,14 +117,25 @@ fn inner() -> Result<Mapped, string> {
         at(15, 20),
         at(15, 6),
     ];
-    return mapped(new Graph([entry, yes, no], w), source);
+    let graph = new Graph([entry, yes, no], w);
+    if lines_only {
+        return mapped(graph, source);
+    }
+    return watched(
+        graph,
+        source,
+        [
+            new Stop(1, seven, [local(magnitude, "magnitude")]),
+            new Stop(2, increment, [local(square, "square")]),
+        ],
+    );
 }
 
-fn object(string arch) -> Result<Vec<byte>, string> {
-    let body = expand(middle()?, "adjust_score", inner()?)?;
-    let graph = expand(outer()?, "scaled_score", body)?;
+fn object(string arch, bool lines_only) -> Result<Vec<byte>, string> {
+    let body = expand(middle(lines_only)?, "adjust_score", inner(lines_only)?)?;
+    let graph = expand(outer(lines_only)?, "scaled_score", body)?;
     let output = compile(TargetSpec::parse(arch)?, graph)?;
-    let scopes: Vec<Scope> = Vec::new();
+    let scopes = output.scopes(0);
     if arch == "x86_64-macos" || arch == "aarch64-macos" {
         let m = if arch == "x86_64-macos" {
             Mach::x86_64()
@@ -124,10 +161,11 @@ fn object(string arch) -> Result<Vec<byte>, string> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 2 {
-        raise "expected target name";
+    let lines_only = argv.len() == 3 && argv[2] == "--lines-only";
+    if argv.len() != 2 && !lines_only {
+        raise "expected target name and optional --lines-only";
     }
-    if write_all(stdout(), object(argv[1])?).is_err() {
+    if write_all(stdout(), object(argv[1], lines_only)?).is_err() {
         raise "cannot write inline graph";
     }
 }

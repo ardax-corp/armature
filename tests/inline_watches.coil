@@ -1,0 +1,294 @@
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_inline;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Stop;
+use armature::inline_debug::compile;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use tests::{assert, matches};
+
+fn profiles() -> Vec<string> {
+    return ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"];
+}
+
+fn value(int id, string name) -> Watch {
+    return new Watch(id, name, Scalar::I64);
+}
+
+fn caller() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let sum = b.push(Node::Apply(Binary::Add, 0, 1));
+    let first = b.push(Node::Direct("wrapper", [sum], w));
+    let second = b.push(Node::Direct("wrapper", [first], w));
+    let delta = b.push(Node::Apply(Binary::Add, sum, second));
+    let result = b.push(Node::Apply(Binary::Add, 0, delta));
+    b.exit = Exit::Return(result);
+    let source: Vec<Source> = [];
+    for i in 1..7 {
+        source.push(new Source("root", i, 3));
+    }
+    // Both an incoming parameter and a local definition survive the two
+    // calls. Their new IDs refer to continuation parameters.
+    return watched(
+        new Graph([b], w),
+        source,
+        [
+            new Stop(0, sum, [value(0, "root"), value(1, "y")]),
+            new Stop(0, first, [value(sum, "root")]),
+            new Stop(0, second, [value(first, "root"), value(sum, "saved"), value(0, "x")]),
+            new Stop(0, delta, [value(sum, "root"), value(second, "y")]),
+            new Stop(0, result, [value(0, "root"), value(delta, "y")]),
+            new Stop(0, result + 1, [value(result, "root")]),
+        ],
+    );
+}
+
+fn wrapper() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let two = b.push(Node::Const(w, 2));
+    let scale = b.push(Node::Apply(Binary::Mul, 0, two));
+    let inner = b.push(Node::Direct("leaf", [scale], w));
+    let result = b.push(Node::Apply(Binary::Add, inner, 0));
+    b.exit = Exit::Return(result);
+    // Consecutive stops with identical source coordinates must survive
+    // compression of line runs, including the stop before the inlined call.
+    let a = new Source("wrapper", 1, 4);
+    let z = new Source("wrapper", 2, 7);
+    return watched(
+        new Graph([b], w),
+        [a, a, a, z, z],
+        [
+            new Stop(0, two, [value(0, "wrapper")]),
+            new Stop(0, scale, [value(0, "wrapper"), value(two, "factor")]),
+            new Stop(0, inner, [value(scale, "wrapper")]),
+            new Stop(0, result, [value(inner, "wrapper"), value(0, "x")]),
+            new Stop(0, result + 1, [value(result, "wrapper")]),
+        ],
+    );
+}
+
+fn leaf() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let first = Block::new([w]);
+    first.exit = Exit::Jump(new Edge(2, [0]));
+    let dead = Block::new([w]);
+    dead.exit = Exit::Return(0);
+    let b = Block::new([w]);
+    let k = b.push(Node::Const(w, -5));
+    let result = b.push(Node::Apply(Binary::Add, 0, k));
+    b.exit = Exit::Return(result);
+    return watched(
+        new Graph([first, dead, b], w),
+        [
+            new Source("leaf", 1, 1),
+            new Source("dead", 1, 1),
+            new Source("leaf", 2, 1),
+            new Source("leaf", 3, 1),
+            new Source("leaf", 4, 1),
+        ],
+        [
+            new Stop(0, 1, [value(0, "leaf")]),
+            new Stop(1, 1, [value(0, "dead")]),
+            new Stop(2, result, [value(0, "leaf"), value(k, "offset")]),
+            new Stop(2, result + 1, [value(result, "leaf")]),
+        ],
+    );
+}
+
+// Check localized IDs against the actual operation at each stop. Valid
+// types alone would miss a swap of two live I64s.
+fn check_ids(Mapped input) {
+    assert!(input.stops.len() == 22);
+    let last = -1;
+    let before = -1;
+    for stop in input.stops {
+        assert!(stop.block > last || (stop.block == last && stop.before > before));
+        last = stop.block;
+        before = stop.before;
+        let b = input.graph.blocks[last];
+        let j = before - b.params.len();
+        let values = stop.values;
+        assert!(values[0].name == input.positions[last][j].path);
+        if j < b.nodes.len() {
+            if let Node::Apply(_, a, c) = b.nodes[j] {
+                assert!(values.len() == 2 && values[0].id == a && values[1].id == c);
+            } else {
+                assert!(matches!(Node::Const(Width::I64, 2), b.nodes[j]));
+                assert!(values[0].id == 0);
+            }
+        } else if let Exit::Jump(edge) = b.exit {
+            assert!(values[0].id == edge.args[0]);
+            if values.len() == 3 {
+                assert!(values[0].id != values[1].id && values[1].id != values[2].id);
+                assert!(values[0].id != values[2].id);
+            }
+        } else {
+            assert!(b.exit == Exit::Return(values[0].id));
+        }
+    }
+}
+
+test("repeated nested calls preserve watches, source positions and exclusive marker lifetimes") {
+    let c = caller()?;
+    let w = wrapper()?;
+    let l = leaf()?;
+    assert!(l.graph.blocks.len() == 2 && l.stops.len() == 3 && l.stops[1].block == 1);
+    let bottom = expand(c, "wrapper", expand(w, "leaf", l)?)?;
+    let top = expand(expand(c, "wrapper", w)?, "leaf", l)?;
+    for input in [bottom, top] {
+        check_ids(input)?;
+        for arch in profiles() {
+            let spec = TargetSpec::parse(arch)?;
+            let out = compile(spec, input)?;
+            let bytes = out.artifact.bytes;
+            let nop: Vec<byte> = match spec.isa() {
+                Isa::X86_64 => [0x90],
+                Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+                Isa::Riscv64 => [0x13, 0, 0, 0],
+            };
+            let scopes = out.scopes(8);
+            let rows = out.rows(8);
+            let sites = out.sites(8);
+            assert!(scopes.len() == 22 && sites.len() == 4);
+            let last = 0;
+            for i in 0..scopes.len() {
+                let s = scopes[i];
+                assert!(s.id == 8 && s.start >= last && s.end == s.start + nop.len());
+                assert!(s.end <= bytes.len());
+                for j in 0..nop.len() {
+                    assert!(bytes[s.start + j] == nop[j]);
+                }
+                last = s.end;
+                let stop = input.stops[i];
+                let b = input.graph.blocks[stop.block];
+                let source = input.positions[stop.block][stop.before - b.params.len()];
+                let path = "root";
+                for site in sites {
+                    if site.start <= s.start && s.start < site.end {
+                        assert!(s.end <= site.end && site.id == 8);
+                        path = site.name;
+                    }
+                }
+                assert!(path == source.path && s.variables.len() == stop.values.len());
+                for j in 0..stop.values.len() {
+                    let v = s.variables[j];
+                    assert!(v.name == stop.values[j].name && v.kind == Scalar::I64);
+                    if v.name == "factor" {
+                        assert!(matches!(Location::Constant(2), v.location));
+                    } else if v.name == "offset" {
+                        assert!(matches!(Location::Constant(-5), v.location));
+                    }
+                }
+                let found = false;
+                for row in rows {
+                    if row.offset == s.start {
+                        assert!(row.id == 8 && row.path == path);
+                        assert!(row.line == source.line && row.column == source.column);
+                        found = true;
+                    }
+                }
+                assert!(found);
+            }
+            let _ = encode_jit_inline(
+                4096,
+                nop.len(),
+                ["f"],
+                [0],
+                [bytes.len()],
+                out.rows(0),
+                out.scopes(0),
+                out.sites(0),
+            )?;
+        }
+    }
+}
+
+test("a watched unit result follows the synthetic zero in the continuation") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let id = b.push(Node::Direct("write", [0, 1], Width::Void));
+    b.exit = Exit::Return(id);
+    let c = watched(
+        new Graph([b], w),
+        [new Source("c", 1, 3), new Source("c", 2, 4)],
+        [new Stop(0, id, [value(0, "pointer")]), new Stop(0, id + 1, [value(id, "unit")])],
+    )?;
+    let store = Block::new([w, w]);
+    store.exit = Exit::Return(store.push(Node::Store(0, 1)));
+    let callee = watched(
+        new Graph([store], Width::Void),
+        [new Source("w", 3, 1), new Source("w", 4, 1)],
+        [new Stop(0, 2, [value(1, "word")])],
+    )?;
+    let combined = expand(c, "write", callee)?;
+    assert!(combined.stops.len() == 3);
+    for arch in profiles() {
+        let out = compile(TargetSpec::parse(arch)?, combined)?;
+        let s = out.scopes(0);
+        assert!(s.len() == 3 && s[0].variables[0].name == "pointer");
+        assert!(s[1].variables[0].name == "word" && s[2].variables[0].name == "unit");
+        assert!(matches!(Location::Constant(0), s[2].variables[0].location));
+    }
+}
+
+test("stops are validated against original block-local lifetimes before dead removal") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, 1)));
+    let dead = Block::new([w]);
+    dead.exit = Exit::Return(0);
+    let g = new Graph([b, dead], w);
+    let a = new Source("f", 4, 1);
+    let rows: Vec<Source> = [a, a, a];
+    let x = value(0, "x");
+    let result = value(2, "sum");
+    let first = new Stop(0, 2, [x]);
+    let last = new Stop(0, 3, [result]);
+    let removed = new Stop(1, 1, [x]);
+    for bad in [
+        new Stop(-1, 2, [x]),
+        new Stop(2, 2, [x]),
+        new Stop(0, 1, [x]),
+        new Stop(0, 4, [result]),
+        new Stop(0, 2, []),
+        new Stop(0, 2, [result]),
+        new Stop(0, 3, [x]),
+        new Stop(0, 2, [value(-1, "x")]),
+        new Stop(0, 2, [value(7, "x")]),
+        new Stop(0, 2, [value(0, "")]),
+        new Stop(0, 2, [value(0, "a\0b")]),
+        new Stop(0, 2, [x, value(1, "x")]),
+        new Stop(0, 2, [new Watch(0, "fp", Scalar::F64)]),
+        new Stop(1, 1, [result]),
+    ] {
+        assert!(watched(g, rows, [bad]).is_err());
+    }
+    assert!(watched(g, rows, [first, first]).is_err());
+    assert!(watched(g, rows, [last, first]).is_err());
+    assert!(watched(g, rows, [removed, first]).is_err());
+    assert!(watched(g, [a, a], [first]).is_err());
+    let good = watched(g, rows, [first, last, removed])?;
+    assert!(good.stops.len() == 2);
+    let empty = watched(g, rows, [])?;
+    let plain = mapped(g, rows)?;
+    let spec = TargetSpec::parse("x86_64")?;
+    let baseline = compile(spec, plain)?;
+    let unchanged = compile(spec, empty)?;
+    assert!(unchanged.artifact.bytes == baseline.artifact.bytes && unchanged.scopes(0).len() == 0);
+    assert!((compile(spec, good)?).scopes(0).len() == 2);
+}

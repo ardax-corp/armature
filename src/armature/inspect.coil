@@ -203,23 +203,35 @@ fn validate(
            (p.line > 0xffffff || p.line == 0xfeefee || p.line == 0xf00f00 || p.column > 65535) {
             raise "inspection position cannot be represented by CodeView";
         }
-        for v in p.values {
-            if v.id < 0 || v.id >= p.before || last[v.id] < until {
-                raise "watch must remain live through the inspection range";
-            }
-            if storage(v.kind) != widths[v.id] {
-                raise "watch type does not match the value";
-            }
-            if v.name == "" || v.name.contains("\0") || names.get_or(v.name, -1) == p.before {
-                raise "invalid or duplicate watch name";
-            }
-            let _ = names.insert(v.name, p.before);
-        }
+        check_watches(p.values, p.before, until, widths, last, names)?;
         bounds.push((p.before, until));
         limit = until;
         previous = p.before;
     }
     return Ok(bounds);
+}
+
+fn check_watches(
+    Vec<Watch> values,
+    int before,
+    int until,
+    Vec<Width> widths,
+    Vec<int> last,
+    HashMap<string, int> names,
+) -> Result<(), string> {
+    for v in values {
+        if v.id < 0 || v.id >= before || last[v.id] < until {
+            raise "watch must remain live through the inspection range";
+        }
+        if storage(v.kind) != widths[v.id] {
+            raise "watch type does not match the value";
+        }
+        if v.name == "" || v.name.contains("\0") || names.get_or(v.name, -1) == before {
+            raise "invalid or duplicate watch name";
+        }
+        let _ = names.insert(v.name, before);
+    }
+    return Ok(());
 }
 
 fn locate(Profile target, Block f, ScalarPlan plan, Watch v) -> Result<Location, string> {

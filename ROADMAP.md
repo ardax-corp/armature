@@ -388,8 +388,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [nested JIT callers](docs/jit.md#inspect-suspended-jit-callers) from
    inside a C callee. ELF, Mach-O and Linux JIT images accept explicit
    [inline call chains](docs/modules.md#inspect-inline-calls). The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)
-   carries source history across nested expansions. Extend this to
-   variable watches and CodeView inline records.
+   carries source history and [watch stops](docs/blocks.md#watch-variables-through-inlining)
+   across nested expansions. Extend this to statement ranges and CodeView
+   inline records.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
