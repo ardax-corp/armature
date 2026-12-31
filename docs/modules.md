@@ -686,8 +686,9 @@ let id = m.graph_cleanup("read", new Graph([b], Width::I64), [
 ])?;
 ```
 
-The generated function saves the first argument of the protected call in
-a 16-byte stack area. On success execution continues with the original
+The generated function reserves two words in the outgoing call frame
+for the first argument and the exception. On success execution continues
+with the original
 result and the caller remains responsible for the owner. On unwind the
 landing pad calls the nonthrowing C function `void release_row(int64_t)`
 once and resumes the same exception. Other calls, including calls to
@@ -720,17 +721,44 @@ obligations. A cleanup must never throw. The first-argument shorthand
 `OnUnwind(block, value, release)` corresponds to
 `ReleaseArg(block, value, 0, release)`.
 
-The emitter reserves one eight-byte slot per protected argument plus one
-for the exception, rounded up to a multiple of 16 bytes, around the call.
-Calls in a function with the same ordered release symbols share a landing
-pad. Both APIs currently require `Node::Direct`, I32 or I64 arguments
-and an I32, I64 or Void result. All arguments must fit in integer
-registers (six total on x86-64, eight on AArch64 and RV64). These limits
-only apply to annotated calls. An empty action list works like
-`Module.graph`. The frontend must identify the owners explicitly.
+#### Stack arguments and indirect calls
+
+Use the same annotations for `Node::Direct`, `Node::Indirect`,
+`Node::IndirectAt` and `Node::Call`. For pointer calls, position zero
+is the first argument passed to the function. The function pointer
+itself does not count. For example, to protect the second argument of
+a callback with signature `double callback(double x, int64_t owner)`,
+use the following graph.
+
+```coil
+let w = Width::I64;
+let d = Width::F64;
+let b = Block::new([w, d, w]);
+let sig = new Prototype([d, w], d);
+let call = b.push(Node::Indirect(0, [1, 2], sig));
+b.exit = Exit::Return(call);
+let id = m.graph_cleanup_args("apply", new Graph([b], d), [
+    new ReleaseArg(0, call, 1, "release_row"),
+])?;
+```
+
+Import `Prototype` from `armature::ir`. The caller must supply a valid
+function pointer matching that prototype. Protected calls accept I32,
+I64, F32, F64 and Bool arguments and results, plus Void results.
+Only I64 arguments can own resources. The frontend supplies the owners
+explicitly. An empty action list works like `Module.graph`.
+
+Armature copies each selected argument from its ABI location into a
+private eight-byte slot above the outgoing stack arguments before the
+call. This protects the original handles even if the callee overwrites
+its parameter slots. One additional slot holds the exception. Calls
+with the same stack argument size and ordered release symbols share
+a landing pad. `IndirectAt` still records the call instruction in its
+`CallLog`. `Module.call_sites` lists named calls only.
 
 See [the complete graph example](../examples/graph_cleanup.coil) for
-multiple owners, different handlers and a conditional call. Run
+mixed floating-point and integer parameters, stack owners, direct and
+indirect calls, and conditional cleanup. Run
 `scripts/check-graph-cleanup.sh --cross` with the tools described above
 to check call ranges and throw through the generated functions on all
 three Linux targets.

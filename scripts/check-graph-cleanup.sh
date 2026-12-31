@@ -23,18 +23,38 @@ def readelf(option):
 symbols = {r[7]: (int(r[1], 16), int(r[2])) for r in map(str.split, readelf("-Ws").splitlines())
            if len(r) == 8 and r[3] == "FUNC" and r[6] != "UND"}
 # Callee, total number of calls, and release order for each protected site.
+ordered = [["drop_last", "drop_first", "drop_middle"]]
 plans = {
     "process": ("step", 2, [["drop_first"], ["drop_second"]]),
     "choose": ("step", 2, [["drop_first"]]),
-    "batch": ("batch_step", 1, [["drop_last", "drop_first", "drop_middle"]]),
+    "batch": ("batch_step", 1, ordered),
+    "via_name": ("wide_step", 1, ordered),
+    "via_pointer": (None, 0, ordered),
 }
 assert set(symbols) == set(plans), symbols
 
-[section] = [s.split("]", 1)[1].split() for s in readelf("-WS").splitlines()
-             if "] .gcc_except_table " in s]
-offset, size = int(section[3], 16), int(section[4], 16)
-data = Path(obj).read_bytes()[offset:offset + size]
-assert section[6] == "A" and len(data) == size, section
+elf = Path(obj).read_bytes()
+sections = readelf("-WS").splitlines()
+def contents(name, flags):
+    [section] = [s.split("]", 1)[1].split() for s in sections if f"] {name} " in s]
+    offset, size = int(section[3], 16), int(section[4], 16)
+    data = elf[offset:offset + size]
+    assert section[6] == flags and len(data) == size, section
+    return data
+
+text = contents(".text", "AX")
+data = contents(".gcc_except_table", "A")
+size = len(data)
+
+def check_indirect(code):
+    # A register call has no relocation. Decode the LSDA interval itself.
+    insn = int.from_bytes(code, "little")
+    if arch == "x86_64":
+        assert len(code) == 3 and code[0] in (0x40, 0x41) and code[1] == 0xff and code[2] & 0xf8 == 0xd0, code
+    elif arch == "aarch64":
+        assert len(code) == 4 and insn & ~0x3e0 == 0xd63f0000, code  # BLR Xn
+    else:
+        assert len(code) == 4 and insn & ~0xf8000 == 0xe7, code  # JALR ra, rs1, 0
 
 # Each FDE points first to its function and then to its LSDA.
 tables = {}
@@ -82,7 +102,10 @@ for name, (base, length) in symbols.items():
         last = start + span
         assert 0 < landing < length, (name, landing)
         pads.append(landing)
-        assert span == width + (arch == "x86_64") and (last - 1, callee) in local, local
+        if callee is None:
+            check_indirect(text[base + start:base + last])
+        else:
+            assert span == width + (arch == "x86_64") and (last - 1, callee) in local, local
     assert stream.tell() == end and len(set(pads)) == count, name
     # Each landing pad releases its owners in order, then resumes unwinding.
     for landing, release in zip(pads, releases):

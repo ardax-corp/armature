@@ -4,6 +4,8 @@ use armature::elf::Module;
 use armature::elf::OnUnwind;
 use armature::elf::ReleaseArg;
 use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Prototype;
 use armature::ir::Error;
 use armature::graph::Block;
 use armature::graph::Graph;
@@ -69,6 +71,47 @@ fn main() {
             new ReleaseArg(0, result, 2, "drop_middle"),
         ],
     )?;
+    // The ninth and eleventh integer arguments are stacked on every
+    // target. Keep a floating input live over both forms of call.
+    let d = Width::F64;
+    for indirect in [false, true] {
+        let params: Vec<Width> = [w, w, w, w, d, d];
+        if indirect {
+            params.push(w);
+        }
+        let block = Block::new(params);
+        let args: Vec<int> = [1, 5, 0];
+        for i in 3..8 {
+            args.push(block.push(Node::Const(w, i)));
+        }
+        args.push(4);
+        args.push(block.push(Node::Const(w, 9)));
+        args.push(2);
+        args.push(block.push(Node::Const(w, 11)));
+        args.push(3);
+        let call = if indirect {
+            let proto = new Prototype([w, d, w, w, w, w, w, w, d, w, w, w, w], d);
+            block.push(Node::Indirect(6, args, proto))
+        } else {
+            block.push(Node::Direct("wide_step", args, d))
+        };
+        let answer = block.push(Node::Float(FloatOp::Add, call, 4));
+        block.exit = Exit::Return(answer);
+        let name = if indirect {
+            "via_pointer"
+        } else {
+            "via_name"
+        };
+        let _ = m.graph_cleanup_args(
+            name,
+            new Graph([block], d),
+            [
+                new ReleaseArg(0, call, 12, "drop_last"),
+                new ReleaseArg(0, call, 2, "drop_first"),
+                new ReleaseArg(0, call, 10, "drop_middle"),
+            ],
+        )?;
+    }
     if write_all(stdout(), m.finish()).is_err() {
         raise Error::Unsupported("write failed");
     }

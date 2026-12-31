@@ -17,6 +17,8 @@ use armature::cleanup_sites::Sites;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
+use armature::fp::CallHooks;
+use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
@@ -215,14 +217,19 @@ fn protected_graph(
 ) -> Result<(Artifact, Vec<Cleanup>), Error> {
     let types = verify_graph(g)?;
     let m = p.machine();
-    let sites = Sites::new(plan(g, types, actions, m.abi.args.len())?);
+    let sites = Sites::new(plan(g, types, actions)?);
     let t = p.make_float(m);
-    let call = t.direct;
     t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
-    t.direct = fn (Code code, Machine target, string name) use (sites, call) => sites
-        .direct(code, target, name, call);
+    t.hooks = Some(
+        new CallHooks(
+            fn (string name) use (sites) => sites.reserve(name),
+            fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
+                .prepare(code, target, sig, base),
+            fn (int start, int end) use (sites) => sites.record(start, end),
+        ),
+    );
     let body = emit(p, g, types, m, t)?;
-    return sites.finish(body, p.machine(), call);
+    return sites.finish(body, p.machine(), t.direct);
 }
 
 fn function(Profile p, Function f) -> Result<Artifact, Error> {

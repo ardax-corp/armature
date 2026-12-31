@@ -1,3 +1,7 @@
+use armature::CallLog;
+use armature::Code;
+use armature::a64::machine as arm_machine;
+use armature::ir::Prototype;
 use armature::Target;
 use armature::builtins::Native;
 use armature::dwarf::Line;
@@ -124,4 +128,58 @@ test("failure on a later cleanup leaves the module ready for retry") {
     let _ = m.declare("release", Vec::new(), Width::I32)?;
     let id = m.graph_cleanup_args("invoke", calls(), [new ReleaseArg(0, 2, 1, "free_owner")])?;
     assert!(id == 0);
+}
+
+test("located pointer calls keep their instruction offsets and stack-specific pads") {
+    let w = Width::I64;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let b = Block::new([w, w]);
+        let log = new CallLog(Vec::new());
+        let sig = new Prototype([w, w, w, w, w, w, w, w, w], w);
+        let a = b.push(Node::IndirectAt(0, [1, 1, 1, 1, 1, 1, 1, 1, 1], sig, 19, log));
+        let c = b.push(Node::Direct("small", [a], w));
+        b.exit = Exit::Return(c);
+        let id = m.graph_cleanup_args(
+            "invoke",
+            new Graph([b], w),
+            [new ReleaseArg(0, a, 8, "drop_owner"), new ReleaseArg(0, c, 0, "drop_owner")],
+        )?;
+        assert!(log.sites.len() == 1);
+        let (key, pc) = log.sites[0];
+        let sites = m.call_sites(id)?;
+        // The same release symbol needs different stack offsets.
+        assert!(sites.len() == 5);
+        let (direct, name) = sites[0];
+        assert!(key == 19 && pc > 0 && pc < direct && name == "small");
+        let _ = m.finish_debug([new Line(id, pc, "invoke.coil", 4, 1)])?;
+    }
+}
+
+test("a full argument list can give every position its own cleanup") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let inputs: Vec<int> = Vec::new();
+    let actions: Vec<ReleaseArg> = Vec::new();
+    for i in 0..256 {
+        inputs.push(0);
+        actions.push(new ReleaseArg(0, 1, i, "drop_ref"));
+    }
+    b.exit = Exit::Return(b.push(Node::Direct("many", inputs, w)));
+    let g = new Graph([b], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_args("invoke", g, actions)?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 258);
+    }
+}
+
+test("AArch64 stack adjustments encode both page and residual bytes") {
+    let m = arm_machine();
+    let code = Code::reserve(16);
+    m.frame(code, 4096, true);
+    m.frame(code, 4112, false);
+    let expected: Vec<byte> = [0xff, 0x07, 0x40, 0xd1, 0xff, 0x07, 0x40, 0x91, 0xff, 0x43, 0x00, 0x91];
+    assert!(code.artifact().bytes == expected);
 }

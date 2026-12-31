@@ -600,6 +600,21 @@ A target can reject these functions with `Error::Unsupported` or call
    result register. Calls that return through storage still follow the
    target's buffer rules.
 
+   Pass `None` as the final `FloatTarget` constructor argument after
+   `integer` for ordinary scalar lowering. To reserve private storage
+   around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,
+   prepare, record))` from `armature::fp`. The emitter calls
+   `reserve(name)` once per non-packed call in layout order, with an
+   empty name for pointer calls. Return zero to skip that site or a
+   positive count of eight-byte slots. After placing arguments it calls
+   `prepare(code, machine, signature, base)`. The reserved slots start
+   at word index `base` from SP, above the ABI argument area and below
+   live-register saves. Preserve SP, arguments and the callee pointer.
+   Finally `record(start, end)` receives the half-open byte range of
+   the call. Reset any per-layout state in `abi.setup` for branch retries.
+   See [ELF cleanup](modules.md#stack-arguments-and-indirect-calls)
+   for a use of these callbacks.
+
    Put `local_address(code, dst, offset)` between `record_result` and
    `integer`. Compute the address of the fixed frame's stack pointer
    plus the byte offset in integer register `dst`, preserving all other

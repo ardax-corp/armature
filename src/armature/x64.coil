@@ -1400,6 +1400,7 @@ fn float_target(Machine m) -> FloatTarget {
         local_address,
         Some(vector_high),
         emit_range,
+        None,
     );
 }
 

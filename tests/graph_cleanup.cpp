@@ -84,6 +84,26 @@ extern "C" void drop_middle(Word owner) noexcept {
     record(Middle);
 }
 
+extern "C" double wide_step(Word x, double scale, Word a, Word b, Word c, Word d, Word e, Word f,
+                            double bias, Word g, Word h, Word i, Word j) {
+    assert(scale == 0.75 && bias == -0.75);
+    assert(a == handle && b == 3 && c == 4 && d == 5 && e == 6 && f == 7);
+    assert(g == 9 && h == middle && i == 11 && j == last);
+    return static_cast<double>(step(a, x)) + scale;
+}
+
+extern "C" double via_name(Word, Word, Word, Word, double, double);
+extern "C" double via_pointer(Word, Word, Word, Word, double, double, decltype(&wide_step));
+
+template<bool indirect>
+static Word run_wide(Word owner, Word x) {
+    double result = indirect ? via_pointer(owner, x, middle, last, -0.75, 0.75, wide_step)
+                             : via_name(owner, x, middle, last, -0.75, 0.75);
+    // The live bias cancels the fractional part from the callee.
+    assert(result == static_cast<double>(next(x)));
+    return static_cast<Word>(result);
+}
+
 using Graph = Word (*)(Word, Word);
 static void normal(Graph graph) {
     throw_on = 0;
@@ -123,7 +143,9 @@ int main() {
         check(process, -wide, 2, {Step, LeaveStep, Step, LeaveStep, Second, LeaveCaller, Caught, Destroyed});
         check(choose, wide, 1, {Step, LeaveStep, First, LeaveCaller, Caught, Destroyed});
         check(choose, 0, 1, {Step, LeaveStep, LeaveCaller, Caught, Destroyed});
-        check(run_batch, wide + 13, 1,
-              {Step, LeaveStep, Last, First, Middle, LeaveCaller, Caught, Destroyed});
+        const auto ordered = {Step, LeaveStep, Last, First, Middle, LeaveCaller, Caught, Destroyed};
+        check(run_batch, wide + 13, 1, ordered);
+        check(run_wide<false>, wide + 19, 1, ordered);
+        check(run_wide<true>, -wide - 23, 1, ordered);
     }
 }

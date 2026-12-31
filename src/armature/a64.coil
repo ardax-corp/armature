@@ -809,6 +809,16 @@ fn frame_change(Code code, int size, bool enter) {
     if enter {
         op = 0xd10003ff;
     }
+    // Large outgoing frames can include both a full argument list
+    // and private copies of every owner. Use the shifted immediate for
+    // whole pages, keeping SP aligned between the two instructions.
+    if size >= 4096 {
+        code.word(op | (1 << 22) | ((size >> 12) << 10));
+        size = size & 4095;
+        if size == 0 {
+            return;
+        }
+    }
     code.word(op | (size << 10));
 }
 
@@ -1004,6 +1014,7 @@ fn float_target(Machine m) -> FloatTarget {
         local_address,
         Some(vector_high),
         emit_range,
+        None,
     );
 }
 

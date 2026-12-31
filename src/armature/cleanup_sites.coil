@@ -1,6 +1,8 @@
-// Bind cleanup regions to machine calls in final layout order. The graph
-// validator has already proved each protected call uses only register
-// arguments. Each selected argument is an owner to release on unwind.
+// Bind cleanup regions to scalar calls in final layout order. Each owner
+// is copied from its ABI argument location before control passes to the
+// callee, which may overwrite the outgoing stack arguments.
+use armature::convention::Location;
+use armature::convention::Signature;
 use armature::Artifact;
 use armature::Code;
 use armature::cfi::Cleanup;
@@ -12,51 +14,79 @@ use armature::ir::check_symbol;
 shared class Sites {
     plan: Vec<(int, string, Vec<(int, string)>)>,
     ordinal: int,
-    ranges: Vec<(int, int)>,
+    base: int,
+    ranges: Vec<(int, int, int)>,
 }
 
 impl Sites {
-    /// Sorted by direct-call ordinal. Each call lists (argument, release)
+    /// Sorted by scalar call ordinal. Each call lists (argument, release)
     /// pairs in cleanup order, independent of register order.
     pub static fn new(Vec<(int, string, Vec<(int, string)>)> plan) -> Sites {
-        return new Sites(plan, 0, Vec::with_capacity(plan.len()));
+        return new Sites(plan, 0, -1, Vec::with_capacity(plan.len()));
     }
 
     /// Discard offsets from an abandoned short-branch layout.
     pub fn begin() {
         self.ordinal = 0;
+        self.base = -1;
         self.ranges.clear();
     }
 
-    pub fn direct(Code code, Machine m, string name, fn(Code, Machine, string) -> unit call) {
+    /// Count every non-packed call, including calls through pointers.
+    /// A protected site needs one slot per owner plus the exception.
+    pub fn reserve(string name) -> int {
         let ordinal = self.ordinal;
         self.ordinal = ordinal + 1;
         let next = self.ranges.len();
         if next < self.plan.len() {
             let (expected, callee, owners) = self.plan[next];
             if ordinal == expected && name == callee && owners.len() != 0 {
-                // The frame pointer remains the CFA base. This aligned
-                // scratch area also exists when the unwinder enters the pad.
-                let size = m.abi.aligned((owners.len() + 1) * 8);
-                m.frame(code, size, true);
-                for i in 0..owners.len() {
-                    let (arg, _) = owners[i];
-                    if arg < 0 || arg >= m.abi.args.len() {
-                        // Leave this ordinal unmatched so finish rejects it.
-                        m.frame(code, size, false);
-                        call(code, m, name);
-                        return;
-                    }
-                    m.stack(code, m.abi.args[arg], i, true);
-                }
-                let start = code.offset();
-                call(code, m, name);
-                self.ranges.push((start, code.offset()));
-                m.frame(code, size, false);
-                return;
+                self.base = -2; // awaiting argument placement
+                return owners.len() + 1;
             }
         }
-        call(code, m, name);
+        return 0;
+    }
+
+    /// The cleanup slots follow the caller's outgoing argument area and
+    /// precede its live-register saves. The frame pointer remains the CFA.
+    pub fn prepare(Code code, Machine m, Signature sig, int base) {
+        if self.base != -2 || base < 0 || sig.stack_bytes != base * 8 {
+            return;
+        }
+        let (_, _, owners) = self.plan[self.ranges.len()];
+        for i in 0..owners.len() {
+            let (arg, _) = owners[i];
+            if arg < 0 || arg >= sig.args.len() {
+                return;
+            }
+            let reg = match sig.args[arg] {
+                Location::Integer(r) => r,
+                Location::Stack(off) => {
+                    if off < 0 || off % 8 != 0 || off >= sig.stack_bytes {
+                        return;
+                    }
+                    // RV64 stack accesses may use t6 to materialize large
+                    // offsets. The ABI temporary (t1) survives that sequence.
+                    m.stack(code, m.abi.temporary, off / 8, false);
+                    m.abi.temporary
+                },
+                default => {
+                    return;
+                },
+            };
+            m.stack(code, reg, base + i, true);
+        }
+        self.base = base;
+    }
+
+    /// Invalid argument layouts leave this site unmatched. finish rejects
+    /// the attempt before the artifact can be committed.
+    pub fn record(int start, int end) {
+        if self.base >= 0 {
+            self.ranges.push((start, end, self.base));
+        }
+        self.base = -1;
     }
 
     pub fn finish(
@@ -75,29 +105,25 @@ impl Sites {
         let pads: HashMap<string, int> = HashMap::new();
         let regions: Vec<Cleanup> = Vec::with_capacity(n);
         for i in 0..n {
-            let (start, end) = self.ranges[i];
-            if start >= end || end > size {
+            let (start, end, base) = self.ranges[i];
+            if start < 0 || start >= end || end > size {
                 raise Error::BadBody;
             }
             let (_, _, owners) = self.plan[i];
-            // The save sequence normalizes register positions. Only the
-            // ordered release names matter. NUL cannot occur in a symbol,
-            // so boundaries remain unique even for overlapping prefixes.
-            let key = "";
+            // Pads can share an implementation only at the same stack
+            // base and with the same release order. NUL cannot occur in a
+            // symbol, so each key uniquely identifies the whole sequence.
+            let key = base.show();
             for owner in owners {
                 let (_, release) = owner;
                 check_symbol(release)?;
-                if key == "" {
-                    key = release;
-                } else {
-                    key = key + "\0" + release;
-                }
+                key = key + "\0" + release;
             }
             let landing = pads.get_or(key, -1);
             if landing < 0 {
                 landing = code.offset();
                 let _ = pads.insert(key, landing);
-                emit_releases(code, m, owners, call);
+                emit_releases(code, m, base, owners, call);
             }
             regions.push(new Cleanup(start, end, landing));
         }
@@ -106,7 +132,7 @@ impl Sites {
 }
 
 fn emit_landing(Code code, Machine m, string release, fn(Code, Machine, string) -> unit call) {
-    emit_releases(code, m, [(0, release)], call);
+    emit_releases(code, m, 0, [(0, release)], call);
 }
 
 // All supported ELF ABIs deliver the exception in the result register.
@@ -114,17 +140,18 @@ fn emit_landing(Code code, Machine m, string release, fn(Code, Machine, string) 
 fn emit_releases(
     Code code,
     Machine m,
+    int base,
     Vec<(int, string)> owners,
     fn(Code, Machine, string) -> unit call,
 ) {
     let arg = m.abi.args[0];
-    m.stack(code, m.abi.result, owners.len(), true);
+    m.stack(code, m.abi.result, base + owners.len(), true);
     for i in 0..owners.len() {
         let (_, release) = owners[i];
-        m.stack(code, arg, i, false);
+        m.stack(code, arg, base + i, false);
         call(code, m, release);
     }
-    m.stack(code, arg, owners.len(), false);
+    m.stack(code, arg, base + owners.len(), false);
     call(code, m, "_Unwind_Resume");
     m.trap(code);
 }

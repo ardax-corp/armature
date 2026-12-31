@@ -50,6 +50,17 @@ use armature::calls::source;
 use armature::convention::ArgumentStack;
 use armature::convention::Signature;
 
+/// Optional per-call storage for non-packed calls. Reserve returns a
+/// word count (zero skips prepare and record). Pointer calls use "".
+/// Prepare runs after argument placement, with the first reserved slot
+/// above the outgoing stack arguments. Record gets the half-open range
+/// of the actual call instruction sequence.
+class CallHooks {
+    pub reserve: fn(string) -> int,
+    pub prepare: fn(Code, Machine, Signature, int) -> unit,
+    pub record: fn(int, int) -> unit,
+}
+
 // Scalar operations. Two disjoint scratch registers are outside
 // available. Memory callbacks receive a byte offset and a physical base.
 class FloatTarget {
@@ -76,6 +87,7 @@ class FloatTarget {
     // Insert src.low into dst.high or extract src.high into dst.low.
     pub vector_high: Option<fn(Code, int, int, bool) -> unit>,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
+    pub hooks: Option<CallHooks>,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -1256,7 +1268,14 @@ fn mixed_call(
         params.push(widths[v]);
     }
     let sig = t.abi.classify(params, result)?;
-    let low = sig.stack_bytes / 8 + count_live(fp_live);
+    // Keep the ABI stack area at SP. Both live-register banks follow
+    // any hook storage so the callee can overwrite its own arguments.
+    let extra = 0;
+    if let Some(hooks) = t.hooks {
+        extra = hooks.reserve(name);
+    }
+    let fp_base = sig.stack_bytes + extra * 8;
+    let low = fp_base / 8 + count_live(fp_live);
     // Only System V promises to return the address. Preserve it when
     // the call has a consumer on a target without this guarantee.
     let saved_buffer = -1;
@@ -1267,11 +1286,18 @@ fn mixed_call(
         low = low + 1;
     }
     let words = begin_call(code, m, low, live);
-    float_saves(code, t, sig.stack_bytes, fp_live, true);
+    float_saves(code, t, fp_base, fp_live, true);
     arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words);
     if saved_buffer >= 0 {
         if let Location::Integer(r) = sig.args[0] {
             m.stack(code, r, saved_buffer, true);
+        }
+    }
+    let start = 0;
+    if extra > 0 {
+        if let Some(hooks) = t.hooks {
+            hooks.prepare(code, m, sig, sig.stack_bytes / 8);
+            start = code.offset();
         }
     }
     if pointer >= 0 {
@@ -1287,6 +1313,11 @@ fn mixed_call(
         m.call(code, m.abi.pointer);
     } else {
         t.direct(code, m, name);
+    }
+    if extra > 0 {
+        if let Some(hooks) = t.hooks {
+            hooks.record(start, code.offset());
+        }
     }
     // Capture the result before restoring any live ABI result register.
     match sig.result {
@@ -1358,7 +1389,7 @@ fn mixed_call(
             raise Error::Unsupported("stack result");
         },
     }
-    float_saves(code, t, sig.stack_bytes, fp_live, false);
+    float_saves(code, t, fp_base, fp_live, false);
     end_call(code, m, low, live, words);
     return Ok(());
 }

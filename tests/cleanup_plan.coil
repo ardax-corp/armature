@@ -1,3 +1,4 @@
+use armature::CallLog;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::plan;
 use armature::graph::Block;
@@ -18,7 +19,7 @@ fn call(
     return (ordinal, name, releases);
 }
 
-test("cleanup ordinals count all named calls across blocks in emission order") {
+test("cleanup ordinals count all scalar calls across blocks in emission order") {
     let w = Width::I64;
     let i = Width::I32;
     let b = Block::new([w, i]);
@@ -26,6 +27,7 @@ test("cleanup ordinals count all named calls across blocks in emission order") {
     let _ = b.push(Node::Indirect(0, [0], new Prototype([w], w)));
     let first = b.push(Node::Direct("check", [0, 1], i));
     let sig = new Prototype([Width::I8x16], Width::I8x16);
+    let _ = b.push(Node::PackedCall(0, []));
     let _ = b.push(Node::PackedDirect("vector", [0, 0], sig));
     let second = b.push(Node::Direct("notify", [0, first], Width::Void));
     b.exit = Exit::Jump(new Edge(1, [0]));
@@ -38,15 +40,15 @@ test("cleanup ordinals count all named calls across blocks in emission order") {
     let c = new ReleaseArg(0, second, 0, "drop_c");
     let d = new ReleaseArg(1, last, 0, "drop_a");
     let expected: Vec<(int, string, Vec<(int, string)>)> = [
-        call(1, "check", [(0, "drop_a")]),
+        call(2, "check", [(0, "drop_a")]),
         call(3, "notify", [(0, "drop_c")]),
         call(4, "fetch", [(0, "drop_a")]),
     ];
-    assert!(plan(g, types, [d, c, a], 6)? == expected);
-    assert!(plan(g, types, [a, c, d], 6)? == expected);
-    assert!(plan(g, types, [c, d, new ReleaseArg(0, second, 0, "other")], 6).is_err());
-    assert!(plan(g, types, [new ReleaseArg(0, first - 1, 0, "release")], 6).is_err());
-    assert!(plan(g, types, [new ReleaseArg(0, second - 1, 0, "release")], 6).is_err());
+    assert!(plan(g, types, [d, c, a])? == expected);
+    assert!(plan(g, types, [a, c, d])? == expected);
+    assert!(plan(g, types, [c, d, new ReleaseArg(0, second, 0, "other")]).is_err());
+    assert!(plan(g, types, [new ReleaseArg(0, second - 2, 0, "release")]).is_err());
+    assert!(plan(g, types, [new ReleaseArg(0, second - 1, 0, "release")]).is_err());
 }
 
 test("cleanup sites must name local call results with valid release symbols") {
@@ -56,7 +58,7 @@ test("cleanup sites must name local call results with valid release symbols") {
     b.exit = Exit::Return(id);
     let g = new Graph([b], Width::I64);
     let types = verify_graph(g)?;
-    assert!(plan(g, types, Vec::new(), 6).is_err());
+    assert!(plan(g, types, Vec::new()).is_err());
     for action in [
         new ReleaseArg(-1, id, 0, "release"),
         new ReleaseArg(1, id, 0, "release"),
@@ -67,30 +69,78 @@ test("cleanup sites must name local call results with valid release symbols") {
         new ReleaseArg(0, id, 0, ""),
         new ReleaseArg(0, id, 0, "bad\0name"),
     ] {
-        assert!(plan(g, types, [action], 6).is_err());
+        assert!(plan(g, types, [action]).is_err());
     }
 }
 
-test("cleanup wrappers require an I64 owner and a register-only integer ABI") {
+test("cleanup supports scalar pointer calls and keeps argument positions independent of the pointer") {
     let w = Width::I64;
-    let b = Block::new([w, Width::I32, Width::F64, Width::Bool]);
-    let wide = b.push(Node::Direct("wide", [0, 1, 0, 1, 0, 1, 0, 1], w));
+    let b = Block::new([w, Width::I32, Width::F64, Width::Bool, Width::F32]);
+    let log = new CallLog(Vec::new());
+    let a = b.push(Node::Call(0, [3, 2, 0], Width::F32));
+    let p = new Prototype([Width::F32, w], Width::F64);
+    let c = b.push(Node::Indirect(0, [4, 0], p));
+    let d = b.push(Node::IndirectAt(0, [a, 0], p, 44, log));
+    let e = b.push(Node::Direct("ready", [0, c, d, 1, 3], Width::Bool));
+    b.exit = Exit::Return(e);
+    let g = new Graph([b], Width::Bool);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseArg> = [
+        new ReleaseArg(0, e, 0, "r"),
+        new ReleaseArg(0, d, 1, "r"),
+        new ReleaseArg(0, c, 1, "r"),
+        new ReleaseArg(0, a, 2, "r"),
+    ];
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [
+        call(0, "", [(2, "r")]),
+        call(1, "", [(1, "r")]),
+        call(2, "", [(1, "r")]),
+        call(3, "ready", [(0, "r")]),
+    ];
+    assert!(plan(g, types, actions)? == expected);
+    assert!(plan(g, types, [new ReleaseArg(0, a, 0, "r")]).is_err());
+    assert!(log.sites.len() == 0);
+}
+
+test("cleanup rejects non-scalar calls and owners other than I64") {
+    let w = Width::I64;
+    let b = Block::new([w, Width::I32, Width::F64]);
+    let wide = b.push(Node::WideConst(0, 0));
     let _ = b.push(Node::Direct("none", [], w));
     let _ = b.push(Node::Direct("narrow_owner", [1], w));
-    let _ = b.push(Node::Direct("float_arg", [0, 2], w));
-    let _ = b.push(Node::Direct("bool_arg", [0, 3], w));
-    let _ = b.push(Node::Direct("float_result", [0], Width::F32));
-    let _ = b.push(Node::Direct("bool_result", [0], Width::Bool));
-    b.exit = Exit::Return(wide);
+    let _ = b.push(Node::Direct("float_owner", [2], w));
+    let _ = b.push(Node::Direct("wide_arg", [0, wide], w));
+    let _ = b.push(Node::Call(0, [0], Width::I64Pair));
+    let _ = b.push(Node::Direct("buffer", [0], Width::IndirectResult));
+    b.exit = Exit::Return(0);
     let g = new Graph([b], w);
     let types = verify_graph(g)?;
-    let action = new ReleaseArg(0, wide, 0, "release");
-    assert!(plan(g, types, [action], 6).is_err());
-    let expected: Vec<(int, string, Vec<(int, string)>)> = [call(0, "wide", [(0, "release")])];
-    assert!(plan(g, types, [action], 8)? == expected);
     for id in (wide + 1)..types[0].len() {
-        assert!(plan(g, types, [new ReleaseArg(0, id, 0, "release")], 8).is_err());
+        assert!(plan(g, types, [new ReleaseArg(0, id, 0, "release")]).is_err());
     }
+}
+
+test("all 256 integer argument positions can carry distinct cleanup obligations") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let args: Vec<int> = Vec::with_capacity(256);
+    for i in 0..256 {
+        args.push(0);
+    }
+    let v = b.push(Node::Direct("many", args, w));
+    b.exit = Exit::Return(v);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseArg> = Vec::with_capacity(256);
+    let expected: Vec<(int, string)> = Vec::with_capacity(256);
+    for i in 0..256 {
+        actions.push(new ReleaseArg(0, v, 255 - i, "drop"));
+        expected.push((255 - i, "drop"));
+    }
+    let out = plan(g, types, actions)?;
+    assert!(out.len() == 1 && out[0] == call(0, "many", expected));
+    actions[255] = new ReleaseArg(0, v, 255, "again");
+    assert!(plan(g, types, actions).is_err());
 }
 
 test("interleaved release actions preserve the supplied order within each call") {
@@ -112,9 +162,9 @@ test("interleaved release actions preserve the supplied order within each call")
         call(0, "left", [(3, "third"), (1, "first"), (2, "second")]),
         call(1, "right", [(2, "drop"), (0, "drop")]),
     ];
-    assert!(plan(g, types, actions, 6)? == expected);
+    assert!(plan(g, types, actions)? == expected);
     for arg in [-1, 0, 3, 4] {
         let bad = new ReleaseArg(0, first, arg, "bad");
-        assert!(plan(g, types, [actions[1], actions[0], bad], 6).is_err());
+        assert!(plan(g, types, [actions[1], actions[0], bad]).is_err());
     }
 }
