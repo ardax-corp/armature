@@ -4,10 +4,12 @@
 #include "platform_vectors.h"
 
 static int seen;
+static int planned;
 static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *arg) {
     (void)arg;
     uintptr_t pc = _Unwind_GetRegionStart(ctx);
-    if (!seen && pc == (uintptr_t)invoke_vec) seen = 1;
+    if (!seen && planned && pc == (uintptr_t)typed_planned) seen = 2;
+    else if (!seen && !planned && pc == (uintptr_t)invoke_vec) seen = 1;
     else if (seen == 1) {
         if (pc != (uintptr_t)typed_invoke) return _URC_END_OF_STACK;
         seen = 2;
@@ -29,5 +31,11 @@ int main(void) {
     if (typed_invoke(inspect, &x, &x) != &x || seen != 3) return 2;
     for (int i = 0; i < 4; ++i)
         if (x[i] != 2 * (i + 1)) return 3;
+#ifdef __riscv
+    // LP64D should unwind directly from inspect through the typed caller.
+    planned = 1;
+    seen = 0;
+    if (typed_planned(inspect, &x, &x) != &x || seen != 3) return 4;
+#endif
     return 0;
 }

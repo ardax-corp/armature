@@ -3,6 +3,7 @@
 use armature::Code;
 use armature::records::Sink;
 use armature::ir::check_address;
+use armature::ir::check_symbol;
 use armature::vector_abi::stack_size;
 use armature::targets::FramedWriter;
 use armature::targets::PlatformAbi;
@@ -248,45 +249,150 @@ fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
     return writer.define_frame(name, c.finish());
 }
 
-class Callback {
-    pub id: int,
-    name: string,
-    params: Vec<Width>,
-    result: Width,
+// Keep the logical signature for type checks even when the target
+// represents every vector shape with the same pair of integer words.
+enum Route {
+    Adapter(string),
+    Words(Prototype),
 }
 
-fn define(FramedWriter writer, string name, Prototype sig) -> Result<Callback, Error> {
-    let id = emit(writer, name, sig)?;
+class CallPlan {
+    route: Route,
+    signature: Prototype,
+}
+
+class Callback {
+    pub id: int,
+    calls: CallPlan,
+}
+
+fn snapshot(Prototype sig) -> Prototype {
     let params: Vec<Width> = Vec::with_capacity(sig.params.len());
     for w in sig.params {
         params.push(w);
     }
-    return Ok(new Callback(id, name, params, sig.result));
+    return new Prototype(params, sig.result);
+}
+
+// Always emit a separately callable three-pointer entry.
+fn define(FramedWriter writer, string name, Prototype sig) -> Result<Callback, Error> {
+    let id = emit(writer, name, sig)?;
+    let calls = new CallPlan(Route::Adapter(name), snapshot(sig));
+    return Ok(new Callback(id, calls));
 }
 
 impl Callback {
-    // Check the whole input row before changing the sink. The return
-    // value overwrites cell zero after all arguments have been captured.
     pub fn invoke<T: Sink>(
         T sink,
         Vec<Width> widths,
         int pointer,
         Vec<int> args,
     ) -> Result<int, Error> {
+        return self.calls.invoke(sink, widths, pointer, args);
+    }
+}
+
+// Plan once per signature. Only allocate a symbol when a bridge is needed.
+fn plan(FramedWriter writer, string fallback, Prototype sig) -> Result<CallPlan, Error> {
+    if writer.abi != PlatformAbi::LinuxLp64d {
+        let _ = emit(writer, fallback, sig)?;
+        return Ok(new CallPlan(Route::Adapter(fallback), snapshot(sig)));
+    }
+    checked(sig)?;
+    let params: Vec<Width> = Vec::with_capacity(sig.params.len());
+    let slots = 0;
+    for w in sig.params {
+        if is_vector(w) {
+            params.push(Width::I128);
+            slots += 2;
+        } else {
+            params.push(w);
+            slots += 1;
+        }
+    }
+    if slots > MAX_ARGUMENTS {
+        raise Error::TooManyParameters(slots);
+    }
+    let lowered = new Prototype(params, Width::I128);
+    return Ok(new CallPlan(Route::Words(lowered), snapshot(sig)));
+}
+
+impl CallPlan {
+    pub fn needs_adapter() -> bool {
+        if let Route::Adapter(_) = self.route {
+            return true;
+        }
+        return false;
+    }
+
+    pub fn invoke<T: Sink>(
+        T sink,
+        Vec<Width> widths,
+        int pointer,
+        Vec<int> args,
+    ) -> Result<int, Error> {
+        check_address(widths, widths.len(), pointer)?;
+        return self.append(sink, widths, pointer, "", args);
+    }
+
+    pub fn direct<T: Sink>(
+        T sink,
+        Vec<Width> widths,
+        string name,
+        Vec<int> args,
+    ) -> Result<int, Error> {
+        check_symbol(name)?;
+        return self.append(sink, widths, -1, name, args);
+    }
+
+    fn append<T: Sink>(
+        T sink,
+        Vec<Width> widths,
+        int pointer,
+        string name,
+        Vec<int> args,
+    ) -> Result<int, Error> {
         let n = widths.len();
-        check_address(widths, n, pointer)?;
-        if args.len() != self.params.len() {
-            raise Error::CallArity(n, self.params.len(), args.len());
+        if args.len() != self.signature.params.len() {
+            raise Error::CallArity(n, self.signature.params.len(), args.len());
         }
         for i in 0..args.len() {
             let v = args[i];
             if v < 0 || v >= n {
                 raise Error::InvalidOperand(n, v);
             }
-            if widths[v] != self.params[i] {
+            if widths[v] != self.signature.params[i] {
                 raise Error::MixedWidths(n);
             }
         }
+        let adapter = match self.route {
+            Route::Words(proto) => {
+                let inputs: Vec<int> = Vec::with_capacity(args.len());
+                for i in 0..args.len() {
+                    let v = args[i];
+                    if proto.params[i] == Width::I128 {
+                        v = sink.append_node(Node::Reinterpret(Width::I128, v));
+                    }
+                    inputs.push(v);
+                }
+                let call = if pointer < 0 {
+                    Node::Direct(name, inputs, Width::I128)
+                } else {
+                    Node::Indirect(pointer, inputs, proto)
+                };
+                let result = sink.append_node(call);
+                return Ok(sink.append_node(Node::Reinterpret(self.signature.result, result)));
+            },
+            Route::Adapter(symbol) => symbol,
+        };
+        let address_id = pointer;
+        if pointer < 0 {
+            if name == adapter {
+                raise Error::SignatureMismatch(name);
+            }
+            address_id = sink.append_node(Node::Address(name));
+        }
+        // Reuse cell zero after all arguments have been captured.
         let bytes = if args.len() == 0 {
             16
         } else {
@@ -296,7 +402,7 @@ impl Callback {
         for i in 0..args.len() {
             let _ = sink.append_node(Node::StoreAt(cells, i * 16, args[i]));
         }
-        let out = sink.append_node(Node::Direct(self.name, [pointer, cells, cells], Width::I64));
-        return Ok(sink.append_node(Node::Load(self.result, out)));
+        let out = sink.append_node(Node::Direct(adapter, [address_id, cells, cells], Width::I64));
+        return Ok(sink.append_node(Node::Load(self.signature.result, out)));
     }
 }

@@ -314,14 +314,15 @@ vector. Its ordinary scalar argument and frame limits apply.
 Run `scripts/check-vector-abi.sh` with the Coil toolkit, Clang, LLD and
 QEMU user emulators installed to exercise the Linux profiles. The
 [shared C fixture](../tests/platform_vectors.h) also runs on macOS and
-Windows. To call a vector function from typed IR, use the adapter below.
+Windows. To call a vector function from typed IR, use the call plan below.
 
 ### Calling a C function pointer with vectors
 
-Use `armature::vector_calls::define` once per fixed callback signature
-in a module. It emits an adapter and returns a `Callback` you can reuse
-at multiple call sites with different function pointers. The generated
-caller below has this C interface.
+Use `armature::vector_calls::plan` once per fixed C signature in a
+module. Reuse its `CallPlan` for named functions and function pointers
+with that signature. Give each plan a unique fallback symbol. Armature
+defines it only on targets that need a separate adapter. The example
+below generates a caller with this C interface.
 
 ```c
 typedef float singles4 __attribute__((vector_size(16)));
@@ -332,13 +333,13 @@ extern singles4 *apply_scale(scale_fn fn, singles4 *inout, float factor);
 ```coil
 use armature::ir::{Error, Function, Node, Prototype, Width, infer};
 use armature::targets::{FramedWriter, TargetSpec};
-use armature::vector_calls::define;
+use armature::vector_calls::plan;
 
 fn build(FramedWriter writer) -> Result<Vec<byte>, Error> {
     let v = Width::F32x4;
     let w = Width::I64;
     let sig = new Prototype([v, Width::F32], v);
-    let scale = define(writer, "invoke_scale", sig)?;
+    let scale = plan(writer, "invoke_scale", sig)?;
     let f = Function::new([w, w, Width::F32], w);
     let x = f.push(Node::Load(v, 1));
     let widths = infer(f.params, f.nodes)?;
@@ -360,7 +361,7 @@ fn main() {
 
 - Open one `FramedWriter` with `spec.open_framed(true)?` to include
   unwind information. Use its `object` for all other definitions,
-  including the caller. `Callback.id` is the adapter's function ID.
+  including the caller. Keep the plan with this writer and target.
 - The prototype lists the actual C parameters. Each may be any of the
   six vector widths, F32 or F64. The result must be one vector.
   Scalar arguments keep their original precision. The callback decides
@@ -372,7 +373,20 @@ fn main() {
   width table alongside an SSA builder to avoid rescanning long bodies.
   The caller is responsible for a valid function pointer with the exact
   declared ABI and signature.
-- Each invocation reserves one aligned 16-byte cell per argument, with
+- For a named function, replace the invocation in the example with
+  `let y = scale.direct(f, widths, "scale4", [x, 2])?;`. The C symbol
+  `scale4` must match `scale_fn`. It can be defined in this module or
+  supplied by the linker. The pointer parameter is then unused and can
+  be removed if you also renumber the inputs.
+- On both RV64 targets, `needs_adapter()` returns false. The plan checks
+  the original vector types, reinterprets each vector as I128, and emits
+  an ordinary direct or indirect call. The result is reinterpreted back
+  to its declared shape. FP scalars keep their own ABI slots. This path
+  uses two of the 256 scalar argument slots per vector, plus any required
+  stack padding. It emits no adapter or input cells.
+- On the other built-in targets, `needs_adapter()` returns true. A named
+  call takes the [symbol address](modules.md#take-the-address-of-a-symbol).
+  Each invocation reserves one aligned 16-byte cell per argument, with
   a minimum of one. The result reuses cell zero after all inputs have
   been read. The adapter receives the function pointer, destination and
   cell base as three I64 values and returns the destination address.
@@ -382,6 +396,11 @@ fn main() {
   and Arm64. LP64D uses Armature's ordinary scalar and I128 call lowering,
   including its limits on expanded argument slots. Large signatures or
   callers can also reach the target's local frame limit.
+
+To export a three-pointer adapter unconditionally, use
+`armature::vector_calls::define(writer, name, sig)?` instead. Its
+`Callback` provides the same `invoke` method and the adapter function
+ID in `id`. This is useful for hosts that already supply packed cells.
 
 See the [C integration tests](../tests/platform_vectors.h) for stack
 arguments and overlapping buffers. Run `scripts/check-vector-abi.sh --cross`

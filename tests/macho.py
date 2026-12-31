@@ -144,7 +144,8 @@ def execute(data):
             cpu.reg_write(x86.UC_X86_REG_RBP, 0x12345670)
         cpu.reg_write(first, a)
         cpu.reg_write(second, b)
-        cpu.emu_start(base + entry, top, count=4096)
+        # Bound runaway execution across the combined C, adapter and vector fixtures.
+        cpu.emu_start(base + entry, top, count=8192)
         assert cpu.reg_read(pc) == top
         assert cpu.reg_read(sp) == top
         if ARM:

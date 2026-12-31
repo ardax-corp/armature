@@ -318,7 +318,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Vector values](docs/vectors.md#vector-values) support all six shapes,
    pure kernel applications, explicit bit reinterpretation, block
    arguments and snapshots across calls. [Vector callbacks](docs/vectors.md#calling-a-c-function-pointer-with-vectors)
-   accept mixed FP and vector arguments through a generated adapter.
+   accept mixed FP and vector arguments. Plans lower named and indirect
+   calls to ordinary LP64D calls on RV64 and use adapters elsewhere.
    Extend ordinary call signatures
    with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.

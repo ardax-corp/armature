@@ -41,6 +41,9 @@ typedef singles4 (*offsets_fn)(singles4, float, float, float, float, float,
                               float, float, float, float, float, singles4);
 typedef doubles2 (*doubles_fn)(double, doubles2, double, double, double, double,
                               double, double, doubles2, double);
+extern vector_cell *typed_offsets(offsets_fn, vector_cell *, const vector_cell *);
+extern vector_cell *typed_named(offsets_fn, vector_cell *, const vector_cell *);
+extern singles4 *typed_planned(singles4 (*)(singles4, singles4), singles4 *, const singles4 *);
 extern vector_cell *invoke_offsets(offsets_fn, vector_cell *, const vector_cell *);
 extern vector_cell *invoke_doubles(doubles_fn, vector_cell *, const vector_cell *);
 extern singles4 *typed_invoke(singles4 (*)(singles4, singles4), singles4 *, const singles4 *);
@@ -66,12 +69,22 @@ static int check_vector_callbacks(void) {
     singles4 expected = {1, -5, 21, 22};
     for (int i = 0; i < 4; ++i)
         if (out.v[i] != expected[i] || cells[0].v[i] != x[i] || cells[11].v[i] != y[i]) return 0;
+    if (typed_offsets(summarise, &out, cells) != &out) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (out.v[i] != expected[i]) return 0;
+    if (typed_named(0, &out, cells) != &out) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (out.v[i] != y[i] - x[i] + 1) return 0;
     cells[1].v = y;
     if (invoke_vec(value_reverse, cells, cells) != cells) return 0;
     for (int i = 0; i < 4; ++i)
         if (cells[0].v[i] != x[3-i] - y[3-i]) return 0;
     singles4 copy = x;
     if (typed_invoke(value_reverse, &copy, &y) != &copy) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (copy[i] != cells[0].v[i]) return 0;
+    copy = x;
+    if (typed_planned(value_reverse, &copy, &y) != &copy) return 0;
     for (int i = 0; i < 4; ++i)
         if (copy[i] != cells[0].v[i]) return 0;
     for (int i = 0; i < 10; ++i) cells[i].g = i + 0.5;

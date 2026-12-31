@@ -11,6 +11,15 @@ trap 'rm -rf -- "$work"' EXIT
 printf '#define VECTOR_MAIN\n#include "platform_vectors.h"\n' >"$work/main.c"
 for target in x86_64 aarch64 riscv64 riscv64+v; do
     "$work/emit" "$target" >"$work/vectors.o"
+    if [[ $target == riscv64* ]]; then
+        readelf -Ws "$work/vectors.o" >"$work/symbols"
+        if grep -Eq ' bridge_(offsets|pair)$' "$work/symbols"; then
+            echo "Unexpected vector adapter on LP64D" >&2
+            exit 1
+        fi
+        readelf -rW "$work/vectors.o" >"$work/relocs"
+        grep -Eq 'R_RISCV_CALL(_PLT)? .* value_offsets ' "$work/relocs"
+    fi
     if [[ $target == riscv64+v ]]; then
         export QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0
     fi

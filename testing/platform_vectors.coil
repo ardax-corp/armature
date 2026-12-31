@@ -2,6 +2,7 @@ use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::infer;
 use armature::vector_calls::define as callback;
+use armature::vector_calls::plan;
 use armature::targets::FramedWriter;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -57,6 +58,38 @@ fn build(FramedWriter framed, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     let _ = caller.push(Node::Store(1, value));
     caller.output = 1;
     let _ = m.code.function("typed_invoke", caller)?;
+    let calls = plan(framed, "bridge_pair", new Prototype([v, v], v))?;
+    let fast = Function::new([word, word, word], word);
+    let lhs = fast.push(Node::Load(v, 1));
+    let rhs = fast.push(Node::Load(v, 2));
+    let inputs = infer(fast.params, fast.nodes)?;
+    let result = calls.invoke(fast, inputs, 0, [lhs, rhs])?;
+    let _ = fast.push(Node::Store(1, result));
+    fast.output = 1;
+    let _ = m.code.function("typed_planned", fast)?;
+    // Use the same mixed prototype for a named symbol and a callback.
+    let mixed_calls = plan(framed, "bridge_offsets", new Prototype(many.params, v))?;
+    for named in [false, true] {
+        let f = Function::new([word, word, word], word);
+        let args: Vec<int> = Vec::new();
+        for i in 0..many.params.len() {
+            args.push(f.push(Node::LoadAt(many.params[i], 2, i * 16)));
+        }
+        let row = infer(f.params, f.nodes)?;
+        let y = if named {
+            mixed_calls.direct(f, row, "value_offsets", args)?
+        } else {
+            mixed_calls.invoke(f, row, 0, args)?
+        };
+        let _ = f.push(Node::Store(1, y));
+        f.output = 1;
+        let name = if named {
+            "typed_named"
+        } else {
+            "typed_offsets"
+        };
+        let _ = m.code.function(name, f)?;
+    }
     let backend = new PlatformValue(abi);
     let floats = Kernel::new(Shape::F32x4, 2);
     let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));
