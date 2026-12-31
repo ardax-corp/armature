@@ -26,8 +26,9 @@ for arch in "${targets[@]}"; do
         "${run[@]}" "$work/rvv"
         "$work/emit" --rvv-page >"$work/rvv.bin"
         "${compiler[@]}" "${flags[@]}" tests/jit_vector.c -o "$work/vector"
+        # The statically linked guest libc can require RVA23, including Zcb and Zicond.
         for bits in 128 512; do
-            "${run[@]}" -cpu "rv64,v=true,vlen=$bits,vext_spec=v1.0" "$work/vector" <"$work/rvv.bin"
+            "${run[@]}" -cpu "max,vlen=$bits" "$work/vector" <"$work/rvv.bin"
         done
     fi
     "${compiler[@]}" -std=c11 -O2 -Wall -Wextra -Werror -Iruntime \

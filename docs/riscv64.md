@@ -236,3 +236,10 @@ For the optional V profile, run `scripts/check-rvv.sh` with Clang,
 LLD, binutils, Python 3 and QEMU user mode (`qemu-riscv64`) installed.
 It checks both profiles, compares machine code against Clang assembly,
 and runs a freestanding C caller at VLEN 128, 256 and 512.
+
+Use QEMU's `max` CPU with the desired `vlen` for tests linked with
+the guest system libraries. A cross toolchain may ship an RVA23 libc
+that uses Zcb and Zicond during startup, before calling generated code.
+Check the final executable with `readelf -A` as well as the Armature
+object. The freestanding tests keep the narrower `rv64,v=true` profile
+to verify Armature's own V requirements independently.

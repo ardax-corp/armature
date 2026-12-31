@@ -33,7 +33,8 @@ for arch in "${targets[@]}"; do
         run=("qemu-${arch%+v}")
         if [[ $arch == riscv64+v ]]; then
             profile=rvv
-            run+=(-cpu rv64,v=true,vlen=128,vext_spec=v1.0)
+            # The statically linked guest libc can require RVA23, including Zcb and Zicond.
+            run+=(-cpu max,vlen=128)
         fi
     fi
     "$emit" "$arch" "${options[@]}" >"$work/image"
