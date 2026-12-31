@@ -38,7 +38,8 @@ The module owns symbol resolution, layout and publication. The batch
 compiler schedules up to 32 functions per thread per round. This bounds
 the number of speculative results while amortizing thread startup. A
 slow range can delay the next round. The caller retains the original
-graph list and participates in lowering. Persistent storage remains planned.
+graph list and participates in lowering. [Persistent caching](cache.md)
+uses the same function representation with caller-owned storage.
 
 - Move mutable call and trap logging out of work sent to a worker. Collect
   function-relative offsets during emission and associate them with the
@@ -60,8 +61,8 @@ graph list and participates in lowering. Persistent storage remains planned.
   records as misses, and provide a size bound or explicit pruning.
 
 Compare object and JIT bytes against a clean sequential build, including
-relocations, unwind data and sites. Once persistent storage is available,
-measure warm builds and single-function edits, counting hits and recompilations.
+relocations, unwind data and sites. Use `scripts/check-cache.sh` to measure warm builds
+and single-function edits, counting hits and recompilations.
 
 ### Batch compilation costs
 

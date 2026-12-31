@@ -93,6 +93,14 @@ impl Signatures {
         return Ok(true);
     }
 
+    pub fn ordered() -> Vec<(string, Prototype)> {
+        let items: Vec<(string, Prototype)> = Vec::with_capacity(self.known.len());
+        for entry in self.known {
+            items.push((entry.key, entry.value));
+        }
+        return items;
+    }
+
     /// Recheck a precompiled body's named calls against this module.
     pub fn stage_all(Signatures pending, Signatures incoming) -> Result<unit, Error> {
         for entry in incoming.known {

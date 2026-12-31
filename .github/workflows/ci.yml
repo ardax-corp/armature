@@ -66,6 +66,12 @@ jobs:
       - run: scripts/check-compiled.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - name: Check persistent compilation and concurrent cache access
+        env:
+          COIL_STDLIB: .tools/stdlib/src
+        run: |
+          scripts/check-cache-files.sh
+          scripts/check-cache.sh
       - run: scripts/check-jit.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

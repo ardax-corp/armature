@@ -1,0 +1,74 @@
+// Persistent entries contain executable code. Use a trusted store. The
+// digest detects accidental corruption and records returned for other keys.
+use armature::cache_codec::encode;
+use armature::cache_codec::decode_prefix;
+use armature::cache_digest::Sha256;
+use armature::cache_key::key;
+use armature::cache_store::Store;
+use armature::compiled::Body;
+use armature::compile_unit::compile as lower;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::targets::TargetSpec;
+use string::to_bytes;
+
+fn checksum(string id, Vec<byte> data, int size) -> Vec<byte> {
+    let hash = Sha256::new();
+    let prefix = to_bytes(id);
+    hash.update(prefix, prefix.len());
+    hash.update(data, size);
+    return to_bytes(hash.hex());
+}
+
+fn restore(string id, Vec<byte> record) -> Option<Body> {
+    if record.len() <= 64 {
+        return None;
+    }
+    let size = record.len() - 64;
+    let expected = checksum(id, record, size);
+    for i in 0..64 {
+        if record[size + i] != expected[i] {
+            return None;
+        }
+    }
+    return decode_prefix(record, size);
+}
+
+class Cache {
+    store: Store,
+    pipeline: string,
+    pub hits: int,
+    pub misses: int,
+    pub write_failures: int,
+}
+
+impl Cache {
+    /// Use one cache handle per worker. Name every pass, option and
+    /// external lowering assumption that is not already in the graph.
+    pub static fn new(Store store, string pipeline) -> Cache {
+        return new Cache(store, pipeline, 0, 0, 0);
+    }
+
+    /// Compile the final graph. Both paths leave caller-owned logs alone.
+    /// Failed compilations count as misses and are never published.
+    pub fn compile(TargetSpec spec, bool tables, Graph graph) -> Result<Body, Error> {
+        let id = key(spec, tables, self.pipeline, graph);
+        if let Some(record) = self.store.lookup(id) {
+            if let Some(body) = restore(id, record) {
+                self.hits += 1;
+                return Ok(body);
+            }
+        }
+        self.misses += 1;
+        let body = lower(spec, tables, graph)?;
+        let bytes = encode(body);
+        let check = checksum(id, bytes, bytes.len());
+        for b in check {
+            bytes.push(b);
+        }
+        if !self.store.publish(id, bytes) {
+            self.write_failures += 1;
+        }
+        return Ok(body);
+    }
+}

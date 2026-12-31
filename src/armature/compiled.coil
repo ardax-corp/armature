@@ -4,6 +4,7 @@ use armature::Artifact;
 use armature::builtins::Native;
 use armature::cfi::Frames;
 use armature::ir::Width;
+use armature::ir::Prototype;
 use armature::ir::Error;
 use armature::object::Unit;
 use armature::object::artifact_sites;
@@ -52,6 +53,11 @@ impl Body {
     }
     pub fn result() -> Width {
         return self.output;
+    }
+
+    /// Named call signatures in insertion order, preserving diagnostic priority.
+    pub fn declarations() -> Vec<(string, Prototype)> {
+        return self.calls.ordered();
     }
 
     /// Resolve lazily from relocations so most functions need no extra table.

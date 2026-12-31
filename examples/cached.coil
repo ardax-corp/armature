@@ -1,0 +1,83 @@
+// Build a module in a fresh process. Only function zero changes between
+// revisions. Its callers retain relocations to the same named definition.
+use armature::cache::Cache;
+use armature::cache_files::files;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use clock::mono_nanos;
+use conv::parse_int;
+use env::args;
+use io::file::write_bytes;
+use io::sync::println;
+use text::Text;
+
+fn function(int index, int revision) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let value = if index == 0 {
+        b.push(Node::Const(w, revision))
+    } else {
+        b.push(Node::Direct("f0", [0], w))
+    };
+    for i in 0..32 {
+        let k = b.push(Node::Const(w, 37 * index + 2 * i + 1));
+        value = b.push(Node::Apply(Binary::Mul, value, k));
+        value = b.push(Node::Apply(Binary::Xor, value, 0));
+    }
+    b.exit = Exit::Return(value);
+    return new Graph([b], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 6 {
+        raise "expected TARGET DIRECTORY_OR_DASH COUNT REVISION OUTPUT";
+    }
+    let spec = TargetSpec::parse(argv[1])?;
+    let count = parse_int(argv[3])?;
+    let revision = parse_int(argv[4])?;
+    if count < 1 {
+        raise "expected a positive function count";
+    }
+    let cache = Cache::new(files(argv[2]), "example-v1");
+    let writer = spec.open_compiled(true)?;
+    let start = mono_nanos();
+    for i in 0..count {
+        let name = "f" + i.show();
+        let g = function(i, revision);
+        if argv[2] == "-" {
+            if writer.object.code.graph(name, g).is_err() {
+                raise "direct compilation failed";
+            }
+        } else {
+            let body = match cache.compile(spec, true, g) {
+                Ok(b) => b,
+                Err(_) => {
+                    raise "compilation failed";
+                },
+            };
+            if writer.define_compiled(name, body).is_err() {
+                raise "installation failed";
+            }
+        }
+    }
+    let object = match writer.object.code.finish() {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            raise "object emission failed";
+        },
+    };
+    let elapsed = mono_nanos() - start;
+    if write_bytes(argv[5], object).is_err() {
+        raise "cannot write object";
+    }
+    let _ = println(
+        cache.hits.show() + " " + cache.misses.show() + " " + cache.write_failures.show() + " " +
+        elapsed.show(),
+    );
+}

@@ -1,0 +1,60 @@
+// Command driver for scripts/check-cache-files.sh. Each process owns its store.
+use armature::cache_files::{files, clear, prune};
+use conv::parse_int;
+use env::args;
+use io::file::read_bytes;
+use io::sync::println;
+use string::to_bytes;
+
+fn payload(string path) -> Result<Vec<byte>, string> {
+    return match read_bytes(path) {
+        Ok(data) => Ok(data),
+        Err(_) => Err("cannot read test data"),
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let directory = argv[1];
+    let action = argv[2];
+    let store = files(directory);
+    if action == "clear" {
+        let _ = println(clear(directory).show());
+    } else if action == "prune" {
+        let _ = println(prune(directory, parse_int(argv[3])?).show());
+    } else if action == "miss" {
+        if store.lookup(argv[3]).is_some() {
+            raise "unexpected cache hit";
+        }
+    } else if action == "reject" {
+        if store.publish(argv[3], to_bytes("invalid")) {
+            raise "unexpected publication";
+        }
+    } else if action == "write" {
+        let data = payload(argv[4])?;
+        let count = parse_int(argv[5])?;
+        for i in 0..count {
+            if !store.publish(argv[3], data) {
+                raise "publication failed";
+            }
+        }
+    } else if action == "read" {
+        let first = payload(argv[4])?;
+        let second = payload(argv[5])?;
+        let count = parse_int(argv[6])?;
+        for i in 0..count {
+            match store.lookup(argv[3]) {
+                Some(data) => {
+                    if data != first && data != second {
+                        raise "torn cache read";
+                    }
+                },
+                None => {
+                    raise "unexpected cache miss";
+                },
+            }
+        }
+    } else {
+        raise "unknown operation";
+    }
+}

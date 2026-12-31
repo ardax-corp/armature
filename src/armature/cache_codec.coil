@@ -1,0 +1,469 @@
+// Versioned little-endian cache records. The caller checks the
+// record and its cache key before decoding executable bytes.
+use armature::Artifact;
+use armature::Code;
+use armature::RelocKind;
+use armature::Relocation;
+use armature::instruction_prefix;
+use armature::builtins::Native;
+use armature::compiled::Body;
+use armature::compiled::Platform;
+use armature::compiled::Unwind;
+use armature::ir::Width;
+use armature::ir::Prototype;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::check_signature;
+use armature::ir::is_vector;
+use armature::signatures::Signatures;
+use string::from_bytes;
+use text::Searchable;
+
+const FORMAT_VERSION = 1;
+
+// Keep tags independent of compiler enum representation and declaration order.
+fn width_tag(Width w) -> int {
+    return match w {
+        Width::I32 => 0,
+        Width::I64 => 1,
+        Width::I128 => 2,
+        Width::Bool => 3,
+        Width::F32 => 4,
+        Width::F64 => 5,
+        Width::F32Pair => 6,
+        Width::I32F32 => 7,
+        Width::F32I32 => 8,
+        Width::I64Pair => 9,
+        Width::F64Pair => 10,
+        Width::I64F64 => 11,
+        Width::F64I64 => 12,
+        Width::IndirectResult => 13,
+        Width::F64TripleResult => 14,
+        Width::F64QuadResult => 15,
+        Width::F32TripleResult => 16,
+        Width::F32QuadResult => 17,
+        Width::Void => 18,
+        Width::I8x16 => 19,
+        Width::I16x8 => 20,
+        Width::I32x4 => 21,
+        Width::I64x2 => 22,
+        Width::F32x4 => 23,
+        Width::F64x2 => 24,
+    };
+}
+
+fn read_width(int tag) -> Option<Width> {
+    return match tag {
+        0 => Some(Width::I32),
+        1 => Some(Width::I64),
+        2 => Some(Width::I128),
+        3 => Some(Width::Bool),
+        4 => Some(Width::F32),
+        5 => Some(Width::F64),
+        6 => Some(Width::F32Pair),
+        7 => Some(Width::I32F32),
+        8 => Some(Width::F32I32),
+        9 => Some(Width::I64Pair),
+        10 => Some(Width::F64Pair),
+        11 => Some(Width::I64F64),
+        12 => Some(Width::F64I64),
+        13 => Some(Width::IndirectResult),
+        14 => Some(Width::F64TripleResult),
+        15 => Some(Width::F64QuadResult),
+        16 => Some(Width::F32TripleResult),
+        17 => Some(Width::F32QuadResult),
+        18 => Some(Width::Void),
+        19 => Some(Width::I8x16),
+        20 => Some(Width::I16x8),
+        21 => Some(Width::I32x4),
+        22 => Some(Width::I64x2),
+        23 => Some(Width::F32x4),
+        24 => Some(Width::F64x2),
+        default => None,
+    };
+}
+
+const MAGIC = 0x59444f42; // BODY
+
+fn write_number(Code out, int n) {
+    out.word(n);
+    out.word(n >> 32);
+}
+
+fn write_blob(Code out, Vec<byte> data) {
+    out.word(data.len());
+    for b in data {
+        out.emit(b as int);
+    }
+}
+
+fn write_name(Code out, string name) {
+    out.word(name.len());
+    for i in 0..name.len() {
+        out.emit(name[i] as int);
+    }
+}
+
+fn write_signature(Code out, Vec<Width> params, Width result) {
+    out.word(params.len());
+    for w in params {
+        out.emit(width_tag(w));
+    }
+    out.emit(width_tag(result));
+}
+
+fn write_sites(Code out, Vec<(int, int)> sites) {
+    out.word(sites.len());
+    for (key, pc) in sites {
+        write_number(out, key);
+        out.word(pc);
+    }
+}
+
+fn write_target(Code out, Platform platform) {
+    match platform {
+        Platform::Linux(cpu, v) => {
+            let tag = match cpu {
+                Native::SystemV64 => 0,
+                Native::Aapcs64 => 1,
+                Native::Lp64d => 2,
+            };
+            if v {
+                tag = if cpu == Native::Lp64d {
+                    3
+                } else {
+                    255
+                };
+            }
+            out.emit(tag);
+        },
+        Platform::MacX86_64 => out.emit(4),
+        Platform::AppleArm64 => out.emit(5),
+        Platform::WindowsX64 => out.emit(6),
+        Platform::Custom(key) => {
+            out.emit(7);
+            write_name(out, key);
+        },
+    }
+}
+
+fn write_kind(Code out, RelocKind kind) {
+    match kind {
+        RelocKind::X86Call32 => out.emit(0),
+        RelocKind::ArmCall26 => out.emit(1),
+        RelocKind::RvCallPair => out.emit(2),
+        RelocKind::X86Got32 => out.emit(3),
+        RelocKind::X86Address32 => out.emit(4),
+        RelocKind::ArmGotPair => out.emit(5),
+        RelocKind::RvGotPair => out.emit(6),
+        RelocKind::ElfCall(cpu, n, width, prefix) => {
+            out.emit(7);
+            out.word(cpu);
+            out.word(n);
+            out.word(width);
+            out.word(prefix);
+        },
+        RelocKind::ElfAddress(cpu, n, width, prefix) => {
+            out.emit(8);
+            out.word(cpu);
+            out.word(n);
+            out.word(width);
+            out.word(prefix);
+        },
+    }
+}
+
+// Counts, byte lengths and function-relative offsets use u32. Addends and
+// frontend keys are signed i64. Preserve the insertion order for diagnostics.
+fn encode(Body body) -> Vec<byte> {
+    let code = body.artifact();
+    let out = Code::reserve(64 + code.bytes.len() + code.relocations.len() * 24);
+    out.word(MAGIC);
+    out.word(FORMAT_VERSION);
+    write_target(out, body.platform());
+    match body.unwind() {
+        Unwind::Plain => out.emit(0),
+        Unwind::Compact => out.emit(1),
+        Unwind::Win64 => out.emit(2),
+        Unwind::Dwarf(relocation, rules) => {
+            out.emit(3);
+            out.word(relocation);
+            write_blob(out, rules);
+        },
+    }
+    write_signature(out, body.params(), body.result());
+    write_blob(out, code.bytes);
+    out.word(code.relocations.len());
+    for r in code.relocations {
+        out.word(r.offset);
+        write_number(out, r.addend);
+        write_kind(out, r.kind);
+        write_name(out, r.symbol);
+    }
+    let calls = body.declarations();
+    out.word(calls.len());
+    for (name, proto) in calls {
+        write_name(out, name);
+        write_signature(out, proto.params, proto.result);
+    }
+    write_sites(out, body.indirect_sites());
+    write_sites(out, body.trap_sites());
+    return out.finish();
+}
+
+class Reader {
+    data: Vec<byte>,
+    pub at: int,
+    limit: int,
+}
+
+impl Reader {
+    pub fn number(int width) -> Option<int> {
+        if width < 1 || width > 8 || width > self.limit - self.at {
+            return None;
+        }
+        let n = 0;
+        for i in 0..width {
+            n = n | ((self.data[self.at + i] as int) << (8 * i));
+        }
+        self.at += width;
+        return Some(n);
+    }
+
+    // Check minimum encoded size before reserving any attacker-sized vector.
+    pub fn count(int minimum) -> Option<int> {
+        let n = self.number(4)?;
+        if minimum < 1 || n > (self.limit - self.at) / minimum {
+            return None;
+        }
+        return Some(n);
+    }
+
+    pub fn blob() -> Option<Vec<byte>> {
+        let size = self.count(1)?;
+        let result: Vec<byte> = Vec::with_capacity(size);
+        for i in 0..size {
+            result.push(self.data[self.at + i]);
+        }
+        self.at += size;
+        return Some(result);
+    }
+
+    pub fn name(bool symbol) -> Option<string> {
+        let raw = self.blob()?;
+        if let Ok(name) = from_bytes(raw) {
+            if name != "" && (!symbol || !name.contains("\0")) {
+                return Some(name);
+            }
+        }
+        return None;
+    }
+
+    pub fn signature(bool named) -> Option<Prototype> {
+        let count = self.count(1)?;
+        if count > MAX_ARGUMENTS {
+            return None;
+        }
+        let params: Vec<Width> = Vec::with_capacity(count);
+        for _ in 0..count {
+            params.push(read_width(self.number(1)?)?);
+        }
+        let result = read_width(self.number(1)?)?;
+        if named && is_vector(result) {
+            // A packed direct call passes each vector as two I64 halves.
+            let slots = count;
+            for w in params {
+                if is_vector(w) {
+                    slots += 1;
+                } else if w != Width::F32 && w != Width::F64 {
+                    return None;
+                }
+            }
+            if slots > MAX_ARGUMENTS {
+                return None;
+            }
+        } else if check_signature(params, result).is_err() {
+            return None;
+        }
+        return Some(new Prototype(params, result));
+    }
+
+    pub fn sites(int size, int stride, bool traps) -> Option<Vec<(int, int)>> {
+        let count = self.count(12)?;
+        let sites: Vec<(int, int)> = Vec::with_capacity(count);
+        let previous = -1;
+        for _ in 0..count {
+            let key = self.number(8)?;
+            let pc = self.number(4)?;
+            if pc <= previous ||
+               pc % stride != 0 ||
+               pc > size ||
+               (traps && pc == 0) ||
+               (!traps && pc == size) {
+                return None;
+            }
+            sites.push((key, pc));
+            previous = pc;
+        }
+        return Some(sites);
+    }
+}
+
+fn read_target(Reader r) -> Option<Platform> {
+    let tag = r.number(1)?;
+    return match tag {
+        0 => Some(Platform::Linux(Native::SystemV64, false)),
+        1 => Some(Platform::Linux(Native::Aapcs64, false)),
+        2 => Some(Platform::Linux(Native::Lp64d, false)),
+        3 => Some(Platform::Linux(Native::Lp64d, true)),
+        4 => Some(Platform::MacX86_64),
+        5 => Some(Platform::AppleArm64),
+        6 => Some(Platform::WindowsX64),
+        7 => Some(Platform::Custom(r.name(false)?)),
+        default => None,
+    };
+}
+
+fn read_frame(Reader r, Platform target) -> Option<Unwind> {
+    let tag = r.number(1)?;
+    if tag == 0 && target != Platform::WindowsX64 {
+        return Some(Unwind::Plain);
+    }
+    if tag == 1 && (target == Platform::MacX86_64 || target == Platform::AppleArm64) {
+        return Some(Unwind::Compact);
+    }
+    if tag == 2 && target == Platform::WindowsX64 {
+        return Some(Unwind::Win64);
+    }
+    if tag == 3 {
+        let number = r.number(4)?;
+        let expected = match target {
+            Platform::Linux(cpu, _) => match cpu {
+                Native::SystemV64 => 2,
+                Native::Aapcs64 => 261,
+                Native::Lp64d => 57,
+            },
+            Platform::Custom(_) => number,
+            default => 0,
+        };
+        if number > 0 && number == expected {
+            return Some(Unwind::Dwarf(number, r.blob()?));
+        }
+    }
+    return None;
+}
+
+fn read_kind(Reader r, int machine, int addend) -> Option<(RelocKind, int)> {
+    let tag = r.number(1)?;
+    if tag >= 7 {
+        if tag > 8 || machine != 0 {
+            return None;
+        }
+        let cpu = r.number(4)?;
+        let n = r.number(4)?;
+        let width = r.number(4)?;
+        let prefix = r.number(4)?;
+        if cpu == 0 || cpu > 65535 || n == 0 || width == 0 {
+            return None;
+        }
+        if tag == 7 {
+            return Some((RelocKind::ElfCall(cpu, n, width, prefix), width));
+        }
+        return Some((RelocKind::ElfAddress(cpu, n, width, prefix), width));
+    }
+    let (kind, cpu, width) = match tag {
+        0 => (RelocKind::X86Call32, 62, 4),
+        1 => (RelocKind::ArmCall26, 183, 4),
+        2 => (RelocKind::RvCallPair, 243, 8),
+        3 => (RelocKind::X86Got32, 62, 4),
+        4 => (RelocKind::X86Address32, 62, 4),
+        5 => (RelocKind::ArmGotPair, 183, 8),
+        default => (RelocKind::RvGotPair, 243, 8),
+    };
+    if machine != 0 && (machine != cpu || (cpu == 62 && addend != -4) || (cpu != 62 && addend != 0)) {
+        return None;
+    }
+    return Some((kind, width));
+}
+
+fn decode(Vec<byte> bytes) -> Option<Body> {
+    return decode_prefix(bytes, bytes.len());
+}
+
+/// Decode exactly the first size bytes without copying or consuming a trailer.
+fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
+    if size < 0 || size > bytes.len() {
+        return None;
+    }
+    let r = new Reader(bytes, 0, size);
+    if r.number(4)? != MAGIC || r.number(4)? != FORMAT_VERSION {
+        return None;
+    }
+    let target = read_target(r)?;
+    let mode = read_frame(r, target)?;
+    let proto = r.signature(false)?;
+    let code = r.blob()?;
+    let machine = match target {
+        Platform::Linux(cpu, _) => match cpu {
+            Native::SystemV64 => 62,
+            Native::Aapcs64 => 183,
+            Native::Lp64d => 243,
+        },
+        Platform::AppleArm64 => 183,
+        Platform::Custom(_) => 0,
+        default => 62,
+    };
+    let stride = if machine == 183 || machine == 243 {
+        4
+    } else {
+        1
+    };
+    if code.len() == 0 || code.len() % stride != 0 {
+        return None;
+    }
+    let count = r.count(18)?;
+    let relocations: Vec<Relocation> = Vec::with_capacity(count);
+    let end = 0;
+    for _ in 0..count {
+        let offset = r.number(4)?;
+        let addend = r.number(8)?;
+        let (kind, width) = read_kind(r, machine, addend)?;
+        if offset % stride != 0 ||
+           offset - instruction_prefix(kind) < end ||
+           offset + width > code.len() {
+            return None;
+        }
+        if machine == 62 &&
+           ((kind == RelocKind::X86Address32 && target != Platform::WindowsX64) ||
+            (kind == RelocKind::X86Got32 && target == Platform::WindowsX64)) {
+            return None;
+        }
+        relocations.push(new Relocation(offset, kind, r.name(true)?, addend));
+        end = offset + width;
+    }
+    let calls = Signatures::new();
+    let names = r.count(10)?;
+    for _ in 0..names {
+        let name = r.name(true)?;
+        let sig = r.signature(true)?;
+        if calls.declare(name, sig.params, sig.result) != Ok(true) {
+            return None;
+        }
+    }
+    let indirect = r.sites(code.len(), stride, false)?;
+    let traps = r.sites(code.len(), stride, true)?;
+    if r.at != size {
+        return None;
+    }
+    return Some(
+        new Body(
+            target,
+            mode,
+            new Artifact(code, relocations),
+            proto.params,
+            proto.result,
+            calls,
+            indirect,
+            traps,
+        ),
+    );
+}

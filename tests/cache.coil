@@ -1,0 +1,214 @@
+use armature::CallLog;
+use armature::graph::TrapLog;
+use armature::ir::Prototype;
+use armature::cache::Cache;
+use armature::cache_store::Store;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::image::Module as Image;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use tests::assert;
+
+shared class Memory {
+    pub entries: HashMap<string, Vec<byte>>,
+    pub last: string,
+    pub readonly: bool,
+}
+
+fn save(Memory memory, string id, Vec<byte> bytes) -> bool {
+    if memory.readonly {
+        return false;
+    }
+    memory.last = id;
+    let _ = memory.entries.insert(id, bytes);
+    return true;
+}
+
+fn store(Memory memory) -> Store {
+    return new Store(
+        fn (string id) use (memory) => memory.entries.get(id),
+        fn (string id, Vec<byte> bytes) use (memory) => save(memory, id, bytes),
+    );
+}
+
+fn leaf(int value) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let n = b.push(Node::Const(w, value));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, n)));
+    return new Graph([b], w);
+}
+
+fn caller() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("leaf", [0], w)));
+    return new Graph([b], w);
+}
+
+test("cold, warm and single edit builds match direct objects and linked images") {
+    let memory = new Memory(HashMap::new(), "", false);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            for step in 0..3 {
+                let cache = Cache::new(store(memory), "plain");
+                let g = leaf(
+                    if step == 2 {
+                        12
+                    } else {
+                        11
+                    },
+                );
+                let first = cache.compile(spec, tables, caller())?;
+                let second = cache.compile(spec, tables, g)?;
+                let hits = if step == 0 {
+                    0
+                } else if step == 1 {
+                    2
+                } else {
+                    1
+                };
+                assert!(cache.hits == hits && cache.misses == 2 - hits);
+                assert!(cache.write_failures == 0);
+                let a = spec.open_compiled(tables)?;
+                let b = spec.open_object(tables)?;
+                let _ = a.define_compiled("caller", first)?;
+                let _ = a.define_compiled("leaf", second)?;
+                let _ = b.code.graph("caller", caller())?;
+                let _ = b.code.graph("leaf", g)?;
+                assert!(a.object.code.finish()? == b.code.finish()?);
+                if let Some(cpu) = spec.linux_abi() {
+                    if !spec.riscv_v {
+                        let x = if tables {
+                            Image::unwind(cpu)
+                        } else {
+                            Image::new(cpu)
+                        };
+                        let y = if tables {
+                            Image::unwind(cpu)
+                        } else {
+                            Image::new(cpu)
+                        };
+                        let _ = x.define_compiled("caller", first)?;
+                        let _ = x.define_compiled("leaf", second)?;
+                        let _ = y.graph("caller", caller())?;
+                        let _ = y.graph("leaf", g)?;
+                        let xp = x.debug_plan(4096)?;
+                        let yp = y.debug_plan(4096)?;
+                        assert!(xp.debug_frames() == yp.debug_frames());
+                        assert!(xp.link(4096, HashMap::new())? == yp.link(4096, HashMap::new())?);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test("misplaced, damaged and unwritable entries fall back to normal compilation") {
+    let m = new Memory(HashMap::new(), "", false);
+    let c = Cache::new(store(m), "v1");
+    let spec = TargetSpec::parse("x86_64")?;
+    let good = c.compile(spec, true, leaf(1))?;
+    let id = m.last;
+    let original = m.entries.get(id) ?? Vec::new();
+    let _ = c.compile(spec, true, leaf(2))?;
+    let other = m.entries.get(m.last) ?? Vec::new();
+    let corrupt = original;
+    corrupt[5] = (corrupt[5] as int ^ 1) as byte;
+    for bad in [other, corrupt, Vec::new()] {
+        let _ = m.entries.insert(id, bad);
+        let fixed = c.compile(spec, true, leaf(1))?;
+        assert!(fixed.artifact().bytes == good.artifact().bytes);
+        assert!(m.entries.get(id) == Some(original));
+    }
+    assert!(c.misses == 5 && c.hits == 0);
+    let _ = c.compile(spec, true, leaf(1))?;
+    assert!(c.hits == 1);
+    m.readonly = true;
+    let fresh = Cache::new(store(m), "v2");
+    let _ = fresh.compile(spec, true, leaf(1))?;
+    assert!(fresh.misses == 1 && fresh.write_failures == 1);
+    assert!(fresh.compile(spec, true, new Graph(Vec::new(), Width::I64)).is_err());
+    assert!(fresh.misses == 2 && fresh.write_failures == 1);
+}
+
+test("cached calls retain first-conflict diagnostic order and failed installs roll back") {
+    let memory = new Memory(HashMap::new(), "", false);
+    let cache = Cache::new(store(memory), "plain");
+    let spec = TargetSpec::parse("x86_64")?;
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let first = b.push(Node::Direct("z_first", [0], w));
+    b.exit = Exit::Return(b.push(Node::Direct("a_second", [first], w)));
+    let g = new Graph([b], w);
+    for step in 0..2 {
+        let body = cache.compile(spec, true, g)?;
+        let m = spec.open_compiled(true)?;
+        for name in ["z_first", "a_second"] {
+            let _ = m.object.code.declare(name, [Width::I32], w)?;
+        }
+        let bad = m.define_compiled("f", body);
+        if let Err(Error::SignatureMismatch(name)) = bad {
+            assert!(name == "z_first");
+        } else {
+            assert!(false);
+        }
+        assert!(m.object.code.graph("f", leaf(0))? == 0);
+    }
+    assert!(cache.hits == 1 && cache.misses == 1);
+}
+
+test("hits retain call and trap offsets without writing to the new frontend logs") {
+    let memory = new Memory(HashMap::new(), "", false);
+    let c = Cache::new(store(memory), "annotations");
+    let w = Width::I64;
+    let sig = new Prototype([w], w);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "aarch64-macos",
+        "x86_64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        let calls: Vec<(int, int)> = Vec::new();
+        let traps: Vec<(int, int)> = Vec::new();
+        for step in 0..2 {
+            let log = new CallLog([(step, 0)]);
+            let trap = new TrapLog([]);
+            let b = Block::new([w, w]);
+            let x = b.push(Node::IndirectAt(0, [1], sig, -91, log));
+            b.exit = Exit::TrapAt(x, 1, 42, trap);
+            let body = c.compile(spec, true, new Graph([b], w))?;
+            if step == 0 {
+                calls = body.indirect_sites();
+                traps = body.trap_sites();
+                assert!(calls.len() == 1 && traps.len() == 1);
+                let (a, _) = calls[0];
+                let (bkey, _) = traps[0];
+                assert!(a == -91 && bkey == 42);
+            } else {
+                assert!(calls == body.indirect_sites() && traps == body.trap_sites());
+            }
+            assert!(log.sites.len() == 1 && log.sites[0] == (step, 0) && trap.sites.len() == 0);
+        }
+    }
+    assert!(c.hits == 7 && c.misses == 7);
+}

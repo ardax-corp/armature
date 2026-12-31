@@ -84,7 +84,8 @@ up to 256 scalar parameters, including stack arguments on loop backedges.
 [Independent graph compilation](docs/modules.md#compile-functions-independently)
 returns a transferable body for all built-in object targets and baseline
 Linux images. [Ordered batch compilation](docs/modules.md#compile-a-list-of-graphs)
-accepts a thread budget. Persistent incremental storage remains open.
+accepts a thread budget. [Incremental compilation](docs/cache.md)
+reuses final graphs across processes and supports caller-managed eviction.
 
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.

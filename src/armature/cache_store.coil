@@ -1,0 +1,6 @@
+// Stores are optional. A missing entry or a failed publication never
+// prevents compilation. Keys are 64 lowercase ASCII hexadecimal digits.
+class Store {
+    pub lookup: fn(string) -> Option<Vec<byte>>,
+    pub publish: fn(string, Vec<byte>) -> bool,
+}

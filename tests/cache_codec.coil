@@ -1,0 +1,173 @@
+use armature::cache_codec::decode_prefix;
+use armature::Artifact;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::builtins::Native;
+use armature::compiled::Body;
+use armature::compiled::Platform;
+use armature::compiled::Unwind;
+use armature::signatures::Signatures;
+use armature::cache_codec::encode;
+use armature::cache_codec::decode;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+test("finished body round trips for every platform and frame mode") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let addr = b.push(Node::Address("data"));
+    b.exit = Exit::Return(b.push(Node::Direct("callee", [0, addr], w)));
+    let graph = new Graph([b], w);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        for tables in [false, true] {
+            let body = compile(TargetSpec::parse(arch)?, tables, graph)?;
+            let bytes = encode(body);
+            let result = decode(bytes);
+            assert!(result.is_some());
+            if let Some(copy) = result {
+                assert!(copy.platform() == body.platform());
+                assert!(copy.unwind() == body.unwind());
+                assert!(copy.params() == body.params() && copy.result() == w);
+                assert!(copy.symbol_sites()? == body.symbol_sites()?);
+                assert!(copy.call_sites()? == body.call_sites()?);
+                assert!(copy.artifact().bytes == body.artifact().bytes);
+                assert!(encode(copy) == bytes);
+            }
+        }
+    }
+}
+
+test("custom target preserves full signed values, declaration order and packed prototypes") {
+    let w = Width::I64;
+    let calls = Signatures::new();
+    let _ = calls.declare("z", [Width::F32x4, Width::F64], Width::I64x2)?;
+    let _ = calls.declare("a", [w, Width::I128], Width::F64I64)?;
+    let max = 9223372036854775807;
+    let min = -max - 1;
+    let code: Vec<byte> = [1, 2, 3, 4, 5, 6, 7, 8];
+    let r1 = new Relocation(1, RelocKind::ElfCall(123, 512, 3, 1), "z", min);
+    let r2 = new Relocation(4, RelocKind::ElfAddress(123, 0xffffffff, 4, 0), "δ", max);
+    let body = new Body(
+        Platform::Custom("π"),
+        Unwind::Dwarf(45, [0, 0xff]),
+        new Artifact(code, [r1, r2]),
+        [w],
+        Width::IndirectResult,
+        calls,
+        [(min, 0), (max, 7)],
+        [(max, 8)],
+    );
+    let bytes = encode(body);
+    let result = decode(bytes);
+    assert!(result.is_some());
+    if let Some(copy) = result {
+        assert!(copy.platform() == body.platform() && copy.unwind() == body.unwind());
+        assert!(
+            copy.indirect_sites() == body.indirect_sites() && copy.trap_sites() == body.trap_sites(),
+        );
+        let fixups = copy.artifact().relocations;
+        assert!(fixups.len() == 2);
+        for i in 0..2 {
+            let expected = body.artifact().relocations[i];
+            let actual = fixups[i];
+            assert!(actual.offset == expected.offset && actual.kind == expected.kind);
+            assert!(actual.symbol == expected.symbol && actual.addend == expected.addend);
+        }
+        let entries = copy.declarations();
+        let (first, sig) = entries[0];
+        assert!(first == "z" && sig.params[0] == Width::F32x4 && sig.result == Width::I64x2);
+        assert!(encode(copy) == bytes);
+    }
+}
+
+test("reject partial records, unsupported tags, impossible counts, duplicate or invalid names") {
+    let calls = Signatures::new();
+    let params: Vec<Width> = Vec::new();
+    let w = Width::I64;
+    let _ = calls.declare("a", params, w)?;
+    let _ = calls.declare("b", params, w)?;
+    let body = new Body(
+        Platform::Linux(Native::SystemV64, false),
+        Unwind::Plain,
+        new Artifact([0xc3], []),
+        [],
+        w,
+        calls,
+        [],
+        [],
+    );
+    let bytes = encode(body);
+    let partial: Vec<byte> = Vec::new();
+    for b in bytes {
+        assert!(decode(partial).is_none());
+        partial.push(b);
+    }
+    assert!(decode(partial).is_some());
+    partial.push(0 as byte);
+    assert!(decode(partial).is_none());
+    assert!(decode_prefix(partial, bytes.len()).is_some());
+    assert!(decode_prefix(partial, bytes.len() - 1).is_none());
+    assert!(decode_prefix(partial, -1).is_none());
+    assert!(decode_prefix(partial, partial.len() + 1).is_none());
+    // Header, parameter/return tags, code, relocation and declaration lengths,
+    // UTF-8 payload, param/result of first declaration and site counts.
+    for i in [0, 4, 8, 9, 13, 14, 18, 23, 27, 31, 32, 36, 37, 51, 55] {
+        let bad = bytes;
+        bad[i] = 255 as byte;
+        assert!(decode(bad).is_none());
+    }
+    let duplicate = bytes;
+    duplicate[42] = duplicate[32];
+    assert!(decode(duplicate).is_none());
+    let nul = bytes;
+    nul[32] = 0 as byte;
+    assert!(decode(nul).is_none());
+}
+
+test("reject mismatched frame ABI, bad fixup spans and invalid PC maps") {
+    let cpu = Platform::Linux(Native::Aapcs64, false);
+    let w = Width::I64;
+    let calls = Signatures::new();
+    let params: Vec<Width> = Vec::new();
+    let _ = calls.declare("dest", params, w)?;
+    let bytes: Vec<byte> = [0, 0, 0, 0x94];
+    let r = new Relocation(0, RelocKind::ArmCall26, "dest", 0);
+    let code = new Artifact(bytes, [r]);
+    let mode = Unwind::Dwarf(261, [1]);
+    let valid = new Body(cpu, mode, code, [], w, calls, [(0, 0)], [(0, 4)]);
+    assert!(decode(encode(valid)).is_some());
+    for invalid in [
+        new Body(cpu, Unwind::Dwarf(2, [1]), code, [], w, calls, [], []),
+        new Body(cpu, Unwind::Compact, code, [], w, calls, [], []),
+        new Body(cpu, mode, new Artifact(bytes, [r, r]), [], w, calls, [], []),
+        new Body(
+            cpu,
+            mode,
+            new Artifact(bytes, [new Relocation(0, RelocKind::ArmGotPair, "x", 0)]),
+            [],
+            w,
+            calls,
+            [],
+            [],
+        ),
+        new Body(cpu, mode, code, [], w, calls, [(0, 4)], []),
+        new Body(cpu, mode, code, [], w, calls, [], [(0, 0)]),
+        new Body(cpu, mode, code, [], w, calls, [], [(0, 3)]),
+    ] {
+        assert!(decode(encode(invalid)).is_none());
+    }
+}

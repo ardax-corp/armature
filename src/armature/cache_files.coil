@@ -1,0 +1,158 @@
+// Optional storage in a trusted, caller-owned directory. Only this module's
+// publishers may modify entries. The decoder still validates their contents.
+use armature::cache_store::Store;
+use clock::wall_nanos;
+use collections::sort_by;
+use io::file::read_bytes;
+use io::file::write_bytes;
+use io::fs::create_dir;
+use io::fs::create_dir_all;
+use io::fs::list_dir;
+use io::fs::metadata;
+use io::fs::remove_dir;
+use io::fs::remove_file;
+use io::fs::rename;
+use io::IoError;
+use string::to_bytes;
+use text::{Searchable, Text};
+
+// A whole serialized entry, including headers, must fit in 64 MiB.
+const LIMIT = 67108864;
+
+const SUFFIX = ".armcache";
+
+fn usable(string directory) -> bool {
+    return directory != "" && !directory.contains("\0");
+}
+
+fn valid(string key) -> bool {
+    let chars = to_bytes(key);
+    if chars.len() != 64 {
+        return false;
+    }
+    for c in chars {
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn load(string directory, string key) -> Option<Vec<byte>> {
+    if !usable(directory) || !valid(key) {
+        return None;
+    }
+    let path = directory + "/" + key + SUFFIX;
+    // metadata does not follow the final symlink. Concurrent publishers
+    // can replace this file only with another size-checked regular file.
+    if let Ok(info) = metadata(path) {
+        if info.is_file && info.size >= 0 && info.size <= LIMIT {
+            if let Ok(bytes) = read_bytes(path) {
+                if bytes.len() <= LIMIT {
+                    return Some(bytes);
+                }
+            }
+        }
+    }
+    return None;
+}
+
+fn save(string directory, string key, Vec<byte> bytes) -> bool {
+    if !usable(directory) || !valid(key) || bytes.len() > LIMIT {
+        return false;
+    }
+    // mkdir is the exclusive reservation; correctness does not depend on
+    // clock precision, thread IDs, or a shared process-local counter.
+    let prefix = directory + "/.armature-" + wall_nanos().show() + "-";
+    for i in 0..16 {
+        let temp = prefix + i.show();
+        match create_dir(temp) {
+            Ok(_) => {
+                let path = temp + "/entry";
+                let dest = directory + "/" + key + SUFFIX;
+                // write_bytes closes the handle before the same-filesystem
+                // rename. Never unlink the old entry to retry a failed move.
+                let ok = write_bytes(path, bytes).is_ok() && rename(path, dest).is_ok();
+                if !ok {
+                    let _ = remove_file(path);
+                }
+                let _ = remove_dir(temp);
+                return ok;
+            },
+            Err(IoError::AlreadyExists) => {},
+            Err(IoError::NotFound) => {
+                if i != 0 || create_dir_all(directory).is_err() {
+                    return false;
+                }
+            },
+            Err(_) => {
+                return false;
+            },
+        }
+    }
+    return false;
+}
+
+/// Create the directory lazily on the first publication. Requires a local
+/// filesystem with atomic rename. I/O failures cause misses or failed writes.
+fn files(string directory) -> Store {
+    return new Store(
+        fn (string key) use (directory) => load(directory, key),
+        fn (string key, Vec<byte> bytes) use (directory) => save(directory, key, bytes),
+    );
+}
+
+class Entry {
+    pub path: string,
+    pub modified: int,
+    pub size: int,
+}
+
+/// Best effort under concurrent writers. Keep newer entries first, skipping
+/// any that exceed the remaining byte budget. Return the number removed.
+/// A negative budget does nothing. Only regular cache files are candidates.
+fn prune(string directory, int max_bytes) -> int {
+    if max_bytes < 0 || !usable(directory) {
+        return 0;
+    }
+    let entries: Vec<Entry> = Vec::new();
+    let removed = 0;
+    for name in list_dir(directory).unwrap_or(Vec::new()) {
+        if name.ends_with(SUFFIX) &&
+           name.len() == 64 + SUFFIX.len() &&
+           valid(name.slice(0, 64).unwrap_or("")) {
+            let path = directory + "/" + name;
+            if let Ok(info) = metadata(path) {
+                if info.is_file {
+                    if max_bytes == 0 ||
+                       info.size <= 0 ||
+                       info.size > LIMIT ||
+                       info.size > max_bytes {
+                        if remove_file(path).is_ok() {
+                            removed += 1;
+                        }
+                    } else {
+                        entries.push(new Entry(path, info.modified_unix, info.size));
+                    }
+                }
+            }
+        }
+    }
+    let sorted = sort_by(entries, fn (Entry e) => e.modified);
+    let i = sorted.len();
+    while i > 0 {
+        i -= 1;
+        let e = sorted[i];
+        if e.size <= max_bytes {
+            max_bytes -= e.size;
+        } else if remove_file(e.path).is_ok() {
+            removed += 1;
+        }
+    }
+    return removed;
+}
+
+/// Remove published entries without touching unrelated files or staging directories.
+fn clear(string directory) -> int {
+    return prune(directory, 0);
+}
