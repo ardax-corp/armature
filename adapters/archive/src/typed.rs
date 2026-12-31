@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.20
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.21
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -7,6 +7,9 @@ use compiler::native_mir::{
     MirInst as Inst, MirTy as Ty, MirUnaryOp, NativeBody, Terminator, ValueId,
 };
 use std::collections::{BTreeSet, HashMap};
+
+#[path = "switches.rs"]
+mod switches;
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
 const FEATURE_PAIRS: i64 = 4;
@@ -39,6 +42,8 @@ const SLOT: i64 = 98;
 pub(crate) const STORE: i64 = 91;
 const FEATURE_MEMORY: i64 = 32;
 const FEATURE_MOVE: i64 = 524288;
+const FEATURE_SWITCH: i64 = 1048576;
+const SWITCH: i64 = 8;
 const FEATURE_SLOTS: i64 = 64;
 const FEATURE_TRY_OWNER: i64 = 256;
 
@@ -114,17 +119,20 @@ fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
 // uses backwards only as far as the defining block. Sorted live-ins make
 // the argument order independent of the worklist and hash table seeds.
 struct Flow {
+    switches: HashMap<BlockId, switches::Switch>,
     live: Vec<BTreeSet<ValueId>>,
     starts: Vec<i64>,
     local_borrows: BTreeSet<ValueId>,
 }
 
-fn analyze(f: &MirFunc, access: Option<&OwnedRead>) -> Result<Flow, String> {
+fn analyze(f: &MirFunc, access: Option<&OwnedRead>, optimize: bool) -> Result<Flow, String> {
     let mut local_borrows = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
     let preds = f.preds();
     let mut work = Vec::new();
+    let mut candidates = Vec::new();
+    let consider_switches = optimize && f.blocks.len() > switches::MIN_CASES;
     for &v in &f.params {
         defs[v.index()] = Some(f.entry);
     }
@@ -180,6 +188,11 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>) -> Result<Flow, String> {
             }
         }
         let term = block.term.as_ref().ok_or("missing terminator")?;
+        if consider_switches && matches!(term, Terminator::Br { .. })
+            && matches!(block.insts.last(), Some(Inst::Cmp { ty: Ty::I64, op: Cmp::Eq | Cmp::Ne, .. }))
+        {
+            candidates.push(block.id);
+        }
         for v in term.uses() {
             require(block.id, v);
         }
@@ -193,7 +206,8 @@ fn analyze(f: &MirFunc, access: Option<&OwnedRead>) -> Result<Flow, String> {
             work.extend(preds[at.index()].iter().map(|&p| (p, v)));
         }
     }
-    Ok(Flow { live, starts, local_borrows })
+    let switches = switches::plan(f, &candidates, &preds, &live, &defs, &mut starts)?;
+    Ok(Flow { live, starts, local_borrows, switches })
 }
 
 // A select splits a MIR block into two wire blocks. Its continuation
@@ -275,6 +289,7 @@ pub struct Imports {
     pub bindings: Bindings,
     pub memory: bool,
     pub atomic_runtime: bool,
+    pub balance_switches: bool,
     pub libm: bool,
     retain: Option<String>,
     release: Option<String>,
@@ -289,7 +304,10 @@ pub struct Imports {
 }
 
 impl Imports {
-    pub fn check_memory_grant(&self) -> Result<(), String> {
+    pub fn check_options(&self, optimize: bool) -> Result<(), String> {
+        if self.balance_switches && !optimize {
+            return Err("--balance-switches requires --optimize".into());
+        }
         if self.atomic_runtime && !self.memory {
             return Err("--atomic-runtime requires --allow-memory".into());
         }
@@ -325,6 +343,7 @@ impl Imports {
 }
 
 struct Calls<'a> {
+    switches: bool,
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
     reporter: i64,
@@ -472,9 +491,9 @@ impl Group {
     }
 
     pub fn encode(
-        bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str,
+        bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
-        imports.check_memory_grant()?;
+        imports.check_options(optimize)?;
         let mut group = Self {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
@@ -560,6 +579,7 @@ impl Group {
         }
         let calls = Calls {
             labels, reporter, math, atomics,
+            switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
             first: imports.bindings.signatures(&mut group.words, &mut group.imports, imports.memory)?,
@@ -581,7 +601,9 @@ impl Group {
         }
         // Keep groups readable by the earliest compatible reader.
         if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
-        if group.words[3] & FEATURE_MOVE != 0 {
+        if group.words[3] & FEATURE_SWITCH != 0 {
+            group.words[2] = 21;
+        } else if group.words[3] & FEATURE_MOVE != 0 {
             group.words[2] = 20;
         } else if group.words[3] & FEATURE_PROJECTIONS != 0 {
             group.words[2] = 14;
@@ -676,7 +698,7 @@ impl Group {
         }
         let access = OwnedRead::find(f)?;
         let skipped = if access.is_some() { Vec::new() } else { loader_values(f)? };
-        let Flow { live, starts, local_borrows } = analyze(f, access.as_ref())?;
+        let Flow { live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
                 let borrowed = local_borrows.contains(&v) || (!owned && f.params.contains(&v));
@@ -690,6 +712,8 @@ impl Group {
         out.push(starts[f.blocks.len()]);
         let mut ids = HashMap::new();
         'blocks: for b in &f.blocks {
+            if starts[b.id.index()] == starts[b.id.index() + 1] { continue; }
+            let switch = switches.get(&b.id);
             ids.clear();
             if b.id == f.entry {
                 for &v in &f.params {
@@ -722,7 +746,8 @@ impl Group {
             let terminal_read = access.as_ref().filter(|r| r.block == b.id);
             let mut retained = None;
             let mut option_tags = BTreeSet::new();
-            for inst in &b.insts {
+            let end = b.insts.len() - if switch.is_some() { 2 } else { 0 };
+            for inst in &b.insts[..end] {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
@@ -1084,7 +1109,7 @@ impl Group {
             out[count] = next - base;
             let id = |v: &ValueId| ids.get(v).copied()
                 .ok_or_else(|| format!("missing outgoing {v} in {}", b.id));
-            let edge = |out: &mut Vec<i64>, to: BlockId| -> Result<(), String> {
+            let edge = |out: &mut Vec<i64>, from: BlockId, to: BlockId| -> Result<(), String> {
                 if to == f.entry {
                     return Err("unsupported jump to function entry".into());
                 }
@@ -1093,13 +1118,23 @@ impl Group {
                 // A validated owning join has exactly one phi, followed by
                 // scalar live-ins. Only that phi takes the retained result.
                 let mut transfer = retained;
-                edge_inputs(f, &live, b.id, to, |v| {
+                edge_inputs(f, &live, from, to, |v| {
                     out.push(transfer.take().unwrap_or(id(&v)?));
                     Ok(())
                 })?;
                 out[start + 1] = (out.len() - start - 2) as i64;
                 Ok(())
             };
+            if let Some(plan) = switch {
+                features |= FEATURE_SWITCH;
+                out.extend([SWITCH, id(&plan.selector)?, plan.cases.len() as i64]);
+                edge(out, plan.fallback.0, plan.fallback.1)?;
+                for &(key, from, to) in &plan.cases {
+                    out.push(key);
+                    edge(out, from, to)?;
+                }
+                continue;
+            }
             match b.term.as_ref().ok_or("missing terminator")? {
                 Terminator::Return { lo: Some(lo), hi: Some(hi), more } if more.is_empty() => {
                     if retained.is_some() || Some(f.ty(*lo)) != f.ret_ty || Some(f.ty(*hi)) != f.ret_hi_ty {
@@ -1121,12 +1156,12 @@ impl Group {
                 }
                 Terminator::Jump { dest } => {
                     out.push(JUMP);
-                    edge(out, *dest)?;
+                    edge(out, b.id, *dest)?;
                 }
                 Terminator::Br { cond, taken, not_taken } => {
                     out.extend([BRANCH, id(cond)?]);
-                    edge(out, *taken)?;
-                    edge(out, *not_taken)?;
+                    edge(out, b.id, *taken)?;
+                    edge(out, b.id, *not_taken)?;
                 }
                 other => return Err(format!("unsupported terminator {other:?}")),
             }
@@ -1148,6 +1183,7 @@ mod tests {
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             memory: crate::raw::Access::Disabled,
+            switches: false,
             labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, keep: None,
@@ -1179,7 +1215,7 @@ mod tests {
                 vec![CALL, 2, 2, 1, 0, RETURN, 3]),
         ] {
             let body = atomic_body(host, args);
-            let group = Group::encode(&[body], true, true, &imports, "riscv64").unwrap();
+            let group = Group::encode(&[body], true, true, &imports, "riscv64", false).unwrap();
             assert_eq!(group.imports, [symbol]);
             assert_eq!(group.words[6], 2); // reporter plus the requested helper
             assert_eq!(group.words[3], 1 | 2 | 1024); // no inline memory operations
@@ -1187,14 +1223,14 @@ mod tests {
             assert_eq!(&group.words[site..], expected);
         }
         let load = atomic_body(common::MEM_LOAD64_ID, vec![ValueId(0)]);
-        let group = Group::encode(&[load], false, false, &imports, "aarch64").unwrap();
+        let group = Group::encode(&[load], false, false, &imports, "aarch64", false).unwrap();
         assert!(group.imports.is_empty());
     }
 
     #[test]
     fn atomic_host_requires_both_options_and_unambiguous_symbols() {
         let body = atomic_body(common::MEM_FETCH_ADD64_ID, vec![ValueId(0), ValueId(1)]);
-        let encode = |opts: &Imports| Group::encode(std::slice::from_ref(&body), false, false, opts, "x86_64");
+        let encode = |opts: &Imports| Group::encode(std::slice::from_ref(&body), false, false, opts, "x86_64", false);
         let mut opts = Imports::default();
         opts.atomic_runtime = true;
         assert!(encode(&opts).err().unwrap().contains("--allow-memory"));
@@ -1210,7 +1246,7 @@ mod tests {
     fn atomic_helpers_require_exact_single_word_signatures() {
         let imports = Imports { atomic_runtime: true, memory: true, ..Default::default() };
         let cas = || atomic_body(common::MEM_CAS64_ID, vec![ValueId(0), ValueId(1), ValueId(2)]);
-        let reject = |body| assert!(Group::encode(&[body], false, false, &imports, "x86_64").is_err());
+        let reject = |body| assert!(Group::encode(&[body], false, false, &imports, "x86_64", false).is_err());
         reject(atomic_body(common::MEM_CAS64_ID, vec![ValueId(0), ValueId(1)]));
         reject(atomic_body(common::MEM_FETCH_ADD64_ID, vec![ValueId(0), ValueId(1), ValueId(2)]));
         for index in 0..4 {
@@ -1245,23 +1281,23 @@ mod tests {
         f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
         let mut bodies = [NativeBody { name: "move_bytes".into(), entry: None, mir: f }];
         let mut imports = Imports::default();
-        assert!(Group::encode(&bodies, false, false, &imports, "riscv64").is_err());
+        assert!(Group::encode(&bodies, false, false, &imports, "riscv64", false).is_err());
         imports.memory = true;
-        let group = Group::encode(&bodies, true, false, &imports, "riscv64").unwrap();
+        let group = Group::encode(&bodies, true, false, &imports, "riscv64", false).unwrap();
         assert_eq!(group.words[2], 20);
         assert_eq!(group.words[3], 1 | 2 | 1024 | FEATURE_MEMORY | FEATURE_MOVE);
         assert!(group.words.ends_with(&[1, 1, 113, 2, 0, 1, RETURN, 3]));
         assert!(group.imports.is_empty());
         for i in 0..4 {
             bodies[0].mir.types[i] = Ty::F64;
-            assert!(Group::encode(&bodies, false, false, &imports, "x86_64").is_err());
+            assert!(Group::encode(&bodies, false, false, &imports, "x86_64", false).is_err());
             bodies[0].mir.types[i] = Ty::I64;
         }
         bodies[0].mir.blocks[0].insts[0] = Inst::HostInvoke {
             dest: ValueId(3), dest_hi: None, layout: 0, native_id: common::MEM_LOAD64_ID,
             args: vec![ValueId(0)],
         };
-        let group = Group::encode(&bodies, false, false, &imports, "x86_64").unwrap();
+        let group = Group::encode(&bodies, false, false, &imports, "x86_64", false).unwrap();
         assert_eq!(group.words[2], 11);
         assert_eq!(group.words[3], 1 | 2 | 1024 | FEATURE_MEMORY);
     }

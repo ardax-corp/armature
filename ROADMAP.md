@@ -95,6 +95,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    captures optimized bodies in Coil's Rust frontend and encodes only the
    selected group. The [direct producer](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
    bypasses format 35 for checked scalar arithmetic, optional math calls,
+   [integer switches](docs/direct-switch.md),
    [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern),
    [raw loads, stores and overlap-safe copies](docs/direct-memory.md),
@@ -117,6 +118,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [vector values](docs/handoff.md#vector-values-119) and [buffer kernels](docs/handoff.md#vector-kernels-115),
    including [scalar operations and conversions](docs/handoff.md#scalar-extension-11)
    with [fixed C signatures](docs/handoff.md#c-imports-and-callbacks-12),
+   [integer switches](docs/handoff.md#integer-switches-121),
    [opt-in scalar memory](docs/handoff.md#scalar-memory-16),
    [aligned local storage](docs/handoff.md#local-stack-storage-17),
    [checked opaque handles](docs/handoff.md#opaque-handles-18),

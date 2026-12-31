@@ -113,7 +113,7 @@ impl Backend {
         if report && (handler.contains([',', '\0', '\n', '\r']) || bodies.iter().any(|b| b.name == handler)) {
             return Err("expected a separate trap reporter symbol".into());
         }
-        let group = crate::typed::Group::encode(bodies, debug.is_some(), report, imports, arch)?;
+        let group = crate::typed::Group::encode(bodies, debug.is_some(), report, imports, arch, optimize)?;
         if report || !group.imports.is_empty() {
             let mut list = names.into_bytes();
             if report {

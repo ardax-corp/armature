@@ -1,0 +1,89 @@
+use io::sync::println;
+
+#[inline(never)]
+fn typed_sparse(int key) -> int {
+    return match key {
+        11 => 101,
+        -101 => 102,
+        704 => 103,
+        0 => 104,
+        4237 => 105,
+        7099 => 106,
+        -4096 => 107,
+        default => 999,
+    };
+}
+
+#[inline(never)]
+fn typed_if_chain(int key, int a, int b) -> int {
+    if key == 11 {
+        return a;
+    }
+    if key == -101 {
+        return b;
+    }
+    if key == 704 {
+        return key;
+    }
+    if key == 0 {
+        return 20;
+    }
+    if key == 4237 {
+        return a;
+    }
+    if key == 7099 {
+        return b;
+    }
+    if key == -4096 {
+        return key;
+    }
+    if key == 55 {
+        return 77;
+    }
+    if key == 33 {
+        return a;
+    }
+    if key == 9223372036854775807 {
+        return 108;
+    }
+    if key == -77 {
+        return 109;
+    }
+    if key == 1024 {
+        return 112;
+    }
+    if key == -2 {
+        return 113;
+    }
+    if key == 99999 {
+        return 114;
+    }
+    if key == 79 {
+        return 115;
+    }
+    if key == -200 {
+        return 116;
+    }
+    return b;
+}
+
+#[inline(never)]
+fn typed_join(int key, int a, int b) -> int {
+    let v = match key {
+        11 => a,
+        -101 => b,
+        704 => a - b,
+        0 => 20,
+        4237 => a + b,
+        55 => typed_sparse(b),
+        33 => b,
+        default => 19,
+    };
+    return v + 1;
+}
+
+fn main() {
+    println(typed_sparse(11).show())?;
+    println(typed_if_chain(22, 33, 44).show())?;
+    println(typed_join(55, 33, 44).show())?;
+}

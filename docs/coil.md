@@ -1115,6 +1115,12 @@ constants, scalar comparisons, logical negation, integer AND/OR/XOR,
 floating addition, subtraction, multiplication, division and negation,
 direct calls, branches, joins and loops.
 
+With `--typed --optimize --balance-switches`, the producer can turn
+seven or more integer equality tests on one value into a
+[balanced switch](direct-switch.md).
+It preserves each arm’s arguments at joins. Short chains and tests with
+intervening side effects keep their original branches.
+
 A Coil `if` expression can become a scalar MIR `select`. The direct
 producer accepts `int`, `float` and `bool` choices with a Boolean
 condition. Both inputs to a MIR select have already been computed.
