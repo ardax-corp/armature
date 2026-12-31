@@ -46,6 +46,11 @@ host=$(uname -m)
 for mode in niche niche-opt forward forward-opt tag_fields tag_fields-opt child child-opt owned_child owned_child-opt owned_forward owned_forward-opt mapped mapped-opt dot dot-opt rounded rounded-opt counts counts-opt masks masks-opt lane_ops lane_ops-opt store_loops store_loops-opt store_ranges store_ranges-opt; do
     cc -std=c11 -O2 -Wall -Wextra -Werror "tests/${mode%-opt}.c" "target/$host-$mode.o" -o "target/check-$mode"
     "target/check-$mode"
+    if [[ $mode == store_ranges* ]]; then
+        cc -std=c11 -O2 -Wall -Wextra -Werror tests/independent_stores.c \
+            "target/$host-$mode.o" -o "target/check-independent-$mode"
+        "target/check-independent-$mode"
+    fi
 done
 for mode in pairs pairs-opt split; do
     objects=("target/$host-$mode.o")

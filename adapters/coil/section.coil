@@ -22,7 +22,12 @@ use coil::externs::CBinding;
 use coil::externs::carrier;
 use coil::externs::argument;
 use coil::externs::emit_extern;
-use armature::passes::remap_node;
+use coil::store_terms::LaneTerm;
+use coil::store_terms::LaneStore;
+use coil::store_terms::lane_plan;
+use coil::store_terms::resolve_term;
+use coil::store_terms::last_value;
+use coil::store_terms::combine_store;
 use armature::ir::MAX_ARGUMENTS;
 use coil::mapped::mapped;
 use coil::mapped::store_map;
@@ -448,39 +453,6 @@ fn predicate(int op, bool floating, int a, int b) -> Result<Node, string> {
         return Ok(Node::Apply(ops[op], a, b));
     }
     raise "unsupported MIR operator " + op.show();
-}
-
-class LaneTerm {
-    pub entry: Source,
-    pub element: int,
-    pub load: Vec<int>,
-    pub values: Vec<int>,
-    pub widths: Vec<Width>,
-    pub nodes: Vec<Node>,
-    pub ids: Vec<int>,
-}
-
-class WordStore {
-    pub output: int,
-    pub offset: int,
-    pub plan: LaneTerm,
-    pub paired: bool,
-}
-
-fn resolve_term(LaneTerm plan, int inputs) {
-    // Negative IDs encode -(node index + 1).
-    for i in 3..plan.ids.len() {
-        if plan.ids[i] < 0 {
-            plan.ids[i] = inputs - 1 - plan.ids[i];
-        }
-    }
-    for i in 0..plan.nodes.len() {
-        plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
-    }
-}
-
-fn lane_plan(Source entry) -> LaneTerm {
-    return new LaneTerm(entry, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
 }
 
 class Reader {
@@ -3033,8 +3005,8 @@ impl Reader {
         int count,
         bool uses_index,
         bool indexed,
-    ) -> Result<Option<WordStore>, string> {
-        let direct: Option<WordStore> = None;
+    ) -> Result<Option<LaneStore>, string> {
+        let direct: Option<LaneStore> = None;
         if count == 0 || count > (self.data.len() - self.at) / 10 {
             raise "invalid MIR loop store count";
         }
@@ -3077,7 +3049,8 @@ impl Reader {
                 };
                 if fixed + plan.values.len() <= MAX_ARGUMENTS {
                     resolve_term(plan, inputs);
-                    direct = Some(new WordStore(dst, offset, plan, paired));
+                    let result = last_value(plan);
+                    direct = Some(new LaneStore(dst, offset, plan, paired, (result, result)));
                 }
             }
         }
@@ -3091,14 +3064,13 @@ impl Reader {
         Source block,
         string handler,
         Vec<Graph> expansions,
-        WordStore store,
+        LaneStore store,
         int start,
         int limit,
         int stop,
         int dst,
         int init,
         int fold,
-        bool fold_input,
     ) {
         let plan = store.plan;
         let element = if plan.element == 1 {
@@ -3122,7 +3094,7 @@ impl Reader {
                     store.paired,
                     acc,
                     fold,
-                    fold_input,
+                    store.results,
                 ),
             );
         let bytes = if store.paired {
@@ -3213,7 +3185,6 @@ impl Reader {
                     -1,
                     start,
                     -1,
-                    false,
                 );
             } else {
                 let stop = self.value(w)?;
@@ -3327,34 +3298,46 @@ impl Reader {
         let stores = self.word()?;
         if stores != 0 {
             if let Some(output) = self.read_stores(entry, stores, uses_index, indexed == 1)? {
-                // Commit only one evaluation of identical expressions.
-                // A plain fold may also consume the original first load.
-                let saved = output.plan;
-                let input = term == 2 && array == saved.load[0] && offset == saved.load[1];
-                let same = false;
-                if let Some(plan) = pending {
-                    same = plan.element == saved.element &&
-                           plan.load == saved.load &&
-                           plan.values == saved.values &&
-                           plan.widths == saved.widths &&
-                           plan.nodes == saved.nodes;
-                }
-                if saved.element == lane && (input || same) && operation <= 1 {
-                    let stop = self.value(w)?;
-                    self.emit_store(
-                        block,
-                        handler,
-                        expansions,
-                        output,
-                        start,
-                        limit,
-                        stop,
-                        dst,
-                        init,
-                        operation,
-                        input,
-                    );
-                    return Ok(FOLD_COUNT);
+                // Format 35 evaluates all reads before the store. A
+                // distinct reduction term can reuse either input, or
+                // contribute another input within the two-view budget.
+                let supported = if floating {
+                    operation <= 1 || operation == 5 || operation == 6 || pending.is_some()
+                } else {
+                    operation <= 4
+                };
+                if supported && output.plan.element == lane {
+                    let reduction = if let Some(plan) = pending {
+                        plan
+                    } else {
+                        let plain = lane_plan(entry);
+                        plain.element = lane;
+                        plain.load = [array, offset];
+                        if simple {
+                            plain.nodes.push(Node::Convert(Conversion::Demote, 1));
+                            plain.nodes.push(Node::Convert(Conversion::Promote, 2));
+                        }
+                        if floating && operation >= 5 {
+                            operation = operation - 5 + ROUND_ACC;
+                        }
+                        plain
+                    };
+                    if let Some(joined) = combine_store(output, reduction) {
+                        let stop = self.value(w)?;
+                        self.emit_store(
+                            block,
+                            handler,
+                            expansions,
+                            joined,
+                            start,
+                            limit,
+                            stop,
+                            dst,
+                            init,
+                            operation,
+                        );
+                        return Ok(FOLD_COUNT);
+                    }
                 }
             }
             // A stopped loop can decline the entire range. Preserve the

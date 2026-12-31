@@ -30,7 +30,26 @@ test("store graphs share one mixed loop across source and output widths") {
                     element
                 };
                 for input in [false, true] {
-                    let g = store_map("test", element, [w, f], [op], paired, acc, fold, input);
+                    let stored = if paired {
+                        5
+                    } else {
+                        4
+                    };
+                    let reduced = if input {
+                        1
+                    } else {
+                        stored
+                    };
+                    let g = store_map(
+                        "test",
+                        element,
+                        [w, f],
+                        [op],
+                        paired,
+                        acc,
+                        fold,
+                        (stored, reduced),
+                    );
                     assert!(verify_graph(g).is_ok());
                     // One store per loop + one alternate packed store.
                     let stores = 0;
@@ -56,7 +75,7 @@ test("store graphs share one mixed loop across source and output widths") {
 
 test("a plain copy can commit without an arithmetic expression") {
     for element in [Width::I64, Width::F64] {
-        let g = store_map("test", element, [], [], false, Width::I64, -1, false);
+        let g = store_map("test", element, [], [], false, Width::I64, -1, (1, 1));
         assert!(verify_graph(g).is_ok());
     }
 }

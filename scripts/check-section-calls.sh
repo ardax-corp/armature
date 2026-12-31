@@ -33,6 +33,10 @@ for arch in aarch64 riscv64; do
     done
     for mode in niche niche-opt forward forward-opt tag_fields tag_fields-opt child child-opt owned_child owned_child-opt owned_forward owned_forward-opt mapped mapped-opt dot dot-opt rounded rounded-opt counts counts-opt masks masks-opt lane_ops lane_ops-opt store_loops store_loops-opt store_ranges store_ranges-opt; do
         scripts/run-linux-fixture.sh "$arch" "target/$arch-$mode" "tests/${mode%-opt}.c" "target/$arch-$mode.o"
+        if [[ $mode == store_ranges* ]]; then
+            scripts/run-linux-fixture.sh "$arch" "target/$arch-independent-$mode" \
+                tests/independent_stores.c "target/$arch-$mode.o"
+        fi
     done
     for mode in pairs pairs-opt split; do
         objects=("target/$arch-$mode.o")

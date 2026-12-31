@@ -5203,9 +5203,12 @@ Provide exclusive access to the output and keep every handle live.
 Link `coil_native_view` alongside the usual index, store and length
 hooks, even when your runtime always declines views. For a single
 numeric store, Armature checks every logical range, requests read views
-in expression order, and requests the writable destination last.
-A loop can also fold the stored expression or its first input into a
-running sum or product.
+in store-expression order, then any additional reduction input, and
+requests the writable destination last. The reduction can use a separate
+expression. Across both expressions the loop can read up to two distinct
+pairs of vector and offset with the same element type. Repeated reads at
+the same offset share one load. The arithmetic can use different
+constants, different argument values or either order of the inputs.
 
 **Writable view contract.** For `coil_native_view(handle, 1, out)`,
 set `out[0]` to the data pointer and `out[1]` to the element count.
@@ -5259,7 +5262,8 @@ declined views and in-place subtraction.
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/store_ranges.coil -o target/store_ranges.ccoil
-scripts/archive-object.sh target/store_ranges.ccoil shifted_map,delta_map,delta_total \
+names=shifted_map,delta_map,delta_total,biased_total,reverse_delta,kept_bits,triple_total
+scripts/archive-object.sh target/store_ranges.ccoil "$names" \
     x86_64 target/store_ranges.o --coil-unwind report_panic --optimize --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/check-store-ranges tests/store_ranges.c target/store_ranges.o
 ```
@@ -5268,10 +5272,30 @@ scripts/run-linux-fixture.sh x86_64 target/check-store-ranges tests/store_ranges
   the end of `out`. A full read view must cover two additional elements.
 - `delta_map(ctx, out, a, b, from)` writes `a[i] - b[i]` through the end
   of `a`. Both maps return the final index.
-- `delta_total(ctx, out, a, b, from)` writes the difference but sums
-  `a[i] + b[i]`. The sum requires a separate expression, so the scalar
-  continuation handles the whole loop. Loops with multiple store
-  destinations also use the scalar continuation.
+- `delta_total(ctx, out, a, b, from)` writes the difference and sums
+  `a[i] + b[i]`. Each iteration reads both values before writing. If
+  `out` aliases `a`, the sum still uses the original value of `a[i]`.
+
+The [independent-expression harness](../tests/independent_stores.c)
+checks additional examples from the same archive.
+
+```bash
+scripts/run-linux-fixture.sh x86_64 target/check-independent \
+    tests/independent_stores.c target/store_ranges.o
+```
+
+| Function | Stored value | Reduction |
+| --- | --- | --- |
+| `biased_total` | `a[i] + bias` | Sum of `b[i] * factor` |
+| `reverse_delta` | `a[i] - b[i]` | Sum of `b[i] - a[i]` in double precision |
+| `kept_bits` | `a[i] - b[i]` | XOR of `b[i]` starting from 7 |
+| `triple_total` | `a[i] - b[i]` | Sum of `b[i] + c[i]` |
+
+The first three functions use the direct loop when views are available.
+The last needs three distinct reads and therefore uses the original
+scalar loop. Multiple store destinations also use the scalar loop.
+If the reduction fails after a successful store in source order, the
+scalar retry performs that store once before reporting the failure.
 
 #### Count matches and combine masks
 

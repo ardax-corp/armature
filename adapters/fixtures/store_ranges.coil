@@ -34,10 +34,72 @@ fn delta_total(Vec<int> out, Vec<int> a, Vec<int> b, int from) -> int {
     return total;
 }
 
+#[inline(never)]
+fn biased_total(Vec<int> out, Vec<int> a, Vec<int> b, int from, int bias, int factor) -> int {
+    let i = from;
+    let total = 0;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        out[i] = x + bias;
+        total += y * factor;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn reverse_delta(Vec<float> out, Vec<float> a, Vec<float> b, int from) -> float {
+    let i = from;
+    let total = 0.0;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        out[i] = x - y;
+        total += y - x;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn kept_bits(Vec<int> out, Vec<int> a, Vec<int> b, int from) -> int {
+    let i = from;
+    let total = 7;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        out[i] = x - y;
+        total = total ^ y;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn triple_total(Vec<int> out, Vec<int> a, Vec<int> b, Vec<int> c, int from) -> int {
+    let i = from;
+    let total = 0;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        let z = c[i];
+        out[i] = x - y;
+        total += y + z;
+        i += 1;
+    }
+    return total;
+}
+
 fn main() {
     let a: Vec<int> = [1, 2, 3, 4, 5, 6];
     let b: Vec<int> = [5, 6, 7, 8];
     println(shifted_map(b, a, 1, 2).show())?;
     println(delta_map(b, b, a, 0).show())?;
     println(delta_total(b, b, a, 0).show())?;
+    println(biased_total(b, b, a, 0, 3, 5).show())?;
+    let x: Vec<float> = [2.0, 3.0, 4.0, 5.0];
+    println(reverse_delta(x, x, x, 0).show())?;
+    println(kept_bits(b, b, a, 0).show())?;
+    println(triple_total(b, b, a, a, 0).show())?;
 }

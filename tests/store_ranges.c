@@ -117,12 +117,16 @@ static long run(void) {
                          delta_map(CTX, OUT, A, B, start);
 }
 
-static int success(long value, long indexed) {
-    if (value != count || panics || retains != 1 || retained != count ||
+static int completed(long value, long result, long indexed) {
+    if (value != result || panics || retains != 1 || retained != result ||
         writes != indexed || reads != indexed * inputs) return 0;
     for (long i = 0; i < count; ++i)
         if (element(output, i) != expected[i]) return 0;
     return 1;
+}
+
+static int success(long value, long indexed) {
+    return completed(value, count, indexed);
 }
 
 static int failed(long value, long code, long location, long lane, long loaded) {
@@ -239,6 +243,62 @@ static int byte_stores(void) {
     return 0;
 }
 
+// Read both inputs before the destination can alias and replace one.
+// The reduction uses their sum, while the store uses their difference.
+static int summed(long indexed) {
+    long total = 0;
+    for (long i = start; i < count; ++i) total += element(1, i) + element(2, i);
+    long got = delta_total(CTX, OUT, A, B, start);
+    return completed(got, total, indexed) && views == 3;
+}
+
+static int store_and_reduce(void) {
+    for (long mask = 0; mask < 8; ++mask) {
+        for (long dest = 0; dest <= 2; ++dest) {
+            byte_case(2, dest, mask);
+            if (!summed(0) || widened != -1 || !intact()) return 21;
+        }
+        for (long side = 0; side < 3; ++side) {
+            byte_case(2, 0, mask);
+            decline = side;
+            state = 2;
+            if (!summed(count - start) || widened != -1 || !intact()) return 22;
+        }
+    }
+    // A widening store invalidates the aliased input view. Resume both
+    // expressions with the original operands and the accumulated prefix.
+    for (long lane = start; lane < count; ++lane) {
+        byte_case(2, 1 + (lane & 1), 7);
+        first = lane;
+        bytes[1][1 + lane] = 9;
+        bytes[2][1 + lane] = 10;
+        prior[lane] = element(output, lane);
+        expected[lane] = -1;
+        if (!summed(count - lane) || widened != lane || !intact()) return 23;
+    }
+    // The failed lane must be replayed once. Subtraction traps before
+    // the store. A fault in either addition leaves that store visible.
+    const long max = 0x7fffffffffffffffL;
+    for (long trap = 14; trap <= 16; ++trap) {
+        for (long dest = 0; dest <= 2; ++dest) {
+            byte_case(2, dest, 1);
+            first = start + 3;
+            long x = trap == 14 ? -max - 1 : (1L << 62);
+            long y = trap == 14 ? 1 : trap == 15 ? x : x - 1;
+            data[1][first] = x;
+            data[2][first] = y;
+            prior[first] = element(dest, first);
+            if (trap != 14) expected[first] = x - y;
+            long got = delta_total(CTX, OUT, A, B, start);
+            if (got || views != 3 || reads != 2 || writes != (trap != 14) || retains ||
+                panics != 1 || reason != 1 || site != trap || widened != -1 || !intact()) return 24;
+            for (long i = 0; i < count; ++i)
+                if (element(dest, i) != (i < first + writes ? expected[i] : prior[i])) return 25;
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     const long max = 0x7fffffffffffffffL;
     for (long n = 1; n <= 2; ++n) {
@@ -269,14 +329,10 @@ int main(void) {
         reset(2, dest);
         if (!success(run(), 0) || views != 3) return 4;
     }
-    // A sum of x+y cannot reuse the stored difference x-y. Leave both
-    // effects to the original loop, with no attempt to borrow a view.
     reset(2, 0);
-    long total = 0;
-    for (long i = start; i < count; ++i) total += data[1][i] + data[2][i];
-    if (delta_total(CTX, OUT, A, B, start) != total || views || panics ||
-        reads != 2 * (count - start) || writes != count - start ||
-        retained != total || retains != 1) return 8;
+    if (!summed(0)) return 8;
+    int status = store_and_reduce();
+    if (status) return status;
     // Logical bounds fail before borrowing any views. The scalar tail
     // writes every preceding result and checks inputs before the output.
     reset(1, 0);

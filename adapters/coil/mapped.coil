@@ -109,7 +109,7 @@ fn read_element(Block body, Lane lane, int cursor) -> int {
     };
 }
 
-fn evaluate(Block body, Vec<int> ids, Vec<Node> term, bool bounded) -> (int, int) {
+fn evaluate(Block body, Vec<int> ids, Vec<Node> term, bool bounded) -> (Vec<int>, int) {
     let failed = -1;
     for node in term {
         let mapped = remap_node(node, ids);
@@ -121,7 +121,7 @@ fn evaluate(Block body, Vec<int> ids, Vec<Node> term, bool bounded) -> (int, int
         }
         ids.push(value);
     }
-    return (ids[ids.len() - 1], failed);
+    return (ids, failed);
 }
 
 fn accumulate(Block body, int fold, Width acc, int prior, int value, int failed) -> (int, int) {
@@ -178,7 +178,8 @@ fn append_loop(
     if paired {
         ids.push(read_element(body, storage[1], 4));
     }
-    let (value, failed) = evaluate(body, ids, term, bounded);
+    let (values, failed) = evaluate(body, ids, term, bounded);
+    let value = values[values.len() - 1];
     let (updated, failed) = accumulate(body, fold, acc, 3, value, failed);
     let commit = new Edge(loop_id + 1, with_inputs([0, 1, 2, updated], 4, params.len() - 4));
     body.exit = if failed < 0 {
@@ -325,25 +326,18 @@ fn mapped(
 // predicate. No memory changes until the whole lane can commit.
 fn store_values(
     Block body,
-    int first,
     Vec<int> ids,
     Vec<Node> term,
     Width acc,
     int fold,
-    bool fold_input,
+    (int, int) results,
 ) -> (int, int, int) {
-    let (stored, failed) = if term.len() == 0 {
-        (first, -1)
-    } else {
-        evaluate(body, ids, term, false)
-    };
+    let (outputs, failed) = evaluate(body, ids, term, false);
+    let (write, reduce) = results;
+    let stored = outputs[write];
     let updated = 2;
     if fold >= 0 {
-        let value = if fold_input {
-            first
-        } else {
-            stored
-        };
+        let value = outputs[reduce];
         let (next, fault) = accumulate(body, fold, acc, 2, value, failed);
         updated = next;
         failed = fault;
@@ -437,7 +431,7 @@ fn store_loop(
     bool paired,
     Width acc,
     int fold,
-    bool fold_input,
+    (int, int) results,
     bool mixed,
 ) {
     let w = Width::I64;
@@ -478,7 +472,7 @@ fn store_loop(
             },
         );
     }
-    let (stored, updated, failed) = store_values(body, first, ids, term, acc, fold, fold_input);
+    let (stored, updated, failed) = store_values(body, ids, term, acc, fold, results);
     let args = with_inputs(
         [0, 1, if mixed {
             2
@@ -541,11 +535,11 @@ fn store_map(
     bool paired,
     Width acc,
     int fold,
-    bool fold_input,
+    (int, int) results,
 ) -> Graph {
     let blocks = store_setup(handler, acc, paired, splats, element);
     for mixed in [false, true] {
-        store_loop(blocks, element, splats, term, paired, acc, fold, fold_input, mixed);
+        store_loop(blocks, element, splats, term, paired, acc, fold, results, mixed);
     }
     return new Graph(blocks, Width::I128);
 }

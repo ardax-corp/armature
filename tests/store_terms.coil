@@ -1,0 +1,75 @@
+use armature::ir::{Binary, Node, Width};
+use coil::mir::Source;
+use coil::store_terms::LaneStore;
+use coil::store_terms::LaneTerm;
+use coil::store_terms::combine_store;
+use coil::store_terms::last_value;
+use coil::store_terms::paired;
+use tests::assert;
+
+fn term(Vec<int> loads, Vec<int> values, Vec<Node> nodes) -> LaneTerm {
+    let widths: Vec<Width> = Vec::new();
+    for _ in values {
+        widths.push(Width::I64);
+    }
+    return new LaneTerm(Source::new(0), 1, loads, values, widths, nodes, []);
+}
+
+fn output(LaneTerm t) -> LaneStore {
+    let last = last_value(t);
+    return new LaneStore(90, 91, t, paired(t), (last, last));
+}
+
+test("joining terms remaps shifted inputs, splats, index and prior nodes") {
+    let saved = term(
+        [11, 0, 11, 1],
+        [20],
+        [Node::Apply(Binary::Sub, 1, 3), Node::Apply(Binary::Add, 4, 2)],
+    );
+    let fold = term(
+        [11, 1, 11, 0],
+        [21, 20],
+        [
+            Node::Apply(Binary::Sub, 1, 4),
+            Node::Apply(Binary::Mul, 5, 2),
+            Node::Apply(Binary::Add, 6, 3),
+            Node::Apply(Binary::Add, 7, 0),
+        ],
+    );
+    let joined = combine_store(output(saved), fold).unwrap_or(output(term([1, 0], [], [])));
+    let expected: Vec<Node> = [
+        Node::Apply(Binary::Sub, 1, 4),
+        Node::Apply(Binary::Add, 5, 2),
+        Node::Apply(Binary::Sub, 4, 1),
+        Node::Apply(Binary::Mul, 7, 3),
+        Node::Apply(Binary::Add, 8, 2),
+        Node::Apply(Binary::Add, 9, 0),
+    ];
+    assert!(joined.plan.nodes == expected);
+    assert!(joined.results == (6, 10));
+    assert!(joined.plan.values.len() == 2 && joined.plan.values[1] == 21);
+    assert!(joined.plan.load == saved.load && joined.paired);
+    let bare = combine_store(output(saved), term([11, 1], [], []))
+        .unwrap_or(output(term([1, 0], [], [])));
+    assert!(bare.results == (5, 3));
+    let same = combine_store(output(saved), saved).unwrap_or(output(term([1, 0], [], [])));
+    assert!(same.plan.nodes == saved.nodes && same.results == (5, 5));
+    assert!(combine_store(output(saved), term([11, 2], [], [])).is_none());
+}
+
+test("a repeated read leaves room for a second source within the argument limit") {
+    let loads: Vec<int> = [4, 0, 4, 0];
+    let splats: Vec<int> = Vec::new();
+    for i in 0..246 {
+        splats.push(50 + i);
+    }
+    let store = output(term(loads, splats, [Node::Apply(Binary::Add, 1, 1)]));
+    let second = term([5, 0], [50], [Node::Apply(Binary::Mul, 1, 2)]);
+    let joined = combine_store(store, second).unwrap_or(output(term([1, 0], [], [])));
+    assert!(joined.paired && joined.plan.load.len() == 4);
+    assert!(joined.results == (249, 250));
+    let extra = term([5, 0], [400], [Node::Apply(Binary::Mul, 1, 2)]);
+    assert!(combine_store(store, extra).is_none());
+    second.element = 3;
+    assert!(combine_store(store, second).is_none());
+}

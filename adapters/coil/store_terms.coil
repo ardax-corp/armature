@@ -1,0 +1,148 @@
+// Resolve the IDs of a format 35 lane expression independently of the
+// order in which the archive lists its inputs and invariant operands.
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::MAX_ARGUMENTS;
+use armature::passes::remap_node;
+use coil::mir::{Source, position};
+
+class LaneTerm {
+    pub entry: Source,
+    pub element: int,
+    pub load: Vec<int>,
+    pub values: Vec<int>,
+    pub widths: Vec<Width>,
+    pub nodes: Vec<Node>,
+    pub ids: Vec<int>,
+}
+
+class LaneStore {
+    pub output: int,
+    pub offset: int,
+    pub plan: LaneTerm,
+    pub paired: bool,
+    pub results: (int, int),
+}
+
+fn resolve_term(LaneTerm plan, int inputs) {
+    // Negative IDs encode -(node index + 1).
+    for i in 3..plan.ids.len() {
+        if plan.ids[i] < 0 {
+            plan.ids[i] = inputs - 1 - plan.ids[i];
+        }
+    }
+    for i in 0..plan.nodes.len() {
+        plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
+    }
+}
+
+fn lane_plan(Source entry) -> LaneTerm {
+    return new LaneTerm(entry, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
+}
+
+// A resolved term uses index 0, first load 1, then its invariants,
+// optional distinct second load, and finally the expression nodes.
+fn paired(LaneTerm plan) -> bool {
+    return plan.load.len() == 4 && (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
+}
+
+fn last_value(LaneTerm plan) -> int {
+    if plan.nodes.len() == 0 {
+        return 1;
+    }
+    let last = 1 + plan.values.len() + plan.nodes.len();
+    return if paired(plan) {
+        last + 1
+    } else {
+        last
+    };
+}
+
+fn input_slot(Vec<int> loads, int array, int offset) -> int {
+    for i in 0..(loads.len() / 2) {
+        if loads[2 * i] == array && loads[2 * i + 1] == offset {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn input_id(LaneTerm joint, LaneTerm source, int index) -> int {
+    let slot = input_slot(joint.load, source.load[index], source.load[index + 1]);
+    return if slot == 0 {
+        1
+    } else {
+        2 + joint.values.len()
+    };
+}
+
+// Remap all node operands once. The result can also be a bare load.
+fn append_term(LaneTerm joint, LaneTerm source) -> int {
+    let first = input_id(joint, source, 0);
+    if source.nodes.len() == 0 {
+        return first;
+    }
+    let ids: Vec<int> = [0, first];
+    for value in source.values {
+        ids.push(2 + position(joint.values, value));
+    }
+    if paired(source) {
+        ids.push(input_id(joint, source, 2));
+    }
+    let base = 2 + joint.values.len();
+    if paired(joint) {
+        base += 1;
+    }
+    for node in source.nodes {
+        ids.push(base + joint.nodes.len());
+        joint.nodes.push(remap_node(node, ids));
+    }
+    return ids[ids.len() - 1];
+}
+
+// Keep store inputs first. Identical terms and folds of the first
+// input need no operand remapping or second evaluation.
+fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
+    let saved = store.plan;
+    if saved.element != reduction.element {
+        return None;
+    }
+    if saved.load == reduction.load &&
+       saved.values == reduction.values &&
+       saved.widths == reduction.widths &&
+       saved.nodes == reduction.nodes {
+        return Some(store);
+    }
+    if reduction.nodes.len() == 0 &&
+       input_slot(saved.load, reduction.load[0], reduction.load[1]) == 0 {
+        store.results = (last_value(saved), 1);
+        return Some(store);
+    }
+    let joint = lane_plan(saved.entry);
+    joint.element = saved.element;
+    for term in [saved, reduction] {
+        for i in 0..(term.load.len() / 2) {
+            let array = term.load[2 * i];
+            let offset = term.load[2 * i + 1];
+            if input_slot(joint.load, array, offset) < 0 {
+                if joint.load.len() == 4 {
+                    return None;
+                }
+                joint.load.push(array);
+                joint.load.push(offset);
+            }
+        }
+        for i in 0..term.values.len() {
+            if position(joint.values, term.values[i]) < 0 {
+                joint.values.push(term.values[i]);
+                joint.widths.push(term.widths[i]);
+            }
+        }
+    }
+    if 6 + joint.load.len() + joint.values.len() > MAX_ARGUMENTS {
+        return None;
+    }
+    let stored = append_term(joint, saved);
+    let reduced = append_term(joint, reduction);
+    return Some(new LaneStore(store.output, store.offset, joint, paired(joint), (stored, reduced)));
+}

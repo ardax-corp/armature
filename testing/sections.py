@@ -2181,7 +2181,11 @@ def mapped_reductions():
     check_mapped_fixture("store_ranges", [
         b"xs[i + 2]", b"out[i] = xs[i + 2] + bias", b"", b"i + 2", b"xs[i + 2] + bias",
         b"i += 1", b"a[i]", b"b[i]", b"out[i] = a[i] - b[i]", b"a[i] - b[i]", b"i += 1",
-        b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"x + y", b"total += x + y", b"i += 1"])
+        b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"x + y", b"total += x + y", b"i += 1",
+        b"a[i]", b"b[i]", b"out[i] = x + bias", b"x + bias", b"y * factor", b"total += y * factor",
+        b"i += 1", b"a[i]", b"b[i]", b"out[i] = x - y", b"i += 1",
+        b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"i += 1",
+        b"a[i]", b"b[i]", b"c[i]", b"out[i] = x - y", b"x - y", b"y + z", b"total += y + z", b"i += 1"])
     header, bodies, options = check_mapped_fixture("store_loops", [
         b"a[i]", b"out[i] = a[i] * k + 1.0", b"i += 1",
         b"xs[i]", b"out[i] = item * 2 + 1", b"item * 2", b"item * 2 + 1", b"total += item", b"i += 1",
