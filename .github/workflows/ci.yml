@@ -24,7 +24,7 @@ jobs:
       - run: scripts/check-precision.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
-      - run: scripts/bench-precision.py --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
+      - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
         env:
           COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coff.sh --adapter
@@ -216,6 +216,8 @@ jobs:
           ARMATURE_TYPED_FIXTURES: target/typed-fixtures
         run: |
           scripts/build-library.sh
+          scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
+          scripts/bench-cleanup.py --iterations 100 --repeat 1
           scripts/check-aot-panic.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh

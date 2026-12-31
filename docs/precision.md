@@ -14,6 +14,19 @@ medians, median absolute deviations (MAD), object hashes and build details.
 Use `--profile release` for a shorter run or `--output FILE` to keep multiple
 reports. CI uses a short run for correctness only.
 
+### Compare validation costs
+
+Run `scripts/bench-precision.py --compare-passes --repeat 7` to compile
+the SSA case two ways. The `steps` rows time `transform_graph` with
+`promote_graph_slots`, preceded for calls by `FieldCall.rewrite`. The
+`ssa` rows use `promote_checked_graph` or `FieldCall.rewrite_and_promote`.
+The latter path reuses inferred widths and checks the intermediate caller
+once. Both validate inputs and any rebuilt graph. Each `steps` object
+must match the corresponding `ssa` object byte for byte, so the program
+runs just once per SSA sample. The reported ratio is the median of paired
+combined and separate pass times. Values below 100% favor the combined
+path. Check the variability in the JSON before acting on a small difference.
+
 ## Choosing a case
 
 Each [input graph](../testing/precision.coil) runs first with ordinary stack
@@ -52,11 +65,11 @@ symbol is localized in the specialized link input only.
 
 Allocator wrappers count dynamic malloc, calloc, realloc and free requests
 from linked objects during the timed loop. Requested bytes exclude allocator
-overhead and calls internal to shared libraries. These fixtures have no
+overhead and calls internal to shared libraries. The precision fixtures have no
 managed runtime. Retains, releases and copy-on-write counts are unavailable
-(`null`). Managed ownership, cleanup and panic costs need separate fixtures.
+(`null`). See [managed updates and exception cleanup](managed-costs.md) for those measurements.
 
-## Baseline
+## Baseline with separate passes
 
 Armature `6ea8a7b`, AMD EPYC 9V74, x86-64 Linux, GCC 14.2.0 `-O2`,
 Coil 0.1.0 executable SHA-256
