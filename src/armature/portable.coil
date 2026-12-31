@@ -1,0 +1,234 @@
+use armature::CallLog;
+use armature::compile_sites::Isolated;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Unary;
+use armature::ir::Width;
+
+// Node and Exit carry shared log references, so even a graph without any
+// annotated sites cannot be sent directly to another Coil worker. Keep
+// the same operands as values, omitting only the two log handles. Both
+// conversions are exhaustive so adding an IR variant requires a decision.
+enum Instruction {
+    Const(Width, int),
+    WideConst(int, int),
+    Join(int, int),
+    Address(string),
+    StackSlot(int),
+    AlignedSlot(int, int),
+    Apply(Binary, int, int),
+    Float(FloatOp, int, int),
+    CompareFloat(FloatCmp, int, int),
+    Words(int, int),
+    Word(int, int),
+    Load(Width, int),
+    Store(int, int),
+    LoadNarrow(Narrow, Extension, Width, int),
+    StoreNarrow(Narrow, int, int),
+    LoadAt(Width, int, int),
+    StoreAt(int, int, int),
+    LoadNarrowAt(Narrow, Extension, Width, int, int),
+    StoreNarrowAt(Narrow, int, int, int),
+    Convert(Conversion, int),
+    Unary(Unary, int),
+    Call(int, Vec<int>, Width),
+    Indirect(int, Vec<int>, Prototype),
+    Direct(string, Vec<int>, Width),
+    Vector(Kernel, Vec<int>),
+    IndirectAt(int, Vec<int>, Prototype, int),
+    Map(Kernel, Vec<int>),
+    Reinterpret(Width, int),
+    PackedCall(int, Vec<int>),
+    PackedDirect(string, Vec<int>, Prototype),
+}
+
+fn freeze_node(Node v) -> Instruction {
+    return match v {
+        Node::Const(w, bits) => Instruction::Const(w, bits),
+        Node::WideConst(lo, hi) => Instruction::WideConst(lo, hi),
+        Node::Join(lo, hi) => Instruction::Join(lo, hi),
+        Node::Address(symbol) => Instruction::Address(symbol),
+        Node::StackSlot(size) => Instruction::StackSlot(size),
+        Node::AlignedSlot(size, align) => Instruction::AlignedSlot(size, align),
+        Node::Apply(op, a, b) => Instruction::Apply(op, a, b),
+        Node::Float(op, a, b) => Instruction::Float(op, a, b),
+        Node::CompareFloat(op, a, b) => Instruction::CompareFloat(op, a, b),
+        Node::Words(a, b) => Instruction::Words(a, b),
+        Node::Word(pair, index) => Instruction::Word(pair, index),
+        Node::Load(w, addr) => Instruction::Load(w, addr),
+        Node::Store(addr, value) => Instruction::Store(addr, value),
+        Node::LoadNarrow(n, ext, w, addr) => Instruction::LoadNarrow(n, ext, w, addr),
+        Node::StoreNarrow(n, addr, value) => Instruction::StoreNarrow(n, addr, value),
+        Node::LoadAt(w, addr, offset) => Instruction::LoadAt(w, addr, offset),
+        Node::StoreAt(addr, offset, value) => Instruction::StoreAt(addr, offset, value),
+        Node::LoadNarrowAt(
+            n,
+            ext,
+            w,
+            addr,
+            offset,
+        ) => Instruction::LoadNarrowAt(n, ext, w, addr, offset),
+        Node::StoreNarrowAt(n, addr, offset, value) => Instruction::StoreNarrowAt(
+            n,
+            addr,
+            offset,
+            value,
+        ),
+        Node::Convert(op, id) => Instruction::Convert(op, id),
+        Node::Unary(op, id) => Instruction::Unary(op, id),
+        Node::Call(p, args, w) => Instruction::Call(p, args, w),
+        Node::Indirect(p, args, sig) => Instruction::Indirect(p, args, sig),
+        Node::Direct(name, args, w) => Instruction::Direct(name, args, w),
+        Node::Vector(k, args) => Instruction::Vector(k, args),
+        Node::IndirectAt(
+            p,
+            args,
+            sig,
+            key,
+            _,
+        ) => Instruction::IndirectAt(p, args, sig, key),
+        Node::Map(k, args) => Instruction::Map(k, args),
+        Node::Reinterpret(w, id) => Instruction::Reinterpret(w, id),
+        Node::PackedCall(p, args) => Instruction::PackedCall(p, args),
+        Node::PackedDirect(name, args, sig) => Instruction::PackedDirect(name, args, sig),
+    };
+}
+
+fn thaw_node(Instruction v, CallLog log) -> Node {
+    return match v {
+        Instruction::Const(w, bits) => Node::Const(w, bits),
+        Instruction::WideConst(lo, hi) => Node::WideConst(lo, hi),
+        Instruction::Join(lo, hi) => Node::Join(lo, hi),
+        Instruction::Address(symbol) => Node::Address(symbol),
+        Instruction::StackSlot(size) => Node::StackSlot(size),
+        Instruction::AlignedSlot(size, align) => Node::AlignedSlot(size, align),
+        Instruction::Apply(op, a, b) => Node::Apply(op, a, b),
+        Instruction::Float(op, a, b) => Node::Float(op, a, b),
+        Instruction::CompareFloat(op, a, b) => Node::CompareFloat(op, a, b),
+        Instruction::Words(a, b) => Node::Words(a, b),
+        Instruction::Word(pair, index) => Node::Word(pair, index),
+        Instruction::Load(w, addr) => Node::Load(w, addr),
+        Instruction::Store(addr, value) => Node::Store(addr, value),
+        Instruction::LoadNarrow(n, ext, w, addr) => Node::LoadNarrow(n, ext, w, addr),
+        Instruction::StoreNarrow(n, addr, value) => Node::StoreNarrow(n, addr, value),
+        Instruction::LoadAt(w, addr, offset) => Node::LoadAt(w, addr, offset),
+        Instruction::StoreAt(addr, offset, value) => Node::StoreAt(addr, offset, value),
+        Instruction::LoadNarrowAt(
+            n,
+            ext,
+            w,
+            addr,
+            offset,
+        ) => Node::LoadNarrowAt(n, ext, w, addr, offset),
+        Instruction::StoreNarrowAt(n, addr, offset, value) => Node::StoreNarrowAt(
+            n,
+            addr,
+            offset,
+            value,
+        ),
+        Instruction::Convert(op, id) => Node::Convert(op, id),
+        Instruction::Unary(op, id) => Node::Unary(op, id),
+        Instruction::Call(p, args, w) => Node::Call(p, args, w),
+        Instruction::Indirect(p, args, sig) => Node::Indirect(p, args, sig),
+        Instruction::Direct(name, args, w) => Node::Direct(name, args, w),
+        Instruction::Vector(k, args) => Node::Vector(k, args),
+        Instruction::IndirectAt(p, args, sig, key) => Node::IndirectAt(p, args, sig, key, log),
+        Instruction::Map(k, args) => Node::Map(k, args),
+        Instruction::Reinterpret(w, id) => Node::Reinterpret(w, id),
+        Instruction::PackedCall(p, args) => Node::PackedCall(p, args),
+        Instruction::PackedDirect(name, args, sig) => Node::PackedDirect(name, args, sig),
+    };
+}
+
+enum Terminator {
+    Unset,
+    Return(int),
+    Trap(int, int),
+    Jump(Edge),
+    Branch(int, Edge, Edge),
+    TrapAt(int, int, int),
+}
+
+fn freeze_exit(Exit v) -> Terminator {
+    return match v {
+        Exit::Unset => Terminator::Unset,
+        Exit::Return(id) => Terminator::Return(id),
+        Exit::Trap(reason, site) => Terminator::Trap(reason, site),
+        Exit::Jump(edge) => Terminator::Jump(edge),
+        Exit::Branch(cond, yes, no) => Terminator::Branch(cond, yes, no),
+        Exit::TrapAt(reason, site, key, _) => Terminator::TrapAt(reason, site, key),
+    };
+}
+
+fn thaw_exit(Terminator v, TrapLog log) -> Exit {
+    return match v {
+        Terminator::Unset => Exit::Unset,
+        Terminator::Return(id) => Exit::Return(id),
+        Terminator::Trap(reason, site) => Exit::Trap(reason, site),
+        Terminator::Jump(edge) => Exit::Jump(edge),
+        Terminator::Branch(cond, yes, no) => Exit::Branch(cond, yes, no),
+        Terminator::TrapAt(reason, site, key) => Exit::TrapAt(reason, site, key, log),
+    };
+}
+
+class FrozenBlock {
+    pub params: Vec<Width>,
+    pub nodes: Vec<Instruction>,
+    pub exit: Terminator,
+}
+
+/// A graph that can cross a worker boundary without transferring mutable
+/// state. This in-memory representation is not a serialized file format.
+class Snapshot {
+    blocks: Vec<FrozenBlock>,
+    result: Width,
+}
+
+/// Preserve even unfinished and invalid graphs. Validation belongs to the
+/// compiler and uses the same block indices and local IDs after thawing.
+fn freeze(Graph g) -> Snapshot {
+    let blocks: Vec<FrozenBlock> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        let nodes: Vec<Instruction> = Vec::with_capacity(b.nodes.len());
+        for n in b.nodes {
+            nodes.push(freeze_node(n));
+        }
+        blocks.push(new FrozenBlock(b.params, nodes, freeze_exit(b.exit)));
+    }
+    return new Snapshot(blocks, g.result);
+}
+
+impl Snapshot {
+    /// Each thaw creates one fresh sink per kind of annotation. Sites keep
+    /// their frontend keys and accumulate in the new machine layout order.
+    pub fn thaw() -> Graph {
+        return self.isolated().graph;
+    }
+
+    /// Restore the graph and its sinks together to avoid a second isolation pass.
+    pub fn isolated() -> Isolated {
+        let calls = new CallLog(Vec::new());
+        let traps = new TrapLog(Vec::new());
+        let blocks: Vec<Block> = Vec::with_capacity(self.blocks.len());
+        for b in self.blocks {
+            let nodes: Vec<Node> = Vec::with_capacity(b.nodes.len());
+            for n in b.nodes {
+                nodes.push(thaw_node(n, calls));
+            }
+            blocks.push(new Block(b.params, nodes, thaw_exit(b.exit, traps)));
+        }
+        return new Isolated(new Graph(blocks, self.result), traps, calls);
+    }
+}

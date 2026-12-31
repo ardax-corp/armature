@@ -310,6 +310,12 @@ or predict overall application performance.
 
 ## Compare graph compilation
 
+On Linux, run `scripts/bench-parallel.sh` to compare direct graph emission
+with [ordered batches](docs/modules.md#compile-a-list-of-graphs) at one,
+two and four threads. The script checks complete objects and measures
+wall time, CPU time and peak memory. See the [sample measurements](docs/design.md#batch-compilation-costs)
+before choosing a thread budget.
+
 To measure verification and [pass batching](docs/blocks.md#validation-passes-and-emission)
 on a chain of 256 blocks, run
 

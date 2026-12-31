@@ -1,0 +1,120 @@
+// Keep writer callbacks and symbol checks on the assembling thread.
+use armature::compile_unit::compile;
+use armature::compile_unit::compile_isolated;
+use armature::compiled::Body;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::portable::Snapshot;
+use armature::portable::freeze;
+use armature::targets::TargetSpec;
+use thread::{Thread, spawn, join};
+
+class Batch {
+    pub spec: TargetSpec,
+    pub tables: bool,
+    pub inputs: Vec<Snapshot>,
+}
+
+fn lower(Batch batch) -> Vec<Result<Body, Error>> {
+    let results: Vec<Result<Body, Error>> = Vec::new();
+    for input in batch.inputs {
+        let result = compile_isolated(batch.spec, batch.tables, input.isolated());
+        results.push(result);
+        if result.is_err() {
+            break;
+        }
+    }
+    return results;
+}
+
+fn sequential(
+    TargetSpec spec,
+    bool tables,
+    Vec<(string, Graph)> functions,
+    int start,
+    int end,
+    fn(string, Body) -> Result<int, Error> define,
+) -> Result<int, Error> {
+    for i in start..end {
+        let (name, graph) = functions[i];
+        let _ = define(name, compile(spec, tables, graph)?)?;
+    }
+    return Ok(end);
+}
+
+fn commit(
+    Vec<(string, Graph)> functions,
+    int start,
+    Vec<Result<Body, Error>> results,
+    fn(string, Body) -> Result<int, Error> define,
+) -> Result<int, Error> {
+    let i = start;
+    for result in results {
+        let (name, _) = functions[i];
+        let _ = define(name, result?)?;
+        i += 1;
+    }
+    return Ok(i);
+}
+
+/// Return the number of definitions accepted. On failure the callback has
+/// seen exactly the same prefix as sequential compilation. The caller
+/// participates in compilation and counts towards the thread budget.
+fn define_all(
+    TargetSpec spec,
+    bool tables,
+    int workers,
+    Vec<(string, Graph)> functions,
+    fn(string, Body) -> Result<int, Error> define,
+) -> Result<int, Error> {
+    if workers < 1 {
+        raise Error::Unsupported("expected a positive compiler thread count");
+    }
+    let n = functions.len();
+    if workers == 1 || n < 2 {
+        return sequential(spec, tables, functions, 0, n, define);
+    }
+    let start = 0;
+    while start < n {
+        // Limit speculative work and amortize thread creation over a
+        // contiguous range. No need to copy the caller's own graphs.
+        let size = 1 + (n - start - 1) / workers;
+        if size > 32 {
+            size = 32;
+        }
+        let threads: Vec<Thread<Vec<Result<Body, Error>>>> = Vec::new();
+        let next = start + size;
+        while next < n && threads.len() < workers - 1 {
+            let inputs: Vec<Snapshot> = Vec::new();
+            while inputs.len() < size && next < n {
+                let (_, g) = functions[next];
+                inputs.push(freeze(g));
+                next += 1;
+            }
+            match spawn(lower, new Batch(spec, tables, inputs)) {
+                Ok(t) => threads.push(t),
+                Err(_) => {
+                    // Retry the unscheduled suffix locally after draining.
+                    workers = 1;
+                    break;
+                },
+            }
+        }
+        let progress = sequential(spec, tables, functions, start, start + size, define);
+        for t in threads {
+            // A failed definition must never bypass the remaining joins.
+            let output = join(t);
+            if let Ok(index) = progress {
+                progress = match output {
+                    Ok(results) => commit(functions, index, results, define),
+                    Err(_) => Err(Error::Unsupported("compiler worker failed")),
+                };
+            }
+        }
+        start = progress?;
+        if workers == 1 {
+            return sequential(spec, tables, functions, start, n, define);
+        }
+    }
+    return Ok(n);
+}

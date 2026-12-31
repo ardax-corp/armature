@@ -134,6 +134,33 @@ objects with direct emission on all seven target profiles and execute the
 x86-64 Linux result. Add `--cross` for AArch64 and RV64 Linux execution
 with cross GCC and QEMU.
 
+### Compile a list of graphs
+
+For graphs you already have, collect the definitions in a
+`Vec<(string, Graph)>` in source order. Create a writer with
+`spec.open_compiled(tables)?` and pass
+`armature::parallel::define_all(spec, tables, workers, jobs, writer.define_compiled)?`
+the same spec and unwind flag. The result counts definitions added to the
+writer. Finish the module as usual with `writer.object.code.finish()?`.
+See the `--batch` path in the example.
+
+The thread budget must be positive and includes the assembling thread.
+One thread compiles in place. Larger budgets send bounded groups of
+graphs to workers. If a thread cannot start, the caller handles the
+remaining work. Each callback runs on the assembling thread, so it can
+record source maps or collect a body's sites alongside the returned ID.
+If compilation or installation fails, earlier successful definitions
+remain installed and no later definition is submitted. To discard even
+those earlier definitions, drop the writer.
+
+For your own worker pool, send `armature::portable::freeze(graph)` to a
+worker. The resulting `Snapshot` retains local IDs, block order, operands
+and site keys. Call `snapshot.thaw()` on the worker to obtain a graph with
+fresh logs before running passes. Snapshots are in-memory values and
+preserve malformed inputs for ordinary compiler diagnostics.
+
+### Compile inside a worker
+
 1. Parse a `TargetSpec` and choose whether to emit unwind tables. Create
    one `writer = spec.open_compiled(tables)?` on the thread assembling the module.
 2. On each worker, build a graph and run any optimization passes first.

@@ -83,7 +83,8 @@ arguments in registers and on the stack. Functions and graph blocks accept
 up to 256 scalar parameters, including stack arguments on loop backedges.
 [Independent graph compilation](docs/modules.md#compile-functions-independently)
 returns a transferable body for all built-in object targets and baseline
-Linux images. Bounded scheduling and persistent incremental storage remain open.
+Linux images. [Ordered batch compilation](docs/modules.md#compile-a-list-of-graphs)
+accepts a thread budget. Persistent incremental storage remains open.
 
 [ELF modules](docs/modules.md) export multiple functions. Cross-link tests
 execute C callers against the resulting objects on all three targets.

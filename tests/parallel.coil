@@ -1,0 +1,75 @@
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::parallel::define_all;
+use armature::targets::TargetSpec;
+use tests::{assert, matches};
+
+fn leaf() -> Graph {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], Width::I64);
+}
+
+test("ordered worker compilation matches direct emission including partial final batches") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("leaf", [0], w)));
+    let caller = new Graph([b], w);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "aarch64-macos",
+        "x86_64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        let direct = spec.open_object(true)?;
+        let jobs: Vec<(string, Graph)> = Vec::new();
+        let name = "f";
+        let count = if arch == "x86_64" {
+            133
+        } else {
+            4
+        };
+        for i in 0..count {
+            jobs.push((name, caller));
+            let _ = direct.code.graph(name, caller)?;
+            name = name + "x";
+        }
+        jobs.push(("leaf", leaf()));
+        let _ = direct.code.graph("leaf", leaf())?;
+        let bytes = direct.code.finish()?;
+        for threads in [1, 2, 4] {
+            let m = spec.open_compiled(true)?;
+            assert!(define_all(spec, true, threads, jobs, m.define_compiled)? == count + 1);
+            assert!(m.object.code.finish()? == bytes);
+        }
+    }
+}
+
+test("earliest failure wins and only its successful prefix is installed") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let good = leaf();
+    let empty = new Graph(Vec::new(), Width::I64);
+    let bad = new Graph([Block::new([Width::I64])], Width::I64);
+    for threads in [1, 2, 3, 8] {
+        let m = spec.open_compiled(false)?;
+        let jobs: Vec<(string, Graph)> = [("a", good), ("b", good), ("c", bad), ("d", empty)];
+        let result = define_all(spec, false, threads, jobs, m.define_compiled);
+        assert!(matches!(Err(Error::MissingExit(0)), result));
+        assert!(m.object.code.graph("c", good)? == 2);
+        let more: Vec<(string, Graph)> = [("d", good), ("a", good), ("e", empty)];
+        let conflict = define_all(spec, false, threads, more, m.define_compiled);
+        assert!(matches!(Err(Error::DuplicateSymbol), conflict));
+        assert!(m.object.code.graph("e", good)? == 4);
+    }
+    let writer = spec.open_compiled(true)?;
+    assert!(define_all(spec, true, 0, Vec::new(), writer.define_compiled).is_err());
+    assert!(define_all(spec, true, 4, Vec::new(), writer.define_compiled)? == 0);
+}

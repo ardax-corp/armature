@@ -9,6 +9,7 @@ use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::parallel::define_all;
 use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
@@ -32,16 +33,21 @@ fn callee(TargetSpec spec) -> Result<Body, Error> {
     return compile(spec, true, graph(false));
 }
 
-fn build(TargetSpec spec, bool serial) -> Result<Vec<byte>, Error> {
+fn build(TargetSpec spec, string mode) -> Result<Vec<byte>, Error> {
     let writer = match spec.open_compiled(true) {
         Ok(w) => w,
         Err(_) => {
             raise Error::Unsupported("unsupported target");
         },
     };
-    if serial {
+    if mode == "--serial" {
         let _ = writer.object.code.graph("sum_square", graph(true))?;
         let _ = writer.object.code.graph("square", graph(false))?;
+        return writer.object.code.finish();
+    }
+    if mode == "--batch" {
+        let jobs: Vec<(string, Graph)> = [("sum_square", graph(true)), ("square", graph(false))];
+        let _ = define_all(spec, true, 2, jobs, writer.define_compiled)?;
         return writer.object.code.finish();
     }
     let worker = match spawn(callee, spec) {
@@ -64,11 +70,16 @@ fn build(TargetSpec spec, bool serial) -> Result<Vec<byte>, Error> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 2 && (argv.len() != 3 || argv[2] != "--serial") {
-        raise "expected target name and optional --serial";
+    if argv.len() != 2 && (argv.len() != 3 || (argv[2] != "--serial" && argv[2] != "--batch")) {
+        raise "expected target name and optional --serial or --batch";
     }
     let spec = TargetSpec::parse(argv[1])?;
-    let bytes = match build(spec, argv.len() == 3) {
+    let mode = if argv.len() == 3 {
+        argv[2]
+    } else {
+        ""
+    };
+    let bytes = match build(spec, mode) {
         Ok(result) => result,
         Err(_) => {
             raise "could not compile module";

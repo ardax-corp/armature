@@ -1,0 +1,130 @@
+// Each invocation builds one fresh module. Generate distinct inputs outside
+// the definition timer, with a stable symbol order for byte comparisons.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::parallel::define_all;
+use armature::targets::TargetSpec;
+use clock::mono_nanos;
+use conv::parse_int;
+use env::args;
+use io::file::read_text;
+use io::file::write_bytes;
+use io::sync::println;
+use text::{Searchable, Text};
+
+fn small(int seed) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = b.push(Node::Const(w, seed + 1));
+    let sum = b.push(Node::Apply(Binary::Add, 0, k));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, sum, 1)));
+    return new Graph([b], w);
+}
+
+// Several control-flow joins with a live-through parameter and a call
+// relocation. The varying depth also exercises out-of-order completion.
+fn large(int seed) -> Graph {
+    let w = Width::I64;
+    let blocks: Vec<Block> = Vec::new();
+    for i in 0..(8 + seed % 5) {
+        let n = blocks.len();
+        let head = Block::new([w, w]);
+        let test = head.push(Node::Apply(Binary::LtU, 0, 1));
+        head.exit = Exit::Branch(test, new Edge(n + 1, [0, 1]), new Edge(n + 2, [1, 0]));
+        blocks.push(head);
+        for op in [Binary::Xor, Binary::Add] {
+            let arm = Block::new([w, w]);
+            let k = arm.push(Node::Const(w, seed + i + 3));
+            let product = arm.push(Node::Apply(Binary::Mul, 0, k));
+            let next = arm.push(Node::Apply(op, product, 1));
+            arm.exit = Exit::Jump(new Edge(n + 3, [next, 1]));
+            blocks.push(arm);
+        }
+    }
+    let end = Block::new([w, w]);
+    let answer = end.push(Node::Direct("combine", [0, 1], w));
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Add, answer, 1)));
+    blocks.push(end);
+    return new Graph(blocks, w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 7 {
+        raise "expected TARGET WORKLOAD FUNCTIONS THREADS TABLES OUTPUT";
+    }
+    let spec = TargetSpec::parse(argv[1])?;
+    let workload = argv[2];
+    let count = parse_int(argv[3])?;
+    let workers = parse_int(argv[4])?;
+    let tables = parse_int(argv[5])? != 0;
+    if count <= 0 || workers < 0 {
+        raise "expected positive function count and nonnegative thread count";
+    }
+    if workload != "small" && workload != "large" && workload != "mixed" {
+        raise "unknown workload";
+    }
+    let functions: Vec<(string, Graph)> = Vec::with_capacity(count);
+    for i in 0..count {
+        let heavy = workload == "large" || (workload == "mixed" && i % 4 == 0);
+        let body = if heavy {
+            large(i)
+        } else {
+            small(i)
+        };
+        functions.push(("function_" + i.show(), body));
+    }
+    let writer = spec.open_compiled(tables)?;
+    let code = writer.object.code;
+    let start = mono_nanos();
+    if workers == 0 {
+        let expected = 0;
+        for (name, body) in functions {
+            match code.graph(name, body) {
+                Ok(id) => {
+                    if id != expected {
+                        raise "unexpected serial definition index";
+                    }
+                },
+                Err(_) => {
+                    raise "serial compilation failed";
+                },
+            }
+            expected = expected + 1;
+        }
+    } else {
+        match define_all(spec, tables, workers, functions, writer.define_compiled) {
+            Ok(n) => {
+                if n != count {
+                    raise "missing compiled definitions";
+                }
+            },
+            Err(_) => {
+                raise "worker compilation failed";
+            },
+        }
+    }
+    let elapsed = mono_nanos() - start;
+    let bytes = match code.finish() {
+        Ok(object) => object,
+        Err(_) => {
+            raise "object emission failed";
+        },
+    };
+    if write_bytes(argv[6], bytes).is_err() {
+        raise "cannot write object";
+    }
+    let _ = println(elapsed.show());
+    // Linux reports the executable's high water mark without the Python
+    // launcher's memory footprint inherited by a child before exec.
+    for line in read_text("/proc/self/status").unwrap_or("").split("\n") {
+        if line.starts_with("VmHWM:") {
+            let _ = println(line);
+        }
+    }
+}

@@ -10,6 +10,7 @@ use armature::cfi::Frames;
 use armature::compiled::Body;
 use armature::compiled::Platform;
 use armature::compiled::Unwind;
+use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::darwin::arm_graph;
 use armature::darwin_unwind::arm_graph as framed_arm;
@@ -27,6 +28,11 @@ use armature::win64::graph_body;
 /// Compile one independent graph. The Windows ABI always records unwind
 /// data. Other targets require the same tables flag at module creation.
 fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
+    return compile_isolated(spec, tables, isolate(g));
+}
+
+// Workers can supply fresh sinks directly while reconstructing the graph.
+fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body, Error> {
     if spec.riscv_v && spec.abi != PlatformAbi::LinuxLp64d {
         raise Error::Unsupported("V requires a RISC-V target");
     }
@@ -38,14 +44,14 @@ fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
             } else {
                 framed(cpu)
             };
-            return compile_dwarf(platform, format.graph, frames, g);
+            return emit(platform, format.graph, Unwind::Plain, Some(frames), input);
         }
         let format = match cpu {
             Native::SystemV64 => elf_target(Target::SystemV64),
             Native::Aapcs64 => elf_target(Target::Aapcs64),
             Native::Lp64d => riscv64_elf(new Rv64(spec.riscv_v)),
         };
-        return emit(platform, format.graph, Unwind::Plain, None, g);
+        return emit(platform, format.graph, Unwind::Plain, None, input);
     }
     let rules = if tables {
         Unwind::Compact
@@ -58,7 +64,7 @@ fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
         } else {
             x86_graph
         };
-        return emit(Platform::MacX86_64, lower, rules, None, g);
+        return emit(Platform::MacX86_64, lower, rules, None, input);
     }
     if spec.abi == PlatformAbi::AppleArm64 {
         let lower = if tables {
@@ -66,10 +72,10 @@ fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
         } else {
             arm_graph
         };
-        return emit(Platform::AppleArm64, lower, rules, None, g);
+        return emit(Platform::AppleArm64, lower, rules, None, input);
     }
     if spec.abi == PlatformAbi::WindowsX64 {
-        return emit(Platform::WindowsX64, graph_body, Unwind::Win64, None, g);
+        return emit(Platform::WindowsX64, graph_body, Unwind::Win64, None, input);
     }
     raise Error::Unsupported("unknown compilation target");
 }
@@ -83,7 +89,7 @@ fn compile_with(
     if key == "" {
         raise Error::Unsupported("missing compilation target key");
     }
-    return emit(Platform::Custom(key), lower, Unwind::Plain, None, g);
+    return emit(Platform::Custom(key), lower, Unwind::Plain, None, isolate(g));
 }
 
 /// Use a fresh frame table whose trace is populated by the callback.
@@ -93,7 +99,7 @@ fn compile_dwarf(
     Frames frames,
     Graph g,
 ) -> Result<Body, Error> {
-    return emit(platform, lower, Unwind::Plain, Some(frames), g);
+    return emit(platform, lower, Unwind::Plain, Some(frames), isolate(g));
 }
 
 fn emit(
@@ -101,8 +107,9 @@ fn emit(
     fn(Graph) -> Result<Artifact, Error> lower,
     Unwind mode,
     Option<Frames> frames,
-    Graph g,
+    Isolated isolated,
 ) -> Result<Body, Error> {
+    let g = isolated.graph;
     if g.blocks.len() == 0 {
         raise Error::EmptyGraph;
     }
@@ -111,7 +118,6 @@ fn emit(
     for b in g.blocks {
         let _ = empty.calls(calls, b.params, b.nodes)?;
     }
-    let isolated = isolate(g);
     let code = lower(isolated.graph)?;
     if let Some(table) = frames {
         mode = Unwind::Dwarf(table.relocation, table.trace.rules.finish());

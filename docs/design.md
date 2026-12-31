@@ -32,10 +32,13 @@ particular frontend. The following rules guide new APIs.
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)
 and [incremental builds #34](https://github.com/ardax-corp/armature/issues/34)
 share a [relocatable function](modules.md#compile-functions-independently).
-Workers build graphs locally and return a value-only `compiled::Body`.
-The module owns symbol resolution, layout and publication. The threaded
-example exercises ordered assembly. A general scheduler and persistent
-storage remain planned.
+Workers build graphs locally or thaw a `portable::Snapshot` and return a
+value-only `compiled::Body`.
+The module owns symbol resolution, layout and publication. The batch
+compiler schedules up to 32 functions per thread per round. This bounds
+the number of speculative results while amortizing thread startup. A
+slow range can delay the next round. The caller retains the original
+graph list and participates in lowering. Persistent storage remains planned.
 
 - Move mutable call and trap logging out of work sent to a worker. Collect
   function-relative offsets during emission and associate them with the
@@ -57,9 +60,39 @@ storage remain planned.
   records as misses, and provide a size bound or explicit pruning.
 
 Compare object and JIT bytes against a clean sequential build, including
-relocations, unwind data and sites. Record elapsed time, CPU time and peak
-memory at one, two and four workers. Repeat for a warm build and a
-single-function edit, counting cache hits and recompilations.
+relocations, unwind data and sites. Once persistent storage is available,
+measure warm builds and single-function edits, counting hits and recompilations.
+
+### Batch compilation costs
+
+Run `scripts/bench-parallel.sh --repeat 3` on Linux. The script verifies
+each complete object against direct emission. These example medians use
+512 functions with unwind tables on a shared AMD EPYC 9V74 host with a
+four-CPU quota, Coil 0.1.0 release mode and an x86-64 Linux target. Wall
+and CPU times cover the whole process including graph construction and
+object output. Peak memory is Linux VmHWM. Direct uses the ordinary graph
+writer. One thread includes independent body construction and installation.
+
+| Graphs | Threads | Wall ms | CPU ms | Peak KiB |
+| --- | ---: | ---: | ---: | ---: |
+| small | direct | 46.86 | 45.01 | 9696 |
+| small | 1 | 59.75 | 59.28 | 10140 |
+| small | 2 | 45.24 | 68.66 | 10820 |
+| small | 4 | 50.52 | 85.73 | 11436 |
+| mixed | direct | 153.47 | 152.63 | 13320 |
+| mixed | 1 | 191.88 | 185.97 | 13660 |
+| mixed | 2 | 138.72 | 231.26 | 14872 |
+| mixed | 4 | 211.46 | 454.65 | 16000 |
+| large | direct | 513.37 | 512.74 | 24504 |
+| large | 1 | 456.62 | 455.09 | 24768 |
+| large | 2 | 275.38 | 471.64 | 25276 |
+| large | 4 | 193.46 | 551.92 | 24936 |
+
+These are synthetic workloads and timings vary with contention. The
+large graphs benefited most in this run. Four threads made the mixed
+workload slower and increased peak memory. Measure the intended workload
+before enabling parallelism. Use `--workload large`, `--target aarch64`,
+`--functions 1024` or `--no-unwind` to vary the experiment.
 
 ## Direct Coil handoff
 

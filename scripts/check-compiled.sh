@@ -18,6 +18,8 @@ for target in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64
     "$work/emit" "$target" --serial >"$work/direct.o"
     "$work/emit" "$target" >"$work/worker.o"
     cmp "$work/direct.o" "$work/worker.o"
+    "$work/emit" "$target" --batch >"$work/batch.o"
+    cmp "$work/direct.o" "$work/batch.o"
     case $target in
         x86_64)
             cc -O2 "$work/main.c" "$work/worker.o" -o "$work/run"
