@@ -758,6 +758,45 @@ argument on the stack and nested scopes. Run
 `scripts/check-windows-locals.sh` to inspect the CodeView records.
 The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
 
+## Inspect inline calls
+
+When an optimizer places a callee's instructions inside its caller, GDB
+can still show both functions in a backtrace. Supply the final ranges to
+an ELF or Mach-O module with `finish_debug_inline(rows, scopes, sites)?`.
+The [nested example](../examples/debug_inline.coil) emits one machine
+function. Inside `plus_seven`, use `bt` to see `scaled_sum` and
+`calculate_total` above it, then `up` and `info locals` to inspect each
+caller. The same metadata works for [Linux JIT images](jit.md#inspect-suspended-jit-callers).
+
+1. Add a `Line` for each executing statement, using the innermost
+   function's source location. Every physical function with inline sites
+   needs at least one row.
+2. For each inlined call, construct
+   `new InlineSite(id, start, end, name, path, line, column)` from
+   `armature::dwarf`. Use the physical function's ID and final byte
+   offsets. Include the first instruction and exclude the end offset.
+   Both boundaries must follow target instruction alignment. Use the
+   callee's name and the **caller's** file, line and column. A caller's
+   file can appear only in the site table. Use nonempty names and paths
+   without NUL bytes, one-based lines and zero for an unknown column.
+3. Sort sites and scopes separately by function ID and start offset,
+   outermost first on ties. Ranges may nest or touch. Split crossing
+   ranges before encoding. List calls with identical bounds in call
+   order, from outermost to innermost. A lexical scope matching those
+   bounds belongs to the innermost call. Place caller variables in a
+   wider enclosing scope. Pass an empty scope vector if no locals are
+   available.
+
+The encoder shares one abstract function per callee name. Qualify names
+when distinct callees would otherwise collide. The client supplies the
+inline history explicitly. These records leave machine code and unwind
+tables unchanged. Windows CodeView inline records remain unsupported.
+
+Run `scripts/check-debug-inline.sh` on Linux x86-64 or add `--cross`
+to check the other object targets. Use GDB or `llvm-addr2line -fi`
+for the full chain. GNU `addr2line` 2.44 can print the physical symbol
+for the innermost frame even when it reports the correct source line.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or

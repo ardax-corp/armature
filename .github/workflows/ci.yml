@@ -66,11 +66,12 @@ jobs:
       - run: scripts/check-jit.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
-      - name: Verify DWARF and CodeView local variables
+      - name: Verify inline frames and local variables across object formats
         env:
           COIL_STDLIB: .tools/stdlib/src
         run: |
           scripts/check-debug-locals.sh
+          scripts/check-debug-inline.sh --cross
           scripts/check-inspect-values.sh --cross
           scripts/check-inspect-graph.sh --cross
           scripts/check-inspect-statements.sh --cross

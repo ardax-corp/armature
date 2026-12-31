@@ -195,10 +195,15 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
    and scopes using the returned ID. Include a watch range covering
    each call whose suspended locals you want to see.
 3. Create a `debug_plan` with the host page size and pass the plan, imports,
-   exports, rows and scopes to `load_debug_locals`. Link the Linux JIT,
+   exports, rows, scopes and [inline sites](modules.md#inspect-inline-calls)
+   to `armature::jit_debug::load_debug_inline(plan, imports, exports, rows, scopes, sites)?`.
+   Use function-relative offsets even when loading several copies of a plan.
+   Link the Linux JIT,
    frame registration and debugger runtimes as shown in the script.
-4. Break inside the probe. Use `bt`, then `frame 1` or `frame 2` and
-   `info locals`. Finish the stack walk before closing the loaded image.
+4. Break inside the probe. Use `bt`, then `frame 1` and `info locals` to
+   inspect `input_value` in the inlined `forward_probe`. Move up through
+   `inspect_inner` to `inspect_outer`. Only physical frames participate
+   in system unwinding. Finish the stack walk before closing the loaded image.
 
 ### Integrate another observer
 

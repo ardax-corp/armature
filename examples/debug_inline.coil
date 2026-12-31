@@ -1,0 +1,118 @@
+// Three logical source functions share one emitted scalar leaf.
+//   calculate_total(input): base = input + 1
+//       return scaled_sum(base) + extra
+//   scaled_sum(base): scaled = base * 3
+//       return plus_seven(scaled) + adjustment
+//   plus_seven(scaled): part = scaled + 4
+//       return part + 3
+use armature::builtins::linux_elf;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::elf::Module as Elf;
+use armature::inspect::Point;
+use armature::inspect::Watch;
+use armature::inspect::compile;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::macho::Module as Mach;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const SOURCE = "examples/debug_inline.coil";
+
+fn point(int before, int line, int id, string name) -> Point {
+    return new Point(before, SOURCE, line, 8, [new Watch(id, name, Scalar::I64)]);
+}
+
+fn constant(int start, int end, string name, int value) -> Scope {
+    let local = new Variable(name, Scalar::I64, Location::Constant(value));
+    return new Scope(0, start, end, [local]);
+}
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let one = f.push(Node::Const(w, 1));
+    let base = f.push(Node::Apply(Binary::Add, 0, one));
+    let factor = f.push(Node::Const(w, 3));
+    let scaled = f.push(Node::Apply(Binary::Mul, base, factor));
+    let four = f.push(Node::Const(w, 4));
+    let part = f.push(Node::Apply(Binary::Add, scaled, four));
+    let three = f.push(Node::Const(w, 3));
+    let inner = f.push(Node::Apply(Binary::Add, part, three));
+    let adjustment = f.push(Node::Const(w, 5));
+    let middle = f.push(Node::Apply(Binary::Add, inner, adjustment));
+    let extra = f.push(Node::Const(w, 3));
+    f.output = f.push(Node::Apply(Binary::Add, middle, extra));
+
+    // Line rows describe the executing statement. An inline site instead
+    // identifies where its caller invoked it. Use exact emitted PCs for both.
+    let inspected = compile(
+        TargetSpec::parse(arch)?,
+        f,
+        [
+            point(one, 2, 0, "input"),
+            point(factor, 4, base, "base"),
+            point(four, 6, scaled, "scaled"),
+            point(three, 7, part, "part"),
+            point(adjustment, 5, inner, "inner"),
+            point(extra, 3, middle, "middle"),
+        ],
+    )?;
+    let rows = inspected.rows(0);
+    let locals = inspected.scopes(0);
+    let a = rows[1].offset;
+    let b = rows[5].offset;
+    let sites: Vec<InlineSite> = [
+        new InlineSite(0, a, b, "scaled_sum", SOURCE, 3, 15),
+        new InlineSite(0, rows[2].offset, rows[4].offset, "plus_seven", SOURCE, 5, 15),
+    ];
+    // The middle lexical scope is coextensive with scaled_sum and
+    // encloses plus_seven. Parent locals should appear in their own frames.
+    let scopes: Vec<Scope> = [
+        constant(0, inspected.artifact.bytes.len(), "extra", 3),
+        locals[0],
+        constant(a, b, "adjustment", 5),
+    ];
+    for i in 1..locals.len() {
+        scopes.push(locals[i]);
+    }
+    if arch == "x86_64-macos" || arch == "aarch64-macos" {
+        let m = if arch == "x86_64-macos" {
+            Mach::x86_64()
+        } else {
+            Mach::arm64()
+        };
+        if m.define_artifact("_calculate_total", inspected.artifact).is_err() {
+            raise "cannot define Mach-O inline example";
+        }
+        return m.finish_debug_inline(rows, scopes, sites);
+    }
+    let m = match Elf::with_target(linux_elf(arch)?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "cannot create ELF module";
+        },
+    };
+    if m.define_artifact("calculate_total", inspected.artifact).is_err() {
+        raise "cannot define ELF inline example";
+    }
+    return m.finish_debug_inline(rows, scopes, sites);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "cannot write inline example";
+    }
+}

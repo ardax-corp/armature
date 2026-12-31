@@ -1,0 +1,208 @@
+use armature::Target;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::dwarf::encode_jit_inline;
+use armature::dwarf::encode_jit_locals;
+use armature::elf::Module as Elf;
+use armature::macho::Module as Mach;
+use tests::assert;
+
+fn site(int id, int start, int end) -> InlineSite {
+    return new InlineSite(id, start, end, "leaf", "outer.coil", 17, 8);
+}
+
+fn scope(int start, int end) -> Scope {
+    return new Scope(0, start, end, [new Variable("x", Scalar::I64, Location::Register(0))]);
+}
+
+fn valid(Vec<Scope> scopes, Vec<InlineSite> sites) -> bool {
+    let rows: Vec<Line> = [new Line(0, 12, "leaf.coil", 8, 2), new Line(2, 0, "other.coil", 1, 0)];
+    return encode_jit_inline(
+        4096,
+        4,
+        ["a", "b", "c"],
+        [16, 64, 96],
+        [32, 16, 8],
+        rows,
+        scopes,
+        sites,
+    )
+        .is_ok();
+}
+
+test("inline sites require ordered instruction ranges and mapped physical functions") {
+    let outer = site(0, 0, 32);
+    let left = site(0, 0, 12);
+    let right = site(0, 12, 32);
+    let last = site(2, 0, 8);
+    // The only row in function 0 is at offset 12. Its left child has
+    // no separate source row. Repeated sites may denote recursive calls.
+    assert!(valid([], [outer, left, left, right, last]));
+    assert!(valid([], [last]));
+    for bad in [
+        site(-1, 0, 4),
+        site(1, 0, 4),
+        site(3, 0, 4),
+        site(0, -4, 4),
+        site(0, 8, 8),
+        site(0, 8, 4),
+        site(0, 1, 8),
+        site(0, 0, 7),
+        site(2, 0, 12),
+    ] {
+        assert!(!valid([], [bad]));
+    }
+    assert!(!valid([], [last, outer]));
+    assert!(!valid([], [outer, right, left]));
+    assert!(!valid([], [left, outer]));
+    assert!(!valid([], [left, site(0, 8, 16)]));
+    assert!(!valid([], [left, site(0, 0, 4), site(0, 8, 16)]));
+}
+
+test("caller file and source coordinates have the same bounds as executing rows") {
+    for bad in ["", "bad\0name"] {
+        assert!(!valid([], [new InlineSite(0, 0, 4, bad, "outer", 1, 0)]));
+        assert!(!valid([], [new InlineSite(0, 0, 4, "leaf", bad, 1, 0)]));
+    }
+    for (line, column) in [(0, 0), (-1, 0), (1, -1), (0x100000000, 0), (1, 0x100000000)] {
+        assert!(!valid([], [new InlineSite(0, 0, 4, "leaf", "outer", line, column)]));
+    }
+    assert!(valid([], [new InlineSite(0, 0, 4, "leaf", "outer", 0xffffffff, 0xffffffff)]));
+}
+
+test("lexical blocks and inline sites must form a joint nesting tree") {
+    let frame = site(0, 4, 24);
+    assert!(valid([scope(0, 32), scope(4, 24), scope(8, 20)], [frame, site(0, 12, 16)]));
+    assert!(valid([scope(4, 24), scope(4, 8), scope(12, 24)], [frame]));
+    assert!(valid([scope(0, 4), scope(24, 32)], [frame]));
+    assert!(!valid([scope(0, 8)], [frame]));
+    assert!(!valid([scope(16, 28)], [frame]));
+    assert!(!valid([scope(8, 20)], [frame, site(0, 12, 24)]));
+    assert!(!valid([scope(4, 24), scope(4, 24)], [frame]));
+    assert!(!valid([scope(8, 12), scope(4, 8)], [frame]));
+    assert!(!valid([scope(8, 10)], [frame]));
+}
+
+test("empty inline metadata preserves JIT, ELF and Mach-O snapshots exactly") {
+    let rows: Vec<Line> = [new Line(0, 0, "entry.coil", 7, 2)];
+    let bytes: Vec<byte> = [0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6];
+    let elf = Elf::new(Target::Aapcs64);
+    let mac = Mach::arm64();
+    let _ = elf.define("entry", bytes)?;
+    let _ = mac.define("entry", bytes)?;
+    let scopes: Vec<Scope> = [];
+    let none: Vec<InlineSite> = [];
+    for i in 0..2 {
+        if i == 1 {
+            scopes.push(scope(0, 4));
+        }
+        let plain = encode_jit_locals(4096, 4, ["entry"], [16], [8], rows, scopes)?;
+        let empty = encode_jit_inline(4096, 4, ["entry"], [16], [8], rows, scopes, [])?;
+        assert!(
+            plain.abbrev == empty.abbrev && plain.lines == empty.lines && plain.info == empty.info,
+        );
+        assert!(plain.info_rela == empty.info_rela && plain.line_rela == empty.line_rela);
+        let e = elf.finish_debug_locals(rows, scopes)?;
+        let m = mac.finish_debug_locals(rows, scopes)?;
+        assert!(e == elf.finish_debug_inline(rows, scopes, none)?);
+        assert!(m == mac.finish_debug_inline(rows, scopes, none)?);
+        assert!(elf.finish_debug_inline(rows, scopes, [site(0, 2, 4)]).is_err());
+        assert!(mac.finish_debug_inline(rows, scopes, [site(0, 0, 12)]).is_err());
+        let sites: Vec<InlineSite> = [site(0, 0, 4)];
+        assert!((elf.finish_debug_inline(rows, scopes, sites)?).len() > e.len());
+        assert!((mac.finish_debug_inline(rows, scopes, sites)?).len() > m.len());
+        assert!(e == elf.finish_debug_locals(rows, scopes)?);
+        assert!(m == mac.finish_debug_locals(rows, scopes)?);
+    }
+}
+
+fn read(Vec<byte> bytes, int at, int size) -> int {
+    let value = 0;
+    for i in 0..size {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("inline caller paths share the file table without changing the executing line program") {
+    let rows: Vec<Line> = [new Line(0, 4, "x", 99, 7), new Line(0, 12, "x", 110, 12)];
+    let sites: Vec<InlineSite> = [
+        new InlineSite(0, 4, 12, "g", "a", 5, 2),
+        new InlineSite(0, 4, 12, "h", "b", 11, 6),
+        new InlineSite(0, 12, 16, "i", "a", 7, 3),
+    ];
+    let plain = encode_jit_locals(4096, 4, ["f"], [32], [16], rows, [])?;
+    let out = encode_jit_inline(4096, 4, ["f"], [32], [16], rows, [], sites)?;
+    let lines = out.lines;
+    assert!(read(lines, 0, 4) + 4 == lines.len());
+    // The empty directory list ends at offset 29. Each one-byte path
+    // occupies five bytes including the terminator and three ULEBs.
+    assert!(read(lines, 29, 5) == 0x78);
+    assert!(read(lines, 34, 5) == 0x61);
+    assert!(read(lines, 39, 5) == 0x62);
+    let start = 10 + read(lines, 6, 4);
+    let prior = 10 + read(plain.lines, 6, 4);
+    assert!(start == 45 && lines[44] == 0);
+    assert!(lines.len() - start == plain.lines.len() - prior);
+    for i in 0..(lines.len() - start) {
+        assert!(lines[start + i] == plain.lines[prior + i]);
+    }
+}
+
+test("equal inline ranges preserve ancestry, abstract origins and local ownership") {
+    let base = 0x112233440000;
+    let sites: Vec<InlineSite> = [
+        new InlineSite(0, 4, 12, "g", "a", 130, 6),
+        new InlineSite(0, 4, 12, "h", "b", 12, 128),
+        new InlineSite(0, 12, 16, "g", "a", 21, 3),
+    ];
+    let out = encode_jit_inline(
+        base,
+        4,
+        ["f"],
+        [32],
+        [16],
+        [new Line(0, 4, "x", 99, 7)],
+        [scope(0, 16), scope(4, 12)],
+        sites,
+    )?;
+    let info = out.info;
+    assert!(out.info_rela.len() == 0 && out.line_rela.len() == 0);
+    assert!(read(info, 0, 4) + 4 == info.len());
+    // One I64 type, then two abstract subprograms with DW_INL_inlined.
+    assert!(info[34] == 5);
+    let g = 41;
+    let h = g + 4;
+    assert!(read(info, g, 4) == 0x01006708 && read(info, h, 4) == 0x01006808);
+    let p = h + 4;
+    assert!(read(info, p, 3) == 0x6603 && read(info, p + 3, 8) == base + 32);
+    p += 19;
+    // The outer lexical block owns the physical function's x.
+    assert!(info[p] == 4 && read(info, p + 1, 8) == base + 32 && read(info, p + 9, 8) == 16);
+    assert!(read(info, p + 17, 3) == 0x7806);
+    p += 27;
+    for origin in [g, h] {
+        assert!(info[p] == 9 && read(info, p + 1, 4) == origin);
+        assert!(read(info, p + 5, 8) == base + 36 && read(info, p + 13, 8) == 8);
+        // DW_AT_call_file, call_line and call_column are all ULEBs.
+        if origin == g {
+            assert!(read(info, p + 21, 4) == 0x06018202);
+        } else {
+            assert!(read(info, p + 21, 4) == 0x01800c03);
+        }
+        p += 25;
+    }
+    // The coincident local belongs to h. Close that lexical block, h
+    // and g before the next occurrence of g, reusing its origin DIE.
+    assert!(info[p] == 4 && read(info, p + 1, 8) == base + 36 && read(info, p + 9, 8) == 8);
+    assert!(read(info, p + 17, 3) == 0x7806 && read(info, p + 27, 3) == 0);
+    p += 30;
+    assert!(info[p] == 9 && read(info, p + 1, 4) == g);
+    assert!(read(info, p + 5, 8) == base + 44 && read(info, p + 13, 8) == 4);
+    assert!(read(info, p + 21, 3) == 0x031502);
+    assert!(read(info, p + 24, 4) == 0 && p + 28 == info.len());
+}

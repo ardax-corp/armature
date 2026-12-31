@@ -50,6 +50,18 @@ class Scope {
     pub variables: Vec<Variable>,
 }
 
+/// Inlined callee and its caller's source position. The half-open PC
+/// interval is relative to physical function id, including nested calls.
+class InlineSite {
+    pub id: int,
+    pub start: int,
+    pub end: int,
+    pub name: string,
+    pub path: string,
+    pub line: int,
+    pub column: int,
+}
+
 class Sections {
     pub abbrev: Vec<byte>,
     pub lines: Vec<byte>,
@@ -245,7 +257,18 @@ fn build_locals(
     Vec<Line> rows,
     Vec<Scope> scopes,
 ) -> Result<Sections, string> {
-    return write_sections(elf, stride, functions, None, rows, scopes);
+    return build_inline(elf, stride, functions, rows, scopes, Vec::new());
+}
+
+fn build_inline(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+) -> Result<Sections, string> {
+    return write_sections(elf, stride, functions, None, rows, scopes, sites);
 }
 
 // JIT layouts have no function bodies here. The executable mapping already
@@ -280,6 +303,19 @@ fn encode_jit_locals(
     Vec<Line> rows,
     Vec<Scope> scopes,
 ) -> Result<Sections, string> {
+    return encode_jit_inline(base, stride, names, starts, sizes, rows, scopes, Vec::new());
+}
+
+fn encode_jit_inline(
+    int base,
+    int stride,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+) -> Result<Sections, string> {
     if stride <= 0 ||
        base <= 0 ||
        base % stride != 0 ||
@@ -304,7 +340,7 @@ fn encode_jit_locals(
         end = start + size;
     }
     let image = new Image(base, names, starts, sizes, end);
-    return write_sections(None, stride, Vec::new(), Some(image), rows, scopes);
+    return write_sections(None, stride, Vec::new(), Some(image), rows, scopes, sites);
 }
 
 fn type_index(Scalar kind) -> int {
@@ -396,28 +432,46 @@ fn enter_scope(
     HashMap<string, int> names,
     int index,
 ) -> Result<int, string> {
+    let closed = enter_range(scope.start, scope.end, previous, length, stride, ends, true)?;
+    validate_variables(scope, names, index)?;
+    return Ok(closed);
+}
+
+fn enter_range(
+    int start,
+    int end,
+    int previous,
+    int length,
+    int stride,
+    Vec<int> ends,
+    bool duplicate,
+) -> Result<int, string> {
     let closed = 0;
-    if scope.start < 0 ||
-       scope.start < previous ||
-       scope.start >= scope.end ||
-       scope.end > length ||
-       scope.start % stride != 0 ||
-       scope.end % stride != 0 {
-        raise "invalid or unordered local scope";
+    if start < 0 ||
+       start < previous ||
+       start >= end ||
+       end > length ||
+       start % stride != 0 ||
+       end % stride != 0 {
+        raise "invalid or unordered debug range";
     }
-    while ends.len() > 0 && scope.start >= ends[ends.len() - 1] {
+    while ends.len() > 0 && start >= ends[ends.len() - 1] {
         closed += 1;
         let _ = ends.pop();
     }
     if ends.len() > 0 {
         let outer = ends[ends.len() - 1];
-        if scope.end > outer || (scope.start == previous && scope.end == outer) {
-            raise "crossing or duplicate local scopes";
+        if end > outer || (duplicate && start == previous && end == outer) {
+            raise "crossing or duplicate debug ranges";
         }
     }
 
-    ends.push(scope.end);
+    ends.push(end);
 
+    return Ok(closed);
+}
+
+fn validate_variables(Scope scope, HashMap<string, int> names, int index) -> Result<(), string> {
     if scope.variables.len() == 0 {
         raise "empty local scope";
     }
@@ -438,35 +492,74 @@ fn enter_scope(
             }
         }
     }
-    return Ok(closed);
+    return Ok(());
 }
 
-// One stack of range ends handles arbitrary nesting without recursion.
-// Every lexical block and its enclosing subprogram need a null child DIE.
-fn write_scopes(
+// Merge two ordered streams without allocating a combined list. At equal
+// bounds the site encloses the lexical block. Equal sites form a call chain.
+fn write_children(
     Code info,
     Fixups ir,
     Vec<Scope> scopes,
     Vec<int> refs,
     int index,
+    Vec<InlineSite> sites,
+    HashMap<string, int> origins,
+    HashMap<string, int> files,
+    int cursor,
     int id,
     int start,
     int length,
     int stride,
-) -> Result<int, string> {
+) -> Result<(int, int), string> {
     let ends: Vec<int> = Vec::new();
     let previous = -1;
+    let was_scope = false;
     let names: HashMap<string, int> = HashMap::new();
-    while index < scopes.len() && scopes[index].id == id {
-        let scope = scopes[index];
-        let closed = enter_scope(scope, previous, length, stride, ends, names, index)?;
+    while true {
+        let local = index < scopes.len() && scopes[index].id == id;
+        let call = cursor < sites.len() && sites[cursor].id == id;
+        if !local && !call {
+            break;
+        }
+        let take_call = call &&
+                        (!local ||
+                         sites[cursor].start < scopes[index].start ||
+                         (sites[cursor].start == scopes[index].start &&
+                          sites[cursor].end >= scopes[index].end));
+        let lo = if take_call {
+            sites[cursor].start
+        } else {
+            scopes[index].start
+        };
+        let hi = if take_call {
+            sites[cursor].end
+        } else {
+            scopes[index].end
+        };
+        let closed = enter_range(lo, hi, previous, length, stride, ends, was_scope && !take_call)?;
         for i in 0..closed {
             info.emit(0);
         }
-        previous = scope.start;
+        previous = lo;
+        was_scope = !take_call;
+        if take_call {
+            let site = sites[cursor];
+            info.emit(9);
+            info.word(origins.get_or(site.name, 0));
+            ir.add(info, 1, start + lo);
+            quad(info, hi - lo);
+            uleb(info, files.get_or(site.path, 0));
+            uleb(info, site.line);
+            uleb(info, site.column);
+            cursor += 1;
+            continue;
+        }
+        let scope = scopes[index];
+        validate_variables(scope, names, index)?;
         info.emit(4);
-        ir.add(info, 1, start + scope.start);
-        quad(info, scope.end - scope.start);
+        ir.add(info, 1, start + lo);
+        quad(info, hi - lo);
         for variable in scope.variables {
             if let Location::Constant(_) = variable.location {
                 info.emit(7);
@@ -482,7 +575,25 @@ fn write_scopes(
     for i in 0..(ends.len() + 1) {
         info.emit(0);
     }
-    return Ok(index);
+    return Ok((index, cursor));
+}
+
+fn register_file(Code lines, HashMap<string, int> files, string name) -> Result<(), string> {
+    if !files.contains(name) {
+        let path = to_bytes(name);
+        if path.len() == 0 {
+            raise "empty source path";
+        }
+        for b in path {
+            if b == 0 {
+                raise "NUL in source path";
+            }
+            lines.emit(b as int);
+        }
+        lines.word(0); // terminator, directory, mtime, length
+        files.insert(name, files.len() + 1);
+    }
+    return Ok(());
 }
 
 fn write_sections(
@@ -492,6 +603,7 @@ fn write_sections(
     Option<Image> image,
     Vec<Line> rows,
     Vec<Scope> scopes,
+    Vec<InlineSite> sites,
 ) -> Result<Sections, string> {
     if rows.len() == 0 {
         raise "empty source map";
@@ -519,20 +631,18 @@ fn write_sections(
         check_position(row, length, stride, last, offset)?;
         last = row.id;
         offset = row.offset;
-        if !files.contains(row.path) {
-            let path = to_bytes(row.path);
-            if path.len() == 0 {
-                raise "empty source path";
-            }
-            for b in path {
-                if b == 0 {
-                    raise "NUL in source path";
-                }
-                lines.emit(b as int);
-            }
-            lines.word(0); // terminator, directory, mtime, length
-            files.insert(row.path, files.len() + 1);
+        register_file(lines, files, row.path)?;
+    }
+    for site in sites {
+        if site.name == "" ||
+           site.name.contains("\0") ||
+           site.line < 1 ||
+           site.line > 0xffffffff ||
+           site.column < 0 ||
+           site.column > 0xffffffff {
+            raise "invalid inline call site";
         }
+        register_file(lines, files, site.path)?;
     }
     lines.emit(0);
     lines.replace_word(6, lines.offset() - 10);
@@ -542,7 +652,7 @@ fn write_sections(
     let abbrev: Vec<byte> = [
         1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0, 2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0,
     ];
-    if scopes.len() > 0 {
+    if scopes.len() > 0 || sites.len() > 0 {
         let _ = abbrev.pop();
         // Subprogram with children, lexical block and scalar base type.
         let subprogram: Vec<byte> = [3, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0];
@@ -555,6 +665,18 @@ fn write_sections(
             for b in record {
                 abbrev.push(b);
             }
+        }
+    }
+    if sites.len() > 0 {
+        let _ = abbrev.pop();
+        // Abstract subprogram (name, inline) and inlined subroutine
+        // (abstract origin, low/high PC, call file/line/column).
+        let records: Vec<byte> = [
+            8, 0x2e, 0, 3, 8, 0x20, 0x0b, 0, 0, 9, 0x1d, 1, 0x31, 0x13, 0x11, 1, 0x12, 7, 0x58, 0x0f, 0x59, 0x0f, 0x57, 0x0f, 0,
+            0, 0,
+        ];
+        for b in records {
+            abbrev.push(b);
         }
     }
     let info = Code::reserve(64);
@@ -592,6 +714,16 @@ fn write_sections(
     if scopes.len() > 0 {
         refs = local_types(info, scopes);
     }
+    let origins: HashMap<string, int> = HashMap::new();
+    for site in sites {
+        if !origins.contains(site.name) {
+            let _ = origins.insert(site.name, info.offset());
+            info.emit(8);
+            text(info, site.name);
+            info.emit(1); // DW_INL_inlined
+        }
+    }
+    let cursor = 0;
     let scope = 0;
     let index = 0;
     let start = 0;
@@ -604,9 +736,10 @@ fn write_sections(
             if last >= 0 {
                 end_sequence(lines, length - offset);
             }
-            let locals = scope < scopes.len() && scopes[scope].id == row.id;
+            let children = (scope < scopes.len() && scopes[scope].id == row.id) ||
+                           (cursor < sites.len() && sites[cursor].id == row.id);
             info.emit(
-                if locals {
+                if children {
                     3
                 } else {
                     2
@@ -627,8 +760,24 @@ fn write_sections(
             }
             ir.add(info, 1, start);
             quad(info, length);
-            if locals {
-                scope = write_scopes(info, ir, scopes, refs, scope, row.id, start, length, stride)?;
+            if children {
+                let (next_scope, next_site) = write_children(
+                    info,
+                    ir,
+                    scopes,
+                    refs,
+                    scope,
+                    sites,
+                    origins,
+                    files,
+                    cursor,
+                    row.id,
+                    start,
+                    length,
+                    stride,
+                )?;
+                scope = next_scope;
+                cursor = next_site;
             }
             lines.emit(0);
             lines.emit(9);
@@ -659,6 +808,9 @@ fn write_sections(
         lines.emit(1); // DW_LNS_copy
         offset = row.offset;
         line = row.line;
+    }
+    if cursor != sites.len() {
+        raise "DWARF inline sites must follow source row function order";
     }
     if scope != scopes.len() {
         raise "DWARF scopes must follow source row function order";

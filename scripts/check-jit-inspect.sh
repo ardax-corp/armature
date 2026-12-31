@@ -24,7 +24,7 @@ set width 0
 set language c
 break *probe
 run
-bt 4
+bt 5
 maintenance info sections -all-objects .eh_frame
 frame 1
 info locals
@@ -32,6 +32,10 @@ if input_value != 42
     quit 1
 end
 frame 2
+echo BEGIN physical caller\n
+info locals
+echo END physical caller\n
+frame 3
 info locals
 if seed != 42
     quit 1
@@ -47,13 +51,20 @@ done
 echo continue >>"$work/check.gdb"
 "${GDB:-gdb}" -nx -batch -x "$work/check.gdb" "$work/jit-inspect" 2>&1 | tee "$work/log"
 grep -Eq '^#0 .*probe ' "$work/log"
+helper=$(grep -n 'return Node::Direct' examples/jit_inspect.coil | cut -d: -f1)
 inner=$(grep -n 'let call = block.push' examples/jit_inspect.coil | cut -d: -f1)
 outer=$(grep -n 'let nested = block.push' examples/jit_inspect.coil | cut -d: -f1)
-grep -Eq "^#1 .*inspect_inner .*jit_inspect.coil:$inner$" "$work/log"
-grep -Eq "^#2 .*inspect_outer .*jit_inspect.coil:$outer$" "$work/log"
-grep -Eq '^#3 .*invoke_walk ' "$work/log"
+grep -Eq "^#1 .*forward_probe .*jit_inspect.coil:$helper$" "$work/log"
+grep -Eq "^#2 .*inspect_inner .*jit_inspect.coil:$inner$" "$work/log"
+grep -Eq "^#3 .*inspect_outer .*jit_inspect.coil:$outer$" "$work/log"
+grep -Eq '^#4 .*invoke_walk ' "$work/log"
+# The helper's local belongs only to the innermost inline frame.
+if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -q 'input_value ='; then
+    echo 'inline variable leaked into its physical caller' >&2
+    exit 1
+fi
 # Exclude the host executable and linked libraries from the CFI check.
 grep -A1 "Object file: .*<in-memory@" "$work/log" | grep -q "[.]eh_frame .*HAS_CONTENTS"
 grep -q 'JIT inspection and native stack walk passed' "$work/log"
 grep -q 'exited normally' "$work/log"
-echo "GDB suspended JIT caller locals and backtrace passed"
+echo "GDB suspended JIT caller locals and inline backtrace passed"

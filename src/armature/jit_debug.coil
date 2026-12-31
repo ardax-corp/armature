@@ -2,7 +2,8 @@
 // storage so no Coil buffer or pointer into the plan escapes registration.
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
-use armature::dwarf::encode_jit_locals;
+use armature::dwarf::InlineSite;
+use armature::dwarf::encode_jit_inline;
 use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
@@ -19,6 +20,15 @@ extern "armature_jit" {
 }
 
 fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Result<int, LoadError> {
+    return register_with_sites(plan, base, source, []);
+}
+
+fn register_with_sites(
+    Plan plan,
+    int base,
+    Option<(Vec<Line>, Vec<Scope>)> source,
+    Vec<InlineSite> sites,
+) -> Result<int, LoadError> {
     let (names, starts, sizes) = match plan.function_ranges() {
         Some(info) => info,
         None => {
@@ -35,7 +45,7 @@ fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Resu
                     raise LoadError::Link(error);
                 },
             };
-            let sections = match encode_jit_locals(
+            let sections = match encode_jit_inline(
                 base,
                 alignment,
                 names,
@@ -43,6 +53,7 @@ fn register(Plan plan, int base, Option<(Vec<Line>, Vec<Scope>)> source) -> Resu
                 sizes,
                 rows,
                 scopes,
+                sites,
             ) {
                 Ok(data) => data,
                 Err(message) => {
@@ -121,11 +132,30 @@ fn load_debug_locals(
     Vec<Line> rows,
     Vec<Scope> scopes,
 ) -> Result<Loaded, LoadError> {
+    return load_debug_inline(plan, imports, exports, rows, scopes, []);
+}
+
+/// Register logical inline frames alongside the image's source rows and
+/// locals. Sites describe the caller at each expansion, outermost first.
+/// Rows give the executing source location in the innermost callee.
+fn load_debug_inline(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+) -> Result<Loaded, LoadError> {
     return Loaded::load_observed(
         plan,
         imports,
         exports,
-        fn (int base) use (plan, rows, scopes) => register(plan, base, Some((rows, scopes))),
+        fn (int base) use (plan, rows, scopes, sites) => register_with_sites(
+            plan,
+            base,
+            Some((rows, scopes)),
+            sites,
+        ),
         fn (int handle) => armature_jit_debug_remove(handle),
     );
 }

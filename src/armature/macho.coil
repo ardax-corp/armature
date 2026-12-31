@@ -10,7 +10,8 @@ use armature::darwin::arm_graph;
 use armature::Artifact;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
-use armature::dwarf::build_locals;
+use armature::dwarf::InlineSite;
+use armature::dwarf::build_inline;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -172,12 +173,21 @@ impl Module {
 
     /// Attach source rows and local variables with final function-relative ranges.
     pub fn finish_debug_locals(Vec<Line> rows, Vec<Scope> scopes) -> Result<Vec<byte>, string> {
+        return self.finish_debug_inline(rows, scopes, Vec::new());
+    }
+
+    /// Attach nested inline calls and lexical scopes to physical functions.
+    pub fn finish_debug_inline(
+        Vec<Line> rows,
+        Vec<Scope> scopes,
+        Vec<InlineSite> sites,
+    ) -> Result<Vec<byte>, string> {
         let stride = if self.cpu == CPU_ARM64 {
             4
         } else {
             1
         };
-        let sections = build_locals(None, stride, self.unit.functions, rows, scopes)?;
+        let sections = build_inline(None, stride, self.unit.functions, rows, scopes, sites)?;
         let debug: Vec<DebugPart> = [
             new DebugPart("__debug_abbrev", sections.abbrev, Vec::new()),
             new DebugPart("__debug_info", sections.info, sections.info_rela),

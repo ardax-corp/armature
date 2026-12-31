@@ -386,8 +386,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    registers and temporary save slots. GDB can inspect suspended
    [ELF callers](docs/modules.md#inspect-a-suspended-caller) and
    [nested JIT callers](docs/jit.md#inspect-suspended-jit-callers) from
-   inside a C callee. Extend tracking to inline scopes and other temporary
-   register changes.
+   inside a C callee. ELF, Mach-O and Linux JIT images accept explicit
+   [inline call chains](docs/modules.md#inspect-inline-calls). Preserve
+   source history automatically through inlining, add CodeView inline
+   records and track other temporary register changes.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
