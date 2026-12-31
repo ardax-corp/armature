@@ -1,7 +1,10 @@
 use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::infer;
+use armature::vector_calls::define as callback;
+use armature::targets::FramedWriter;
 use armature::ir::Function;
 use armature::ir::Width;
-use armature::targets::ObjectWriter;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::ir::Binary;
@@ -17,7 +20,8 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+fn build(FramedWriter framed, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+    let m = framed.object;
     let v = Width::F32x4;
     let s = Width::F32;
     let affine = Kernel::new(Shape::F32x4, 3);
@@ -41,6 +45,18 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     doubles.output = doubles.push(Step::Float(FloatOp::Sub, a, b));
     let params = new BroadcastValue(abi, [d, pair, d, d, d, d, d, d, pair, d]);
     let _ = m.define("value_doubles", generate(params, doubles)?)?;
+    let _ = callback(framed, "invoke_offsets", new Prototype(many.params, v))?;
+    let _ = callback(framed, "invoke_doubles", new Prototype(params.params, pair))?;
+    let adapter = callback(framed, "invoke_vec", new Prototype([v, v], v))?;
+    let word = Width::I64;
+    let caller = Function::new([word, word, word], word);
+    let left_input = caller.push(Node::Load(v, 1));
+    let right_input = caller.push(Node::Load(v, 2));
+    let widths = infer(caller.params, caller.nodes)?;
+    let value = adapter.invoke(caller, widths, 0, [left_input, right_input])?;
+    let _ = caller.push(Node::Store(1, value));
+    caller.output = 1;
+    let _ = m.code.function("typed_invoke", caller)?;
     let backend = new PlatformValue(abi);
     let floats = Kernel::new(Shape::F32x4, 2);
     let diff = floats.push(Step::Float(FloatOp::Sub, 0, 1));
@@ -105,7 +121,7 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let spec = TargetSpec::parse(argv[1])?;
-    let m = spec.open_object(true)?;
+    let m = spec.open_framed(true)?;
     match build(m, spec.abi) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

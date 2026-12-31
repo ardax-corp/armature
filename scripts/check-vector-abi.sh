@@ -15,5 +15,14 @@ for target in x86_64 aarch64 riscv64 riscv64+v; do
         export QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0
     fi
     scripts/run-linux-fixture.sh "${target%+v}" "$work/test" -Itests "$work/main.c" "$work/vectors.o"
+    flags=(-O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
+    if [[ $target == x86_64 ]]; then
+        cc "${flags[@]}" tests/vector_unwind.c "$work/vectors.o" -o "$work/walk"
+        "$work/walk"
+    elif [[ ${1:-} == --cross ]]; then
+        arch=${target%+v}
+        "$arch-linux-gnu-gcc" "${flags[@]}" -static tests/vector_unwind.c "$work/vectors.o" -o "$work/walk"
+        "qemu-$arch" "$work/walk"
+    fi
     echo "$target fixed C vector and scalar calls passed"
 done

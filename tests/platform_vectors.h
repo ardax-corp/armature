@@ -36,7 +36,53 @@ extern double inline_product(words4 *, const words4 *, const words4 *, double);
     } \
 } while (0)
 
+typedef union { singles4 v; doubles2 d; float f; double g; } vector_cell;
+typedef singles4 (*offsets_fn)(singles4, float, float, float, float, float,
+                              float, float, float, float, float, singles4);
+typedef doubles2 (*doubles_fn)(double, doubles2, double, double, double, double,
+                              double, double, doubles2, double);
+extern vector_cell *invoke_offsets(offsets_fn, vector_cell *, const vector_cell *);
+extern vector_cell *invoke_doubles(doubles_fn, vector_cell *, const vector_cell *);
+extern singles4 *typed_invoke(singles4 (*)(singles4, singles4), singles4 *, const singles4 *);
+extern vector_cell *invoke_vec(singles4 (*)(singles4, singles4), vector_cell *, const vector_cell *);
+
+static singles4 summarise(singles4 x, float a, float b, float c, float d, float e,
+                          float f, float g, float h, float i, float j, singles4 y) {
+    return x - y + (singles4){a + b, c - d, e + f + g, h - i + j};
+}
+
+static doubles2 double_sum(double a, doubles2 x, double b, double c, double d,
+                           double e, double f, double g, doubles2 y, double h) {
+    return x + y + (doubles2){a - b + c - d, e + f - g + h};
+}
+
+static int check_vector_callbacks(void) {
+    vector_cell cells[12], out;
+    singles4 x = {2, -3, 5, 6}, y = {4, 1, 2, -7};
+    cells[0].v = x;
+    cells[11].v = y;
+    for (int i = 1; i < 11; ++i) cells[i].f = i;
+    if (invoke_offsets(summarise, &out, cells) != &out) return 0;
+    singles4 expected = {1, -5, 21, 22};
+    for (int i = 0; i < 4; ++i)
+        if (out.v[i] != expected[i] || cells[0].v[i] != x[i] || cells[11].v[i] != y[i]) return 0;
+    cells[1].v = y;
+    if (invoke_vec(value_reverse, cells, cells) != cells) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (cells[0].v[i] != x[3-i] - y[3-i]) return 0;
+    singles4 copy = x;
+    if (typed_invoke(value_reverse, &copy, &y) != &copy) return 0;
+    for (int i = 0; i < 4; ++i)
+        if (copy[i] != cells[0].v[i]) return 0;
+    for (int i = 0; i < 10; ++i) cells[i].g = i + 0.5;
+    cells[1].d = (doubles2){-2, 4};
+    cells[8].d = (doubles2){3, 8};
+    if (invoke_doubles(double_sum, &out, cells) != &out) return 0;
+    return out.d[0] == -2 && out.d[1] == 26;
+}
+
 static int check_vectors(unsigned int a, unsigned int b) {
+    if (!check_vector_callbacks()) return 0;
     singles4 input = {1, -2, 3, -4}, other = {8, 3, 5, 11};
     singles4 affine = value_affine(input, -1.5f, 4);
     singles4 offsets = value_offsets(input, 1, 2, 3, 4, 5, 6, 7, 8, -9, 10, other);

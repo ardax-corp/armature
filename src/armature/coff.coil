@@ -74,6 +74,12 @@ impl Module {
         return self.unit.define(name, body);
     }
 
+    pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
+        let id = self.unit.define(name, body)?;
+        self.framed.push(id);
+        return Ok(id);
+    }
+
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
         return self.unit.define_artifact(name, output);
     }

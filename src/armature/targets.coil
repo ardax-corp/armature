@@ -1,6 +1,7 @@
 // One output object per emitter. Keep IR construction and optional passes
 // independent of the platform writer. The callbacks share one module.
 use armature::Artifact;
+use armature::cfi::Trace;
 use armature::data::Pointer;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -47,6 +48,15 @@ class ObjectWriter {
     pub define_artifact: fn(string, Artifact) -> Result<int, Error>,
 }
 
+// A separate extension keeps the ordinary object writer constructor stable.
+// The definition callback commits only a completed standard frame body.
+class FramedWriter {
+    pub object: ObjectWriter,
+    pub abi: PlatformAbi,
+    pub trace: Option<Trace>,
+    pub define_frame: fn(string, Vec<byte>) -> Result<int, Error>,
+}
+
 impl ObjectWriter {
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.define_artifact(name, new Artifact(body, Vec::new()));
@@ -75,7 +85,10 @@ fn elf_code(Session<Elf> m) -> Emitter {
 }
 
 fn object_from_elf(Elf writer) -> ObjectWriter {
-    let m = new Session(writer);
+    return elf_object(new Session(writer));
+}
+
+fn elf_object(Session<Elf> m) -> ObjectWriter {
     return new ObjectWriter(
         elf_code(m),
         fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
@@ -111,7 +124,10 @@ fn macho_code(Session<Mach> m) -> Emitter {
 }
 
 fn object_from_macho(Mach writer) -> ObjectWriter {
-    let m = new Session(writer);
+    return macho_object(new Session(writer));
+}
+
+fn macho_object(Session<Mach> m) -> ObjectWriter {
     return new ObjectWriter(
         macho_code(m),
         fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
@@ -147,7 +163,10 @@ fn coff_code(Session<Coff> m) -> Emitter {
 }
 
 fn object_from_coff(Coff writer) -> ObjectWriter {
-    let m = new Session(writer);
+    return coff_object(new Session(writer));
+}
+
+fn coff_object(Session<Coff> m) -> ObjectWriter {
     return new ObjectWriter(
         coff_code(m),
         fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
@@ -284,6 +303,50 @@ impl TargetSpec {
             Destination::Apple(m) => Ok(object_from_macho(m)),
             Destination::Windows(m) => Ok(object_from_coff(m)),
         };
+    }
+
+    pub fn open_framed(bool tables) -> Result<FramedWriter, string> {
+        match self.destination(tables)? {
+            Destination::Linux(writer) => {
+                let m = new Session(writer);
+                return Ok(
+                    new FramedWriter(
+                        elf_object(m),
+                        self.abi,
+                        m.writer.frame_trace(),
+                        fn (string name, Vec<byte> body) use (m) => m
+                            .writer
+                            .define_frame(name, body),
+                    ),
+                );
+            },
+            Destination::Apple(writer) => {
+                let m = new Session(writer);
+                return Ok(
+                    new FramedWriter(
+                        macho_object(m),
+                        self.abi,
+                        None,
+                        fn (string name, Vec<byte> body) use (m) => m
+                            .writer
+                            .define_frame(name, body),
+                    ),
+                );
+            },
+            Destination::Windows(writer) => {
+                let m = new Session(writer);
+                return Ok(
+                    new FramedWriter(
+                        coff_object(m),
+                        self.abi,
+                        None,
+                        fn (string name, Vec<byte> body) use (m) => m
+                            .writer
+                            .define_frame(name, body),
+                    ),
+                );
+            },
+        }
     }
 
     fn destination(bool tables) -> Result<Destination, string> {

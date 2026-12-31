@@ -139,3 +139,39 @@ test("object callbacks share names, raw function IDs and storage across snapshot
         }
     }
 }
+
+use armature::vector_calls::define as callback;
+use armature::ir::Prototype;
+use armature::ir::infer;
+
+test("vector callbacks validate before inserting IR and share the module signature table") {
+    let v = Width::I16x8;
+    let w = Width::I64;
+    let s = Width::F32;
+    for arch in ["x86_64", "x86_64-windows", "aarch64-macos", "riscv64"] {
+        let target = TargetSpec::parse(arch)?;
+        let writer = target.open_framed(false)?;
+        assert!(callback(writer, "invoke", new Prototype([w], v)).is_err());
+        assert!(callback(writer, "invoke", new Prototype([v], s)).is_err());
+        let sig = new Prototype([v, s], v);
+        let cb = callback(writer, "invoke", sig)?;
+        assert!(cb.id == 0);
+        sig.params[0] = Width::F32x4;
+        assert!(writer.object.code.declare("invoke", [w], w).is_err());
+        let f = Function::new([w, w, s], w);
+        let x = f.push(Node::Load(v, 1));
+        let widths = infer(f.params, f.nodes)?;
+        assert!(cb.invoke(f, widths, 2, [x, 2]).is_err());
+        assert!(cb.invoke(f, widths, 0, [x]).is_err());
+        assert!(cb.invoke(f, widths, 0, [x, 5]).is_err());
+        assert!(cb.invoke(f, widths, 0, [2, x]).is_err());
+        assert!(f.nodes.len() == 1);
+        let y = cb.invoke(f, widths, 0, [x, 2])?;
+        let _ = f.push(Node::Store(1, y));
+        f.output = 1;
+        let id = writer.object.code.function("caller", f)?;
+        assert!(id == 1);
+        let bytes = writer.object.code.finish()?;
+        assert!(bytes.len() > 0);
+    }
+}

@@ -1,0 +1,302 @@
+// Fixed C vector callbacks. The ordinary typed caller passes three pointers:
+// callback, destination, and one 16-byte input cell per argument.
+use armature::Code;
+use armature::records::Sink;
+use armature::ir::check_address;
+use armature::vector_abi::stack_size;
+use armature::targets::FramedWriter;
+use armature::targets::PlatformAbi;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::is_vector;
+use armature::registers::MAX_ARGUMENTS;
+use armature::x64::address;
+use armature::x64::fp_memory as x_fp;
+use armature::x64::stack_word as x_slot;
+use armature::x64::frame_change as x_frame;
+use armature::x64::call_reg as x_call;
+use armature::x64::setup_frame;
+use armature::x64::return_frame;
+use armature::x64::ret as x_ret;
+use armature::a64::fp_memory as a_fp;
+use armature::a64::stack_word as a_slot;
+use armature::a64::frame_change as a_frame;
+use armature::a64::call_reg as a_call;
+use armature::a64::ret as a_ret;
+use armature::darwin::setup_frame as arm_enter;
+use armature::darwin::return_frame as arm_return;
+use armature::elf_unwind::arm_setup;
+use armature::elf_unwind::arm_leave;
+use armature::x64_unwind::setup;
+use armature::x64_unwind::finish_frame;
+
+fn checked(Prototype sig) -> Result<unit, Error> {
+    if !is_vector(sig.result) {
+        raise Error::Unsupported("expected a vector callback result");
+    }
+    if sig.params.len() > MAX_ARGUMENTS {
+        raise Error::TooManyParameters(sig.params.len());
+    }
+    for w in sig.params {
+        if !is_vector(w) && w != Width::F32 && w != Width::F64 {
+            raise Error::Unsupported("expected a vector, F32 or F64 argument");
+        }
+    }
+    return Ok(());
+}
+
+fn outgoing(PlatformAbi abi, Vec<Width> params) -> int {
+    let n = 0;
+    for i in 0..params.len() {
+        let w = params[i];
+        if abi == PlatformAbi::WindowsX64 {
+            if is_vector(w) {
+                n += 16;
+            }
+        } else if i >= 8 {
+            let size = stack_size(abi, w);
+            n = ((n + size - 1) & -size) + size;
+        }
+    }
+    if abi == PlatformAbi::WindowsX64 {
+        n += home(params.len());
+    }
+    return n;
+}
+
+fn home(int count) -> int {
+    if count <= 4 {
+        return 32;
+    }
+    return (count * 8 + 15) & -16;
+}
+
+fn access(Code c, bool x86, Width w, int reg, int base, int offset, bool store) {
+    if is_vector(w) {
+        if x86 {
+            c.emit(0xf3);
+            let op = if store {
+                0x0f7f
+            } else {
+                0x0f6f
+            };
+            address(c, op, false, base, reg, -1, offset);
+        } else {
+            let op = if store {
+                0x3d800000
+            } else {
+                0x3dc00000
+            };
+            c.word(op | ((offset / 16) << 10) | (base << 5) | reg);
+        }
+    } else if x86 {
+        x_fp(c, w == Width::F64, reg, base, offset, store);
+    } else {
+        a_fp(c, w == Width::F64, reg, base, offset, store);
+    }
+}
+
+fn register_args(Code c, PlatformAbi abi, Vec<Width> params, bool x86) {
+    // RDX and X2 both have register number 2. Use a volatile scratch
+    // register outside the first eight for stack-to-stack transfers.
+    let sp = if x86 {
+        4
+    } else {
+        31
+    };
+    let scratch = if x86 {
+        8
+    } else {
+        16
+    };
+    let offset = 0;
+    for i in 0..params.len() {
+        let w = params[i];
+        if i < 8 {
+            access(c, x86, w, i, 2, i * 16, false);
+        } else {
+            let size = stack_size(abi, w);
+            offset = (offset + size - 1) & -size;
+            access(c, x86, w, scratch, 2, i * 16, false);
+            access(c, x86, w, scratch, sp, offset, true);
+            offset += size;
+        }
+    }
+}
+
+fn windows_args(Code c, Vec<Width> params) {
+    c.x86_rr(0x8b, 11, 1, true); // callback RCX -> R11
+    c.x86_rr(0x8b, 10, 8, true); // input cells R8 -> R10
+    let gp = [1, 2, 8, 9];
+    let copy = home(params.len());
+    for i in 0..params.len() {
+        let w = params[i];
+        if is_vector(w) {
+            // The callee may overwrite the copy. Never pass caller storage.
+            access(c, true, w, 4, 10, i * 16, false);
+            access(c, true, w, 4, 4, copy, true);
+            let dst = if i < 4 {
+                gp[i]
+            } else {
+                0
+            };
+            address(c, 0x8d, true, 4, dst, -1, copy);
+            if i >= 4 {
+                x_slot(c, dst, i, true);
+            }
+            copy += 16;
+        } else if i < 4 {
+            access(c, true, w, i, 10, i * 16, false);
+        } else {
+            access(c, true, w, 4, 10, i * 16, false);
+            access(c, true, w, 4, 4, i * 8, true);
+        }
+    }
+}
+
+// LP64D uses ordinary integer pairs and the existing scalar ABI planner.
+fn rv_body(Prototype sig) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let params: Vec<Width> = Vec::new();
+    let args: Vec<int> = Vec::new();
+    for i in 0..sig.params.len() {
+        let t = sig.params[i];
+        if is_vector(t) {
+            t = Width::I128;
+        }
+        params.push(t);
+        args.push(f.push(Node::LoadAt(t, 2, 16 * i)));
+    }
+    let result = f.push(Node::Indirect(0, args, new Prototype(params, Width::I128)));
+    let _ = f.push(Node::Store(1, result));
+    f.output = 1;
+    return f;
+}
+
+fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
+    checked(sig)?;
+    let abi = writer.abi;
+    let w = Width::I64;
+    if abi == PlatformAbi::LinuxLp64d {
+        return writer.object.code.function(name, rv_body(sig));
+    }
+    let win = abi == PlatformAbi::WindowsX64;
+    let x86 = win || abi == PlatformAbi::LinuxSystemV || abi == PlatformAbi::MacX86_64;
+    let frame = (outgoing(abi, sig.params) + 8 + 15) & -16;
+    // Keep Windows below one guard page and Arm in the immediate range.
+    if frame > 4080 {
+        raise Error::Unsupported("vector callback exceeds the outgoing frame limit");
+    }
+    let slot = frame / 8 - 1;
+    let c = Code::reserve(64 + sig.params.len() * 12);
+    if let Some(t) = writer.trace {
+        t.begin();
+        if x86 {
+            setup(t, c);
+        } else {
+            arm_setup(t, c);
+        }
+    } else if x86 {
+        setup_frame(c);
+    } else {
+        arm_enter(c);
+    }
+    if x86 {
+        x_frame(c, frame, true);
+        x_slot(c, if win {
+            2
+        } else {
+            6
+        }, slot, true);
+        if win {
+            windows_args(c, sig.params);
+            x_call(c, 11);
+        } else {
+            register_args(c, abi, sig.params, true);
+            x_call(c, 7);
+        }
+        x_slot(c, 0, slot, false);
+        access(c, true, sig.result, 0, 0, 0, true);
+        x_frame(c, frame, false);
+    } else {
+        a_frame(c, frame, true);
+        a_slot(c, 1, slot, true);
+        register_args(c, abi, sig.params, false);
+        a_call(c, 0);
+        a_slot(c, 0, slot, false);
+        access(c, false, sig.result, 0, 0, 0, true);
+        a_frame(c, frame, false);
+    }
+    if let Some(t) = writer.trace {
+        if x86 {
+            finish_frame(t, c);
+            x_ret(c);
+        } else {
+            arm_leave(t, c);
+            a_ret(c);
+        }
+    } else if x86 {
+        return_frame(c);
+    } else {
+        arm_return(c);
+    }
+    let _ = writer.object.code.declare(name, [w, w, w], w)?;
+    return writer.define_frame(name, c.finish());
+}
+
+class Callback {
+    pub id: int,
+    name: string,
+    params: Vec<Width>,
+    result: Width,
+}
+
+fn define(FramedWriter writer, string name, Prototype sig) -> Result<Callback, Error> {
+    let id = emit(writer, name, sig)?;
+    let params: Vec<Width> = Vec::with_capacity(sig.params.len());
+    for w in sig.params {
+        params.push(w);
+    }
+    return Ok(new Callback(id, name, params, sig.result));
+}
+
+impl Callback {
+    // Check the whole input row before changing the sink. The return
+    // value overwrites cell zero after all arguments have been captured.
+    pub fn invoke<T: Sink>(
+        T sink,
+        Vec<Width> widths,
+        int pointer,
+        Vec<int> args,
+    ) -> Result<int, Error> {
+        let n = widths.len();
+        check_address(widths, n, pointer)?;
+        if args.len() != self.params.len() {
+            raise Error::CallArity(n, self.params.len(), args.len());
+        }
+        for i in 0..args.len() {
+            let v = args[i];
+            if v < 0 || v >= n {
+                raise Error::InvalidOperand(n, v);
+            }
+            if widths[v] != self.params[i] {
+                raise Error::MixedWidths(n);
+            }
+        }
+        let bytes = if args.len() == 0 {
+            16
+        } else {
+            16 * args.len()
+        };
+        let cells = sink.append_node(Node::AlignedSlot(bytes, 16));
+        for i in 0..args.len() {
+            let _ = sink.append_node(Node::StoreAt(cells, i * 16, args[i]));
+        }
+        let out = sink.append_node(Node::Direct(self.name, [pointer, cells, cells], Width::I64));
+        return Ok(sink.append_node(Node::Load(self.result, out)));
+    }
+}

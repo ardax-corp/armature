@@ -314,8 +314,80 @@ vector. Its ordinary scalar argument and frame limits apply.
 Run `scripts/check-vector-abi.sh` with the Coil toolkit, Clang, LLD and
 QEMU user emulators installed to exercise the Linux profiles. The
 [shared C fixture](../tests/platform_vectors.h) also runs on macOS and
-Windows. This API generates callees. Calls in ordinary typed IR still
-require an explicit supported carrier or buffer.
+Windows. To call a vector function from typed IR, use the adapter below.
+
+### Calling a C function pointer with vectors
+
+Use `armature::vector_calls::define` once per fixed callback signature
+in a module. It emits an adapter and returns a `Callback` you can reuse
+at multiple call sites with different function pointers. The generated
+caller below has this C interface.
+
+```c
+typedef float singles4 __attribute__((vector_size(16)));
+typedef singles4 (*scale_fn)(singles4, float);
+extern singles4 *apply_scale(scale_fn fn, singles4 *inout, float factor);
+```
+
+```coil
+use armature::ir::{Error, Function, Node, Prototype, Width, infer};
+use armature::targets::{FramedWriter, TargetSpec};
+use armature::vector_calls::define;
+
+fn build(FramedWriter writer) -> Result<Vec<byte>, Error> {
+    let v = Width::F32x4;
+    let w = Width::I64;
+    let sig = new Prototype([v, Width::F32], v);
+    let scale = define(writer, "invoke_scale", sig)?;
+    let f = Function::new([w, w, Width::F32], w);
+    let x = f.push(Node::Load(v, 1));
+    let widths = infer(f.params, f.nodes)?;
+    let y = scale.invoke(f, widths, 0, [x, 2])?;
+    let _ = f.push(Node::Store(1, y));
+    f.output = 1;
+    let _ = writer.object.code.function("apply_scale", f)?;
+    return writer.object.code.finish();
+}
+
+fn main() {
+    let spec = TargetSpec::parse("aarch64")?;
+    let writer = spec.open_framed(true)?;
+    if build(writer).is_err() {
+        raise "callback emission failed";
+    }
+}
+```
+
+- Open one `FramedWriter` with `spec.open_framed(true)?` to include
+  unwind information. Use its `object` for all other definitions,
+  including the caller. `Callback.id` is the adapter's function ID.
+- The prototype lists the actual C parameters. Each may be any of the
+  six vector widths, F32 or F64. The result must be one vector.
+  Scalar arguments keep their original precision. The callback decides
+  what to do with them. Use the platform default, nonvariadic convention.
+- `invoke(sink, widths, pointer, args)?` takes the current value widths,
+  the I64 ID of the function pointer, and the argument IDs in order.
+  It checks the IDs, arity and types before appending nodes and returns
+  a vector ID. Use `infer` on a function or block, or maintain a current
+  width table alongside an SSA builder to avoid rescanning long bodies.
+  The caller is responsible for a valid function pointer with the exact
+  declared ABI and signature.
+- Each invocation reserves one aligned 16-byte cell per argument, with
+  a minimum of one. The result reuses cell zero after all inputs have
+  been read. The adapter receives the function pointer, destination and
+  cell base as three I64 values and returns the destination address.
+  Scalar cells use the first four or eight bytes. No heap is involved.
+- Windows x64 passes private aligned vector copies and reserves home
+  space. The outgoing adapter frame is limited to 4080 bytes on x86-64
+  and Arm64. LP64D uses Armature's ordinary scalar and I128 call lowering,
+  including its limits on expanded argument slots. Large signatures or
+  callers can also reach the target's local frame limit.
+
+See the [C integration tests](../tests/platform_vectors.h) for stack
+arguments and overlapping buffers. Run `scripts/check-vector-abi.sh --cross`
+to include libgcc stack walks on AArch64 and RV64 with the cross GCC
+toolchains and QEMU. The Linux host check walks through both the adapter
+and the generated typed caller.
 
 ## Calling a kernel with I128 values
 

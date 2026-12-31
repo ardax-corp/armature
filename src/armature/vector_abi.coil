@@ -23,6 +23,7 @@ use armature::ir::Node;
 use armature::ir::Shape;
 use armature::ir::Width;
 use armature::ir::vector_width;
+use armature::ir::is_vector;
 use armature::ir::generate as scalar;
 use armature::rv64::Lp64d;
 use armature::vector::append_kernel;
@@ -201,13 +202,7 @@ fn broadcast_leaf(
         } else if id >= fixed {
             // Darwin packs stack singles. A vector always starts on a
             // 16-byte boundary, even following unused scalar arguments.
-            let size = if vector {
-                16
-            } else if single && abi == PlatformAbi::AppleArm64 {
-                4
-            } else {
-                8
-            };
+            let size = stack_size(abi, params[id]);
             offset = (offset + size - 1) & -size;
             if dst >= 0 {
                 stack_input(code, x86, dst, offset, vector, single);
@@ -230,4 +225,15 @@ fn broadcast_leaf(
         arm_ret(code);
     }
     return Ok(code.finish());
+}
+
+// Register ABIs share the incoming stack layout with BroadcastValue.
+fn stack_size(PlatformAbi abi, Width w) -> int {
+    if is_vector(w) {
+        return 16;
+    }
+    if w == Width::F32 && abi == PlatformAbi::AppleArm64 {
+        return 4;
+    }
+    return 8;
 }

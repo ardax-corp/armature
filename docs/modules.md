@@ -167,7 +167,15 @@ All five operations return `Result<int, Error>`. Raw and typed functions share
 the same ID sequence. Data offsets are in bytes and do not consume function
 IDs. All definitions share a symbol namespace. Use `object.code.finish()?`
 or the emitter's `LineWriter` to take a snapshot. Raw code must match the
-destination ABI. Only typed definitions get automatic unwind records.
+destination ABI. Raw definitions bypass automatic unwind records.
+
+For [vector callbacks](vectors.md#calling-a-c-function-pointer-with-vectors)
+use `spec.open_framed(tables)?`. Its `object` shares definitions, symbols
+and frame records with the adapter generator. The ordinary `ObjectWriter`
+constructor is unchanged. The low-level `define_frame` callback accepts
+only code using the platform's standard frame prologue and epilogue.
+ELF generators must begin the shared trace and record frame transitions
+before committing the definition. Use `object.define` for raw leaf code.
 
 To wrap a configured module, use `object_from_elf`, `object_from_macho`
 or `object_from_coff` from `armature::targets`. For a custom format,

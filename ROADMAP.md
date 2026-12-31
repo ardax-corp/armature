@@ -317,7 +317,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    intermediate results, runtime overlap checks and scalar tails.
    [Vector values](docs/vectors.md#vector-values) support all six shapes,
    pure kernel applications, explicit bit reinterpretation, block
-   arguments and snapshots across calls. Extend ordinary call signatures
+   arguments and snapshots across calls. [Vector callbacks](docs/vectors.md#calling-a-c-function-pointer-with-vectors)
+   accept mixed FP and vector arguments through a generated adapter.
+   Extend ordinary call signatures
    with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.
 5. **Debugging and unwinding.** Record source positions and frame changes
