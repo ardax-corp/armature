@@ -1,6 +1,6 @@
 //! Scalar callbacks borrow opaque handles. Prove each handle's role on
 //! the original MIR before encoding any of them as ordinary I64 values.
-use super::{Callee, Inst, MirFunc, NativeBody, Ty, ValueId, owning};
+use super::{Callee, Inst, MirFunc, NativeBody, Terminator, Ty, ValueId, owning};
 use std::collections::{HashMap, HashSet};
 
 struct Dispatcher {
@@ -153,6 +153,9 @@ impl Bindings {
         let mut slots = Vec::new();
         let mut seen = HashSet::new();
         let mut links = Vec::new();
+        // A factory may return only its own environment allocation. Track
+        // the defining ID separately from handles sharing its dispatcher.
+        let mut factory_roots = HashMap::with_capacity(named.factories.len());
         for (i, body) in bodies.iter().enumerate() {
             let bindings = self.functions.get(&body.name);
             if let Some(declared) = bindings {
@@ -192,8 +195,21 @@ impl Bindings {
                         links.extend([((i, *then), slot), ((i, *els), slot)]);
                         None
                     }
-                    Inst::Alloc { .. } => Some(named.dispatcher(i, dest)
-                        .ok_or("callback allocation requires a validated named function")?),
+                    Inst::Alloc { .. } => {
+                        if let Some(&capture) = named.factories.get(&i) {
+                            if named.capture(i, dest) != Some(capture)
+                                || factory_roots.insert(i, dest).is_some()
+                            {
+                                return Err(format!("{}: expected one factory allocation", body.name));
+                            }
+                        }
+                        Some(named.dispatcher(i, dest)
+                            .ok_or("callback allocation requires a validated named function")?)
+                    }
+                    Inst::Call { dest_hi: None, dest_more, .. } if dest_more.is_empty() => {
+                        Some(named.dispatcher(i, dest)
+                            .ok_or("callback result requires a validated factory")?)
+                    }
                     _ => return Err(format!("{}: unsupported callback handle definition", body.name)),
                 };
                 if f.ty(dest) != Ty::HeapRef || params.insert((i, dest), slot).is_some() {
@@ -234,9 +250,21 @@ impl Bindings {
                             }
                             resolve(&mut slots, &mut pending, slot, id)?;
                         }
-                        Inst::Call { target, args, .. } => {
+                        Inst::Call { target, args, dest, .. } => {
                             let j = labels.get(&target.0).ok_or("missing call target")?.index as usize;
                             let callee = &bodies[j].mir;
+                            if let Some(&capture) = named.factories.get(&j) {
+                                let &root = factory_roots.get(&j).ok_or("missing factory allocation")?;
+                                if named.capture(i, *dest) != Some(capture) || !handle(*dest) {
+                                    return Err("callback result does not match the called factory".into());
+                                }
+                                // Only invoking the returned handle, directly or
+                                // through forwarding, resolves the allocation.
+                                let dst = params[&(i, *dest)];
+                                slots[dst].sources.push(params[&(j, root)]);
+                            } else if handle(*dest) {
+                                return Err("callback result requires a validated factory".into());
+                            }
                             if callee.params.len() != args.len() {
                                 return Err("callback forwarding arity mismatch".into());
                             }
@@ -253,6 +281,11 @@ impl Bindings {
                         }
                         _ => {}
                     }
+                }
+                if let Some(Terminator::Return { lo: Some(v), hi: None, more }) = &block.term
+                    && more.is_empty() && factory_roots.get(&i) == Some(v)
+                {
+                    continue;
                 }
                 if block.term.as_ref().is_some_and(|term| term.uses().any(handle)) {
                     return Err(format!("{}: callback handle escaped", body.name));
@@ -280,7 +313,7 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{CALL, Group, Imports, Terminator};
+    use super::super::{CALL, Group, Imports};
     use compiler::native_mir::Label;
 
     fn body(name: &str, label: u32, targets: &[u32], invoke: bool) -> NativeBody {
@@ -483,4 +516,58 @@ mod tests {
         assert!(plan(&body).is_err());
     }
 
+    #[test]
+    fn factory_result_requires_dispatch_and_only_its_origin_may_return_it() {
+        use compiler::native_mir::MirAllocKind;
+        let mut caller = MirFunc::new("caller");
+        caller.params = vec![ValueId(0)];
+        caller.types = vec![Ty::I64, Ty::HeapRef, Ty::I64];
+        caller.ret_ty = Some(Ty::I64);
+        caller.blocks[0].insts = vec![
+            Inst::Call {
+                dest: ValueId(1), target: Label(2), args: vec![ValueId(0)],
+                dest_hi: None, dest_more: vec![],
+            },
+            Inst::CallIndirect {
+                dest: ValueId(2), callee: ValueId(1), args: vec![], dicts: 0, pair: None,
+            },
+        ];
+        let ret = |v| Some(Terminator::Return { lo: Some(ValueId(v)), hi: None, more: vec![] });
+        caller.blocks[0].term = ret(2);
+        let mut factory = MirFunc::new("make");
+        factory.params = vec![ValueId(0)];
+        factory.types = vec![Ty::I64, Ty::HeapRef];
+        factory.ret_ty = Some(Ty::HeapRef);
+        factory.blocks[0].insts.push(Inst::Alloc {
+            dest: ValueId(1), kind: MirAllocKind::Fn { target: Label(3), operand: 1, mask: 0 },
+            elems: vec![ValueId(0)], kinds: 1,
+        });
+        factory.blocks[0].term = ret(1);
+        let mut target = MirFunc::new("get");
+        target.params = vec![ValueId(0)];
+        target.types = vec![Ty::I64];
+        target.ret_ty = Some(Ty::I64);
+        target.blocks[0].term = ret(0);
+        let mut bodies = [caller, factory, target].into_iter().enumerate().map(|(i, mir)| {
+            NativeBody { name: mir.name.clone(), entry: Some(Label(i as u32 + 1)), mir }
+        }).collect::<Vec<_>>();
+        let mut opts = Imports::default();
+        opts.capture("--factory", "make", "invoke", "i64,i64").unwrap();
+        let named = opts.functions.plan(&bodies, &opts.callbacks).unwrap();
+        let labels = HashMap::from([(2, Callee {
+            index: 1, result: Ty::HeapRef, high: None, option_tag: false,
+        })]);
+        let check = |bodies: &[NativeBody]| opts.callbacks.plan(bodies, &labels, &named);
+        let plan = check(&bodies).unwrap();
+        assert_eq!(plan[&(0, ValueId(1))], 0);
+        assert_eq!(plan[&(1, ValueId(1))], 0);
+
+        // The same value number in the caller is still a borrowed result.
+        let block = &mut bodies[0].mir.blocks[0];
+        block.term = ret(1);
+        assert!(check(&bodies).unwrap_err().contains("handle escaped"));
+        bodies[0].mir.blocks[0].term = ret(0);
+        bodies[0].mir.blocks[0].insts.pop();
+        assert!(check(&bodies).unwrap_err().contains("without a dispatch site"));
+    }
 }

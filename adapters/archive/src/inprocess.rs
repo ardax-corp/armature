@@ -29,9 +29,10 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
+    let mut factories = false;
     let mut optimize = false;
     let mut tables = false;
     let mut lines = false;
@@ -52,9 +53,10 @@ fn run() -> Result<(), String> {
                 let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
                 imports.hook(flag, symbol)?;
             }
-            flag @ ("--capture" | "--capture-in" | "--capture-all-in") => {
+            flag @ ("--capture" | "--capture-in" | "--capture-all-in" | "--factory") => {
                 let mut arg = || options.next().map(|(_, v)| v.as_str())
                     .ok_or_else(|| format!("expected {flag} TARGET SYMBOL SIG"));
+                factories |= flag == "--factory";
                 imports.capture(flag, arg()?, arg()?, arg()?)?;
             }
             "--function" => {
@@ -77,6 +79,10 @@ fn run() -> Result<(), String> {
             name if i == 0 && !name.starts_with("--") => handler = name,
             _ => return Err(format!("invalid option {option:?}")),
         }
+    }
+    if factories {
+        if !typed { return Err("--factory requires --typed".into()); }
+        if !imports.memory { return Err("--factory requires --allow-memory".into()); }
     }
     if imports.captures && !typed {
         return Err("--capture requires --typed".into());

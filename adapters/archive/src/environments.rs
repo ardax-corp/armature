@@ -164,19 +164,31 @@ impl Ring {
     }
 }
 
+pub(super) enum Storage<'a> {
+    Local,
+    Caller(i64),
+    Rotating(&'a Ring, &'a mut Option<i64>),
+}
+
+pub(super) fn size(tag: Option<i64>, fields: usize) -> i64 {
+    (i64::from(tag.is_some()) + fields as i64) * 8
+}
+
 pub(super) fn snapshot(
     out: &mut Vec<i64>, next: &mut i64, tag: Option<i64>, elems: &[ValueId],
     id: impl Fn(&ValueId) -> Result<i64, String>,
-    ring: Option<&Ring>, cursor: &mut Option<i64>,
+    storage: Storage<'_>,
 ) -> Result<i64, String> {
     let base = i64::from(tag.is_some());
-    let stride = (base + elems.len() as i64) * 8;
-    let address = if let Some(ring) = ring {
-        ring.address(out, next, stride, cursor)?
-    } else {
-        out.extend([SLOT, stride, 8]);
-        *next += 1;
-        *next - 1
+    let stride = size(tag, elems.len());
+    let address = match storage {
+        Storage::Caller(address) => address,
+        Storage::Rotating(ring, cursor) => ring.address(out, next, stride, cursor)?,
+        Storage::Local => {
+            out.extend([SLOT, stride, 8]);
+            *next += 1;
+            *next - 1
+        }
     };
     if let Some(tag) = tag {
         out.extend([CONST, 3, tag, STORE, address, 0, *next]);

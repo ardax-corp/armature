@@ -1404,6 +1404,47 @@ shared dispatcher’s eight-byte tag, the snapshots occupy 32 bytes in
 `carried` and 72 bytes in `lag`, independent of the iteration count.
 These sizes exclude the rest of the frame and the caller’s seed.
 
+### Return scalar captures directly
+
+Use `--factory FUNCTION DISPATCHER RESULT,i64[,PARAM...]` when a local
+function returns a newly captured closure. The signature describes
+the dispatcher. Armature adds the storage argument to the factory
+automatically. The caller reserves a separate stack slot for each call,
+even for two calls to the same factory. No allocator is required.
+
+In [factory.coil](../adapters/fixtures/factory.coil), `combine` calls
+`adder` and `adjust`, then uses the first closure again after invoking
+the second. Run this on x86-64 Linux after
+[building the host](#build-and-try-the-rust-host).
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/factory.coil \
+    combine x86_64 --typed --allow-memory --optimize --debug-lines --unwind-tables \
+    --factory adder invoke_factory i64,i64,i64 \
+    --factory adjust invoke_factory i64,i64,i64 >target/direct-factory.o
+cc -O2 -DPRINT_COMBINE tests/typed_direct_factory.c target/direct-factory.o -o target/run-factory
+target/run-factory
+```
+
+This checks both closures and prints `combine(n)` for −10 through 20.
+For example, `combine(4)` returns 13.
+
+When calling the generated factory from C, pass an eight-byte-aligned
+writable buffer as the **last** argument. The factory returns the same
+address as an I64 handle. Allow eight bytes per scalar plus eight bytes
+when multiple targets share the dispatcher. Here `adder` needs 16 bytes
+and `adjust` needs 24. Keep each buffer live and distinct until its last
+invocation. Pass the handle only to its matching dispatcher. The
+[example C caller](../tests/typed_direct_factory.c) checks both buffer
+boundaries and the returned addresses.
+
+The direct path accepts a single-block factory capturing scalar parameters
+and returning the closure immediately. The caller must have one block
+and a scalar result. For branching factories, forwarding wrappers or
+loop-carried factory results, use the
+[archive path](#return-a-closure-to-its-caller).
+
 ### Return pairs directly
 
 Use `--typed` to compile a function that returns two scalar words or

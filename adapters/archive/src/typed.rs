@@ -334,6 +334,7 @@ impl Imports {
         let dispatcher = self.callbacks.dispatcher(symbol, signature)?;
         self.captures = true;
         match flag {
+            "--factory" => self.functions.add_factory(target, dispatcher),
             "--capture-all-in" => self.functions.add_all(target, dispatcher),
             "--capture-in" => self.functions.add_capture(target, true, dispatcher),
             "--capture" => self.functions.add_capture(target, false, dispatcher),
@@ -555,8 +556,7 @@ impl Group {
             if !imports.memory { return Err("--array-new requires --allow-memory".into()); }
             group.words[3] |= FEATURE_MEMORY | FEATURE_SLOTS | FEATURE_TRY_OWNER;
         }
-        let mut labels = HashMap::new();
-        for (i, body) in bodies.iter().enumerate() {
+        for body in bodies {
             let f = &body.mir;
             if f.entry.index() != 0 || !f.ret_more_tys.is_empty()
                 || f.opaque_words
@@ -565,6 +565,15 @@ impl Group {
                 return Err(format!("{}: expected a standalone body with at most two result words", body.name));
             }
             f.verify().map_err(|e| format!("{}: {e}", body.name))?;
+        }
+        // Resolve output buffers before encoding signatures. Only a verified
+        // factory may replace a managed return with its caller's address.
+        let named = if imports.callbacks.is_empty() { named::Plan::default() }
+            else { imports.functions.plan(bodies, &imports.callbacks)? };
+        let mut labels = HashMap::new();
+        for (i, body) in bodies.iter().enumerate() {
+            let f = &body.mir;
+            let factory = named.factories.contains_key(&i);
             let result = f.ret_ty.ok_or_else(|| format!("{}: missing primary result", body.name))?;
             let tag = |ty, owned| {
                 if ty == Ty::HeapRef {
@@ -580,6 +589,8 @@ impl Group {
                 group.words[3] |= FEATURE_PAIRS;
                 let field = |ty| pair_tag(ty).map_err(|e| format!("{}: {e}", body.name));
                 group.words.extend([PAIR, field(result)?, field(high)?]);
+            } else if factory {
+                group.words.push(3);
             } else {
                 group.words.push(tag(result, true)?);
             }
@@ -588,7 +599,7 @@ impl Group {
                     index: i as i64, result, high: f.ret_hi_ty, option_tag: literal_tags(f),
                 });
             }
-            group.words.push(f.params.len() as i64);
+            group.words.push(f.params.len() as i64 + i64::from(factory));
             for &v in &f.params {
                 if f.ty(v) == Ty::HeapRef && !imports.callbacks.is_empty() {
                     group.words.push(3); // provisional until callback forwarding is validated
@@ -596,11 +607,10 @@ impl Group {
                     group.words.push(tag(f.ty(v), owning(&body.name))?);
                 }
             }
+            if factory { group.words.push(3); }
         }
-        let mut named = named::Plan::default();
         let mut dispatchers = environments::Dispatchers::default();
         let mut callbacks = if imports.callbacks.is_empty() { None } else {
-            named = imports.functions.plan(bodies, &imports.callbacks)?;
             let plan = imports.callbacks.plan(bodies, &labels, &named)?;
             dispatchers = environments::Dispatchers::declare(&mut group, &imports.callbacks, &named)?;
             Some(plan)
@@ -762,6 +772,7 @@ impl Group {
             return self.replacement(plan, index, lines, calls);
         }
         let ring = calls.named.rings.get(&index);
+        let output = calls.named.factories.get(&index).map(|_| f.params.len() as i64);
         let rooted = calls.named.has_cleanup(index);
         let access = if rooted { None } else { OwnedRead::find(f)? };
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
@@ -816,7 +827,7 @@ impl Group {
             } else {
                 Vec::new()
             };
-            let mut base = ids.len() as i64 + i64::from(cursor.is_some());
+            let mut base = ids.len() as i64 + i64::from(cursor.is_some() || output.is_some());
             let mut next = base;
             let mut count = out.len();
             out.push(0);
@@ -915,8 +926,15 @@ impl Group {
                         if lines { self.sites.insert((index, dest), 0); }
                         if let Some(capture) = calls.named.capture(index, dest) {
                             let tag = calls.dispatchers.tags[capture];
-                            let rotation = ring.filter(|r| r.allocation == dest);
-                            let slot = environments::snapshot(out, &mut next, tag, elems, id, rotation, &mut cursor)?;
+                            use environments::Storage;
+                            let storage = if let Some(address) = output {
+                                Storage::Caller(address)
+                            } else if let Some(r) = ring.filter(|r| r.allocation == dest) {
+                                Storage::Rotating(r, &mut cursor)
+                            } else {
+                                Storage::Local
+                            };
+                            let slot = environments::snapshot(out, &mut next, tag, elems, id, storage)?;
                             ids.insert(dest, slot);
                             continue;
                         }
@@ -1194,13 +1212,23 @@ impl Group {
                         if callee.result != f.ty(dest) || callee.high != dest_hi.map(|v| f.ty(v)) {
                             return Err(format!("call result mismatch at {dest}"));
                         }
+                        // Distinct call sites can have overlapping lifetimes.
+                        // Reserve a separate aligned slot for each result.
+                        let buffer = calls.named.factories.get(&(callee.index as usize)).map(|&capture| {
+                            let bytes = environments::size(calls.dispatchers.tags[capture],
+                                calls.named.captures[capture].fields.len());
+                            out.extend([SLOT, bytes, 8]);
+                            next += 1;
+                            next - 1
+                        });
                         if lines {
                             self.sites.insert((index, dest), out.len() as i64);
                         }
-                        out.extend([CALL, callee.index, args.len() as i64]);
+                        out.extend([CALL, callee.index, args.len() as i64 + i64::from(buffer.is_some())]);
                         for v in args {
                             out.push(id(v)?);
                         }
+                        out.extend(buffer);
                         if let Some(high) = dest_hi {
                             let pair = next;
                             next += 1;

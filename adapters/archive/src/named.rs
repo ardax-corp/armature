@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 enum Binding {
     Token(i64),
     Capture,
+    Factory,
     InParent { all: bool },
 }
 
@@ -30,6 +31,7 @@ enum Root {
 
 #[derive(Default)]
 pub(super) struct Plan {
+    pub(super) factories: HashMap<usize, usize>,
     pub(super) rings: HashMap<usize, super::environments::Ring>,
     pub(super) captures: Vec<Capture>,
     roots: HashMap<(usize, ValueId), Root>,
@@ -93,6 +95,14 @@ impl Functions {
         Ok(())
     }
 
+    pub(super) fn add_factory(&mut self, name: &str, dispatcher: usize) -> Result<(), String> {
+        if name.is_empty() || name.starts_with("--") {
+            return Err("invalid factory name".into());
+        }
+        self.entries.push((name.into(), dispatcher, Binding::Factory));
+        Ok(())
+    }
+
     pub(super) fn add_all(&mut self, parent: &str, dispatcher: usize) -> Result<(), String> {
         self.add_parent(parent, dispatcher, true)
     }
@@ -110,6 +120,7 @@ impl Functions {
     {
         let mut plan = Plan::default();
         let mut targets = HashMap::new();
+        let mut factory_labels = HashMap::new();
         if !self.entries.is_empty() {
             let mut names = HashMap::new();
             let mut labels = HashMap::new();
@@ -160,7 +171,19 @@ impl Functions {
                     targets.insert(label, (root, arity, false));
                     Ok(())
                 };
-                if let Binding::InParent { all } = binding {
+                if matches!(binding, Binding::Factory) {
+                    let unknown = || format!("unknown factory target {name}");
+                    let i = names.get(name.as_str()).copied().flatten().ok_or_else(unknown)?;
+                    let label = bodies[i].entry.ok_or_else(unknown)?.0;
+                    if factory_labels.insert(label, i).is_some() {
+                        return Err(format!("duplicate factory {name}"));
+                    }
+                    let (target, retain) = factory(&bodies[i].mir)?;
+                    bind(target)?;
+                    let Root::Environment(id) = targets[&target].0 else { unreachable!() };
+                    plan.factories.insert(i, id);
+                    if let Some(v) = retain { plan.skipped.insert(i, HashSet::from([v])); }
+                } else if let Binding::InParent { all } = binding {
                     let i = names.get(name.as_str()).copied().flatten().ok_or_else(unknown)?;
                     let mut seen = HashSet::new();
                     for op in bodies[i].mir.blocks.iter().flat_map(|b| &b.insts) {
@@ -190,6 +213,29 @@ impl Functions {
             let mut local = false;
             for block in &f.blocks {
                 for op in &block.insts {
+                    if let Inst::Call { dest, target, dest_hi, dest_more, args } = op
+                        && let Some(&j) = factory_labels.get(&target.0)
+                    {
+                        let callee = &bodies[j].mir;
+                        if f.blocks.len() != 1 || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool | Ty::F64))
+                            || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+                        {
+                            return Err(format!("expected a single-block factory caller: {}", body.name));
+                        }
+                        if f.ty(*dest) != Ty::HeapRef || dest_hi.is_some() || !dest_more.is_empty()
+                            || args.len() != callee.params.len()
+                            || args.iter().zip(&callee.params).any(|(&v, &p)| f.ty(v) != callee.ty(p))
+                        {
+                            return Err(format!("factory call signature mismatch in {}", body.name));
+                        }
+                        if plan.has_cleanup(j) != (!f.homes.is_empty() || f.cleanup.is_some()) {
+                            return Err("inconsistent factory result cleanup".into());
+                        }
+                        plan.roots.insert((i, *dest), Root::Environment(plan.factories[&j]));
+                        has_functions = true;
+                        has_environment = true;
+                        continue;
+                    }
                     let Inst::Alloc { dest, kind: MirAllocKind::Fn { target, operand, mask }, elems, kinds } = op
                         else { continue };
                     let (root, arity, used) = targets.get_mut(&target.0)
@@ -242,6 +288,31 @@ impl Functions {
     }
 }
 
+// The caller supplies the output buffer. Keep the factory straight-line
+// and require the allocation itself to be returned, with exactly one
+// transfer retain in counted MIR and none in uncounted MIR.
+fn factory(f: &MirFunc) -> Result<(u32, Option<ValueId>), String> {
+    let bad = "expected a single-block factory returning one captured allocation";
+    let [block] = f.blocks.as_slice() else { return Err(bad.into()) };
+    if f.params.len() > 255 || !f.homes.is_empty() || f.cleanup.is_some()
+        || f.params.iter().any(|&v| !matches!(f.ty(v), Ty::I64 | Ty::Bool | Ty::F64))
+        || f.ret_ty != Some(Ty::HeapRef) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+    {
+        return Err(bad.into());
+    }
+    let Some(super::Terminator::Return { lo: Some(result), hi: None, more }) = &block.term
+        else { return Err(bad.into()) };
+    let (allocation, retain) = match block.insts.as_slice() {
+        [alloc] => (alloc, None),
+        [alloc, Inst::RcInc { dest, src, guard: None }] if src == result => (alloc, Some(*dest)),
+        _ => return Err(bad.into()),
+    };
+    let Inst::Alloc { dest, kind: MirAllocKind::Fn { target, .. }, elems, .. } = allocation
+        else { return Err(bad.into()) };
+    if dest != result || !more.is_empty() || elems.is_empty() { return Err(bad.into()); }
+    Ok((target.0, retain))
+}
+
 // Recognize the complete same-block lifetime of each counted function
 // root, including the exception pad. No saved bits or unit tokens may
 // flow into executable code. Every remaining use is checked by callbacks.
@@ -250,6 +321,8 @@ fn cleanup(f: &MirFunc) -> Result<HashSet<ValueId>, String> {
     let mut homes = HashSet::new();
     let mut skipped = HashSet::new();
     let mut live = HashMap::new();
+    let mut factory_results = HashSet::new();
+    let mut released = HashSet::new();
     for block in &f.blocks {
         let mut ops = block.insts.as_slice();
         while let [_, rest @ ..] = ops {
@@ -265,10 +338,24 @@ fn cleanup(f: &MirFunc) -> Result<HashSet<ValueId>, String> {
                     skipped.extend(ops[1..4].iter().map(Inst::dest));
                     ops = tail;
                 }
+                // A counted factory transfers an already retained owner.
+                [Inst::Call { dest, .. },
+                 Inst::Cast { dest: bits, kind: Cast::Word, src, to: Ty::I64 },
+                 Inst::HomeStore { home, value, .. }, tail @ ..] if f.ty(*dest) == Ty::HeapRef => {
+                    if src != dest || bits != value || !homes.insert(*home) {
+                        return Err(bad.into());
+                    }
+                    live.insert(*home, *dest);
+                    factory_results.insert(*dest);
+                    skipped.extend(ops[1..3].iter().map(Inst::dest));
+                    ops = tail;
+                }
+                [Inst::Call { dest, .. }, ..] if f.ty(*dest) == Ty::HeapRef => return Err(bad.into()),
                 [Inst::Const { dest, c: MirConst::I64(0) },
                  Inst::HomeStore { home, value, .. },
                  Inst::RcDec { src, guard: None, .. }, tail @ ..] => {
                     if dest != value || live.remove(home) != Some(*src) { return Err(bad.into()); }
+                    if factory_results.contains(src) { released.insert(*src); }
                     skipped.extend(ops[..3].iter().map(Inst::dest));
                     ops = tail;
                 }
@@ -276,6 +363,8 @@ fn cleanup(f: &MirFunc) -> Result<HashSet<ValueId>, String> {
                  | Inst::HomeStore { .. } | Inst::RcInc { .. } | Inst::RcDec { .. }, ..] => {
                     return Err(bad.into());
                 }
+                [op, ..] if !released.is_empty()
+                    && op.operands().iter().any(|v| released.contains(v)) => return Err(bad.into()),
                 _ => ops = rest,
             }
         }
@@ -474,6 +563,56 @@ mod tests {
             lo: Some(ValueId(1)), hi: None, more: vec![],
         });
         assert!(bindings.plan(&bodies, &HashMap::new(), &named).unwrap_err().contains("escaped"));
+    }
+
+    #[test]
+    fn counted_factory_transfers_one_owner_to_a_fresh_caller_slot() {
+        let [target, mut producer] = captured(1);
+        let f = &mut producer.mir;
+        f.ret_ty = Some(Ty::HeapRef);
+        f.types[2] = Ty::Bool;
+        f.blocks[0].insts[1] = Inst::RcInc { dest: ValueId(2), src: ValueId(1), guard: None };
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(1)), hi: None, more: vec![] });
+        let mut caller = counted();
+        caller.types.push(Ty::I64);
+        caller.params.push(ValueId(8));
+        caller.blocks[0].insts[0] = Inst::Call {
+            dest: ValueId(0), target: Label(43), args: vec![ValueId(8)],
+            dest_hi: None, dest_more: vec![],
+        };
+        caller.blocks[0].insts.remove(1);
+        let mut bodies = [NativeBody { name: "caller".into(), entry: None, mir: caller }, producer, target];
+        let mut bindings = callbacks::Bindings::default();
+        let symbol = bindings.dispatcher("invoke", "i64,i64").unwrap();
+        let mut names = Functions::default();
+        names.add_factory("outer", symbol).unwrap();
+        let plan = names.plan(&bodies, &bindings).unwrap();
+        assert_eq!(plan.factories[&1], 0);
+        assert_eq!(plan.capture(0, ValueId(0)), Some(0));
+        assert_eq!(plan.capture(1, ValueId(1)), Some(0));
+        assert!(plan.skip(1, ValueId(2)));
+        for v in [2, 3, 5, 6, 7] { assert!(plan.skip(0, ValueId(v))); }
+        assert!(!plan.skip(0, ValueId(4)));
+        let invalid = |bodies: &[NativeBody]| assert!(names.plan(bodies, &bindings).is_err());
+        bodies[0].mir.types[8] = Ty::Bool;
+        invalid(&bodies);
+        bodies[0].mir.types[8] = Ty::I64;
+        let ops = &mut bodies[0].mir.blocks[0].insts;
+        let invoke = ops.remove(3);
+        ops.push(invoke);
+        invalid(&bodies);
+        let ops = &mut bodies[0].mir.blocks[0].insts;
+        let invoke = ops.pop().unwrap();
+        ops.insert(3, invoke);
+        let retain = bodies[1].mir.blocks[0].insts.pop().unwrap();
+        invalid(&bodies);
+        bodies[1].mir.blocks[0].insts.extend([retain.clone(), retain]);
+        invalid(&bodies);
+        bodies[1].mir.blocks[0].insts.pop();
+        bodies[1].mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(0)), hi: None, more: vec![],
+        });
+        invalid(&bodies);
     }
 
     #[test]
