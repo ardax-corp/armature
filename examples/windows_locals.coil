@@ -1,0 +1,76 @@
+// Win64 leaf with register, stack and constant locations in CodeView.
+//   subtotal = first + fifth
+//   result = subtotal + adjustment
+//   return result
+use armature::Code;
+use armature::coff::Module;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use io::stdout;
+use io::sync::write_all;
+
+fn object() -> Result<Vec<byte>, string> {
+    let m = Module::x86_64();
+    // A separate executable entry keeps the leaf at a nonzero offset.
+    let entry = Code::reserve(3);
+    entry.emit(0x31); // xor eax, eax
+    entry.emit(0xc0);
+    entry.emit(0xc3);
+    if m.define("local_entry", entry.finish()).is_err() {
+        raise "cannot define entry";
+    }
+
+    let code = Code::reserve(13);
+    code.emit(0x48); // mov rax, rcx
+    code.emit(0x89);
+    code.emit(0xc8);
+    code.word(0x24440348); // add rax, [rsp + 40]
+    code.emit(40);
+    code.word(0x07e88348); // sub rax, 7
+    code.emit(0xc3);
+    let id = match m.define("sum_fifth", code.finish()) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot define leaf";
+        },
+    };
+    let path = "examples/windows_locals.coil";
+    let rows: Vec<Line> = [
+        new Line(id, 0, path, 2, 6),
+        new Line(id, 8, path, 3, 6),
+        new Line(id, 12, path, 4, 6),
+    ];
+    // The shared source API takes DWARF register numbers even for COFF.
+    let w = Scalar::I64;
+    let scopes: Vec<Scope> = [
+        new Scope(
+            id,
+            0,
+            13,
+            [
+                new Variable("first", w, Location::Register(2)),
+                new Variable("fifth", w, Location::Relative(7, 40)),
+            ],
+        ),
+        new Scope(
+            id,
+            8,
+            12,
+            [
+                new Variable("subtotal", w, Location::Register(0)),
+                new Variable("adjustment", w, Location::Constant(-7)),
+            ],
+        ),
+        new Scope(id, 12, 13, [new Variable("result", w, Location::Register(0))]),
+    ];
+    return m.finish_debug_locals(rows, scopes);
+}
+
+fn main() {
+    if write_all(stdout(), object()?).is_err() {
+        raise "cannot write Windows debug object";
+    }
+}

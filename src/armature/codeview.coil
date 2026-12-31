@@ -3,6 +3,9 @@
 use text::Searchable;
 use armature::Code;
 use armature::dwarf::Line;
+use armature::dwarf::Scope;
+use armature::dwarf::enter_scope;
+use armature::codeview_locals::emit_local;
 use armature::dwarf::check_row;
 use armature::object::Definition;
 use collections::map::HashMap;
@@ -24,13 +27,21 @@ fn pad(Code out) {
     }
 }
 
-fn procedure(Code out, Vec<(int, int)> sites, int id, Definition f) -> Result<unit, string> {
+fn procedure(
+    Code out,
+    Vec<(int, int)> sites,
+    int id,
+    Definition f,
+    Vec<Scope> scopes,
+    int index,
+) -> Result<int, string> {
     let length = (40 + f.name.len() + 3) & -4;
     if length - 2 > 65535 {
         raise "CodeView function name too long";
     }
     out.word(0xf1); // DEBUG_S_SYMBOLS
-    out.word(length + 4);
+    let size = out.offset();
+    out.word(0);
     half(out, length - 2);
     half(out, 0x1110); // S_GPROC32
     out.word(0); // parent
@@ -49,11 +60,49 @@ fn procedure(Code out, Vec<(int, int)> sites, int id, Definition f) -> Result<un
     }
     out.emit(0);
     pad(out);
+    if index < scopes.len() && scopes[index].id == id {
+        let ends: Vec<int> = Vec::new();
+        let names: HashMap<string, int> = HashMap::new();
+        let previous = -1;
+        while index < scopes.len() && scopes[index].id == id {
+            let scope = scopes[index];
+            let closed = enter_scope(scope, previous, f.body.len(), 1, ends, names, index)?;
+            for i in 0..closed {
+                out.word(0x00060002); // S_END
+            }
+            previous = scope.start;
+            half(out, 22);
+            half(out, 0x1103); // S_BLOCK32
+            out.word(0); // parent and end are assigned by the linker
+            out.word(0);
+            out.word(scope.end - scope.start);
+            sites.push((out.offset(), id));
+            out.word(scope.start); // SECREL with a function-relative addend
+            half(out, 0); // SECTION
+            half(out, 0); // empty block name and padding
+            for variable in scope.variables {
+                emit_local(out, variable)?;
+            }
+            index += 1;
+        }
+        for i in 0..ends.len() {
+            out.word(0x00060002);
+        }
+    }
     out.word(0x00060002); // S_END
-    return Ok(());
+    out.replace_word(size, out.offset() - size - 4);
+    return Ok(index);
 }
 
 fn encode(Vec<Definition> functions, Vec<Line> rows) -> Result<Symbols, string> {
+    return encode_locals(functions, rows, Vec::new());
+}
+
+fn encode_locals(
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+) -> Result<Symbols, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
@@ -67,13 +116,14 @@ fn encode(Vec<Definition> functions, Vec<Line> rows) -> Result<Symbols, string> 
     let i = 0;
     let last = -1;
     let previous = -1;
+    let index = 0;
     while i < rows.len() {
         let id = rows[i].id;
         if id < 0 || id >= functions.len() {
             raise "invalid or unordered code location";
         }
         let f = functions[id];
-        procedure(out, sites, id, f)?;
+        index = procedure(out, sites, id, f, scopes, index)?;
         out.word(0xf2); // DEBUG_S_LINES
         let size = out.offset();
         out.word(0);
@@ -125,6 +175,9 @@ fn encode(Vec<Definition> functions, Vec<Line> rows) -> Result<Symbols, string> 
             }
         }
         out.replace_word(size, out.offset() - size - 4);
+    }
+    if index != scopes.len() {
+        raise "CodeView scopes must follow source row function order";
     }
     out.word(0xf4); // DEBUG_S_FILECHKSMS
     out.word(checks.offset());

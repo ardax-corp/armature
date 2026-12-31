@@ -376,7 +376,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and map each generated implementation to the original body.
    [Typed hosts](docs/handoff.md#source-locations) can map entries, direct
    calls, indirect callbacks and native traps across all built-in profiles.
-   Extend coverage to statements, local variables and inline scopes. Check
+   [Local scopes](docs/modules.md#inspect-local-variables) support explicit
+   register, memory and constant locations across these formats. Derive
+   locations from allocation and extend coverage to statements and inline scopes. Check
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
@@ -399,7 +401,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    through generated frames. [GDB registration](docs/jit.md#show-function-names-in-gdb)
    tracks functions and source lines for each live mapping. Protected
    calls support [native exception cleanup](docs/jit.md#release-owners-during-native-unwinding).
-   Add variable locations and support for other operating systems.
+   [JIT locals](docs/jit.md#inspect-jit-locals) use the same scopes as objects.
+   Add support for other operating systems.
 7. **Managed objects and runtime.** The [typed JIT](docs/handoff.md#exercise-managed-calls)
    runs borrowed and retained handles through Coil's public embedding API.
    Extend the Coil adapter to the remaining

@@ -58,7 +58,7 @@ jobs:
       - name: Install AArch64 and RISC-V emulators and cross compilers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user lld gdb \
+          sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
       - run: scripts/check-image.sh --cross
         env:
@@ -66,6 +66,12 @@ jobs:
       - run: scripts/check-jit.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - name: Verify DWARF and CodeView local variables
+        env:
+          COIL_STDLIB: .tools/stdlib/src
+        run: |
+          scripts/check-debug-locals.sh
+          scripts/check-windows-locals.sh
       - run: scripts/check-jit-debug.sh
         env:
           COIL_STDLIB: .tools/stdlib/src

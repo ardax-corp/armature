@@ -282,3 +282,43 @@ test("packed vector calls use the full operand budget before falling back") {
         assert!(bytes.len() > 0);
     }
 }
+
+use armature::dwarf::{Location, Scalar, Scope, Variable};
+
+test("local snapshots share target definitions and preserve ordinary output after invalid scopes") {
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        let writer = spec.open_locals(false)?;
+        let code = writer.object.code;
+        let body: Vec<byte> = match spec.isa() {
+            Isa::X86_64 => [0xc3],
+            Isa::Aarch64 => [0xc0, 0x03, 0x5f, 0xd6],
+            Isa::Riscv64 => [0x67, 0x80, 0, 0],
+        };
+        let id = writer.object.define("leaf", body)?;
+        let plain = code.finish()?;
+        let rows: Vec<Line> = [new Line(id, 0, "leaf.coil", 1, 1)];
+        let local = new Variable("one", Scalar::I64, Location::Constant(1));
+        let scopes: Vec<Scope> = [new Scope(id, 0, body.len(), [local])];
+        let bad: Vec<Scope> = [new Scope(id, 0, 99999, [local])];
+        assert!(writer.finish_debug_locals(rows, bad).is_err());
+        let bytes = writer.finish_debug_locals(rows, scopes)?;
+        if let Some(lines) = code.lines {
+            let empty: Vec<Scope> = Vec::new();
+            let basic = lines.finish_debug(rows)?;
+            assert!(writer.finish_debug_locals(rows, empty)? == basic);
+            assert!(bytes.len() > basic.len());
+        } else {
+            raise "missing line information";
+        }
+        assert!(code.finish()? == plain);
+    }
+}

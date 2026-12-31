@@ -1,0 +1,198 @@
+use armature::dwarf::{Line, Location, Scalar, Scope, Variable, encode_jit, encode_jit_locals};
+use tests::assert;
+
+fn valid(Vec<Scope> scopes) -> bool {
+    let rows: Vec<Line> = [new Line(0, 0, "a", 1, 0), new Line(2, 4, "b", 7, 1)];
+    return encode_jit_locals(
+        0x112233440000,
+        4,
+        ["x", "y", "z"],
+        [16, 64, 96],
+        [32, 4, 16],
+        rows,
+        scopes,
+    )
+        .is_ok();
+}
+
+fn scope(int id, int start, int end) -> Scope {
+    return new Scope(id, start, end, [new Variable("x", Scalar::I64, Location::Register(0))]);
+}
+
+test("empty JIT scopes preserve every byte of line-only DWARF") {
+    let rows: Vec<Line> = [new Line(0, 0, "a", 1, 0), new Line(1, 4, "b", 7, 1)];
+    let basic = encode_jit(4096, 4, ["x", "y"], [16, 64], [32, 8], rows)?;
+    let empty = encode_jit_locals(4096, 4, ["x", "y"], [16, 64], [32, 8], rows, [])?;
+    assert!(basic.info == empty.info && basic.lines == empty.lines && basic.abbrev == empty.abbrev);
+    assert!(basic.line_rela == empty.line_rela && basic.info_rela == empty.info_rela);
+}
+
+test("JIT scope intervals follow the lexical tree inside mapped functions") {
+    let outer = scope(0, 0, 32);
+    let left = scope(0, 0, 16);
+    let right = scope(0, 16, 32);
+    let last = scope(2, 0, 16);
+    // Shadowing, adjacent siblings, equal start or end with a parent, and
+    // a function with no source rows between two mapped functions.
+    assert!(valid([outer, left, scope(0, 4, 12), right, last]));
+    for bad in [
+        scope(-1, 0, 4),
+        scope(1, 0, 4),
+        scope(3, 0, 4),
+        scope(0, -4, 8),
+        scope(0, 4, 4),
+        scope(0, 8, 4),
+        scope(0, 2, 8),
+        scope(0, 4, 10),
+        scope(2, 0, 20),
+        new Scope(0, 0, 4, []),
+    ] {
+        assert!(!valid([bad]));
+    }
+    assert!(!valid([last, outer]));
+    assert!(!valid([outer, right, left]));
+    assert!(!valid([left, outer]));
+    assert!(!valid([outer, outer]));
+    assert!(!valid([left, scope(0, 8, 24)]));
+    // Crossing a parent after a disjoint child must also be rejected.
+    assert!(!valid([left, scope(0, 4, 8), scope(0, 8, 20)]));
+}
+
+fn permitted(Scalar kind, Location loc) -> bool {
+    return valid([new Scope(0, 0, 4, [new Variable("value", kind, loc)])]);
+}
+
+test("JIT local names, register numbers and constants obey their declared domains") {
+    let reg = Location::Register(1);
+    for name in ["", "bad\0name"] {
+        assert!(!valid([new Scope(0, 0, 4, [new Variable(name, Scalar::I32, reg)])]));
+    }
+    let x = new Variable("x", Scalar::I32, reg);
+    let y = new Variable("y", Scalar::I32, reg);
+    let duplicate = new Variable("x", Scalar::F64, Location::Relative(7, 8));
+    assert!(!valid([new Scope(0, 0, 4, [x, y, duplicate])]));
+    for id in [-1, 0, 65535, 65536] {
+        let fits = id == 0 || id == 65535;
+        assert!(permitted(Scalar::F32, Location::Register(id)) == fits);
+        assert!(permitted(Scalar::F64, Location::Relative(id, -8)) == fits);
+    }
+    for kind in [Scalar::F32, Scalar::F64] {
+        assert!(!permitted(kind, Location::Constant(0)));
+    }
+    for n in [-1, 0, 1, 2] {
+        assert!(permitted(Scalar::Bool, Location::Constant(n)) == (n == 0 || n == 1));
+    }
+    for n in [-2147483649, -2147483648, -1, 0, 2147483647, 2147483648, 4294967295, 4294967296] {
+        assert!(
+            permitted(Scalar::I32, Location::Constant(n)) == (n >= -2147483648 && n <= 2147483647),
+        );
+        assert!(permitted(Scalar::U32, Location::Constant(n)) == (n >= 0 && n <= 4294967295));
+    }
+}
+
+fn read(Vec<byte> bytes, int at, int count) -> int {
+    let bits = 0;
+    for i in 0..count {
+        bits |= (bytes[at + i] as int) << (8 * i);
+    }
+    return bits;
+}
+
+// The fixture uses one-byte variable names. Follow DW_FORM_ref4 back
+// to the base type and verify both its DW_ATE encoding and byte size.
+fn variable(Vec<byte> info, int at, int code, int name, int encoding, int size) {
+    assert!(read(info, at, 1) == code && read(info, at + 1, 2) == name);
+    let ref = read(info, at + 3, 4);
+    assert!(read(info, ref, 1) == 5);
+    let end = ref + 1;
+    while info[end] != 0 {
+        end += 1;
+    }
+    assert!(end > ref + 1);
+    assert!(read(info, end + 1, 1) == encoding && read(info, end + 2, 1) == size);
+}
+
+test("JIT local DIEs nest by PC, point to scalar types and encode DWARF expressions") {
+    let base = 0x112233440000;
+    let rows: Vec<Line> = [new Line(0, 0, "a", 1, 0)];
+    let min = -9223372036854775807 - 1;
+    let scopes: Vec<Scope> = [
+        new Scope(
+            0,
+            4,
+            28,
+            [
+                new Variable("r", Scalar::I64, Location::Register(65535)),
+                new Variable("d", Scalar::F64, Location::Register(0)),
+            ],
+        ),
+        new Scope(
+            0,
+            4,
+            16,
+            [
+                new Variable("f", Scalar::F32, Location::Relative(130, -65)),
+                new Variable("u", Scalar::U32, Location::Constant(4294967295)),
+                new Variable("b", Scalar::Bool, Location::Constant(1)),
+            ],
+        ),
+        new Scope(
+            0,
+            16,
+            28,
+            [
+                new Variable("i", Scalar::I32, Location::Constant(-2147483648)),
+                new Variable("m", Scalar::I64, Location::Constant(min)),
+                new Variable("w", Scalar::U64, Location::Constant(0x1122334455667788)),
+            ],
+        ),
+    ];
+    let out = encode_jit_locals(base, 4, ["x"], [32], [32], rows, scopes)?;
+    let plain = encode_jit(base, 4, ["x"], [32], [32], rows)?;
+    assert!(out.lines == plain.lines && out.info_rela.len() == 0 && out.line_rela.len() == 0);
+    let info = out.info;
+    assert!(read(info, 0, 4) == info.len() - 4);
+    // Skip any base types placed before the subprogram.
+    let p = 34;
+    while info[p] == 5 {
+        p += 1;
+        while info[p] != 0 {
+            p += 1;
+        }
+        p += 3;
+    }
+    assert!(read(info, p, 3) == 0x7803);
+    assert!(read(info, p + 3, 8) == base + 32 && read(info, p + 11, 8) == 32);
+    p += 19;
+    assert!(info[p] == 4 && read(info, p + 1, 8) == base + 36 && read(info, p + 9, 8) == 24);
+    p += 17;
+    variable(info, p, 6, 0x72, 5, 8)?;
+    assert!(read(info, p + 7, 5) == 0x03ffff9004); // DW_OP_regx ULEB(65535)
+    p += 12;
+    variable(info, p, 6, 0x64, 4, 8)?;
+    assert!(read(info, p + 7, 3) == 0x009002);
+    p += 10;
+    assert!(info[p] == 4 && read(info, p + 1, 8) == base + 36 && read(info, p + 9, 8) == 12);
+    p += 17;
+    variable(info, p, 6, 0x66, 4, 4)?;
+    assert!(read(info, p + 7, 6) == 0x7fbf01829205); // DW_OP_bregx ULEB(130), SLEB(-65)
+    p += 13;
+    variable(info, p, 7, 0x75, 7, 4)?;
+    assert!(read(info, p + 7, 8) == 4294967295);
+    p += 15;
+    variable(info, p, 7, 0x62, 2, 1)?;
+    assert!(read(info, p + 7, 8) == 1 && info[p + 15] == 0);
+    p += 16;
+    assert!(info[p] == 4 && read(info, p + 1, 8) == base + 48 && read(info, p + 9, 8) == 12);
+    p += 17;
+    variable(info, p, 7, 0x69, 5, 4)?;
+    assert!(read(info, p + 7, 8) == -2147483648);
+    p += 15;
+    variable(info, p, 7, 0x6d, 5, 8)?;
+    assert!(read(info, p + 7, 8) == min);
+    p += 15;
+    variable(info, p, 7, 0x77, 7, 8)?;
+    assert!(read(info, p + 7, 8) == 0x1122334455667788);
+    // End the second child, the enclosing block and the subprogram.
+    assert!(read(info, p + 15, 3) == 0 && info[info.len() - 1] == 0);
+}

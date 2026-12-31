@@ -1,8 +1,9 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
 use armature::dwarf::Line;
+use armature::dwarf::Scope;
 use armature::codeview::Symbols;
-use armature::codeview::encode as codeview;
+use armature::codeview::encode_locals as codeview;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -109,7 +110,12 @@ impl Module {
     }
 
     pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
-        let debug = codeview(self.unit.functions, rows)?;
+        return self.finish_debug_locals(rows, Vec::new());
+    }
+
+    /// Emit scoped CodeView symbols using the common register numbering.
+    pub fn finish_debug_locals(Vec<Line> rows, Vec<Scope> scopes) -> Result<Vec<byte>, string> {
+        let debug = codeview(self.unit.functions, rows, scopes)?;
         return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
             Ok(bytes) => Ok(bytes),
             Err(_) => {

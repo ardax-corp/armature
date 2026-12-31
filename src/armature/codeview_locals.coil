@@ -1,0 +1,140 @@
+// AMD64 CodeView symbol records. The caller validates scope membership,
+// variable names and the scalar range of each constant.
+use armature::Code;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Variable;
+use string::to_bytes;
+
+fn primitive(Scalar kind) -> int {
+    return match kind {
+        Scalar::I32 => 0x74,
+        Scalar::U32 => 0x75,
+        Scalar::I64 => 0x76,
+        Scalar::U64 => 0x77,
+        Scalar::F32 => 0x40,
+        Scalar::F64 => 0x41,
+        Scalar::Bool => 0x30,
+    };
+}
+
+// DWARF orders the first eight by RAX, RDX, RCX, RBX, RSI, RDI, RBP,
+// RSP. CodeView uses different permutations for each subregister width.
+fn register(Scalar kind, int reg) -> Result<int, string> {
+    if kind == Scalar::F32 || kind == Scalar::F64 {
+        if reg < 17 || reg > 32 {
+            raise "expected an AMD64 XMM register";
+        }
+        return Ok(
+            if reg < 25 {
+                154 + reg - 17
+            } else {
+                252 + reg - 25
+            },
+        );
+    }
+    if reg < 0 || reg > 15 {
+        raise "expected an AMD64 general-purpose register";
+    }
+    if kind == Scalar::Bool {
+        if reg >= 8 {
+            return Ok(344 + reg - 8);
+        }
+        let ids = [1, 3, 2, 4, 324, 325, 326, 327];
+        return Ok(ids[reg]);
+    }
+    if kind == Scalar::I32 || kind == Scalar::U32 {
+        if reg >= 8 {
+            return Ok(360 + reg - 8);
+        }
+        let ids = [17, 19, 18, 20, 23, 24, 22, 21];
+        return Ok(ids[reg]);
+    }
+    if reg >= 4 {
+        return Ok(328 + reg);
+    }
+    let ids = [328, 331, 330, 329];
+    return Ok(ids[reg]);
+}
+
+fn half(Code out, int n) {
+    out.emit(n);
+    out.emit(n >> 8);
+}
+
+// The record length excludes the length field but includes the name's
+// trailing NUL and any padding up to the next four-byte boundary.
+fn header(Code out, int tag, int payload, int name_size) -> Result<unit, string> {
+    let size = (4 + payload + name_size + 1 + 3) & -4;
+    if size - 2 > 65535 {
+        raise "CodeView variable name too long";
+    }
+    half(out, size - 2);
+    half(out, tag);
+    return Ok(());
+}
+
+fn emit_local(Code out, Variable variable) -> Result<unit, string> {
+    let name = to_bytes(variable.name);
+    let kind = variable.kind;
+    let start = out.offset();
+    match variable.location {
+        Location::Register(reg) => {
+            let id = register(kind, reg)?;
+            header(out, 0x1106, 6, name.len())?; // S_REGISTER
+            out.word(primitive(kind));
+            half(out, id);
+        },
+        Location::Relative(reg, displacement) => {
+            if displacement < -2147483648 || displacement > 2147483647 {
+                raise "CodeView register displacement out of range";
+            }
+            let id = register(Scalar::U64, reg)?;
+            header(out, 0x1111, 10, name.len())?; // S_REGREL32
+            out.word(displacement);
+            out.word(primitive(kind));
+            half(out, id);
+        },
+        Location::Constant(value) => {
+            // A numeric leaf below LF_NUMERIC carries the value itself.
+            // Larger values and negatives include a signed or unsigned
+            // leaf tag followed by the full bit pattern.
+            let leaf = match kind {
+                Scalar::I32 => 0x8003,
+                Scalar::U32 => 0x8004,
+                Scalar::I64 => 0x8009,
+                Scalar::U64 => 0x800a,
+                Scalar::Bool => 0,
+                default => {
+                    raise "unsupported CodeView floating constant";
+                },
+            };
+            let bytes = if value >= 0 && value < 0x8000 {
+                0
+            } else if kind == Scalar::I32 || kind == Scalar::U32 {
+                4
+            } else {
+                8
+            };
+            header(out, 0x1107, 6 + bytes, name.len())?; // S_CONSTANT
+            out.word(primitive(kind));
+            if bytes == 0 {
+                half(out, value);
+            } else {
+                half(out, leaf);
+                out.word(value);
+                if bytes == 8 {
+                    out.word(value >> 32);
+                }
+            }
+        },
+    }
+    for b in name {
+        out.emit(b as int);
+    }
+    out.emit(0);
+    while ((out.offset() - start) & 3) != 0 {
+        out.emit(0);
+    }
+    return Ok(());
+}

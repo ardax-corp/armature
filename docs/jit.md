@@ -134,7 +134,7 @@ debug runtime entirely.
 
 Use `armature::jit_debug::load_debug_lines(plan, imports, exports, rows)?`
 to add DWARF 4 line information. The [example](../examples/jit_debug.coil)
-registers source lines for one load and just function names for the other.
+registers lines and variables for one load and function names for the other.
 GDB's `info line *ADDRESS` looks up a loaded instruction. Keep source files
 available to GDB at the recorded paths or configure `set substitute-path`.
 
@@ -155,8 +155,22 @@ numbers must fit in 32 unsigned bits. Invalid rows return
 `LoadError::SourceMap` and the loader releases the mapping.
 
 Each row covers the remaining instructions up to the next row or the
-function end. Omitted functions still have names. Local variables and
-type information are unavailable.
+function end. Omitted functions still have names.
+
+### Inspect JIT locals
+
+Call `armature::jit_debug::load_debug_locals(plan, imports, exports, rows, scopes)?`
+with the same [local scopes](modules.md#inspect-local-variables) used for
+objects. The loader rebases the ranges separately for each mapping.
+Close the handle to unregister the debug image. Invalid scopes return
+`LoadError::SourceMap` before publication.
+
+In the [example](../examples/jit_debug.coil), a breakpoint at the first
+instruction of the local function shows the incoming argument, a constant
+and the saved return address. Their scope ends after the first instruction
+because the allocator may then reuse the argument register. Use
+`info locals` in GDB and `stepi` to check the change. Run
+`scripts/check-jit-debug.sh` to exercise both mappings and their lifetimes.
 
 ### Integrate another observer
 

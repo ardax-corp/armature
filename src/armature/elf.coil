@@ -8,9 +8,10 @@ use armature::data::Storage;
 use armature::cfi::Frames;
 use armature::cfi::Cleanup;
 use armature::dwarf::Line;
+use armature::dwarf::Scope;
 use armature::dwarf::Sections;
 use armature::dwarf::relocation as debug_types;
-use armature::dwarf::build as debug_sections;
+use armature::dwarf::build_locals;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::define_protected;
@@ -1041,15 +1042,21 @@ impl Module {
 
     /// Attach ordered, function-relative source rows to this snapshot.
     pub fn finish_debug(Vec<Line> rows) -> Result<Vec<byte>, string> {
+        return self.finish_debug_locals(rows, Vec::new());
+    }
+
+    /// Attach source rows and local variables with final function-relative ranges.
+    pub fn finish_debug_locals(Vec<Line> rows, Vec<Scope> scopes) -> Result<Vec<byte>, string> {
         let types = match self.debug {
             Some(pair) => pair,
             None => debug_types(self.target.machine)?,
         };
-        let sections = debug_sections(
+        let sections = build_locals(
             Some(types),
             self.target.instruction_bytes,
             self.unit.functions,
             rows,
+            scopes,
         )?;
         return Ok(
             Writer::assemble_with(

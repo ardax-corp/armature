@@ -2,6 +2,10 @@
 // is callable through Loaded, but both functions should have symbols.
 use armature::builtins::Native;
 use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
 use armature::image::Module;
 use armature::image::Plan;
 use armature::ir::Binary;
@@ -14,7 +18,7 @@ use armature::jit::Loaded;
 use armature::jit::host;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug;
-use armature::jit_debug::load_debug_lines;
+use armature::jit_debug::load_debug_locals;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -23,7 +27,7 @@ extern "jit_debug_host" {
     fn jit_test_checkpoint() -> int;
 }
 
-fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>), Error> {
+fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>, Vec<Scope>), Error> {
     let m = Module::unwind(cpu);
     let w = Width::I64;
     let outer = Function::new([w], w);
@@ -38,8 +42,22 @@ fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>), Error> {
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
     // Point each entry at the statement that builds that function.
     let path = "examples/jit_debug.coil";
-    let rows: Vec<Line> = [new Line(entry_id, 0, path, 29, 5), new Line(local_id, 0, path, 33, 5)];
-    return Ok((plan, distance, rows));
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 33, 5), new Line(local_id, 0, path, 37, 5)];
+    // At entry the argument and return address still occupy the ABI
+    // locations. Restrict the description to the entry PC, before any
+    // generated prologue can change them. These are DWARF register IDs.
+    let (step, input, saved) = match cpu {
+        Native::SystemV64 => (1, 5, Location::Relative(7, 0)), // RDI, [RSP]
+        Native::Aapcs64 => (4, 0, Location::Register(30)), // X0, LR
+        Native::Lp64d => (4, 10, Location::Register(1)), // A0, RA
+    };
+    let locals: Vec<Variable> = [
+        new Variable("incoming", Scalar::I64, Location::Register(input)),
+        new Variable("saved_pc", Scalar::U64, saved),
+        new Variable("offset_value", Scalar::I32, Location::Constant(-17)),
+    ];
+    let scopes: Vec<Scope> = [new Scope(local_id, 0, step, locals)];
+    return Ok((plan, distance, rows, scopes));
 }
 
 fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
@@ -54,7 +72,7 @@ fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
 }
 
 fn main() {
-    let (plan, distance, rows) = match build(host()?, page_size()?) {
+    let (plan, distance, rows, scopes) = match build(host()?, page_size()?) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);
@@ -62,9 +80,10 @@ fn main() {
     };
     let imports: HashMap<string, int> = HashMap::new();
     let names: Vec<string> = ["armature_test_entry"];
-    let a = load_debug_lines(plan, imports, names, rows)?;
+    let a = load_debug_locals(plan, imports, names, rows, scopes)?;
     let b = load_debug(plan, imports, names)?;
     check(a, distance, 6)?;
+    check(a, distance, 42)?;
     check(b, distance, 12)?;
     a.close()?;
     check(b, distance, 24)?;

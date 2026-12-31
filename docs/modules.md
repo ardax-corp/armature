@@ -520,6 +520,61 @@ return an error without changing the module. Calling `finish()` still
 produces a snapshot without source maps. For debugging Coil archives,
 see [source breakpoints](coil.md#debug-a-coil-archive).
 
+## Inspect local variables
+
+Call `finish_debug_locals(rows, scopes)?` on an ELF, Mach-O or AMD64
+COFF module. Use the same [source rows](#linux-source-maps) as
+`finish_debug`. For a target chosen at runtime, call
+`let writer = spec.open_locals(true)?;`, add definitions through
+`writer.object.code` or `writer.object.define`, then call
+`writer.finish_debug_locals(rows, scopes)?`. The Boolean controls unwind
+tables. Custom targets can supply `new LocalWriter(object, finish_debug_locals)`
+without changing their existing line or object callbacks.
+
+Import `Line`, `Scope`, `Variable`, `Scalar` and `Location` from
+`armature::dwarf` for all three formats. The caller supplies final machine
+locations after optimization, register allocation and branch layout.
+A value ID in a graph is insufficient to describe a register or a spill.
+
+1. Use the function ID from the writer and give it at least one source row.
+2. Create each value with `new Variable(name, kind, location)`. Names must
+   be nonempty and unique within a scope and contain no NUL. An inner
+   scope may shadow an outer name.
+3. Group values that share a lifetime in
+   `new Scope(id, start, end, variables)`. Offsets are function-relative
+   bytes. The start is inclusive and the end exclusive. Use instruction
+   boundaries within the function, including its length for the final end.
+   Fixed-width targets check alignment. Supply at least one variable.
+4. Sort by function ID and start, outer scopes first. Ranges can nest or
+   be disjoint. Combine identical ranges and split crossing lifetimes at
+   their boundaries. To describe a value that moves to a spill slot, use
+   adjacent ranges with the same name and different locations. Omit
+   ranges where its value is unavailable.
+
+| Location | Meaning |
+| --- | --- |
+| `Location::Register(reg)` | The value is in the named machine register. |
+| `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the scope when the stack pointer changes. |
+| `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
+
+Use `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
+Floating values require a register or memory location. Use **DWARF register
+numbers** even on Windows. For example, the first integer argument at
+function entry uses 5 for System V RDI, 2 for Windows RCX, 0 for AArch64
+X0 and 10 for RV64 a0. Windows translates these to CodeView registers.
+It accepts integer registers 0–15, XMM registers 17–32 for floats, and
+signed 32-bit displacements from general registers. For DWARF the encoder
+accepts register numbers 0–65535. The caller must choose a register that
+exists on the selected target and holds the declared value.
+
+The [ELF and Mach-O example](../examples/debug_locals.coil) describes
+`incoming` and `increment` for the first instruction and `result` at
+the return. Run `scripts/check-debug-locals.sh` on Linux x86-64 with GDB.
+The [Windows example](../examples/windows_locals.coil) shows a fifth
+argument on the stack and nested scopes. Run
+`scripts/check-windows-locals.sh` to inspect the CodeView records.
+The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
@@ -1245,8 +1300,8 @@ are stored without checksums. Armature does not read the source files.
 Pass `/debug:full` and `/pdb:app.pdb` to `lld-link` when linking the
 application. Keep the matching PDB with the executable for source
 breakpoints and backtraces. The records cover function names and
-source positions. Function types, locals and inline scopes are not
-yet emitted. See [the archive example](coil.md#debug-a-windows-archive).
+source positions. Add [local variables](#inspect-local-variables) with
+`finish_debug_locals`. Function types and inline scopes remain unsupported. See [the archive example](coil.md#debug-a-windows-archive).
 
 ### Windows x64 stack walking
 

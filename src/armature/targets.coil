@@ -8,6 +8,7 @@ use armature::ir::Width;
 use armature::ir::Error;
 use armature::graph::Graph;
 use armature::dwarf::Line;
+use armature::dwarf::Scope;
 use armature::elf::Module as Elf;
 use armature::coff::Module as Coff;
 use armature::macho::Module as Mach;
@@ -46,6 +47,13 @@ class ObjectWriter {
     pub data_with_pointers: fn(string, Vec<byte>, int, Vec<Pointer>) -> Result<int, Error>,
     pub zeroed: fn(string, int, int) -> Result<int, Error>,
     pub define_artifact: fn(string, Artifact) -> Result<int, Error>,
+}
+
+// A writer can support lines alone without providing variable locations.
+// Keep this extension independent of framing and the object format.
+class LocalWriter {
+    pub object: ObjectWriter,
+    pub finish_debug_locals: fn(Vec<Line>, Vec<Scope>) -> Result<Vec<byte>, string>,
 }
 
 // A separate extension keeps the ordinary object writer constructor stable.
@@ -302,6 +310,44 @@ impl TargetSpec {
             Destination::Linux(m) => Ok(object_from_elf(m)),
             Destination::Apple(m) => Ok(object_from_macho(m)),
             Destination::Windows(m) => Ok(object_from_coff(m)),
+        };
+    }
+
+    pub fn open_locals(bool tables) -> Result<LocalWriter, string> {
+        return match self.destination(tables)? {
+            Destination::Linux(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new LocalWriter(
+                        elf_object(m),
+                        fn (Vec<Line> rows, Vec<Scope> scopes) use (m) => m
+                            .writer
+                            .finish_debug_locals(rows, scopes),
+                    ),
+                )
+            },
+            Destination::Apple(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new LocalWriter(
+                        macho_object(m),
+                        fn (Vec<Line> rows, Vec<Scope> scopes) use (m) => m
+                            .writer
+                            .finish_debug_locals(rows, scopes),
+                    ),
+                )
+            },
+            Destination::Windows(writer) => {
+                let m = new Session(writer);
+                Ok(
+                    new LocalWriter(
+                        coff_object(m),
+                        fn (Vec<Line> rows, Vec<Scope> scopes) use (m) => m
+                            .writer
+                            .finish_debug_locals(rows, scopes),
+                    ),
+                )
+            },
         };
     }
 

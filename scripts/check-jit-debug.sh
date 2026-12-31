@@ -26,6 +26,19 @@ break jit_test_checkpoint
 run
 set $a = ((unsigned long *)&jit_test_addresses)[0]
 set $local_a = ((unsigned long *)&jit_test_addresses)[1]
+tbreak *$local_a
+continue
+echo BEGIN locals\n
+info locals
+echo END locals\n
+if incoming != 42 || offset_value != -17 || saved_pc <= $a || saved_pc >= $local_a
+    quit 1
+end
+stepi
+echo BEGIN past entry\n
+info locals
+echo END past entry\n
+continue
 continue
 set $b = ((unsigned long *)&jit_test_addresses)[0]
 set $local_b = ((unsigned long *)&jit_test_addresses)[1]
@@ -60,6 +73,11 @@ import re
 import sys
 
 log = Path(sys.argv[1]).read_text()
+entry = re.findall(r"BEGIN locals\n(.*?)END locals\n", log, re.S)
+past = re.findall(r"BEGIN past entry\n(.*?)END past entry\n", log, re.S)
+assert len(entry) == len(past) == 1, log
+for name in ("incoming", "saved_pc", "offset_value"):
+    assert name + " = " in entry[0] and name + " = " not in past[0], log
 groups = re.findall(r"BEGIN symbols\n(.*?)END symbols\n", log, re.S)
 assert len(groups) == 3 and "exited normally" in log, log
 live = ["armature_test_entry ", "armature_test_local "]
@@ -81,4 +99,4 @@ for stage, group in enumerate(lookups):
         else:
             assert line.startswith("No line number information"), line
 PYTHON
-echo "GDB JIT symbol and source line registration and removal passed"
+echo "GDB JIT symbols, source lines, scoped locals and removal passed"

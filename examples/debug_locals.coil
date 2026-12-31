@@ -1,0 +1,88 @@
+// A tiny leaf with two known instruction boundaries on every target.
+//   result = incoming + increment
+//   return result
+// Use scripts/check-debug-locals.sh to inspect each lifetime in GDB.
+use armature::Code;
+use armature::builtins::linux_elf;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::elf::Module as Elf;
+use armature::macho::Module as Mach;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    let code = Code::reserve(8);
+    let input = 0;
+    let output = 0;
+    if arch == "x86_64" || arch == "x86_64-macos" {
+        input = 5; // DWARF RDI, result in RAX
+        code.word(0x07478d48); // LEA RAX, [RDI + 7]
+        code.emit(0xc3);
+    } else if arch == "aarch64" || arch == "aarch64-macos" {
+        code.word(0x91001c00); // ADD X0, X0, #7
+        code.word(0xd65f03c0);
+    } else if arch == "riscv64" {
+        input = 10;
+        output = 10;
+        code.word(0x00750513); // ADDI A0, A0, 7
+        code.word(0x00008067);
+    } else {
+        raise "unsupported target";
+    }
+
+    let path = "examples/debug_locals.coil";
+    let rows: Vec<Line> = [new Line(0, 0, path, 2, 6), new Line(0, 4, path, 3, 6)];
+    let scopes: Vec<Scope> = [
+        new Scope(
+            0,
+            0,
+            4,
+            [
+                new Variable("incoming", Scalar::I64, Location::Register(input)),
+                new Variable("increment", Scalar::I64, Location::Constant(7)),
+            ],
+        ),
+        new Scope(
+            0,
+            4,
+            code.offset(),
+            [new Variable("result", Scalar::I64, Location::Register(output))],
+        ),
+    ];
+    if arch == "x86_64-macos" || arch == "aarch64-macos" {
+        let m = if arch == "x86_64-macos" {
+            Mach::x86_64()
+        } else {
+            Mach::arm64()
+        };
+        if m.define("_plus_seven", code.finish()).is_err() {
+            raise "cannot define Mach-O leaf";
+        }
+        return m.finish_debug_locals(rows, scopes);
+    }
+    let m = match Elf::with_target(linux_elf(arch)?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "cannot create ELF module";
+        },
+    };
+    if m.define("plus_seven", code.finish()).is_err() {
+        raise "cannot define ELF leaf";
+    }
+    return m.finish_debug_locals(rows, scopes);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "cannot write object";
+    }
+}
