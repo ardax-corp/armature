@@ -967,7 +967,10 @@ Byte swap, leading and trailing zero counts and population count return
 I128. `ARM_UMUL_HIGH` and `ARM_SMUL_HIGH` return bits 128 through 255
 of the full product. Emit `ARM_MUL` immediately before either operation
 on the same operands to share the [partial products](design.md#full-width-i128-multiplication).
-Floating-point conversions and `ARM_CHECKED` do not accept I128.
+With `ARM_FEATURE_SCALARS`, `ARM_SI_F32`, `ARM_UI_F32`, `ARM_SI_F64`
+and `ARM_UI_F64` also accept I128. Select the destination precision
+directly to [avoid double rounding](floating.md#converting-integers-to-floats).
+Float-to-I128 conversion and `ARM_CHECKED` on I128 remain unsupported.
 
 For 16-byte little-endian loads and stores, also set `ARM_FEATURE_MEMORY`
 in header word 3 and pass `ARM_ALLOW_MEMORY` in the host flags. Addresses

@@ -978,6 +978,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             }
             let source = widths[value];
             if source == Width::I128 {
+                if let Conversion::ToF32(_) = kind {
+                    return Ok(Width::F32);
+                }
+                if let Conversion::ToF64(_) = kind {
+                    return Ok(Width::F64);
+                }
                 if kind == Conversion::Truncate {
                     return Ok(Width::I32);
                 }

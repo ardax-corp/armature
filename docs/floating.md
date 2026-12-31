@@ -82,7 +82,7 @@ of scalar F64 instructions. Use the typed API directly for F32.
 ## Converting integers to floats
 
 Use `Conversion::ToF32` or `Conversion::ToF64` with `Extension::Signed` or
-`Extension::Unsigned` from `armature::ir`. Both accept I32 and I64. The
+`Extension::Unsigned` from `armature::ir`. Both accept I32, I64 and I128. The
 signedness tells Armature how to interpret the input bits. For example,
 the I32 value `0xffffffff` becomes −1.0 or 4294967295.0 in F64.
 
@@ -101,6 +101,29 @@ Choose the final precision directly. With round-to-nearest, converting
 the last bit, producing an exact halfway case that rounds down to 2⁶³.
 The `unsigned_singles` example exercises both cases under register pressure.
 To convert a Bool, use `Conversion::BoolToI32` first.
+
+For I128, use the same operations on a single ID. This example builds
+`float unsigned_single(uint64_t low, uint64_t high)` with a scalar
+interface that also works on Win64 when using that target's backend.
+
+```coil
+use armature::ir::{Conversion, Extension, Function, Node, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let f = Function::new([Width::I64, Width::I64], Width::F32);
+    let value = f.push(Node::Join(0, 1));
+    f.output = f.push(Node::Convert(Conversion::ToF32(Extension::Unsigned), value));
+    let code = generate(new SystemV(), f)?;
+}
+```
+
+With round-to-nearest, ties-to-even, `high = 2^36 + 2^12` and `low = 0`
+give exactly 2¹⁰⁰ as the rounded F32 result. Set `low = 1` and the result
+is the next larger F32. Converting the high and low words separately
+would lose that distinction. The [wide conversion](design.md#rounding-i128-to-floating-point)
+handles both cases without an external helper. The largest unsigned I128
+rounds to positive infinity in F32 and to 2¹²⁸ in F64.
 
 ## Converting floats to integers
 
@@ -245,9 +268,11 @@ and results, and the low 64 bits of callee-saved floating registers.
 
 For raw arithmetic checks, install the [test dependencies](differential.md)
 and run `scripts/check-encodings.sh`. The [floating-point runner](../testing/floating_check.py)
-executes 63,088 cases per target, including 19,200 comparisons, 4,800 bitcasts,
+executes 63,088 scalar cases per target, including 19,200 comparisons, 4,800 bitcasts,
 9,720 integer-to-float conversions, 10,144 float-to-integer conversions
-and 7,224 unary operations. It tests both operand orders using signed
+and 7,224 unary operations. A further 11,564 cases per target check
+signed and unsigned I128 conversions at both precisions, including
+the neighbors of ties and overflow. It tests both operand orders using signed
 zeros, infinities, NaNs, subnormals, maximum finite values and seeded random
 bit patterns. It compares all result bits at the requested precision except
 for NaNs produced by arithmetic or precision conversion, where any NaN is accepted.

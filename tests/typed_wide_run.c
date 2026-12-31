@@ -6,6 +6,11 @@ extern void wide_rotate(Word *, const Word *, Word);
 extern void wide_high(Word *, const Word *, const Word *);
 extern void wide_divmod(Word *, const Word *, const Word *);
 
+extern float s128_f32(Word, Word);
+extern float u128_f32(Word, Word);
+extern double s128_f64(Word, Word);
+extern double u128_f64(Word, Word);
+
 int main(void) {
     // High word of (hi:lo) * n + (1:~0).
     if (wide_madd(0, 0, 1) != 1 || wide_madd(1, 0, 1) != 2) return 1;
@@ -43,5 +48,15 @@ int main(void) {
     wide_high(out, x, y);
     if (out[0] != ~0ULL || out[1] != ~1ULL || out[2] || out[3] != 1 ||
         out[4] != ~0ULL || out[5] != ~0ULL) return 10;
+    // Values one unit past a tie must retain the low word's contribution.
+    Word tie = (1ULL << 36) + (1ULL << 12);
+    if (u128_f32(0, tie) != 0x1p100f || u128_f32(1, tie) != 0x1.000002p100f) return 11;
+    if (s128_f32(~0ULL, ~tie) != -0x1.000002p100f || s128_f32(0, 1ULL << 63) != -0x1p127f)
+        return 12;
+    if (s128_f64(~0ULL, ~0ULL) != -1.0 || s128_f64(0, 1ULL << 63) != -0x1p127) return 13;
+    tie = (1ULL << 63) + (1ULL << 10);
+    if (u128_f64(0, tie) != 0x1p127 || u128_f64(1, tie) != 0x1.0000000000001p127)
+        return 14;
+    if (!(u128_f32(~0ULL, ~0ULL) > 0x1.fffffep127f)) return 15;
     return 0;
 }

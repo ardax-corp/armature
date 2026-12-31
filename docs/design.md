@@ -1671,3 +1671,36 @@ and shared expansion using cases 32 and 33 of operation 43 in
 
 Run `scripts/check-encodings.sh` to compare emitted results with Python
 integers, including values around the 64-bit and 128-bit boundaries.
+
+## Rounding I128 to floating point
+
+The [wide integer expansion](../src/armature/wide_bits.coil) lowers
+`ToF32` and `ToF64` to an I64 conversion at the requested precision and
+a multiplication by an exact power of two. Both operations use existing
+scalar IR, so new targets can reuse the expansion.
+
+For unsigned input, let `k` be the bit length of the upper word. For
+signed input, use the bit length of bits 63 through 126 XORed with the
+replicated sign bit. In either case `k` is the minimum right shift that
+makes the input fit the corresponding 64-bit type. A zero shift keeps the
+low word intact. Otherwise, take the shifted word and set its low bit if
+any discarded bit was one. This is rounding to odd. It preserves whether
+the input was exactly halfway between two representable floats or on
+either side. Even a signed result retains more than the 53 bits of
+precision and two guard positions needed for binary64.
+
+Convert that word at the final precision and multiply by 2ᵏ, constructed
+from exponent bits. Scaling only changes the exponent except at the F32
+overflow boundary. The original sign is present during rounding, including
+for the smallest signed I128. The tests use round-to-nearest, ties-to-even.
+
+The [encoding fixture](../testing/encode.coil) takes two I64 words
+and returns one float. Operation 49 generated these sizes in bytes,
+including the return. Run `scripts/check-encodings.sh` for bit comparisons
+against the independent [integer reference](../testing/floating_check.py).
+
+| Target | Unsigned to F32 | Signed to F32 | Unsigned to F64 | Signed to F64 |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 172 | 165 | 172 | 165 |
+| AArch64 | 104 | 124 | 104 | 124 |
+| RV64 | 124 | 144 | 120 | 140 |

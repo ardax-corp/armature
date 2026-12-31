@@ -53,7 +53,7 @@ def integer_bits(value, width, out, signed):
     q, remainder = divmod(value, step)
     if 2 * remainder > step or (2 * remainder == step and q & 1):
         q += 1
-    return bits(q * step, out)
+    return bits(float(q * step), out)
 
 
 def saturated(value, width, signed):
@@ -110,6 +110,61 @@ def check_rv_precision(code, w, op):
         name = ("fadd", "fsub", "fmul", "fdiv")[op] + (".s" if w == 32 else ".d")
     move = "fmv.s" if w == 32 else "fmv.d"
     assert ops == [name, "ret"] or (op != 4 and ops == [name, move, "ret"]), (w, op, ops, code.hex())
+
+
+def wide_values(width):
+    mask = (1 << 128) - 1
+    precision = 24 if width == 32 else 53
+    # Cover every normalization distance and both tie parities. The
+    # last midpoint at F32 is the threshold for positive infinity.
+    for exponent in range(128):
+        base = 1 << exponent
+        offsets = [0]
+        if exponent >= precision:
+            half = 1 << (exponent - precision)
+            offsets += [half, 3 * half, base - half]
+        for offset in offsets:
+            for delta in (-1, 0, 1):
+                value = base + offset + delta
+                yield value & mask
+                yield -value & mask
+    rng = random.Random(128 + width)
+    for _ in range(512):
+        yield rng.getrandbits(128)
+
+
+def check_wide(arch, cpu, args, result, link, pc, sp):
+    cpu.mem_map(BASE + 0x8000, 4096)
+    cases = list(product((32, 64), (0, 1)))
+    with tempfile.TemporaryDirectory(dir="target") as tmp:
+        path = Path(tmp) / "wide-float"
+        path.write_bytes(b"".join(struct.pack("<5Bq", 49, width, signed, 0, 0, 0)
+                                  for width, signed in cases))
+        data = subprocess.check_output(["target/test-encode", arch, path])
+    pos = runs = 0
+    for i, (width, signed) in enumerate(cases):
+        length = int.from_bytes(data[pos:pos + 2], "little")
+        assert 0 < length <= 512, (arch, width, signed, length)
+        start = BASE + 0x8000 + 512 * i
+        cpu.mem_write(start, data[pos + 2:pos + 2 + length])
+        pos += 2 + length
+        for value in wide_values(width):
+            cpu.reg_write(args[0], value & ((1 << 64) - 1))
+            cpu.reg_write(args[1], value >> 64)
+            if link is None:
+                cpu.reg_write(sp, STACK - 8)
+                cpu.mem_write(STACK - 8, struct.pack("<Q", STOP))
+            else:
+                cpu.reg_write(sp, STACK)
+                cpu.reg_write(link, STOP)
+            cpu.emu_start(start, STOP, count=1024)
+            assert cpu.reg_read(pc) == STOP and cpu.reg_read(sp) == STACK
+            expected = integer_bits(value, 128, width, signed)
+            actual = cpu.reg_read(result) & ((1 << width) - 1)
+            assert actual == expected, (arch, width, signed, hex(value), hex(actual), hex(expected))
+            runs += 1
+    assert pos == len(data)
+    print(arch, runs, "I128 to float conversions passed")
 
 
 def check(arch):
@@ -221,6 +276,7 @@ def check(arch):
             runs += 1
     assert pos == len(data)
     print(arch, runs, "floating-point executions passed")
+    check_wide(arch, cpu, gp_args, reg, link, pc, sp)
 
 
 if __name__ == "__main__":

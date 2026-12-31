@@ -48,7 +48,8 @@ order of analysis, correctness checks and allocator changes.
   all three targets, including stacked arguments and callbacks.
 - **[Floating point](docs/floating.md).** F32 and F64 support arithmetic,
   square root, sign operations, bit-pattern constants, bitcasts, precision
-  changes, integer-to-float and saturating float-to-integer conversions,
+  changes, [I32, I64 and I128 to float](docs/floating.md#converting-integers-to-floats)
+  and saturating float-to-I32 and float-to-I64 conversions,
   memory, spills and mixed scalar calls in functions and graphs. Comparisons
   return Bool and can drive [branches and loops](docs/blocks.md#floating-point-branches).
   The standalone and direct Coil adapters bind [floating power and remainder](docs/coil.md#floating-power-and-remainder)

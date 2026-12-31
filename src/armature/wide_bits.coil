@@ -1,6 +1,7 @@
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
+use armature::ir::FloatOp;
 use armature::ir::Unary;
 use armature::ir::Conversion;
 use armature::ir::Extension;
@@ -76,6 +77,62 @@ fn select_word(Block out, int mask, int a, int b) -> int {
     let diff = out.push(Node::Apply(Binary::Xor, a, b));
     let change = out.push(Node::Apply(Binary::And, diff, mask));
     return out.push(Node::Apply(Binary::Xor, a, change));
+}
+
+// Keep at least 63 significant bits, jamming discarded bits into bit
+// zero. Both float formats round exactly once in the I64 conversion.
+// The final power-of-two scale is exact except for F32 overflow.
+fn to_float(Block out, int lo, int hi, Extension sign, bool single) -> int {
+    let excess = hi;
+    if sign == Extension::Signed {
+        // Count bits above bit 62 that differ from the sign. This also
+        // detects a low word whose sign disagrees with the high word.
+        let top = imm(out, Binary::Shl, hi, 1);
+        let edge = imm(out, Binary::ShrU, lo, 63);
+        let joined = out.push(Node::Apply(Binary::Or, top, edge));
+        let mask = imm(out, Binary::ShrS, hi, 63);
+        excess = out.push(Node::Apply(Binary::Xor, joined, mask));
+    }
+    let zeros = out.push(Node::Unary(Unary::Clz, excess));
+    let zero = out.push(Node::Const(Width::I64, 0));
+    // For zeros in 0..63, take the upper word of (hi:lo << zeros).
+    // Splitting the right shift handles a distance of 64.
+    let top = out.push(Node::Apply(Binary::Shl, hi, zeros));
+    let inverse = imm(out, Binary::Xor, zeros, -1);
+    let cross = crossing(out, Binary::ShrU, lo, inverse, -1);
+    let prefix = out.push(Node::Apply(Binary::Or, top, cross));
+    let tail = out.push(Node::Apply(Binary::Shl, lo, zeros));
+    let lost = out.push(Node::Apply(Binary::Ne, tail, zero));
+    let sticky = out.push(Node::Convert(Conversion::ZeroExtend, lost));
+    let odd = out.push(Node::Apply(Binary::Or, prefix, sticky));
+    // CLZ(0) = 64. Use the complete low word unchanged in that case.
+    let fits = imm(out, Binary::ShrU, zeros, 6);
+    let mask = out.push(Node::Apply(Binary::Sub, zero, fits));
+    let word = select_word(out, mask, odd, lo);
+    let bias = if single {
+        127
+    } else {
+        1023
+    };
+    let base = out.push(Node::Const(Width::I64, bias + 64));
+    let exponent = out.push(Node::Apply(Binary::Sub, base, zeros));
+    let fraction = if single {
+        23
+    } else {
+        52
+    };
+    let bits = imm(out, Binary::Shl, exponent, fraction);
+    if single {
+        bits = out.push(Node::Convert(Conversion::Truncate, bits));
+    }
+    let scale = out.push(Node::Convert(Conversion::Bitcast, bits));
+    let kind = if single {
+        Conversion::ToF32(sign)
+    } else {
+        Conversion::ToF64(sign)
+    };
+    let value = out.push(Node::Convert(kind, word));
+    return out.push(Node::Float(FloatOp::Mul, value, scale));
 }
 
 // Treat the word receiving fill bits as the first word in either direction.

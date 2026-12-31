@@ -231,12 +231,16 @@ static int64_t slots[] = {
 
 // These scalar boundaries also work on Win64.
 static int64_t wide[] = {
-    ARM_I128_HEADER(5, 0),
+    ARM_I128_HEADER(9, 0),
     ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_I64, 2, ARM_I32, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
     ARM_VOID, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_F32, 2, ARM_I64, ARM_I64,
+    ARM_F32, 2, ARM_I64, ARM_I64,
+    ARM_F64, 2, ARM_I64, ARM_I64,
+    ARM_F64, 2, ARM_I64, ARM_I64,
     2, 5, ARM_JOIN128, 0, 1, ARM_ZEXT128, 2, ARM_MUL, 3, 4,
           ARM_WIDE_CONST, -1, 1, ARM_ADD, 5, 6, ARM_JUMP, 1, 1, 7,
        1, ARM_I128, 1, ARM_WORD128, 0, 1, ARM_RETURN, 1,
@@ -250,6 +254,10 @@ static int64_t wide[] = {
     1, 8, ARM_LOAD, ARM_I128, 1, 0, ARM_LOAD, ARM_I128, 2, 0,
           ARM_MUL, 3, 4, ARM_UMUL_HIGH, 4, 3, ARM_SMUL_HIGH, 3, 4,
           ARM_STORE, 0, 0, 5, ARM_STORE, 0, 16, 6, ARM_STORE, 0, 32, 7, ARM_RETURN_VOID,
+    1, 2, ARM_JOIN128, 0, 1, ARM_SI_F32, 2, ARM_RETURN, 3,
+    1, 2, ARM_JOIN128, 0, 1, ARM_UI_F32, 2, ARM_RETURN, 3,
+    1, 2, ARM_JOIN128, 0, 1, ARM_SI_F64, 2, ARM_RETURN, 3,
+    1, 2, ARM_JOIN128, 0, 1, ARM_UI_F64, 2, ARM_RETURN, 3,
 };
 
 // A scalar before the wide argument distinguishes AAPCS64 from Apple arm64.
@@ -1125,7 +1133,8 @@ int main(int argc, char **argv) {
         h = armature_compile_typed_v1(argv[1], division_symbols, division, COUNT(division), flags);
     } else if (!strcmp(argv[3], "wide")) {
         wide[3] |= ARM_FEATURE_MEMORY;
-        h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod,wide_high",
+        h = armature_compile_typed_v1(argv[1], "wide_madd,wide_extend,wide_rotate,wide_divmod,wide_high,"
+                                      "s128_f32,u128_f32,s128_f64,u128_f64",
                                       wide, COUNT(wide), flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "wideabi")) {
         h = armature_compile_typed_v1(argv[1], "wide_wrap,wide_relay,host_wide",

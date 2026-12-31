@@ -125,6 +125,27 @@ test("adjacent I128 products share partial products only for matching inputs") {
     }
 }
 
+test("I128 conversion lowers to scalar operations at the requested precision") {
+    for sign in [Extension::Signed, Extension::Unsigned] {
+        for w in [Width::F32, Width::F64] {
+            let f = Function::new([Width::I64, Width::I64], w);
+            let x = f.push(Node::Join(0, 1));
+            let kind = if w == Width::F32 {
+                Conversion::ToF32(sign)
+            } else {
+                Conversion::ToF64(sign)
+            };
+            f.output = f.push(Node::Convert(kind, x));
+            let lowered = expand_function(f, verify(f)?)?;
+            let widths = verify(lowered)?;
+            assert!(!has_wide(widths));
+            for width in widths {
+                assert!(width == Width::I32 || width == Width::I64 || width == w);
+            }
+        }
+    }
+}
+
 test("wide extension rejects nonintegers and shifts require matching counts") {
     let w = Width::I128;
     let f = Function::new([Width::F64, Width::I64], w);

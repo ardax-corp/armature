@@ -23,6 +23,7 @@ use armature::ir::is_comparison;
 use armature::ir::is_shift;
 use armature::ir::is_high_product;
 use armature::wide_bits::extend;
+use armature::wide_bits::to_float;
 use armature::wide_bits::shift;
 use armature::wide_bits::unary;
 use armature::graph::Block;
@@ -202,6 +203,16 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
     let w = widths[lo.len()];
     if let Node::Convert(Conversion::Extend128(sign), v) = node {
         return extend(out, sign, lo[v], widths[v]);
+    }
+    if let Node::Convert(Conversion::ToF32(sign), v) = node {
+        if hi[v] >= 0 {
+            return (to_float(out, lo[v], hi[v], sign, true), -1);
+        }
+    }
+    if let Node::Convert(Conversion::ToF64(sign), v) = node {
+        if hi[v] >= 0 {
+            return (to_float(out, lo[v], hi[v], sign, false), -1);
+        }
     }
     if let Node::Convert(Conversion::ToBool, v) = node {
         if hi[v] >= 0 {
