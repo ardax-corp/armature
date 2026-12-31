@@ -22,6 +22,12 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             if [[ ${1:-} != --cross ]]; then continue; fi
             "$arch-linux-gnu-gcc" -static "${flags[@]}"
             "qemu-$arch" "$work/run" ;;
+        riscv64+v)
+            if [[ ${1:-} != --cross || $group != vector_* ]]; then continue; fi
+            riscv64-linux-gnu-gcc -static "${flags[@]}"
+            for bits in 128 256 512; do
+                qemu-riscv64 -cpu "rv64,v=true,vlen=$bits,vext_spec=v1.0" "$work/run"
+            done ;;
         *)
             if [[ $arch == *-* && -n ${ARMATURE_GRAPH_FIXTURES:-} ]]; then
                 mkdir -p "$ARMATURE_GRAPH_FIXTURES"

@@ -1,0 +1,139 @@
+use armature::fold::fold_constants;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::Function;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::ir::vector_width;
+use armature::ir::verify;
+use armature::vector::as_i128;
+use armature::vector::scalarize;
+use armature::vector_lower::expand_function;
+use armature::wide::expand_function as lower_values;
+use tests::assert;
+
+// All routes must finish in ordinary scalar IR, including first-class
+// vectors lowered to word pairs and kernels already embedded in a block.
+fn check_map(Kernel k) {
+    let word = Width::I64;
+    let w = vector_width(k.shape);
+    let f = Function::new([word, word, word], word);
+    let a = f.push(Node::Load(w, 1));
+    let b = f.push(Node::Load(w, 2));
+    let z = f.push(Node::Map(k, [a, b]));
+    let _ = f.push(Node::Store(0, z));
+    f.output = 0;
+    let lowered = lower_values(f, verify(f)?)?;
+    let out = expand_function(lowered)?;
+    let _ = verify(out)?;
+    for node in out.nodes {
+        if let Node::Vector(_, _) = node {
+            raise armature::ir::Error::BadBody;
+        }
+    }
+    let _ = verify(as_i128(k)?)?;
+}
+
+fn check_mask(Function f, int expected) {
+    let out = fold_constants(f);
+    let low = false;
+    let high = false;
+    for node in out.nodes {
+        if let Node::Store(0, a) = node {
+            assert!(out.nodes[a - out.params.len()] == Node::Const(Width::I64, expected));
+            low = true;
+        }
+        if let Node::StoreAt(0, 8, a) = node {
+            assert!(out.nodes[a - out.params.len()] == Node::Const(Width::I64, 0));
+            high = true;
+        }
+    }
+    assert!(low && high);
+}
+
+test("narrow comparisons discard carries and preserve signed and unsigned ordering") {
+    for shape in [Shape::I8x16, Shape::I16x8] {
+        let n = lanes(shape);
+        let top = 1 << (128 / n - 1);
+        // Doubling a positive lane overflows to a negative number or zero.
+        for (op, expected) in [(Binary::LtS, 0x5555), (Binary::GtU, 0x5555), (Binary::Eq, 0xaaaa)] {
+            let k = Kernel::new(shape, 2);
+            let doubled = k.push(Step::Apply(Binary::Add, 0, 0));
+            let cmp = k.push(Step::Apply(op, doubled, 1));
+            k.output = k.push(Step::Mask(cmp));
+            check_map(k)?;
+            let f = scalarize(k)?;
+            let _ = verify(f)?;
+            for i in 0..n {
+                let x = if i % 2 == 0 {
+                    top / 2
+                } else {
+                    top
+                };
+                f.nodes[i] = Node::Const(Width::I32, x);
+                f.nodes[n + i] = Node::Const(Width::I32, 0);
+            }
+            check_mask(f, expected & ((1 << n) - 1))?;
+        }
+    }
+}
+
+test("I64 comparison word fast path yields full masks and accepts further integer operations") {
+    let k = Kernel::new(Shape::I64x2, 2);
+    let cmp = k.push(Step::Apply(Binary::LtS, 0, 1));
+    k.output = k.push(Step::Apply(Binary::And, cmp, 0));
+    check_map(k)?;
+    let f = as_i128(k)?;
+    let out = Function::new(Vec::new(), Width::I128);
+    let _ = out.push(Node::WideConst(-1234, 2345));
+    let _ = out.push(Node::WideConst(0, 0));
+    for node in f.nodes {
+        let _ = out.push(node);
+    }
+    out.output = f.output;
+    let _ = verify(out)?;
+    let folded = fold_constants(out);
+    assert!(folded.nodes[out.output] == Node::WideConst(-1234, 0));
+}
+
+test("floating masks use raw sign bits and bitcast full comparison masks") {
+    for shape in [Shape::F32x4, Shape::F64x2] {
+        let n = lanes(shape);
+        let k = Kernel::new(shape, 2);
+        let cmp = k.push(Step::CompareFloat(FloatCmp::Unordered, 0, 1));
+        k.output = k.push(Step::Mask(cmp));
+        check_map(k)?;
+        let f = scalarize(k)?;
+        let _ = verify(f)?;
+        let count = 0;
+        for id in 0..f.nodes.len() {
+            if let Node::CompareFloat(FloatCmp::Unordered, _, _) = f.nodes[id] {
+                // Isolate predicate widening and sign extraction from IEEE comparison.
+                f.nodes[id] = Node::Const(Width::Bool, count % 2);
+                count += 1;
+            }
+        }
+        assert!(count == n);
+        check_mask(f, 10 & ((1 << n) - 1))?;
+
+        let raw = Kernel::new(shape, 1);
+        raw.output = raw.push(Step::Mask(0));
+        let bits = scalarize(raw)?;
+        let _ = verify(bits)?;
+        if n == 2 {
+            bits.nodes[0] = Node::Const(Width::F64, -9223372036854775807 - 1);
+            bits.nodes[1] = Node::Const(Width::F64, 0x7ff8000000000001);
+            check_mask(bits, 1)?;
+        } else {
+            bits.nodes[0] = Node::Const(Width::F32, 0);
+            bits.nodes[1] = Node::Const(Width::F32, 0x80000000);
+            bits.nodes[2] = Node::Const(Width::F32, 0xffc00001);
+            bits.nodes[3] = Node::Const(Width::F32, 0x7fc00001);
+            check_mask(bits, 6)?;
+        }
+    }
+}

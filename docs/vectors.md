@@ -33,7 +33,7 @@ are invalid. A kernel has one shape throughout.
 | `Shape::F64x2` | 2 | `double` |
 
 For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`,
-`Xor` or [per-lane shifts](#per-lane-integer-shifts). Arithmetic wraps
+`Xor`, [comparisons](#comparisons-and-lane-masks) or [per-lane shifts](#per-lane-integer-shifts). Arithmetic wraps
 independently in each lane. For example,
 `Step::Apply(Binary::Mul, 0, 1)` on `Shape::I16x8` keeps the low 16 bits
 of each of eight products. Signed and unsigned inputs give the same low bits.
@@ -66,6 +66,73 @@ one vector. Element `i` of the result is element `order[i]` of the source.
 Supply exactly one index per lane. Repeated indices are allowed and
 indices start at zero. Lane zero occupies the lowest memory address.
 Permutations copy bits, including the sign of zero and NaN payloads.
+
+### Comparisons and lane masks
+
+Use `Step::Apply` with `Binary::Eq`, `Ne`, `LtS`, `LeS`, `GtS`, `GeS`,
+`LtU`, `LeU`, `GtU` or `GeU` on integer lanes. The suffix selects signed
+or unsigned order at the lane width. For floating-point lanes use
+`Step::CompareFloat(predicate, a, b)` with `FloatCmp::Eq`, `Ne`, `Lt`,
+`Le`, `Gt`, `Ge`, `Ordered` or `Unordered`. When either input is NaN
+only `Ne` and `Unordered` are true. Positive and negative zero compare equal.
+
+Each true lane contains all one bits. A false lane contains zero bits.
+Combine integer comparisons with `And`, `Or` and `Xor`. A true floating
+lane has a NaN bit pattern, so extract the mask before doing arithmetic.
+
+To return packed bits from a kernel, set `k.output = k.push(Step::Mask(id))`.
+This step must be the result and cannot feed another step. It extracts
+the high bit of each lane, even for raw data such as negative zero. Lane
+zero contributes bit zero. For example, matches in lanes 0 and 7 produce
+129. The destination is still **16 bytes**. The low I32 holds the bits
+and all unused bits are zero.
+
+For scalar users, `vector_search::mask(sink, k, inputs)?` accepts an
+ordinary kernel **without** a terminal mask. It appends a private 16-byte
+slot, a masked copy of the kernel and an I32 load to a function, block
+or SSA builder. Supply one address ID per input. Use `any(sink, bits)`
+for I32 zero or one, or `Node::Unary(Unary::Ctz, bits)` for the first
+matching index. A zero mask gives 32 for I32 trailing zeros.
+
+This example builds an object containing two C-callable functions.
+`uint32_t any_equal(const void *a, const void *b)` requires 16 readable
+bytes at each pointer and tests corresponding positions.
+`uint64_t find_byte(const void *p, uint64_t length, uint32_t needle)`
+searches for the low byte of the needle. It returns the first matching
+index or the length on a miss. The graph checks that 16 bytes remain
+before each packed read and scans the tail one byte at a time. A length
+of zero reads nothing.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Error, Binary, Kernel, Shape, Step, Width};
+use armature::targets::open_target;
+use armature::vector_search::{any, find_byte, mask};
+
+fn main() {
+    let module = match open_target("x86_64", true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let k = Kernel::new(Shape::I8x16, 2);
+    k.output = k.push(Step::Apply(Binary::Eq, 0, 1));
+    let b = Block::new([Width::I64, Width::I64]);
+    let bits = mask(b, k, [0, 1])?;
+    b.exit = Exit::Return(any(b, bits));
+    let _ = module.graph("any_equal", new Graph([b], Width::I32))?;
+    let _ = module.graph("find_byte", find_byte())?;
+    let object = module.finish()?;
+}
+```
+
+SSE2 uses `pcmpeqb` and `pmovmskb` for byte equality and extraction.
+NEON uses `cmeq` and combines sign bits in progressively wider lanes.
+RVV can pack a comparison predicate directly. Scalar expansion implements
+the same bit order on baseline RV64 and when registers are scarce.
+See [the guard-page test](../tests/vector_search.c) and
+[the comparison matrix](../tests/vector_compare.c).
 
 ### Per-lane integer shifts
 
@@ -576,8 +643,8 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic and logic, per-lane shifts, 32- and 64-bit permutations | 5 |
-| `Native::Aapcs64` | NEON arithmetic, logic, per-lane shifts and all permutations | 7 |
+| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts, 32- and 64-bit permutations | 5 |
+| `Native::Aapcs64` | NEON arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
 For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass

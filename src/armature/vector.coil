@@ -3,6 +3,8 @@
 use armature::ir::Error;
 use armature::ir::Binary;
 use armature::ir::is_shift;
+use armature::ir::is_comparison;
+use armature::ir::Conversion;
 use armature::records::Sink;
 use armature::ir::Extension;
 use armature::ir::Function;
@@ -24,6 +26,62 @@ fn generate<T: VectorBackend>(T backend, Kernel k) -> Result<Vec<byte>, Error> {
 fn scalarize(Kernel k) -> Result<Function, Error> {
     let last = verify(k)?;
     return Ok(expand(k, last));
+}
+
+// Scalar comparisons produce zero or one. Negation in I32 also gives
+// the correct low bits for narrow lanes, even before a later operation.
+fn comparison_bits<T: Sink>(T sink, int predicate, int zero, bool wide) -> int {
+    let bits = sink.append_node(Node::Apply(Binary::Sub, zero, predicate));
+    if wide {
+        return sink.append_node(Node::Convert(Conversion::SignExtend, bits));
+    }
+    return bits;
+}
+
+// Mask terminates a verified kernel. Test sign bits, including those of
+// negative zero and NaNs, without a floating-point comparison.
+fn finish_mask(Function f, Vec<int> ids, int start, int n, Width w) -> Function {
+    let wide = n == 2;
+    let zero = f.push(
+        Node::Const(
+            if wide {
+                Width::I64
+            } else {
+                Width::I32
+            },
+            0,
+        ),
+    );
+    let pad = -1;
+    if n > 4 {
+        pad = f.push(Node::Const(Width::I32, 32 - 128 / n));
+    }
+    let bits = -1;
+    for i in 0..n {
+        let x = ids[start + i];
+        if w == Width::F32 || w == Width::F64 {
+            x = f.push(Node::Convert(Conversion::Bitcast, x));
+        } else if pad >= 0 {
+            x = f.push(Node::Apply(Binary::Shl, x, pad));
+        }
+        let sign = f.push(Node::Apply(Binary::LtS, x, zero));
+        if i == 0 {
+            bits = sign;
+        } else {
+            let shift = f.push(Node::Const(Width::I32, i));
+            let bit = f.push(Node::Apply(Binary::Shl, sign, shift));
+            bits = f.push(Node::Apply(Binary::Or, bits, bit));
+        }
+    }
+    let low = f.push(Node::Convert(Conversion::ZeroExtend, bits));
+    let high = zero;
+    if !wide {
+        high = f.push(Node::Const(Width::I64, 0));
+    }
+    let _ = f.push(Node::Store(0, low));
+    let _ = f.push(Node::StoreAt(0, 8, high));
+    f.output = 0;
+    return f;
 }
 
 fn expand(Kernel k, Vec<int> last) -> Function {
@@ -48,6 +106,7 @@ fn expand(Kernel k, Vec<int> last) -> Function {
     // Share the two shift literals across every narrow lane and step.
     let mask = -1;
     let pad = -1;
+    let zero = -1;
     let id = 0;
     while id < last.len() {
         if last[id] >= 0 {
@@ -82,11 +141,42 @@ fn expand(Kernel k, Vec<int> last) -> Function {
                                     y = f.push(Node::Apply(Binary::Add, y, pad));
                                 }
                             }
-                            f.push(Node::Apply(op, x, y))
+                            if is_comparison(op) {
+                                if stride < 4 {
+                                    // Discard carries above the lane and preserve
+                                    // both signed and unsigned ordering.
+                                    if pad < 0 {
+                                        pad = f.push(Node::Const(Width::I32, 32 - stride * 8));
+                                    }
+                                    x = f.push(Node::Apply(Binary::Shl, x, pad));
+                                    y = f.push(Node::Apply(Binary::Shl, y, pad));
+                                }
+                                if zero < 0 {
+                                    zero = f.push(Node::Const(Width::I32, 0));
+                                }
+                                let predicate = f.push(Node::Apply(op, x, y));
+                                comparison_bits(f, predicate, zero, stride == 8)
+                            } else {
+                                f.push(Node::Apply(op, x, y))
+                            }
                         },
                         Step::Float(op, a, b) => f.push(
                             Node::Float(op, ids[a * n + i], ids[b * n + i]),
                         ),
+                        Step::CompareFloat(op, a, b) => {
+                            if zero < 0 {
+                                zero = f.push(Node::Const(Width::I32, 0));
+                            }
+                            let cmp = f.push(
+                                Node::CompareFloat(op, ids[a * n + i], ids[b * n + i]),
+                            );
+                            let predicate = f.push(Node::Convert(Conversion::BoolToI32, cmp));
+                            let bits = comparison_bits(f, predicate, zero, stride == 8);
+                            f.push(Node::Convert(Conversion::Bitcast, bits))
+                        },
+                        Step::Mask(a) => {
+                            return finish_mask(f, ids, a * n, n, w);
+                        },
                         Step::Permute(a, order) => ids[a * n + order[i]],
                     };
                 }
@@ -142,6 +232,11 @@ fn integer_body(Kernel k, Vec<int> last) -> Function {
 // Each output half must be computable from whole input words. Narrow
 // arithmetic would leak carries across lanes, even within a single word.
 fn word_steps(Kernel k, Vec<int> last) -> bool {
+    if k.output >= k.inputs {
+        if let Step::Mask(_) = k.steps[k.output - k.inputs] {
+            return false;
+        }
+    }
     if k.shape == Shape::I64x2 {
         return true;
     }
@@ -151,6 +246,12 @@ fn word_steps(Kernel k, Vec<int> last) -> bool {
             continue;
         }
         match k.steps[i] {
+            Step::CompareFloat(_, _, _) => {
+                return false;
+            },
+            Step::Mask(_) => {
+                return false;
+            },
             Step::Float(_, _, _) => {
                 return false;
             },
@@ -191,6 +292,7 @@ fn append_words<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> in
 // decides whether a join is needed.
 fn run_word_steps<T: Sink>(T sink, Kernel k, Vec<int> ids, Vec<int> last) -> (int, int) {
     let half = lanes(k.shape) / 2;
+    let zero = -1;
     for id in k.inputs..last.len() {
         if last[id] < 0 {
             continue;
@@ -199,15 +301,24 @@ fn run_word_steps<T: Sink>(T sink, Kernel k, Vec<int> ids, Vec<int> last) -> (in
             let at = id * 2 + part;
             match k.steps[id - k.inputs] {
                 Step::Apply(op, a, b) => {
-                    ids[at] = sink.append_node(
+                    let value = sink.append_node(
                         Node::Apply(op, ids[2 * a + part], ids[2 * b + part]),
                     );
+                    if is_comparison(op) {
+                        if zero < 0 {
+                            zero = sink.append_node(Node::Const(Width::I32, 0));
+                        }
+                        value = comparison_bits(sink, value, zero, true);
+                    }
+                    ids[at] = value;
                 },
                 Step::Permute(a, order) => {
                     ids[at] = ids[2 * a + order[part * half] / half];
                 },
                 // Excluded by word_steps.
                 Step::Float(_, _, _) => {},
+                Step::CompareFloat(_, _, _) => {},
+                Step::Mask(_) => {},
             }
         }
     }

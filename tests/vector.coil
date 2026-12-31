@@ -88,7 +88,7 @@ test("vector checks reject malformed operands even in dead steps") {
         Step::Permute(0, [0, 1, 2, -1]),
         Step::Apply(Binary::Add, 0, 1),
         Step::Apply(Binary::Add, -1, 0),
-        Step::Apply(Binary::Eq, 0, 0),
+        Step::Apply(Binary::DivU, 0, 0),
     ] {
         let f = Kernel::new(Shape::I32x4, 1);
         f.output = 0;

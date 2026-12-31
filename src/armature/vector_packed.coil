@@ -1,4 +1,7 @@
 use armature::Code;
+use armature::ir::FloatCmp;
+use armature::ir::is_comparison;
+use armature::vector_mask::emit_mask;
 use armature::ir::Binary;
 use armature::ir::is_shift;
 use armature::ir::FloatOp;
@@ -33,6 +36,16 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
     }
     for i in 0..k.steps.len() {
         if let Step::Apply(op, _, _) = k.steps[i] {
+            if x86 && is_comparison(op) {
+                if let Some(uses) = last {
+                    if uses[k.inputs + i] < 0 {
+                        continue;
+                    }
+                }
+                let count = compare_scratch(k.shape, op);
+                free &= ~(((1 << count) - 1) << scratch);
+                continue;
+            }
             let packed_shift = x86 && is_shift(op);
             let missing_product = op == Binary::Mul && k.shape != Shape::I16x8;
             if !packed_shift && !missing_product {
@@ -143,7 +156,7 @@ fn allocate(
         let a = -1;
         let b = -1;
         if id >= k.inputs {
-            let (left, right) = operands(k.steps[id - k.inputs]);
+            let (left, right) = sources(restrict_shuffles, k.steps[id - k.inputs]);
             a = left;
             b = right;
         }
@@ -222,13 +235,22 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
         if dst < 0 {
             continue;
         }
-        let (a, b) = operands(k.steps[id - k.inputs]);
+        let (a, b) = sources(x86, k.steps[id - k.inputs]);
         match k.steps[id - k.inputs] {
             Step::Apply(op, _, _) => {
                 if x86 {
                     sse(code, k.shape, op, dst, regs[a], regs[b], scratch);
                 } else {
                     neon(code, k.shape, op, dst, regs[a], regs[b]);
+                }
+            },
+            Step::Mask(_) => emit_mask(code, x86, k.shape, dst, regs[a], scratch),
+            Step::CompareFloat(op, _, _) => {
+                let double = k.shape == Shape::F64x2;
+                if x86 {
+                    sse_compare_float(code, double, op, dst, regs[a], regs[b]);
+                } else {
+                    neon_compare_float(code, double, op, dst, regs[a], regs[b]);
                 }
             },
             Step::Float(op, _, _) => {
@@ -530,9 +552,201 @@ fn sse_narrow_shift(Code code, Shape shape, Binary op, int dst, int b, int scrat
     }
 }
 
+// SSE2 compares overwrite their first source. Reverse the operands
+// during allocation as well as emission so a dying source can be reused.
+fn sources(bool x86, Step step) -> (int, int) {
+    if x86 {
+        if let Step::CompareFloat(op, a, b) = step {
+            if op == FloatCmp::Gt || op == FloatCmp::Ge {
+                return (b, a);
+            }
+        }
+        if let Step::Apply(op, a, b) = step {
+            if op == Binary::LtS || op == Binary::LtU || op == Binary::GeS || op == Binary::GeU {
+                return (b, a);
+            }
+        }
+    }
+    return operands(step);
+}
+
+fn unsigned_order(Binary op) -> bool {
+    return op == Binary::LtU || op == Binary::GtU || op == Binary::LeU || op == Binary::GeU;
+}
+
+fn invert_order(Binary op) -> bool {
+    return op == Binary::LeU || op == Binary::GeU || op == Binary::LeS || op == Binary::GeS;
+}
+
+fn compare_scratch(Shape shape, Binary op) -> int {
+    if op == Binary::Eq || op == Binary::Ne {
+        return if shape == Shape::I64x2 || op == Binary::Ne {
+            1
+        } else {
+            0
+        };
+    }
+    if shape == Shape::I64x2 || unsigned_order(op) {
+        return 2;
+    }
+    return if invert_order(op) {
+        1
+    } else {
+        0
+    };
+}
+
+// Compute a > b without SSE4.2. Equal signs use the sign of b-a.
+// Opposite signs use b's sign for signed order and a's for unsigned.
+// Broadcast each high dword's sign across the two halves of its lane.
+fn sse_gt64(Code code, bool unsigned, int a, int b, int tmp) {
+    let same = tmp + 1;
+    rr(code, 0x6f, tmp, b);
+    rr(code, 0xfb, tmp, a); // PSUBQ
+    rr(code, 0x6f, same, a);
+    rr(code, 0xef, same, b);
+    rr(code, 0xdf, same, tmp); // ~(a ^ b) & (b - a)
+    if unsigned {
+        rr(code, 0x6f, tmp, b);
+        rr(code, 0xdf, tmp, a);
+    } else {
+        rr(code, 0x6f, tmp, a);
+        rr(code, 0xdf, tmp, b);
+    }
+    rr(code, 0xeb, same, tmp);
+    rr(code, 0x72, 4, same); // PSRAD
+    code.emit(31);
+    rr(code, 0x70, a, same); // PSHUFD
+    code.emit(0xf5);
+}
+
+fn sse_compare(Code code, Shape shape, Binary op, int dst, int b, int tmp) {
+    let lane = size(shape);
+    if op == Binary::Eq || op == Binary::Ne {
+        if lane == 3 {
+            rr(code, 0x76, dst, b); // PCMPEQD
+            rr(code, 0x70, tmp, dst);
+            code.emit(0xb1); // swap adjacent dwords
+            rr(code, 0xdb, dst, tmp);
+        } else {
+            rr(code, 0x74 + lane, dst, b);
+        }
+    } else if lane == 3 {
+        sse_gt64(code, unsigned_order(op), dst, b, tmp);
+    } else {
+        if unsigned_order(op) {
+            // Flip both sign bits before PCMPGT. PACKSSWB saturates
+            // each signed 0x8000 word to a byte of 0x80.
+            rr(code, 0x76, tmp, tmp);
+            if lane == 2 {
+                rr(code, 0x72, 6, tmp);
+                code.emit(31);
+            } else {
+                rr(code, 0x71, 6, tmp);
+                code.emit(15);
+                if lane == 0 {
+                    rr(code, 0x63, tmp, tmp);
+                }
+            }
+            rr(code, 0x6f, tmp + 1, b);
+            rr(code, 0xef, tmp + 1, tmp);
+            rr(code, 0xef, dst, tmp);
+            b = tmp + 1;
+        }
+        rr(code, 0x64 + lane, dst, b);
+    }
+    if op == Binary::Ne || invert_order(op) {
+        rr(code, 0x76, tmp, tmp);
+        rr(code, 0xef, dst, tmp);
+    }
+}
+
+fn neon_compare(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    let opcode = match op {
+        Binary::Eq => 0x6e208c00,
+        Binary::Ne => 0x6e208c00,
+        Binary::GtS => 0x4e203400,
+        Binary::LtS => 0x4e203400,
+        Binary::GtU => 0x6e203400,
+        Binary::LtU => 0x6e203400,
+        Binary::GeS => 0x4e203c00,
+        Binary::LeS => 0x4e203c00,
+        default => 0x6e203c00,
+    };
+    if op == Binary::LtS || op == Binary::LtU || op == Binary::LeS || op == Binary::LeU {
+        let tmp = a;
+        a = b;
+        b = tmp;
+    }
+    code.word(opcode | (size(shape) << 22) | (b << 16) | (a << 5) | dst);
+    if op == Binary::Ne {
+        code.word(0x6e205800 | (dst << 5) | dst);
+    }
+}
+
+fn sse_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b) {
+    if dst != a {
+        rr(code, 0x6f, dst, a);
+    }
+    let predicate = match op {
+        FloatCmp::Eq => 0,
+        FloatCmp::Ne => 4,
+        FloatCmp::Lt => 1,
+        FloatCmp::Le => 2,
+        FloatCmp::Gt => 1,
+        FloatCmp::Ge => 2,
+        FloatCmp::Ordered => 7,
+        FloatCmp::Unordered => 3,
+    };
+    prefix(code, if double {
+        0x66
+    } else {
+        0
+    }, dst, b);
+    code.emit(0xc2);
+    code.emit(0xc0 | ((dst & 7) << 3) | (b & 7));
+    code.emit(predicate);
+}
+
+fn neon_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b) {
+    let precision = if double {
+        1 << 22
+    } else {
+        0
+    };
+    if op == FloatCmp::Ordered || op == FloatCmp::Unordered {
+        // A self-comparison is true exactly for non-NaN lanes.
+        let eq = 0x4e20e400 | precision;
+        code.word(eq | (a << 16) | (a << 5) | 31);
+        code.word(eq | (b << 16) | (b << 5) | dst);
+        code.word(0x4e3f1c00 | (dst << 5) | dst);
+    } else {
+        let opcode = match op {
+            FloatCmp::Eq => 0x4e20e400,
+            FloatCmp::Ne => 0x4e20e400,
+            FloatCmp::Gt => 0x6ea0e400,
+            FloatCmp::Lt => 0x6ea0e400,
+            default => 0x6e20e400,
+        };
+        if op == FloatCmp::Lt || op == FloatCmp::Le {
+            let tmp = a;
+            a = b;
+            b = tmp;
+        }
+        code.word(opcode | precision | (b << 16) | (a << 5) | dst);
+    }
+    if op == FloatCmp::Ne || op == FloatCmp::Unordered {
+        code.word(0x6e205800 | (dst << 5) | dst);
+    }
+}
+
 fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
     if dst != a {
         rr(code, 0x6f, dst, a);
+    }
+    if is_comparison(op) {
+        sse_compare(code, shape, op, dst, b, scratch);
+        return;
     }
     if is_shift(op) {
         if shape == Shape::I64x2 {
@@ -578,6 +792,10 @@ fn shuffle(Code code, int dst, int src, Vec<int> order) {
 }
 
 fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
+    if is_comparison(op) {
+        neon_compare(code, shape, op, dst, a, b);
+        return;
+    }
     if op == Binary::Mul && shape == Shape::I64x2 {
         // Sum adjacent 32-bit cross products and add the widened
         // low-half product. Both narrow reads precede the final sum.

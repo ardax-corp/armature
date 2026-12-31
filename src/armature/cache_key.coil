@@ -24,7 +24,7 @@ use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
 // record format has its own independent revision.
-const CODEGEN_VERSION = 5;
+const CODEGEN_VERSION = 6;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
@@ -232,6 +232,16 @@ fn step(Code out, Step v) {
             out.emit(fp_tag(op));
             number(out, a);
             number(out, b);
+        },
+        Step::CompareFloat(op, a, b) => {
+            out.emit(3);
+            out.emit(cmp_tag(op));
+            number(out, a);
+            number(out, b);
+        },
+        Step::Mask(a) => {
+            out.emit(4);
+            number(out, a);
         },
         Step::Permute(a, order) => {
             out.emit(2);

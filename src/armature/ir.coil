@@ -374,6 +374,9 @@ enum Step {
     Apply(Binary, int, int),
     Float(FloatOp, int, int),
     Permute(int, Vec<int>),
+    CompareFloat(FloatCmp, int, int),
+    // Terminal extraction. Low bit i holds the sign of lane i.
+    Mask(int),
 }
 
 class Kernel {
@@ -409,6 +412,8 @@ fn vector_operands(Step step) -> (int, int) {
         Step::Apply(_, a, b) => (a, b),
         Step::Float(_, a, b) => (a, b),
         Step::Permute(a, _) => (a, -1),
+        Step::CompareFloat(_, a, b) => (a, b),
+        Step::Mask(a) => (a, -1),
     };
 }
 
@@ -437,7 +442,25 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
         if a < 0 || a >= id {
             raise Error::InvalidOperand(id, a);
         }
+        if id > k.output && (a == k.output || b == k.output) && k.output >= k.inputs {
+            if let Step::Mask(_) = k.steps[k.output - k.inputs] {
+                raise Error::Unsupported("mask must be terminal");
+            }
+        }
         match step {
+            Step::Mask(_) => {
+                if id != k.output || last[id] != count {
+                    raise Error::Unsupported("mask must be the kernel result");
+                }
+            },
+            Step::CompareFloat(_, _, _) => {
+                if !floating {
+                    raise Error::MixedWidths(id);
+                }
+                if b < 0 || b >= id {
+                    raise Error::InvalidOperand(id, b);
+                }
+            },
             Step::Float(_, _, _) => {
                 if !floating {
                     raise Error::MixedWidths(id);
@@ -453,7 +476,8 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
                 if b < 0 || b >= id {
                     raise Error::InvalidOperand(id, b);
                 }
-                if op != Binary::Add &&
+                if !is_comparison(op) &&
+                   op != Binary::Add &&
                    op != Binary::Sub &&
                    op != Binary::Mul &&
                    op != Binary::And &&

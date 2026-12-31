@@ -1,0 +1,74 @@
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::Kernel;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::verify_kernel;
+use armature::vector_search::any;
+use armature::vector_search::find_byte;
+use armature::vector_search::mask;
+use armature::x64::SystemV;
+use armature::a64::Aapcs;
+use tests::assert;
+
+test("comparison and terminal mask validation covers dead steps") {
+    let eq = Step::CompareFloat(FloatCmp::Eq, 0, 1);
+    let s = Shape::I8x16;
+    assert!(verify_kernel(new Kernel(s, 2, [eq], 0)).is_err());
+    assert!(verify_kernel(new Kernel(Shape::F32x4, 1, [eq], 0)).is_err());
+    assert!(verify_kernel(new Kernel(s, 1, [Step::Mask(1)], 1)).is_err());
+    assert!(verify_kernel(new Kernel(s, 1, [Step::Mask(0)], 0)).is_err());
+    let use_mask = Step::Apply(Binary::And, 1, 0);
+    assert!(verify_kernel(new Kernel(s, 1, [Step::Mask(0), use_mask], 1)).is_err());
+    assert!(verify_kernel(new Kernel(s, 1, [Step::Mask(0), use_mask], 2)).is_err());
+}
+
+test("mask builder preserves source kernel and checks before mutating the block") {
+    let k = Kernel::new(Shape::I8x16, 2);
+    k.output = k.push(Step::Apply(Binary::Eq, 0, 1));
+    let b = Block::new([Width::I64, Width::I64]);
+    assert!(mask(b, k, [0]).is_err());
+    assert!(b.nodes.len() == 0);
+    let bits = mask(b, k, [0, 1])?;
+    assert!(k.steps.len() == 1 && k.output == 2);
+    b.exit = Exit::Return(any(b, bits));
+    assert!(verify_graph(new Graph([b], Width::I32)).is_ok());
+}
+
+fn opcode(Vec<byte> bytes, int op) -> bool {
+    for i in 1..bytes.len() {
+        if bytes[i - 1] as int == 0x0f && bytes[i] as int == op {
+            return true;
+        }
+    }
+    return false;
+}
+
+test("byte search uses packed equality and mask extraction") {
+    let g = find_byte();
+    let x = generate_graph(new SystemV(), g)?;
+    assert!(opcode(x, 0x74));
+    assert!(opcode(x, 0xd7));
+    let a = generate_graph(new Aapcs(), g)?;
+    // CMEQ Vd.16B,Vn.16B,Vm.16B and USHR Vd.16B,Vn.16B,#7.
+    let eq = false;
+    let shift = false;
+    for i in 0..(a.len() / 4) {
+        let p = i * 4;
+        if (a[p + 3] as int) == 0x6e &&
+           ((a[p + 2] as int) & 0xe0) == 0x20 &&
+           ((a[p + 1] as int) & 0xfc) == 0x8c {
+            eq = true;
+        }
+        if (a[p + 3] as int) == 0x6f && (a[p + 2] as int) == 9 && ((a[p + 1] as int) & 0xfc) == 4 {
+            shift = true;
+        }
+    }
+    assert!(eq && shift);
+}

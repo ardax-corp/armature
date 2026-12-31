@@ -1,0 +1,121 @@
+// Scalar consumers of packed comparison results. The vector ABI stays
+// uniform, including when the target expands the kernel into scalar IR.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Kernel;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::verify_kernel;
+use armature::records::Sink;
+
+/// Return an I32 with bit i set for each negative sign bit in the result.
+/// Inputs are pointer IDs. Validate before appending anything to the sink.
+fn mask<T: Sink>(T sink, Kernel k, Vec<int> inputs) -> Result<int, Error> {
+    if inputs.len() != k.inputs {
+        raise Error::CallArity(-1, k.inputs, inputs.len());
+    }
+    let _ = verify_kernel(k)?;
+    let steps: Vec<Step> = Vec::with_capacity(k.steps.len() + 1);
+    for step in k.steps {
+        steps.push(step);
+    }
+    let packed = new Kernel(k.shape, k.inputs, steps, k.output);
+    if k.output >= k.inputs {
+        if let Step::Mask(_) = k.steps[k.output - k.inputs] {
+            raise Error::Unsupported("result already masked");
+        }
+    }
+    packed.output = packed.push(Step::Mask(k.output));
+    let args: Vec<int> = [sink.append_node(Node::AlignedSlot(16, 16))];
+    for id in inputs {
+        args.push(id);
+    }
+    let ptr = sink.append_node(Node::Vector(packed, args));
+    return Ok(sink.append_node(Node::Load(Width::I32, ptr)));
+}
+
+/// Return I32 zero or one. The same mask can also feed Unary::Ctz.
+fn any<T: Sink>(T sink, int bits) -> int {
+    let zero = sink.append_node(Node::Const(Width::I32, 0));
+    return sink.append_node(Node::Apply(Binary::Ne, bits, zero));
+}
+
+/// uint64_t find_byte(const void *p, uint64_t length, uint32_t needle)
+/// Returns length if absent. Only the low byte of needle participates.
+fn find_byte() -> Graph {
+    let w = Width::I64;
+    let i = Width::I32;
+    let entry = Block::new([w, w, i]);
+    let byte_mask = entry.push(Node::Const(i, 255));
+    let needle = entry.push(Node::Apply(Binary::And, 2, byte_mask));
+    let limit = entry.push(Node::Const(w, 16));
+    let full = entry.push(Node::Apply(Binary::GeU, 1, limit));
+    entry.exit = Exit::Branch(full, new Edge(1, [0, 1, needle]), new Edge(4, [0, 1, needle, 1]));
+
+    // Build the repeated byte once, outside the loop.
+    let setup = Block::new([w, w, i]);
+    let wide = setup.push(Node::Convert(Conversion::ZeroExtend, 2));
+    let ones = setup.push(Node::Const(w, 0x0101010101010101));
+    let bytes = setup.push(Node::Apply(Binary::Mul, wide, ones));
+    let pattern = setup.push(Node::AlignedSlot(16, 16));
+    let _ = setup.push(Node::Store(pattern, bytes));
+    let _ = setup.push(Node::StoreAt(pattern, 8, bytes));
+    let dest = setup.push(Node::AlignedSlot(16, 16));
+    setup.exit = Exit::Jump(new Edge(2, [0, 1, pattern, dest, 1]));
+
+    // Only enter with at least 16 readable bytes. Keep both slots live.
+    let state: Vec<Width> = [w, w, w, w, w];
+    let batch = Block::new(state);
+    let k = Kernel::new(Shape::I8x16, 2);
+    let matches = k.push(Step::Apply(Binary::Eq, 0, 1));
+    k.output = k.push(Step::Mask(matches));
+    let result = batch.push(Node::Vector(k, [3, 0, 2]));
+    let bits = batch.push(Node::Load(i, result));
+    batch.exit = Exit::Branch(bits, new Edge(7, [1, 4, bits]), new Edge(3, [0, 1, 2, 3, 4]));
+
+    let advance = Block::new(state);
+    let stride = advance.push(Node::Const(w, 16));
+    let next = advance.push(Node::Apply(Binary::Add, 0, stride));
+    let left = advance.push(Node::Apply(Binary::Sub, 1, stride));
+    let again = advance.push(Node::Apply(Binary::GeU, left, stride));
+    advance.exit = Exit::Branch(
+        again,
+        new Edge(2, [next, left, 2, 3, 4]),
+        new Edge(8, [next, left, 2, 4]),
+    );
+
+    let finish = Block::new([w, w, w, w]);
+    let value = finish.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, i, 2));
+    finish.exit = Exit::Jump(new Edge(4, [0, 1, value, 3]));
+    let tail_args: Vec<Width> = [w, w, i, w];
+    let tail = Block::new(tail_args);
+    let zero = tail.push(Node::Const(w, 0));
+    let more = tail.push(Node::Apply(Binary::Ne, 1, zero));
+    tail.exit = Exit::Branch(more, new Edge(5, [0, 1, 2, 3]), new Edge(6, [1, 3]));
+    let one = Block::new(tail_args);
+    let actual = one.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, i, 0));
+    let step = one.push(Node::Const(w, 1));
+    let p = one.push(Node::Apply(Binary::Add, 0, step));
+    let n = one.push(Node::Apply(Binary::Sub, 1, step));
+    let equal = one.push(Node::Apply(Binary::Eq, actual, 2));
+    one.exit = Exit::Branch(equal, new Edge(6, [1, 3]), new Edge(4, [p, n, 2, 3]));
+
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::Sub, 1, 0)));
+    let hit = Block::new([w, w, i]);
+    let count = hit.push(Node::Unary(Unary::Ctz, 2));
+    let lane = hit.push(Node::Convert(Conversion::ZeroExtend, count));
+    let offset = hit.push(Node::Apply(Binary::Sub, 1, 0));
+    hit.exit = Exit::Return(hit.push(Node::Apply(Binary::Add, offset, lane)));
+    return new Graph([entry, setup, batch, advance, tail, one, done, hit, finish], w);
+}

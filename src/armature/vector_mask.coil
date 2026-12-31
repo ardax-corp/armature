@@ -1,0 +1,84 @@
+// A terminal mask is returned as a zero-padded 128-bit value. No other
+// kernel values survive this step, even when the argument is an ABI input.
+use armature::Code;
+use armature::ir::Shape;
+use armature::ir::lanes;
+
+fn reg_op(Code code, int prefix, bool wide, int op, int reg, int rm) {
+    if prefix != 0 {
+        code.emit(prefix);
+    }
+    let rex = 0x40 | ((reg >> 3) << 2) | (rm >> 3);
+    if wide {
+        rex |= 8;
+    }
+    if rex != 0x40 {
+        code.emit(rex);
+    }
+    code.emit(0x0f);
+    code.emit(op);
+    code.emit(0xc0 | ((reg & 7) << 3) | (rm & 7));
+}
+
+fn sse_mask(Code code, int n, int dst, int src, int pair) {
+    // R11 can be a live scalar or even the result address. Save it in
+    // the other volatile vector scratch before crossing register banks.
+    let save = if pair == src {
+        pair + 1
+    } else {
+        pair
+    };
+    reg_op(code, 0x66, true, 0x6e, save, 11);
+    if n == 8 {
+        // Sign-saturating pack preserves each word sign. Keep one copy.
+        reg_op(code, 0x66, false, 0x63, src, src);
+        reg_op(code, 0x66, false, 0x73, 3, src);
+        code.emit(8);
+    }
+    if n >= 8 {
+        reg_op(code, 0x66, false, 0xd7, 11, src);
+    } else {
+        // MOVMSKPS and MOVMSKPD also operate on raw integer lanes.
+        reg_op(
+            code,
+            if n == 2 {
+                0x66
+            } else {
+                0
+            },
+            false,
+            0x50,
+            11,
+            src,
+        );
+    }
+    reg_op(code, 0x66, false, 0x6e, dst, 11);
+    reg_op(code, 0x66, true, 0x7e, save, 11);
+}
+
+fn neon_mask(Code code, int n, int dst, int src) {
+    // USHR isolates each sign. USRA pairs successive groups in the low
+    // bits of each wider lane, up to one group per 64-bit half.
+    let width = 128 / n;
+    code.word(0x6f000400 | ((width + 1) << 16) | (src << 5) | dst);
+    let both = (dst << 5) | dst;
+    let bits = 1;
+    while width < 64 {
+        code.word(0x6f001400 | ((3 * width + bits) << 16) | both);
+        width *= 2;
+        bits *= 2;
+    }
+    // EXT, SLI. Isolate the n result bits and clear the upper half.
+    code.word(0x6e00401f | (dst << 16) | (dst << 5));
+    code.word(0x7f4057e0 | (bits << 16) | dst);
+    code.word(0x5f005400 | ((128 - n) << 16) | both);
+    code.word(0x7f000400 | ((64 + n) << 16) | both);
+}
+
+fn emit_mask(Code code, bool x86, Shape shape, int dst, int src, int pair) {
+    if x86 {
+        sse_mask(code, lanes(shape), dst, src, pair);
+    } else {
+        neon_mask(code, lanes(shape), dst, src);
+    }
+}

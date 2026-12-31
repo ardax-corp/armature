@@ -1,0 +1,109 @@
+use armature::Code;
+use armature::builtins::Native;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::vector::generate;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::verify;
+use armature::vector_native::ByValue;
+use armature::vector_native::Linux;
+use armature::vector_native::Mode;
+use armature::vector_packed::schedule;
+use armature::vector_packed::win_inline;
+use tests::assert;
+
+fn words(Vec<int> ops) -> Vec<byte> {
+    let c = Code::reserve(4 * ops.len());
+    for op in ops {
+        c.word(op);
+    }
+    return c.finish();
+}
+
+test("byte equality uses one packed comparison even with only the shared bank") {
+    let k = Kernel::new(Shape::I8x16, 2);
+    k.output = k.push(Step::Apply(Binary::Eq, 0, 1));
+    let xmm: Vec<byte> = [0x66, 0x0f, 0x74, 0xc1, 0xc3];
+    assert!(generate(new ByValue(Native::SystemV64), k)? == xmm);
+    assert!(generate(new ByValue(Native::Aapcs64), k)? == words([0x6e218c00, 0xd65f03c0]));
+    assert!(win_inline(k, true));
+    assert!(schedule(true, k, verify(k)?, true).is_some());
+}
+
+test("SSE2 allocates the reversed operand for greater-than without clobbering the left input") {
+    let k = Kernel::new(Shape::F32x4, 2);
+    k.output = k.push(Step::CompareFloat(FloatCmp::Gt, 0, 1));
+    let xmm: Vec<byte> = [0x0f, 0xc2, 0xc8, 1, 0x66, 0x0f, 0x6f, 0xc1, 0xc3];
+    assert!(generate(new ByValue(Native::SystemV64), k)? == xmm);
+    let last = verify(k)?;
+    let regs = schedule(true, k, last, true) ?? Vec::new();
+    assert!(regs.len() == 3 && regs[2] == regs[1] && regs[0] != regs[2]);
+    assert!(generate(new ByValue(Native::Aapcs64), k)? == words([0x6ea1e400, 0xd65f03c0]));
+}
+
+test("NEON ordered and unordered compare both inputs with themselves") {
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::CompareFloat(FloatCmp::Unordered, 0, 1));
+    let want = words([0x4e60e41f, 0x4e61e420, 0x4e3f1c00, 0x6e205800, 0xd65f03c0]);
+    assert!(generate(new ByValue(Native::Aapcs64), k)? == want);
+    k.steps[0] = Step::CompareFloat(FloatCmp::Ordered, 0, 1);
+    let xmm: Vec<byte> = [0x66, 0x0f, 0xc2, 0xc1, 7, 0xc3];
+    assert!(generate(new ByValue(Native::SystemV64), k)? == xmm);
+}
+
+test("SSE2 reserves comparison scratch only for live steps and falls back when shared") {
+    let k = Kernel::new(Shape::I64x2, 2);
+    k.output = k.push(Step::Apply(Binary::GeU, 0, 1));
+    let last = verify(k)?;
+    assert!(schedule(true, k, last, true).is_none());
+    assert!(!win_inline(k, true) && win_inline(k, false));
+    assert!(schedule(false, k, last, true).is_some());
+    k.output = k.push(Step::Apply(Binary::And, 0, 1));
+    assert!(win_inline(k, true));
+    assert!(schedule(true, k, verify(k)?, true).is_some());
+}
+
+test("all comparisons fit both packed backends for each scalar width") {
+    for arch in [Native::SystemV64, Native::Aapcs64] {
+        let target = new Linux(arch, Mode::RequireSimd);
+        for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+            for op in [
+                Binary::Eq,
+                Binary::Ne,
+                Binary::LtU,
+                Binary::GtU,
+                Binary::LeU,
+                Binary::GeU,
+                Binary::LtS,
+                Binary::GtS,
+                Binary::LeS,
+                Binary::GeS,
+            ] {
+                let k = Kernel::new(shape, 2);
+                let predicate = k.push(Step::Apply(op, 0, 1));
+                k.output = k.push(Step::Apply(Binary::And, 0, predicate));
+                let bytes = generate(target, k)?;
+                assert!(bytes.len() > 0);
+            }
+        }
+        for shape in [Shape::F32x4, Shape::F64x2] {
+            for op in [
+                FloatCmp::Eq,
+                FloatCmp::Ne,
+                FloatCmp::Lt,
+                FloatCmp::Gt,
+                FloatCmp::Le,
+                FloatCmp::Ge,
+                FloatCmp::Ordered,
+                FloatCmp::Unordered,
+            ] {
+                let k = Kernel::new(shape, 2);
+                k.output = k.push(Step::CompareFloat(op, 0, 1));
+                let bytes = generate(target, k)?;
+                assert!(bytes.len() > 0);
+            }
+        }
+    }
+}

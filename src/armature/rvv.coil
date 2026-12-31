@@ -1,8 +1,10 @@
 // RVV 1.0, VLEN >= 128. Set VL to exactly one 16-byte kernel, even on
-// machines with wider registers. All operands use LMUL=1 and no mask.
+// machines with wider registers. All operands use LMUL=1. Only comparisons use v0.
 use armature::Code;
 use armature::ir::Binary;
 use armature::ir::FloatOp;
+use armature::ir::FloatCmp;
+use armature::ir::is_comparison;
 use armature::ir::Kernel;
 use armature::ir::Step;
 use armature::ir::lanes;
@@ -12,20 +14,109 @@ use armature::stack::reload;
 use armature::vector_packed::schedule_mask;
 use armature::vector_packed::size;
 
-// v0 is reserved for masking, v30 and v31 for permutations. Vector
+// v0 is reserved for masking, v30 and v31 for scratch. Vector
 // registers are independent of scalar floating-point registers.
 const AVAILABLE = 0x3ffffffe;
 
 fn supports(Kernel k, bool shared_fp) -> bool {
+    for step in k.steps {
+        if let Step::Apply(op, _, _) = step {
+            if integer_op(op) == 0 {
+                return false;
+            }
+        }
+    }
     if k.inputs + k.steps.len() <= 29 {
         return true;
     }
-    let last = verify_kernel(k).unwrap_or(Vec::new());
-    return schedule_mask(k, last, AVAILABLE, false).is_some();
+    if let Ok(last) = verify_kernel(k) {
+        return schedule_mask(k, last, AVAILABLE, false).is_some();
+    }
+    return false;
 }
 
 fn vv(Code code, int op, int dst, int a, int b) {
     code.word(op | (a << 20) | (b << 15) | (dst << 7));
+}
+
+fn integer_op(Binary op) -> int {
+    return match op {
+        Binary::Add => 0x02000057,
+        Binary::Sub => 0x0a000057,
+        Binary::Mul => 0x96002057,
+        Binary::Shl => 0x96000057,
+        Binary::ShrU => 0xa2000057,
+        Binary::ShrS => 0xa6000057,
+        Binary::And => 0x26000057,
+        Binary::Or => 0x2a000057,
+        Binary::Xor => 0x2e000057,
+        Binary::Eq => 0x62000057,
+        Binary::Ne => 0x66000057,
+        Binary::LtS => 0x6e000057,
+        Binary::LtU => 0x6a000057,
+        Binary::LeS => 0x76000057,
+        Binary::LeU => 0x72000057,
+        Binary::GtS => 0x6e000057,
+        Binary::GtU => 0x6a000057,
+        Binary::GeS => 0x76000057,
+        Binary::GeU => 0x72000057,
+        default => 0,
+    };
+}
+
+fn float_predicate(Code code, FloatCmp op, int a, int b) {
+    match op {
+        FloatCmp::Eq => vv(code, 0x62001057, 0, a, b), // vmfeq.vv
+        FloatCmp::Ne => vv(code, 0x72001057, 0, a, b), // vmfne.vv
+        FloatCmp::Lt => vv(code, 0x6e001057, 0, a, b), // vmflt.vv
+        FloatCmp::Le => vv(code, 0x66001057, 0, a, b), // vmfle.vv
+        FloatCmp::Gt => vv(code, 0x6e001057, 0, b, a),
+        FloatCmp::Ge => vv(code, 0x66001057, 0, b, a),
+        FloatCmp::Ordered => {
+            vv(code, 0x62001057, 0, a, a);
+            if a != b {
+                vv(code, 0x62001057, 30, b, b);
+                code.word(0x660f2057); // vmand.mm v0, v0, v30
+            }
+        },
+        FloatCmp::Unordered => {
+            if a == b {
+                vv(code, 0x72001057, 0, a, a);
+            } else {
+                vv(code, 0x62001057, 0, a, a);
+                vv(code, 0x62001057, 30, b, b);
+                code.word(0x760f2057); // vmnand.mm v0, v0, v30
+            }
+        },
+    }
+}
+
+// Materialize a true lane as all ones, including for a floating mask.
+// Both inputs have been read before the scheduler reuses a source.
+fn expand_predicate(Code code, int dst) {
+    vv(code, 0x5e003057, dst, 0, 0); // vmv.v.i
+    vv(code, 0x5c003057, dst, dst, 31); // vmerge.vim vd, vd, -1, v0
+}
+
+// v0 contains one bit per lane. A mask destination's tail is unspecified,
+// so discard it before inserting the bits into an otherwise zero vector.
+// For byte lanes, read all 16 bits together, then restore e8 for the store.
+fn pack_predicate(Code code, int dst, int n) {
+    // t6 is unavailable to allocation even in a spill-free leaf. Finish
+    // consuming it before reloading a possibly spilled output address.
+    let temp = 31;
+    if n == 16 {
+        code.word(0xcc847057); // vsetivli zero, 8, e16, m1, ta, ma
+    }
+    code.word(0x42002057 | (temp << 7)); // vmv.x.s t6, v0
+    if n < 16 {
+        code.word(0x7013 | (temp << 7) | (temp << 15) | (((1 << n) - 1) << 20));
+    }
+    vv(code, 0x5e003057, 30, 0, 0);
+    vv(code, 0x3a006057, dst, 30, temp); // vslide1up.vx
+    if n == 16 {
+        code.word(0xcc087057); // vsetivli zero, 16, e8, m1, ta, ma
+    }
 }
 
 // Gather cannot overwrite its source. Use v31 in that case, and
@@ -84,6 +175,15 @@ fn emit_region(Code code, Machine m, Kernel k, Vec<int> args, Vec<int> homes, in
         (sew + 4) << 12
     };
     code.word(0xcc007057 | (sew << 23) | (lanes(k.shape) << 15)); // vsetivli zero, n, e*, m1, ta, ma
+    // A terminal mask is the only live use of its source. Forward a
+    // comparison predicate directly instead of expanding and testing it.
+    let packed = -1;
+    if k.output >= k.inputs {
+        if let Step::Mask(a) = k.steps[k.output - k.inputs] {
+            packed = a;
+        }
+    }
+    let ready = false;
     let id = 0;
     while id < regs.len() {
         let dst = regs[id];
@@ -94,18 +194,36 @@ fn emit_region(Code code, Machine m, Kernel k, Vec<int> args, Vec<int> homes, in
             } else {
                 match k.steps[id - k.inputs] {
                     Step::Apply(op, a, b) => {
-                        let opcode = match op {
-                            Binary::Add => 0x02000057,
-                            Binary::Sub => 0x0a000057,
-                            Binary::Mul => 0x96002057,
-                            Binary::Shl => 0x96000057,
-                            Binary::ShrU => 0xa2000057,
-                            Binary::ShrS => 0xa6000057,
-                            Binary::And => 0x26000057,
-                            Binary::Or => 0x2a000057,
-                            default => 0x2e000057,
-                        };
-                        vv(code, opcode, dst, regs[a], regs[b]);
+                        let opcode = integer_op(op);
+                        if is_comparison(op) {
+                            if op == Binary::GtS ||
+                               op == Binary::GtU ||
+                               op == Binary::GeS ||
+                               op == Binary::GeU {
+                                vv(code, opcode, 0, regs[b], regs[a]);
+                            } else {
+                                vv(code, opcode, 0, regs[a], regs[b]);
+                            }
+                            ready = id == packed;
+                            if !ready {
+                                expand_predicate(code, dst);
+                            }
+                        } else {
+                            vv(code, opcode, dst, regs[a], regs[b]);
+                        }
+                    },
+                    Step::CompareFloat(op, a, b) => {
+                        float_predicate(code, op, regs[a], regs[b]);
+                        ready = id == packed;
+                        if !ready {
+                            expand_predicate(code, dst);
+                        }
+                    },
+                    Step::Mask(a) => {
+                        if !ready {
+                            vv(code, 0x6e004057, 0, regs[a], 0); // vmslt.vx v0, vs, zero
+                        }
+                        pack_predicate(code, dst, lanes(k.shape));
                     },
                     Step::Float(op, a, b) => {
                         let opcode = match op {

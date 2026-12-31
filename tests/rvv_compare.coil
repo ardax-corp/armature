@@ -1,0 +1,135 @@
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::Kernel;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::generate;
+use armature::rv64::Rv64;
+use armature::rvv::supports;
+use tests::assert;
+
+fn instructions(Kernel k) -> Result<Vec<int>, Error> {
+    let f = Function::new(k.signature(), Width::I64);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    let bytes = generate(Rv64::with_v(), f)?;
+    let words: Vec<int> = Vec::new();
+    for i in 0..(bytes.len() / 4) {
+        let word = 0;
+        for j in 0..4 {
+            word |= (bytes[4 * i + j] as int) << (8 * j);
+        }
+        words.push(word);
+    }
+    return Ok(words);
+}
+
+test("RVV integer comparisons expand the v0 predicate to all bits of each lane") {
+    // Greater-than and greater-or-equal reverse the register operands.
+    for pair in [
+        (Binary::Eq, 0x62110057),
+        (Binary::Ne, 0x66110057),
+        (Binary::LtS, 0x6e110057),
+        (Binary::LtU, 0x6a110057),
+        (Binary::LeS, 0x76110057),
+        (Binary::LeU, 0x72110057),
+        (Binary::GtS, 0x6e208057),
+        (Binary::GtU, 0x6a208057),
+        (Binary::GeS, 0x76208057),
+        (Binary::GeU, 0x72208057),
+    ] {
+        let (op, predicate) = pair;
+        let k = Kernel::new(Shape::I32x4, 2);
+        k.output = k.push(Step::Apply(op, 0, 1));
+        let code = instructions(k)?;
+        assert!(code.len() == 8 && code[3] == predicate);
+        assert!(code[4] == 0x5e0030d7 && code[5] == 0x5c1fb0d7);
+    }
+}
+
+test("RVV compares floats with ordered relations and explicit NaN tests") {
+    for pair in [
+        (FloatCmp::Eq, 0x62111057),
+        (FloatCmp::Ne, 0x72111057),
+        (FloatCmp::Lt, 0x6e111057),
+        (FloatCmp::Le, 0x66111057),
+        (FloatCmp::Gt, 0x6e209057),
+        (FloatCmp::Ge, 0x66209057),
+    ] {
+        let (op, predicate) = pair;
+        let k = Kernel::new(Shape::F64x2, 2);
+        k.output = k.push(Step::CompareFloat(op, 0, 1));
+        let code = instructions(k)?;
+        assert!(code.len() == 8 && code[3] == predicate);
+        assert!(code[4] == 0x5e0030d7 && code[5] == 0x5c1fb0d7);
+    }
+    for op in [FloatCmp::Ordered, FloatCmp::Unordered] {
+        let k = Kernel::new(Shape::F32x4, 2);
+        k.output = k.push(Step::CompareFloat(op, 0, 1));
+        let code = instructions(k)?;
+        assert!(code.len() == 10 && code[3] == 0x62109057 && code[4] == 0x62211f57);
+        assert!(
+            code[5] == (if op == FloatCmp::Ordered {
+                0x660f2057
+            } else {
+                0x760f2057
+            }),
+        );
+        k.steps[0] = Step::CompareFloat(op, 0, 0);
+        let same = instructions(k)?;
+        assert!(same.len() == 7);
+        assert!(
+            same[2] == (if op == FloatCmp::Ordered {
+                0x62109057
+            } else {
+                0x72109057
+            }),
+        );
+    }
+}
+
+test("RVV Mask discards tail bits and reads floating signs as raw integers") {
+    for pair in [
+        (Shape::I16x8, 0x0fffff93),
+        (Shape::I32x4, 0x00ffff93),
+        (Shape::I64x2, 0x003fff93),
+        (Shape::F32x4, 0x00ffff93),
+        (Shape::F64x2, 0x003fff93),
+    ] {
+        let (shape, mask) = pair;
+        let k = Kernel::new(shape, 2);
+        k.output = k.push(Step::Mask(0));
+        let code = instructions(k)?;
+        assert!(code.len() == 9 && code[2] == 0x6e104057);
+        assert!(code[3] == 0x42002fd7 && code[4] == mask);
+        assert!(code[5] == 0x5e003f57 && code[6] == 0x3befe0d7);
+    }
+    // Forward the predicate straight into Mask, using e16 for extraction
+    // and restoring e8 before the final 16-byte store.
+    let k = Kernel::new(Shape::I8x16, 2);
+    let eq = k.push(Step::Apply(Binary::Eq, 0, 1));
+    k.output = k.push(Step::Mask(eq));
+    let expected: Vec<int> = [
+        0xcc087057, 0x02058087, 0x02060107, 0x62110057, 0xcc847057, 0x42002fd7, 0x5e003f57, 0x3befe0d7,
+        0xcc087057, 0x020500a7, 0x00008067,
+    ];
+    assert!(instructions(k)? == expected);
+}
+
+test("RVV reserves its mask and scratch registers even at maximum input pressure") {
+    for n in [29, 30] {
+        let k = Kernel::new(Shape::I16x8, n);
+        let value = k.push(Step::Apply(Binary::GeU, 0, 1));
+        for i in 2..n {
+            value = k.push(Step::Apply(Binary::And, value, i));
+        }
+        k.output = k.push(Step::Mask(value));
+        assert!(supports(k, true) == (n == 29));
+    }
+    let invalid = Kernel::new(Shape::I64x2, 2);
+    invalid.output = invalid.push(Step::Apply(Binary::DivS, 0, 1));
+    assert!(!supports(invalid, false));
+}

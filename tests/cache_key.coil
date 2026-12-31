@@ -42,14 +42,14 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    // Format 1, codegen 5. Update this fixture on deliberate version bumps.
-    // SHA-256 of 0e "armature.graph" 0105 000000 00 01 01 0101 00 0100.
-    assert!(id(g) == "8812d5e407f6ae3e4e885deed7504613102d1aaca02d8c9417e2c3b694f5f0a6");
+    // Format 1, codegen 6. Update this fixture on deliberate version bumps.
+    // SHA-256 of 0e "armature.graph" 0106 000000 00 01 01 0101 00 0100.
+    assert!(id(g) == "6001e2105cf431b282ac742246ab9f50e9bda5f200730153def20c5bb1913980");
     // Scalar revision 1, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 010001 followed by the bytes starting at 0105.
+    // 0f "armature.scalar" 010001 followed by the bytes starting at 0106.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "91b4f38318e7cd45e16c741cb42f4b37c799516d82f8d34e866cb143ddc18de1");
+    assert!(scalar == "9837b2ac6ff8cc495454802f3562919c44860952246bad794ee965fea5450594");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",
@@ -217,9 +217,14 @@ test("SIMD key covers shape, inputs, step operations, permutation and selected o
     let a = Step::Apply(Binary::Add, 0, 1);
     let p = Step::Permute(2, [3, 2, 1, 0]);
     let k = new Kernel(s, 2, [a, p], 3);
+    let f = Shape::F32x4;
     distinct(
         [
             Node::Vector(k, [0, 1]),
+            Node::Map(new Kernel(f, 2, [Step::CompareFloat(FloatCmp::Eq, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(f, 2, [Step::CompareFloat(FloatCmp::Ne, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Mask(0)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Mask(1)], 2), [0, 1]),
             Node::Map(k, [0, 1]),
             Node::Map(k, [1, 0]),
             Node::Map(new Kernel(Shape::I16x8, 2, [a, p], 3), [0, 1]),
