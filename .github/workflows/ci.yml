@@ -58,7 +58,7 @@ jobs:
       - name: Install AArch64 and RISC-V emulators and cross compilers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user \
+          sudo apt-get install -y --no-install-recommends qemu-user lld \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
       - run: scripts/check-unwind.sh --cross
         env:

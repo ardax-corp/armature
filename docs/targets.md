@@ -125,8 +125,10 @@ through an `R_LARCH_64` literal with an eight-byte addend. The example
 rejects other functions, graphs and unwind requests. It demonstrates
 the extension API and does not provide a complete LoongArch backend.
 
-Run `scripts/check-custom-rela.sh` with Coil, `readelf`, `ld.lld` and
-`qemu-loongarch64` on PATH. The test checks both relocations, links the
+Run `scripts/check-custom-rela.sh` with Coil, `readelf` and
+`qemu-loongarch64` on PATH. The script looks for `ld.lld` on PATH and
+then in the Rust toolchain. Set `LD_LLD` to select a specific linker.
+The test checks both relocations, links the
 objects without a target sysroot, reads the linked line table and runs
 the executable.
 
