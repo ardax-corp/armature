@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.9 profile to compile a group of
+Use this experimental version 1.10 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -8,7 +8,8 @@ loops, [two-field results](#two-field-results-13),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18),
-[fallible calls](#fallible-handle-calls-19) and hard traps.
+[fallible calls](#fallible-handle-calls-19),
+[failure returns](#failure-returns-110) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -611,7 +612,7 @@ selects minor 9, scalar operations, FFI, handles and
 handle and FFI bits. The host chooses how to report errors. No exception
 mechanism or particular object layout is required.
 
-Declare an **import** with result `ARM_TRY_OWNER`. Both a direct call
+In 1.9, declare an **import** with result `ARM_TRY_OWNER`. Both a direct call
 and an indirect call using that prototype must be the last instruction
 of their block. Follow the call with the terminator
 `ARM_CHECK_OWNER, success_edge, failure_edge`. Each edge uses the usual
@@ -625,7 +626,7 @@ result implicitly. There is no condition ID or extra instruction to count.
 | Each `ARM_OWNER` input | Consumed by the callee | Consumed by the callee |
 | Other live owners, including those lent to the call | Forward once | Forward once |
 
-Use `ARM_ON_SUCCESS` only for parameters of these imports. Pass a live
+In 1.9, use `ARM_ON_SUCCESS` only for parameters of these imports. Pass a live
 owner for each. The callee must leave each such owner valid on failure.
 A successful update may return the same address. Always use the result
 ID on success. A fallible constructor can have zero conditional inputs.
@@ -656,6 +657,60 @@ also combines two conditional transfers with an unconditional one in a
 callback. The verifier checks the declared transfers. It cannot verify
 whether the host actually obeys the contract. For debug lines, record
 the word of `ARM_CALL` or `ARM_INDIRECT` as usual.
+
+## Failure returns (1.10)
+
+Use `ARM_FAILURE_HEADER(defs, imports)` to define a fallible function
+inside the generated group. This enables the 1.9 features plus
+`ARM_FEATURE_FAILURE` (mask 512), which requires minor 10 or later and
+`ARM_FEATURE_TRY_OWNER`. Calls use the same
+[success and failure edges](#fallible-handle-calls-19) as imports.
+
+Declare the result as `ARM_TRY_OWNER`. For each input choose whether
+the callee always takes ownership (`ARM_OWNER`), borrows for the duration
+of the call (`ARM_BORROW`) or takes ownership only on success
+(`ARM_ON_SUCCESS`). Choose the exit according to the outcome.
+
+- On success, use `ARM_RETURN, id` to return a live owner. The returned
+  handle must be nonzero. An unchanged conditional input can itself be
+  the result. Consume or release all other owners first.
+- On failure, use `ARM_RETURN_FAILURE` with no operands. Release or
+  transfer all ordinary owners first. Leave every conditional input
+  live. The function returns zero and the caller keeps those inputs.
+
+Preserve each conditional input's `ARM_ON_SUCCESS` role on edges, including
+loop backedges. A call may borrow the input. If it consumes that input,
+the enclosing function can no longer return failure. For a nested
+fallible call, its failure edge preserves the original conditional role
+and its success edge receives an ordinary owner. A new owner cannot
+stand in for a consumed conditional input, even when the bits match.
+
+For example, define `Handle accept(Handle value, _Bool ok)` to transfer
+an existing nonzero handle on success or leave it with the caller on
+failure. Replace the array in [Build a host](#build-a-host) with the
+following and use `"accept"` as the symbol list.
+
+```c
+    int64_t words[] = {
+        ARM_FAILURE_HEADER(1, 0),
+        ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_BOOL,
+        3,
+        0, ARM_BRANCH, 1, 1, 1, 0, 2, 1, 0,
+        1, ARM_ON_SUCCESS, 0, ARM_RETURN, 0,
+        1, ARM_ON_SUCCESS, 0, ARM_RETURN_FAILURE
+    };
+```
+
+The [nested example](../tests/typed_host.c) defines `typed_outer` and
+`typed_stage`. The stage calls a fallible host operation and releases
+two temporaries in reverse order on both paths. The caller returns the
+replacement or the original as appropriate. The
+[test runtime](../tests/typed_cleanup_run.c) checks release order for
+both new and reused handle values.
+
+These exits are ordinary C returns. They neither roll back writes nor
+run implicit destructors. Emit cleanup calls in the required order.
+Do not allow foreign exceptions to escape through a generated frame.
 
 ## Source locations
 

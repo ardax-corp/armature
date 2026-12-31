@@ -60,10 +60,15 @@
 #define ARM_TRY_HEADER(defs, imports) \
     0x41524d54, 1, 9, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                       ARM_FEATURE_TRY_OWNER), 0, (defs), (imports)
+/* v1.10: generated functions can also return conditional owners. */
+#define ARM_FEATURE_FAILURE 512
+#define ARM_FAILURE_HEADER(defs, imports) \
+    0x41524d54, 1, 10, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE), 0, (defs), (imports)
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
-    ARM_TRY_OWNER = 10, /* imported result only */
-    ARM_ON_SUCCESS = 11 /* parameter of an ARM_TRY_OWNER import */
+    ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
+    ARM_ON_SUCCESS = 11 /* conditional parameter of an ARM_TRY_OWNER function */
 };
 
 enum arm_scalar {
@@ -136,6 +141,7 @@ enum arm_instruction {
 };
 enum arm_terminator {
     ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID,
-    ARM_CHECK_OWNER /* immediately after a fallible call: success edge, failure edge */
+    ARM_CHECK_OWNER, /* immediately after a fallible call: success edge, failure edge */
+    ARM_RETURN_FAILURE /* no operands, restores the conditional inputs */
 };
 #endif

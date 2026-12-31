@@ -36,8 +36,9 @@ calls (1.2, bit 1), two-field results (1.3, bit 2), by-value
 pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5),
 [local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6),
-[opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7) and
-[fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8)
+[opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7),
+[fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8) and
+[failure returns](handoff.md#failure-returns-110) (1.10, bit 9)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -91,7 +92,7 @@ and checks byte-for-byte object equality on all seven target profiles,
 with flags 0 and 3. This isolates the generated-code cost of verification.
 It does not measure compiler time or remove explicit runtime operations.
 
-The fallible extension saves just the IDs of conditional inputs during
+The fallible extension saves the IDs and roles of conditional inputs during
 a call. It checks the success edge with those inputs consumed and the
 result owned, then disables the result and restores the conditional
 inputs for the failure edge. This avoids copying the block's live set.
@@ -106,6 +107,36 @@ moves the allocation and every build releases exactly one surviving
 handle. The callback case checks that a failure restores only conditional
 owners. The ELF checks compare source rows to final call instructions
 and verify the function ranges in unwind tables.
+
+Generated fallible definitions keep conditional owners distinct from
+ordinary ones. Only entry parameters introduce conditional owners.
+Edges preserve roles and reject duplicates, so the set of conditional
+owners can only shrink along a path. At a failure return the verifier
+checks that the surviving count equals the original count and that no
+ordinary owner remains. This proves that every original obligation is
+still live without tracking an identity set at every join. It assumes
+the host follows the declared contract.
+
+The [nested fixture](../tests/typed_cleanup_run.c) checks cleanup order
+on explicit failure, successful replacement and successful reuse of a
+handle. The ELF checks match four separate source rows to calls to the
+same cleanup symbol. They also verify that enabling source lines does
+not change machine code or truncate the unwind ranges. On x86-64 Linux,
+`scripts/check-typed.sh` uses libgcc to walk from each release back
+through the stage, its optional generated caller and the C host. The
+same fixture can be linked against guest libgcc. With a matching
+target GCC sysroot, run the following after building the library.
+
+```sh
+cc -std=c11 -O2 -Itarget -Iadapters tests/typed_host.c -Ltarget -larmature \
+    -Wl,-rpath,'$ORIGIN' -o target/typed-host
+for arch in aarch64 riscv64; do
+    target/typed-host "$arch" 3 cleanup >"target/$arch-cleanup.o"
+    "$arch-linux-gnu-gcc" -static -O2 -fomit-frame-pointer -fasynchronous-unwind-tables \
+        -DWALK_CLEANUP tests/typed_cleanup_run.c "target/$arch-cleanup.o" -o "target/$arch-walk"
+    "qemu-$arch" "target/$arch-walk"
+done
+```
 
 ### Private local storage
 

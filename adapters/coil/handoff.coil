@@ -185,8 +185,10 @@ impl Input {
             if (self.features & 256) == 0 {
                 raise "fallible handles require ARM_FEATURE_TRY_OWNER";
             }
-            if self.block >= 0 || (tag == 10) != result {
-                raise "expected ARM_TRY_OWNER result or ARM_ON_SUCCESS parameter in an import";
+            if self.value >= 0 ||
+               (self.block >= 0 && (self.features & 512) == 0) ||
+               (tag == 10) != result {
+                raise "expected ARM_TRY_OWNER result or ARM_ON_SUCCESS parameter in an import or fallible definition";
             }
             return Ok(Width::I64);
         }
@@ -274,8 +276,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~511) != 0 {
+        if (features & ~1023) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 512) != 0 && (minor < 10 || (features & 256) == 0) {
+            raise "failure returns require typed version 1.10 and ARM_FEATURE_TRY_OWNER";
         }
         if (features & 256) != 0 && (minor < 9 || (features & 128) == 0) {
             raise "fallible handles require typed version 1.9 and ARM_FEATURE_HANDLES";
@@ -337,7 +342,10 @@ impl Input {
             let result = self.value_type(true, true)?;
             let params = self.params((features & 8) != 0)?;
             if let Some(h) = self.handles {
-                h.signature(self.data.at(start).read(), self.signatures.len() >= n)?;
+                h.signature(
+                    self.data.at(start).read(),
+                    self.signatures.len() >= n || (features & 512) != 0,
+                )?;
             }
             if (features & 8) != 0 {
                 let plan = match plan_pairs(spec.abi, params) {
@@ -696,17 +704,25 @@ impl Input {
                     let cond = b.push(Node::Apply(Binary::Ne, result, zero));
                     b.exit = Exit::Branch(cond, yes, no);
                 }
-            } else if tag == 5 {
-                if sig.result != Width::Void {
-                    raise "void return requires a void signature";
+            } else if tag == 5 || tag == 7 {
+                if tag == 7 {
+                    if (self.features & 512) == 0 {
+                        raise "failure return requires ARM_FEATURE_FAILURE";
+                    }
+                    if let Some(h) = self.handles {
+                        h.failure(index)?;
+                    }
+                } else {
+                    if sig.result != Width::Void {
+                        raise "void return requires a void signature";
+                    }
+                    if let Some(h) = self.handles {
+                        h.finish(index, i, Exit::Unset)?;
+                    }
                 }
-                // The core represents unit as I64 zero. Keep the synthetic
-                // value local to this block, outside the input ID space.
-                if let Some(h) = self.handles {
-                    h.finish(index, i, Exit::Unset)?;
-                }
-                let unit = b.push(Node::Const(Width::I64, 0));
-                b.exit = Exit::Return(unit);
+                // Both unit and failure lower to zero, outside the input ID space.
+                let zero = b.push(Node::Const(Width::I64, 0));
+                b.exit = Exit::Return(zero);
             } else {
                 let exit = self.terminator(tag, sig.result)?;
                 if let Some(h) = self.handles {

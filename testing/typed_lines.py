@@ -13,7 +13,7 @@ def readelf(option):
 
 (arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug,
  args_plain, args_debug, memory_plain, memory_debug, slots_plain, slots_debug,
- division_plain, division_debug, fallible_plain, fallible_debug) = sys.argv[1:]
+ division_plain, division_debug, fallible_plain, fallible_debug, cleanup_plain, cleanup_debug) = sys.argv[1:]
 machine, trap = {
     "x86_64": (62, "0f0b"),
     "aarch64": (183, "000020d4"),
@@ -53,6 +53,7 @@ def check_callbacks(code, starts, pcs, sites):
 for obj, reference, source, lines, callbacks in [
     (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
      [(10, "typed_relay"), (13, "typed_notify")]),
+    (cleanup_debug, cleanup_plain, "cleanup", [11, 20, 21, 30, 31, 40, 41], []),
     (fallible_debug, fallible_plain, "fallible", [21, 33], [(33, "typed_merge")]),
     (division_debug, division_plain, "division", [14, 15], [(14, "checked_divide")]),
     (slots_debug, slots_plain, "slots", [30], []),
@@ -80,6 +81,14 @@ for obj, reference, source, lines, callbacks in [
     if source == "division":
         start = pcs[15] - starts["checked_divide"]
         assert code["checked_divide"].startswith(bytes.fromhex(trap), start)
+    if source == "cleanup":
+        # Four relocations share a symbol. Match each occurrence to its
+        # own source row rather than collapsing them into a symbol map.
+        names = ["typed_stage", "host_observe", "host_replace"] + ["host_dispose"] * 4
+        calls = sorted((int(fields[0], 16) - (machine == 62), fields[4])
+                       for fields in map(str.split, readelf("-Wr").splitlines())
+                       if len(fields) >= 5 and fields[4] in names)
+        assert calls == [(pcs[line], name) for line, name in zip(lines, names)], calls
     direct = {"fallible": {"host_append": 21},
               "compact": {"host_gp32": 30, "host_fp32": 40},
               "memory": {"host_step": 15}, "slots": {"host_edit": 30}}

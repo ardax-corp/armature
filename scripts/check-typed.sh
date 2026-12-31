@@ -48,13 +48,14 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         "$work/host" "$arch" "$flags" handles >"$work/handles.o"
         "$work/host" "$arch" "$flags" fallible >"$work/fallible.o"
         "$work/host" "$arch" "$flags" acquire >"$work/acquire.o"
+        "$work/host" "$arch" "$flags" cleanup >"$work/cleanup.o"
         "$work/host" "$arch" "$flags" handles-raw >"$work/handles-raw.o"
         cmp "$work/handles.o" "$work/handles-raw.o"
         "$work/host" "$arch" "$flags" division >"$work/division.o"
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
-            for group in args pairs compact memory slots handles fallible acquire; do
+            for group in args pairs compact memory slots handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -64,6 +65,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
             "$work/host" "$arch" "$flags" division-plain >"$work/division-plain.o"
             "$work/host" "$arch" "$flags" fallible-plain >"$work/fallible-plain.o"
+            "$work/host" "$arch" "$flags" cleanup-plain >"$work/cleanup-plain.o"
             readelf -Ws "$work/ffi.o" >"$work/symbols"
             for name in host_combine host_record host_stack host_test; do
                 grep -Eq "UND[[:space:]]+$name$" "$work/symbols"
@@ -78,9 +80,13 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
                 "$work/args-plain.o" "$work/args.o" "$work/memory-plain.o" "$work/memory.o" \
                 "$work/slots-plain.o" "$work/slots.o" "$work/division-plain.o" "$work/division.o" \
-                "$work/fallible-plain.o" "$work/fallible.o"
+                "$work/fallible-plain.o" "$work/fallible.o" "$work/cleanup-plain.o" "$work/cleanup.o"
         fi
         if (( execute )); then
+            if [[ $arch == x86_64 && $flags == 3 ]]; then
+                scripts/run-linux-fixture.sh "$arch" "$work/walk" -DWALK_CLEANUP \
+                    -fasynchronous-unwind-tables -fomit-frame-pointer tests/typed_cleanup_run.c "$work/cleanup.o"
+            fi
             python3 -B testing/typed_division.py "$arch" "$work/division" "$work/division.o"
             scripts/run-linux-fixture.sh "$arch" "$work/compact" tests/typed_compact_run.c "$work/compact.o"
             scripts/run-linux-fixture.sh "$arch" "$work/args" tests/typed_arg_run.c "$work/args.o"
@@ -89,6 +95,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
             scripts/run-linux-fixture.sh "$arch" "$work/fallible" tests/typed_fallible_run.c "$work/fallible.o"
             scripts/run-linux-fixture.sh "$arch" "$work/acquire" tests/typed_acquire_run.c "$work/acquire.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/cleanup" tests/typed_cleanup_run.c "$work/cleanup.o"
             scripts/run-linux-fixture.sh "$arch" "$work/pairs" tests/typed_pair_run.c "$work/pairs.o"
             scripts/run-linux-fixture.sh "$arch" "$work/ffi" tests/typed_ffi_run.c "$work/ffi.o"
             scripts/run-linux-fixture.sh "$arch" "$work/scalars" tests/typed_scalar_run.c "$work/scalars.o"

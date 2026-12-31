@@ -16,7 +16,9 @@ const ON_SUCCESS = 11;
 
 const MOVED = -1;
 
-const LENT = -2;
+fn owned(int role) -> bool {
+    return role == OWNER || role == ON_SUCCESS;
+}
 
 // Keep one row of live values and one role per block/edge argument.
 // Explicit block parameters cut every loop, so no fixed point is needed.
@@ -29,18 +31,19 @@ shared class Handles {
     edges: Vec<(int, int, Vec<int>)>,
     roles: Vec<int>,
     live: int,
-    restore: Vec<int>,
-    pub waiting: bool,
+    restore: Vec<(int, int)>,
+    conditional: int,
+    waiting: bool,
 }
 
 impl Handles {
     pub static fn new() -> Handles {
-        return new Handles([], [], [], -1, [], [], [], 0, [], false);
+        return new Handles([], [], [], -1, [], [], [], 0, [], 0, false);
     }
 
-    pub fn signature(int tag, bool imported) -> Result<unit, string> {
-        if tag == TRY_OWNER && !imported {
-            raise "fallible owner results require an imported signature";
+    pub fn signature(int tag, bool allow_try) -> Result<unit, string> {
+        if tag == TRY_OWNER && !allow_try {
+            raise "fallible owner results require an imported signature or ARM_FEATURE_FAILURE";
         }
         for role in self.pending {
             if role == ON_SUCCESS && tag != TRY_OWNER {
@@ -63,13 +66,19 @@ impl Handles {
             self.params.clear();
             self.edges.clear();
             self.pending = self.signatures[index];
+            self.conditional = 0;
+            for role in self.pending {
+                if role == ON_SUCCESS {
+                    self.conditional += 1;
+                }
+            }
         }
         self.params.push(self.pending);
         self.roles.clear();
         self.live = 0;
         for role in self.pending {
             self.roles.push(role);
-            if role == OWNER {
+            if owned(role) {
                 self.live += 1;
             }
         }
@@ -95,23 +104,25 @@ impl Handles {
             for i in 0..args.len() {
                 let v = args[i];
                 let role = self.roles[v];
-                if (expected[i] == OWNER || expected[i] == ON_SUCCESS) && role == OWNER {
+                if owned(expected[i]) && owned(role) {
                     if expected[i] == ON_SUCCESS {
-                        self.restore.push(v);
+                        self.restore.push((v, role));
                     }
                     self.roles[v] = MOVED;
                     self.live -= 1;
-                } else if expected[i] == BORROW && (role == OWNER || role == LENT) {
+                } else if expected[i] == BORROW && (owned(role) || owned(-role)) {
                     // Forbid borrowing and consuming the same obligation
                     // in one call, regardless of argument order.
-                    self.roles[v] = LENT;
+                    if owned(role) {
+                        self.roles[v] = -role;
+                    }
                 } else if role != expected[i] {
                     raise "ownership mismatch at call argument " + i.show() + " value " + v.show();
                 }
             }
             for v in args {
-                if self.roles[v] == LENT {
-                    self.roles[v] = OWNER;
+                if owned(-self.roles[v]) {
+                    self.roles[v] = -self.roles[v];
                 }
             }
             let result = self.results[self.callee];
@@ -140,7 +151,7 @@ impl Handles {
             }
             let role = self.roles[v];
             row.push(role);
-            if role == OWNER {
+            if owned(role) {
                 self.roles[v] = MOVED;
                 remaining -= 1;
             }
@@ -149,8 +160,8 @@ impl Handles {
             raise "untransferred owner on edge to block " + edge.target.show();
         }
         for i in 0..row.len() {
-            if row[i] == OWNER {
-                self.roles[edge.args[i]] = OWNER;
+            if owned(row[i]) {
+                self.roles[edge.args[i]] = row[i];
             }
         }
         self.edges.push((block, edge.target, row));
@@ -170,13 +181,39 @@ impl Handles {
         self.edge(block, success)?;
         self.roles[result] = MOVED;
         self.live -= 1;
-        for v in self.restore {
-            self.roles[v] = OWNER;
+        for item in self.restore {
+            let (v, role) = item;
+            self.roles[v] = role;
             self.live += 1;
         }
         self.restore.clear();
         self.edge(block, failure)?;
         return Ok(result);
+    }
+
+    // Only entry parameters introduce conditional owners. Edges preserve
+    // their role exactly and cannot duplicate an owner. Therefore having
+    // all of them live proves that no original obligation was replaced.
+    pub fn failure(int index) -> Result<unit, string> {
+        if self.results[index] != TRY_OWNER {
+            raise "ARM_RETURN_FAILURE requires an ARM_TRY_OWNER result";
+        }
+        if self.waiting {
+            raise "fallible call requires ARM_CHECK_OWNER";
+        }
+        let surviving = 0;
+        for role in self.roles {
+            if role == ON_SUCCESS {
+                surviving += 1;
+            }
+        }
+        if surviving != self.conditional {
+            raise "conditional owner consumed before failure return";
+        }
+        if surviving != self.live {
+            raise "unreleased owner at failure return";
+        }
+        return Ok(());
     }
 
     pub fn finish(int index, int block, Exit exit) -> Result<unit, string> {
@@ -193,11 +230,14 @@ impl Handles {
                 return self.edge(block, no);
             },
             Exit::Return(v) => {
-                if v < 0 || v >= self.roles.len() || self.roles[v] != self.results[index] {
-                    raise "ownership mismatch at return value " + v.show();
+                if v < 0 || v >= self.roles.len() {
+                    raise "unknown return value " + v.show();
                 }
-                if self.roles[v] == OWNER {
+                let role = self.roles[v];
+                if owned(role) && (self.results[index] == OWNER || self.results[index] == TRY_OWNER) {
                     self.live -= 1;
+                } else if role != 0 || self.results[index] != 0 {
+                    raise "ownership mismatch at return value " + v.show();
                 }
             },
             Exit::Trap(r, s) => {

@@ -60,6 +60,45 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+static const char cleanup_names[] =
+    "typed_outer,typed_stage,typed_rotate,host_observe,host_replace,host_dispose,host_commit";
+static int64_t cleanup[] = {
+    ARM_FAILURE_HEADER(3, 4),
+    ARM_OWNER, 4, ARM_OWNER, ARM_OWNER, ARM_OWNER, ARM_I32,
+    ARM_TRY_OWNER, 4, ARM_ON_SUCCESS, ARM_OWNER, ARM_OWNER, ARM_I32,
+    ARM_TRY_OWNER, 4, ARM_ON_SUCCESS, ARM_ON_SUCCESS, ARM_I32, ARM_BOOL,
+    ARM_VOID, 2, ARM_BORROW, ARM_BORROW,
+    ARM_TRY_OWNER, 2, ARM_ON_SUCCESS, ARM_I32,
+    ARM_VOID, 1, ARM_OWNER,
+    ARM_VOID, 1, ARM_OWNER,
+
+    // The caller returns the replacement or keeps the original.
+    2, 1, ARM_CALL, 1, 4, 0, 1, 2, 3,
+          ARM_CHECK_OWNER, 1, 1, 4, 1, 1, 0,
+       1, ARM_OWNER, 0, ARM_RETURN, 0,
+
+    // A repeated borrow precedes the conditional transfer. Always
+    // release the two temporaries in reverse order before returning.
+    3, 2, ARM_CALL, 3, 2, 0, 0, ARM_CALL, 4, 2, 0, 3,
+          ARM_CHECK_OWNER, 1, 3, 5, 1, 2, 2, 3, 0, 1, 2,
+       3, ARM_OWNER, ARM_OWNER, ARM_OWNER, 2,
+          ARM_CALL, 5, 1, 2, ARM_CALL, 5, 1, 1, ARM_RETURN, 0,
+       3, ARM_ON_SUCCESS, ARM_OWNER, ARM_OWNER, 2,
+          ARM_CALL, 5, 1, 2, ARM_CALL, 5, 1, 1, ARM_RETURN_FAILURE,
+
+    // A backedge swaps two conditional owners. Failure must preserve
+    // both, while success releases one and returns the other.
+    6, 0, ARM_JUMP, 1, 4, 0, 1, 2, 3,
+       4, ARM_ON_SUCCESS, ARM_ON_SUCCESS, ARM_I32, ARM_BOOL, 0,
+          ARM_BRANCH, 2, 2, 4, 0, 1, 2, 3, 3, 3, 0, 1, 3,
+       4, ARM_ON_SUCCESS, ARM_ON_SUCCESS, ARM_I32, ARM_BOOL, 2,
+          ARM_CONST, ARM_I32, 1, ARM_SUB, 2, 4, ARM_JUMP, 1, 4, 1, 0, 5, 3,
+       3, ARM_ON_SUCCESS, ARM_ON_SUCCESS, ARM_BOOL, 0,
+          ARM_BRANCH, 2, 4, 2, 0, 1, 5, 2, 0, 1,
+       2, ARM_ON_SUCCESS, ARM_ON_SUCCESS, 1, ARM_CALL, 6, 1, 1, ARM_RETURN, 0,
+       2, ARM_ON_SUCCESS, ARM_ON_SUCCESS, 0, ARM_RETURN_FAILURE,
+};
+
 static const char fallible_names[] =
     "typed_build,typed_merge,host_append,host_drop,host_read,merge_type";
 static int64_t fallible[] = {
@@ -406,6 +445,40 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_failure(void) {
+    int64_t fail[] = {ARM_FAILURE_HEADER(1, 0), ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+                      1, 0, ARM_RETURN_FAILURE};
+    fail[2] = 9;
+    reject("x", fail, COUNT(fail), "version 1.10");
+    fail[2] = 10;
+    fail[3] &= ~ARM_FEATURE_TRY_OWNER;
+    reject("x", fail, COUNT(fail), "ARM_FEATURE_TRY_OWNER");
+    fail[3] |= ARM_FEATURE_TRY_OWNER;
+    fail[9] = ARM_OWNER;
+    reject("x", fail, COUNT(fail), "unreleased owner at failure");
+    fail[7] = ARM_OWNER;
+    reject("x", fail, COUNT(fail), "requires an ARM_TRY_OWNER");
+    fail[3] &= ~ARM_FEATURE_FAILURE;
+    reject("x", fail, COUNT(fail), "requires ARM_FEATURE_FAILURE");
+    int64_t consumed[] = {ARM_FAILURE_HEADER(1, 1), ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+                          ARM_VOID, 1, ARM_OWNER, 1, 1, ARM_CALL, 1, 1, 0, ARM_RETURN_FAILURE};
+    reject("x,drop", consumed, COUNT(consumed), "conditional owner consumed");
+    // A new obligation with the same representation cannot replace a consumed input.
+    consumed[10] = ARM_OWNER;
+    reject("x,replace", consumed, COUNT(consumed), "conditional owner consumed");
+    int64_t forge[] = {ARM_FAILURE_HEADER(1, 1), ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
+                       ARM_OWNER, 1, ARM_OWNER,
+                       2, 1, ARM_CALL, 1, 1, 0, ARM_JUMP, 1, 1, 1,
+                       1, ARM_ON_SUCCESS, 0, ARM_RETURN_FAILURE};
+    reject("x,replace", forge, COUNT(forge), "ownership mismatch from block");
+    int64_t raw[] = {ARM_FAILURE_HEADER(1, 0), ARM_TRY_OWNER, 1, ARM_I64,
+                     1, 0, ARM_RETURN, 0};
+    reject("x", raw, COUNT(raw), "ownership mismatch at return");
+    int64_t unchecked[] = {ARM_FAILURE_HEADER(1, 1), ARM_TRY_OWNER, 0, ARM_TRY_OWNER, 0,
+                           1, 1, ARM_CALL, 1, 0, ARM_RETURN_FAILURE};
+    reject("x,make", unchecked, COUNT(unchecked), "requires ARM_CHECK_OWNER");
+}
+
 static void invalid_fallible(void) {
     int64_t trial[] = {ARM_TRY_HEADER(1, 1), ARM_OWNER, 1, ARM_OWNER,
                        ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
@@ -581,6 +654,7 @@ static void invalid_memory(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_failure();
     invalid_fallible();
     invalid_handles();
     invalid_slots();
@@ -593,7 +667,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 512;
+    tiny[3] = 1024;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -810,6 +884,20 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "cleanup")) {
+        assert(cleanup[41] == ARM_CALL && cleanup[62] == ARM_CALL && cleanup[67] == ARM_CALL);
+        assert(cleanup[88] == ARM_CALL && cleanup[92] == ARM_CALL);
+        assert(cleanup[103] == ARM_CALL && cleanup[107] == ARM_CALL);
+        h = armature_compile_typed_debug_v1(argv[1], cleanup_names, cleanup, COUNT(cleanup),
+                                           flags, "0\t41\t11\t1\tcleanup.coil\n"
+                                                  "1\t62\t20\t1\tcleanup.coil\n"
+                                                  "1\t67\t21\t1\tcleanup.coil\n"
+                                                  "1\t88\t30\t1\tcleanup.coil\n"
+                                                  "1\t92\t31\t1\tcleanup.coil\n"
+                                                  "1\t103\t40\t1\tcleanup.coil\n"
+                                                  "1\t107\t41\t1\tcleanup.coil\n");
+    } else if (!strcmp(argv[3], "cleanup-plain")) {
+        h = armature_compile_typed_v1(argv[1], cleanup_names, cleanup, COUNT(cleanup), flags);
     } else if (!strcmp(argv[3], "acquire")) {
         h = armature_compile_typed_v1(argv[1], "typed_acquire,host_open,host_close",
                                       acquire, COUNT(acquire), flags);
