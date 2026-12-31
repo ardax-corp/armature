@@ -2,7 +2,7 @@
 // and adds a per-load counter. The plan is compiled only once.
 use armature::image::Module;
 use armature::image::Plan;
-use armature::builtins::Native;
+use armature::jit::has_rvv;
 use armature::ir::Error;
 use armature::jit::LoadError;
 use armature::ir::Binary;
@@ -25,8 +25,14 @@ fn run(Loaded code, int x) -> Result<int, LoadError> {
     return code.with_entry("step", fn (int address) use (x) => invoke_word(address, x));
 }
 
-fn build(Native target, int page) -> Result<Plan, Error> {
-    let m = Module::new(target);
+fn writer() -> Result<Module, LoadError> {
+    if has_rvv() {
+        return Ok(Module::rvv());
+    }
+    return Ok(Module::new(host()?));
+}
+
+fn build(Module m, int page) -> Result<Plan, Error> {
     let w = Width::I64;
     let f = Function::new([w], w);
     let scaled = f.push(Node::Direct("scale", [0], w));
@@ -92,7 +98,7 @@ fn check_observers(
 }
 
 fn main() {
-    let plan = match build(host()?, page_size()?) {
+    let plan = match build(writer()?, page_size()?) {
         Ok(p) => p,
         Err(error) => {
             raise LoadError::Link(error);

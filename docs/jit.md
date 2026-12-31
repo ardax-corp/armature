@@ -71,20 +71,12 @@ built with unwind support.
 ## Select RISC-V vectors on Linux
 
 `host()?` always selects the baseline ABI. To use V where available,
-choose the writer before submitting any definitions. This example also
-works on x86-64 and AArch64.
-
-```coil
-use armature::image::Module;
-use armature::jit::{has_rvv, host, LoadError};
-
-fn writer() -> Result<Module, LoadError> {
-    if has_rvv() {
-        return Ok(Module::rvv());
-    }
-    return Ok(Module::new(host()?));
-}
-```
+choose the writer before submitting any definitions. In
+[the linked JIT example](../examples/jit.coil), `writer()` calls
+`armature::jit::has_rvv()`. When that returns true it selects
+`Module::rvv()`. Otherwise it uses `Module::new(host()?)`, which also
+works on x86-64 and AArch64. Run `scripts/check-jit.sh` to build the
+example with the native shim and test changes in vector availability.
 
 For stack walking use `Module::rvv_unwind()` and `Module::unwind(host()?)`.
 For typed images choose `riscv64+v` or `riscv64` on RV64. The vector
