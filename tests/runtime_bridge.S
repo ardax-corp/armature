@@ -159,6 +159,19 @@ array_body OWN_ERROR, result_error$own, construct
 array_body OWN_MAYBE, maybe_sample$own, construct
 three_args OWN_OUTCOME, outcome$own, construct
 array_body OWN_STATUS, status$own, construct
+.macro four_args symbol, target, module
+.globl \symbol
+\symbol:
+    mov %rcx, %r8
+    mov %rdx, %rcx
+    mov %rsi, %rdx
+    mov %rdi, %rsi
+    mov %r15, %rdi
+    jmp "\module::\target"
+.endm
+four_args PICKED_VALUE, picked_value, forward
+four_args PICKED_FAILURE, picked_failure, forward
+four_args PICKED_SUCCESS, picked_success, forward
 three_args PICKED_EMPTY, picked_empty, forward
 three_args PICKED_ERROR, picked_error, forward
 three_args CHOOSE_OPTION, choose_option, forward

@@ -1500,6 +1500,45 @@ def picked_checks(header, bodies, options):
         reject(data.replace(test, wrong), error, names, *options)
 
 
+def payload_checks(header, bodies, options):
+    # v4 owns the tagged call result. The hit transfers its payload,
+    # and the miss drops v4 before retaining fallback parameter v3.
+    for name, callee, flag, payload, drop in [
+        ("picked_value", "pick_option", 5, 6, 8),
+        ("picked_failure", "pick_result", 8, 11, 13),
+        ("picked_success", "pick_result", 8, 9, 11),
+    ]:
+        names = callee + "," + name
+        prefix = header + struct.pack("<I", 2) + bodies[callee]
+        body = bodies[name]
+
+        def change(old, new, diagnostic):
+            assert body.count(old) == 1
+            reject(prefix + body.replace(old, new), diagnostic, names, *options)
+
+        branch = struct.pack("<B3I", 1, flag, 1, 2)
+        change(branch, struct.pack("<B3I", 1, flag, 2, 1), "unguarded MIR niche payload")
+        change(branch, struct.pack("<B3I", 1, 2, 1, 2), "unguarded MIR niche payload")
+        change(branch, struct.pack("<B3I", 1, flag, 0, 2), "invalid MIR niche branches")
+        change(struct.pack("<BIIB", 53, drop, 4, 0), struct.pack("<BIIB", 53, drop, 0, 0),
+               "wrong MIR niche release")
+        change(struct.pack("<BIIB", 52, drop + 1, 3, 0),
+               struct.pack("<BIIB", 52, drop + 1, payload, 0),
+               "expected borrowed MIR reference argument")
+        src = 10 if name == "picked_failure" else 4
+        cast = struct.pack("<BBBII", 6, 2, 3, payload, src)
+        change(cast, struct.pack("<BBBII", 6, 2, 3, payload, 1), "wrong MIR niche transfer")
+        change(cast + struct.pack("<BBI", 2, 1, payload), cast + struct.pack("<BBI", 2, 1, 3),
+               "wrong retained MIR return")
+        change(cast + struct.pack("<BBI", 2, 1, payload), cast + struct.pack("<BI", 0, 0),
+               "invalid MIR niche exit")
+        if name == "picked_failure":
+            change(struct.pack("<BQI", 0, 1, 9), struct.pack("<BQI", 0, 2, 9),
+                   "wrong MIR niche transfer")
+            change(struct.pack("<BBBIII", 3, 7, 5, 10, 4, 9),
+                   struct.pack("<BBBIII", 3, 7, 5, 10, 0, 9), "wrong MIR niche transfer")
+
+
 def forward_checks():
     header, bodies = fixture_bodies("forward")
     archive = Path("target/forward.ccoil").read_bytes()
@@ -1539,6 +1578,7 @@ def forward_checks():
     relay_checks(header, bodies, options)
     picked_checks(header, bodies, ["--coil-rc"])
     picked_checks(header, bodies, options)
+    payload_checks(header, bodies, options)
     # A wrapper has no live cleanup words and needs no deferred-release
     # hook. Scalar-only calls also need no runtime retain or release.
     scalar = Path("target/forward-scalar.cnmir")
@@ -1559,8 +1599,15 @@ def forward_checks():
             assert [source[r[4]:r[5]].rstrip() for r in rows] == [
                 b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"token_empty(item)",
                 b"token_empty(a)", b"relay_option(a, b, first)", b"relay_result(a, b, first)",
-                b"pick_option(a, b, first)", b"pick_result(a, b, first)"]
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)",
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"pick_result(a, b, first)"]
             Path(f"target/{arch}-forward{suffix}.o").write_bytes(run.stdout)
+            # Other functions in the group may request a cleanup queue.
+            # These selectors must still take the same checked call path.
+            queued = subprocess.run(command + options + ["--defer", "queue"] + flags,
+                                    capture_output=True, check=True)
+            assert queued.stderr == run.stderr
+            assert queued.stdout == run.stdout
 
 
 def niche_checks():

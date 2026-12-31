@@ -2,6 +2,8 @@
 // that argument and drops the other, even when both refer to one object.
 typedef unsigned long word;
 typedef word picker(word *, word, word, _Bool);
+typedef word unwrap(word *, word, word, _Bool, word);
+extern unwrap picked_value, picked_failure, picked_success;
 extern picker relay_option, relay_result;
 extern picker choose_option, choose_result;
 extern _Bool relay_empty(word *, word);
@@ -10,12 +12,13 @@ extern _Bool picked_error(word *, word, word, _Bool);
 extern picker own_option __asm__("pick_option$own");
 extern picker own_result __asm__("pick_result$own");
 
-static word context[1], samples[2], calls, observed, action;
+static word context[1], samples[2], calls, observed, action, selected;
 
 static word fail, failures, site, prior;
 
 word coil_native_rc(word *ctx, word object, word operation) {
-    if (ctx != context || *ctx || ++calls > 2) __builtin_trap();
+    if (ctx != context || *ctx || ++calls > 3) __builtin_trap();
+    if (calls == 1) selected = object;
     // A discarded call result must release the exact retained word, tag included.
     if (calls == 2 && (action || operation != 1 || object != observed)) __builtin_trap();
     observed = object;
@@ -47,6 +50,22 @@ static int check(picker *borrow, picker *consume, word a, word b) {
     return 0;
 }
 
+static int check_payload(unwrap *fn, word hit, word miss, word fallback) {
+    for (int first = 0; first < 2; ++first) {
+        word a = first ? hit : miss, b = first ? miss : hit;
+        // Transfer the retained owner and return its untagged address.
+        calls = 0;
+        if (fn(context, a, b, first, fallback) != (hit & ~1UL) ||
+            calls != 1 || action || selected != hit) return 1;
+        // The second callback releases the exact selected word. Only
+        // then may the caller retain its borrowed fallback.
+        calls = 0;
+        if (fn(context, a, b, !first, fallback) != fallback ||
+            calls != 3 || selected != miss || action || observed != fallback) return 2;
+    }
+    return 0;
+}
+
 int main(void) {
     word a = (word)&samples[0], b = (word)&samples[1];
     if (check(relay_option, own_option, a, b)) return 1;
@@ -70,6 +89,11 @@ int main(void) {
         if (picked_error(context, a | 1, a, first) != first ||
             calls != 2 || observed != (first ? a | 1 : a)) return 18;
     }
+    if (check_payload(picked_value, a, 0, b)) return 21;
+    if (check_payload(picked_failure, a | 1, a, b)) return 22;
+    if (check_payload(picked_success, a, a | 1, b)) return 23;
+    if (check_payload(picked_failure, a | 1, b, b)) return 27;
+    if (check_payload(picked_success, a, b | 1, b)) return 28;
     fail = 1;
     calls = 0;
     if (relay_option(context, a, 0, 1) || calls != 1 || failures != 1 ||
@@ -96,5 +120,15 @@ int main(void) {
     *context = calls = 0;
     if (picked_error(context, a | 1, a, 1) || calls != 1 || failures != 10 ||
         site != 7 || observed != (a | 1) || action) return 20;
+    // Failed calls transfer no owner and must not retain the fallback.
+    *context = calls = 0;
+    if (picked_value(context, a, 0, 0, b) || calls != 1 || failures != 11 ||
+        site != 8 || observed || action) return 24;
+    *context = calls = 0;
+    if (picked_failure(context, a | 1, a, 1, b) || calls != 1 || failures != 12 ||
+        site != 9 || observed != (a | 1) || action) return 25;
+    *context = calls = 0;
+    if (picked_success(context, a, a | 1, 0, b) || calls != 1 || failures != 13 ||
+        site != 10 || observed != (a | 1) || action) return 26;
     return *context != 2;
 }

@@ -2780,8 +2780,8 @@ elements. Link-time wrappers forward 766 allocation calls, 204 structural compar
 102 word views, 52 packed single-precision views, 2242 indexed reads, 679 two-word reads,
 221 row conversion calls, 341 reservations, 5 range appends, 3 bulk fills, 932 two-word appends, 119 two-word stores,
 340 indexed writes, 187 field uniqueness checks, 102 element uniqueness
-checks, 214 appends, 34 reference stores, 2810 retains and 1693 release calls to the
-real runtime. Of these calls, 333 retains and 219 releases pass zero and have no effect. Of the 34 string stores,
+checks, 214 appends, 34 reference stores, 2887 retains and 1719 release calls to the
+real runtime. Of these calls, 342 retains and 228 releases pass zero and have no effect. Of the 34 string stores,
 17 compact a slice and 17 reuse its original buffer. These counts exclude
 calls within Coil's own object,
 including caller cleanup. The test compares output with Coil native and Wasm.
@@ -3773,8 +3773,10 @@ definitions and `--coil-unwind` to propagate a panic from the call. Run
 the [C test](../tests/forward.c) with its test runtime on x86-64 Linux.
 
 ```bash
-scripts/archive-object.sh target/forward.ccoil --closure \
-    'relay_option,relay_result,relay_empty,choose_option,choose_result,picked_empty,picked_error,pick_option$own,pick_result$own' \
+names='relay_option,relay_result,relay_empty,choose_option,choose_result'
+names+=',picked_empty,picked_error,picked_value,picked_failure,picked_success'
+names+=',pick_option$own,pick_result$own'
+scripts/archive-object.sh target/forward.ccoil --closure "$names" \
     x86_64 target/relay.o --coil-unwind relay_bail --optimize --debug-lines --unwind-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/forward.c target/relay.o -o target/check-relay
 target/check-relay
@@ -3836,6 +3838,34 @@ only a tag test, integer literals and comparisons are allowed. The
 release must name the tested owner in the same block. A panic during
 the call bypasses both the test and the release. Check the context
 before interpreting a false return in unwind mode.
+
+#### Return a payload from a temporary
+
+The [forwarding example](../adapters/fixtures/forward.coil) also shows
+how to return an owned reference from a helper's one-word result.
+Use the same object and call each function with
+`(context, a, b, first, fallback)`. Pass two borrowed encoded words,
+a C `_Bool` and a borrowed `Token` pointer. The helper selects `a` when
+`first` is true and `b` otherwise.
+
+| Function | Transfers the selected payload | Returns the fallback |
+| --- | --- | --- |
+| `picked_value` | `Some` | `None` |
+| `picked_failure` | `Err` | `Ok` |
+| `picked_success` | `Ok` | `Err` |
+
+On a match, the caller receives the helper's owner without another
+retain. The error path clears the low bit before returning the pointer.
+On a miss, the function releases the original encoded word, then
+retains the fallback. The fallback can refer to the same object as
+either input. Keep all arguments live until the call returns and
+release the returned pointer once on success.
+
+This form requires a call at entry, a tag check on the returned word
+and two immediate return blocks. The adapter verifies the branch that
+guards each payload conversion. No cleanup hook is needed because
+neither arm makes another fallible call. If the helper panics, the
+caller propagates the panic before touching the payload or fallback.
 
 #### Consume an option or result
 

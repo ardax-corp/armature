@@ -3564,6 +3564,72 @@ impl Reader {
         return Ok(false);
     }
 
+    // Each successor consumes the single owner returned by the call.
+    // On a miss, release the encoded word before retaining the fallback.
+    // On a hit, verify_unwraps must prove the transfer's exact tag.
+    fn niche_exit(
+        Source entry,
+        Source block,
+        int owner,
+        int count,
+        int context,
+        string handler,
+        Vec<Unwrap> unwraps,
+    ) -> Result<(int, bool), string> {
+        if count == 2 {
+            self.expect(53)?;
+            let token = self.value(Width::Bool)?;
+            if self.word()? != owner {
+                raise "wrong MIR niche release";
+            }
+            self.expect(0)?;
+            let _ = self.home_words.insert(token);
+            self.runtime_count(block, handler, context, owner, 1);
+            self.expect(52)?;
+            let _ = self.value(Width::Bool)?;
+            let fallback = self.word()?;
+            self.borrowed_argument(entry, fallback)?;
+            self.expect(0)?;
+            return Ok((fallback, false));
+        }
+        let kind = self.data[self.types + owner] as int;
+        let src = owner;
+        if count == 3 && kind == 5 {
+            self.expect(0)?;
+            if self.word()? != 1 || self.word()? != 0 {
+                raise "wrong MIR niche transfer";
+            }
+            let one = self.value(Width::I64)?;
+            self.expect(3)?;
+            self.expect(7)?;
+            self.expect(5)?;
+            src = self.word()?;
+            if src >= self.count ||
+               self.data[self.types + src] as int != 5 ||
+               self.word()? != owner ||
+               self.word()? != one {
+                raise "wrong MIR niche transfer";
+            }
+            block.nodes.push(Node::Const(Width::I64, 1));
+            block.outputs.push(one);
+            block.nodes.push(Node::Apply(Binary::Xor, owner, one));
+            block.outputs.push(src);
+        } else if count != 1 {
+            raise "invalid MIR niche exit";
+        }
+        self.expect(6)?;
+        self.expect(2)?;
+        self.expect(3)?;
+        let dst = self.word()?;
+        if dst >= self.count || self.data[self.types + dst] as int != 3 || self.word()? != src {
+            raise "wrong MIR niche transfer";
+        }
+        unwraps.push(new Unwrap(block.label, dst, owner, kind, src != owner));
+        block.nodes.push(Node::Apply(Binary::Or, src, src));
+        block.outputs.push(dst);
+        return Ok((dst, true));
+    }
+
     // A forwarded word must already carry the declared tag encoding.
     // The owning verifier tracks an unchanged parameter by its own ID.
     fn niche_parameter(Source entry, int kind, int id) -> Result<int, string> {
@@ -4738,6 +4804,7 @@ impl Reader {
         let payload_refs: HashSet<int> = HashSet::new();
         let payload_returns: Vec<(int, int)> = Vec::new();
         let payload_reads: Vec<int> = Vec::new();
+        let split_owner = -1;
         let candidates: Vec<int> = Vec::new();
         let tokens: Vec<int> = Vec::new();
         let references: Vec<int> = Vec::new();
@@ -4853,6 +4920,20 @@ impl Reader {
             let payload_start = -1;
             let payload_count = 0;
             let consumed = 0;
+            if split_owner >= 0 {
+                let (value, moved) = self.niche_exit(
+                    entry,
+                    block,
+                    split_owner,
+                    count,
+                    context,
+                    handler,
+                    unwraps,
+                )?;
+                retained = value;
+                constructed = moved;
+                consumed = count;
+            }
             // Two references retained in the entry, one released on
             // each return arm. The tuple keeps both live through the
             // branch. Acquire only the surviving owner at return.
@@ -5127,9 +5208,22 @@ impl Reader {
                     child_branch = Some(plan);
                     break;
                 }
+                // A vector builder and a payload selector can both start
+                // with a direct call. Dispatch by its MIR result encoding
+                // before assigning any cleanup homes to the return value.
+                let inspect_payload = false;
+                if tag == 8 && runtime && !owned && kind == 3 && n == 3 && index == 0 && i == 0 {
+                    let dst = self.word()?;
+                    self.at -= 4;
+                    if dst < self.count {
+                        let ty = self.data[self.types + dst] as int;
+                        inspect_payload = ty == 4 || ty == 5;
+                    }
+                }
                 // A checked constructor transfers its owner on the success
                 // edge of the call. Verify the callee after group resolution.
                 if tag == 8 &&
+                   !inspect_payload &&
                    index == 0 &&
                    n > 1 &&
                    kind == 3 &&
@@ -6100,9 +6194,10 @@ impl Reader {
                                   i + 1 == count &&
                                   pending < 0 &&
                                   retained < 0;
-                if borrowed_call && (scalar_return || niche_result || heap_return) {
+                if borrowed_call &&
+                   (scalar_return || niche_result || heap_return || inspect_payload) {
                     let (lo, hi, key) = self.read_managed_call(
-                        if !scalar_return {
+                        if heap_return || niche_result {
                             kind
                         } else {
                             -1
@@ -6116,7 +6211,10 @@ impl Reader {
                         trace,
                     )?;
                     let call_kind = self.data[self.types + lo] as int;
-                    if scalar_return && (call_kind == 4 || call_kind == 5) {
+                    if inspect_payload {
+                        split_owner = lo;
+                        niche_owner = lo;
+                    } else if scalar_return && (call_kind == 4 || call_kind == 5) {
                         niche_owner = lo;
                         tested_owner = false;
                     } else if heap_return || (niche_result && call_kind == kind) {
@@ -6567,13 +6665,20 @@ impl Reader {
                     block.inputs.push(choice.dst);
                 }
             }
-            if niche_owner >= 0 {
+            if split_owner >= 0 && index == 0 {
+                if niche_owner != split_owner || !tested_owner {
+                    raise "expected live MIR niche owner";
+                }
+            } else if niche_owner >= 0 {
                 raise "missing MIR niche release";
             }
             if roots.is_some() {
                 raise "missing MIR extern call";
             }
             let term = self.octet()?;
+            if split_owner >= 0 && ((index == 0 && term != 1) || (index > 0 && term != 2)) {
+                raise "invalid MIR niche exit";
+            }
             if lane_lo >= 0 && term != 2 {
                 raise "expected return after MIR lane retains";
             }
@@ -6647,10 +6752,13 @@ impl Reader {
                 block.operand = self.value(Width::Bool)?;
                 block.successors.push(self.word()?);
                 block.successors.push(self.word()?);
-                if candidates.len() == 2 &&
+                if (candidates.len() == 2 || split_owner >= 0) &&
                    (block.successors[0] == label ||
                     block.successors[1] == label ||
                     block.successors[0] == block.successors[1]) {
+                    if split_owner >= 0 {
+                        raise "invalid MIR niche branches";
+                    }
                     raise "invalid MIR product selector branches";
                 }
             } else if term == 2 {
