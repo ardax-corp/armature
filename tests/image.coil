@@ -252,3 +252,39 @@ test("debug plans retain exact function ranges without changing image contents")
         }
     }
 }
+
+test("closed text needs no imports, data pages, unwind records or pointer bindings") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::new(cpu);
+        let caller = Function::new([Width::I64], Width::I64);
+        caller.output = caller.push(Node::Direct("callee", [0], Width::I64));
+        let _ = m.function("caller", caller)?;
+        assert!((m.plan(4096)?).closed_text().is_err());
+        let _ = m.function("callee", identity())?;
+        let p = m.plan(4096)?;
+        let bytes = p.closed_text()?;
+        let entry = p.entry("callee")?;
+        assert!(p.entry("caller")? == 0 && entry > 0 && entry % 16 == 0);
+        assert!(entry < bytes.len() && bytes.len() < p.readonly);
+        assert!(bytes == p.link_prefix(4096, HashMap::new())?);
+        assert!(bytes == p.link_prefix(65536, HashMap::new())?);
+        let addr = Function::new(Vec::new(), Width::I64);
+        addr.output = addr.push(Node::Address("callee"));
+        let _ = m.function("addr", addr)?;
+        let local = m.plan(4096)?;
+        assert!(local.imports().len() == 0 && local.closed_text().is_err());
+        let frames = Module::unwind(cpu);
+        let _ = frames.function("unwind", identity())?;
+        assert!((frames.plan(4096)?).closed_text().is_err());
+        for kind in [Storage::Constant, Storage::Writable, Storage::Zero] {
+            let data = Module::new(cpu);
+            let _ = data.function("f", identity())?;
+            let initial: Vec<byte> = Vec::new();
+            if kind != Storage::Zero {
+                initial.push(1);
+            }
+            let _ = data.storage("external", kind, 1, 1, initial)?;
+            assert!((data.plan(4096)?).closed_text().is_err());
+        }
+    }
+}

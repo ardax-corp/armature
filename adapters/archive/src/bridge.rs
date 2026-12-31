@@ -26,6 +26,12 @@ unsafe extern "C" {
         target: *const c_char, names: *const c_char, input: *const i64, count: i64,
         flags: i64, locations: *const c_char,
     ) -> u64;
+    #[cfg(feature = "leaves")]
+    fn armature_compile_typed_text_v1(
+        target: *const c_char, names: *const c_char, input: *const i64, count: i64, flags: i64,
+    ) -> u64;
+    #[cfg(feature = "leaves")]
+    fn armature_entry_offset_v1(result: u64, index: i64) -> i64;
     fn armature_size_v1(result: u64) -> i64;
     fn armature_error_v1(result: u64) -> *const c_char;
     fn armature_copy_v1(result: u64, output: *mut u8, capacity: i64) -> i64;
@@ -170,6 +176,44 @@ impl Backend {
         self.submit_typed(&target, &names, group, flags, None)
     }
 
+    /// Keep the result alive until both its machine code and its entry
+    /// offsets have been copied. No address in the host is bound here.
+    #[cfg(feature = "leaves")]
+    pub(crate) fn compile_text(
+        &mut self, group: crate::typed::Group, count: usize, arch: &str, optimize: bool,
+    ) -> Result<(Vec<u8>, Vec<usize>), String> {
+        use std::fmt::Write;
+        let target = CString::new(arch).map_err(|_| "invalid target")?;
+        let mut names = String::new();
+        for i in 0..count {
+            if i != 0 { names.push(','); }
+            write!(names, "leaf_{i}").unwrap();
+        }
+        let names = CString::new(names).map_err(|_| "invalid group names")?;
+        // The export borrows all three inputs only during this call.
+        let handle = unsafe {
+            armature_compile_typed_text_v1(
+                target.as_ptr(), names.as_ptr(), group.words.as_ptr(), group.words.len() as i64,
+                i64::from(optimize),
+            )
+        };
+        drop(group);
+        let result = Self::result(handle)?;
+        let bytes = result.copy_bytes()?;
+        let mut offsets = Vec::with_capacity(count);
+        for i in 0..count {
+            let raw = unsafe { armature_entry_offset_v1(result.0, i as i64) };
+            let offset = usize::try_from(raw).map_err(|_| format!("missing text entry {i}"))?;
+            if offset >= bytes.len() || offset % 16 != 0
+                || offsets.last().is_some_and(|&last| last >= offset)
+            {
+                return Err(format!("invalid text entry {i} at {offset}"));
+            }
+            offsets.push(offset);
+        }
+        Ok((bytes, offsets))
+    }
+
     fn submit_typed(
         &mut self, target: &CStr, names: &CStr, group: crate::typed::Group, flags: i64, map: Option<&CStr>,
     ) -> Result<Vec<u8>, String> {
@@ -214,13 +258,19 @@ impl Backend {
     }
 
     fn collect(&mut self, handle: u64) -> Result<Vec<u8>, String> {
-        if handle == 0 {
-            return Err(runtime_error());
-        }
-        let result = Compilation(handle);
-        let size = unsafe { armature_size_v1(result.0) };
+        Self::result(handle)?.copy_bytes()
+    }
+
+    fn result(handle: u64) -> Result<Compilation, String> {
+        if handle == 0 { Err(runtime_error()) } else { Ok(Compilation(handle)) }
+    }
+}
+
+impl Compilation {
+    fn copy_bytes(&self) -> Result<Vec<u8>, String> {
+        let size = unsafe { armature_size_v1(self.0) };
         if size <= 0 {
-            let error = unsafe { armature_error_v1(result.0) };
+            let error = unsafe { armature_error_v1(self.0) };
             if !error.is_null() {
                 let message = unsafe { CStr::from_ptr(error) }.to_string_lossy();
                 if !message.is_empty() {
@@ -233,7 +283,7 @@ impl Backend {
         // The export initializes exactly size bytes on success. A short copy
         // leaves the vector length at zero, even on an embedding failure.
         unsafe {
-            if armature_copy_v1(result.0, bytes.as_mut_ptr(), size) != size {
+            if armature_copy_v1(self.0, bytes.as_mut_ptr(), size) != size {
                 return Err(runtime_error());
             }
             bytes.set_len(size as usize);

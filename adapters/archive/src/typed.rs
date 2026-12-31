@@ -617,6 +617,16 @@ impl OwnedRead {
     }
 }
 
+// Only the archive path may resolve external dependencies. The package
+// paths borrow MIR that has passed the host's eligibility checks.
+enum Definitions<'a> {
+    Archive(&'a [NativeBody]),
+    #[cfg(feature = "leaves")]
+    Leaves(&'a [&'a NativeBody]),
+    #[cfg(feature = "leaves")]
+    Closed(&'a [&'a NativeBody]),
+}
+
 pub struct Group {
     pub generated: Vec<String>,
     // Generated definition, original lambda body and absolute CALL word.
@@ -657,7 +667,7 @@ impl Group {
     pub fn encode(
         bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
-        Self::encode_group(bodies, &[], lines, report, imports, arch, optimize)
+        Self::encode_group(Definitions::Archive(bodies), lines, report, imports, arch, optimize)
     }
 
     // The mixed AOT provider already verified each MIR and proved there are
@@ -667,13 +677,26 @@ impl Group {
         leaves: &[&NativeBody], status: Vec<bool>, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
         let imports = Imports { guard_status: status, ..Default::default() };
-        Self::encode_group(&[], leaves, false, false, &imports, arch, optimize)
+        Self::encode_group(Definitions::Leaves(leaves), false, false, &imports, arch, optimize)
+    }
+
+    #[cfg(feature = "leaves")]
+    pub(crate) fn encode_closed(
+        selected: &[&NativeBody], arch: &str, optimize: bool,
+    ) -> Result<Self, String> {
+        Self::encode_group(Definitions::Closed(selected), false, false, &Imports::default(), arch, optimize)
     }
 
     fn encode_group(
-        bodies: &[NativeBody], verified: &[&NativeBody], lines: bool, report: bool,
-        imports: &Imports, arch: &str, optimize: bool,
+        input: Definitions<'_>, lines: bool, report: bool, imports: &Imports, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
+        let (bodies, verified, closed): (&[NativeBody], &[&NativeBody], bool) = match input {
+            Definitions::Archive(bodies) => (bodies, &[], false),
+            #[cfg(feature = "leaves")]
+            Definitions::Leaves(leaves) => (&[], leaves, false),
+            #[cfg(feature = "leaves")]
+            Definitions::Closed(group) => (&[], group, true),
+        };
         let definitions = || bodies.iter().chain(verified.iter().copied()).enumerate();
         let count = bodies.len() + verified.len();
         imports.check_options(optimize)?;
@@ -748,10 +771,13 @@ impl Group {
             } else {
                 group.words.push(tag(result, true)?);
             }
-            if verified.is_empty() && let Some(label) = body.entry {
-                labels.insert(label.0, Callee {
+            if (closed || verified.is_empty()) && let Some(label) = body.entry {
+                let prior = labels.insert(label.0, Callee {
                     index: i as i64, result, high: f.ret_hi_ty, option_tag: literal_tags(f),
                 });
+                if closed && prior.is_some() {
+                    return Err(format!("duplicate group label {}", label.0));
+                }
             }
             group.words.push(f.params.len() as i64 + i64::from(buffer));
             for &v in &f.params {
@@ -763,6 +789,7 @@ impl Group {
             }
             if buffer { group.words.push(3); }
         }
+        if closed { live_calls::check_group(verified, &labels)?; }
         let mut dispatchers = environments::Dispatchers::default();
         let mut callbacks = if imports.callbacks.is_empty() { None } else {
             let plan = imports.callbacks.plan(bodies, &labels, &named)?;

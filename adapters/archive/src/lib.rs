@@ -4,6 +4,8 @@
 
 mod cleanup;
 mod leaf_object;
+mod package_group;
+pub use package_group::{compile_package_group, PackageGroup};
 mod raw;
 
 // The shared producer also has entry points for the archive CLI, debug
@@ -42,7 +44,7 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled, Functions }
+enum Mode { Plain, Package, Unpolled, Functions, Group }
 
 fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     let f = &body.mir;
@@ -62,6 +64,9 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     if mode != Mode::Plain {
         let loops = matches!(mode, Mode::Unpolled | Mode::Functions);
         let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
+            if mode == Mode::Group {
+                return matches!(inst, MirInst::Call { dest_hi: None, dest_more, .. } if dest_more.is_empty());
+            }
             let dest = match inst {
                 MirInst::Bin {
                     dest, ty: MirTy::I64, lhs, rhs,
@@ -81,7 +86,7 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         if f.ret_hi_ty.is_some() && !sites.is_empty() {
             typed::check_pair_buffer(f)?;
         }
-        if loops && f.blocks.len() > 1 {
+        if mode == Mode::Group || (loops && f.blocks.len() > 1) {
             // Ordinary MIR verification permits later definitions for phi
             // operands. Check they are actually available on each backedge.
             f.verify_dominance()?;
@@ -157,13 +162,15 @@ fn run(
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let target = leaf_object::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
+    on_worker(|| compile(bodies, indices, target, optimize, mode))
+}
+
+fn on_worker<T: Send>(job: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
     // libarmature attaches a Coil runtime to its calling thread. Never
     // replace an embedding runtime, even if entered from a Coil callback.
     std::thread::scope(|scope| {
-        let worker = std::thread::Builder::new().spawn_scoped(scope, || {
-            compile(bodies, indices, target, optimize, mode)
-        }).map_err(|e| e.to_string())?;
-        worker.join().map_err(|_| "Armature leaf worker panicked")?
+        let worker = std::thread::Builder::new().spawn_scoped(scope, job).map_err(|e| e.to_string())?;
+        worker.join().map_err(|_| "Armature compiler worker panicked")?
     })
 }
 

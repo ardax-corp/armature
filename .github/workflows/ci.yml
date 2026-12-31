@@ -177,6 +177,7 @@ jobs:
           scripts/build-inprocess.sh
           scripts/check-library.sh
           scripts/check-leaf-abi.sh --cross
+          scripts/check-closed-text.sh
       - uses: actions/upload-artifact@v4
         with:
           name: typed-fixtures

@@ -56,6 +56,8 @@ runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
 use Armature for selected scalar functions in a Linux executable.
+Hosts can also [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
+and [copy the linked code into a JIT mapping](docs/handoff.md#copy-position-independent-text-from-c).
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
 when compiling typed words to an object or a Linux JIT image.

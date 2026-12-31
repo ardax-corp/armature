@@ -174,6 +174,20 @@ impl Plan {
         return names;
     }
 
+    /// Return only the padded, position-independent text. Local branches and
+    /// calls have already been patched. A GOT slot (even for a local address),
+    /// a stub, an unwind table or any storage needs the full image contract.
+    pub fn closed_text() -> Result<Vec<byte>, Error> {
+        self.validate()?;
+        if self.bindings.len() != 0 ||
+           self.calls.len() != 0 ||
+           self.unwind_at != 0 ||
+           self.size != self.readonly {
+            raise Error::UnresolvedRelocations;
+        }
+        return Ok(self.template);
+    }
+
     /// Include trailing zero-fill for a complete flat binary.
     pub fn link(int base, HashMap<string, int> imports) -> Result<Vec<byte>, Error> {
         return self.bind(base, imports, self.size);

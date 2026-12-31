@@ -1,5 +1,5 @@
 // Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::{compile_typed, compile_typed_cached, TypedCache};
+use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_image, TypedCache};
 use armature::cache_memory::Memory;
 use armature::targets::TargetSpec;
 use coil::objects::debug_from_text;
@@ -18,6 +18,7 @@ use text::Searchable;
 class Compilation {
     pub object: Vec<byte>,
     pub diagnostic: string,
+    pub entries: Option<Vec<int>>,
 }
 
 const OPTIMIZE = 1;
@@ -99,8 +100,8 @@ fn compile_section(
 
 fn compilation(Result<Vec<byte>, string> result) -> Compilation {
     return match result {
-        Ok(bytes) => new Compilation(bytes, ""),
-        Err(message) => new Compilation(Vec::new(), message),
+        Ok(bytes) => new Compilation(bytes, "", None),
+        Err(message) => new Compilation(Vec::new(), message, None),
     };
 }
 
@@ -160,6 +161,57 @@ extern fn armature_compile_typed_v1(
     int flags,
 ) -> Compilation {
     return compilation(compile_typed(target, symbols, input, count, flags, None));
+}
+
+fn compile_text(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Result<Compilation, string> {
+    if (flags & UNWIND_TABLES) != 0 {
+        raise "closed text cannot include unwind tables";
+    }
+    let image = compile_typed_image(target, symbols, input, count, flags, None, 4096)?;
+    let names = symbols.split(",");
+    let entries: Vec<int> = Vec::with_capacity(names.len());
+    // All names are unique, and only definitions have an entry. Checking
+    // every name also rules out imports without any surviving references.
+    for name in names {
+        match image.plan.entry(name) {
+            Ok(at) => entries.push(at),
+            Err(_) => {
+                raise "closed text cannot include imports: " + name;
+            },
+        }
+    }
+    return match image.plan.closed_text() {
+        Ok(bytes) => Ok(new Compilation(bytes, "", Some(entries))),
+        Err(_) => Err("closed text requires code without data or pointer fixups"),
+    };
+}
+
+extern fn armature_compile_typed_text_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return match compile_text(target, symbols, input, count, flags) {
+        Ok(result) => result,
+        Err(message) => new Compilation(Vec::new(), message, None),
+    };
+}
+
+extern fn armature_entry_offset_v1(Compilation result, int index) -> int {
+    if let Some(entries) = result.entries {
+        if index >= 0 && index < entries.len() {
+            return entries[index];
+        }
+    }
+    return -1;
 }
 
 extern fn armature_compile_typed_debug_v1(

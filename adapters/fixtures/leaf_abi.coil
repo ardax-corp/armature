@@ -21,9 +21,44 @@ fn abi_float(float a, float b) -> float {
     return a - b;
 }
 
+// These functions are installed as one contiguous group. The entry calls
+// both earlier and later definitions and keeps GP and FP values across calls.
+#[inline(never)]
+fn group_mix(int x, int y) -> int {
+    return x ^ y;
+}
+
+#[inline(never)]
+fn group_test(int a, int b, int c, int d, int e, int f, int g, int h, bool flag) -> bool {
+    let bits = a ^ b ^ c ^ d ^ e ^ f ^ g;
+    return if flag {
+        bits < h
+    } else {
+        bits >= h
+    };
+}
+
+#[inline(never)]
+fn group_delta(float a, float b) -> float {
+    return a - b;
+}
+
+#[inline(never)]
+fn group_run(int x, int y, bool flag, float a, float b) -> float {
+    let key = group_mix(x, y);
+    let delta = group_delta(a, b);
+    let take = group_test(key, y, 2, 4, 8, 16, 32, y, flag);
+    return if take {
+        delta + a
+    } else {
+        delta - b
+    };
+}
+
 fn main() {
     let (sum, high) = abi_checked(41, 1, 3.5);
     let (flag, value) = abi_plain(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, false), high);
+    println(group_run(sum, 23, flag, value, 1.5).show())?;
     println(sum.show())?;
     println(flag.show())?;
     println(abi_float(value, 1.5).show())?;

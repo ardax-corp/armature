@@ -240,6 +240,46 @@ target/mixed-demo checked-pair -4 7 0 0 0
 target/mixed-demo checked-pair 9223372036854775807 1 0 0 0
 ```
 
+## Compile functions that call each other
+
+Use `armature_select::compile_package_group` when every direct callee can
+be installed together with its callers. It takes the same inputs as
+`compile_leaves`. For example, if body 7 calls body 3, include both in
+the request. The order controls the returned offsets.
+
+```rust
+use armature_select::{compile_package_group, PackageGroup};
+use compiler::native_mir::NativeBody;
+
+fn build(bodies: &[NativeBody]) -> Result<PackageGroup, String> {
+    let group = compile_package_group(bodies, &[7, 3], "aarch64", true)?;
+    // offsets[0] is body 7. offsets[1] is body 3.
+    Ok(group)
+}
+```
+
+The input must contain at least one definition. Supply each body once.
+Each call must resolve to exactly one selected MIR label with matching
+parameter and result types. Calls may go forward or backward in the
+selection. Recursion, loops, checked operations, managed values, external
+dependencies and multiple results are unsupported in this API. A refusal
+returns one error for the entire group. Keep the original implementation
+of every member in that case.
+
+The output is one position-independent region of Linux x86-64, AArch64
+or baseline RV64 LP64D code. Copy all of `group.bytes` together to a
+base aligned to `group.align`. Each entry address is the base plus
+`group.offsets[i]`. The code already contains relative calls. Splitting
+or reordering it invalidates those calls. Use the scalar argument and
+return conventions described above. The group has no unwind metadata,
+stack checks or runtime polls, so the host must provide sufficient stack
+for the entire call chain. The experimental mixed compiler continues to
+use Coil's usual path for callers that require checks at each call.
+
+See [the Rust example](../adapters/archive/examples/leaf-abi.rs) for
+assembly embedding, or the [C interface](handoff.md#copy-position-independent-text-from-c)
+to compile typed words and copy a group into a JIT mapping.
+
 ## Test the raw calling convention on Linux
 
 From an x86-64 Linux host with the toolkit and matching Coil sources,
@@ -257,7 +297,9 @@ calls `compile_package_functions` and embeds each returned byte slice
 at its required alignment. The [C caller](../tests/leaf_abi.c) tests
 stack arguments, both result words, exact NaN payloads, negative zero and
 the unchanged output slot after overflow. It runs without a Coil runtime
-on the destination. Both RISC-V profiles exercise the scalar calling
+on the destination. The baseline targets also test a direct call group
+with a Boolean stack argument and integers and doubles live across calls.
+Both RISC-V profiles exercise the scalar calling
 convention here. For vector instructions see [RISC-V](riscv64.md).
 
 ## Measure batch memory on Linux

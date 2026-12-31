@@ -227,6 +227,50 @@ and after transferring an owner to a nested call. Add `--cross` on x86-64
 Linux to execute the same program under QEMU on AArch64 and RV64. These
 guest checks use C++ hooks. The public Coil runtime test runs natively.
 
+## Copy position-independent text from C
+
+Use `armature_compile_typed_text_v1(target, symbols, input, count, flags)`
+when a host will place a whole group of functions in a single code region.
+It takes the same typed input and returns the same kind of compilation
+handle as [the object interface](#build-a-host). Linux targets are
+`x86_64`, `aarch64` and baseline `riscv64` (LP64D). Optimization, memory
+access and [parallel compilation](#compile-several-functions-in-parallel)
+use the usual flags. Omit the unwind flag.
+
+The group may contain direct calls between its definitions. Compilation
+rejects imports, including unused declarations, and any layout requiring
+pointer fixups, data or unwind tables. The host still supplies valid
+arguments, including any memory addresses or callback pointers, according
+to the typed signatures.
+
+- Check `armature_size_v1(h)` and `armature_error_v1(h)` as for an object.
+  Use `armature_copy_v1` to copy the entire byte sequence to a 16-byte
+  aligned base. It contains target instructions and alignment padding.
+- `armature_entry_offset_v1(h, index)` returns the byte offset from that
+  base for a zero-based definition index in signature order. Zero is
+  valid. Invalid indices, failed compilations and ordinary object handles
+  return −1. Read any needed offsets before `coil_handle_release(h)`.
+- Preserve the relative placement of the functions. For execution, the
+  host must arrange compatible target hardware and ABI, synchronize the
+  instruction cache, and switch writable memory to executable read-only
+  permissions before calling a function. Keep the region mapped while
+  any code or pointer into it remains in use.
+
+For a complete Linux example, run these commands from the repository root
+after [setting up the toolkit](coil.md#compile-in-process-on-linux).
+
+```sh
+scripts/build-library.sh
+scripts/check-closed-text.sh
+```
+
+The [example host](../examples/closed_text.c) compiles a sum of squares
+that calls a second function twice. It copies the group into two independent
+mappings, publishes both through the [Linux JIT API](../runtime/linux_jit.h)
+and frees the compiler runtime before invoking either copy. The host
+prints `Both copies returned 25 and -42` on success.
+Only execute code from trusted inputs.
+
 ## Build a host
 
 On x86-64 Linux, follow the [toolkit setup](coil.md#compile-in-process-on-linux)

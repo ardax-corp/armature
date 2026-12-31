@@ -60,6 +60,45 @@ pub(super) fn checked_order(
     Ok(Some(order))
 }
 
+// The individual functions have already passed safe_body. Check every
+// selected component, including unreachable calls and disconnected cycles.
+// Count incoming edges, then peel callers in order without storing edges.
+pub(super) fn check_group(
+    bodies: &[&super::NativeBody], labels: &HashMap<u32, super::Callee>,
+) -> Result<(), String> {
+    let mut incoming = vec![0usize; bodies.len()];
+    for body in bodies {
+        let f = &body.mir;
+        for inst in f.blocks.iter().flat_map(|b| &b.insts) {
+            let Inst::Call { dest, target, args, .. } = inst else { continue };
+            let callee = labels.get(&target.0)
+                .ok_or_else(|| format!("{}: missing call target {}", body.name, target.0))?;
+            let index = callee.index as usize;
+            let g = &bodies[index].mir;
+            if f.ty(*dest) != callee.result || args.len() != g.params.len()
+                || args.iter().zip(&g.params).any(|(&a, &p)| f.ty(a) != g.ty(p))
+            {
+                return Err(format!("{}: call signature mismatch at {dest}", body.name));
+            }
+            incoming[index] += 1;
+        }
+    }
+    let mut ready: Vec<_> = (0..bodies.len()).filter(|&i| incoming[i] == 0).collect();
+    let mut remaining = bodies.len();
+    while let Some(i) = ready.pop() {
+        remaining -= 1;
+        for inst in bodies[i].mir.blocks.iter().flat_map(|b| &b.insts) {
+            if let Inst::Call { target, .. } = inst {
+                let j = labels[&target.0].index as usize;
+                incoming[j] -= 1;
+                if incoming[j] == 0 { ready.push(j); }
+            }
+        }
+    }
+    if remaining != 0 { return Err("recursive package group".into()); }
+    Ok(())
+}
+
 pub(crate) fn safe_body(
     f: &MirFunc, allow_loops: bool, allow_pair: bool, mut extra: impl FnMut(&Inst) -> bool,
 ) -> bool {

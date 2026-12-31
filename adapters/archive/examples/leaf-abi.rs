@@ -1,5 +1,5 @@
 //! Print assembly for a C caller of the raw package ABI, without Coil wrappers.
-use compiler::native_mir::archive;
+use compiler::native_mir::{NativeBody, archive};
 use std::{env, fs, path::Path};
 
 fn main() -> Result<(), String> {
@@ -18,15 +18,7 @@ fn main() -> Result<(), String> {
         .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
     let (bodies, _) = archive::decode_executable(&program.native_mir, program.memory)?;
     let names = ["abi_checked", "abi_plain", "abi_bool", "abi_float"];
-    let ids = names
-        .iter()
-        .map(|&name| {
-            bodies
-                .iter()
-                .position(|body| body.name == name)
-                .ok_or_else(|| format!("missing function {name}"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let ids = resolve(&bodies, &names)?;
     let leaves = armature_select::compile_package_functions(&bodies, &ids, arch, optimize)?;
     assert_eq!(leaves.len(), names.len());
     println!(".text");
@@ -50,6 +42,59 @@ fn main() -> Result<(), String> {
         println!(".incbin {file:?}");
         println!(".size {name}, .-{name}");
     }
+    if arch != "riscv64+v" {
+        emit_group(&bodies, arch, optimize, dir)?;
+    }
     println!(".section .note.GNU-stack,\"\",%progbits");
+    Ok(())
+}
+
+fn resolve(bodies: &[NativeBody], names: &[&str]) -> Result<Vec<usize>, String> {
+    names
+        .iter()
+        .map(|&name| {
+            let mut matches = bodies.iter().enumerate().filter(|(_, b)| b.name == name);
+            let (id, _) = matches.next().ok_or_else(|| format!("missing function {name}"))?;
+            if matches.next().is_some() {
+                return Err(format!("duplicate function {name}"));
+            }
+            Ok(id)
+        })
+        .collect()
+}
+
+fn emit_group(bodies: &[NativeBody], arch: &str, optimize: bool, dir: &Path) -> Result<(), String> {
+    use armature_select::compile_package_group;
+
+    // Deliberately differ from archive order, with a backward call to mix
+    // and forward calls to test and delta.
+    let names = ["group_mix", "group_run", "group_test", "group_delta"];
+    let ids = resolve(bodies, &names)?;
+    let group = compile_package_group(bodies, &ids, arch, optimize)?;
+    assert!(compile_package_group(bodies, &ids[..3], arch, optimize).is_err());
+    let mut duplicate = ids;
+    duplicate.push(duplicate[0]);
+    assert!(compile_package_group(bodies, &duplicate, arch, optimize).is_err());
+
+    assert_eq!(group.offsets.len(), names.len());
+    assert!(group.align.is_power_of_two());
+    let mut entries: Vec<_> = group.offsets.into_iter().zip(names).collect();
+    entries.sort_unstable();
+    let file = dir.join("group.bin");
+    fs::write(&file, &group.bytes).map_err(|e| e.to_string())?;
+    println!(".balign {}", group.align);
+    // Keep every byte, including any prefix and padding, at its linked offset.
+    if entries[0].0 != 0 {
+        println!(".incbin {file:?}, 0, {}", entries[0].0);
+    }
+    for (i, &(start, name)) in entries.iter().enumerate() {
+        let end = entries.get(i + 1).map_or(group.bytes.len(), |e| e.0);
+        assert!(start < end && end <= group.bytes.len());
+        println!(".globl {name}");
+        println!(".type {name}, %function");
+        println!("{name}:");
+        println!(".incbin {file:?}, {start}, {}", end - start);
+        println!(".size {name}, .-{name}");
+    }
     Ok(())
 }
