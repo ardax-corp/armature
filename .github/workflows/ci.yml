@@ -207,25 +207,23 @@ jobs:
         with:
           name: graph-fixtures
           path: target/graph-fixtures
-      - name: Check graph and typed call fixtures
+      - name: Check Windows graph fixtures
         shell: bash
-        run: |
-          arch=x86_64-windows
-          scripts/run-graph-fixtures.sh "$arch" target/graph-fixtures
-          scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
+        run: scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
       - run: ./target/check-data.exe
       - run: clang -O2 tests/precision.c target/x86_64-windows-precision.o -o target/precision.exe
       - run: ./target/precision.exe
-      - name: Build atomic contention test with the installed MSVC toolchain
+      - name: Check typed fixtures and build atomic tests with MSVC available
         shell: cmd
         run: |
           "%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath > target\vs.txt
           set /p "VSROOT="<target\vs.txt
           if not defined VSROOT exit /b 1
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
+          "%ProgramFiles%\Git\bin\bash.exe" scripts/run-typed-records.sh x86_64-windows target/typed-fixtures --direct || exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o || exit /b 1
           cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\direct-threads.exe /link target\typed-fixtures\x86_64-windows-direct_atomics-3.o target\typed-fixtures\x86_64-windows-atomic_helpers.o
       - run: ./target/atomic-threads.exe

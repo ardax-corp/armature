@@ -1180,7 +1180,10 @@ location in a checkout on the destination machine. Run
 `scripts/run-typed-records.sh aarch64-macos target/typed-fixtures`
 with Clang and Bash, substituting `x86_64-macos` or `x86_64-windows`
 as appropriate. The script links and runs both unoptimized and
-optimized objects with the host C compiler.
+optimized objects with the host C compiler. On Windows, start Git Bash
+from an x64 Visual Studio developer prompt so the managed-pair C++ test
+can use `cl.exe` with its matching standard library. Keep Clang on PATH
+for the C tests.
 
 The [slot tests](../tests/typed_slot_run.c) compare a counter and F32 sum
 stored in a local record with equivalent scalar block parameters.

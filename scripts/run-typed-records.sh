@@ -14,8 +14,15 @@ for flags in 0 3; do
         "$output"
     done
     output="$fixtures/$arch-managed_pairs-$flags.exe"
-    clang++ -std=c++17 -O2 -DNO_CLEANUP tests/typed_managed_pairs.cpp \
-        "$fixtures/$arch-managed_pairs-$flags.o" -o "$output"
+    pair_object="$fixtures/$arch-managed_pairs-$flags.o"
+    if [[ $arch == x86_64-windows ]]; then
+        # Use a VS developer shell so the compiler and STL versions match.
+        # Hyphen options avoid Git Bash converting switches to paths.
+        cl.exe -nologo -std:c++17 -EHsc -O2 -DNO_CLEANUP tests/typed_managed_pairs.cpp \
+            "-Fo$fixtures/managed-host-$flags.obj" "-Fe$output" -link "$pair_object"
+    else
+        clang++ -std=c++17 -O2 -DNO_CLEANUP tests/typed_managed_pairs.cpp "$pair_object" -o "$output"
+    fi
     "$output"
     if [[ ${3:-} == --direct ]]; then
         output="$fixtures/$arch-direct_atomics-$flags.exe"
