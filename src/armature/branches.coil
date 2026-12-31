@@ -812,8 +812,11 @@ fn fix(Code code, Machine t, int site, int dest, bool short) -> bool {
 
 // On a mixed retry keep compact forward forms that reached their labels.
 // Recheck them after widening because another edge may span the same gap.
-fn compact(bool far, Vec<bool> missed, int index) -> bool {
-    return !far || (index < missed.len() && !missed[index]);
+fn forward_hint(bool far, Vec<bool> missed, int index) -> int {
+    if !far || (index < missed.len() && !missed[index]) {
+        return -2;
+    }
+    return -1;
 }
 
 // Already bound labels need no deferred fixup. Give the encoder the
@@ -835,9 +838,9 @@ fn block_jump(
             raise Error::JumpRange(dest);
         }
     } else {
-        code.short_forward = compact(far, missed, fixes.len());
+        code.branch_destination = forward_hint(far, missed, fixes.len());
         fixes.push((t.jump(code, -1), dest, false));
-        code.short_forward = false;
+        code.branch_destination = -1;
     }
     return Ok(());
 }
@@ -1091,7 +1094,7 @@ fn emit_labeled_body<T: GraphBody>(
                 if bound {
                     code.branch_destination = labels[taken.target];
                 } else if direct {
-                    code.short_forward = compact(far, missed, fixes.len());
+                    code.branch_destination = forward_hint(far, missed, fixes.len());
                 }
                 let site = conditional(
                     code,
@@ -1110,7 +1113,7 @@ fn emit_labeled_body<T: GraphBody>(
                         raise Error::JumpRange(taken.target);
                     }
                 } else if direct {
-                    code.short_forward = false;
+                    code.branch_destination = -1;
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {

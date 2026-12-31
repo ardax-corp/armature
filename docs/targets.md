@@ -291,8 +291,9 @@ unsupported predicates before graph lowering.
 During a graph `jump` or `branch`, read `code.branch_destination` to
 choose an encoding when the destination block has already been emitted.
 The value is an absolute byte offset in this buffer, including zero for
-a loop back to the first byte. A value of -1 means the destination is
-unknown. Targets can ignore this hint. The driver calls the matching
+a loop back to the first byte. A negative value means the destination
+is unknown. Use `>= 0` to test for a bound label. Targets can ignore
+this hint. The driver calls the matching
 patch callback immediately for known destinations and defers forward
 block fixups until the labels are bound. Treat the site as a target-owned
 token. For example, x86-64 emits a complete two-byte jump if the signed
@@ -300,8 +301,10 @@ displacement from its end fits in eight bits and returns -1 to tell
 its patch callback that no work remains. No callback may resize an
 instruction during patching.
 
-For a forward block edge, `code.short_forward` allows a target to try a
-short encoding. Ignore it for fixed-width jumps. On x86-64 a two-byte
+For a forward block edge, `code.short_forward()` allows a target to try a
+short encoding. It reads a reserved destination value of -2. The ordinary
+unknown value is -1. Sharing the field keeps all four fields of `Code`
+inline in Coil. Ignore it for fixed-width jumps. On x86-64 a two-byte
 jump reserves a displacement byte at `site` and returns `-2 - site`.
 Both patch callbacks decode that token and accept distances from 0
 through 127 bytes after the instruction. Outside that range they return
@@ -315,7 +318,7 @@ the current buffer. Read a word with `code.read_word(site)` and rewrite
 it with `code.replace_word(site, bits)`.
 
 Keep emission replayable. On a range miss the driver retries with
-`far` true, disabling `short_forward` for the forward sites that missed.
+`far` true, disabling `short_forward()` for the forward sites that missed.
 Other forward sites may still have the hint on this retry. If widening
 pushes another site out of range, one final layout disables the hint
 everywhere. A remaining range miss produces `JumpRange`. Each attempt

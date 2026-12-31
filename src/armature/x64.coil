@@ -1373,7 +1373,7 @@ fn frame_change(Code code, int size, bool enter) {
 // the end of the two-byte instruction is exact. Return -1 for an already
 // resolved edge. Only the x64 patch callback interprets this sentinel.
 fn relative_jump(Code code, int cc) -> int {
-    if code.short_forward {
+    if code.short_forward() {
         code.emit(if cc < 0 {
             0xeb
         } else {

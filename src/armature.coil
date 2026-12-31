@@ -104,16 +104,19 @@ shared class CallLog {
 }
 
 class Code {
-    // Known block offset during a graph jump or branch callback, else -1.
+    // Nonnegative block offset, -1 for unknown or -2 to try short.
+    // Keep Code within Coil's four inline fields.
     pub branch_destination: int,
-    // Only set for a deferred graph edge with a range-checked retry.
-    pub short_forward: bool,
     pending: Vec<(CallLog, int, int)>,
     relocations: Vec<Relocation>,
     bytes: Vec<byte>,
 }
 
 impl Code {
+    pub fn short_forward() -> bool {
+        return self.branch_destination == -2;
+    }
+
     pub fn emit(int n) {
         self.bytes.push((n & 255) as byte);
     }
@@ -126,13 +129,13 @@ impl Code {
     }
 
     pub static fn reserve(int capacity) -> Code {
-        return new Code(-1, false, Vec::new(), Vec::new(), Vec::with_capacity(capacity));
+        return new Code(-1, Vec::new(), Vec::new(), Vec::with_capacity(capacity));
     }
 
     /// Append out-of-line code to a completed layout. Its existing
     /// relocation offsets stay valid and call logs were already committed.
     pub static fn resume_artifact(Artifact body) -> Code {
-        return new Code(-1, false, Vec::new(), body.relocations, body.bytes);
+        return new Code(-1, Vec::new(), body.relocations, body.bytes);
     }
 
     pub fn relocate(RelocKind kind, string symbol, int addend) {
