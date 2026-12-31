@@ -189,6 +189,14 @@ enum arm_shape {
     0x41524d54, 1, 28, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
                        ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_STATUS), 0, (defs), (imports)
 
+/* v1.29: return (low, reason) unchanged on nonzero reason.
+ * On success ARM_PROPAGATE yields the I64 low word. */
+#define ARM_FEATURE_PROPAGATE 268435456
+#define ARM_PROPAGATE_HEADER(defs, imports) \
+    0x41524d54, 1, 29, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
+                       ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_STATUS | ARM_FEATURE_PROPAGATE), \
+    0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -275,6 +283,7 @@ enum arm_instruction {
     ARM_SAT_I128 = 109, ARM_SAT_U128 = 110, /* F32 or F64 ID */
     ARM_MAP = 111, /* shape, input count, vector IDs, step count, steps, output */
     ARM_REINTERPRET = 112, /* destination type, source ID */
+    ARM_PROPAGATE = 114, /* I64 low and reason IDs in an I64 pair function. */
     ARM_MOVE = 113, /* I64 dst, src, signed count IDs. Returns I64 zero. */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */

@@ -278,7 +278,7 @@ fn build(bodies: &[NativeBody]) -> Result<PackageGroup, String> {
 The input must contain at least one definition. Supply each body once.
 Each call must resolve to exactly one selected MIR label with matching
 parameter and result types. Calls may go forward or backward in the
-selection. Recursion, loops, checked operations, managed values and external
+selection. Recursion, loops, managed values and external
 dependencies are unsupported. A refusal returns one error for the entire
 group. Keep the original implementation of every member in that case.
 
@@ -306,6 +306,26 @@ remaining fields. Internal calls handle their own buffers. Calls in the
 same basic block share a stack slot sized for the largest result tail.
 The caller reads each field before reusing that slot, so a previous
 result can remain live across a later call.
+
+Both APIs above reject arithmetic that requires runtime checks. Use
+`compile_checked_package_group(bodies, indices, arch, optimize)` to allow
+the same checked integer operations as individual checked leaves. **Every
+entry returns two I64 words**, including functions with no local checks.
+For each entry append a pointer to
+`package_output_words(&bodies[indices[i]].mir, true)` writable I64 words
+if that count is nonzero. A two-field function needs one output word.
+
+* A zero second word means success. Decode the first word as the bits
+  of field 0 and read fields 1 onward from the output buffer.
+* A nonzero second word is the [failure reason](handoff.md#returning-check-failures-128).
+  The first word identifies the original check, even through nested calls.
+  The external output buffer remains untouched. No later checks run.
+
+Use the same selection order when decoding failures. For example,
+`package_failure_site(&[7, 3], site)` returns `Some((3, ValueId(4)))`
+for site `0x00000001_00000004`. The upper 32 bits select position 1
+in the request and the lower 32 bits identify the MIR destination in
+body 3. An invalid position returns `None`. Site zero is valid.
 
 The output is one position-independent region of Linux x86-64, AArch64
 or RV64 LP64D code (both `riscv64` and `riscv64+v`). Copy all of `group.bytes` together to a
@@ -342,7 +362,9 @@ on the destination. All four profiles also test a direct call group
 with a Boolean stack argument and integers and doubles live across calls.
 A second group returns 15 fields assembled from two five-field calls,
 a pair and a triple. The test checks the exact bits of every field and
-the words immediately outside the output buffer. Both RISC-V profiles exercise the scalar calling
+the words immediately outside the output buffer. A checked group tests
+nested failures and verifies the output buffer stays intact on failure.
+Both RISC-V profiles exercise the scalar calling
 convention here. For vector instructions see [RISC-V](riscv64.md).
 
 ## Measure batch memory on Linux

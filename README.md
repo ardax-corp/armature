@@ -58,6 +58,7 @@ The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
 use Armature for selected scalar functions in a Linux executable, including
 [functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields).
 Hosts can also [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
+with optional [failure propagation](docs/handoff.md#propagating-check-failures-129)
 and [copy the linked code into a JIT mapping](docs/handoff.md#copy-position-independent-text-from-c).
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)

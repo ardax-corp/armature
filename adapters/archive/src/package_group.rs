@@ -1,6 +1,7 @@
 //! A closed group can move as one unit. Its calls bind to other entries in
 //! the same byte buffer, with no dependence on a loader or runtime imports.
 use super::{Mode, NativeBody, bridge, eligible, leaf_object, on_worker, typed};
+use compiler::native_mir::ValueId;
 use std::collections::HashSet;
 
 /// Position-independent Linux machine code. Copy the entire buffer to a
@@ -36,6 +37,27 @@ pub fn compile_package_result_group(
     compile_group(bodies, indices, arch, optimize, Mode::ResultGroup)
 }
 
+/// Like [compile_package_result_group], but checked arithmetic is allowed.
+/// Every entry returns (value bits, 0) or (site, nonzero reason), including
+/// entries with no local checks. For results after the first, append a
+/// pointer to [crate::package_output_words] writable I64s (checked = true).
+/// Failed calls propagate immediately, leaving caller output untouched.
+/// Use [package_failure_site] to identify the originating instruction.
+pub fn compile_checked_package_group(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<PackageGroup, String> {
+    compile_group(bodies, indices, arch, optimize, Mode::CheckedGroup)
+}
+
+/// Decode a failure from [compile_checked_package_group] using the original
+/// selection order. Returns the index in the input body array and the MIR
+/// destination, or None for an out-of-range selection index. The caller must
+/// first check that the reason is nonzero. Zero is a valid site.
+pub fn package_failure_site(indices: &[usize], site: i64) -> Option<(usize, ValueId)> {
+    let position = ((site as u64) >> 32) as usize;
+    indices.get(position).map(|&index| (index, ValueId(site as u32)))
+}
+
 fn compile_group(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool, mode: Mode,
 ) -> Result<PackageGroup, String> {
@@ -51,7 +73,11 @@ fn compile_group(
             selected.push(body);
         }
         drop(seen);
-        let group = typed::Group::encode_closed(&selected, arch, optimize)?;
+        let group = if mode == Mode::CheckedGroup {
+            typed::Group::encode_checked_group(&selected, arch, optimize)?
+        } else {
+            typed::Group::encode_closed(&selected, arch, optimize)?
+        };
         let (bytes, offsets) = bridge::Backend::new()?.compile_text(group, selected.len(), arch, optimize)?;
         Ok(PackageGroup { bytes, offsets, align: 16 })
     })
@@ -83,6 +109,16 @@ mod tests {
     }
 
     #[test]
+    fn failure_sites_use_selection_order_and_the_whole_destination_id() {
+        let indices = [17, 5, 90];
+        assert_eq!(package_failure_site(&indices, 0), Some((17, ValueId(0))));
+        assert_eq!(package_failure_site(&indices, 0x1_ffff_ffff), Some((5, ValueId(u32::MAX))));
+        assert_eq!(package_failure_site(&indices, 0x2_0000_0001), Some((90, ValueId(1))));
+        assert_eq!(package_failure_site(&indices, 3 << 32), None);
+        assert_eq!(package_failure_site(&indices, -1), None);
+    }
+
+    #[test]
     fn groups_bind_selected_indices_in_order_and_allow_repeated_edges() {
         for ty in [Ty::I64, Ty::F64, Ty::Bool] {
             let mut root = make(11, ty, &[22, 33, 22]);
@@ -94,6 +130,9 @@ mod tests {
             for arch in leaf_object::TARGETS.map(|target| target.arch) {
                 for optimize in [false, true] {
                     let group = compile_package_group(&bodies, &[1, 3, 0, 2], arch, optimize).unwrap();
+                    let checked = compile_checked_package_group(&bodies, &[1, 3, 0, 2], arch, optimize).unwrap();
+                    assert_eq!(checked.offsets.len(), 4);
+                    assert!(checked.offsets.windows(2).all(|w| w[0] < w[1]));
                     assert_eq!(group.align, 16);
                     assert_eq!(group.offsets.len(), 4);
                     assert_eq!(group.offsets[0], 0);
@@ -107,7 +146,7 @@ mod tests {
     #[test]
     fn rejects_unresolved_recursive_and_mismatched_calls_before_codegen() {
         let reject = |bodies: &[NativeBody], ids: &[usize], reason: &str| {
-            for compile in [compile_package_group, compile_package_result_group] {
+            for compile in [compile_package_group, compile_package_result_group, compile_checked_package_group] {
                 let err = compile(bodies, ids, "x86_64", false).unwrap_err();
                 assert!(err.contains(reason), "{err}");
             }
@@ -140,7 +179,11 @@ mod tests {
         trap.mir.blocks[0].insts.push(MirInst::Bin {
             dest: ValueId(1), ty: Ty::I64, op: Bin::Add, lhs: ValueId(0), rhs: ValueId(0),
         });
-        reject(&[trap], &[0], "scalar package leaf");
+        for compile in [compile_package_group, compile_package_result_group] {
+            let err = compile(std::slice::from_ref(&trap), &[0], "x86_64", false).unwrap_err();
+            assert!(err.contains("scalar package leaf"), "{err}");
+        }
+        compile_checked_package_group(&[trap], &[0], "x86_64", false).unwrap();
         let mut cycle = make(1, Ty::Bool, &[]);
         cycle.mir.blocks[0].term = Some(Terminator::Jump { dest: cycle.mir.entry });
         reject(&[cycle], &[0], "forward branches");

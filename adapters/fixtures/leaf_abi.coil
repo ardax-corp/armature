@@ -123,6 +123,31 @@ fn result_run(
     return (a0, a1, a2, a3, a4, b0, b1, b2, b3, b4, c0, c1, d0, d1, d2);
 }
 
+#[inline(never)]
+fn checked_leaf(int x, int y, float value, bool flag) -> (int, float, bool) {
+    return (x + y, value, !flag);
+}
+
+#[inline(never)]
+fn checked_scale(int x, int y, int factor, float value, bool flag) -> (float, bool, int) {
+    let (sum, high, inverted) = checked_leaf(x, y, value, flag);
+    return (high, inverted, sum * factor);
+}
+
+#[inline(never)]
+fn checked_run(
+    int x,
+    int y,
+    int factor,
+    int divisor,
+    float value,
+    bool flag,
+) -> (bool, float, int) {
+    let (high, inverted, product) = checked_scale(x, y, factor, value, flag);
+    let (active, amount) = result_pair(inverted, high);
+    return (active, amount, product / divisor);
+}
+
 fn main() {
     let (sum, high) = abi_checked(41, 1, 3.5);
     let (flag, value) = abi_plain(abi_bool(1, 2, 3, 4, 5, 6, 7, 8, false), high);
@@ -132,6 +157,8 @@ fn main() {
     println(second.show() + x.show() + y.show() + active.show() + z.show() + code.show())?;
     let (p, q, r, s, t, u, v, w, j, k, l, m, n, o, h) = result_run(key, sum, value, first, flag);
     println(p.show() + q.show() + h.show())?;
+    let (enabled, amount, quotient) = checked_run(key, 1, 6, 2, value, flag);
+    println(enabled.show() + amount.show() + quotient.show())?;
     println(sum.show())?;
     println(flag.show())?;
     println(abi_float(value, 1.5).show())?;

@@ -7,7 +7,8 @@ typedef Status Binary(I, I);
 typedef Status Ternary(I, I, I);
 extern Binary status_add, status_sub, status_mul, status_div, status_rem;
 extern Binary status_left, status_right, status_power, status_index, status_unused, status_i128;
-extern Ternary status_chain, status_mixed;
+extern Ternary status_chain, status_mixed, status_relay, status_repeat;
+extern Binary status_forward, status_discard;
 extern Status status_i32(int32_t, int32_t);
 
 static int reports;
@@ -75,5 +76,17 @@ int main(void) {
     CHECK(status_i128(-1, INT64_MAX), 502, 1);
     CHECK(status_i128(-1, 41), 42, 0);
     CHECK(status_i128(0, INT64_MAX), INT64_MAX, 0);
+    CHECK(status_forward(INT64_MIN, 0), INT64_MIN, 0);
+    CHECK(status_forward(0, INT64_MIN), 0, INT64_MIN);
+    CHECK(status_forward(INT64_MAX, -1), INT64_MAX, -1);
+    CHECK(status_relay(-42, 7, 3), -18, 0);
+    CHECK(status_relay(42, 0, INT64_MAX), -1, 2);
+    CHECK(status_relay(INT64_MIN, -1, 0), -1, 1);
+    CHECK(status_relay(INT64_MAX, 1, 2), 601, 1);
+    CHECK(status_repeat(77, 3, 4), 77, 3);
+    CHECK(status_repeat(77, 0, INT64_MIN), 77, INT64_MIN);
+    CHECK(status_repeat(77, 0, 0), 0, 0);
+    CHECK(status_discard(19, 0), 0, 0);
+    CHECK(status_discard(19, 0x100000000LL), 19, 0x100000000LL);
     return reports;
 }

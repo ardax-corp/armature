@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.28 profile to compile a group of
+Use this experimental version 1.29 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127), branches,
@@ -1168,6 +1168,46 @@ and `-1` still traps directly, even in a function with status returns.
 A caller of a status-returning function must inspect the second field
 before interpreting the first. The source map has no trap or call site
 for a check that returns its failure directly.
+
+## Propagating check failures (1.29)
+
+Use `ARM_PROPAGATE_HEADER(definitions, imports)` for a chain of calls that
+must return the first failure to the host. A custom header needs minor 29
+or later, `ARM_FEATURE_PROPAGATE` (268435456) and the features required
+for [guard status](#returning-check-failures-128), including
+`ARM_FEATURE_GUARD_STATUS`. Handles are incompatible with this mode.
+
+`ARM_PROPAGATE, low, reason` takes two I64 value IDs. If the reason is
+zero, the instruction produces the low word. Otherwise the enclosing
+function immediately returns both words unchanged, even when the
+instruction's result is unused. The function must return an I64 pair.
+Test the status before reading any additional output from the callee.
+
+Here definition 1 calls definition 0. Both return `{77, 2}` on division
+by zero. On success both return the quotient and a zero reason.
+
+```c
+int64_t words[] = {
+    ARM_PROPAGATE_HEADER(2, 0),
+    ARM_PAIR(ARM_I64, ARM_I64), 2, ARM_I64, ARM_I64,
+    ARM_PAIR(ARM_I64, ARM_I64), 2, ARM_I64, ARM_I64,
+    1, 3,
+    ARM_CHECKED, ARM_SDIV, 0, 1, 77, ARM_GUARD_STATUS,
+    ARM_CONST, ARM_I64, 0,
+    ARM_MAKE_PAIR, 2, 3,
+    ARM_RETURN, 4,
+    1, 6,
+    ARM_CALL, 0, 2, 0, 1,
+    ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+    ARM_PROPAGATE, 3, 4,
+    ARM_CONST, ARM_I64, 0,
+    ARM_MAKE_PAIR, 5, 6,
+    ARM_RETURN, 7
+};
+```
+
+See [the status fixture](../tests/typed_status.c) for a caller that also
+checks its own arithmetic after the call.
 
 ## Integer powers (1.12)
 

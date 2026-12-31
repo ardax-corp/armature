@@ -193,6 +193,8 @@ const VARIADIC = 67108864;
 
 const GUARD_STATUS = 134217728;
 
+const PROPAGATE = 268435456;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -528,8 +530,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~268435455) != 0 {
+        if (features & ~536870911) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & PROPAGATE) != 0 && (minor < 29 || (features & GUARD_STATUS) == 0) {
+            raise "propagation requires typed version 1.29 and ARM_FEATURE_GUARD_STATUS";
         }
         if (features & GUARD_STATUS) != 0 {
             if minor < 28 || (features & 1024) == 0 || (features & 4) == 0 {
@@ -1113,6 +1118,33 @@ impl Input {
         }
         if op == 99 {
             return self.arithmetic_guard(widths, node, definition);
+        }
+        if op == 114 {
+            if (self.features & PROPAGATE) == 0 {
+                raise "propagation requires ARM_FEATURE_PROPAGATE";
+            }
+            if self.signatures[definition].result != Width::I64Pair {
+                raise "propagation requires an I64 pair result";
+            }
+            let key = self.at - 1;
+            let low = self.word()?;
+            let reason = self.word()?;
+            if low < 0 ||
+               low >= widths.len() ||
+               reason < 0 ||
+               reason >= widths.len() ||
+               widths[low] != Width::I64 ||
+               widths[reason] != Width::I64 {
+                raise "propagation requires two I64 operands";
+            }
+            self
+                .guards
+                .push(
+                    new GuardSite(self.block, node, 0, "", key, None, GuardKind::Propagate, true),
+                );
+            // XOR describes both uses and is an identity on the only edge
+            // where this value exists. Guard expansion forwards low directly.
+            return Ok(Node::Apply(Binary::Xor, low, reason));
         }
         if op == 1 {
             let w = self.value_type(self.word()?, false)?;

@@ -16,6 +16,47 @@ extern int32_t group_test(I, I, I, I, I, I, I, I, int32_t);
 extern double group_delta(double, double);
 extern double group_run(I, I, int32_t, double, double);
 extern Pair result_run(I, I, double, double, int32_t, I *);
+extern Pair checked_scale(I, I, I, double, int32_t, I *);
+extern Pair checked_run(I, I, I, I, double, int32_t, I *);
+extern Pair checked_plain(int32_t, double, I *);
+extern Pair checked_leaf(I, I, double, int32_t, I *);
+extern const I checked_destinations[3];
+
+static int check_checked_group(void) {
+    const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
+    // Selection order is scale, run, plain, leaf. Site low bits are MIR IDs.
+    const I add = (INT64_C(3) << 32) | checked_destinations[0];
+    const I mul = checked_destinations[1];
+    const I div = (INT64_C(1) << 32) | checked_destinations[2];
+    const struct { I x, y, factor, divisor, site, reason; } failures[] = {
+        { INT64_MAX, 1, 2, 0, add, 1 }, // first failure wins across both callers
+        { INT64_MIN, -1, 1, 2, add, 1 },
+        { INT64_MAX, 0, 2, 0, mul, 1 },
+        { 1, 2, -5, 0, div, 2 },
+        { INT64_MIN, 0, 1, -1, div, 1 },
+    };
+    I slots[] = { 301, 302, 303, 304 };
+    for (unsigned i = 0; i < sizeof failures / sizeof failures[0]; ++i) {
+        Pair p = checked_run(failures[i].x, failures[i].y, failures[i].factor,
+                             failures[i].divisor, nan.value, 1, slots + 1);
+        if (p.first != failures[i].site || p.second != failures[i].reason) return 40 + i;
+        for (int j = 0; j < 4; ++j)
+            if (slots[j] != 301 + j) return 45;
+    }
+    // Even the nontrapping pair uses the checked ABI within this group.
+    Pair p = checked_plain(0, -0.0, slots + 1);
+    if (p.first != 1 || p.second || slots[1] != INT64_MIN || slots[2] != 303) return 46;
+    p = checked_leaf(-9, 2, nan.value, 1, slots + 1);
+    if (p.first != -7 || p.second || slots[1] != nan.bits || slots[2] != 0) return 47;
+    p = checked_scale(-9, 2, 6, -0.0, 0, slots + 1);
+    if (p.first != INT64_MIN || p.second || slots[1] != 1 || slots[2] != -42) return 48;
+    p = checked_run(-9, 2, 6, 4, nan.value, 1, slots + 1);
+    if (p.first != 1 || p.second || slots[1] != nan.bits || slots[2] != -10) return 49;
+    p = checked_run(9, 2, 6, 3, -0.0, 0, slots + 1);
+    if (p.first || p.second || slots[1] != INT64_MIN || slots[2] != 22) return 50;
+    if (slots[0] != 301 || slots[3] != 304) return 51;
+    return 0;
+}
 
 static int check_result_group(void) {
     const union { I bits; double value; } nan = { .bits = INT64_C(0x7ff8000000000042) };
@@ -119,5 +160,7 @@ int main(void) {
     if (wide) return wide;
     int group = check_group();
     if (group) return group;
-    return check_result_group();
+    int results = check_result_group();
+    if (results) return results;
+    return check_checked_group();
 }

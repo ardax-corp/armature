@@ -1,4 +1,4 @@
-//! Translate scalar Coil MIR and multiword results to the public typed 1.28
+//! Translate scalar Coil MIR and multiword results to the public typed 1.29
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -38,6 +38,8 @@ mod carried_cleanup;
 mod switches;
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
+const FEATURE_PROPAGATE: i64 = 268435456;
+const PROPAGATE: i64 = 114;
 const FEATURE_GUARD_STATUS: i64 = 134217728;
 const FEATURE_PAIRS: i64 = 4;
 const PAIR: i64 = 7;
@@ -525,6 +527,7 @@ struct Calls<'a> {
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
     reporter: i64,
+    propagate: bool,
     math: [Option<i64>; MATH.len()],
     atomics: [Option<i64>; ATOMICS.len()],
     bindings: &'a Bindings,
@@ -651,7 +654,7 @@ enum Definitions<'a> {
     #[cfg(feature = "leaves")]
     Leaves(&'a [&'a NativeBody]),
     #[cfg(feature = "leaves")]
-    Closed(&'a [&'a NativeBody]),
+    Closed { selected: &'a [&'a NativeBody], checked: bool },
 }
 
 pub struct Group {
@@ -711,19 +714,31 @@ impl Group {
     pub(crate) fn encode_closed(
         selected: &[&NativeBody], arch: &str, optimize: bool,
     ) -> Result<Self, String> {
-        Self::encode_group(Definitions::Closed(selected), false, false, &Imports::default(), arch, optimize)
+        let input = Definitions::Closed { selected, checked: false };
+        Self::encode_group(input, false, false, &Imports::default(), arch, optimize)
+    }
+
+    // Every entry uses the same (low, status) ABI, even when the only
+    // possible failure comes from a nested call.
+    #[cfg(feature = "leaves")]
+    pub(crate) fn encode_checked_group(
+        selected: &[&NativeBody], arch: &str, optimize: bool,
+    ) -> Result<Self, String> {
+        let input = Definitions::Closed { selected, checked: true };
+        Self::encode_group(input, false, false, &Imports::default(), arch, optimize)
     }
 
     fn encode_group(
         input: Definitions<'_>, lines: bool, report: bool, imports: &Imports, arch: &str, optimize: bool,
     ) -> Result<Self, String> {
-        let (bodies, verified, closed): (&[NativeBody], &[&NativeBody], bool) = match input {
-            Definitions::Archive(bodies) => (bodies, &[], false),
+        let (bodies, verified, closed, propagate): (&[NativeBody], &[&NativeBody], bool, bool) = match input {
+            Definitions::Archive(bodies) => (bodies, &[], false, false),
             #[cfg(feature = "leaves")]
-            Definitions::Leaves(leaves) => (&[], leaves, false),
+            Definitions::Leaves(leaves) => (&[], leaves, false, false),
             #[cfg(feature = "leaves")]
-            Definitions::Closed(group) => (&[], group, true),
+            Definitions::Closed { selected, checked } => (&[], selected, true, checked),
         };
+        let status_for = |i: usize| propagate || imports.guard_status.get(i) == Some(&true);
         let definitions = || bodies.iter().chain(verified.iter().copied()).enumerate();
         let count = bodies.len() + verified.len();
         imports.check_options(optimize)?;
@@ -733,6 +748,7 @@ impl Group {
             sites: HashMap::new(),
             extra_sites: HashMap::new(),
         };
+        if propagate { group.words[3] |= FEATURE_PROPAGATE; }
         if imports.cleanup_on_unwind {
             // Reserve the hook index before assigning any absolute instruction offsets.
             group.words[3] |= FEATURE_CLEANUP;
@@ -776,7 +792,7 @@ impl Group {
                     scalar(ty).map_err(|e| format!("{}: {e}", body.name))
                 }
             };
-            let status = imports.guard_status.get(i) == Some(&true);
+            let status = status_for(i);
             let private_pair = !verified.is_empty() && f.ret_hi_ty.is_some();
             if !f.ret_more_tys.is_empty() && (!private_pair
                 || f.ret_more_tys.len() > compiler::native_mir::MAX_CALL_RET_MORE
@@ -867,7 +883,7 @@ impl Group {
         }
         let mut calls = Calls {
             bodies, leaves: Default::default(),
-            labels, reporter, math, atomics, callbacks, named, dispatchers,
+            labels, reporter, propagate, math, atomics, callbacks, named, dispatchers,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
@@ -889,7 +905,7 @@ impl Group {
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in definitions() {
-            calls.reporter = if imports.guard_status.get(i) == Some(&true) { -2 } else { reporter };
+            calls.reporter = if status_for(i) { -2 } else { reporter };
             let features = group.body(&body.mir, i, lines, owning(&body.name), !verified.is_empty(), &mut calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
             group.words[3] |= features;
@@ -900,7 +916,9 @@ impl Group {
             group.words[7] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
         }
         // Keep groups readable by the earliest compatible reader.
-        if group.words[3] & FEATURE_GUARD_STATUS != 0 {
+        if propagate {
+            group.words[2] = 29;
+        } else if group.words[3] & FEATURE_GUARD_STATUS != 0 {
             group.words[2] = 28;
         } else if group.words[3] & FEATURE_SELECT != 0 {
             group.words[2] = 26;
@@ -1045,6 +1063,10 @@ impl Group {
         &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, package: bool, calls: &mut Calls,
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
+        let propagate = calls.propagate;
+        // The failing operation must remain identifiable after unwinding
+        // through callers with identical local value numbers.
+        let site_prefix = if propagate { (index as i64) << 32 } else { 0 };
         if let Some(plan) = Replacement::find(f, owned)? {
             return self.replacement(plan, index, lines, calls);
         }
@@ -1369,7 +1391,7 @@ impl Group {
                             if lines {
                                 self.sites.insert((index, dest), out.len() as i64);
                             }
-                            out.extend([CHECKED, tag, id(lhs)?, id(rhs)?, dest.0 as i64, reporter]);
+                            out.extend([CHECKED, tag, id(lhs)?, id(rhs)?, site_prefix | dest.0 as i64, reporter]);
                         } else {
                             let tag = inline_binary(*ty, *op)
                                 .ok_or_else(|| format!("unsupported {ty:?} {op:?} at {dest}"))?;
@@ -1406,7 +1428,7 @@ impl Group {
                         if lines {
                             self.sites.insert((index, dest), out.len() as i64);
                         }
-                        out.extend([CHECKED, 21, next, id(src)?, dest.0 as i64, reporter]);
+                        out.extend([CHECKED, 21, next, id(src)?, site_prefix | dest.0 as i64, reporter]);
                         next += 1;
                     }
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
@@ -1445,7 +1467,7 @@ impl Group {
                         let start = out.len() as i64;
                         out.extend([CALL, length, 1, handle]);
                         let check = out.len() as i64;
-                        out.extend([CHECKED, BOUNDS, id(at)?, next, dest.0 as i64, reporter]);
+                        out.extend([CHECKED, BOUNDS, id(at)?, next, site_prefix | dest.0 as i64, reporter]);
                         if lines {
                             self.sites.insert((index, dest), start);
                             self.extra_sites.insert((index, dest), [check, out.len() as i64, 0]);
@@ -1556,7 +1578,8 @@ impl Group {
                             return Err(format!("call result mismatch at {dest}"));
                         }
                         let target = calls.named.factories.get(&(callee.index as usize));
-                        let buffer = if !dest_more.is_empty() {
+                        let words = dest_more.len() + usize::from(propagate && dest_hi.is_some());
+                        let buffer = if words != 0 {
                             if dest_hi.is_none() || dest_more.len() > compiler::native_mir::MAX_CALL_RET_MORE {
                                 return Err(format!("invalid wide call at {dest}"));
                             }
@@ -1568,7 +1591,7 @@ impl Group {
                                 next += 1;
                                 (next - 1, out.len() - 2)
                             });
-                            out[size] = out[size].max(8 * dest_more.len() as i64);
+                            out[size] = out[size].max(8 * words as i64);
                             Some(address)
                         } else if let Some(&capture) = target {
                             // Factory results can overlap in lifetime and
@@ -1600,15 +1623,22 @@ impl Group {
                             out.push(id(v)?);
                         }
                         out.extend(buffer);
-                        if let Some(high) = dest_hi {
+                        if propagate || dest_hi.is_some() {
                             let pair = next;
                             next += 1;
+                            let registers = if propagate { 1 } else { 2 };
                             for (field, v) in inst.dests().enumerate() {
-                                if field < 2 {
+                                if field < registers {
                                     out.extend([FIELD, pair, field as i64]);
+                                    if propagate {
+                                        // On failure the low word is a site and no
+                                        // output buffer field has been initialized.
+                                        out.extend([FIELD, pair, 1, PROPAGATE, next, next + 1]);
+                                        next += 2;
+                                    }
                                 } else {
                                     let address = buffer.ok_or("missing wide call slot")?;
-                                    out.extend([LOAD, 3, address, 8 * (field as i64 - 2)]);
+                                    out.extend([LOAD, 3, address, 8 * (field - registers) as i64]);
                                 }
                                 // Archive F64 pairs use native float fields.
                                 // Package pairs and buffer words use I64 bits.
@@ -1624,7 +1654,7 @@ impl Group {
                                 ids.insert(v, next);
                                 next += 1;
                             }
-                            if callee.option_tag { option_tags.insert(*high); }
+                            if callee.option_tag && let Some(high) = dest_hi { option_tags.insert(*high); }
                             continue;
                         }
                     }
@@ -1779,7 +1809,7 @@ mod tests {
             memory: crate::raw::Access::Disabled,
             callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
             switches: false,
-            labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
+            labels, reporter: -1, propagate: false, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, try_share: None, keep: None, try_keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
@@ -1908,6 +1938,64 @@ mod tests {
             JUMP, 1, 3, 14, 21, 23,
             3, 5, 5, 1, 1, SELECT, 2, 0, 1, RETURN, 3,
         ]));
+
+        let checked = Group::encode_checked_group(&[&caller, &pair, &triple, &quad], "x86_64", false).unwrap();
+        let required = required | FEATURE_GUARD_STATUS | FEATURE_PROPAGATE;
+        assert_eq!(checked.words[2], 29);
+        assert_eq!(checked.words[3] & required, required);
+        // The second register now carries status. Even a pair needs a slot.
+        // Each call checks both words before any conversion or slot access.
+        assert!(checked.words[7..].starts_with(&[
+            PAIR, 3, 3, 2, 5, 1, PAIR, 3, 3, 3, 5, 1, 3,
+            PAIR, 3, 3, 3, 5, 1, 3, PAIR, 3, 3, 3, 5, 1, 3,
+            2, 28, SLOT, 24, 8,
+            CALL, 1, 3, 0, 1, 2, FIELD, 3, 0, FIELD, 3, 1, PROPAGATE, 4, 5, BITCAST, 6,
+            LOAD, 3, 2, 0, TO_BOOL, 8,
+            CALL, 2, 3, 7, 9, 2, FIELD, 10, 0, FIELD, 10, 1, PROPAGATE, 11, 12, BITCAST, 13,
+            LOAD, 3, 2, 0, TO_BOOL, 15, LOAD, 3, 2, 8, BITCAST, 17,
+            CALL, 3, 3, 14, 16, 2, FIELD, 19, 0, FIELD, 19, 1, PROPAGATE, 20, 21, BITCAST, 22,
+            LOAD, 3, 2, 0, TO_BOOL, 24, LOAD, 3, 2, 8, BITCAST, 26, LOAD, 3, 2, 16, TO_BOOL, 28,
+            JUMP, 1, 3, 18, 27, 29,
+            3, 5, 5, 1, 4, SELECT, 2, 0, 1, BITCAST, 3, CONST, 3, 0, MAKE_PAIR, 4, 5, RETURN, 6,
+        ]));
+    }
+
+    #[cfg(feature = "leaves")]
+    #[test]
+    fn checked_group_uses_definition_order_for_failure_sites_and_no_scalar_slot() {
+        use compiler::native_mir::Label;
+        let mut f = MirFunc::new("checked");
+        f.params = vec![ValueId(0)];
+        f.types = vec![Ty::I64; 3];
+        f.ret_ty = Some(Ty::I64);
+        f.blocks[0].insts = vec![
+            Inst::Unary { dest: ValueId(1), op: MirUnaryOp::Neg, src: ValueId(0) },
+            Inst::Bin { dest: ValueId(2), ty: Ty::I64, op: Bin::Add, lhs: ValueId(1), rhs: ValueId(0) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(2)), hi: None, more: vec![] });
+        let helper = NativeBody { name: f.name.clone(), entry: Some(Label(93)), mir: f };
+        let mut f = MirFunc::new("caller");
+        f.params = vec![ValueId(0)];
+        f.types = vec![Ty::I64; 2];
+        f.ret_ty = Some(Ty::I64);
+        f.blocks[0].insts.push(Inst::Call {
+            target: Label(93), args: f.params.clone(), dest: ValueId(1), dest_hi: None, dest_more: vec![],
+        });
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(1)), hi: None, more: vec![] });
+        let caller = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        let checked = Group::encode_checked_group(&[&caller, &helper], "aarch64", true).unwrap();
+        assert_eq!(checked.words[3] & (FEATURE_MEMORY | FEATURE_SLOTS), 0);
+        assert_eq!(&checked.words[7..], &[
+            PAIR, 3, 3, 1, 3, PAIR, 3, 3, 1, 3,
+            1, 6, CALL, 1, 1, 0, FIELD, 1, 0, FIELD, 1, 1, PROPAGATE, 2, 3,
+            CONST, 3, 0, MAKE_PAIR, 4, 5, RETURN, 6,
+            1, 5, CONST, 3, 0, CHECKED, 21, 1, 0, (1 << 32) | 1, -2,
+            CHECKED, 20, 2, 0, (1 << 32) | 2, -2, CONST, 3, 0, MAKE_PAIR, 3, 4, RETURN, 5,
+        ]);
+        let leaves = Group::encode_verified_leaves(&[&helper, &helper], vec![true, true], "aarch64", true).unwrap();
+        assert_eq!(leaves.words[2], 28);
+        assert_eq!(leaves.words.iter().filter(|&&w| w == CHECKED).count(), 4);
+        assert!(leaves.words.iter().all(|&w| w < 1 << 32));
     }
 
     fn atomic_body(native_id: u16, args: Vec<ValueId>) -> NativeBody {

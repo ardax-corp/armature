@@ -14,7 +14,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         "$work/host" "$arch" "$flags" >"$obj"
         case $arch in
             x86_64) ;;
-            aarch64|riscv64) [[ ${1:-} == --cross ]] || continue ;;
+            aarch64|riscv64|riscv64+v) [[ ${1:-} == --cross ]] || continue ;;
             *-*)
                 if [[ -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
                     mkdir -p "$ARMATURE_TYPED_FIXTURES"
@@ -23,7 +23,11 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 continue ;;
             *) continue ;;
         esac
-        scripts/run-linux-fixture.sh "$arch" "$work/run" tests/typed_status_run.c "$obj"
+        runner=()
+        if [[ $arch == riscv64+v ]]; then
+            runner=(env QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0)
+        fi
+        "${runner[@]}" scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/typed_status_run.c "$obj"
     done
     echo "$arch typed guard status passed"
 done

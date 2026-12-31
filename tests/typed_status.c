@@ -18,11 +18,12 @@
 static const char names[] =
     "status_add,status_sub,status_mul,status_div,status_rem,status_left,status_right,"
     "status_power,status_index,status_chain,status_mixed,status_unused,status_i32,"
-    "status_i128,status_report";
+    "status_i128,status_forward,status_relay,status_repeat,status_discard,status_report";
 static int64_t group[] = {
-    ARM_GUARD_STATUS_HEADER(14, 1),
+    ARM_PROPAGATE_HEADER(18, 1),
     BINARY, BINARY, BINARY, BINARY, BINARY, BINARY, BINARY, BINARY, BINARY,
     TERNARY, TERNARY, BINARY, PAIR, 2, ARM_I32, ARM_I32, BINARY,
+    BINARY, TERNARY, TERNARY, BINARY,
     ARM_I64, 2, ARM_I64, ARM_I64,
     BODY(ARM_ADD, INT64_MAX), BODY(ARM_SUB, INT64_MIN), BODY(ARM_MUL, 0),
     BODY(ARM_SDIV, -1), BODY(ARM_SREM, 0x100000001LL),
@@ -33,7 +34,7 @@ static int64_t group[] = {
           CHECK(ARM_SDIV, 4, 1, 203), SUCCESS(5, 6),
     // These checks have the same reason but three different continuations.
     // Neither the trap nor the reporter may intercept site 303.
-    1, 5, ARM_CHECKED, ARM_ADD, 0, 1, 301, 14,
+    1, 5, ARM_CHECKED, ARM_ADD, 0, 1, 301, 18,
           ARM_CHECKED, ARM_ADD, 3, 2, 302, -1,
           CHECK(ARM_ADD, 4, 1, 303), SUCCESS(5, 6),
     1, 3, CHECK(ARM_MUL, 0, 1, 401), SUCCESS(0, 3),
@@ -41,6 +42,16 @@ static int64_t group[] = {
     // Treat (lo, hi) as one signed integer and return its incremented high word.
     1, 6, ARM_JOIN128, 0, 1, ARM_WIDE_CONST, 1, 0, CHECK(ARM_ADD, 2, 3, 502),
           ARM_WORD128, 4, 1, SUCCESS(5, 6),
+    // Arbitrary dynamic reasons, including nonzero high bits alone.
+    1, 3, ARM_PROPAGATE, 0, 1, SUCCESS(2, 3),
+    // Check the division status before multiplying its result.
+    1, 7, ARM_CALL, 3, 2, 0, 1, ARM_FIELD, 3, 0, ARM_FIELD, 3, 1,
+          ARM_PROPAGATE, 4, 5, CHECK(ARM_MUL, 6, 2, 601), SUCCESS(7, 8),
+    // Forward twice, with the original low word live across both splits.
+    1, 5, ARM_PROPAGATE, 0, 1, ARM_PROPAGATE, 3, 2,
+          ARM_XOR, 4, 0, SUCCESS(5, 6),
+    // Ignoring the successful result must not eliminate the failure edge.
+    1, 3, ARM_PROPAGATE, 0, 1, SUCCESS(1, 3),
 };
 
 static void reject(int64_t *words, int64_t count, const char *expected) {
@@ -84,6 +95,33 @@ static void invalid(void) {
               ARM_MAKE_PAIR, 2, 3, ARM_RETURN, 4,
     };
     reject(mixed, COUNT(mixed), "I64 pair result");
+
+    int64_t forward[] = {
+        ARM_PROPAGATE_HEADER(1, 0), BINARY,
+        1, 3, ARM_PROPAGATE, 0, 1, SUCCESS(2, 3),
+    };
+    assert(forward[15] == ARM_PROPAGATE);
+    forward[2] = 28;
+    reject(forward, COUNT(forward), "typed version 1.29");
+    forward[2] = 29;
+    forward[3] &= ~ARM_FEATURE_GUARD_STATUS;
+    reject(forward, COUNT(forward), "ARM_FEATURE_GUARD_STATUS");
+    forward[3] = features;
+    reject(forward, COUNT(forward), "ARM_FEATURE_PROPAGATE");
+    forward[3] |= ARM_FEATURE_PROPAGATE;
+    forward[14] = 1; // Permit the count check to reach the missing reason.
+    reject(forward, 17, "truncated");
+    forward[14] = 3;
+    for (int i = 0; i < 2; ++i) {
+        forward[16 + i] = i ? 2 : -1;
+        reject(forward, COUNT(forward), "two I64 operands");
+        forward[16 + i] = i;
+        forward[11 + i] = ARM_I32;
+        reject(forward, COUNT(forward), "two I64 operands");
+        forward[11 + i] = ARM_I64;
+    }
+    forward[9] = ARM_F64;
+    reject(forward, COUNT(forward), "I64 pair result");
 }
 
 int main(int argc, char **argv) {
@@ -115,7 +153,7 @@ int main(int argc, char **argv) {
         assert(armature_copy_v1(h, other, n) == n && !memcmp(bytes, other, n));
         assert(coil_handle_release(h));
     }
-    assert(armature_cache_hits_v1(cache) == 14 && coil_handle_release(cache));
+    assert(armature_cache_hits_v1(cache) == group[5] && coil_handle_release(cache));
     free(other);
     assert(!coil_runtime_panicked(runtime));
     coil_runtime_free(runtime);

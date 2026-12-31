@@ -5,7 +5,10 @@
 mod cleanup;
 mod leaf_object;
 mod package_group;
-pub use package_group::{compile_package_group, compile_package_result_group, PackageGroup};
+pub use package_group::{
+    compile_checked_package_group, compile_package_group, compile_package_result_group,
+    package_failure_site, PackageGroup,
+};
 mod raw;
 
 // The shared producer also has entry points for the archive CLI, debug
@@ -44,7 +47,7 @@ pub struct PackageLeaf {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Mode { Plain, Package, Unpolled, Functions, Results, Group, ResultGroup }
+enum Mode { Plain, Package, Unpolled, Functions, Results, Group, ResultGroup, CheckedGroup }
 
 pub use typed::package_output_words;
 
@@ -54,8 +57,8 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
         return Err("requires debug or coverage instrumentation".into());
     }
     let scalar = typed::live_calls::scalar;
-    let group = matches!(mode, Mode::Group | Mode::ResultGroup);
-    let wide = matches!(mode, Mode::Results | Mode::ResultGroup);
+    let group = matches!(mode, Mode::Group | Mode::ResultGroup | Mode::CheckedGroup);
+    let wide = matches!(mode, Mode::Results | Mode::ResultGroup | Mode::CheckedGroup);
     let pairs = mode == Mode::Functions || wide;
     if f.params.len() > 256 || !f.ret_ty.is_some_and(scalar)
         || f.ret_hi_ty.is_some_and(|ty| !pairs || !scalar(ty))
@@ -69,12 +72,13 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
     if mode != Mode::Plain {
         let loops = matches!(mode, Mode::Unpolled | Mode::Functions | Mode::Results);
         let accepted = typed::live_calls::safe_body(f, loops, pairs, |inst| {
-            if group {
+            if group && matches!(inst, MirInst::Call { .. }) {
                 // The full signature is checked against the selected callee
                 // once the group's label map has been built.
                 return matches!(inst, MirInst::Call { dest_hi, dest_more, .. }
                     if wide || (dest_hi.is_none() && dest_more.is_empty()));
             }
+            if group && mode != Mode::CheckedGroup { return false; }
             let dest = match inst {
                 MirInst::Bin {
                     dest, ty: MirTy::I64, lhs, rhs,
@@ -84,14 +88,16 @@ fn eligible(body: &NativeBody, mode: Mode) -> Result<Vec<ValueId>, String> {
                 _ => return false,
             };
             if f.ty(dest) != MirTy::I64 { return false; }
-            sites.push(dest);
+            // Checked groups encode the definition and destination in the
+            // site word. Only individual leaves need a separate site list.
+            if !group { sites.push(dest); }
             true
         });
         if !accepted {
             return Err(if loops { "requires scalar package leaf MIR without incoming entry edges" }
                 else { "requires scalar package leaf MIR with forward branches only" }.into());
         }
-        if package_output_words(f, !sites.is_empty()) != 0 {
+        if package_output_words(f, mode == Mode::CheckedGroup || !sites.is_empty()) != 0 {
             typed::check_pair_buffer(f)?;
         }
         if group || (loops && f.blocks.len() > 1) {
