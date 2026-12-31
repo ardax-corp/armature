@@ -8,6 +8,10 @@ use armature::dwarf::Location;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::is_shift;
+use armature::ir::is_high_product;
+use armature::ir::is_division;
 use armature::ir::floating;
 use armature::ir::call_result;
 use armature::ir::call_inputs;
@@ -50,6 +54,14 @@ class Point {
 class BlockPoint {
     pub block: int,
     pub point: Point,
+}
+
+/// A source point with an exclusive block-local end. Equal positions
+/// request just the marker, as in the point-only API.
+class Statement {
+    pub block: int,
+    pub point: Point,
+    pub until: int,
 }
 
 class Site {
@@ -117,15 +129,65 @@ fn check_scalar(Block f, Vec<Width> widths) -> Result<unit, string> {
     return Ok(());
 }
 
-fn validate(Block f, Vec<Width> widths, Vec<Point> points, bool coff) -> Result<Vec<int>, string> {
+// The common policy must also be safe on targets that borrow an occupied
+// register or temporarily adjust SP for an instruction sequence.
+fn stable(Node node) -> bool {
+    return match node {
+        Node::Apply(op, _, _) => !is_shift(op) && !is_high_product(op) && !is_division(op),
+        Node::Unary(op, _) => op != Unary::PopCount && op != Unary::ByteSwap,
+        Node::Const(_, _) => true,
+        Node::Float(_, _, _) => true,
+        Node::CompareFloat(_, _, _) => true,
+        Node::Convert(_, _) => true,
+        Node::Address(_) => true,
+        Node::StackSlot(_) => true,
+        Node::AlignedSlot(_, _) => true,
+        Node::Load(_, _) => true,
+        Node::Store(_, _) => true,
+        Node::LoadAt(_, _, _) => true,
+        Node::StoreAt(_, _, _) => true,
+        Node::LoadNarrow(_, _, _, _) => true,
+        Node::StoreNarrow(_, _, _) => true,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        Node::StoreNarrowAt(_, _, _, _) => true,
+        default => false,
+    };
+}
+
+fn validate(
+    Block f,
+    Vec<Width> widths,
+    Vec<Statement> points,
+    int first,
+    int end,
+    bool coff,
+    fn(Node) -> bool safe,
+) -> Result<Vec<(int, int)>, string> {
     // Include logical operands even when the target folds an immediate.
     let last = live_until(f.params.len(), f.nodes, exit_inputs(f.exit));
     let names: HashMap<string, int> = HashMap::new();
-    let before: Vec<int> = Vec::with_capacity(points.len());
+    let bounds: Vec<(int, int)> = Vec::with_capacity(end - first);
     let previous = f.params.len() - 1;
-    for p in points {
+    let limit = f.params.len();
+    for i in first..end {
+        let p = points[i].point;
+        let until = points[i].until;
         if p.before <= previous || p.before > widths.len() || p.values.len() == 0 {
             raise "inspection needs ordered, distinct body positions with watches";
+        }
+        if p.before < limit || until < p.before || until > widths.len() {
+            raise "invalid or overlapping inspection range";
+        }
+        for id in p.before..until {
+            if !safe(f.nodes[id - f.params.len()]) {
+                raise "split inspection range around temporary register or stack changes";
+            }
         }
         if p.path == "" ||
            p.path.contains("\0") ||
@@ -140,8 +202,8 @@ fn validate(Block f, Vec<Width> widths, Vec<Point> points, bool coff) -> Result<
             raise "inspection position cannot be represented by CodeView";
         }
         for v in p.values {
-            if v.id < 0 || v.id >= p.before || last[v.id] < p.before {
-                raise "watched value is not live at the inspection point";
+            if v.id < 0 || v.id >= p.before || last[v.id] < until {
+                raise "watch must remain live through the inspection range";
             }
             if storage(v.kind) != widths[v.id] {
                 raise "watch type does not match the value";
@@ -151,10 +213,11 @@ fn validate(Block f, Vec<Width> widths, Vec<Point> points, bool coff) -> Result<
             }
             let _ = names.insert(v.name, p.before);
         }
-        before.push(p.before);
+        bounds.push((p.before, until));
+        limit = until;
         previous = p.before;
     }
-    return Ok(before);
+    return Ok(bounds);
 }
 
 fn locate(Profile target, Block f, ScalarPlan plan, Watch v) -> Result<Location, string> {
@@ -189,11 +252,12 @@ fn locate(Profile target, Block f, ScalarPlan plan, Watch v) -> Result<Location,
     return Ok(Location::Register(reg));
 }
 
-fn compile_graph_with(
+fn compile_statements_with(
     Profile target,
     Graph g,
-    Vec<BlockPoint> points,
+    Vec<Statement> points,
     bool coff,
+    fn(Node) -> bool safe,
 ) -> Result<Inspection, string> {
     let types = match verify_graph(g) {
         Ok(ws) => ws,
@@ -213,13 +277,12 @@ fn compile_graph_with(
             blocks.push(None);
             continue;
         }
-        let group: Vec<Point> = Vec::new();
+        let first = cursor;
         while cursor < points.len() && points[cursor].block == index {
-            group.push(points[cursor].point);
             cursor = cursor + 1;
         }
-        let before = validate(b, types[index], group, coff)?;
-        blocks.push(Some(new Markers(before, target.marker, Vec::with_capacity(group.len()))));
+        let bounds = validate(b, types[index], points, first, cursor, coff, safe)?;
+        blocks.push(Some(new Markers(bounds, target.marker, Vec::with_capacity(cursor - first))));
     }
     if cursor != points.len() {
         raise "inspection block IDs must exist and be in increasing order";
@@ -242,7 +305,7 @@ fn compile_graph_with(
     let sites: Vec<Site> = Vec::with_capacity(points.len());
     for index in 0..blocks.len() {
         if let Some(marks) = blocks[index] {
-            if marks.ranges.len() != marks.before.len() {
+            if marks.ranges.len() != marks.bounds.len() {
                 raise "missing inspection point";
             }
             let b = g.blocks[index];
@@ -273,16 +336,45 @@ fn calls(Vec<Node> nodes) -> bool {
     return false;
 }
 
-fn compile_graph(TargetSpec spec, Graph g, Vec<BlockPoint> points) -> Result<Inspection, string> {
-    let nonleaf = false;
+fn graph_profile(TargetSpec spec, Graph g) -> Result<Profile, string> {
     for block in g.blocks {
         if calls(block.nodes) {
-            nonleaf = true;
-            break;
+            return profile(spec, true);
         }
     }
+    return profile(spec, false);
+}
+
+fn compile_statements(
+    TargetSpec spec,
+    Graph g,
+    Vec<Statement> points,
+) -> Result<Inspection, string> {
+    return compile_statements_with(
+        graph_profile(spec, g)?,
+        g,
+        points,
+        spec.format() == ObjectFormat::Coff,
+        stable,
+    );
+}
+
+fn compile_graph_with(
+    Profile target,
+    Graph g,
+    Vec<BlockPoint> points,
+    bool coff,
+) -> Result<Inspection, string> {
+    let requests: Vec<Statement> = Vec::with_capacity(points.len());
+    for p in points {
+        requests.push(new Statement(p.block, p.point, p.point.before));
+    }
+    return compile_statements_with(target, g, requests, coff, stable);
+}
+
+fn compile_graph(TargetSpec spec, Graph g, Vec<BlockPoint> points) -> Result<Inspection, string> {
     return compile_graph_with(
-        profile(spec, nonleaf)?,
+        graph_profile(spec, g)?,
         g,
         points,
         spec.format() == ObjectFormat::Coff,
@@ -296,11 +388,11 @@ fn compile_with(
     bool coff,
 ) -> Result<Inspection, string> {
     let b = new Block(f.params, f.nodes, Exit::Return(f.output));
-    let requests: Vec<BlockPoint> = Vec::with_capacity(points.len());
+    let requests: Vec<Statement> = Vec::with_capacity(points.len());
     for point in points {
-        requests.push(new BlockPoint(0, point));
+        requests.push(new Statement(0, point, point.before));
     }
-    return compile_graph_with(target, new Graph([b], f.result), requests, coff);
+    return compile_statements_with(target, new Graph([b], f.result), requests, coff, stable);
 }
 
 fn compile(TargetSpec spec, Function f, Vec<Point> points) -> Result<Inspection, string> {

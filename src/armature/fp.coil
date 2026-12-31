@@ -714,25 +714,52 @@ fn scalar_nodes(
 // A marker never runs inside an argument shuffle or a temporary call
 // frame. Flush pending integer instructions before recording its range.
 shared class Markers {
-    pub before: Vec<int>,
+    pub bounds: Vec<(int, int)>,
     pub emit: fn(Code) -> unit,
     pub ranges: Vec<(int, int)>,
 }
 
 impl Markers {
+    // An unfinished range ends at the next boundary. Derive the cursor
+    // from ranges so a long-branch replay only needs to clear that vector.
     pub fn next() -> int {
         let i = self.ranges.len();
-        return if i < self.before.len() {
-            self.before[i]
-        } else {
-            -1
-        };
+        if i > 0 {
+            let (_, end) = self.ranges[i - 1];
+            if end < 0 {
+                let (_, until) = self.bounds[i - 1];
+                return until;
+            }
+        }
+        if i < self.bounds.len() {
+            let (before, _) = self.bounds[i];
+            return before;
+        }
+        return -1;
     }
 
-    pub fn mark(Code code) {
+    pub fn mark(Code code, int id) {
+        let i = self.ranges.len();
         let start = code.offset();
-        self.emit(code);
-        self.ranges.push((start, code.offset()));
+        if i > 0 {
+            let (previous, end) = self.ranges[i - 1];
+            if end < 0 {
+                self.ranges[i - 1] = (previous, start);
+            }
+        }
+        // Adjacent statements share a boundary. Only a start emits code.
+        if i < self.bounds.len() {
+            let (before, until) = self.bounds[i];
+            if id == before {
+                self.emit(code);
+                let end = if until == before || start == code.offset() {
+                    code.offset()
+                } else {
+                    -1
+                };
+                self.ranges.push((start, end));
+            }
+        }
     }
 }
 
@@ -767,7 +794,7 @@ fn marked_nodes(
                 start = id;
             }
             if let Some(points) = markers {
-                points.mark(code);
+                points.mark(code, id);
                 next = points.next();
             }
         }
@@ -1044,7 +1071,7 @@ fn marked_nodes(
     }
     if id == next {
         if let Some(points) = markers {
-            points.mark(code);
+            points.mark(code, id);
         }
     }
     return Ok(());

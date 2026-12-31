@@ -558,8 +558,9 @@ Each point adds one target no-op and can prevent instruction fusion across
 that position. Break on the requested line. The reported locations apply
 only to the marker instruction, since the next instruction may reuse a
 register. Regular compilation emits no markers. All built-in profiles
-support I32, I64, Boolean, F32 and F64 watches. For vectors,
-aggregate results or longer lifetimes use [explicit scopes](#inspect-local-variables).
+support I32, I64, Boolean, F32 and F64 watches. For instruction stepping,
+use [statement ranges](#step-through-a-statement). For vectors,
+aggregate results or arbitrary lifetimes use [explicit scopes](#inspect-local-variables).
 
 Custom backends can use `compile_with(profile, f, points, coff)`. Supply
 an `armature::inspect_target::Profile` with the machine and scalar ABI
@@ -597,6 +598,43 @@ predicate. This may change register pressure. All blocks must use supported
 scalar types, including blocks without watches. Custom backends can call
 `compile_graph_with(profile, graph, points, coff)` with the same profile
 contract as `compile_with`.
+
+### Step through a statement
+
+Use `armature::inspect::compile_statements(spec, graph, statements)?` for
+instruction stepping. It returns an `Inspection` with the same object and
+JIT interfaces as `compile_graph`. Each `new Statement(block, point, until)`
+extends a [point](#inspect-allocated-values) within one block. The scope
+begins at its marker and ends **before** the operation with local ID
+`until`. Use `block.params.len() + block.nodes.len()` to end just before
+the terminator. An end adds no machine instruction. A statement with
+`until == point.before` covers just the marker.
+
+For example, the [statement example](../examples/inspect_statements.coil)
+uses a block with two parameters. While stepping through operations 2–4,
+GDB shows `seed` and `rate`. At the marker before operation 5, the visible
+names change to `units` and `square`. The example also shows how to leave
+a gap when values become unavailable. Run
+`scripts/check-inspect-statements.sh --cross` on Linux x86-64 with GDB,
+LLVM, QEMU and the AArch64 and RV64 cross compilers.
+
+- Order statements by block and starting ID. Adjacent ranges can share
+  an endpoint. Overlapping ranges and duplicate starts are rejected.
+- Watch values defined before the start and still live at `until`.
+  If an operation is the last use, end the range **before** that operation.
+  The allocator may reuse its operand's register for the result as early
+  as the first instruction. Use a marker there to inspect the operand.
+- Split ranges around calls, shifts, rotations, integer division and
+  remainder, high-half multiplication, byte swaps and population counts.
+  The built-in policy conservatively excludes these operations across all
+  targets. Ordinary scalar arithmetic, floating-point division, comparisons,
+  conversions, loads and stores can be covered.
+- For a custom backend use
+  `compile_statements_with(profile, graph, statements, coff, safe)`.
+  Supply a predicate of type `fn(Node) -> bool` that accepts an operation
+  only when every instruction preserves the stack pointer and the homes
+  of values live through the operation. Restoring them at the end alone
+  is insufficient. The predicate runs only inside an extended range.
 
 ## Inspect local variables
 

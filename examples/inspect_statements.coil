@@ -1,0 +1,88 @@
+// Each watched value remains available until the next statement starts.
+//   units, square = 3 * seed, rate * rate
+//   penalty = (double(seed) - rate) ** 2
+//   combine units, square and penalty
+//   return result
+use armature::coff::Module as Coff;
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_statements;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::ObjectFormat;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn span(int before, int until, int line, Vec<Watch> values) -> Statement {
+    let point = new Point(before, "examples/inspect_statements.coil", line, 6, values);
+    return new Statement(0, point, until);
+}
+
+fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
+    let b = Block::new([Width::I64, Width::F64]);
+    let three = b.push(Node::Const(Width::I64, 3));
+    let units = b.push(Node::Apply(Binary::Mul, 0, three));
+    let square = b.push(Node::Float(FloatOp::Mul, 1, 1));
+
+    let convert = Conversion::ToF64(Extension::Signed);
+    let amount = b.push(Node::Convert(convert, 0));
+    let delta = b.push(Node::Float(FloatOp::Sub, amount, 1));
+    let penalty = b.push(Node::Float(FloatOp::Mul, delta, delta));
+
+    let price = b.push(Node::Convert(convert, units));
+    let subtotal = b.push(Node::Float(FloatOp::Add, price, square));
+    let result = b.push(Node::Float(FloatOp::Add, subtotal, penalty));
+    b.exit = Exit::Return(result);
+
+    // The first two spans cover all the instructions up to the next marker.
+    // The last two describe only the marker itself.
+    let i = Scalar::I64;
+    let d = Scalar::F64;
+    let end = b.params.len() + b.nodes.len();
+    let statements: Vec<Statement> = [
+        span(three, amount, 2, [new Watch(0, "seed", i), new Watch(1, "rate", d)]),
+        span(amount, price, 3, [new Watch(units, "units", i), new Watch(square, "square", d)]),
+        span(price, price, 4, [new Watch(penalty, "penalty", d)]),
+        span(end, end, 5, [new Watch(result, "result", d)]),
+    ];
+    let inspected = compile_statements(spec, new Graph([b], Width::F64), statements)?;
+    if spec.format() == ObjectFormat::Coff {
+        let m = Coff::x86_64();
+        let id = match m.define_frame_artifact("inspect_statements", inspected.artifact) {
+            Ok(index) => index,
+            Err(_) => {
+                raise "cannot define framed statement example";
+            },
+        };
+        return m.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+    }
+    let writer = spec.open_locals(false)?;
+    let id = match writer.object.define_artifact("inspect_statements", inspected.artifact) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define statement example";
+        },
+    };
+    return writer.finish_debug_locals(inspected.rows(id), inspected.scopes(id));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(TargetSpec::parse(argv[1])?)?).is_err() {
+        raise "cannot write statement example";
+    }
+}

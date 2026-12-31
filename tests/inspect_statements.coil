@@ -1,0 +1,257 @@
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::encode_jit_locals;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inspect::Point;
+use armature::inspect::Statement;
+use armature::inspect::Watch;
+use armature::inspect::compile_statements;
+use armature::inspect::compile_statements_with;
+use armature::inspect_target::profile;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use collections::set::HashSet;
+use tests::{assert, matches};
+
+fn profiles() -> Vec<string> {
+    return [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ];
+}
+
+fn statement(int block, int before, int until, Vec<Watch> watches) -> Statement {
+    return new Statement(block, new Point(before, "math.coil", 10 + before, 3, watches), until);
+}
+
+fn watch(int id) -> Watch {
+    return new Watch(id, "x", Scalar::I64);
+}
+
+fn body() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let sum = entry.push(Node::Apply(Binary::Add, 0, 1)); // 2
+    let diff = entry.push(Node::Apply(Binary::Sub, 0, sum)); // 3
+    let mix = entry.push(Node::Apply(Binary::Xor, 1, diff)); // 4
+    let result = entry.push(Node::Apply(Binary::Add, mix, 0)); // 5
+    entry.exit = Exit::Jump(new Edge(1, [result]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, done], w);
+}
+
+test("adjacent statements stop at the next marker, with unmarked gaps and block-local IDs") {
+    let g = body();
+    let requests: Vec<Statement> = [
+        statement(0, 2, 3, [watch(0)]),
+        statement(0, 3, 4, [watch(1)]), // last use exactly at the excluded endpoint
+        statement(0, 5, 5, [watch(4)]), // marker only
+        statement(0, 6, 6, [watch(5)]),
+        statement(1, 1, 1, [watch(0)]),
+    ];
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let plan = compile_statements(spec, g, requests)?;
+        let bytes = plan.artifact.bytes;
+        let rows = plan.rows(0);
+        let scopes = plan.scopes(0);
+        let nop: Vec<byte> = match spec.isa() {
+            Isa::X86_64 => [0x90],
+            Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::Riscv64 => [0x13, 0, 0, 0],
+        };
+        assert!(rows.len() == 5 && scopes.len() == 5);
+        let numbers = [12, 13, 15, 16, 11];
+        let end = 0;
+        for i in 0..5 {
+            let span = scopes[i];
+            assert!(rows[i].offset == span.start && rows[i].line == numbers[i]);
+            assert!(span.start >= end && span.end <= bytes.len());
+            for j in 0..nop.len() {
+                assert!(bytes[span.start + j] == nop[j]);
+            }
+            if i < 2 {
+                assert!(span.end - span.start > nop.len());
+            } else {
+                assert!(span.end - span.start == nop.len());
+            }
+            end = span.end;
+        }
+        assert!(scopes[0].end == scopes[1].start);
+        assert!(scopes[1].end < scopes[2].start && scopes[2].end < scopes[3].start);
+        // The gap starts with the XOR itself. An end boundary must
+        // not insert a second breakpoint instruction.
+        let extra = true;
+        for j in 0..nop.len() {
+            if bytes[scopes[1].end + j] != nop[j] {
+                extra = false;
+            }
+        }
+        assert!(!extra);
+        let _ = encode_jit_locals(4096, nop.len(), ["f"], [0], [bytes.len()], rows, scopes)?;
+    }
+}
+
+test("statement watches can survive several instructions through the final edge") {
+    let w = Width::F64;
+    let b = Block::new([w, w]);
+    let ratio = b.push(Node::Float(FloatOp::Div, 0, 1));
+    let product = b.push(Node::Float(FloatOp::Mul, ratio, 0));
+    b.exit = Exit::Jump(new Edge(1, [1, product]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Float(FloatOp::Add, 0, 1)));
+    let g = new Graph([b, done], w);
+    let input = new Watch(1, "fp", Scalar::F64);
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let plan = compile_statements(
+            spec,
+            g,
+            [statement(0, 2, 4, [input]), statement(0, 4, 4, [input])],
+        )?;
+        let ranges = plan.scopes(0);
+        assert!(ranges[0].end == ranges[1].start);
+        assert!(ranges[0].end - ranges[0].start > ranges[1].end - ranges[1].start);
+        assert!(ranges[0].variables[0].location == ranges[1].variables[0].location);
+    }
+}
+
+test("invalid statement ordering, overlaps and partial liveness fail before emission") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let g = body();
+    let first = statement(0, 2, 4, [watch(0)]);
+    let second = statement(0, 4, 5, [watch(0)]);
+    let last = statement(1, 1, 1, [watch(0)]);
+    assert!(compile_statements(spec, g, [first, second, last]).is_ok());
+    assert!(compile_statements(spec, g, []).is_err());
+    assert!(compile_statements(spec, g, [first, first]).is_err());
+    assert!(compile_statements(spec, g, [second, first]).is_err());
+    assert!(compile_statements(spec, g, [last, first]).is_err());
+    assert!(compile_statements(spec, g, [first, statement(0, 3, 3, [watch(1)])]).is_err());
+    assert!(compile_statements(spec, g, [first, statement(0, 3, 5, [watch(0)])]).is_err());
+    for bad in [
+        statement(0, 2, -1, [watch(0)]),
+        statement(0, 3, 2, [watch(0)]),
+        statement(0, 6, 7, [watch(5)]),
+        statement(0, 2, 5, [watch(1)]),
+        statement(0, 2, 5, [watch(0), new Watch(1, "dies", Scalar::I64)]),
+        statement(0, 2, 3, [watch(2)]),
+        statement(1, 1, 2, [watch(0)]),
+        statement(2, 1, 1, [watch(0)]),
+    ] {
+        assert!(compile_statements(spec, g, [bad]).is_err());
+    }
+}
+
+test("operations with temporary register clobbers can be marked but never crossed") {
+    let w = Width::I64;
+    let hazards: Vec<Node> = [
+        Node::Direct("change", [0], w),
+        Node::Call(1, [0], w),
+        Node::Direct("armature_cas64", [0, 1, 1], w),
+        Node::Unary(Unary::ByteSwap, 1),
+        Node::Unary(Unary::PopCount, 1),
+    ];
+    for op in [
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+        Binary::RotL,
+        Binary::RotR,
+        Binary::DivS,
+        Binary::DivU,
+        Binary::RemS,
+        Binary::RemU,
+        Binary::MulHighS,
+        Binary::MulHighU,
+    ] {
+        hazards.push(Node::Apply(op, 0, 1));
+    }
+    for hazard in hazards {
+        let b = Block::new([w, w]);
+        let temp = b.push(Node::Apply(Binary::Add, 0, 1));
+        let value = b.push(hazard);
+        let sum = b.push(Node::Apply(Binary::Add, 0, value));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, sum, temp)));
+        let g = new Graph([b], w);
+        for arch in profiles() {
+            let spec = TargetSpec::parse(arch)?;
+            let safe: Vec<Statement> = [
+                statement(0, 2, 3, [watch(0)]),
+                statement(0, 3, 3, [watch(0)]),
+            ];
+            assert!(compile_statements(spec, g, safe).is_ok());
+            assert!(compile_statements(spec, g, [statement(0, 2, 4, [watch(0)])]).is_err());
+        }
+    }
+}
+
+test("live spills keep their distinct stack slots for an extended statement") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let watches: Vec<Watch> = [];
+    for i in 0..40 {
+        let literal = b.push(Node::Const(w, i + 1));
+        let value = b.push(Node::Apply(Binary::Add, 0, literal));
+        watches.push(new Watch(value, "v" + i.show(), Scalar::I64));
+    }
+    let before = b.push(Node::Apply(Binary::Sub, 0, 1));
+    let sum = before;
+    for v in watches {
+        sum = b.push(Node::Apply(Binary::Add, sum, v.id));
+    }
+    b.exit = Exit::Return(sum);
+    let g = new Graph([b], w);
+    let span = statement(0, before, before + 1, watches);
+    let next = statement(0, before + 1, before + 1, watches);
+    for arch in profiles() {
+        let spec = TargetSpec::parse(arch)?;
+        let sp = match spec.isa() {
+            Isa::X86_64 => 7,
+            Isa::Aarch64 => 31,
+            Isa::Riscv64 => 2,
+        };
+        let plan = compile_statements(spec, g, [span, next])?;
+        let ranges = plan.scopes(0);
+        assert!(ranges[0].end == ranges[1].start);
+        assert!(ranges[0].variables.len() == watches.len());
+        let offsets: HashSet<int> = HashSet::new();
+        for i in 0..watches.len() {
+            let loc = ranges[0].variables[i].location;
+            assert!(loc == ranges[1].variables[i].location);
+            if let Location::Relative(base, offset) = loc {
+                assert!(base == sp && offset % 8 == 0 && offsets.insert(offset));
+            } else {
+                assert!(matches!(Location::Register(_), loc));
+            }
+        }
+        assert!(offsets.len() > 0);
+    }
+}
+
+test("a custom inspection target can disallow every extension and retain markers") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let target = profile(spec, false)?;
+    let g = body();
+    let span = statement(0, 2, 3, [watch(0)]);
+    let marker = statement(0, 2, 2, [watch(0)]);
+    assert!(compile_statements(spec, g, [span]).is_ok());
+    assert!(compile_statements_with(target, g, [span], false, fn (Node n) => false).is_err());
+    let plan = compile_statements_with(target, g, [marker], false, fn (Node n) => false)?;
+    let scope = plan.scopes(0)[0];
+    assert!(scope.end == scope.start + 1 && plan.artifact.bytes[scope.start] == 0x90);
+}
