@@ -1,0 +1,50 @@
+use io::sync::println;
+
+#[inline(never)]
+fn seed(int k) -> fn(int x) -> int {
+    return fn (int x) use (k) => x + k;
+}
+
+#[inline(never)]
+fn step(int i, int n) -> fn(int x) -> int {
+    return fn (int x) use (i, n) => x + i + n;
+}
+
+#[inline(never)]
+fn mixed(int n) -> int {
+    let prev = seed(7);
+    let i = 0;
+    let total = 0;
+    while i < n {
+        let next = step(i, n);
+        total = prev(total);
+        prev = next;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn delayed(int n) -> int {
+    let first = seed(7);
+    let second = first;
+    let i = 0;
+    let total = 0;
+    while i < n {
+        let next = step(i, n);
+        total = first(total);
+        first = second;
+        second = next;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let n = -2;
+    while n <= 20 {
+        println(mixed(n).show())?;
+        println(delayed(n).show())?;
+        n += 1;
+    }
+}

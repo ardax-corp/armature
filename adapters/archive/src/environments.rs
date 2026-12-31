@@ -129,16 +129,24 @@ impl Dispatchers {
     }
 }
 
+// A one-step factory loop can exchange the previous and spare addresses
+// directly. The capture index determines the spare buffer capacity.
+pub(super) struct Swap {
+    pub previous: ValueId,
+    pub step: usize,
+}
+
 // With d live snapshots a new construction needs one extra cell. Each
 // backedge drops the oldest snapshot, so the next cell in cyclic order
 // is always free. The cursor is private SSA state, never a user pointer.
 pub(super) struct Ring {
     pub allocation: ValueId,
     pub depth: i64,
+    pub swap: Option<Swap>,
 }
 
 impl Ring {
-    fn address(&self, out: &mut Vec<i64>, next: &mut i64, stride: i64, cursor: &mut Option<i64>)
+    pub(super) fn address(&self, out: &mut Vec<i64>, next: &mut i64, stride: i64, cursor: &mut Option<i64>)
         -> Result<i64, String>
     {
         let offset = cursor.ok_or("missing environment cursor")?;

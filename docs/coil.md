@@ -1478,10 +1478,51 @@ once. The generated Coil caller computes these sizes automatically.
 
 Every path must construct or forward exactly one closure. Factories
 accept up to 255 scalar parameters, leaving one argument for the buffer.
-Loops inside factories and recursive forwarding are unsupported. The
-outer caller that consumes the results must have one block and a scalar
-result. For loop-carried factory results, use the
-[archive path](#return-a-closure-to-its-caller).
+Loops inside factories and recursive forwarding are unsupported. A
+scalar caller can consume results in a single block or carry them
+around a loop as described below.
+
+### Keep factory results across loop iterations
+
+In [factory.coil](../adapters/fixtures/factory.coil), `rolling` starts
+with `adder(7)`. Each iteration calls `adder(i)` before invoking the
+previous closure. The previous result must remain intact while the
+new one is being built. Bind `adder` once for both call sites.
+
+After [building the host](#build-and-try-the-rust-host), run this
+example on Linux x86-64.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/factory.coil \
+    rolling x86_64 --typed --allow-memory --optimize --debug-lines --unwind-tables \
+    --factory adder invoke_roll i64,i64,i64 >target/direct-rolling.o
+cc -O2 -DPRINT_ROLLING tests/typed_direct_rolling.c target/direct-rolling.o -o target/run-rolling
+target/run-rolling
+```
+
+The example prints results for −10 through 20 and checks a run of
+100,003 iterations. For four iterations the additions are 7, 0, 1 and 2,
+giving 10. The generated caller swaps two eight-byte buffers, so this
+example uses 16 bytes for captures regardless of the iteration count.
+
+The initial and replacement factories can differ. Bind both to the
+same dispatcher. For [rolling.coil](../adapters/fixtures/rolling.coil),
+use roots `mixed,delayed` with `--factory seed invoke_step i64,i64,i64`
+and `--factory step invoke_step i64,i64,i64`.
+
+* `mixed` replaces a one-field closure with a two-field closure. Both
+  buffers fit the larger result, including the dispatcher tag.
+* `delayed` starts with two references to the same seed. For a history
+  of depth `d` greater than one, the caller keeps the seed separate and
+  rotates through `d + 1` replacement buffers. Here the seed needs
+  16 bytes and the three replacements need 24 bytes each.
+
+The direct path recognizes one entry, one conditional header, a single
+loop body and one exit. The entry calls the seed factory once. Each
+iteration constructs one replacement and shifts the history by one
+position. The caller must return a scalar. Independent uses of the
+original seed after initialization and branching histories are rejected.
 
 ### Return pairs directly
 

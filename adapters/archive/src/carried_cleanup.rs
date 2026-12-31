@@ -1,4 +1,4 @@
-//! Counted cleanup for a borrowed seed shifted through a chain of loop phis.
+//! Counted cleanup for borrowed or factory-owned seeds shifted through loop phis.
 //! The caller has proved the four-block loop and the phi transfer graph.
 use compiler::native_mir::{
     BlockId, MirCastKind as Cast, MirConst, MirFunc, MirInst as Inst, MirTy as Ty, ValueId,
@@ -58,9 +58,22 @@ impl Cleanup {
 pub(super) fn check(
     f: &MirFunc, allocation: ValueId, header: BlockId, chain: &[ValueId],
 ) -> Result<HashSet<ValueId>, String> {
+    if f.blocks.get(1).map(|b| b.id) != Some(header) { return Err(BAD.into()); }
+    history(f, allocation, chain, None)
+}
+
+pub(super) fn factory(
+    f: &MirFunc, seed: ValueId, allocation: ValueId, chain: &[ValueId],
+) -> Result<HashSet<ValueId>, String> {
+    history(f, allocation, chain, Some(seed))
+}
+
+fn history(
+    f: &MirFunc, allocation: ValueId, chain: &[ValueId], factory_seed: Option<ValueId>,
+) -> Result<HashSet<ValueId>, String> {
     let [entry, head, body, exit] = f.blocks.as_slice() else { return Err(BAD.into()) };
     let n = chain.len();
-    if n == 0 || n > u16::MAX as usize || head.id != header || f.homes.len() != n + 1 {
+    if n == 0 || n > u16::MAX as usize || f.homes.len() != n + 1 {
         return Err(BAD.into());
     }
     let mut cleanup = Cleanup::default();
@@ -70,9 +83,22 @@ pub(super) fn check(
             args.iter().find(|(pred, _)| *pred == entry.id).map(|&(_, v)| v),
         _ => None,
     }).ok_or(BAD)?;
-    // The seed is retained once per initialized owner. Every iteration
-    // saves them before its first potentially throwing instruction.
-    let retains = &entry.insts[entry.insts.len().checked_sub(n).ok_or(BAD)?..];
+    // A factory transfers one owner to its caller. Only additional
+    // copies of that seed need retains. Until the header saves the seed
+    // there is no cleanup home, so allow only constants in between.
+    let factory = factory_seed.is_some();
+    let copies = n - usize::from(factory);
+    let (prefix, retains) = entry.insts.split_at(entry.insts.len().checked_sub(copies).ok_or(BAD)?);
+    let produces = |op: &Inst, value| matches!(op,
+        Inst::Call { dest, dest_hi: None, dest_more, .. }
+            if *dest == value && dest_more.is_empty() && f.ty(value) == Ty::HeapRef);
+    if let Some(expected) = factory_seed {
+        if seed != expected { return Err(BAD.into()); }
+        let at = prefix.iter().position(|op| produces(op, seed)).ok_or(BAD)?;
+        if prefix[at+1..].iter().any(|op| !matches!(op, Inst::Const { .. })) {
+            return Err(BAD.into());
+        }
+    }
     for op in retains { cleanup.retain(op, seed)?; }
     let saves = head.insts.get(phis..phis + 2 * n).ok_or(BAD)?;
     let drops = exit.insts.get(..3 * n).ok_or(BAD)?;
@@ -84,11 +110,19 @@ pub(super) fn check(
 
     // The previous oldest dies. Younger owners and the new allocation
     // transfer to the next header without a decrement or a second retain.
-    let at = body.insts.iter().position(|op| matches!(op, Inst::Alloc { dest, .. }
-        if *dest == allocation)).ok_or(BAD)?;
-    let (registration, rest) = body.insts[at+1..].split_at_checked(3).ok_or(BAD)?;
-    cleanup.retain(&registration[0], allocation)?;
-    cleanup.save(&registration[1..], allocation, 0)?;
+    let at = body.insts.iter().position(|op| if factory {
+        produces(op, allocation)
+    } else {
+        matches!(op, Inst::Alloc { dest, .. } if *dest == allocation)
+    }).ok_or(BAD)?;
+    let mut registration = &body.insts[at+1..];
+    if !factory {
+        let (inc, rest) = registration.split_first().ok_or(BAD)?;
+        cleanup.retain(inc, allocation)?;
+        registration = rest;
+    }
+    let (save, rest) = registration.split_at_checked(2).ok_or(BAD)?;
+    cleanup.save(save, allocation, 0)?;
     let at = rest.iter().position(|op| matches!(op, Inst::ClearWord { .. })).ok_or(BAD)?;
     cleanup.clear(&rest[at], chain[0])?;
     cleanup.release(rest.get(at+1..at+4).ok_or(BAD)?, chain[0], 1)?;
@@ -185,6 +219,52 @@ mod tests {
             }
         }
         f
+    }
+
+    fn rolling(n: u16) -> MirFunc {
+        let mut f = sample(n);
+        f.params.clear();
+        let call = |dest| Inst::Call {
+            dest, target: Label(4), dest_hi: None, dest_more: vec![], args: vec![],
+        };
+        // Replace one retain with the already-owned factory result.
+        f.blocks[0].insts[0] = call(ValueId(0));
+        f.blocks[0].insts.insert(1, Inst::Const { dest: ValueId(99), c: MirConst::I64(1) });
+        f.blocks[2].insts[0] = call(ValueId(1));
+        f.blocks[2].insts.remove(1);
+        f
+    }
+
+    #[test]
+    fn factory_calls_transfer_exactly_one_owner_each() {
+        for n in [1, 2] {
+            let mut f = rolling(n);
+            let chain: Vec<_> = (2..n as u32 + 2).map(ValueId).collect();
+            let validate = |f: &MirFunc| factory(f, ValueId(0), ValueId(1), &chain);
+            let skipped = validate(&f).unwrap();
+            for op in f.blocks.iter().flat_map(|b| &b.insts) {
+                let keep = matches!(op, Inst::Call { .. } | Inst::Phi { .. } | Inst::ClearWord { .. })
+                    || op.dest() == ValueId(99);
+                assert_eq!(skipped.contains(&op.dest()), !keep);
+            }
+            assert!(factory(&f, ValueId(1), ValueId(0), &chain).is_err());
+            for b in [0, 2] {
+                let root = f.blocks[b].insts[0].dest();
+                f.blocks[b].insts.insert(1, Inst::RcInc { dest: ValueId(100), src: root, guard: None });
+                assert!(validate(&f).is_err());
+                f.blocks[b].insts.remove(1);
+            }
+            if n == 2 {
+                let inc = f.blocks[0].insts.pop().unwrap();
+                assert!(validate(&f).is_err());
+                f.blocks[0].insts.push(inc);
+            }
+            // A throwing operation could leak the seed before registration.
+            f.blocks[0].insts[1] = Inst::Call {
+                dest: ValueId(99), target: Label(2), dest_hi: None, dest_more: vec![], args: vec![],
+            };
+            assert!(validate(&f).is_err());
+        }
     }
 
     #[test]

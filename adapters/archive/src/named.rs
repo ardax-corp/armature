@@ -218,6 +218,7 @@ impl Functions {
         for (i, body) in bodies.iter().enumerate() {
             let f = &body.mir;
             let forwarding = factories.contains_key(&i);
+            let mut rolling = false;
             let mut has_functions = false;
             let mut has_environment = false;
             let mut local = false;
@@ -227,10 +228,13 @@ impl Functions {
                         && let Some(&j) = factory_labels.get(&target.0)
                     {
                         let callee = &bodies[j].mir;
-                        if !forwarding && (f.blocks.len() != 1 || !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool | Ty::F64))
-                            || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty())
-                        {
-                            return Err(format!("expected a single-block factory caller: {}", body.name));
+                        if !forwarding {
+                            if !matches!(f.ret_ty, Some(Ty::I64 | Ty::Bool | Ty::F64))
+                                || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
+                            {
+                                return Err(format!("expected a scalar factory caller: {}", body.name));
+                            }
+                            rolling = f.blocks.len() != 1;
                         }
                         if f.ty(*dest) != Ty::HeapRef || dest_hi.is_some() || !dest_more.is_empty()
                             || args.len() != callee.params.len()
@@ -279,12 +283,32 @@ impl Functions {
             {
                 return Err("stack captures require a single entry lifetime".into());
             }
+            if rolling {
+                let (seed, allocation, chain) = super::carried::factory(f)?;
+                let first = plan.capture(i, seed).ok_or("unbound initial factory")?;
+                let step = plan.capture(i, allocation).ok_or("unbound loop factory")?;
+                if plan.captures[first].dispatcher != plan.captures[step].dispatcher {
+                    return Err("loop factories require the same dispatcher".into());
+                }
+                if !f.homes.is_empty() || f.cleanup.is_some() {
+                    let skipped = super::carried_cleanup::factory(f, seed, allocation, &chain)?;
+                    plan.skipped.insert(i, skipped);
+                }
+                // With a single previous value the seed slot becomes free
+                // after one iteration. A deeper chain initially aliases the
+                // seed, so keep it separate and rotate only new captures.
+                let swap = if chain.len() == 1 && !f.blocks[2].insts.iter().any(|op| matches!(op, Inst::Select { .. })) {
+                    Some(super::environments::Swap { previous: chain[0], step })
+                } else { None };
+                plan.rings.insert(i, super::environments::Ring { allocation, depth: chain.len() as i64, swap });
+                continue;
+            }
             if local && super::local_capture::check(f).is_err() {
                 let (allocation, header, chain) = super::carried::plan(f)?;
                 if !f.homes.is_empty() || f.cleanup.is_some() {
                     plan.skipped.insert(i, super::carried_cleanup::check(f, allocation, header, &chain)?);
                 }
-                plan.rings.insert(i, super::environments::Ring { allocation, depth: chain.len() as i64 });
+                plan.rings.insert(i, super::environments::Ring { allocation, depth: chain.len() as i64, swap: None });
                 continue;
             }
             if has_functions && (!f.homes.is_empty() || f.cleanup.is_some()) {

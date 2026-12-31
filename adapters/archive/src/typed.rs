@@ -774,11 +774,17 @@ impl Group {
             return self.replacement(plan, index, lines, calls);
         }
         let ring = calls.named.rings.get(&index);
+        let swap = ring.and_then(|r| r.swap.as_ref());
+        let capacity = |id: usize| environments::size(calls.dispatchers.tags[id],
+            calls.named.captures[id].fields.len());
         let factory = calls.named.factories.contains_key(&index);
         let rooted = calls.named.has_cleanup(index);
         let access = if rooted { None } else { OwnedRead::find(f)? };
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
-        let Flow { live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
+        let Flow { mut live, starts, local_borrows, switches } = analyze(f, access.as_ref(), calls.switches)?;
+        // The previous address is also the next spare, even if its last
+        // ordinary use was in the loop header.
+        if let Some(pair) = swap { live[2].insert(pair.previous); }
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
                 if calls.callbacks.as_ref().is_some_and(|map| map.contains_key(&(index, v))) {
@@ -798,7 +804,7 @@ impl Group {
             if starts[b.id.index()] == starts[b.id.index() + 1] { continue; }
             let switch = switches.get(&b.id);
             ids.clear();
-            // A factory buffer or a rotating capture's byte offset follows
+            // A factory buffer, spare address or rotation offset follows
             // ordinary parameters, phis and live-through arguments.
             let mut extra = None;
             if b.id == f.entry {
@@ -1222,9 +1228,17 @@ impl Group {
                             if factory {
                                 // Never return a pointer to a wrapper's own stack.
                                 Some(extra.ok_or("missing factory output")?)
+                            } else if let Some(r) = ring.filter(|r| r.allocation == dest) {
+                                if let Some(pair) = swap {
+                                    // The factory writes into the spare while the
+                                    // previous handle remains live until the backedge.
+                                    Some(extra.replace(id(&pair.previous)?).ok_or("missing spare buffer")?)
+                                } else {
+                                    Some(r.address(out, &mut next, capacity(capture), &mut extra)?)
+                                }
                             } else {
-                                let bytes = environments::size(calls.dispatchers.tags[capture],
-                                    calls.named.captures[capture].fields.len());
+                                // A seed reused by the loop must fit both layouts.
+                                let bytes = capacity(capture).max(swap.map_or(0, |pair| capacity(pair.step)));
                                 out.extend([SLOT, bytes, 8]);
                                 next += 1;
                                 Some(next - 1)
@@ -1261,7 +1275,11 @@ impl Group {
             }
             if ring.is_some() && b.id == f.entry {
                 extra = Some(next);
-                out.extend([CONST, 3, 0]);
+                if let Some(pair) = swap {
+                    out.extend([SLOT, capacity(pair.step), 8]);
+                } else {
+                    out.extend([CONST, 3, 0]);
+                }
                 next += 1;
             }
             out[count] = next - base;

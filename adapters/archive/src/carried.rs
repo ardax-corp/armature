@@ -9,6 +9,39 @@ use std::collections::{HashMap, HashSet};
 /// Return the allocation, loop header and history phis from oldest to newest.
 /// The callback and cleanup planners separately check uses and counted roots.
 pub(super) fn plan(f: &MirFunc) -> Result<(ValueId, BlockId, Vec<ValueId>), String> {
+    let (_, allocation, chain) = history(f, false)?;
+    Ok((allocation, f.blocks[1].id, chain))
+}
+
+/// A factory supplies both the initial environment and each replacement.
+/// Only the header phis may retain the seed after entry. A later use of
+/// its original ID could observe a slot that has since been reused.
+pub(super) fn factory(f: &MirFunc) -> Result<(ValueId, ValueId, Vec<ValueId>), String> {
+    let (seed, allocation, chain) = history(f, true)?;
+    let counted = !f.homes.is_empty() && f.cleanup.is_some();
+    for block in &f.blocks {
+        for inst in &block.insts {
+            match inst {
+                // Both incoming edges have already been checked by history.
+                Inst::Phi { ty: Ty::HeapRef, .. } => continue,
+                // The cleanup planner checks the exact number and placement
+                // of retains for additional owners of a counted seed.
+                Inst::RcInc { src, guard: None, .. }
+                    if counted && block.id == f.entry && *src == seed => continue,
+                _ => {}
+            }
+            if inst.operands().contains(&seed) {
+                return Err(format!("{}: unexpected use of factory seed", f.name));
+            }
+        }
+        if block.term.as_ref().is_some_and(|t| t.uses().any(|v| v == seed)) {
+            return Err(format!("{}: escaping factory seed", f.name));
+        }
+    }
+    Ok((seed, allocation, chain))
+}
+
+fn history(f: &MirFunc, factory: bool) -> Result<(ValueId, ValueId, Vec<ValueId>), String> {
     let bad = || format!("{}: unsupported loop-carried stack capture", f.name);
     let [entry, head, body, exit] = f.blocks.as_slice() else { return Err(bad()) };
     if f.entry != entry.id || [entry.id, head.id, body.id, exit.id] != [0, 1, 2, 3].map(BlockId)
@@ -22,12 +55,18 @@ pub(super) fn plan(f: &MirFunc) -> Result<(ValueId, BlockId, Vec<ValueId>), Stri
     }
 
     let heap = |v: &ValueId| f.ty(*v) == Ty::HeapRef;
-    let mut seeds = f.params.iter().filter(|v| heap(v));
-    let &seed = seeds.next().ok_or_else(bad)?;
-    if seeds.next().is_some() { return Err(bad()); }
-
+    let scalar = |v: &ValueId| matches!(f.ty(*v), Ty::I64 | Ty::F64 | Ty::Bool);
+    let mut seed = if factory {
+        if !f.params.iter().all(scalar) { return Err(bad()); }
+        None
+    } else {
+        let mut seeds = f.params.iter().filter(|v| heap(v));
+        let &v = seeds.next().ok_or_else(bad)?;
+        if seeds.next().is_some() { return Err(bad()); }
+        Some(v)
+    };
     let mut alloc = None;
-    let mut definitions = HashSet::from([seed]);
+    let mut definitions: HashSet<_> = seed.into_iter().collect();
     let mut older = HashMap::new();
     for block in &f.blocks {
         for inst in &block.insts {
@@ -36,12 +75,23 @@ pub(super) fn plan(f: &MirFunc) -> Result<(ValueId, BlockId, Vec<ValueId>), Stri
                 if !definitions.insert(dest) { return Err(bad()); }
                 match inst {
                     Inst::Alloc { kind: MirAllocKind::Fn { .. }, elems, .. }
-                        if block.id == body.id && alloc.is_none() && !elems.is_empty()
+                        if !factory && block.id == body.id && alloc.is_none() && !elems.is_empty()
                             && !elems.iter().any(heap) => alloc = Some(dest),
+                    Inst::Call { args, dest_hi: None, dest_more, .. }
+                        if factory && dest_more.is_empty() && args.iter().all(scalar) =>
+                    {
+                        if block.id == entry.id && seed.is_none() {
+                            seed = Some(dest);
+                        } else if block.id == body.id && alloc.is_none() {
+                            alloc = Some(dest);
+                        } else {
+                            return Err(bad());
+                        }
+                    }
                     Inst::Phi { ty: Ty::HeapRef, args, .. } if block.id == head.id => {
                         let [a, b] = args.as_slice() else { return Err(bad()) };
                         let (initial, back) = if a.0 == entry.id { (a, b) } else { (b, a) };
-                        if *initial != (entry.id, seed) || back.0 != body.id
+                        if initial.0 != entry.id || Some(initial.1) != seed || back.0 != body.id
                             || older.insert(back.1, dest).is_some()
                         {
                             return Err(bad());
@@ -64,7 +114,7 @@ pub(super) fn plan(f: &MirFunc) -> Result<(ValueId, BlockId, Vec<ValueId>), Stri
     }
     if chain.is_empty() || !older.is_empty() { return Err(bad()); }
     chain.reverse();
-    Ok((alloc, head.id, chain))
+    Ok((seed.ok_or_else(bad)?, alloc, chain))
 }
 
 #[cfg(test)]
@@ -106,6 +156,74 @@ mod tests {
             lo: Some(ValueId(5)), hi: None, more: vec![],
         });
         f
+    }
+
+    fn make(dest: ValueId, arg: ValueId) -> Inst {
+        Inst::Call {
+            dest, target: Label(7), dest_hi: None, dest_more: vec![], args: vec![arg],
+        }
+    }
+
+    fn rolling() -> MirFunc {
+        let mut f = lag();
+        f.params.remove(0);
+        f.blocks[0].insts.push(make(SEED, ValueId(5)));
+        f.blocks[2].insts[0] = make(ALLOC, ValueId(5));
+        f
+    }
+
+    #[test]
+    fn factory_seed_and_replacements_are_distinct_from_borrowed_captures() {
+        let mut f = rolling();
+        assert_eq!(factory(&f).unwrap(), (SEED, ALLOC, vec![OLD, NEW]));
+        assert!(plan(&f).is_err());
+        assert!(factory(&lag()).is_err());
+        f.blocks[1].insts.pop();
+        assert_eq!(factory(&f).unwrap(), (SEED, ALLOC, vec![NEW]));
+        f.blocks[0].insts.pop();
+        assert!(factory(&f).is_err());
+    }
+
+    #[test]
+    fn reject_extra_heap_values_and_nonscalar_factory_inputs() {
+        let extra = ValueId(6);
+        let mut f = rolling();
+        f.types.push(Ty::HeapRef);
+        f.params.push(extra);
+        assert!(factory(&f).is_err());
+        f.params.pop();
+        for i in 0..4 {
+            f.blocks[i].insts.push(make(extra, ValueId(5)));
+            assert!(factory(&f).is_err());
+            f.blocks[i].insts.pop();
+        }
+        f.blocks[2].insts[0] = make(ALLOC, OLD);
+        assert!(factory(&f).is_err());
+        f.blocks[2].insts[0] = make(ALLOC, ValueId(5));
+        f.blocks[0].insts[1] = make(SEED, ALLOC);
+        assert!(factory(&f).is_err());
+    }
+
+    #[test]
+    fn reject_seed_uses_outside_initial_edges_and_counted_entry_retains() {
+        let mut f = rolling();
+        f.types.push(Ty::Bool);
+        let retain = Inst::RcInc { dest: ValueId(6), src: SEED, guard: None };
+        f.blocks[0].insts.push(retain.clone());
+        assert!(factory(&f).is_err());
+        f.homes.push(Ty::I64);
+        f.cleanup = Some(Box::new(MirFunc::new("pad")));
+        // The separate cleanup proof validates the complete pad.
+        factory(&f).unwrap();
+        f.blocks[2].insts.push(retain);
+        assert!(factory(&f).is_err());
+        f.blocks[2].insts.pop();
+        f.types.push(Ty::I64);
+        f.blocks[2].insts.push(make(ValueId(7), SEED));
+        assert!(factory(&f).is_err());
+        f.blocks[2].insts.pop();
+        f.blocks[3].term = Some(Terminator::Return { lo: Some(SEED), hi: None, more: vec![] });
+        assert!(factory(&f).is_err());
     }
 
     #[test]

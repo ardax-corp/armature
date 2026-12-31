@@ -101,6 +101,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [loop-carried scalar captures](docs/coil.md#carry-scalar-captures-around-a-loop),
    [caller-owned closure results](docs/coil.md#return-scalar-captures-directly),
    [branching and forwarding factories](docs/coil.md#choose-or-forward-a-returned-closure),
+   [loop-carried factory results](docs/coil.md#keep-factory-results-across-loop-iterations),
    [callback choices and named function values](docs/coil.md#choose-a-function-in-the-direct-producer),
    [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern),

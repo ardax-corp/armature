@@ -20,7 +20,7 @@ for flags in 0 3; do
         "$output"
         for group in direct_pairs direct_select direct_memory direct_switch direct_callbacks \
                      direct_choices direct_captures direct_two direct_iteration direct_carried direct_factory \
-                     direct_factory_choices; do
+                     direct_factory_choices direct_rolling direct_rolling_sizes; do
             src="tests/typed_$group.c"
             if [[ $group == direct_pairs ]]; then src=tests/pairs.c; fi
             if [[ $group == direct_select ]]; then src=tests/typed_direct_pairs.c; fi
