@@ -1,0 +1,97 @@
+typedef long long H;
+#define INT64_MAX 9223372036854775807LL
+#define INT64_MIN (-INT64_MAX - 1)
+#define ROWS INT64_MIN
+#define ROW INT64_MAX
+#define COPY (INT64_MIN + 17)
+extern H guard_numeric(H, H, H, H);
+extern void write_report(const H *);
+
+static H shared, events;
+
+// Each state encodes the complete hook order. Even an aliasing share
+// creates two obligations, released separately before and after the helper.
+H test_length(H h) {
+    if (events == 0 && h == ROWS) {
+        events = 1;
+        return 1;
+    }
+    if (events != 12345 || h != shared) __builtin_trap();
+    events = 123456;
+    return INT64_MAX;
+}
+
+H test_borrow(H h, H index) {
+    if (events != 1 || h != ROWS || index) __builtin_trap();
+    events = 12;
+    return ROW;
+}
+
+H test_retain(H h) {
+    if (events != 12 || h != ROW) __builtin_trap();
+    events = 123;
+    return h;
+}
+
+H test_share(H h) {
+    if (events != 123 || h != ROW) __builtin_trap();
+    events = 1234;
+    return shared;
+}
+
+H test_read(H h, H index) {
+    if (events != 123456 || h != shared || index < 0 || index == INT64_MAX) __builtin_trap();
+    events = 1234567;
+    return index;
+}
+
+void test_release(H h) {
+    if (events == 1234 && h == ROW) {
+        events = 12345;
+    } else if ((events == 12345 || events == 123456 || events == 1234567) && h == shared) {
+        events = events * 10 + 8;
+    } else {
+        __builtin_trap();
+    }
+}
+
+H report(H reason, H site) {
+    if (events != 123458 && events != 1234568) __builtin_trap();
+    H record[] = { events, reason, site };
+    write_report(record);
+    return 0;
+}
+
+static int success(H a, H b, H bias, H expected) {
+    events = 0;
+    return guard_numeric(ROWS, a, b, bias) == expected && events == 12345678;
+}
+
+int main(int argc, char **argv) {
+    if (argc > 1) {
+        shared = argv[1][1] == '1' ? COPY : ROW;
+        switch (argv[1][0]) {
+        // The product fits. Add to the wrapped sum using checked arithmetic.
+        case 'a': guard_numeric(ROWS, INT64_MAX, 1, INT64_MIN); break;
+        case 'b': guard_numeric(ROWS, INT64_MAX, 0, 1); break;
+        // The product overflows. Negation and subtraction wrap before the checked add.
+        case 'c': guard_numeric(ROWS, INT64_MIN, 2, INT64_MIN); break;
+        case 'd': guard_numeric(ROWS, INT64_MIN, 3, 3); break;
+        // Valid arithmetic reaching the lower and upper bounds, respectively.
+        case 'e': guard_numeric(ROWS, INT64_MAX, 1, 0); break;
+        case 'f': guard_numeric(ROWS, INT64_MAX, 2, INT64_MAX); break;
+        }
+        return 1;
+    }
+    for (int copy = 0; copy < 2; ++copy) {
+        shared = copy ? COPY : ROW;
+        if (!success(3, 4, -13, 2)) return 2;
+        if (!success(INT64_MIN, 1, 2, 2)) return 3;
+        if (!success(INT64_MAX, 1, 3, 1)) return 4;
+        if (!success(INT64_MAX, 2, 4, 4)) return 5;
+        if (!success(INT64_MIN, 2, 5, 3)) return 6;
+        if (!success(INT64_MIN, -1, INT64_MAX, 0)) return 7;
+        if (!success(INT64_MIN, 3, 0, INT64_MAX - 2)) return 8;
+    }
+    return 0;
+}

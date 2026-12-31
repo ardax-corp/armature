@@ -1,0 +1,28 @@
+use io::sync::println;
+use prelude::num::{wrapping_add, wrapping_sub, wrapping_mul, wrapping_neg, mul_fits};
+
+#[inline(never)]
+fn fetch_row(Vec<Vec<int>> rows, int i) -> Vec<int> {
+    return rows[i];
+}
+
+#[inline(never)]
+fn numeric_index(int a, int b, int bias) -> int {
+    let product = wrapping_mul(a, b);
+    if mul_fits(a, b) {
+        let offset = wrapping_add(product, a);
+        return offset + bias;
+    }
+    let offset = wrapping_sub(wrapping_neg(product), b);
+    return offset + bias;
+}
+
+#[inline(never)]
+fn guard_numeric(Vec<Vec<int>> rows, int a, int b, int bias) -> int {
+    return fetch_row(rows, 0)[numeric_index(a, b, bias)];
+}
+
+fn main() {
+    let rows: Vec<Vec<int>> = [[7, 8, 9]];
+    println(guard_numeric(rows, 1, 1, 0).show())?;
+}

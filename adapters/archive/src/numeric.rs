@@ -18,50 +18,76 @@ const SQRT: i64 = 67;
 const TRUNC: i64 = 68;
 const I64_TAG: i64 = 3;
 
-pub fn emit(
+pub(super) enum Operation {
+    Add(ValueId, ValueId),
+    Sub(ValueId, ValueId),
+    Mul(ValueId, ValueId),
+    Neg(ValueId),
+    Fits(ValueId, ValueId),
+    Sqrt(ValueId),
+    Bits(ValueId),
+    FromBits(ValueId),
+}
+
+// Leaf safety, arithmetic prediction and ordinary emission must agree on
+// both the host identity and its complete scalar signature.
+pub(super) fn decode(f: &MirFunc, inst: &MirInst) -> Result<Option<Operation>, String> {
+    use MirTy::{Bool, F64, I64};
+    use Operation::*;
+    let MirInst::HostInvoke { native_id, dest, dest_hi, layout, args } = inst else {
+        return Ok(None);
+    };
+    let invalid = || format!("invalid numeric signature for host {native_id} at {dest}");
+    let (op, input, result) = match (*native_id, args.as_slice()) {
+        (NUM_SQRT_ID, &[x]) => (Sqrt(x), F64, F64),
+        (NUM_WRAPPING_ADD_ID, &[x, y]) => (Add(x, y), I64, I64),
+        (NUM_WRAPPING_SUB_ID, &[x, y]) => (Sub(x, y), I64, I64),
+        (NUM_WRAPPING_MUL_ID, &[x, y]) => (Mul(x, y), I64, I64),
+        (NUM_WRAPPING_NEG_ID, &[x]) => (Neg(x), I64, I64),
+        (NUM_MUL_FITS_ID, &[x, y]) => (Fits(x, y), I64, Bool),
+        (FFI_F32_BITS_ID, &[x]) => (Bits(x), F64, I64),
+        (FFI_F32_FROM_BITS_ID, &[x]) => (FromBits(x), I64, F64),
+        (NUM_SQRT_ID | NUM_WRAPPING_ADD_ID | NUM_WRAPPING_SUB_ID | NUM_WRAPPING_MUL_ID
+            | NUM_WRAPPING_NEG_ID | NUM_MUL_FITS_ID | FFI_F32_BITS_ID | FFI_F32_FROM_BITS_ID, _) =>
+            return Err(invalid()),
+        _ => return Ok(None),
+    };
+    if dest_hi.is_some() || *layout != 0 || f.ty(*dest) != result
+        || args.iter().any(|&v| f.ty(v) != input)
+    {
+        return Err(invalid());
+    }
+    Ok(Some(op))
+}
+
+pub(super) fn emit(
     f: &MirFunc,
     inst: &MirInst,
     id: impl Fn(&ValueId) -> Result<i64, String>,
     out: &mut Vec<i64>,
     next: &mut i64,
 ) -> Result<bool, String> {
-    use MirTy::{Bool, F64, I64};
-    let MirInst::HostInvoke { native_id, dest, dest_hi, layout, args } = inst else {
-        return Ok(false);
-    };
-    let (arity, input, result) = match *native_id {
-        NUM_SQRT_ID => (1, F64, F64),
-        NUM_WRAPPING_ADD_ID | NUM_WRAPPING_SUB_ID | NUM_WRAPPING_MUL_ID => (2, I64, I64),
-        NUM_WRAPPING_NEG_ID => (1, I64, I64),
-        NUM_MUL_FITS_ID => (2, I64, Bool),
-        FFI_F32_BITS_ID => (1, F64, I64),
-        FFI_F32_FROM_BITS_ID => (1, I64, F64),
-        _ => return Ok(false),
-    };
-    if dest_hi.is_some() || *layout != 0 || args.len() != arity || f.ty(*dest) != result
-        || args.iter().any(|&v| f.ty(v) != input)
-    {
-        return Err(format!("invalid numeric signature for host {native_id} at {dest}"));
-    }
-    let x = id(&args[0])?;
+    use Operation::*;
+    let Some(op) = decode(f, inst)? else { return Ok(false) };
     let base = *next;
     let mut push = |words: &[i64]| {
         out.extend_from_slice(words);
         *next += 1;
     };
-    match *native_id {
-        NUM_SQRT_ID => push(&[SQRT, x]),
-        NUM_WRAPPING_ADD_ID => push(&[ADD, x, id(&args[1])?]),
-        NUM_WRAPPING_SUB_ID => push(&[SUB, x, id(&args[1])?]),
-        NUM_WRAPPING_MUL_ID => push(&[MUL, x, id(&args[1])?]),
-        NUM_WRAPPING_NEG_ID => {
+    match op {
+        Sqrt(x) => push(&[SQRT, id(&x)?]),
+        Add(x, y) => push(&[ADD, id(&x)?, id(&y)?]),
+        Sub(x, y) => push(&[SUB, id(&x)?, id(&y)?]),
+        Mul(x, y) => push(&[MUL, id(&x)?, id(&y)?]),
+        Neg(x) => {
+            let x = id(&x)?;
             push(&[CONST, I64_TAG, 0]);
             push(&[SUB, base, x]);
         }
-        NUM_MUL_FITS_ID => {
-            // The signed product fits if its high half is the sign
-            // extension of its low half. Neither multiply can trap.
-            let y = id(&args[1])?;
+        Fits(x, y) => {
+            // A signed product fits if the high half is the sign extension
+            // of the low half. Neither multiply can trap.
+            let (x, y) = (id(&x)?, id(&y)?);
             push(&[MUL, x, y]);
             push(&[SMUL_HIGH, x, y]);
             push(&[CONST, I64_TAG, 63]);
@@ -69,17 +95,16 @@ pub fn emit(
             push(&[EQ, base + 1, base + 3]);
             push(&[TO_BOOL, base + 4]);
         }
-        FFI_F32_BITS_ID => {
-            push(&[DEMOTE, x]);
+        Bits(x) => {
+            push(&[DEMOTE, id(&x)?]);
             push(&[BITCAST, base]);
             push(&[ZEXT, base + 1]);
         }
-        FFI_F32_FROM_BITS_ID => {
-            push(&[TRUNC, x]);
+        FromBits(x) => {
+            push(&[TRUNC, id(&x)?]);
             push(&[BITCAST, base]);
             push(&[PROMOTE, base + 1]);
         }
-        _ => unreachable!(),
     }
     Ok(true)
 }

@@ -408,3 +408,118 @@ fn boolean_returns_control_selection_and_word_conversion() {
         });
     }
 }
+
+fn host(native_id: u16, dest: u32, args: &[u32]) -> Inst {
+    Inst::HostInvoke {
+        native_id, dest: ValueId(dest), args: args.iter().copied().map(ValueId).collect(),
+        dest_hi: None, layout: 0,
+    }
+}
+
+#[test]
+fn floating_hosts_are_safe_in_a_leaf_but_never_replayed_as_integer_guards() {
+    let mut f = graph(1, 5);
+    f.types[2] = Ty::F64;
+    f.types[3] = Ty::F64;
+    f.blocks[0].insts = vec![
+        host(common::FFI_F32_FROM_BITS_ID, 2, &[0]),
+        host(common::NUM_SQRT_ID, 3, &[2]),
+        host(common::FFI_F32_BITS_ID, 4, &[3]),
+    ];
+    f.blocks[0].term = Some(ret(4));
+    f.verify().unwrap();
+    assert!(super::super::live_calls::safe(&f));
+    assert!(template(&f, &HashMap::new(), &mut Some(100), false).is_none());
+}
+
+#[test]
+fn integer_hosts_are_total_but_require_the_exact_pure_signature() {
+    use super::super::live_calls::safe;
+    for (id, args, result) in [
+        (common::NUM_WRAPPING_ADD_ID, &[1, 0][..], Ty::I64),
+        (common::NUM_WRAPPING_SUB_ID, &[1, 0], Ty::I64),
+        (common::NUM_WRAPPING_MUL_ID, &[1, 0], Ty::I64),
+        (common::NUM_WRAPPING_NEG_ID, &[1], Ty::I64),
+        (common::NUM_MUL_FITS_ID, &[1, 0], Ty::Bool),
+    ] {
+        let mut f = graph(1, 3);
+        f.types[2] = result;
+        f.ret_ty = Some(result);
+        f.blocks[0].insts = vec![host(id, 2, args)];
+        f.blocks[0].term = Some(ret(2));
+        f.verify().unwrap();
+        assert!(safe(&f));
+        let plan = template(&f, &HashMap::new(), &mut Some(0), false).unwrap();
+        assert!(plan.site.is_none() && plan.steps.iter().all(|step| step.when.is_none()));
+
+        let reject = |bad: &MirFunc| {
+            assert!(!safe(bad));
+            assert!(template(bad, &HashMap::new(), &mut Some(0), false).is_none());
+        };
+        for v in args.iter().copied().chain([2]) {
+            let mut bad = f.clone();
+            bad.types[v as usize] = if v == 2 && result == Ty::Bool { Ty::I64 } else { Ty::Bool };
+            if v == 2 { bad.ret_ty = Some(bad.types[2]); }
+            reject(&bad);
+        }
+        for variant in 0..5 {
+            let mut bad = f.clone();
+            let Inst::HostInvoke { native_id, args, layout, dest_hi, .. } = &mut bad.blocks[0].insts[0]
+                else { unreachable!() };
+            match variant {
+                0 => { args.pop(); }
+                1 => args.push(ValueId(0)),
+                2 => *layout = 7,
+                3 => *dest_hi = Some(ValueId(0)),
+                _ => *native_id = u16::MAX,
+            }
+            reject(&bad);
+        }
+    }
+}
+
+#[test]
+fn wrapping_arithmetic_feeds_checked_consumers_without_triggering_its_own_failure() {
+    let g = sequence(vec![
+        host(common::NUM_WRAPPING_MUL_ID, 2, &[1, 0]),
+        host(common::NUM_WRAPPING_NEG_ID, 3, &[2]),
+        host(common::NUM_WRAPPING_SUB_ID, 4, &[3, 0]),
+        host(common::NUM_WRAPPING_ADD_ID, 5, &[4, 1]),
+        bin(6, Bin::Add, 5, 1),
+    ], 6);
+    assert_eq!(g.site, 6);
+    compare(&g, |x, y| {
+        x.wrapping_mul(y).wrapping_neg().wrapping_sub(y).wrapping_add(x).checked_add(x)
+    });
+}
+
+#[test]
+fn nested_mul_fits_selects_the_checked_path_and_charges_the_copy_budget() {
+    let mut child = graph(1, 3);
+    child.types[2] = Ty::Bool;
+    child.ret_ty = Some(Ty::Bool);
+    child.blocks[0].insts = vec![host(common::NUM_MUL_FITS_ID, 2, &[1, 0])];
+    child.blocks[0].term = Some(ret(2));
+    child.verify().unwrap();
+    let plan = template(&child, &HashMap::new(), &mut Some(0), true).unwrap();
+    let needed = plan.steps.len();
+    let children = HashMap::from([(7, plan)]);
+    let mut f = graph(3, 5);
+    f.types[2] = Ty::Bool;
+    f.blocks[0].insts.push(Inst::Call {
+        dest: ValueId(2), target: compiler::native_mir::Label(7),
+        args: f.params.clone(), dest_hi: None, dest_more: vec![],
+    });
+    f.blocks[0].term = Some(branch(2, 1, 2));
+    f.blocks[1].term = Some(ret(1));
+    f.blocks[2].insts = vec![literal(3, 0), bin(4, Bin::Div, 1, 3)];
+    f.blocks[2].term = Some(ret(4));
+    f.verify().unwrap();
+    let mut short = Some(needed - 1);
+    assert!(template(&f, &children, &mut short, false).is_none());
+    assert_eq!(short, None);
+    let outer = template(&f, &children, &mut Some(needed), false).unwrap();
+    let g = finish(&f, outer).unwrap();
+    assert_eq!(g.site, 4);
+    compare(&g, |x, y| x.checked_mul(y).map(|_| x));
+}

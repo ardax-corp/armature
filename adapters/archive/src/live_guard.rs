@@ -126,6 +126,30 @@ impl Builder<'_> {
         Some(resolve(child.result, &slots))
     }
 
+    fn numeric(&mut self, inst: &Inst) -> Option<Input> {
+        use super::numeric::{Operation, decode};
+        let (tag, lhs, rhs) = match decode(self.f, inst).ok()?? {
+            Operation::Add(x, y) => (ADD, x, y),
+            Operation::Sub(x, y) => (SUB, x, y),
+            Operation::Mul(x, y) => (MUL, x, y),
+            Operation::Sqrt(_) | Operation::Bits(_) | Operation::FromBits(_) => return None,
+            Operation::Neg(x) => {
+                return Some(self.push(SUB, Input::Literal(0), self.get(x, Ty::I64)?, None));
+            }
+            Operation::Fits(x, y) => {
+                let x = self.get(x, Ty::I64)?;
+                let y = self.get(y, Ty::I64)?;
+                let low = self.push(MUL, x, y, None);
+                let high = self.push(SMUL_HIGH, x, y, None);
+                let sign = self.push(ASHR, low, Input::Literal(63), None);
+                // Guard predicates already use I32 for Bool. No TO_BOOL
+                // conversion is needed here, even for a nested result.
+                return Some(self.push(EQ, high, sign, None));
+            }
+        };
+        Some(self.push(tag, self.get(lhs, Ty::I64)?, self.get(rhs, Ty::I64)?, None))
+    }
+
     fn block(&mut self, id: BlockId, active: Input,
              edges: &HashMap<(BlockId, BlockId), Input>) -> Option<()> {
         for op in &self.f.block(id).insts {
@@ -136,6 +160,7 @@ impl Builder<'_> {
                 Inst::Const { c: MirConst::I64(n), .. } if ty == Ty::I64 => Input::Literal(*n),
                 Inst::Const { c: MirConst::Bool(v), .. } if ty == Ty::Bool => Input::Flag(*v),
                 Inst::Call { target, args, .. } => self.call(target.0, args, active)?,
+                Inst::HostInvoke { .. } => self.numeric(op)?,
                 Inst::Phi { ty: t, args, .. } if ty == *t => self.join(id, ty, args, edges)?,
                 Inst::Cmp { op, ty: t, lhs, rhs, .. }
                     if ty == Ty::Bool && matches!(t, Ty::I64 | Ty::Bool) =>

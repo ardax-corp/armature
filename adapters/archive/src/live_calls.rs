@@ -12,6 +12,7 @@ fn scalar(ty: Ty) -> bool {
 
 fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
     match inst {
+        Inst::HostInvoke { .. } => matches!(super::numeric::decode(f, inst), Ok(Some(_))),
         Inst::Const { dest, c } => f.ty(*dest) == c.ty() && scalar(c.ty()),
         Inst::Bin { dest, ty, op, lhs, rhs } => {
             matches!((ty, op),

@@ -2007,6 +2007,9 @@ between saving the owner and the final length query or element read.
 Each helper must take scalar arguments and return one scalar. Supported
 operations include constants, integer bitwise operations, integer and
 Boolean comparisons, and forward branches that return on every path.
+A leaf helper can also use `sqrt`, `f32_bits` and `f32_from_bits`.
+Keep those operations separate from checked integer arithmetic because
+the caller can only predict failures using integers and Booleans.
 The helper cannot receive the row or its saved address. For nested calls,
 use the integer helpers described below. Loops and memory accesses
 inside a helper remain unsupported.
@@ -2034,6 +2037,15 @@ once and reports the first failing operation at its own source location
 and MIR site. Otherwise the row stays live through the call. A valid
 arithmetic result outside the row still reports bounds failure (5) at
 the caller’s index expression.
+
+Use `prelude::num` operations `wrapping_add`, `wrapping_sub`, `wrapping_mul`
+and `wrapping_neg` for intentional wraparound. The caller can also follow
+branches controlled by `mul_fits(a, b)`, which checks whether the signed
+product fits in I64. In [numeric_index](../adapters/fixtures/live_num.coil)
+both branches compute a wrapping offset and then add a bias. Only the
+ordinary addition can overflow and trigger cleanup. Run
+`scripts/check-live-num.sh --cross` after building the in-process driver
+to exercise both branches with shared and distinct rows on Linux.
 
 For example, `guard_sum_mul` computes the index `(a + b) * b`.
 With `a = 9223372036854775807` and `b = 2`, addition fails first.
