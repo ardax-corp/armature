@@ -1,6 +1,8 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use coil::handles::Handles;
+use coil::guards::GuardSite;
+use coil::guards::explicit_checks;
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
@@ -159,6 +161,8 @@ shared class Input {
     plans: Vec<Option<PairPlan>>,
     next_plan: Option<PairPlan>,
     handles: Option<Handles>,
+    guards: Vec<GuardSite>,
+    definitions: int,
 }
 
 impl Input {
@@ -276,8 +280,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~1023) != 0 {
+        if (features & ~2047) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 1024) != 0 && minor < 11 {
+            raise "checked arithmetic requires typed version 1.11";
         }
         if (features & 512) != 0 && (minor < 10 || (features & 256) == 0) {
             raise "failure returns require typed version 1.10 and ARM_FEATURE_TRY_OWNER";
@@ -445,8 +452,66 @@ impl Input {
         return Ok(Node::StoreNarrowAt(narrow, address, offset, value));
     }
 
-    fn instruction(Vec<Width> widths) -> Result<Node, string> {
+    fn arithmetic_guard(Vec<Width> widths, int node) -> Result<Node, string> {
+        if (self.features & 1024) == 0 {
+            raise "checked arithmetic requires ARM_FEATURE_CHECKED";
+        }
+        let key = self.at - 1;
+        let op = match self.word()? {
+            20 => Binary::Add,
+            21 => Binary::Sub,
+            22 => Binary::Mul,
+            36 => Binary::Shl,
+            37 => Binary::ShrS,
+            41 => Binary::DivS,
+            43 => Binary::RemS,
+            default => {
+                raise "unsupported checked arithmetic opcode";
+            },
+        };
+        let x = self.word()?;
+        let y = self.word()?;
+        let site = self.word()?;
+        let index = self.word()?;
+        if x < 0 ||
+           x >= widths.len() ||
+           widths[x] != Width::I64 ||
+           y < 0 ||
+           y >= widths.len() ||
+           widths[y] != Width::I64 {
+            raise "checked arithmetic requires two I64 operands";
+        }
+        let handler = "";
+        if index != -1 {
+            if index < self.definitions || index >= self.signatures.len() {
+                raise "expected an imported trap reporter or -1";
+            }
+            let sig = self.signatures[index];
+            if sig.result != Width::I64 ||
+               sig.params.len() != 2 ||
+               sig.params[0] != Width::I64 ||
+               sig.params[1] != Width::I64 {
+                raise "trap reporter must accept two I64 arguments and return I64";
+            }
+            handler = self.names[index];
+            if let Some(trace) = self.trace {
+                handler = trace.call_key(handler, key);
+            }
+        }
+        if let Some(h) = self.handles {
+            if !h.permits_guard(index) {
+                raise "checked arithmetic requires no live owners and a scalar reporter";
+            }
+        }
+        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log));
+        return Ok(Node::Apply(op, x, y));
+    }
+
+    fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
         let op = self.word()?;
+        if op == 99 {
+            return self.arithmetic_guard(widths, node);
+        }
         if op == 1 {
             let w = self.value_type(false, false)?;
             let bits = self.word()?;
@@ -639,7 +704,7 @@ impl Input {
             let count = self.count(self.size)?;
             for j in 0..count {
                 self.value = widths.len();
-                let node = self.instruction(widths)?;
+                let node = self.instruction(widths, b.nodes.len())?;
                 if let Some(h) = self.handles {
                     h.instruction(node)?;
                 }
@@ -742,6 +807,8 @@ impl Input {
             blocks.push(b);
         }
         let graph = new Graph(blocks, sig.result);
+        let rows: Vec<Vec<Width>> = [];
+        let guard = 0;
         // Forward edges need the destination declarations. Reuse one
         // width row rather than retaining all value types across blocks.
         for i in 0..n {
@@ -768,10 +835,26 @@ impl Input {
                 };
                 raise reason;
             }
+            if self.guards.len() > 0 {
+                if guard < self.guards.len() && self.guards[guard].block == i {
+                    rows.push(widths);
+                    widths = [];
+                    while guard < self.guards.len() && self.guards[guard].block == i {
+                        guard += 1;
+                    }
+                } else {
+                    let empty: Vec<Width> = [];
+                    rows.push(empty);
+                }
+            }
         }
         self.block = -1;
         if let Some(h) = self.handles {
             h.verify()?;
+        }
+        if self.guards.len() != 0 {
+            graph = explicit_checks(graph, rows, self.guards);
+            self.guards.clear();
         }
         if self.plans.len() != 0 {
             if let Some(plan) = self.plans[index] {
@@ -789,6 +872,7 @@ impl Input {
         Option<string> locations,
     ) -> Result<Vec<byte>, string> {
         let definitions = self.header(spec, memory)?;
+        self.definitions = definitions;
         let module = spec.open(tables)?;
         let orders: Vec<Vec<(string, int)>> = Vec::new();
         let extra: Vec<Vec<(int, int)>> = Vec::new();
@@ -865,6 +949,8 @@ fn compile_typed(
         Vec::new(),
         None,
         None,
+        [],
+        0,
     );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {
         Ok(bytes) => Ok(bytes),

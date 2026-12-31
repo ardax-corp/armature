@@ -7,6 +7,8 @@ trap 'rm -rf -- "$work"' EXIT
 host=target/archive-build/debug/armature-inprocess
 src=adapters/fixtures/direct.coil
 roots=typed_accumulate,typed_compare,typed_scale,typed_different
+roots+=,typed_checked_add,typed_checked_sub,typed_checked_mul,typed_checked_neg
+roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_right,typed_series
 "${COIL:-coil}" compile --auto-par off --fold-calls off "$src" -o "$work/direct.ccoil"
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for flags in 0 3; do
@@ -19,7 +21,9 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             cmp "$obj" "$work/source.o"
             if [[ $arch != *-* ]]; then
                 readelf -wL "$obj" >"$work/decoded"
-                grep -Eq 'direct[.]coil[[:space:]]+12[[:space:]]' "$work/decoded"
+                for line in 12 35; do
+                    grep -Eq "direct[.]coil[[:space:]]+$line[[:space:]]" "$work/decoded"
+                done
             fi
         fi
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
@@ -27,18 +31,24 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             cp "$obj" "$ARMATURE_TYPED_FIXTURES/$arch-direct-$flags.o"
         fi
         if [[ $arch == x86_64 || ( ${1:-} == --cross && $arch != *-* ) ]]; then
-            # Run both handoffs against the same independent rounding checks.
+            # Run both handoffs against the same arithmetic and rounding checks.
             "$host" "$work/direct.ccoil" "$roots" "$arch" "${options[@]}" >"$work/reference.o"
             for input in "$obj" "$work/reference.o"; do
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/typed_direct_run.c "$input"
             done
         fi
     done
+    if [[ $arch == x86_64 || ( ${1:-} == --cross && ( $arch == aarch64 || $arch == riscv64 ) ) ]]; then
+        options=(--optimize --unwind-tables --debug-lines)
+        "$host" "$work/direct.ccoil" "$roots" "$arch" report --typed "${options[@]}" >"$work/traps.o"
+        "$host" "$work/direct.ccoil" "$roots" "$arch" report "${options[@]}" >"$work/reference.o"
+        python3 -B testing/typed_overflow.py "$arch" "$work/run" "$work/traps.o" "$work/reference.o"
+    fi
     echo "$arch direct typed handoff passed"
 done
-if "$host" "$work/direct.ccoil" typed_checked_add x86_64 --typed >"$work/bad.o" 2>"$work/error"; then
-    echo "expected rejection of unchecked lowering" >&2
+if "$host" "$work/direct.ccoil" typed_checked_add x86_64 typed_checked_add --typed >"$work/bad.o" 2>"$work/error"; then
+    echo "expected rejection of duplicate reporter" >&2
     exit 1
 fi
 test ! -s "$work/bad.o"
-grep -q 'typed_checked_add: unsupported I64 Add' "$work/error"
+grep -q 'separate trap reporter' "$work/error"

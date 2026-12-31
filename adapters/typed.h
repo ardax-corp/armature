@@ -65,6 +65,11 @@
 #define ARM_FAILURE_HEADER(defs, imports) \
     0x41524d54, 1, 10, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                        ARM_FEATURE_TRY_OWNER | ARM_FEATURE_FAILURE), 0, (defs), (imports)
+/* v1.11 explicit checked signed I64 operations, with optional FFI reporter. */
+#define ARM_FEATURE_CHECKED 1024
+#define ARM_CHECKED_HEADER(defs, imports) \
+    0x41524d54, 1, 11, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_CHECKED), \
+    0, (defs), (imports)
 enum arm_handle {
     ARM_OWNER = 8, ARM_BORROW = 9,
     ARM_TRY_OWNER = 10, /* imports, plus definitions with ARM_FEATURE_FAILURE */
@@ -137,6 +142,7 @@ enum arm_instruction {
     ARM_LOAD_S8 = 92, ARM_LOAD_U8 = 93,
     ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
     ARM_STORE8 = 96, ARM_STORE16 = 97,
+    ARM_CHECKED = 99, /* binary opcode, lhs, rhs, literal site, reporter index or -1 */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };
 enum arm_terminator {

@@ -1090,6 +1090,8 @@ x86-64 Linux.
 ```sh
 host=target/archive-build/debug/armature-inprocess
 roots=typed_accumulate,typed_compare,typed_scale,typed_different
+roots+=,typed_checked_add,typed_checked_sub,typed_checked_mul,typed_checked_neg
+roots+=,typed_checked_div,typed_checked_rem,typed_checked_left,typed_checked_right,typed_series
 "$host" --source adapters/fixtures/direct.coil "$roots" x86_64 \
     --typed --optimize --unwind-tables --debug-lines >target/direct.o
 cc -std=c11 -O2 tests/typed_direct_run.c target/direct.o -o target/direct
@@ -1113,9 +1115,18 @@ joins and loops. Coil currently represents `float32` as a rounded
 double. The producer emits an explicit F32 demotion and F64 promotion
 at each rounding point. The external ABI still uses C `double`.
 
-The exact compiled MIR determines eligibility. Checked integer arithmetic,
-managed operations, indirect calls, multiword results, cleanup bodies
-and runtime trap handlers are outside this subset. An unsupported
+Signed integer addition, subtraction, multiplication, negation, division,
+remainder and shifts use [checked operations](handoff.md#checked-arithmetic-111).
+To receive the [failure reason](#integer-traps) and the function-local
+MIR destination ID, insert a reporter symbol after the target, for example
+`x86_64 report --typed`, and link an `int64_t report(int64_t, int64_t)`
+implementation. Returning from the reporter triggers a native trap.
+With `--debug-lines`, the reporter call and trap refer to the arithmetic
+expression when Coil has a source span.
+
+The exact compiled MIR determines eligibility. Exponentiation, managed
+operations, indirect calls, multiword results, cleanup bodies and panic
+propagation are outside this subset. An unsupported
 operation fails the group with a diagnostic and no object. Omit
 `--typed` to use the existing format 35 path when it supports that group.
 There is no automatic retry. Coil's default backend is unchanged.
@@ -1133,8 +1144,8 @@ See [bridge.rs](../adapters/archive/src/bridge.rs). Create one
 `backend.compile(&bodies, &ids, &scopes, target, handler, optimize, tables)`
 with a closed group of optimized bodies, the producer's body ID map and
 its inline scopes. For the direct scalar path use
-`backend.compile_typed(&bodies, debug.as_ref(), target, optimize, tables)`
-where `debug` is an `Option<common::ProgramDebug>`. Both methods return `Result<Vec<u8>, String>`. The bridge
+`backend.compile_typed(&bodies, debug.as_ref(), target, handler, optimize, tables)`
+where `debug` is an `Option<common::ProgramDebug>` and `handler` is the reporter name or `""`. Both methods return `Result<Vec<u8>, String>`. The bridge
 releases each result handle after copying
 its bytes or diagnostic. Drop the backend on the same thread. Keep that
 runtime attached and avoid concurrent calls or nesting other runtimes.

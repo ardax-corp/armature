@@ -37,8 +37,9 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [scalar memory](handoff.md#scalar-memory-16) (1.6, bit 5),
 [local stack storage](handoff.md#local-stack-storage-17) (1.7, bit 6),
 [opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7),
-[fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8) and
-[failure returns](handoff.md#failure-returns-110) (1.10, bit 9)
+[fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8),
+[failure returns](handoff.md#failure-returns-110) (1.10, bit 9) and
+[checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -62,10 +63,12 @@ and its existing rounding, ownership and calling conventions intact.
 ### Direct scalar producer
 
 The optional [Rust producer](../adapters/archive/src/typed.rs) connects
-Coil compiler bodies to the public 1.1 typed protocol. It converts MIR
+Coil compiler bodies to the public 1.11 typed protocol. It converts MIR
 phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
-each block signature. A local ID table is reused across blocks. Call
+each block signature. A local ID table is reused across blocks. Signed arithmetic carries a literal site
+and optional reporter. The Coil library splits blocks at checks and
+passes only live values to each continuation. Call and trap
 origins are recorded only when the caller requests source lines, using
 absolute word offsets after any extra precision or boolean conversions.
 Instruction selection, optimizations, ABI placement and object emission
@@ -73,16 +76,21 @@ remain in the Coil library. No target code depends on Coil MIR.
 
 The [fixture](../adapters/fixtures/direct.coil) exercises an invariant
 call, a join, loop-carried values and explicit single-precision rounding.
-The Linux ELF symbol sizes below are bytes for `typed_accumulate`,
+The Linux ELF symbol sizes below are bytes for the floating-point
+loop (`typed_accumulate`) and checked integer loop (`typed_series`),
 using the same Coil capture with `--optimize --unwind-tables --debug-lines`.
-The other four functions have equal sizes under both handoffs on each
-target. These are static observations, not timing or memory measurements.
 
-| Target | Format 35 | Typed |
-| --- | ---: | ---: |
-| x86-64 | 294 | 284 |
-| AArch64 | 224 | 216 |
-| RV64 | 260 | 252 |
+| Target | Float format 35 | Float typed | Integer format 35 | Integer typed |
+| --- | ---: | ---: | ---: | ---: |
+| x86-64 | 294 | 284 | 253 | 322 |
+| AArch64 | 224 | 216 | 240 | 304 |
+| RV64 | 260 | 252 | 228 | 288 |
+
+The checked loop grows by 60 to 69 bytes. The typed path emits a separate
+failure block per check so each trap can carry its own source location.
+Format 35 shares one failure block per function. Both paths preserve the
+runtime site ID. These sizes measure code only, excluding debug and unwind
+sections. They do not measure execution time or compiler memory.
 
 Run the [source example](coil.md#send-coil-scalars-directly-to-the-typed-interface)
 with and without `--typed` and inspect `readelf -Ws target/direct.o`

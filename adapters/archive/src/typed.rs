@@ -1,4 +1,4 @@
-//! Translate a closed scalar subset of Coil MIR to the public typed 1.1
+//! Translate a closed scalar subset of Coil MIR to the public typed 1.11
 //! protocol. No archive encoding, target registers or stack offsets here.
 use compiler::native_mir::{
     BlockId, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
@@ -7,6 +7,7 @@ use compiler::native_mir::{
 use std::collections::{BTreeSet, HashMap};
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
+const CHECKED: i64 = 99;
 const CONST: i64 = 1;
 const CALL: i64 = 2;
 const PROMOTE: i64 = 3;
@@ -108,9 +109,9 @@ pub struct Group {
 }
 
 impl Group {
-    pub fn encode(bodies: &[NativeBody], lines: bool) -> Result<Self, String> {
+    pub fn encode(bodies: &[NativeBody], lines: bool, report: bool) -> Result<Self, String> {
         let mut group = Self {
-            words: vec![0x41524d54, 1, 1, 1, 0, bodies.len() as i64],
+            words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
         };
         let mut labels = HashMap::new();
@@ -133,14 +134,20 @@ impl Group {
                 group.words.push(tag(f.ty(v))?);
             }
         }
+        let reporter = if report {
+            group.words.extend([3, 2, 3, 3]); // I64 (I64 reason, I64 site)
+            bodies.len() as i64
+        } else {
+            -1
+        };
         for (i, body) in bodies.iter().enumerate() {
-            group.body(&body.mir, i, &labels, lines).map_err(|e| format!("{}: {e}", body.name))?;
+            group.body(&body.mir, i, &labels, lines, reporter).map_err(|e| format!("{}: {e}", body.name))?;
         }
         Ok(group)
     }
 
     fn body(
-        &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool,
+        &mut self, f: &MirFunc, index: usize, labels: &HashMap<u32, i64>, lines: bool, reporter: i64,
     ) -> Result<(), String> {
         let live = live_ins(f)?;
         let out = &mut self.words;
@@ -185,17 +192,35 @@ impl Group {
                         out.extend([CONST, ty, bits]);
                     }
                     Inst::Bin { op, ty, lhs, rhs, .. } => {
-                        let tag = match (ty, op) {
-                            (Ty::F64, Bin::Add) => 10,
-                            (Ty::F64, Bin::Sub) => 11,
-                            (Ty::F64, Bin::Mul) => 12,
-                            (Ty::F64, Bin::Div) => 13,
-                            (Ty::I64, Bin::BitAnd) => 25,
-                            (Ty::I64, Bin::BitOr) => 26,
-                            (Ty::I64, Bin::Xor) => 27,
-                            _ => return Err(format!("unsupported {ty:?} {op:?} at {dest}")),
+                        // Only the explicit checked record carries Coil panic semantics.
+                        let checked = match (ty, op) {
+                            (Ty::I64, Bin::Add) => Some(20),
+                            (Ty::I64, Bin::Sub) => Some(21),
+                            (Ty::I64, Bin::Mul) => Some(22),
+                            (Ty::I64, Bin::Shl) => Some(36),
+                            (Ty::I64, Bin::Shr) => Some(37),
+                            (Ty::I64, Bin::Div) => Some(41),
+                            (Ty::I64, Bin::Rem) => Some(43),
+                            _ => None,
                         };
-                        out.extend([tag, id(lhs)?, id(rhs)?]);
+                        if let Some(tag) = checked {
+                            if lines {
+                                self.sites.insert((index, dest), out.len() as i64);
+                            }
+                            out.extend([CHECKED, tag, id(lhs)?, id(rhs)?, dest.0 as i64, reporter]);
+                        } else {
+                            let tag = match (ty, op) {
+                                (Ty::F64, Bin::Add) => 10,
+                                (Ty::F64, Bin::Sub) => 11,
+                                (Ty::F64, Bin::Mul) => 12,
+                                (Ty::F64, Bin::Div) => 13,
+                                (Ty::I64, Bin::BitAnd) => 25,
+                                (Ty::I64, Bin::BitOr) => 26,
+                                (Ty::I64, Bin::Xor) => 27,
+                                _ => return Err(format!("unsupported {ty:?} {op:?} at {dest}")),
+                            };
+                            out.extend([tag, id(lhs)?, id(rhs)?]);
+                        }
                     }
                     Inst::Cmp { op, ty, lhs, rhs, .. } => {
                         out.extend([compare(*ty, *op)?, id(lhs)?, id(rhs)?]);
@@ -211,6 +236,14 @@ impl Group {
                     }
                     Inst::Cast { kind: Cast::IntToFloat, src, .. } if f.ty(*src) == Ty::I64 => {
                         out.extend([76, id(src)?]);
+                    }
+                    Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::I64 => {
+                        out.extend([CONST, 3, 0]);
+                        if lines {
+                            self.sites.insert((index, dest), out.len() as i64);
+                        }
+                        out.extend([CHECKED, 21, next, id(src)?, dest.0 as i64, reporter]);
+                        next += 1;
                     }
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
                         out.extend([65, id(src)?]);

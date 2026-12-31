@@ -12,6 +12,9 @@ const OWNER_SNAPSHOT = -3;
 // Only integer arithmetic needs guards. Track every operand across splits,
 // including floating expressions and mixed numeric conversions.
 use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::graph::exit_inputs;
+use armature::graph::TrapLog;
 
 // Every low-level operation used here is total, including signed division.
 use armature::ir::Node;
@@ -124,7 +127,11 @@ fn uses(Block b) -> Vec<int> {
     }
     let at = b.params.len();
     for node in b.nodes {
-        if let Node::Direct(_, args, _) = node {
+        if let Some(inputs) = variable_inputs(node) {
+            let (pointer, args) = inputs;
+            if pointer >= 0 {
+                last[pointer] = at;
+            }
             for arg in args {
                 last[arg] = at;
             }
@@ -138,25 +145,8 @@ fn uses(Block b) -> Vec<int> {
         }
         at = at + 1;
     }
-    match b.exit {
-        Exit::Return(id) => {
-            last[id] = n;
-        },
-        Exit::Jump(e) => {
-            for id in e.args {
-                last[id] = n;
-            }
-        },
-        Exit::Branch(id, yes, no) => {
-            last[id] = n;
-            for arg in yes.args {
-                last[arg] = n;
-            }
-            for arg in no.args {
-                last[arg] = n;
-            }
-        },
-        default => {},
+    for id in exit_inputs(b.exit) {
+        last[id] = n;
     }
     return last;
 }
@@ -230,11 +220,61 @@ fn checked(
     HashSet<int> wrapping,
     Trace trace,
 ) -> Graph {
+    return split_checks(g, widths, sites, handler, wrapping, trace, []);
+}
+
+// Explicit checks have their own handler and source key. The public
+// protocol may mix them with wrapping operations in the very same block.
+class GuardSite {
+    pub block: int,
+    pub node: int,
+    pub site: int,
+    pub handler: string,
+    pub key: int,
+    pub log: Option<TrapLog>,
+}
+
+fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
+    let sites: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
+    let next = 0;
+    for block in g.blocks {
+        let row: Vec<int> = [];
+        while next < guards.len() && guards[next].block == sites.len() {
+            if row.len() == 0 {
+                row = Vec::with_capacity(block.nodes.len());
+                while row.len() < block.nodes.len() {
+                    row.push(-1);
+                }
+            }
+            row[guards[next].node] = next;
+            next += 1;
+        }
+        sites.push(row);
+    }
+    let wrapping: HashSet<int> = HashSet::new();
+    let _ = wrapping.insert(-1);
+    return split_checks(g, widths, sites, "", wrapping, Trace::new(false), guards);
+}
+
+fn split_checks(
+    Graph g,
+    Vec<Vec<Width>> widths,
+    Vec<Vec<int>> sites,
+    string handler,
+    HashSet<int> wrapping,
+    Trace trace,
+    Vec<GuardSite> guards,
+) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
     let common = -1;
     for block in g.blocks {
-        let reason = block_reason(block, sites[out.len()], wrapping);
+        let row = sites[out.len()];
+        let reason = if row.len() == 0 {
+            -1
+        } else {
+            block_reason(block, row, wrapping)
+        };
         reasons.push(reason);
         common = combine(common, reason);
         out.push(block);
@@ -279,7 +319,19 @@ fn checked(
                 if kind < 0 {
                     continue;
                 }
-                if fail < 0 {
+                let number = location;
+                if guards.len() != 0 {
+                    let info = guards[location];
+                    number = info.site;
+                    fail = out.len();
+                    let exit = failure(info.handler, common);
+                    if let Some(log) = info.log {
+                        if let Exit::Trap(r, s) = exit.exit {
+                            exit.exit = Exit::TrapAt(r, s, info.key, log);
+                        }
+                    }
+                    out.push(exit);
+                } else if fail < 0 {
                     fail = out.len();
                     let exit = failure(handler, common);
                     for i in 0..owners.len() {
@@ -296,7 +348,7 @@ fn checked(
                 } else if common == 0 {
                     metadata.push(b.push(Node::Const(Width::I64, kind)));
                 }
-                let site = b.push(Node::Const(Width::I64, trace.record(location)));
+                let site = b.push(Node::Const(Width::I64, trace.record(number)));
                 metadata.push(site);
                 for word in owners {
                     metadata.push(word);

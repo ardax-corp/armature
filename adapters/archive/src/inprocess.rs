@@ -43,9 +43,6 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
-    if typed && !handler.is_empty() {
-        return Err("--typed does not support a runtime trap handler".into());
-    }
     let (bodies, ids, debug) = if source {
         frontend::compile(path, target, roots, lines, typed)?
     } else {
@@ -65,7 +62,7 @@ fn run() -> Result<(), String> {
     let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
-        backend.compile_typed(&bodies, lines.then_some(&debug), target, optimize, tables)
+        backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables)
             .map_err(|e| format!("typed handoff: {e}"))?
     } else if lines {
         backend.compile_debug(&bodies, &ids, &debug, target, handler, optimize, tables)?

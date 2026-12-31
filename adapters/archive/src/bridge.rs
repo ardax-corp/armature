@@ -105,20 +105,29 @@ impl Backend {
 
     pub fn compile_typed(
         &mut self, bodies: &[NativeBody], debug: Option<&common::ProgramDebug>,
-        target: &str, optimize: bool, tables: bool,
+        target: &str, handler: &str, optimize: bool, tables: bool,
     ) -> Result<Vec<u8>, String> {
-        let (target, names) = Self::arguments(bodies, target)?;
-        let group = crate::typed::Group::encode(bodies, debug.is_some())?;
+        let (target, mut names) = Self::arguments(bodies, target)?;
+        if !handler.is_empty() {
+            if handler.contains([',', '\0', '\n', '\r']) || bodies.iter().any(|b| b.name == handler) {
+                return Err("expected a separate trap reporter symbol".into());
+            }
+            let mut list = names.into_bytes();
+            list.push(b',');
+            list.extend(handler.as_bytes());
+            names = CString::new(list).map_err(|_| "invalid reporter name")?;
+        }
+        let group = crate::typed::Group::encode(bodies, debug.is_some(), !handler.is_empty())?;
         let words = group.words.as_ptr();
         let count = group.words.len() as i64;
         let flags = i64::from(optimize) | (i64::from(tables) << 1);
-        // All exports borrow aligned words synchronously. Map call origins
+        // All exports borrow aligned words synchronously. Map call and trap origins
         // after the encoder has assigned absolute instruction positions.
         let handle = if let Some(debug) = debug {
             let mut rows = Vec::new();
-            crate::locations::write_mapped(&mut rows, bodies, debug, |id, dest| {
+            crate::locations::write_mapped(&mut rows, bodies, debug, true, |id, dest| {
                 group.sites.get(&(id, dest)).copied()
-                    .ok_or_else(|| format!("missing call origin for {id}:{dest}"))
+                    .ok_or_else(|| format!("missing source origin for {id}:{dest}"))
             })?;
             let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
             unsafe {

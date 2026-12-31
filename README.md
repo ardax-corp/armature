@@ -43,7 +43,8 @@ accepts native MIR from a C or Rust host process. The optional
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
 Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
-to send selected scalar functions directly from Coil's frontend.
+to send selected scalar functions directly from Coil's frontend, including
+[checked integer arithmetic](docs/handoff.md#checked-arithmetic-111).
 The [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
 [opt-in scalar memory](docs/handoff.md#scalar-memory-16),

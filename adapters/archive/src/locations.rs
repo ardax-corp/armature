@@ -6,11 +6,12 @@ use std::io::Write;
 pub fn write(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
 ) -> Result<(), String> {
-    write_mapped(rows, selected, debug, |_, dest| Ok(dest.0 as i64))
+    write_mapped(rows, selected, debug, false, |_, dest| Ok(dest.0 as i64))
 }
 
 pub fn write_mapped(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
+    checked: bool,
     key: impl Fn(usize, compiler::native_mir::ValueId) -> Result<i64, String>,
 ) -> Result<(), String> {
     for (id, body) in selected.iter().enumerate() {
@@ -36,6 +37,13 @@ pub fn write_mapped(
         }
         for inst in mir.blocks.iter().flat_map(|b| &b.insts) {
             let dest = match inst {
+                MirInst::Bin {
+                    dest, ty: MirTy::I64,
+                    op: MirBinOp::Add | MirBinOp::Sub | MirBinOp::Mul | MirBinOp::Div
+                        | MirBinOp::Rem | MirBinOp::Shl | MirBinOp::Shr, ..
+                } if checked => *dest,
+                MirInst::Unary { dest, op: compiler::native_mir::MirUnaryOp::Neg, .. }
+                    if checked && mir.ty(*dest) == MirTy::I64 => *dest,
                 MirInst::Bin {
                     dest, ty: MirTy::F64, op: MirBinOp::Pow | MirBinOp::Rem, ..
                 }

@@ -83,6 +83,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 "$work/fallible-plain.o" "$work/fallible.o" "$work/cleanup-plain.o" "$work/cleanup.o"
         fi
         if (( execute )); then
+            "$work/host" "$arch" "$flags" checked >"$work/checked.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/checked" tests/typed_checked_run.c "$work/checked.o"
             if [[ $arch == x86_64 && $flags == 3 ]]; then
                 scripts/run-linux-fixture.sh "$arch" "$work/walk" -DWALK_CLEANUP \
                     -fasynchronous-unwind-tables -fomit-frame-pointer tests/typed_cleanup_run.c "$work/cleanup.o"

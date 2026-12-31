@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.10 profile to compile a group of
+Use this experimental version 1.11 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -9,7 +9,8 @@ loops, [two-field results](#two-field-results-13),
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18),
 [fallible calls](#fallible-handle-calls-19),
-[failure returns](#failure-returns-110) and hard traps.
+[failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111)
+and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -20,7 +21,7 @@ through ordinary imports. There is no implicit cleanup or required language runt
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
 For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
-uses the 1.1 subset. The [format 35 bridge](coil.md#compile-in-process-on-linux)
+uses the scalar and checked arithmetic subsets. The [format 35 bridge](coil.md#compile-in-process-on-linux)
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
@@ -713,6 +714,46 @@ These exits are ordinary C returns. They neither roll back writes nor
 run implicit destructors. Emit cleanup calls in the required order.
 Do not allow foreign exceptions to escape through a generated frame.
 
+## Checked arithmetic (1.11)
+
+Use `ARM_CHECKED_HEADER(definitions, imports)` to enable scalar operations,
+fixed C calls and `ARM_FEATURE_CHECKED` (mask 1024). The check bit alone
+requires minor 11 or later. Each checked operation produces one I64
+value. Ordinary arithmetic keeps its existing behavior, even within
+the same block.
+
+To compile `int64_t checked_sum(int64_t, int64_t)`, replace the word array
+in the [host example](#build-a-host) and change the name to `"checked_sum"`.
+
+```c
+    int64_t words[] = {
+        ARM_CHECKED_HEADER(1, 0),
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        1, 1, ARM_CHECKED, ARM_ADD, 0, 1, 77, -1,
+        ARM_RETURN, 2
+    };
+```
+
+The five words after `ARM_CHECKED` are the operation, two I64 operand IDs,
+a literal site number and a reporter index. The example uses site 77
+and traps directly (`-1`). Checks remain observable even for unused results.
+
+| Operation | Failure and reason |
+| --- | --- |
+| `ARM_ADD`, `ARM_SUB`, `ARM_MUL` | Signed overflow (1) |
+| `ARM_SDIV` | Minimum I64 divided by −1 (1) or zero divisor (2) |
+| `ARM_SREM` | Zero divisor (2). Minimum I64 modulo −1 returns zero |
+| `ARM_SHL`, `ARM_ASHR` | Count outside 0 through 63 (4). Left shift discards high bits |
+
+For checked negation use `ARM_SUB` with a zero left operand. To report
+a failure, import `int64_t report(int64_t reason, int64_t site)` and
+supply its function index. In the example change the import count to
+one, insert a second identical signature before the body, use names
+`"checked_sum,report"` and replace `-1` with `1`. The generated code
+calls the reporter on failure and traps if it returns. Use explicit
+branches for recovery or cleanup. No owners may be live at a checked
+operation and the reporter must use plain scalar roles.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -721,8 +762,9 @@ entry point. Supply a UTF-8 string with one tab-separated row per site.
 The fields are function index, word index, line, column and file path.
 Lines and columns start at one. Use the zero-based function index and
 `-1` for its entry. For a call or trap, save the **absolute zero-based
-index in words** just before appending the `ARM_CALL`, `ARM_INDIRECT` or
-`ARM_TRAP` tag.
+index in words** just before appending the `ARM_CALL`, `ARM_INDIRECT`,
+`ARM_CHECKED` or `ARM_TRAP` tag. The checked operation maps both the
+reporter call and the native trap to this location.
 Keep the runtime reason and site operands independent of this index.
 
 For example, the [test producer](../tests/typed_host.c) puts a call in

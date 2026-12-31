@@ -85,6 +85,18 @@ impl Handles {
         self.pending = [];
     }
 
+    // A hard trap cannot run implicit destructors. An optional reporter
+    // receives two raw scalar words and may not transfer any handles.
+    pub fn permits_guard(int handler) -> bool {
+        if self.live != 0 {
+            return false;
+        }
+        return handler < 0 ||
+               (self.results[handler] == 0 &&
+                self.signatures[handler][0] == 0 &&
+                self.signatures[handler][1] == 0);
+    }
+
     fn scalar(int id) -> Result<unit, string> {
         if id >= 0 && id < self.roles.len() && self.roles[id] != 0 {
             raise "expected scalar, received handle at value " + id.show();

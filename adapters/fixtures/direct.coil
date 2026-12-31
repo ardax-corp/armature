@@ -35,7 +35,61 @@ fn typed_checked_add(int x, int y) -> int {
     return x + y;
 }
 
+#[inline(never)]
+fn typed_checked_sub(int x, int y) -> int {
+    return x - y;
+}
+
+#[inline(never)]
+fn typed_checked_mul(int x, int y) -> int {
+    return x * y;
+}
+
+#[inline(never)]
+fn typed_checked_neg(int x) -> int {
+    return -x;
+}
+
+#[inline(never)]
+fn typed_checked_div(int x, int y) -> int {
+    return x / y;
+}
+
+#[inline(never)]
+fn typed_checked_rem(int x, int y) -> int {
+    return x % y;
+}
+
+#[inline(never)]
+fn typed_checked_left(int x, int y) -> int {
+    return x << y;
+}
+
+#[inline(never)]
+fn typed_checked_right(int x, int y) -> int {
+    return x >> y;
+}
+
+#[inline(never)]
+fn typed_series(int x, int n) -> int {
+    let i = 0;
+    let acc = x;
+    while i < n {
+        acc = acc * 3 + i;
+        i = i + 1;
+    }
+    return acc;
+}
+
 fn main() {
+    let _ = typed_checked_sub(7, 2);
+    let _ = typed_checked_mul(7, 2);
+    let _ = typed_checked_neg(7);
+    let _ = typed_checked_div(7, 2);
+    let _ = typed_checked_rem(7, 2);
+    let _ = typed_checked_left(7, 2);
+    let _ = typed_checked_right(7, 2);
+    let _ = typed_series(7, 2);
     let _ = typed_checked_add(7, 2);
     let _ = typed_scale(5, 2.5);
     let _ = typed_different(1.0, 0.0);

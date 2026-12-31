@@ -445,6 +445,37 @@ static void reject(const char *symbols, int64_t *data, int64_t size, const char 
     reject_flags(symbols, data, size, why, 1);
 }
 
+static void invalid_checked(void) {
+    int64_t op[] = {ARM_CHECKED_HEADER(1, 1), ARM_I64, 2, ARM_I64, ARM_I64,
+                    ARM_I64, 2, ARM_I64, ARM_I64,
+                    1, 1, ARM_CHECKED, ARM_ADD, 0, 1, 555, 1, ARM_RETURN, 2};
+    assert(op[17] == ARM_CHECKED);
+    op[2] = 10;
+    reject("x,report", op, COUNT(op), "version 1.11");
+    op[2] = 11;
+    op[3] &= ~ARM_FEATURE_CHECKED;
+    reject("x,report", op, COUNT(op), "requires ARM_FEATURE_CHECKED");
+    op[3] |= ARM_FEATURE_CHECKED;
+    op[18] = ARM_AND;
+    reject("x,report", op, COUNT(op), "unsupported checked");
+    op[18] = ARM_ADD;
+    op[20] = 2;
+    reject("x,report", op, COUNT(op), "two I64");
+    op[20] = 1;
+    op[22] = 0;
+    reject("x,report", op, COUNT(op), "imported trap reporter");
+    op[22] = 1;
+    op[14] = ARM_F64;
+    reject("x,report", op, COUNT(op), "trap reporter must accept");
+    op[3] |= ARM_FEATURE_HANDLES;
+    op[14] = ARM_BORROW;
+    reject("x,report", op, COUNT(op), "scalar reporter");
+    int64_t owned[] = {ARM_CHECKED_HEADER(1, 0), ARM_OWNER, 3, ARM_I64, ARM_I64, ARM_OWNER,
+                       1, 1, ARM_CHECKED, ARM_SUB, 0, 1, 555, -1, ARM_RETURN, 2};
+    owned[3] |= ARM_FEATURE_HANDLES;
+    reject("x", owned, COUNT(owned), "no live owners");
+}
+
 static void invalid_failure(void) {
     int64_t fail[] = {ARM_FAILURE_HEADER(1, 0), ARM_TRY_OWNER, 1, ARM_ON_SUCCESS,
                       1, 0, ARM_RETURN_FAILURE};
@@ -654,6 +685,7 @@ static void invalid_memory(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_checked();
     invalid_failure();
     invalid_fallible();
     invalid_handles();
@@ -667,7 +699,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 1024;
+    tiny[3] = 2048;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -884,6 +916,15 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "checked")) {
+        int64_t checks[] = {ARM_CHECKED_HEADER(2, 1),
+                            ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+                            ARM_I64, 2, ARM_I64, ARM_I64,
+                            ARM_I64, 2, ARM_I64, ARM_I64,
+                            1, 3, ARM_CHECKED, ARM_MUL, 0, 1, -1, -1,
+                            ARM_ADD, 3, 1, ARM_INDIRECT, 2, 2, 2, 4, 0, ARM_RETURN, 5,
+                            1, 1, ARM_CHECKED, ARM_SUB, 0, 1, 77, -1, ARM_TRAP, 0, 1};
+        h = armature_compile_typed_v1(argv[1], "guarded,unused,prototype", checks, COUNT(checks), flags);
     } else if (!strcmp(argv[3], "cleanup")) {
         assert(cleanup[41] == ARM_CALL && cleanup[62] == ARM_CALL && cleanup[67] == ARM_CALL);
         assert(cleanup[88] == ARM_CALL && cleanup[92] == ARM_CALL);
