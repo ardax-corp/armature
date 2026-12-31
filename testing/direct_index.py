@@ -1,4 +1,4 @@
-"""Compare indexed access ordering and trap sites against the format 35 importer."""
+"""Check indexed access ordering and trap sites, comparing format 35 where supported."""
 from collections import Counter
 from pathlib import Path
 import re
@@ -22,8 +22,27 @@ def readelf(option):
     return subprocess.check_output(["readelf", option, obj], text=True)
 
 
-borrows = retains = extra_lengths = Counter()
-if fixture == "direct_elements":
+borrows = retains = releases = extra_lengths = Counter()
+images = [(obj, [])]
+if fixture == "direct_owned":
+    # The format 35 importer does not handle these owning joins.
+    assert reference == "-"
+    if arch == "x86_64":
+        images = [(obj, ["-DWALK_JOIN"])]
+        subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, "tests/direct_owned.c",
+                        obj, "-DWALK_JOIN"], check=True, timeout=30)
+    source = "direct_owned"
+    borrows = Counter([6, 8, 16, 26, 28, 36, 38, 46, 48])
+    retains = Counter([5, 5, 15, 15, 25, 25, 35, 35, 45, 45])
+    reads = Counter([30, 40, 50])
+    releases = Counter([10, 20]) + reads + reads
+    writes = Counter()
+    extra_lengths = Counter([10, 20])
+    failures = reads + borrows
+    define = "BAD_JOIN"
+    # Event digits: outer length, borrow, retain, inner length, read, release.
+    cases = [(1, 5, 6), (1, 5, 9)] + [(12346, 5, 11)] * 3
+elif fixture == "direct_elements":
     source = "elements"
     borrows = Counter([5, 10, 15, 20, 25, 25, 30, 30, 35, 41, 46, 46, 51, 60, 69])
     retains = Counter([5, 10, 30])
@@ -53,7 +72,7 @@ rows = re.findall(rf"{source}\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
 lines = {int(pc, 0): int(line) for line, pc in rows}
 for name, expected in [("test_length", reads + writes + borrows + extra_lengths),
                        ("test_borrow", borrows), ("test_retain", retains), ("test_read", reads),
-                       ("test_write", writes), ("report", failures)]:
+                       ("test_release", releases), ("test_write", writes), ("report", failures)]:
     calls = [int(r[0], 16) - (machine == 62) for r in map(str.split, readelf("-Wr").splitlines())
              if len(r) >= 5 and r[4] == name]
     assert Counter(lines[pc] for pc in calls) == expected, (arch, name, lines)
@@ -67,9 +86,11 @@ for name, code in functions(Path(obj), machine).items():
 assert traps == failures, (arch, traps)
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-# Each record carries 1000 * retains + 100 * (writes or borrows) + 10 * length queries + reads, reason and MIR destination.
+if fixture != "direct_owned":
+    images.append((reference, ["-DARCHIVE"]))
+# Each record carries hook activity, reason and MIR destination.
 for case, expected in enumerate(cases):
-    for image, options in [(obj, []), (reference, ["-DARCHIVE"])]:
+    for image, options in images:
         result = subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",
                                  "tests/write_report.S", image, f"-D{define}={case}", *options],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)

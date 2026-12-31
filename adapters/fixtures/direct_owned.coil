@@ -1,0 +1,67 @@
+use io::sync::println;
+
+#[inline(never)]
+fn choose_row(bool first, Vec<Vec<int>> rows, int i, int j) -> int {
+    let row = if first {
+        rows[i]
+    } else {
+        rows[j]
+    };
+    return row.len();
+}
+
+#[inline(never)]
+fn mixed_row(bool first, Vec<Vec<int>> rows, Vec<int> fallback, int i) -> int {
+    let row = if first {
+        rows[i]
+    } else {
+        fallback
+    };
+    return row.len();
+}
+
+#[inline(never)]
+fn measure(bool first, Vec<Vec<int>> rows, int i) -> int {
+    let row = if first {
+        rows[0]
+    } else {
+        rows[1]
+    };
+    return row[i];
+}
+
+#[inline(never)]
+fn pick_double(bool first, Vec<Vec<float>> rows, int i) -> float {
+    let row = if first {
+        rows[0]
+    } else {
+        rows[1]
+    };
+    return row[i];
+}
+
+#[inline(never)]
+fn pick_flag(bool first, Vec<Vec<bool>> rows, int i) -> bool {
+    let row = if first {
+        rows[0]
+    } else {
+        rows[1]
+    };
+    return row[i];
+}
+
+fn main() {
+    let a: Vec<int> = [2, 3];
+    let b: Vec<int> = [4];
+    let rows: Vec<Vec<int>> = [a, b];
+    println(choose_row(true, rows, 0, 9).show())?;
+    println(choose_row(false, rows, -1, 1).show())?;
+    println(mixed_row(true, rows, a, 1).show())?;
+    println(mixed_row(false, rows, a, 9).show())?;
+    println(measure(true, rows, 0).show())?;
+    println(measure(false, rows, 0).show())?;
+    let floats: Vec<Vec<float>> = [[1.25], [2.5]];
+    let flags: Vec<Vec<bool>> = [[false], [true]];
+    println(pick_double(true, floats, 0).show())?;
+    println(pick_flag(false, flags, 0).show())?;
+}

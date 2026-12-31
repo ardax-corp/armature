@@ -7,7 +7,13 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef ELEMENTS
+#ifdef OWNED
+wrap OWN_CHOOSE, choose_row
+wrap OWN_MIXED, mixed_row
+wrap OWN_MEASURE, measure
+wrap OWN_DOUBLE, pick_double
+wrap OWN_FLAG, pick_flag
+#elif defined(ELEMENTS)
 wrap EL_READ_TEXT, read_text
 wrap EL_READ_ROW, read_row
 wrap EL_CELL, cell

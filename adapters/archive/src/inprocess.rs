@@ -1,5 +1,6 @@
 //! Exercise the library in a compiler process without an intermediate file.
 mod bridge;
+mod cleanup;
 mod frontend;
 mod externs;
 mod locations;

@@ -1,5 +1,6 @@
 //! Translate a scalar subset of Coil MIR to the public typed 1.14
 //! protocol. No archive encoding, target registers or stack offsets here.
+use crate::cleanup::OwnerJoin;
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
     BlockId, MirAllocKind, MirBinOp as Bin, MirCastKind as Cast, MirCmpOp as Cmp, MirConst, MirFunc,
@@ -77,7 +78,7 @@ struct Flow {
     local_borrows: BTreeSet<ValueId>,
 }
 
-fn analyze(f: &MirFunc) -> Result<Flow, String> {
+fn analyze(f: &MirFunc, join: Option<OwnerJoin>) -> Result<Flow, String> {
     let mut local_borrows = BTreeSet::new();
     let mut defs = vec![None; f.types.len()];
     let mut live = vec![BTreeSet::new(); f.blocks.len()];
@@ -98,11 +99,13 @@ fn analyze(f: &MirFunc) -> Result<Flow, String> {
             // edge, including backedges, so an owner cannot silently lose its role.
             if matches!(inst, Inst::Index { .. } | Inst::Phi { .. })
                 && f.ty(inst.dest()) == Ty::HeapRef
+                && !join.is_some_and(|j| j.owner == inst.dest())
             {
                 local_borrows.insert(inst.dest());
             }
             defs[inst.dest().index()] = Some(block.id);
             next += match inst {
+                Inst::Index { dest, .. } if join.is_some_and(|j| j.result == *dest) => 2,
                 Inst::Select { .. } => 1,
                 // A terminal constructor checks the returned owner, then
                 // either transfers it or reports failure and traps.
@@ -316,13 +319,68 @@ fn array_call(
     Ok((next + 2, site))
 }
 
+struct JoinSites {
+    length: i64,
+    release: i64,
+    cleanup: Option<i64>,
+    extra: [i64; 3],
+}
+
+impl OwnerJoin {
+    fn emit(self, f: &MirFunc, calls: &Calls, out: &mut Vec<i64>, block: i64,
+            ids: &HashMap<ValueId, i64>) -> Result<JoinSites, String> {
+        let length = calls.length.ok_or("owned vector requires --array-len")?;
+        let release = calls.release.ok_or("owner release requires --release")?;
+        let mut sites = JoinSites {
+            length: out.len() as i64 + 1, release: 0, cleanup: None, extra: [0; 3],
+        };
+        // Parameter 0 is the sole owner. Remaining inputs are scalar live-ins.
+        let n = ids.len() as i64;
+        if let Some(at) = self.at {
+            let i = *ids.get(&at).ok_or("missing owned index")?;
+            let read = calls.read.ok_or("indexed read requires --array-read")?;
+            out.extend([2, CALL, length, 1, 0, compare(Ty::I64, Cmp::ULt)?, i, n]);
+            out.extend([BRANCH, n + 1, block + 1, 2, 0, i, block + 2, 1, 0]);
+
+            let ty = f.ty(self.result);
+            let convert = i64::from(ty != Ty::I64);
+            out.extend([2, OWNER, 3, 2 + convert]);
+            sites.extra[0] = out.len() as i64;
+            out.extend([CALL, read, 2, 0, 1]);
+            if convert != 0 {
+                out.extend([if ty == Ty::Bool { TO_BOOL } else { BITCAST }, 2]);
+            }
+            sites.release = out.len() as i64;
+            out.extend([CALL, release, 1, 0, RETURN, 2 + convert]);
+
+            // A reporter need not return. Discharge the owner first.
+            out.extend([1, OWNER, 3 + i64::from(calls.reporter >= 0)]);
+            sites.cleanup = Some(out.len() as i64);
+            out.extend([CALL, release, 1, 0, CONST, 3, 5, CONST, 3, self.result.0 as i64]);
+            if calls.reporter >= 0 {
+                sites.extra[1] = out.len() as i64;
+                out.extend([CALL, calls.reporter, 2, 2, 3]);
+            }
+            sites.extra[2] = out.len() as i64;
+            out.extend([TRAP, 2, 3]);
+        } else {
+            out.extend([2, CALL, length, 1, 0]);
+            sites.release = out.len() as i64;
+            out.extend([CALL, release, 1, 0, RETURN, n]);
+        }
+        Ok(sites)
+    }
+}
+
 pub struct Group {
     pub imports: Vec<String>,
     pub words: Vec<i64>,
     pub sites: HashMap<(usize, ValueId), i64>,
     // Only fallible sites have extra source positions. Scalar groups
     // retain a single offset per site and never allocate this table.
-    pub extra_sites: HashMap<(usize, ValueId), (Option<i64>, i64)>,
+    // Zero is the magic word, never an instruction. Use it for unused
+    // positions so adding the third offset doesn't grow a debug entry.
+    pub extra_sites: HashMap<(usize, ValueId), [i64; 3]>,
 }
 
 impl Group {
@@ -441,8 +499,9 @@ impl Group {
         &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &Calls,
     ) -> Result<i64, String> {
         let reporter = calls.reporter;
-        let skipped = loader_values(f)?;
-        let Flow { live, starts, local_borrows } = analyze(f)?;
+        let join = OwnerJoin::find(f)?;
+        let skipped = if join.is_some() { Vec::new() } else { loader_values(f)? };
+        let Flow { live, starts, local_borrows } = analyze(f, join)?;
         let local = |v| {
             if f.ty(v) == Ty::HeapRef {
                 let borrowed = local_borrows.contains(&v) || (!owned && f.params.contains(&v));
@@ -475,6 +534,18 @@ impl Group {
                 out[start] = ids.len() as i64;
             }
             let mut block = starts[b.id.index()];
+            if let Some(j) = join.filter(|j| j.block == b.id) {
+                let sites = j.emit(f, calls, out, block, &ids)?;
+                if lines {
+                    self.sites.insert((index, j.result), sites.length);
+                    self.sites.insert((index, j.release), sites.release);
+                    if let Some(cleanup) = sites.cleanup {
+                        self.extra_sites.insert((index, j.release), [cleanup, 0, 0]);
+                        self.extra_sites.insert((index, j.result), sites.extra);
+                    }
+                }
+                continue;
+            }
             let mut splits = if starts[b.id.index() + 1] > block + 1
                 && b.insts.iter().any(|i| matches!(i, Inst::Select { .. })) {
                 select_inputs(f, b.id, &live)?
@@ -513,7 +584,7 @@ impl Group {
                     });
                     if lines {
                         self.sites.insert((index, dest), site);
-                        self.extra_sites.insert((index, dest), (report, out.len() as i64));
+                        self.extra_sites.insert((index, dest), [report.unwrap_or(0), out.len() as i64, 0]);
                     }
                     out.extend([TRAP, 0, 1]);
                     continue 'blocks;
@@ -683,7 +754,7 @@ impl Group {
                         out.extend([CHECKED, BOUNDS, id(at)?, next, dest.0 as i64, reporter]);
                         if lines {
                             self.sites.insert((index, dest), start);
-                            self.extra_sites.insert((index, dest), (Some(check), out.len() as i64));
+                            self.extra_sites.insert((index, dest), [check, out.len() as i64, 0]);
                         }
                         if let Some((write, source, bits)) = store {
                             out.extend([CALL, write, 3, handle, next + 1, bits]);
@@ -716,10 +787,13 @@ impl Group {
                         if f.ty(*src) == Ty::HeapRef =>
                     {
                         let callee = if matches!(inst, Inst::RcInc { .. }) {
-                            if b.insts.last().map(Inst::dest) != Some(dest)
-                                || !matches!(&b.term, Some(Terminator::Return { lo: Some(v), .. }) if v == src)
-                            {
-                                return Err("retain must immediately precede return of the same handle".into());
+                            let transfer = match &b.term {
+                                Some(Terminator::Return { lo: Some(v), .. }) => v == src,
+                                Some(Terminator::Jump { dest }) => join.is_some_and(|j| *dest == j.block),
+                                _ => false,
+                            };
+                            if !transfer || b.insts.last().map(Inst::dest) != Some(dest) {
+                                return Err("retain must immediately precede return or an owning join".into());
                             }
                             retained = Some(next);
                             calls.retain.ok_or("retained result requires --retain-return")?
@@ -761,8 +835,11 @@ impl Group {
                 }
                 let start = out.len();
                 out.extend([starts[to.index()], 0]);
+                // A validated owning join has exactly one phi, followed by
+                // scalar live-ins. Only that phi takes the retained result.
+                let mut transfer = retained;
                 edge_inputs(f, &live, b.id, to, |v| {
-                    out.push(id(&v)?);
+                    out.push(transfer.take().unwrap_or(id(&v)?));
                     Ok(())
                 })?;
                 out[start + 1] = (out.len() - start - 2) as i64;

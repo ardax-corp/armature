@@ -194,8 +194,8 @@ with `--optimize --unwind-tables`, the direct and format 35 paths produced
 byte-identical Linux objects. The measured `choose_text` and `sign_text`
 sizes were 48 and 84 bytes on x86-64, 52 and 84 on AArch64 and 88 and
 140 on RV64. The [mixed runtime test](../scripts/check-direct-handles.sh)
-redirects five compiled entries and checks six retains, three releases
-and nine lengths against actual Coil objects, with output compared to
+redirects six compiled entries and checks six retains, three releases
+and fifteen lengths against actual Coil objects, with output compared to
 the native and Wasm engines.
 
 [Scalar vector constructors](coil.md#allocate-scalar-vectors-directly)
@@ -246,6 +246,28 @@ source lines. They exclude the runtime hooks and unwind metadata.
 | x86-64 | 98 | 184 | 330 | 425 |
 | AArch64 | 96 | 188 | 336 | 424 |
 | RV64 | 148 | 224 | 368 | 448 |
+
+[Temporary vector owners](coil.md#use-a-temporary-vector-owner) use
+the existing ownership and branch records. The producer validates each
+incoming retain, the merged value saved for cleanup, its zero clear,
+the matching release and the cleanup handler's drop and resume sequence.
+The retain result travels as an owner on the incoming edge. The original
+handle and the retain instruction's unit result never acquire that role.
+
+A length query can release the owner directly. For a scalar read, the
+producer emits an unsigned comparison and two edges, each transferring
+the same obligation to a different block. The ordinary checked opcode
+requires no live owners. Explicit edges let the verifier prove the
+release on both paths before optimization. The failure block releases
+before reporting. Both releases use the same source location. The
+x86-64 Linux test walks from each release through the generated function
+to its caller with `_Unwind_Backtrace`.
+
+The [fixture](../adapters/fixtures/direct_owned.coil) performed eight
+retains, eight releases, seven child borrows, four reads and fifteen
+length queries in a mixed link against Coil. With the same ELF settings
+as above, `choose_row` and `measure` occupied 257 and 430 bytes on
+x86-64, 236 and 392 on AArch64, and 320 and 492 on RV64.
 
 [Scalar stores](coil.md#write-scalar-vectors-directly) share this check.
 The write hook takes a borrowed handle, the checked index and a raw

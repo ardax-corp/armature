@@ -1,0 +1,141 @@
+//! Recognize counted MIR lifetimes that can be expressed with explicit
+//! ownership edges. Unrecognized cleanup must never be silently discarded.
+use compiler::native_mir::{
+    BlockId, MirCastKind as Cast, MirConst, MirFunc, MirInst as Inst, MirTy as Ty, Terminator, ValueId,
+};
+use std::collections::HashSet;
+
+// Both loader temporaries and managed joins use Coil's counted cleanup pad.
+// Require exactly one unconditional drop per registered home before resume.
+pub fn verify_cleanup(f: &MirFunc, mut homes: HashSet<u16>) -> Result<(), String> {
+    let bad = "unsupported extern loader or cleanup";
+    let pad = f.cleanup.as_ref().ok_or(bad)?;
+    let [block] = pad.blocks.as_slice() else { return Err(bad.into()) };
+    if pad.cleanup.is_some() || pad.entry != block.id || f.homes.iter().any(|t| *t != Ty::I64) {
+        return Err(bad.into());
+    }
+    if homes.len() != f.homes.len() || homes.is_empty() { return Err(bad.into()); }
+    let [drops @ .., Inst::HostInvoke { native_id: common::UNWIND_RESUME_ID, layout: 0, dest_hi: None, args, .. },
+        Inst::Const { dest, c: MirConst::I64(0) }] = block.insts.as_slice() else { return Err(bad.into()) };
+    if !args.is_empty() || drops.len() != homes.len() * 2
+        || !matches!(&block.term, Some(Terminator::Return { lo: Some(v), hi: None, more }) if v == dest && more.is_empty()) {
+        return Err(bad.into());
+    }
+    for pair in drops.chunks_exact(2) {
+        let [Inst::HomeLoad { dest, home }, Inst::RcDec { src, guard: None, .. }] = pair else { return Err(bad.into()) };
+        if *home as usize >= f.homes.len() || dest != src || !homes.remove(home) { return Err(bad.into()); }
+    }
+    Ok(())
+}
+
+// A terminal join gives one retained reference a home while a scalar
+// operation borrows it. Validate the entire lifetime before replacing the
+// unwind home with explicit normal and exceptional release paths.
+#[derive(Clone, Copy)]
+pub struct OwnerJoin {
+    pub block: BlockId,
+    pub owner: ValueId,
+    pub result: ValueId,
+    pub at: Option<ValueId>,
+    pub release: ValueId,
+}
+
+impl OwnerJoin {
+    pub fn find(f: &MirFunc) -> Result<Option<Self>, String> {
+        if f.homes.len() != 1 { return Ok(None); }
+        let bad = "unsupported managed join or cleanup";
+        let mut found = None;
+        for b in &f.blocks {
+            let [Inst::Phi { dest: owner, ty: Ty::HeapRef, args },
+                Inst::Cast { dest: bits, kind: Cast::Word, src, to: Ty::I64 },
+                Inst::HomeStore { home: 0, value, .. }, op,
+                Inst::Const { dest: zero, c: MirConst::I64(0) },
+                Inst::HomeStore { home: 0, value: clear, .. },
+                Inst::RcDec { dest: release, src: drop, guard: None }] = b.insts.as_slice()
+            else { continue };
+            let at = match op {
+                Inst::ArrayLen { array, .. } if array == owner => None,
+                Inst::Index { array, index, .. } if array == owner && f.ty(*index) == Ty::I64 => Some(*index),
+                _ => return Err(bad.into()),
+            };
+            let result = op.dest();
+            if !matches!(f.ty(result), Ty::I64 | Ty::F64 | Ty::Bool) {
+                return Err(bad.into());
+            }
+            if found.is_some() || owner != src || owner != drop || value != bits || clear != zero
+                || args.is_empty() || !matches!(&b.term, Some(Terminator::Return {
+                    lo: Some(v), hi: None, more }) if *v == result && more.is_empty())
+            {
+                return Err(bad.into());
+            }
+            for &(pred, input) in args {
+                let from = f.block(pred);
+                if !matches!(from.insts.last(), Some(Inst::RcInc { src, guard: None, .. }) if *src == input)
+                    || !matches!(from.term, Some(Terminator::Jump { dest }) if dest == b.id)
+                {
+                    return Err(bad.into());
+                }
+            }
+            found = Some(Self { block: b.id, owner: *owner, result, at, release: *release });
+        }
+        if found.is_some() {
+            verify_cleanup(f, [0].into())?;
+        }
+        Ok(found)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owner_join_requires_matching_retain_clear_drop_and_pad() {
+        let mut f = MirFunc::new("selected");
+        f.types = vec![Ty::HeapRef, Ty::Bool, Ty::HeapRef, Ty::I64, Ty::Bool,
+                       Ty::I64, Ty::I64, Ty::Bool, Ty::Bool];
+        f.params.push(ValueId(0));
+        f.ret_ty = Some(Ty::I64);
+        f.homes.push(Ty::I64);
+        let mut tail = f.blocks[0].clone();
+        tail.id = BlockId(1);
+        f.blocks[0].insts.push(Inst::RcInc { dest: ValueId(1), src: ValueId(0), guard: None });
+        f.blocks[0].term = Some(Terminator::Jump { dest: tail.id });
+        tail.insts = vec![
+            Inst::Phi { dest: ValueId(2), ty: Ty::HeapRef, args: vec![(BlockId(0), ValueId(0))] },
+            Inst::Cast { dest: ValueId(3), kind: Cast::Word, src: ValueId(2), to: Ty::I64 },
+            Inst::HomeStore { dest: ValueId(4), home: 0, value: ValueId(3) },
+            Inst::ArrayLen { dest: ValueId(5), array: ValueId(2) },
+            Inst::Const { dest: ValueId(6), c: MirConst::I64(0) },
+            Inst::HomeStore { dest: ValueId(7), home: 0, value: ValueId(6) },
+            Inst::RcDec { dest: ValueId(8), src: ValueId(2), guard: None },
+        ];
+        tail.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
+        f.blocks.push(tail);
+        let mut pad = MirFunc::new("cleanup");
+        pad.blocks[0].insts = vec![
+            Inst::HomeLoad { dest: ValueId(0), home: 0 },
+            Inst::RcDec { dest: ValueId(1), src: ValueId(0), guard: None },
+            Inst::HostInvoke { dest: ValueId(2), dest_hi: None, native_id: common::UNWIND_RESUME_ID,
+                               layout: 0, args: vec![] },
+            Inst::Const { dest: ValueId(3), c: MirConst::I64(0) },
+        ];
+        pad.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        f.cleanup = Some(Box::new(pad));
+        assert!(OwnerJoin::find(&f).unwrap().is_some());
+        for (i, replacement) in [
+            (3, Inst::ArrayLen { dest: ValueId(5), array: ValueId(0) }),
+            (5, Inst::HomeStore { dest: ValueId(7), home: 0, value: ValueId(3) }),
+            (6, Inst::RcDec { dest: ValueId(8), src: ValueId(0), guard: None }),
+        ] {
+            let original = std::mem::replace(&mut f.blocks[1].insts[i], replacement);
+            assert!(OwnerJoin::find(&f).is_err());
+            f.blocks[1].insts[i] = original;
+        }
+        let keep = f.blocks[0].insts.pop().unwrap();
+        assert!(OwnerJoin::find(&f).is_err());
+        f.blocks[0].insts.push(keep);
+        f.cleanup.as_mut().unwrap().blocks[0].insts.remove(1);
+        assert!(OwnerJoin::find(&f).is_err());
+    }
+}

@@ -126,7 +126,9 @@ check_operators() {
             for obj in "$work/$arch.o" "$work/checked.o"; do
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
             done
-            if [[ $fixture != direct_arrays ]]; then
+            if [[ $fixture == direct_owned ]]; then
+                python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" - "$fixture"
+            elif [[ $fixture != direct_arrays ]]; then
                 scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
                 scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$work/ref.o" -DARCHIVE
                 python3 -B testing/direct_index.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o" "$fixture"
@@ -181,3 +183,18 @@ check_operators direct_elements "${1:-}"
 macros=(EL_READ_TEXT EL_READ_ROW EL_CELL EL_SIZE_ROW EL_DEEP EL_NAME_AT EL_ADJACENT EL_LAST_CELL EL_ACROSS EL_HEAD_OR EL_PICK_COLUMN EL_PROBE_ROW)
 counts='borrows 15 reads 12 retains 3 releases 0 lengths 30'
 mixed_link -DELEMENTS
+
+src=adapters/fixtures/direct_owned.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(choose_row mixed_row measure pick_double pick_flag)
+roots=$(IFS=,; echo "${names[*]}")
+hooks=(--typed --array-len test_length --array-borrow test_borrow --array-read test_read
+       --retain-return test_retain --release test_release)
+reject 'requires --release' "$work/input.ccoil" choose_row x86_64 --array-len size --array-borrow child --retain-return keep
+reject 'requires --retain-return' "$work/input.ccoil" mixed_row x86_64 --array-len size --array-borrow child --release drop
+reject 'requires --array-read' "$work/input.ccoil" measure x86_64 --array-len size --array-borrow child --retain-return keep --release drop
+check_operators direct_owned "${1:-}"
+macros=(OWN_CHOOSE OWN_MIXED OWN_MEASURE OWN_DOUBLE OWN_FLAG)
+counts='borrows 7 reads 4 retains 8 releases 8 lengths 15'
+mixed_link -DOWNED -DELEMENTS

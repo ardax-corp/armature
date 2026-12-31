@@ -1,6 +1,6 @@
 //! Direct linkage replaces a complete Coil loader transaction. Keep the
 //! original FFI tags until validation, even for equal register widths.
-use compiler::native_mir::{MirConst, MirFunc, MirInst as Inst, MirTy as Ty, Terminator, ValueId};
+use compiler::native_mir::{MirConst, MirFunc, MirInst as Inst, MirTy as Ty, ValueId};
 use std::collections::HashSet;
 
 use common::tag::{
@@ -147,11 +147,6 @@ pub fn loader_values(f: &MirFunc) -> Result<Vec<bool>, String> {
     if f.homes.is_empty() && f.cleanup.is_none() { return Ok(Vec::new()); }
     let mut skipped = vec![false; f.types.len()];
     let bad = "unsupported extern loader or cleanup";
-    let pad = f.cleanup.as_ref().ok_or(bad)?;
-    let [block] = pad.blocks.as_slice() else { return Err(bad.into()) };
-    if pad.cleanup.is_some() || pad.entry != block.id || f.homes.iter().any(|t| *t != Ty::I64) {
-        return Err(bad.into());
-    }
     let mut homes = HashSet::new();
     for b in &f.blocks {
         for (i, inst) in b.insts.iter().enumerate() {
@@ -179,24 +174,14 @@ pub fn loader_values(f: &MirFunc) -> Result<Vec<bool>, String> {
             }
         }
     }
-    if homes.len() != f.homes.len() || homes.is_empty() { return Err(bad.into()); }
-    let [drops @ .., Inst::HostInvoke { native_id: common::UNWIND_RESUME_ID, layout: 0, dest_hi: None, args, .. },
-        Inst::Const { dest, c: MirConst::I64(0) }] = block.insts.as_slice() else { return Err(bad.into()) };
-    if !args.is_empty() || drops.len() != homes.len() * 2
-        || !matches!(&block.term, Some(Terminator::Return { lo: Some(v), hi: None, more }) if v == dest && more.is_empty()) {
-        return Err(bad.into());
-    }
-    for pair in drops.chunks_exact(2) {
-        let [Inst::HomeLoad { dest, home }, Inst::RcDec { src, guard: None, .. }] = pair else { return Err(bad.into()) };
-        if *home as usize >= f.homes.len() || dest != src || !homes.remove(home) { return Err(bad.into()); }
-    }
+    crate::cleanup::verify_cleanup(f, homes)?;
     Ok(skipped)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler::native_mir::MirExternSig;
+    use compiler::native_mir::{MirExternSig, Terminator};
 
     #[test]
     fn loader_requires_matched_homes_and_exact_cleanup() {

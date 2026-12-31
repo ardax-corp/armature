@@ -140,8 +140,8 @@ impl Backend {
                 let key = (id, dest);
                 let site = group.sites.get(&key).copied()
                     .ok_or_else(|| format!("missing source origin for {id}:{dest}"))?;
-                let extra = group.extra_sites.get(&key);
-                Ok([Some(site), extra.and_then(|v| v.0), extra.map(|v| v.1)].into_iter().flatten())
+                let extra = group.extra_sites.get(&key).copied().unwrap_or([0; 3]);
+                Ok(std::iter::once(site).chain(extra.into_iter().filter(|&v| v != 0)))
             })?;
             let map = CString::new(rows).map_err(|_| "embedded NUL in source map")?;
             unsafe {

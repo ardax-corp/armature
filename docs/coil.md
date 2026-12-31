@@ -1250,10 +1250,11 @@ even when both inputs refer to the same vector.
 A managed phi node can join borrows. Each incoming argument must
 be a borrow, including on loop backedges. The direct path also supports
 unconditional releases, retains immediately before returning the same
-reference, and calls forwarding managed arguments or results. It rejects
-owner joins, guarded reference counts, implicit cleanup and checks that
-could trap with live owners. A missing hook fails compilation before
-any object is written.
+reference, and calls forwarding managed arguments or results.
+For branches that retain a selected vector, see
+[temporary owners](#use-a-temporary-vector-owner). Guarded reference
+counts and implicit cleanup remain unsupported. A missing hook fails
+compilation before any object is written.
 
 Run `scripts/check-direct-handles.sh --cross` to also exercise a mixed
 link against the real Coil runtime on x86-64 Linux and run token checks
@@ -1377,6 +1378,44 @@ target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src
 cc -std=c11 -O2 tests/direct_elements.c target/direct-elements.o -o target/direct-elements
 target/direct-elements
 ```
+
+### Use a temporary vector owner
+
+Coil sometimes retains a row on each incoming branch and releases the
+selected row after a length query or scalar read. Use `--retain-return`
+and `--release` together with the vector hooks. The retain hook must
+acquire one owner and return the same handle. It can run before a branch
+joins as well as before a function returns.
+
+For example, the [fixture](../adapters/fixtures/direct_owned.coil)
+selects between two rows in `choose_row` and between a row and a
+fallback argument in `mixed_row`. Only the chosen branch runs.
+After [building the host](#build-and-try-the-rust-host), try this
+on x86-64 Linux.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_owned.coil choose_row,mixed_row,measure,pick_double,pick_flag \
+    x86_64 report --typed --array-len test_length --array-borrow test_borrow \
+    --array-read test_read --retain-return test_retain --release test_release \
+    --optimize --debug-lines --unwind-tables >target/direct-owned.o
+cc -std=c11 -O2 tests/direct_owned.c target/direct-owned.o -o target/direct-owned
+target/direct-owned
+```
+
+The [test runtime](../tests/direct_owned.c) checks the order of every
+hook. For `measure`, an invalid outer index traps before a retain.
+After selecting a row, the code retains it, checks the inner index,
+reads the scalar and releases the row. An invalid inner index skips the
+read and releases the row **before** calling the optional reporter
+with reason 5 and the indexing instruction's MIR destination. If the
+reporter returns, execution traps.
+
+This covers a single retained row at a terminal merge followed by one
+length query or scalar read. The compiler checks that the normal release
+and cleanup handler refer to the same saved owner. Other cleanup shapes
+are rejected. Hooks must return normally. Unwind tables support stack
+inspection but do not run destructors for exceptions thrown by hooks.
 
 ### Write scalar vectors directly
 
