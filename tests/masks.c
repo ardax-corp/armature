@@ -20,7 +20,7 @@ long coil_native_len(long handle) {
 }
 
 long coil_native_view(long handle, long store, long *out) {
-    if (handle != HANDLE || store || !out || ++views > 2) __builtin_trap();
+    if (handle != HANDLE || store || !out || ++views > 1) __builtin_trap();
     if (layout) {
         out[0] = handle;
         out[1] = available;
@@ -56,7 +56,7 @@ static void reset(long mode, long index) {
 
 static int success(long value, long expected, long indexed, long requested) {
     return value == expected && !panics && retains == 1 && retained == expected &&
-           reads == indexed && (requested == 2 ? views == 1 || views == 2 : views == requested);
+           reads == indexed && views == requested;
 }
 
 static int failed(long value, long code, long location, long indexed) {
@@ -113,10 +113,10 @@ int main(void) {
         if (i >= start && data[i] > -3) total += data[i];
     }
     for (long mode = 0; mode < 3; ++mode) {
-        // A backend may reuse the same view for both loads.
+        // Repeated reads at the same offset share one view.
         reset(mode, start);
         long value = sum_above(ARGS, start, -3);
-        if (!success(value, total, mode ? count - start : 0, mode == 1 ? 1 : 2)) return 7;
+        if (!success(value, total, mode ? count - start : 0, 1)) return 7;
     }
     reset(0, count);
     if (!success(sum_above(ARGS, count, 0), 0, 0, 0)) return 8;

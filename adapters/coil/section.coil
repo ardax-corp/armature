@@ -459,6 +459,10 @@ class LaneTerm {
     pub ids: Vec<int>,
 }
 
+fn lane_plan(Source entry) -> LaneTerm {
+    return new LaneTerm(entry, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
+}
+
 class Reader {
     data: Vec<byte>,
     at: int,
@@ -2950,12 +2954,43 @@ impl Reader {
                 plan.nodes.push(Node::Float(ops[kind - 10], left, right));
             }
             plan.ids.push(-plan.nodes.len());
-        } else if tag == 4 && lane == 3 {
+        } else if tag == 6 {
+            // Format 35 Fma has two rounding points. Integer multiply
+            // and add also need separate overflow checks.
+            self.expect(lane)?;
+            let a = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+            let b = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+            if lane == 1 {
+                plan.nodes.push(Node::Apply(Binary::Mul, a, b));
+            } else {
+                plan.nodes.push(Node::Float(FloatOp::Mul, a, b));
+            }
+            plan.ids.push(-plan.nodes.len());
+            let product = plan.ids.len() - 1;
+            let c = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+            if lane == 1 {
+                plan.nodes.push(Node::Apply(Binary::Add, product, c));
+            } else {
+                plan.nodes.push(Node::Float(FloatOp::Add, product, c));
+            }
+            plan.ids.push(-plan.nodes.len());
+        } else if tag == 4 {
             let kind = self.octet()?;
-            if kind == 38 {
+            if kind == 36 && lane == 1 {
+                let x = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+                plan.nodes.push(Node::Const(Width::I64, 0));
+                plan.ids.push(-plan.nodes.len());
+                plan.nodes.push(Node::Apply(Binary::Sub, plan.ids.len() - 1, x));
+            } else if kind == 37 && lane == 3 {
+                let x = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+                plan.nodes.push(Node::Unary(Unary::FloatNeg, x));
+            } else if kind == 39 && lane == 1 {
+                let x = self.lane_term(plan, self.octet()?, 3, depth + 1)?;
+                plan.nodes.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), x));
+            } else if kind == 38 && lane == 3 {
                 let source = self.lane_term(plan, self.octet()?, 1, depth + 1)?;
                 plan.nodes.push(Node::Convert(Conversion::ToF64(Extension::Signed), source));
-            } else if kind == 81 {
+            } else if kind == 81 && lane == 3 {
                 // Preserve each explicit ROUND32, including intermediates.
                 let source = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
                 plan.nodes.push(Node::Convert(Conversion::Demote, source));
@@ -2969,6 +3004,53 @@ impl Reader {
             raise "unsupported MIR reduction term";
         }
         return Ok(plan.ids.len() - 1);
+    }
+
+    // A stopped loop can decline the entire range. For mutable inputs
+    // use Coil's original checked scalar continuation, which preserves
+    // aliasing, store barriers and the order of writes relative to traps.
+    fn scalar_stores(
+        Source entry,
+        Source block,
+        int count,
+        int start,
+        bool uses_index,
+        bool indexed,
+    ) {
+        if count == 0 || count > (self.data.len() - self.at) / 10 {
+            raise "invalid MIR loop store count";
+        }
+        let position_used = uses_index;
+        for i in 0..count {
+            let dst = self.word()?;
+            if dst >= self.count ||
+               self.data[self.types + dst] as int != 3 ||
+               position(entry.inputs, dst) < 0 {
+                raise "expected borrowed MIR store destination";
+            }
+            let _ = self.value(Width::I64)?;
+            let lane = self.octet()?;
+            if lane != 1 && lane != 3 {
+                raise "invalid MIR store lane";
+            }
+            let plan = lane_plan(entry);
+            let _ = self.lane_term(plan, self.octet()?, lane, 0)?;
+            position_used = position_used || plan.ids[0] == 0;
+            for j in 0..(plan.load.len() / 2) {
+                let src = plan.load[j * 2];
+                if src >= self.count ||
+                   self.data[self.types + src] as int != 3 ||
+                   position(entry.inputs, src) < 0 {
+                    raise "expected borrowed MIR store input";
+                }
+            }
+        }
+        if position_used != indexed {
+            raise "invalid MIR reduction inputs";
+        }
+        let stop = self.value(Width::I64)?;
+        block.nodes.push(Node::Apply(Binary::Or, start, start));
+        block.outputs.push(stop);
     }
 
     fn read_reduction(
@@ -3003,7 +3085,18 @@ impl Reader {
         }
         let start = self.value(w)?;
         let limit = self.value(w)?;
-        self.expect(0)?; // Reduce
+        let shape = self.octet()?;
+        if shape == 1 {
+            // Store-only loops have an unused integer destination.
+            if floating || position(entry.inputs, dst) >= 0 || !self.home_words.insert(dst) {
+                raise "invalid MIR store loop destination";
+            }
+            self.scalar_stores(entry, block, self.word()?, start, false, indexed == 1)?;
+            return Ok(FOLD_COUNT);
+        }
+        if shape != 0 {
+            raise "unexpected MIR tag";
+        }
         let init = self.value(acc)?;
         self.expect(lane)?;
         let fold = self.octet()?;
@@ -3013,34 +3106,32 @@ impl Reader {
         let values: Vec<int> = Vec::new();
         let paired = false;
         let key = "";
+        let operation = fold;
+        let pending: Option<LaneTerm> = None;
+        let uses_index = false;
         // Keep plain ROUND32(Load) on the dedicated single-load path.
-        let expression = term == 3 ||
-                         (floating &&
-                          term == 4 &&
-                          self.at + 1 < self.data.len() &&
-                          self.data[self.at] as int == 81 &&
-                          self.data[self.at + 1] as int != 2);
+        let simple = floating &&
+                     term == 4 &&
+                     self.at + 1 < self.data.len() &&
+                     self.data[self.at] as int == 81 &&
+                     self.data[self.at + 1] as int == 2;
+        let expression = term == 3 || term == 6 || (term == 4 && !simple);
         if expression &&
            ((!floating && fold <= 4) || (floating && (fold <= 1 || fold == 5 || fold == 6))) {
             if fold >= 5 {
                 fold = fold - 5 + ROUND_ACC;
             }
-            let plan = new LaneTerm(
-                entry,
-                0,
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-                [-1, 1, 1],
-            );
+            let plan = lane_plan(entry);
             let _ = self.lane_term(plan, term, lane, 0)?;
-            if plan.load.len() == 0 || (plan.ids[0] == 0) != (indexed == 1) {
+            uses_index = plan.ids[0] == 0;
+            if plan.load.len() == 0 {
                 raise "invalid MIR reduction inputs";
             }
             array = plan.load[0];
             offset = plan.load[1];
-            paired = plan.load.len() == 4;
+            // Reuse a repeated read of the same handle at the same offset.
+            // Local ID 2 already names the first element in this case.
+            paired = plan.load.len() == 4 && (plan.load[2] != array || plan.load[3] != offset);
             // Keep the term's invariant IDs independent of load order.
             // A second element follows all invariants, before term nodes.
             let inputs = 2 + plan.values.len();
@@ -3074,15 +3165,9 @@ impl Reader {
                 plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
             }
             key = handler + "!mapped" + expansions.len().show();
-            let element = if plan.element == 1 {
-                Width::I64
-            } else {
-                Width::F64
-            };
-            expansions.push(mapped(handler, fold, acc, element, plan.widths, plan.nodes, paired));
+            operation = fold;
+            pending = Some(plan);
             fold = FOLD_COUNT;
-        } else if indexed != 0 {
-            raise "unexpected MIR lane position";
         } else if floating {
             // Format 35 reductions 5 and 6 round the updated accumulator.
             // Unary ROUND32 on the load independently rounds each operand.
@@ -3119,8 +3204,29 @@ impl Reader {
            position(entry.inputs, array) < 0 {
             raise "expected borrowed MIR reduction input";
         }
-        if self.word()? != 0 {
-            raise "MIR reduction stores unsupported";
+        let stores = self.word()?;
+        if stores != 0 {
+            self.scalar_stores(entry, block, stores, start, uses_index, indexed == 1)?;
+            if floating {
+                let bits = self.temporary(block, Node::Convert(Conversion::Bitcast, init));
+                block.nodes.push(Node::Convert(Conversion::Bitcast, bits));
+            } else {
+                block.nodes.push(Node::Apply(Binary::Or, init, init));
+            }
+            block.outputs.push(dst);
+            return Ok(FOLD_COUNT);
+        }
+        if uses_index != (indexed == 1) {
+            raise "invalid MIR reduction inputs";
+        }
+        if let Some(plan) = pending {
+            let element = if plan.element == 1 {
+                Width::I64
+            } else {
+                Width::F64
+            };
+            expansions
+                .push(mapped(handler, operation, acc, element, plan.widths, plan.nodes, paired));
         }
         let stop = self.value(w)?;
         // The caller owns the scratch across the inlined loop.

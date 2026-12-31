@@ -5126,7 +5126,9 @@ storage for F64 elements. An unavailable or short view leaves the entire
 range to Coil's scalar continuation. If an integer operation would trap,
 only earlier elements contribute to the accumulator. The scalar continuation
 resumes at the failing index and reports the original operation's source
-location. Terms with more than two loads or with stores remain unsupported.
+location. Repeated reads of the same handle at the same offset share a
+view. Each term supports up to two loads. For loops that also write
+elements, see [store loops](#write-elements-during-a-vector-loop).
 
 In floating reductions like `triangular`, the adapter can prove that
 integer arithmetic on indices and loop constants is safe across the
@@ -5137,6 +5139,65 @@ continuation, including its usual overflow checks. Expressions without a
 proof keep their per-element checks. Literal divisors stay visible to
 `--optimize`, so division by two can use shifts with signed truncation
 toward zero. Floating-point operations retain their original order.
+
+#### Negate, convert and scale elements
+
+The [lane operations example](../adapters/fixtures/lane_ops.coil)
+sums a transformed value for each index from `start` to the end of
+the vector. Each function starts with a zero accumulator.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/lane_ops.coil -o target/lane_ops.ccoil
+scripts/archive-object.sh target/lane_ops.ccoil lane_affine,lane_ineg,lane_fneg,lane_f2i,lane_i2f \
+    x86_64 target/lane_ops.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-lanes tests/lane_ops.c target/lane_ops.o
+```
+
+| Call | Value added for each element `x` |
+| --- | --- |
+| `lane_affine(ctx, xs, start, scale, shift)` | `x * scale + shift` with separate double-precision rounding for each operation |
+| `lane_ineg(ctx, xs, start)` | Signed integer negation, with a trap for the minimum I64 |
+| `lane_fneg(ctx, xs, start)` | Floating-point negation |
+| `lane_i2f(ctx, xs, start)` | Signed integer converted to double |
+| `lane_f2i(ctx, xs, start)` | Double truncated toward zero and clamped to the signed I64 range, with NaN converted to zero |
+
+The cast applies before accumulation. An integer sum can still overflow
+after the cast. The [C test](../tests/lane_ops.c) checks both failure
+locations for integer negation and addition.
+
+#### Write elements during a vector loop
+
+The [store loop fixture](../adapters/fixtures/store_loops.coil) covers
+format 35 loops with a stop index. It includes a map and two loops that
+write a result and update a running sum.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/store_loops.coil -o target/store_loops.ccoil
+scripts/archive-object.sh target/store_loops.ccoil scale,map_total,dot_keep \
+    x86_64 target/store_loops.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-stores tests/store_loops.c target/store_loops.o
+```
+
+| Call | Effect starting at `from` |
+| --- | --- |
+| `scale(ctx, out, a, k, from)` | Write `a[i] * k + 1.0` and return the final index. A short destination returns -1 before any write. |
+| `map_total(ctx, out, xs, from)` | Write `2 * xs[i] + 1` and sum the original integers. |
+| `dot_keep(ctx, out, a, b, from)` | Write each double product `a[i] * b[i]` and sum those products in order. |
+
+Provide exclusive access to the output and keep every handle live.
+The importer validates the store expressions and starts Coil's checked
+scalar continuation at the original index with the original accumulator.
+These loops call `coil_native_index` and `coil_native_store_index` for
+each element. They do not hold raw views across writes. This keeps the
+runtime responsible for storage changes and reference accounting.
+
+For example, if the running sum in `map_total` overflows after writing
+element 2, the output includes element 2. If the multiplication for
+element 2 overflows, its store never happens. The
+[C example](../tests/store_loops.c) checks both outcomes and shows how to
+call the functions when an input and the output are the same vector.
 
 #### Count matches and combine masks
 
@@ -5259,6 +5320,32 @@ it. This applies even to inputs held in full-width words.
 | `singles_dot(ctx, a, b, start)` | 0 | Add the rounded product of the two rounded elements |
 | `singles_scaled(ctx, xs, start, scale)` | 0 | Add the rounded product of the element and scale |
 | `singles_product(ctx, xs, start, shift)` | 1 | Multiply by the rounded sum of the element and shift |
+
+#### Check Coil's vector kernels
+
+With a matching Coil checkout and the archive driver built, the following
+runs the nine numerical functions from Coil's `vec_reduce.coil` example.
+The [host harness](../testing/vec_reduce.c) checks return values and
+stored elements for five starting indices with views enabled and declined.
+It supplies its own data and bypasses the example's timing and I/O code.
+
+Run on Linux x86-64. The cross-target runs also require Clang, LLD and
+QEMU user-mode emulation. To run locally with a C compiler alone after
+building the driver, use only `x86_64` in the loop.
+
+```bash
+set -e
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/vec_reduce.coil -o target/vec_reduce.ccoil
+kernels=sum,sum_guarded,dot,scale,vmax,count,xor,map_total,dot_keep
+for arch in x86_64 aarch64 riscv64; do
+    scripts/archive-object.sh target/vec_reduce.ccoil "$kernels" "$arch" \
+        "target/$arch-vec-reduce.o" --coil-unwind report_panic --optimize --debug-lines --unwind-tables
+    scripts/run-linux-fixture.sh "$arch" "target/$arch-vec-reduce" \
+        testing/vec_reduce.c "target/$arch-vec-reduce.o"
+    echo "$arch passed"
+done
+```
 
 #### Check the spectral norm workload
 

@@ -2166,12 +2166,38 @@ def check_mapped_fixture(fixture, expected):
             obj = Path(f"target/{arch}-{fixture}{suffix}.o")
             obj.write_bytes(run.stdout)
             undefined = subprocess.check_output(["nm", "-u", obj])
-            assert b"coil_native_view" in undefined and b"!mapped" not in undefined
+            assert b"!mapped" not in undefined
+            if fixture == "store_loops":
+                assert b"coil_native_store_index" in undefined and b"coil_native_view" not in undefined
+            else:
+                assert b"coil_native_view" in undefined
 
     return header, bodies, options
 
 
 def mapped_reductions():
+    check_mapped_fixture("lane_ops", [
+        b"xs[i]", b"i += 1", b"xs[i]", b"-xs[i]", b"acc += -xs[i]", b"i += 1",
+        b"xs[i]", b"i += 1", b"xs[i]", b"acc += xs[i] as int", b"i += 1", b"xs[i]", b"i += 1"])
+    header, bodies, options = check_mapped_fixture("store_loops", [
+        b"a[i]", b"out[i] = a[i] * k + 1.0", b"i += 1",
+        b"xs[i]", b"out[i] = item * 2 + 1", b"item * 2", b"item * 2 + 1", b"total += item", b"i += 1",
+        b"a[i]", b"b[i]", b"out[i] = product", b"i += 1"])
+    # The scalar continuation still requires a well-typed store descriptor.
+    store = struct.pack("<BIIIBBBBIIB", 1, 1, 0, 31, 3, 6, 3, 2, 1, 31, 3)
+    assert bodies["scale"].count(store) == 1
+    for offset, value, error in [
+        (1, 0, "invalid MIR loop store count"),
+        (5, 2, "expected borrowed MIR store destination"),
+        (13, 2, "invalid MIR store lane"),
+        (15, 1, "unexpected MIR tag"),
+        (17, 2, "expected borrowed MIR store input"),
+    ]:
+        bad = bytearray(store)
+        bad[offset] = value
+        data = header + struct.pack("<I", 1) + bodies["scale"].replace(store, bad)
+        reject(data, error, "scale", *options)
+
     check_mapped_fixture("masks", [b"xs[i]", b"i += 1"] * 3 + [
         b"xs[i]", b"acc += xs[i]", b"i += 1", b"xs[i]", b"acc += 1", b"i += 1",
         b"xs[i]", b"xs[i] + 1", b"i += 1"])
@@ -2295,11 +2321,10 @@ def reductions():
     rounded = header + struct.pack("<I", 1) + bodies["sum_single"]
     term = bytes([3, 5, 4, 81, 2])
     assert rounded.count(term) == 1
-    for offset, value, error in [(3, 80, "unexpected MIR tag"),
-                                 (4, 1, "unsupported MIR reduction term")]:
+    for offset, value in [(3, 80), (4, 1)]:
         bad = bytearray(term)
         bad[offset] = value
-        reject(rounded.replace(term, bad), error, "sum_single", "--coil-rc")
+        reject(rounded.replace(term, bad), "unsupported MIR reduction term", "sum_single", "--coil-rc")
     floating = header + struct.pack("<I", 1) + bodies["sum_float"]
     fp = struct.pack("<BIBIIBIBBBIIBII", 66, 26, 0, 2, 5, 0, 1, 3, 0, 2, 0, 19, 3, 0, 27)
     assert floating.count(fp) == 1
@@ -2322,7 +2347,7 @@ def reductions():
         (21, 5, "unsupported MIR reduction"),
         (22, 1, "expected borrowed MIR reduction input"),
         (30, 2, "unexpected MIR tag"),
-        (31, 1, "MIR reduction stores unsupported"),
+        (31, 1, "expected borrowed MIR store destination"),
         (35, 26, "duplicate definition"),
     ]:
         bad = bytearray(fold)

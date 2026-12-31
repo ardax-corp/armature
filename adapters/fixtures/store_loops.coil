@@ -1,0 +1,49 @@
+use io::sync::println;
+
+#[inline(never)]
+fn scale(Vec<float> out, Vec<float> a, float k, int from) -> int {
+    if out.len() < a.len() {
+        return -1;
+    }
+    let i = from;
+    while i < a.len() {
+        out[i] = a[i] * k + 1.0;
+        i += 1;
+    }
+    return i;
+}
+
+#[inline(never)]
+fn map_total(Vec<int> out, Vec<int> xs, int from) -> int {
+    let total = 0;
+    let i = from;
+    while i < xs.len() {
+        let item = xs[i];
+        out[i] = item * 2 + 1;
+        total += item;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn dot_keep(Vec<float> out, Vec<float> a, Vec<float> b, int from) -> float {
+    let total = 0.0;
+    let i = from;
+    while i < a.len() {
+        let product = a[i] * b[i];
+        out[i] = product;
+        total += product;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let a: Vec<float> = [2.0, 3.0, 4.0, 5.0];
+    let b: Vec<float> = [0.0, 0.0, 0.0, 0.0];
+    let items: Vec<int> = [1, 2, 3, 4];
+    println(scale(b, a, 0.5, 0).show())?;
+    println(map_total(items, items, 0).show())?;
+    println(dot_keep(b, a, b, 0).show())?;
+}

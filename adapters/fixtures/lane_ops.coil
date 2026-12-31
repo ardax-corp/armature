@@ -1,0 +1,66 @@
+use io::sync::println;
+
+#[inline(never)]
+fn lane_affine(Vec<float> xs, int start, float scale, float shift) -> float {
+    let acc = 0.0;
+    let i = start;
+    while i < xs.len() {
+        acc += xs[i] * scale + shift;
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn lane_ineg(Vec<int> xs, int start) -> int {
+    let acc = 0;
+    let i = start;
+    while i < xs.len() {
+        acc += -xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn lane_fneg(Vec<float> xs, int start) -> float {
+    let acc = 0.0;
+    let i = start;
+    while i < xs.len() {
+        acc += -xs[i];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn lane_f2i(Vec<float> xs, int start) -> int {
+    let acc = 0;
+    let i = start;
+    while i < xs.len() {
+        acc += xs[i] as int;
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn lane_i2f(Vec<int> xs, int start) -> float {
+    let acc = 0.0;
+    let i = start;
+    while i < xs.len() {
+        acc += xs[i] as float;
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3];
+    let ys: Vec<float> = [1.5, 2.5, 3.5];
+    println(lane_affine(ys, 1, 2.0, 3.0).show())?;
+    println(lane_ineg(xs, 1).show())?;
+    println(lane_fneg(ys, 1).show())?;
+    println(lane_f2i(ys, 1).show())?;
+    println(lane_i2f(xs, 1).show())?;
+}
