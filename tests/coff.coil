@@ -16,6 +16,7 @@ use armature::RelocKind;
 use armature::coff::Module;
 use armature::win64::Win64;
 use armature::win64::target;
+use armature::win64::function_body;
 use armature::win64::scalar_target;
 use armature::convention::Location;
 use armature::ir::Function;
@@ -174,4 +175,15 @@ test("Win64 positional arguments can use the full volatile SIMD bank") {
     let _ = live.push(Node::Vector(k, [0, 1, 2]));
     live.output = 3;
     assert!(packed_multiplies(generate(new Win64(), live)?) == 0);
+}
+
+test("Win64 returns compact records in RAX after a hidden result call") {
+    for w in [Width::I32F32, Width::F32I32, Width::F32Pair] {
+        let f = Function::new([Width::I64], w);
+        let pair = f.push(Node::Direct("wide", [0], Width::I64Pair));
+        let word = f.push(Node::Word(pair, 0));
+        f.output = f.push(Node::Direct("compact", [word], w));
+        let body = function_body(f)?;
+        assert!(body.relocations.len() == 2);
+    }
 }

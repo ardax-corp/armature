@@ -293,14 +293,18 @@ that returns another struct by value.
 
 Call `armature::pair_args::plan_pairs(abi, params)?` with a
 `PlatformAbi` and the logical parameter widths. Use ordinary scalar
-widths and any combination of `I64Pair`, `F64Pair`, `I64F64` and
-`F64I64`. A scalar-only signature returns `None`. For a returned
+widths and any combination of `I64Pair`, `F64Pair`, `I64F64`, `F64I64`,
+`F32Pair`, `I32F32` and `F32I32`. A scalar-only signature returns `None`. For a returned
 `PairPlan`, use `plan.slots` for the physical parameter list and
 `plan.incoming(block)` at the start of the entry block to get logical
 IDs. Use `plan.outgoing(block, values)?` to append any required
 conversions or copies and obtain IDs for a named or indirect call.
-Each pair occupies one ID in `values`. Construct it with `Node::Words`
-and read its fields with `Node::Word`. The caller must pass values in
+Each pair occupies one ID in `values`. For two 64-bit fields use
+`Node::Words` and `Node::Word`. For two floats use `records::pair_result`
+and `records::result_fields`. For an integer and a float use
+`records::mixed_result` and `records::mixed_fields` with the matching
+`MixedOrder`. These last two helpers always take or return the integer
+ID first, even for `F32I32`. The caller must pass values in
 the declared types and order. The result convention is independent
 of this argument plan.
 
@@ -937,6 +941,11 @@ the F32 ID. For outgoing calls append the IDs from
 `pack_mixed(builder, plan, tag, weight)` in order. Use `mixed_slots(plan)`
 for the matching declaration or prototype.
 
+When planning a whole signature with `word_plan`, use
+`Argument::Mixed32Fields(order)`. Its `incoming` and `outgoing` methods
+work with two separate IDs in integer-then-float order. The plan tracks
+the available registers across preceding scalars and aggregates.
+
 System V and AAPCS64 pass a single I64 word in memory order. LP64D uses
 one integer and one float register when both are available. The helpers
 use an I64 slot for the register containing the integer and discard its
@@ -1064,7 +1073,7 @@ for register and stack cases.
 ## ABI contract
 
 For [Windows x64](modules.md#windows-x64), use positional scalar arguments.
-[Two-word struct results](modules.md#windows-x64-c-structs) also work
+[Compact and two-word struct results](modules.md#windows-x64-c-structs) also work
 for direct and indirect calls. `armature::ir::word_pair_width(x, y)`
 returns the corresponding width for two I64 or F64 field widths in
 memory order, or `None` for unsupported field types.

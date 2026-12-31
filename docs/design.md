@@ -32,10 +32,12 @@ particular frontend. The following rules guide new APIs.
 [Issue #30](https://github.com/ardax-corp/armature/issues/30) tracks the
 in-process interface. The [typed profile](handoff.md) implements
 the standalone 1.0 input, scalar operations (1.1, bit 0), fixed C
-calls (1.2, bit 1), two-field results (1.3, bit 2) and by-value
-pair arguments (1.4, bit 3) in the Linux shared library. The pair extension encodes each field type in order.
-The adapter lowers construction and extraction to `Node::Words` and
-`Node::Word`. The target owns result placement and temporary storage.
+calls (1.2, bit 1), two-field results (1.3, bit 2), by-value
+pair arguments (1.4, bit 3) and compact F32 pairs (1.5, bit 4)
+in the Linux shared library. The pair extension encodes each field
+type in order. For two 64-bit fields the adapter lowers construction
+and extraction to `Node::Words` and `Node::Word`. The target owns
+result placement and temporary storage.
 Readers reject unknown required bits before processing individual
 instructions. Imports and definitions share one signature table. The
 target writer records relocations only when a named call survives.
@@ -47,6 +49,35 @@ materialized layouts and richer source origins below remain a proposal. The
 uses format 35.
 Coil's default compiler driver remains unchanged. Keep format 35
 and its existing rounding, ownership and calling conventions intact.
+
+### Compact floating-point records
+
+The [typed v1.5 fixture](../tests/typed_compact_run.c) uses three
+eight-byte record layouts. The input has one ID per record. The adapter
+expands field reads and constructions into integer shifts, masks and
+bit transfers. Physical argument slots are planned separately. The
+Windows result pass converts compact return values and call results
+through RAX, even if a prior call used a hidden result pointer.
+
+The initial optimized Linux function sizes below exclude padding.
+`typed_swap32` reverses field order across a block edge. The two
+pressure tests exchange the first and eighth scalars, then forward
+three records to a C function. Each has one external call. No function
+uses a numeric precision conversion or an additional helper call.
+
+| Target | `typed_swap32` bytes | `typed_gp32` bytes | `typed_fp32` bytes |
+| --- | ---: | ---: | ---: |
+| x86-64 | 88 | 892 | 298 |
+| AArch64 | 88 | 256 | 300 |
+| RV64 | 120 | 360 | 388 |
+
+These sizes leave room for optimization. For example, the x86-64
+integer pressure case has 190 instructions, 132 referencing RSP.
+Repacking fields that already have the required layout extends live
+ranges and can trigger spills. Reproduce the measurements with the
+[typed host](../tests/typed_host.c), flags 1 and group `compact`.
+Use `readelf -Ws` for symbol sizes and `llvm-objdump -dr` for the
+instruction and relocation listings.
 
 ### Two-field argument lowering
 

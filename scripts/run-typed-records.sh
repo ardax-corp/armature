@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Run on a native runner with the objects exported by check-typed.sh.
+set -euo pipefail
+arch=$1
+fixtures=$2
+for flags in 0 3; do
+    for group in args pairs compact; do
+        output="$fixtures/$arch-$group-$flags.exe"
+        clang -std=c11 -O2 -Wall -Wextra -Werror "tests/typed_${group%s}_run.c" \
+            "$fixtures/$arch-$group-$flags.o" -o "$output"
+        "$output"
+    done
+done

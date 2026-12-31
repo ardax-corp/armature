@@ -930,6 +930,12 @@ exception handlers or perform Coil resource cleanup.
 
 ### Windows x64 C structs
 
+For an eight-byte result with two floats or one float and one 32-bit
+integer, use `F32Pair`, `F32I32` or `I32F32` in the declaration and
+at each call. Windows returns all eight bytes in RAX. For by-value
+parameters use [the signature planner](calls.md#planning-fixed-pairs-as-single-values)
+to obtain one integer slot per compact record.
+
 For a result consisting of two I64 or F64 fields, use the ordinary
 [typed pair](calls.md#two-word-integer-results) in both the function
 and its call signatures. The Windows target adds the hidden destination

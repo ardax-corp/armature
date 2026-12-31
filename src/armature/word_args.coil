@@ -12,6 +12,9 @@ use armature::records::F32Pair;
 use armature::records::unpack_pair;
 use armature::records::packed_pair;
 use armature::records::MixedOrder;
+use armature::records::Mixed32;
+use armature::records::pack_mixed;
+use armature::records::unpack_mixed;
 use armature::registers::MAX_ARGUMENTS;
 
 enum Argument {
@@ -21,6 +24,7 @@ enum Argument {
     Floats(int),
     HomogeneousDoubles(int),
     Mixed64(MixedOrder),
+    Mixed32Fields(MixedOrder),
     // Inline stack payload in eight-byte units, independent of free GPRs.
     StackWords(int),
 }
@@ -50,6 +54,7 @@ enum Packing {
     DoubleBits,
     Pair,
     SingleBits,
+    Mixed(Mixed32),
 }
 
 class WordPlan {
@@ -128,6 +133,18 @@ impl WordPlan {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;
+                },
+                Argument::Mixed32Fields(order) => {
+                    // LP64D flattens only while both banks have space.
+                    // Expose (integer, float) IDs in either memory order.
+                    if policy == LastRegister::Split && remaining > 0 && fp > 0 {
+                        count = 2;
+                        single_tail = true;
+                        conversions.push((positions.len(), Packing::Mixed(Mixed32::Separate)));
+                    } else {
+                        conversions.push((positions.len(), Packing::Mixed(Mixed32::Packed(order))));
+                        extra += 1;
+                    }
                 },
                 Argument::Mixed64(order) => {
                     count = 2;
@@ -388,6 +405,15 @@ impl WordPlan {
                 Packing::DoubleBits => ids.push(
                     sink.append_node(Node::Convert(Conversion::Bitcast, position)),
                 ),
+                Packing::Mixed(plan) => {
+                    let (integer, value) = unpack_mixed(sink, plan, position);
+                    ids.push(integer);
+                    ids.push(value);
+                    if plan == Mixed32::Separate {
+                        // LP64D never backfills holes, so these slots are adjacent.
+                        i += 1;
+                    }
+                },
                 Packing::Pair => {
                     let (x, y) = unpack_pair(sink, self.pair_kind(position), position);
                     ids.push(x);
@@ -438,6 +464,15 @@ impl WordPlan {
             match kind {
                 Packing::DoubleBits => {
                     ids[position] = sink.append_node(Node::Convert(Conversion::Bitcast, value));
+                },
+                Packing::Mixed(plan) => {
+                    let pair = pack_mixed(sink, plan, value, values[field]);
+                    ids[position] = pair[0];
+                    if plan == Mixed32::Separate {
+                        i += 1;
+                        ids[self.positions[i]] = pair[1];
+                    }
+                    field += 1;
                 },
                 Packing::Pair => {
                     ids[position] = packed_pair(

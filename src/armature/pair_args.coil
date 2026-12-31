@@ -1,9 +1,17 @@
-// Fixed 16-byte C arguments, with one logical ID per pair. Plan the
+// Fixed two-field C arguments, with one logical ID per pair. Plan the
 // complete signature once. The result ABI is handled by the emitter.
 use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::two_fields;
+use armature::ir::record_width;
+use armature::ir::mixed_record;
+use armature::ir::Conversion;
+use armature::records::compact_bits;
+use armature::records::pair_result;
+use armature::records::result_fields;
+use armature::records::mixed_result;
+use armature::records::mixed_fields;
 use armature::ir::call_inputs;
 use armature::ir::call_result;
 use armature::graph::Block;
@@ -31,7 +39,7 @@ class PairPlan {
 fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, PlanError> {
     let found = false;
     for w in params {
-        if two_fields(w) {
+        if record_width(w) {
             found = true;
             break;
         }
@@ -44,7 +52,7 @@ fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, Pl
         for w in params {
             slots
                 .push(
-                    if two_fields(w) {
+                    if record_width(w) {
                         Width::I64
                     } else {
                         w
@@ -57,6 +65,9 @@ fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, Pl
     for w in params {
         args.push(
             match w {
+                Width::F32Pair => Argument::Floats(2),
+                Width::I32F32 => Argument::Mixed32Fields(MixedOrder::IntegerFirst),
+                Width::F32I32 => Argument::Mixed32Fields(MixedOrder::FloatFirst),
                 Width::I64Pair => Argument::TwoWords,
                 Width::F64Pair => Argument::F64Pair,
                 Width::I64F64 => Argument::Mixed64(MixedOrder::IntegerFirst),
@@ -97,6 +108,14 @@ fn returns_to_entry(Graph g) -> bool {
     return false;
 }
 
+fn order(Width w) -> MixedOrder {
+    return if w == Width::I32F32 {
+        MixedOrder::IntegerFirst
+    } else {
+        MixedOrder::FloatFirst
+    };
+}
+
 impl PairPlan {
     pub fn incoming(Block b) -> Vec<int> {
         let ids: Vec<int> = Vec::new();
@@ -104,7 +123,13 @@ impl PairPlan {
             let fields = plan.incoming(b);
             let at = 0;
             for w in self.logical {
-                if two_fields(w) {
+                if w == Width::F32Pair {
+                    ids.push(pair_result(b, fields[at], fields[at + 1]));
+                    at += 2;
+                } else if mixed_record(w) {
+                    ids.push(mixed_result(b, order(w), fields[at], fields[at + 1]));
+                    at += 2;
+                } else if two_fields(w) {
                     ids.push(b.push(Node::Words(fields[at], fields[at + 1])));
                     at += 2;
                 } else {
@@ -129,6 +154,9 @@ impl PairPlan {
                     let x = b.push(Node::LoadAt(first, i, 0));
                     let y = b.push(Node::LoadAt(second, i, 8));
                     ids.push(b.push(Node::Words(x, y)));
+                } else if record_width(w) {
+                    let bits = b.push(Node::Convert(Conversion::Bitcast, i));
+                    ids.push(b.push(Node::Convert(compact_bits(w), bits)));
                 } else {
                     ids.push(i);
                 }
@@ -144,7 +172,8 @@ impl PairPlan {
         let fields: Vec<int> = Vec::new();
         for i in 0..values.len() {
             let id = values[i];
-            if two_fields(self.logical[i]) {
+            let w = self.logical[i];
+            if two_fields(w) {
                 let x = b.push(Node::Word(id, 0));
                 let y = b.push(Node::Word(id, 1));
                 if self.words.is_some() {
@@ -157,6 +186,17 @@ impl PairPlan {
                     let _ = b.push(Node::StoreAt(copy, 8, y));
                     fields.push(copy);
                 }
+            } else if record_width(w) && self.words.is_none() {
+                let bits = b.push(Node::Convert(compact_bits(w), id));
+                fields.push(b.push(Node::Convert(Conversion::Bitcast, bits)));
+            } else if w == Width::F32Pair {
+                let (x, y) = result_fields(b, id);
+                fields.push(x);
+                fields.push(y);
+            } else if mixed_record(w) {
+                let (integer, value) = mixed_fields(b, order(w), id);
+                fields.push(integer);
+                fields.push(value);
             } else {
                 fields.push(id);
             }

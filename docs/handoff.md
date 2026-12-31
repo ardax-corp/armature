@@ -1,10 +1,11 @@
 # Typed input from C
 
-Use this experimental version 1.4 profile to compile a group of
+Use this experimental version 1.5 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
-[by-value pair arguments](#by-value-pair-arguments-14) and hard traps.
+[by-value pair arguments](#by-value-pair-arguments-14),
+[compact F32 pairs](#compact-f32-pairs-15) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -337,6 +338,48 @@ Both pair extensions support naturally aligned I64 and F64 fields.
 Nested records, packed fields, managed references and arbitrary layouts
 are outside this profile.
 
+## Compact F32 pairs (1.5)
+
+Use `ARM_F32_PAIR_HEADER(definitions, imports)` for naturally aligned
+eight-byte C structs with two fields at offsets 0 and 4. It enables all
+five extensions. The new bit `ARM_FEATURE_F32_PAIRS` (mask 16) requires
+minor version 5 or later and `ARM_FEATURE_PAIRS`. By-value parameters
+also require `ARM_FEATURE_PAIR_ARGS`. No new words or opcodes are needed.
+
+| C fields in declaration order | Descriptor |
+| --- | --- |
+| `float x, y;` | `ARM_PAIR(ARM_F32, ARM_F32)` |
+| `uint32_t tag; float value;` | `ARM_PAIR(ARM_I32, ARM_F32)` |
+| `float value; uint32_t tag;` | `ARM_PAIR(ARM_F32, ARM_I32)` |
+
+Signed and unsigned tags share the I32 representation. Use
+`ARM_MAKE_PAIR` with two IDs in declaration order and `ARM_FIELD`
+with a literal index. Both preserve the original bits. Arithmetic on
+an extracted float stays at F32 precision unless explicitly promoted.
+Keep the same descriptor on both sides of each call and edge.
+Two I32 fields or a combination of 32-bit and 64-bit fields are
+unsupported by this extension.
+
+For example, replace the subtraction host's input with these words
+and export `sample_value` for the C declaration below.
+
+```c
+struct sample { uint32_t tag; float value; };
+extern float sample_value(struct sample);
+
+int64_t words[] = {
+    ARM_F32_PAIR_HEADER(1, 0),
+    ARM_F32, 1, ARM_PAIR(ARM_I32, ARM_F32),
+    1, 1, ARM_FIELD, 0, 1, ARM_RETURN, 1
+};
+```
+
+The same logical type works across targets. Windows x64 passes an
+eight-byte struct in a single integer slot. RV64 LP64D can split a tag
+and value across an integer register and a floating-point register.
+If either bank is full, it passes the packed word using the integer
+calling convention. Leave these choices to the signature planner.
+
 ## Source locations
 
 Call `armature_compile_typed_debug_v1(target, names, words, count, flags, locations)`
@@ -375,6 +418,18 @@ block parameters, and a guarded trap. The [C consumer](../tests/typed_run.c) che
 to 2²⁴ and subtracting 2²⁴ yields zero at F32 precision and one with
 explicit promotion and final demotion.
 
+To run the record tests on another host, set
+`ARMATURE_TYPED_FIXTURES=target/typed-fixtures` when running
+`scripts/check-typed.sh` on Linux. Copy that directory to the same
+location in a checkout on the destination machine. Run
+`scripts/run-typed-records.sh aarch64-macos target/typed-fixtures`
+with Clang and Bash, substituting `x86_64-macos` or `x86_64-windows`
+as appropriate. The script links and runs both unoptimized and
+optimized objects with the host C compiler.
+
+The [compact pair tests](../tests/typed_compact_run.c) check all three
+layouts, both register banks under pressure, F32 rounding, signed zero
+and NaN payloads through direct and indirect C calls.
 The [pair argument tests](../tests/typed_arg_run.c) cover both register
 banks, stack placement, callbacks and a loop back to block zero.
 The [pair tests](../tests/typed_pair_run.c) check all four field orders,

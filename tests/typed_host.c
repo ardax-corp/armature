@@ -59,6 +59,38 @@ static int64_t group[] = {
     1, 1, ARM_FEQ, 0, 1, ARM_RETURN, 2,
 };
 
+#define TAGGED ARM_PAIR(ARM_I32, ARM_F32)
+#define FLIPPED ARM_PAIR(ARM_F32, ARM_I32)
+#define FLOATS ARM_PAIR(ARM_F32, ARM_F32)
+#define EIGHT(t) t,t,t,t,t,t,t,t
+#define PRESSURE(t) TAGGED, 11, EIGHT(t), TAGGED, FLOATS, FLIPPED
+static const char compact_names[] =
+    "typed_swap32,typed_apply32,typed_float32,typed_gp32,typed_fp32,"
+    "typed_both32,host_swap32,host_gp32,host_fp32,host_wide32";
+static int64_t compact[] = {
+    ARM_F32_PAIR_HEADER(6, 4),
+    FLIPPED, 1, TAGGED,
+    FLIPPED, 2, ARM_I64, TAGGED,
+    FLOATS, 2, FLOATS, FLIPPED,
+    PRESSURE(ARM_I64), PRESSURE(ARM_F32),
+    FLIPPED, 1, TAGGED,
+    FLIPPED, 1, TAGGED,
+    PRESSURE(ARM_I64), PRESSURE(ARM_F32),
+    ARM_PAIR(ARM_I64, ARM_I64), 1, TAGGED,
+    // Cross an edge with a reconstructed pair.
+    2, 3, ARM_FIELD,0,1, ARM_FIELD,0,0, ARM_MAKE_PAIR,1,2, ARM_JUMP,1,1,3,
+       1, FLIPPED, 0, ARM_RETURN,0,
+    1, 5, ARM_CALL,6,1,1, ARM_FIELD,2,1, ARM_FIELD,2,0, ARM_MAKE_PAIR,3,4,
+       ARM_INDIRECT,0,6,1,5, ARM_RETURN,6,
+    1, 5, ARM_FIELD,0,1, ARM_FIELD,1,0, ARM_FADD,2,3, ARM_FIELD,0,0,
+       ARM_MAKE_PAIR,4,5, ARM_RETURN,6,
+    1, 1, ARM_CALL,7,11,7,1,2,3,4,5,6,0,8,9,10, ARM_RETURN,11,
+    1, 1, ARM_CALL,8,11,7,1,2,3,4,5,6,0,8,9,10, ARM_RETURN,11,
+    // Use both a hidden destination and a register result on Win64.
+    1, 8, ARM_CALL,9,1,0, ARM_CALL,6,1,0, ARM_FIELD,1,0, ARM_TRUNC,3,
+       ARM_FIELD,2,1, ARM_ADD,4,5, ARM_FIELD,2,0, ARM_MAKE_PAIR,7,6, ARM_RETURN,8
+};
+
 #define ITEM ARM_PAIR(ARM_I64, ARM_F64)
 #define REVERSED ARM_PAIR(ARM_F64, ARM_I64)
 #define WORDS ARM_PAIR(ARM_I64, ARM_I64)
@@ -350,6 +382,21 @@ static void invalid(coil_runtime *runtime) {
     by_value[15] = ARM_F64;
     by_value[16] = ARM_I64;
     reject("caller,callee", by_value, COUNT(by_value), "invalid argument 0 for callee");
+    int64_t narrow[] = {ARM_F32_PAIR_HEADER(1, 0), TAGGED, 2, ARM_I32, ARM_F32,
+                        1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    narrow[2] = 4;
+    reject("x", narrow, COUNT(narrow), "version 1.5");
+    narrow[2] = 5;
+    narrow[3] &= ~ARM_FEATURE_F32_PAIRS;
+    reject("x", narrow, COUNT(narrow), "ARM_FEATURE_F32_PAIRS");
+    narrow[3] |= ARM_FEATURE_F32_PAIRS;
+    narrow[9] = ARM_I32;
+    reject("x", narrow, COUNT(narrow), "unsupported pair");
+    narrow[9] = ARM_F32;
+    narrow[19] = 3;
+    reject("x", narrow, COUNT(narrow), "unknown terminator value");
+    narrow[16] = -1;
+    reject("x", narrow, COUNT(narrow), "invalid operand");
     // Exercise both successful and rejected requests on one runtime.
     coil_stats warm, after;
     for (int i = 0; i < 12; ++i) {
@@ -387,6 +434,8 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "compact")) {
+        h = armature_compile_typed_v1(argv[1], compact_names, compact, COUNT(compact), flags);
     } else if (!strcmp(argv[3], "args")) {
         assert(pair_args[147] == ARM_CALL && pair_args[152] == ARM_INDIRECT);
         h = armature_compile_typed_debug_v1(argv[1], arg_names, pair_args, COUNT(pair_args), flags,

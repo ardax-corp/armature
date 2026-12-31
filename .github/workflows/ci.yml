@@ -118,12 +118,18 @@ jobs:
         working-directory: armature
         env:
           COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+          ARMATURE_TYPED_FIXTURES: target/typed-fixtures
         run: |
           scripts/build-library.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typed-fixtures
+          path: armature/target/typed-fixtures/*.o
+          if-no-files-found: error
   windows:
-    needs: test
+    needs: [test, archive]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -131,6 +137,15 @@ jobs:
         with:
           name: win64-fixture
           path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: typed-fixtures
+          path: target/typed-fixtures
+      - name: Check typed record arguments, results and callbacks
+        shell: bash
+        run: |
+          arch=x86_64-windows
+          scripts/run-typed-records.sh "$arch" target/typed-fixtures
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
@@ -147,7 +162,7 @@ jobs:
           cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o
       - run: ./target/atomic-threads.exe
   macos:
-    needs: test
+    needs: [test, archive]
     strategy:
       matrix:
         runner: [macos-15, macos-15-intel]
@@ -158,6 +173,16 @@ jobs:
         with:
           name: macos-fixtures
           path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: typed-fixtures
+          path: target/typed-fixtures
+      - name: Check typed record arguments, results and callbacks
+        shell: bash
+        run: |
+          arch=x86_64-macos
+          if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
+          scripts/run-typed-records.sh "$arch" target/typed-fixtures
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
       - name: Check fixed vector calls with native Clang

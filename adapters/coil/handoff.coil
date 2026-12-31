@@ -33,6 +33,12 @@ use armature::ir::Conversion;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::node_width;
 use armature::ir::word_pair_width;
+use armature::ir::mixed_record;
+use armature::records::MixedOrder;
+use armature::records::mixed_result;
+use armature::records::mixed_fields;
+use armature::records::pair_result;
+use armature::records::result_fields;
 use armature::targets::TargetSpec;
 use coil::objects::finish_object;
 use coil::optimize::prepare;
@@ -63,6 +69,74 @@ fn local_sites(TargetSpec spec, TrapLog log, CallLog calls) -> Vec<(int, int)> {
         i += 1;
     }
     return sites;
+}
+
+fn compact_width(Width x, Width y) -> Option<Width> {
+    if x == Width::F32 && y == Width::F32 {
+        return Some(Width::F32Pair);
+    }
+    if x == Width::I32 && y == Width::F32 {
+        return Some(Width::I32F32);
+    }
+    if x == Width::F32 && y == Width::I32 {
+        return Some(Width::F32I32);
+    }
+    return None;
+}
+
+// Only expand checked logical operands. Invalid references fall through
+// to the ordinary IR verifier before any remapping can index the ID map.
+fn compact_operand(Node node, Vec<Width> widths) -> Option<Width> {
+    if let Node::Words(x, y) = node {
+        if x >= 0 && x < widths.len() && y >= 0 && y < widths.len() {
+            return compact_width(widths[x], widths[y]);
+        }
+    }
+    if let Node::Word(x, _) = node {
+        if x >= 0 && x < widths.len() {
+            let w = widths[x];
+            if mixed_record(w) || w == Width::F32Pair {
+                return Some(w);
+            }
+        }
+    }
+    return None;
+}
+
+fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
+    let order = if w == Width::I32F32 {
+        MixedOrder::IntegerFirst
+    } else {
+        MixedOrder::FloatFirst
+    };
+    if let Node::Words(x, y) = node {
+        if w == Width::F32Pair {
+            return (pair_result(b, x, y), w);
+        }
+        if w == Width::F32I32 {
+            return (mixed_result(b, order, y, x), w);
+        }
+        return (mixed_result(b, order, x, y), w);
+    }
+    if let Node::Word(id, index) = node {
+        if w == Width::F32Pair {
+            let (x, y) = result_fields(b, id);
+            return (
+                if index == 0 {
+                    x
+                } else {
+                    y
+                },
+                Width::F32,
+            );
+        }
+        let (integer, value) = mixed_fields(b, order, id);
+        if (index == 0) == (w == Width::I32F32) {
+            return (integer, Width::I32);
+        }
+        return (value, Width::F32);
+    }
+    panic "expected a compact pair instruction";
 }
 
 shared class Input {
@@ -117,7 +191,13 @@ impl Input {
             if let Some(width) = word_pair_width(first, second) {
                 return Ok(width);
             }
-            raise "pair fields must be I64 or F64";
+            if (self.features & 16) != 0 {
+                if let Some(width) = compact_width(first, second) {
+                    return Ok(width);
+                }
+                raise "unsupported pair field combination";
+            }
+            raise "pair fields must be I64 or F64 without ARM_FEATURE_F32_PAIRS";
         }
         return self.scalar(tag);
     }
@@ -161,8 +241,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~15) != 0 {
+        if (features & ~31) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 16) != 0 && (minor < 5 || (features & 4) == 0) {
+            raise "F32 pairs require typed version 1.5 and ARM_FEATURE_PAIRS";
         }
         if (features & 8) != 0 && (minor < 4 || (features & 4) == 0) {
             raise "pair arguments require typed version 1.4 and ARM_FEATURE_PAIRS";
@@ -422,7 +505,7 @@ impl Input {
             for w in params {
                 widths.push(w);
             }
-            // Start remapping only at the first expanded call. Operand
+            // Start remapping only at the first expansion. Operand
             // validation always uses the producer's logical value IDs.
             ids.clear();
             let expanded = false;
@@ -430,14 +513,23 @@ impl Input {
             for j in 0..count {
                 self.value = widths.len();
                 let node = self.instruction(widths)?;
-                if let Some(plan) = self.next_plan {
-                    self.next_plan = None;
-                    if !expanded {
-                        for v in 0..widths.len() {
-                            ids.push(v);
-                        }
-                        expanded = true;
+                let compact = if (self.features & 16) != 0 {
+                    compact_operand(node, widths)
+                } else {
+                    None
+                };
+                if !expanded && (self.next_plan.is_some() || compact.is_some()) {
+                    for v in 0..widths.len() {
+                        ids.push(v);
                     }
+                    expanded = true;
+                }
+                if let Some(w) = compact {
+                    let (id, result) = expand_compact(b, w, remap_node(node, ids));
+                    ids.push(id);
+                    widths.push(result);
+                } else if let Some(plan) = self.next_plan {
+                    self.next_plan = None;
                     // call() already verified every logical argument.
                     let lowered = match plan.lower_call(b, remap_node(node, ids)) {
                         Ok(call) => call,

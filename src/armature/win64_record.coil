@@ -1,5 +1,8 @@
 use armature::ir::Prototype;
 use armature::ir::two_fields;
+use armature::ir::record_width;
+use armature::ir::Conversion;
+use armature::records::compact_bits;
 use armature::ir::call_result;
 use armature::ir::Error;
 use armature::passes::remap_node;
@@ -135,18 +138,36 @@ fn finish_pair(Block block, Exit exit) -> Exit {
     };
 }
 
+fn result_args(int buffer, Vec<int> args) -> Vec<int> {
+    return if buffer < 0 {
+        args
+    } else {
+        prepend(buffer, args)
+    };
+}
+
+fn result_signature(Prototype proto, Width out) -> Prototype {
+    if out == Width::I64 {
+        return new Prototype(proto.params, out);
+    }
+    return new Prototype(with_destination(proto.params), out);
+}
+
 fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int, Error> {
+    // A previous 16-byte result may already have reserved a buffer.
+    // Eight-byte records always use RAX, including after such calls.
     let out = Width::IndirectResult;
-    match call {
-        Node::Direct(name, args, _) => {
-            let _ = block.push(Node::Direct(name, prepend(buffer, args), out));
-        },
-        Node::Call(ptr, args, _) => {
-            let _ = block.push(Node::Call(ptr, prepend(buffer, args), out));
-        },
+    if !two_fields(result) {
+        buffer = -1;
+        out = Width::I64;
+    }
+    let id = match call {
+        Node::Direct(name, args, _) => block
+            .push(Node::Direct(name, result_args(buffer, args), out)),
+        Node::Call(ptr, args, _) => block.push(Node::Call(ptr, result_args(buffer, args), out)),
         Node::Indirect(ptr, args, proto) => {
-            let sig = new Prototype(with_destination(proto.params), out);
-            let _ = block.push(Node::Indirect(ptr, prepend(buffer, args), sig));
+            let sig = result_signature(proto, out);
+            block.push(Node::Indirect(ptr, result_args(buffer, args), sig))
         },
         Node::IndirectAt(
             ptr,
@@ -155,12 +176,16 @@ fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int,
             key,
             log,
         ) => {
-            let sig = new Prototype(with_destination(proto.params), out);
-            let _ = block.push(Node::IndirectAt(ptr, prepend(buffer, args), sig, key, log));
+            let sig = result_signature(proto, out);
+            block.push(Node::IndirectAt(ptr, result_args(buffer, args), sig, key, log))
         },
         default => {
             raise Error::Unsupported("unexpected pair call");
         },
+    };
+    if buffer < 0 {
+        let bits = block.push(Node::Convert(Conversion::Bitcast, id));
+        return Ok(block.push(Node::Convert(compact_bits(result), bits)));
     }
     let first = if result == Width::F64Pair || result == Width::F64I64 {
         Width::F64
@@ -181,11 +206,11 @@ fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int,
 // metadata retain the original types and instruction order.
 fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
     let hidden = two_fields(g.result);
-    let needed = hidden;
+    let needed = record_width(g.result);
     if !needed {
         for b in g.blocks {
             for node in b.nodes {
-                if two_fields(call_result(node)) {
+                if record_width(call_result(node)) {
                     needed = true;
                     break;
                 }
@@ -216,10 +241,10 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         for node in b.nodes {
             let mapped = remap_node(node, ids);
             let w = call_result(mapped);
-            if two_fields(w) {
+            if record_width(w) {
                 // Both words become SSA values immediately, so calls in
                 // this block can share one aligned result buffer.
-                if buffer < 0 {
+                if two_fields(w) && buffer < 0 {
                     buffer = out.push(Node::AlignedSlot(16, 16));
                 }
                 ids.push(receive_pair(out, mapped, w, buffer)?);
@@ -228,6 +253,12 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
             }
         }
         let exit = remap_exit(b.exit, ids);
+        if !hidden && record_width(g.result) {
+            if let Exit::Return(value) = exit {
+                let bits = out.push(Node::Convert(compact_bits(g.result), value));
+                exit = Exit::Return(out.push(Node::Convert(Conversion::Bitcast, bits)));
+            }
+        }
         out.exit = if hidden {
             finish_pair(out, exit)
         } else {
@@ -241,6 +272,8 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
                 blocks,
                 if hidden {
                     Width::IndirectResult
+                } else if record_width(g.result) {
+                    Width::I64
                 } else {
                     g.result
                 },

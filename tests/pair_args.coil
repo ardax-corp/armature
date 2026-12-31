@@ -60,3 +60,46 @@ test("expanded signatures honor the physical slot limit") {
     assert!(plan_pairs(PlatformAbi::LinuxSystemV, args).is_err());
     assert!(plan_pairs(PlatformAbi::WindowsX64, args).is_ok());
 }
+
+test("eight-byte records use native slots and LP64D requires both banks") {
+    let i = Width::I64;
+    let f = Width::F32;
+    let d = Width::F64;
+    let a = Width::I32F32;
+    let b = Width::F32I32;
+    let p = Width::F32Pair;
+    for abi in [
+        PlatformAbi::LinuxSystemV,
+        PlatformAbi::MacX86_64,
+        PlatformAbi::WindowsX64,
+        PlatformAbi::AppleArm64,
+        PlatformAbi::LinuxAapcs64,
+        PlatformAbi::LinuxLp64d,
+    ] {
+        let expected: Vec<Width> = match abi {
+            PlatformAbi::LinuxLp64d => [i, f, f, f, i, f],
+            PlatformAbi::WindowsX64 => [i, i, i],
+            PlatformAbi::LinuxAapcs64 => [i, f, f, i],
+            PlatformAbi::AppleArm64 => [i, f, f, i],
+            default => [i, d, i],
+        };
+        if let Some(plan) = plan_pairs(abi, [a, p, b])? {
+            assert!(plan.slots == expected);
+            let block = Block::new(plan.slots);
+            let values = plan.incoming(block);
+            let args = plan.outgoing(block, values)?;
+            let result = block.push(Node::Direct("echo", args, a));
+            block.exit = Exit::Return(result);
+            let _ = validate_graph(new Graph([block], a))?;
+        } else {
+            raise "missing compact record plan";
+        }
+    }
+    for w in [i, f] {
+        if let Some(plan) = plan_pairs(PlatformAbi::LinuxLp64d, [w, w, w, w, w, w, w, w, a, b])? {
+            assert!(plan.slots.len() == 10 && plan.slots[8] == i && plan.slots[9] == i);
+        } else {
+            raise "missing fallback plan";
+        }
+    }
+}
