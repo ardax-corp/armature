@@ -1,0 +1,109 @@
+// Specialize a mapped F64 reduction only when all its checked integer
+// operations are safe for the entire loop. The caller must guard the
+// logical index and each I64 invariant against this inclusive bound.
+use armature::ir::{Binary, Conversion, Extension, Node, Width};
+use coil::guard_proofs::safe_arithmetic;
+use num::{min, max};
+
+// A sum of four such inputs fits in 31 bits. Its square and small
+// offsets still fit in I64. A low-bit mask lets the caller test every
+// input with ORs and a single unsigned comparison.
+const LANE_MAX = (1 << 29) - 1;
+
+fn bounded_term(Vec<Width> splats, Vec<Node> term) -> bool {
+    // An empty interval marks an F64 value. In particular the element
+    // (input 1) is never an integer with a known range.
+    let floating = (1, 0);
+    let bounded = (0, LANE_MAX);
+    let ranges: Vec<(int, int)> = Vec::with_capacity(2 + splats.len() + term.len());
+    ranges.push(bounded);
+    ranges.push(floating);
+    for width in splats {
+        if width == Width::I64 {
+            ranges.push(bounded);
+        } else if width == Width::F64 {
+            ranges.push(floating);
+        } else {
+            return false;
+        }
+    }
+
+    let useful = false;
+    for node in term {
+        let n = ranges.len();
+        match node {
+            Node::Const(w, value) => {
+                if w == Width::I64 {
+                    ranges.push((value, value));
+                } else if w == Width::F64 {
+                    ranges.push(floating);
+                } else {
+                    return false;
+                }
+            },
+            Node::Apply(op, x, y) => {
+                if x < 0 || x >= n || y < 0 || y >= n {
+                    return false;
+                }
+                let (lo, hi) = ranges[x];
+                let (low, high) = ranges[y];
+                // Prove the endpoint calculations themselves cannot
+                // overflow before evaluating them in the compiler.
+                if lo > hi || low > high || !safe_arithmetic(op, Width::I64, lo, hi, low, high) {
+                    return false;
+                }
+                if op == Binary::DivS {
+                    // Division by a positive constant is monotone even
+                    // across zero. This alone needs no runtime guard.
+                    if low <= 0 || low != high {
+                        return false;
+                    }
+                    ranges.push((lo / low, hi / low));
+                    continue;
+                }
+                // The ordinary loop already skips checks for a literal
+                // RHS of zero, or one for multiplication.
+                if low != high || (low != 0 && (op != Binary::Mul || low != 1)) {
+                    useful = true;
+                }
+                if op == Binary::Add {
+                    ranges.push((lo + low, hi + high));
+                } else if op == Binary::Sub {
+                    ranges.push((lo - high, hi - low));
+                } else if op == Binary::Mul {
+                    let a = lo * low;
+                    let b = lo * high;
+                    let c = hi * low;
+                    let d = hi * high;
+                    ranges.push((min(min(a, b), min(c, d)), max(max(a, b), max(c, d))));
+                } else {
+                    return false;
+                }
+            },
+            Node::Convert(kind, src) => {
+                if kind != Conversion::ToF64(Extension::Signed) ||
+                   src < 0 ||
+                   src >= n ||
+                   ranges[src] == floating {
+                    return false;
+                }
+                ranges.push(floating);
+            },
+            Node::Float(_, x, y) => {
+                if x < 0 ||
+                   x >= n ||
+                   y < 0 ||
+                   y >= n ||
+                   ranges[x] != floating ||
+                   ranges[y] != floating {
+                    return false;
+                }
+                ranges.push(floating);
+            },
+            default => {
+                return false;
+            },
+        }
+    }
+    return useful && ranges[ranges.len() - 1] == floating;
+}

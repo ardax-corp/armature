@@ -418,6 +418,7 @@ class ExternRoots {
 }
 
 class LaneTerm {
+    pub entry: Source,
     pub lane: int,
     pub load: Vec<int>,
     pub values: Vec<int>,
@@ -2868,6 +2869,18 @@ impl Reader {
         if tag == 0 {
             let value = self.value(width)?;
             self.expect(lane)?;
+            // Keep entry literals visible to range proofs and the normal
+            // block-local division pass. Other splats remain arguments.
+            if width == Width::I64 {
+                let at = position(plan.entry.outputs, value);
+                if at >= 0 {
+                    if let Node::Const(Width::I64, n) = plan.entry.nodes[at] {
+                        plan.nodes.push(Node::Const(Width::I64, n));
+                        plan.ids.push(-plan.nodes.len());
+                        return Ok(plan.ids.len() - 1);
+                    }
+                }
+            }
             let index = position(plan.values, value);
             if index < 0 {
                 index = plan.values.len();
@@ -2954,7 +2967,15 @@ impl Reader {
         let values: Vec<int> = Vec::new();
         let key = "";
         if term == 3 && fold <= 1 {
-            let plan = new LaneTerm(lane, Vec::new(), values, Vec::new(), Vec::new(), [-1, 1]);
+            let plan = new LaneTerm(
+                entry,
+                lane,
+                Vec::new(),
+                values,
+                Vec::new(),
+                Vec::new(),
+                [-1, 1],
+            );
             let _ = self.lane_term(plan, term, lane, 0)?;
             if plan.load.len() != 2 || (plan.ids[0] == 0) != (indexed == 1) {
                 raise "invalid MIR reduction inputs";
@@ -6599,7 +6620,14 @@ impl Reader {
                     continue;
                 }
                 if tag == 66 && scalar_return && !owned {
-                    let fold = self.read_reduction(entry, block, handler, context, expansions)?;
+                    // The initial binding may have detached when bb0 was
+                    // appended. Use the source that contains its definitions.
+                    let first = if blocks.len() == 0 {
+                        block
+                    } else {
+                        blocks[0]
+                    };
+                    let fold = self.read_reduction(first, block, handler, context, expansions)?;
                     folds = folds | (1 << fold);
                     continue;
                 }

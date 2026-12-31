@@ -44,10 +44,34 @@ fn shifted_product(Vec<int> xs, int shift) -> int {
     return acc;
 }
 
+#[inline(never)]
+fn triangular(Vec<float> xs, int bias) -> float {
+    let acc = 0.0;
+    let i = 0;
+    while i < xs.len() {
+        acc += xs[i] * (((i + bias) * (i + bias + 1) / 2) as float);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn scaled_halves(Vec<int> xs) -> int {
+    let acc = 0;
+    let i = 0;
+    while i < xs.len() {
+        acc += (xs[i] / 2) * 3;
+        i += 1;
+    }
+    return acc;
+}
+
 fn main() {
     let xs: Vec<int> = [1, 2, 3, 4, 5];
     println(weighted_sum(xs, 1, 3).show())?;
     println(weighted_float([1.0, 2.0, 3.0, 4.0, 5.0], 0.25).show())?;
+    println(scaled_halves(xs).show())?;
     println(divided(xs, 12).show())?;
     println(shifted_product(xs, -1).show())?;
+    println(triangular([1.0, 2.0, 3.0, 4.0, 5.0], 1).show())?;
 }

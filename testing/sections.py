@@ -2160,7 +2160,10 @@ def mapped_reductions():
     expected = [
         b"xs[i]", b"i + scale", b"xs[i] * (i + scale)", b"acc += xs[i] * (i + scale)", b"i += 1",
         b"xs[i]", b"i += 1", b"xs[i]", b"numerator / xs[i]", b"acc += numerator / xs[i]", b"i += 1",
-        b"xs[i]", b"xs[i] - shift", b"acc *= xs[i] - shift", b"i += 1"]
+        b"xs[i]", b"xs[i] - shift", b"acc *= xs[i] - shift", b"i += 1",
+        b"xs[i]", b"i + bias", b"i + bias + 1", b"(i + bias) * (i + bias + 1)",
+        b"(i + bias) * (i + bias + 1) / 2", b"i += 1",
+        b"xs[i]", b"xs[i] / 2", b"(xs[i] / 2) * 3", b"acc += (xs[i] / 2) * 3", b"i += 1"]
     for arch in ("x86_64", "aarch64", "riscv64"):
         for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
             run = subprocess.run(["target/test-section", arch, ",".join(bodies), path,

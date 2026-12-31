@@ -4,6 +4,8 @@ extern long weighted_sum(long, long, long, long);
 extern double weighted_float(long, long, double);
 extern long divided(long, long, long);
 extern long shifted_product(long, long, long);
+extern long scaled_halves(long, long);
+extern double triangular(long, long, long);
 
 enum { count = 13 };
 static long data[count], context, layout, available;
@@ -68,6 +70,22 @@ static long bits(double x) {
     return v.word;
 }
 
+static int check_triangle(long bias, long use_view) {
+    volatile double sum = 0.0;
+    for (long i = 0; i < count; ++i) {
+        long n = i + bias;
+        volatile double term = (double)packed[i] * (double)(n * (n + 1) / 2);
+        sum += term;
+    }
+    for (long state = 1; state >= -3; state -= 4) {
+        reset(state, count, 0);
+        if (bits(triangular(CTX, HANDLE, bias)) != bits(sum) ||
+            views != use_view || reads != (use_view ? 0 : count) || panics || retains)
+            return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     long sum = 7, product = 1, quotient = 0;
     for (long i = 0; i < count; ++i) {
@@ -105,6 +123,35 @@ int main(void) {
     }
 
     const long max = 0x7fffffffffffffffL, min = -max - 1;
+    // The guard checks the bias before requesting either kind of view.
+    if (check_triangle(0, 1) || check_triangle((1L << 29) - 1, 1)) return 10;
+    if (check_triangle(-7, 0) || check_triangle(1L << 29, 0)) return 11;
+    // At MAX the increment of (i + bias) fails in the first iteration.
+    reset(1, count, 0);
+    if (bits(triangular(CTX, HANDLE, max)) || views || reads != 1 || retains ||
+        panics != 1 || reason != 1 || location != 17) return 12;
+    // n * (n + 1) first exceeds MAX at n = 3037000500, two lanes in.
+    reset(1, count, 0);
+    if (bits(triangular(CTX, HANDLE, 3037000498L)) || views || reads != 3 || retains ||
+        panics != 1 || reason != 1 || location != 18) return 13;
+
+    // Signed division by two truncates negative odd values toward zero.
+    // The following multiplication and accumulation still need guards.
+    long scaled = 0;
+    for (long i = 0; i < count; ++i) {
+        data[i] = 2 * i - 17;
+        scaled += (data[i] / 2) * 3;
+    }
+    reset(1, count, 0);
+    if (!success(scaled_halves(CTX, HANDLE), scaled, 0)) return 14;
+    data[5] = min;
+    reset(1, count, 5);
+    if (!failed(scaled_halves(CTX, HANDLE), 1, 23)) return 15;
+    data[4] = min / 2;
+    data[5] = min / 2;
+    reset(1, count, 5);
+    if (!failed(scaled_halves(CTX, HANDLE), 1, 24)) return 16;
+
     for (long lane = 3; lane < count; ++lane) {
         for (long i = 0; i < count; ++i) data[i] = 2;
         data[lane] = 0;

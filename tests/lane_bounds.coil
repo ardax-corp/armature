@@ -1,0 +1,106 @@
+use arith::{INT_MAX, INT_MIN};
+use armature::ir::{Binary, Conversion, Extension, FloatOp, Node, Width};
+use coil::lane_bounds::{bounded_term, LANE_MAX};
+use tests::assert;
+
+fn as_float(int id) -> Node {
+    return Node::Convert(Conversion::ToF64(Extension::Signed), id);
+}
+
+test("the spectral denominator fits across all guarded row and column indices") {
+    // At index j, multiply v[j] by 1.0 / ((i+j)*(i+j+1)/2+i+1).
+    // Input 2 is the row, input 3 the floating numerator.
+    let term: Vec<Node> = [
+        Node::Apply(Binary::Add, 2, 0),
+        Node::Const(Width::I64, 1),
+        Node::Apply(Binary::Add, 4, 5),
+        Node::Apply(Binary::Mul, 4, 6),
+        Node::Const(Width::I64, 2),
+        Node::Apply(Binary::DivS, 7, 8),
+        Node::Apply(Binary::Add, 9, 2),
+        Node::Apply(Binary::Add, 10, 5),
+        as_float(11),
+        Node::Float(FloatOp::Div, 3, 12),
+        Node::Float(FloatOp::Mul, 13, 1),
+    ];
+    assert!(bounded_term([Width::I64, Width::F64], term));
+    term[4] = Node::Const(Width::I64, 0);
+    assert!(!bounded_term([Width::I64, Width::F64], term));
+    term[4] = Node::Const(Width::I64, 2);
+    // A further multiplication may overflow even though the first fits.
+    term[5] = Node::Apply(Binary::Mul, 7, 4);
+    assert!(!bounded_term([Width::I64, Width::F64], term));
+}
+
+fn endpoint(Binary op, int constant) -> bool {
+    return bounded_term(
+        [],
+        [Node::Const(Width::I64, constant), Node::Apply(op, 2, 0), as_float(3)],
+    );
+}
+
+test("index bounds include both endpoints and never overflow in the compiler") {
+    assert!(LANE_MAX == 536870911);
+    assert!(endpoint(Binary::Add, INT_MAX - LANE_MAX));
+    assert!(!endpoint(Binary::Add, INT_MAX - LANE_MAX + 1));
+    assert!(endpoint(Binary::Sub, INT_MIN + LANE_MAX));
+    assert!(!endpoint(Binary::Sub, INT_MIN + LANE_MAX - 1));
+    assert!(endpoint(Binary::Mul, INT_MAX / LANE_MAX));
+    assert!(!endpoint(Binary::Mul, INT_MAX / LANE_MAX + 1));
+    assert!(endpoint(Binary::Mul, INT_MIN / LANE_MAX));
+    assert!(!endpoint(Binary::Mul, INT_MIN / LANE_MAX - 1));
+}
+
+test("crossing zero requires the negative product corner") {
+    // (x-y)*j reaches its minimum when x=0 and y=j=LANE_MAX.
+    let term: Vec<Node> = [
+        Node::Apply(Binary::Sub, 2, 3),
+        Node::Apply(Binary::Mul, 4, 0),
+        Node::Const(Width::I64, INT_MIN + LANE_MAX * LANE_MAX),
+        Node::Apply(Binary::Add, 5, 6),
+        as_float(7),
+    ];
+    assert!(bounded_term([Width::I64, Width::I64], term));
+    term[2] = Node::Const(Width::I64, INT_MIN + LANE_MAX * LANE_MAX - 1);
+    assert!(!bounded_term([Width::I64, Width::I64], term));
+}
+
+test("only positive constant divisors qualify and division alone is insufficient") {
+    let term: Vec<Node> = [
+        Node::Apply(Binary::Sub, 0, 2),
+        Node::Const(Width::I64, 2),
+        Node::Apply(Binary::DivS, 3, 4),
+        as_float(5),
+    ];
+    assert!(bounded_term([Width::I64], term));
+    term[2] = Node::Apply(Binary::DivS, 3, 2);
+    assert!(!bounded_term([Width::I64], term));
+    term[2] = Node::Apply(Binary::DivS, 3, 4);
+    term[1] = Node::Const(Width::I64, -1);
+    assert!(!bounded_term([Width::I64], term));
+    term[1] = Node::Const(Width::I64, 2);
+    term[0] = Node::Const(Width::I64, 1);
+    assert!(!bounded_term([Width::I64], term));
+}
+
+test("literal identities do not justify adding a loop guard") {
+    let term: Vec<Node> = [Node::Const(Width::I64, 0), Node::Apply(Binary::Add, 0, 2), as_float(3)];
+    assert!(!bounded_term([], term));
+    term[1] = Node::Apply(Binary::Mul, 0, 2);
+    assert!(!bounded_term([], term));
+    term[0] = Node::Const(Width::I64, 1);
+    assert!(!bounded_term([], term));
+    term[0] = Node::Const(Width::I64, 2);
+    assert!(bounded_term([], term));
+}
+
+test("a loaded lane or floating splat cannot justify an integer proof") {
+    let term: Vec<Node> = [Node::Apply(Binary::Mul, 0, 2), as_float(3)];
+    assert!(!bounded_term([Width::F64], term));
+    term[0] = Node::Apply(Binary::Add, 0, 1);
+    assert!(!bounded_term([Width::I64], term));
+    term[0] = Node::Apply(Binary::Add, 0, 3);
+    assert!(!bounded_term([Width::I64], term));
+    assert!(!bounded_term([], [Node::Float(FloatOp::Mul, 1, 1)]));
+    assert!(!bounded_term([], []));
+}

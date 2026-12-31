@@ -5095,7 +5095,7 @@ intermediate vector.
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/mapped.coil -o target/mapped.ccoil
-scripts/archive-object.sh target/mapped.ccoil weighted_sum,weighted_float,divided,shifted_product \
+scripts/archive-object.sh target/mapped.ccoil weighted_sum,weighted_float,divided,shifted_product,triangular,scaled_halves \
     x86_64 target/mapped.o --coil-unwind report_panic --optimize --unwind-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/mapped.c target/mapped.o -o target/check-mapped
 target/check-mapped
@@ -5112,6 +5112,8 @@ the expression remains absolute even when the start is nonzero.
 | `weighted_float(ctx, xs, scale)` | 0.5 | Add `(xs[i] - float(i)) * scale` |
 | `divided(ctx, xs, numerator)` | 0 | Add signed `numerator / xs[i]` |
 | `shifted_product(ctx, xs, shift)` | 1 | Multiply by `xs[i] - shift` |
+| `triangular(ctx, xs, bias)` | 0 | Add `xs[i] * float(k * (k + 1) / 2)` with `k = i + bias` |
+| `scaled_halves(ctx, xs)` | 0 | Add `(xs[i] / 2) * 3` with signed division |
 
 This path accepts one vector load per term, binary addition, subtraction,
 multiplication and division, and signed I64 to F64 conversion. The loaded
@@ -5123,6 +5125,16 @@ only earlier elements contribute to the accumulator. The scalar continuation
 resumes at the failing index and reports the original operation's source
 location. Multiple vector loads and stores inside the expression remain
 unsupported.
+
+In floating reductions like `triangular`, the adapter can prove that
+integer arithmetic on indices and loop constants is safe across the
+whole loop. For these expressions it checks once, before requesting a
+view, that every logical index and variable integer input falls in
+`0..=536870911`. Inputs outside that range still work through the scalar
+continuation, including its usual overflow checks. Expressions without a
+proof keep their per-element checks. Literal divisors stay visible to
+`--optimize`, so division by two can use shifts with signed truncation
+toward zero. Floating-point operations retain their original order.
 
 #### Check the spectral norm workload
 

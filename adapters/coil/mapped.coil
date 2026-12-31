@@ -11,6 +11,9 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::passes::remap_node;
 use coil::guards::guard;
+use coil::guards::reason_for;
+use coil::lane_bounds::bounded_term;
+use coil::lane_bounds::LANE_MAX;
 
 fn with_inputs(Vec<int> prefix, int start, int count) -> Vec<int> {
     for i in 0..count {
@@ -30,6 +33,13 @@ fn with_types(Vec<Width> prefix, Vec<Width> splats) -> Vec<Width> {
 // operations and casts. All Armature integer operations are total too,
 // including division. Combine the flags before the single commit point.
 fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
+    if y >= b.params.len() {
+        if let Node::Const(Width::I64, n) = b.nodes[y - b.params.len()] {
+            if reason_for(op, Some(n)) < 0 {
+                return prior;
+            }
+        }
+    }
     let (failed, _) = guard(b, op, x, y, value);
     if prior < 0 {
         return failed;
@@ -44,6 +54,7 @@ fn append_loop(
     Vec<Width> splats,
     Vec<Node> term,
     bool packed,
+    bool bounded,
 ) {
     // Loop arguments are cursor, logical index, limit, accumulator, splats.
     let w = Width::I64;
@@ -61,8 +72,10 @@ fn append_loop(
     for node in term {
         let mapped = remap_node(node, ids);
         let value = body.push(mapped);
-        if let Node::Apply(op, x, y) = mapped {
-            failed = checked(body, failed, op, x, y, value);
+        if !bounded {
+            if let Node::Apply(op, x, y) = mapped {
+                failed = checked(body, failed, op, x, y, value);
+            }
         }
         ids.push(value);
     }
@@ -136,6 +149,25 @@ fn mapped(string handler, int fold, Width lane, Vec<Width> splats, Vec<Node> ter
     let exceeds = range.push(Node::Apply(Binary::GtU, count, room));
     let invalid = range.push(Node::Apply(Binary::Or, overflow, outside));
     let skip = range.push(Node::Apply(Binary::Or, invalid, exceeds));
+    // Only the integer subexpressions of a floating fold can be
+    // independent of the loaded data. Test their input domain once.
+    // The range is nonempty here, so limit - 1 is representable.
+    let bounded = floating && bounded_term(splats, term);
+    if bounded {
+        let one = range.push(Node::Const(w, 1));
+        let last = range.push(Node::Apply(Binary::Sub, 3, one));
+        let bits = range.push(Node::Apply(Binary::Or, 2, last));
+        for i in 0..splats.len() {
+            if splats[i] == Width::I64 {
+                bits = range.push(Node::Apply(Binary::Or, bits, 7 + i));
+            }
+        }
+        // LANE_MAX is a low-bit mask. An unsigned comparison also
+        // rejects negative starts and negative invariant inputs.
+        let max = range.push(Node::Const(w, LANE_MAX));
+        let outside_domain = range.push(Node::Apply(Binary::GtU, bits, max));
+        skip = range.push(Node::Apply(Binary::Or, skip, outside_domain));
+    }
     let valid = new Edge(3, with_inputs([1, 2, 3, 5, 6, first, count], 7, splats.len()));
     range.exit = Exit::Branch(skip, retry, valid);
 
@@ -189,9 +221,9 @@ fn mapped(string handler, int fold, Width lane, Vec<Width> splats, Vec<Node> ter
         check.exit = Exit::Branch(fits, new Edge(5, next), fallback);
         blocks.push(check);
     }
-    append_loop(blocks, fold, lane, splats, term, false);
+    append_loop(blocks, fold, lane, splats, term, false, bounded);
     if floating {
-        append_loop(blocks, fold, lane, splats, term, true);
+        append_loop(blocks, fold, lane, splats, term, true, bounded);
     }
     return new Graph(blocks, Width::I128);
 }
