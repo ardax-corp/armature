@@ -25,6 +25,7 @@ use coil::externs::emit_extern;
 use armature::passes::remap_node;
 use armature::ir::MAX_ARGUMENTS;
 use coil::mapped::mapped;
+use coil::mapped::store_map;
 use coil::reduction::ROUND_ACC;
 use coil::reduction::ROUND_INPUT;
 use coil::reduction::reduction;
@@ -457,6 +458,25 @@ class LaneTerm {
     pub widths: Vec<Width>,
     pub nodes: Vec<Node>,
     pub ids: Vec<int>,
+}
+
+class WordStore {
+    pub output: int,
+    pub offset: int,
+    pub plan: LaneTerm,
+    pub paired: bool,
+}
+
+fn resolve_term(LaneTerm plan, int inputs) {
+    // Negative IDs encode -(node index + 1).
+    for i in 3..plan.ids.len() {
+        if plan.ids[i] < 0 {
+            plan.ids[i] = inputs - 1 - plan.ids[i];
+        }
+    }
+    for i in 0..plan.nodes.len() {
+        plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
+    }
 }
 
 fn lane_plan(Source entry) -> LaneTerm {
@@ -3006,17 +3026,15 @@ impl Reader {
         return Ok(plan.ids.len() - 1);
     }
 
-    // A stopped loop can decline the entire range. For mutable inputs
-    // use Coil's original checked scalar continuation, which preserves
-    // aliasing, store barriers and the order of writes relative to traps.
-    fn scalar_stores(
+    // Validate every descriptor, even when the shape requires the
+    // checked scalar continuation. Direct maps have one numeric output.
+    fn read_stores(
         Source entry,
-        Source block,
         int count,
-        int start,
         bool uses_index,
         bool indexed,
-    ) {
+    ) -> Result<Option<WordStore>, string> {
+        let direct: Option<WordStore> = None;
         if count == 0 || count > (self.data.len() - self.at) / 10 {
             raise "invalid MIR loop store count";
         }
@@ -3028,7 +3046,7 @@ impl Reader {
                position(entry.inputs, dst) < 0 {
                 raise "expected borrowed MIR store destination";
             }
-            let _ = self.value(Width::I64)?;
+            let offset = self.value(Width::I64)?;
             let lane = self.octet()?;
             if lane != 1 && lane != 3 {
                 raise "invalid MIR store lane";
@@ -3044,12 +3062,103 @@ impl Reader {
                     raise "expected borrowed MIR store input";
                 }
             }
+            if count == 1 && plan.element == lane {
+                let paired = plan.load.len() == 4 &&
+                             (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
+                let inputs = 2 + plan.values.len();
+                if paired {
+                    plan.ids[2] = inputs;
+                    inputs += 1;
+                }
+                let fixed = if paired {
+                    10
+                } else {
+                    8
+                };
+                if fixed + plan.values.len() <= MAX_ARGUMENTS {
+                    resolve_term(plan, inputs);
+                    direct = Some(new WordStore(dst, offset, plan, paired));
+                }
+            }
         }
         if position_used != indexed {
             raise "invalid MIR reduction inputs";
         }
-        let stop = self.value(Width::I64)?;
-        block.nodes.push(Node::Apply(Binary::Or, start, start));
+        return Ok(direct);
+    }
+
+    fn emit_store(
+        Source block,
+        string handler,
+        Vec<Graph> expansions,
+        WordStore store,
+        int start,
+        int limit,
+        int stop,
+        int dst,
+        int init,
+        int fold,
+        bool fold_input,
+    ) {
+        let plan = store.plan;
+        let element = if plan.element == 1 {
+            Width::I64
+        } else {
+            Width::F64
+        };
+        let acc = if dst < 0 {
+            Width::I64
+        } else {
+            element
+        };
+        let key = handler + "!mapped" + expansions.len().show();
+        expansions
+            .push(
+                store_map(
+                    handler,
+                    element,
+                    plan.widths,
+                    plan.nodes,
+                    store.paired,
+                    acc,
+                    fold,
+                    fold_input,
+                ),
+            );
+        let bytes = if store.paired {
+            48
+        } else {
+            32
+        };
+        let slot = self.temporary(block, Node::StackSlot(bytes));
+        let args: Vec<int> = [
+            start,
+            limit,
+            init,
+            slot,
+            store.output,
+            store.offset,
+            plan.load[0],
+            plan.load[1],
+        ];
+        if store.paired {
+            args.push(plan.load[2]);
+            args.push(plan.load[3]);
+        }
+        for value in plan.values {
+            args.push(value);
+        }
+        let pair = self.temporary(block, Node::Direct(key, args, Width::I128));
+        if dst >= 0 {
+            if acc == Width::F64 {
+                let bits = self.temporary(block, Node::Word(pair, 0));
+                block.nodes.push(Node::Convert(Conversion::Bitcast, bits));
+            } else {
+                block.nodes.push(Node::Word(pair, 0));
+            }
+            block.outputs.push(dst);
+        }
+        block.nodes.push(Node::Word(pair, 1));
         block.outputs.push(stop);
     }
 
@@ -3091,7 +3200,26 @@ impl Reader {
             if floating || position(entry.inputs, dst) >= 0 || !self.home_words.insert(dst) {
                 raise "invalid MIR store loop destination";
             }
-            self.scalar_stores(entry, block, self.word()?, start, false, indexed == 1)?;
+            if let Some(output) = self.read_stores(entry, self.word()?, false, indexed == 1)? {
+                let stop = self.value(w)?;
+                self.emit_store(
+                    block,
+                    handler,
+                    expansions,
+                    output,
+                    start,
+                    limit,
+                    stop,
+                    -1,
+                    start,
+                    -1,
+                    false,
+                );
+            } else {
+                let stop = self.value(w)?;
+                block.nodes.push(Node::Apply(Binary::Or, start, start));
+                block.outputs.push(stop);
+            }
             return Ok(FOLD_COUNT);
         }
         if shape != 0 {
@@ -3155,15 +3283,7 @@ impl Reader {
             } else {
                 values = plan.values;
             }
-            // Negative IDs encode -(node index + 1).
-            for i in 3..plan.ids.len() {
-                if plan.ids[i] < 0 {
-                    plan.ids[i] = inputs - 1 - plan.ids[i];
-                }
-            }
-            for i in 0..plan.nodes.len() {
-                plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
-            }
+            resolve_term(plan, inputs);
             key = handler + "!mapped" + expansions.len().show();
             operation = fold;
             pending = Some(plan);
@@ -3206,7 +3326,42 @@ impl Reader {
         }
         let stores = self.word()?;
         if stores != 0 {
-            self.scalar_stores(entry, block, stores, start, uses_index, indexed == 1)?;
+            if let Some(output) = self.read_stores(entry, stores, uses_index, indexed == 1)? {
+                // Commit only one evaluation of identical expressions.
+                // A plain fold may also consume the original first load.
+                let saved = output.plan;
+                let input = term == 2 && array == saved.load[0] && offset == saved.load[1];
+                let same = false;
+                if let Some(plan) = pending {
+                    same = plan.element == saved.element &&
+                           plan.load == saved.load &&
+                           plan.values == saved.values &&
+                           plan.widths == saved.widths &&
+                           plan.nodes == saved.nodes;
+                }
+                if saved.element == lane && (input || same) && operation <= 1 {
+                    let stop = self.value(w)?;
+                    self.emit_store(
+                        block,
+                        handler,
+                        expansions,
+                        output,
+                        start,
+                        limit,
+                        stop,
+                        dst,
+                        init,
+                        operation,
+                        input,
+                    );
+                    return Ok(FOLD_COUNT);
+                }
+            }
+            // A stopped loop can decline the entire range. Preserve the
+            // original start and accumulator for the scalar continuation.
+            let stop = self.value(w)?;
+            block.nodes.push(Node::Apply(Binary::Or, start, start));
+            block.outputs.push(stop);
             if floating {
                 let bits = self.temporary(block, Node::Convert(Conversion::Bitcast, init));
                 block.nodes.push(Node::Convert(Conversion::Bitcast, bits));

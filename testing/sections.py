@@ -2167,10 +2167,9 @@ def check_mapped_fixture(fixture, expected):
             obj.write_bytes(run.stdout)
             undefined = subprocess.check_output(["nm", "-u", obj])
             assert b"!mapped" not in undefined
-            if fixture == "store_loops":
-                assert b"coil_native_store_index" in undefined and b"coil_native_view" not in undefined
-            else:
-                assert b"coil_native_view" in undefined
+            assert b"coil_native_view" in undefined
+            if fixture in ("store_loops", "store_ranges"):
+                assert b"coil_native_store_index" in undefined
 
     return header, bodies, options
 
@@ -2179,6 +2178,10 @@ def mapped_reductions():
     check_mapped_fixture("lane_ops", [
         b"xs[i]", b"i += 1", b"xs[i]", b"-xs[i]", b"acc += -xs[i]", b"i += 1",
         b"xs[i]", b"i += 1", b"xs[i]", b"acc += xs[i] as int", b"i += 1", b"xs[i]", b"i += 1"])
+    check_mapped_fixture("store_ranges", [
+        b"xs[i + 2]", b"out[i] = xs[i + 2] + bias", b"", b"i + 2", b"xs[i + 2] + bias",
+        b"i += 1", b"a[i]", b"b[i]", b"out[i] = a[i] - b[i]", b"a[i] - b[i]", b"i += 1",
+        b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"x + y", b"total += x + y", b"i += 1"])
     header, bodies, options = check_mapped_fixture("store_loops", [
         b"a[i]", b"out[i] = a[i] * k + 1.0", b"i += 1",
         b"xs[i]", b"out[i] = item * 2 + 1", b"item * 2", b"item * 2 + 1", b"total += item", b"i += 1",

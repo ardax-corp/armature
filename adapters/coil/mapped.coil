@@ -1,4 +1,4 @@
-// Format 35 store-free reductions with a lane expression. The scalar
+// Format 35 mapped reductions and numeric stores. The scalar
 // continuation owns diagnostics, so stop before committing a failed lane.
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -15,6 +15,7 @@ use coil::guards::reason_for;
 use coil::lane_bounds::bounded_term;
 use coil::lane_bounds::LANE_MAX;
 use coil::paired::paired_setup;
+use coil::store_views::store_setup;
 use armature::ir::width_bytes;
 use coil::reduction::{round_single, ROUND_ACC};
 
@@ -61,6 +62,49 @@ fn read_element(Block body, Width lane, int cursor) -> int {
     return body.push(Node::Load(lane, cursor));
 }
 
+fn evaluate(Block body, Vec<int> ids, Vec<Node> term, bool bounded) -> (int, int) {
+    let failed = -1;
+    for node in term {
+        let mapped = remap_node(node, ids);
+        let value = body.push(mapped);
+        if !bounded {
+            if let Node::Apply(op, x, y) = mapped {
+                failed = checked(body, failed, op, x, y, value);
+            }
+        }
+        ids.push(value);
+    }
+    return (ids[ids.len() - 1], failed);
+}
+
+fn accumulate(Block body, int fold, Width acc, int prior, int value, int failed) -> (int, int) {
+    let updated = if acc == Width::I64 {
+        let op = match fold {
+            0 => Binary::Add,
+            1 => Binary::Mul,
+            2 => Binary::And,
+            3 => Binary::Or,
+            default => Binary::Xor,
+        };
+        let next = body.push(Node::Apply(op, prior, value));
+        failed = checked(body, failed, op, prior, value, next);
+        next
+    } else {
+        let op = if (fold & 1) == 0 {
+            FloatOp::Add
+        } else {
+            FloatOp::Mul
+        };
+        let next = body.push(Node::Float(op, prior, value));
+        if (fold & ROUND_ACC) != 0 {
+            round_single(body, next)
+        } else {
+            next
+        }
+    };
+    return (updated, failed);
+}
+
 fn append_loop(
     Vec<Block> blocks,
     int fold,
@@ -87,42 +131,8 @@ fn append_loop(
     if paired {
         ids.push(read_element(body, storage[1], 4));
     }
-    let failed = -1;
-    for node in term {
-        let mapped = remap_node(node, ids);
-        let value = body.push(mapped);
-        if !bounded {
-            if let Node::Apply(op, x, y) = mapped {
-                failed = checked(body, failed, op, x, y, value);
-            }
-        }
-        ids.push(value);
-    }
-    let value = ids[ids.len() - 1];
-    let updated = if acc == Width::I64 {
-        let op = match fold {
-            0 => Binary::Add,
-            1 => Binary::Mul,
-            2 => Binary::And,
-            3 => Binary::Or,
-            default => Binary::Xor,
-        };
-        let next = body.push(Node::Apply(op, 3, value));
-        failed = checked(body, failed, op, 3, value, next);
-        next
-    } else {
-        let op = if (fold & 1) == 0 {
-            FloatOp::Add
-        } else {
-            FloatOp::Mul
-        };
-        let next = body.push(Node::Float(op, 3, value));
-        if (fold & ROUND_ACC) != 0 {
-            round_single(body, next)
-        } else {
-            next
-        }
-    };
+    let (value, failed) = evaluate(body, ids, term, bounded);
+    let (updated, failed) = accumulate(body, fold, acc, 3, value, failed);
     let commit = new Edge(loop_id + 1, with_inputs([0, 1, 2, updated], 4, params.len() - 4));
     body.exit = if failed < 0 {
         Exit::Jump(commit)
@@ -276,5 +286,78 @@ fn mapped(
     if floating {
         append_loop(blocks, fold, acc, splats, term, [Width::F32], bounded);
     }
+    return new Graph(blocks, Width::I128);
+}
+
+// A single word store can commit together with a reduction of either
+// the stored expression or its first input. The scalar continuation
+// performs the entire failing iteration, including stores before a trap.
+fn store_map(
+    string handler,
+    Width element,
+    Vec<Width> splats,
+    Vec<Node> term,
+    bool paired,
+    Width acc,
+    int fold,
+    bool fold_input,
+) -> Graph {
+    let w = Width::I64;
+    let blocks = store_setup(handler, acc, paired, splats);
+    let loop_id = blocks.len();
+    // Position, limit, accumulator, output cursor and input cursor(s).
+    let prefix: Vec<Width> = [w, w, acc, w, w];
+    if paired {
+        prefix.push(w);
+    }
+    let fixed = prefix.len();
+    let params = with_types(prefix, splats);
+    let body = Block::new(params);
+    let first = body.push(Node::Load(element, 4));
+    let ids = with_inputs([0, first], fixed, splats.len());
+    if paired {
+        ids.push(body.push(Node::Load(element, 5)));
+    }
+    let (stored, failed) = if term.len() == 0 {
+        (first, -1)
+    } else {
+        evaluate(body, ids, term, false)
+    };
+    let updated = 2;
+    if fold >= 0 {
+        let value = if fold_input {
+            first
+        } else {
+            stored
+        };
+        let (next, fault) = accumulate(body, fold, acc, 2, value, failed);
+        updated = next;
+        failed = fault;
+    }
+    let args = with_inputs([0, 1, updated], 3, params.len() - 3);
+    args.push(stored);
+    let commit = new Edge(loop_id + 1, args);
+    body.exit = if failed < 0 {
+        Exit::Jump(commit)
+    } else {
+        Exit::Branch(failed, new Edge(1, [2, 0]), commit)
+    };
+    blocks.push(body);
+
+    let types = params;
+    types.push(element);
+    let advance = Block::new(types);
+    let _ = advance.push(Node::Store(3, types.len() - 1));
+    let one = advance.push(Node::Const(w, 1));
+    let pos = advance.push(Node::Apply(Binary::Add, 0, one));
+    let stride = advance.push(Node::Const(w, 8));
+    let next: Vec<int> = [pos, 1, 2];
+    for i in 3..fixed {
+        next.push(advance.push(Node::Apply(Binary::Add, i, stride)));
+    }
+    let more = advance.push(Node::Apply(Binary::LtS, pos, 1));
+    let again = new Edge(loop_id, with_inputs(next, fixed, splats.len()));
+    advance.exit = Exit::Branch(more, again, new Edge(1, [2, pos]));
+    blocks.push(advance);
     return new Graph(blocks, Width::I128);
 }

@@ -5187,17 +5187,57 @@ scripts/run-linux-fixture.sh x86_64 target/check-stores tests/store_loops.c targ
 | `dot_keep(ctx, out, a, b, from)` | Write each double product `a[i] * b[i]` and sum those products in order. |
 
 Provide exclusive access to the output and keep every handle live.
-The importer validates the store expressions and starts Coil's checked
-scalar continuation at the original index with the original accumulator.
-These loops call `coil_native_index` and `coil_native_store_index` for
-each element. They do not hold raw views across writes. This keeps the
-runtime responsible for storage changes and reference accounting.
+Link `coil_native_view` alongside the usual index, store and length
+hooks, even when your runtime always declines views. For a single
+numeric store, Armature checks every logical range, requests read views
+in expression order, and requests the writable destination last.
+A loop can also fold the stored expression or its first input into a
+running sum or product.
+
+**Writable view contract.** For `coil_native_view(handle, 1, out)`,
+return state 1 only when direct eight-byte writes to the numeric
+elements are safe. Set `out[0]` to the data pointer and `out[1]` to
+the element count. Perform any required write preparation before
+returning. Keep all previously granted read views valid, including
+when the destination aliases an input. Return 0 if a store needs
+per-element reference accounting, a write barrier, or a storage change.
+No direct access occurs for packed, declined or short views. The
+original scalar continuation then uses `coil_native_index` and
+`coil_native_store_index` from the starting index.
+
+The direct loop reads the inputs for each index before writing its
+output. If an integer check fails, it leaves that iteration untouched
+and resumes the scalar loop with the preceding accumulator. This
+preserves the original ordering of writes and failures.
 
 For example, if the running sum in `map_total` overflows after writing
 element 2, the output includes element 2. If the multiplication for
 element 2 overflows, its store never happens. The
 [C example](../tests/store_loops.c) checks both outcomes and shows how to
 call the functions when an input and the output are the same vector.
+
+#### Write shifted and paired inputs
+
+The [range fixture](../adapters/fixtures/store_ranges.coil) uses the same
+hooks. Its [C test](../tests/store_ranges.c) exercises offset bounds,
+declined views and in-place subtraction.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/store_ranges.coil -o target/store_ranges.ccoil
+scripts/archive-object.sh target/store_ranges.ccoil shifted_map,delta_map,delta_total \
+    x86_64 target/store_ranges.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-store-ranges tests/store_ranges.c target/store_ranges.o
+```
+
+- `shifted_map(ctx, out, xs, from, bias)` writes `xs[i + 2] + bias` through
+  the end of `out`. A full read view must cover two additional elements.
+- `delta_map(ctx, out, a, b, from)` writes `a[i] - b[i]` through the end
+  of `a`. Both maps return the final index.
+- `delta_total(ctx, out, a, b, from)` writes the difference but sums
+  `a[i] + b[i]`. The sum requires a separate expression, so the scalar
+  continuation handles the whole loop. Loops with multiple store
+  destinations also use the scalar continuation.
 
 #### Count matches and combine masks
 

@@ -1,0 +1,43 @@
+use io::sync::println;
+
+#[inline(never)]
+fn shifted_map(Vec<int> out, Vec<int> xs, int from, int bias) -> int {
+    let i = from;
+    while i < out.len() {
+        out[i] = xs[i + 2] + bias;
+        i += 1;
+    }
+    return i;
+}
+
+#[inline(never)]
+fn delta_map(Vec<int> out, Vec<int> a, Vec<int> b, int from) -> int {
+    let i = from;
+    while i < a.len() {
+        out[i] = a[i] - b[i];
+        i += 1;
+    }
+    return i;
+}
+
+#[inline(never)]
+fn delta_total(Vec<int> out, Vec<int> a, Vec<int> b, int from) -> int {
+    let i = from;
+    let total = 0;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        out[i] = x - y;
+        total += x + y;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let a: Vec<int> = [1, 2, 3, 4, 5, 6];
+    let b: Vec<int> = [5, 6, 7, 8];
+    println(shifted_map(b, a, 1, 2).show())?;
+    println(delta_map(b, b, a, 0).show())?;
+    println(delta_total(b, b, a, 0).show())?;
+}

@@ -1,0 +1,140 @@
+// Borrow word views for a store loop. Until every descriptor is valid,
+// a refusal resumes the checked scalar path at the original position.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::guard;
+
+fn arguments(int count) -> Vec<int> {
+    let ids: Vec<int> = Vec::with_capacity(count);
+    for i in 0..count {
+        ids.push(i);
+    }
+    return ids;
+}
+
+// Entry arguments: start, limit, accumulator, descriptor buffer, then
+// (handle, offset) for the destination and each source, then invariants.
+// The caller appends the loop at blocks.len(), with position, limit,
+// accumulator, destination cursor, source cursor(s) and invariants.
+fn store_setup(string handler, Width acc, bool paired, Vec<Width> splats) -> Vec<Block> {
+    let w = Width::I64;
+    let views = if paired {
+        3
+    } else {
+        2
+    };
+    let params: Vec<Width> = [w, w, acc, w];
+    for i in 0..views {
+        params.push(w);
+        params.push(w);
+    }
+    let base = params.len();
+    for width in splats {
+        params.push(width);
+    }
+    let retry = new Edge(1, [2, 0]);
+    let entry = Block::new(params);
+    let more = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(more, new Edge(2, arguments(params.len())), retry);
+
+    let done = Block::new([acc, w]);
+    let bits = if acc == Width::F64 {
+        done.push(Node::Convert(Conversion::Bitcast, 0))
+    } else {
+        0
+    };
+    done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
+
+    // Validate all ranges before borrowing. Replace each offset with the
+    // physical first index. Use unsigned remaining space so even a span
+    // larger than the signed word range fails without wrapping an end.
+    let range = Block::new(params);
+    let count = range.push(Node::Apply(Binary::Sub, 1, 0));
+    let args = arguments(params.len());
+    let skip = -1;
+    for i in 0..views {
+        let handle = 4 + 2 * i;
+        let off = handle + 1;
+        let len = range.push(Node::Direct(handler + "!len", [handle], w));
+        let first = range.push(Node::Apply(Binary::Add, 0, off));
+        let (overflow, _) = guard(range, Binary::Add, 0, off, first);
+        let outside = range.push(Node::Apply(Binary::GeU, first, len));
+        let room = range.push(Node::Apply(Binary::Sub, len, first));
+        let exceeds = range.push(Node::Apply(Binary::GtU, count, room));
+        let invalid = range.push(Node::Apply(Binary::Or, overflow, outside));
+        let bad = range.push(Node::Apply(Binary::Or, invalid, exceeds));
+        skip = if i == 0 {
+            bad
+        } else {
+            range.push(Node::Apply(Binary::Or, skip, bad))
+        };
+        args[off] = first;
+    }
+    range.exit = Exit::Branch(skip, retry, new Edge(3, args));
+    let blocks: Vec<Block> = [entry, done, range];
+
+    // Request read views first, then the write view. Handles may alias.
+    // Replace each handle with its descriptor address, keeping the
+    // destination first in the parameter list regardless of call order.
+    for i in 0..views {
+        let write = i == views - 1;
+        let handle = if write {
+            4
+        } else {
+            6 + 2 * i
+        };
+        let view = Block::new(params);
+        let slot = if i == 0 {
+            3
+        } else {
+            let delta = view.push(Node::Const(w, 16 * i));
+            view.push(Node::Apply(Binary::Add, 3, delta))
+        };
+        let one = view.push(Node::Const(w, 1));
+        let mode = if write {
+            one
+        } else {
+            view.push(Node::Const(w, 0))
+        };
+        let state = view.push(Node::Direct(handler + "!view", [handle, mode, slot], w));
+        let ok = view.push(Node::Apply(Binary::Eq, state, one));
+        let next = arguments(params.len());
+        next[handle] = slot;
+        view.exit = Exit::Branch(ok, new Edge(blocks.len() + 1, next), retry);
+        blocks.push(view);
+    }
+
+    // Only successful views initialize their descriptors. Check each
+    // reported length before the loop performs any loads or stores.
+    let check = Block::new(params);
+    let count = check.push(Node::Apply(Binary::Sub, 1, 0));
+    let shift = check.push(Node::Const(w, 3));
+    let next: Vec<int> = [0, 1, 2];
+    let fits = -1;
+    for i in 0..views {
+        let slot = 4 + 2 * i;
+        let first = slot + 1;
+        let data = check.push(Node::Load(w, slot));
+        let len = check.push(Node::LoadAt(w, slot, 8));
+        let end = check.push(Node::Apply(Binary::Add, first, count));
+        let ok = check.push(Node::Apply(Binary::LeU, end, len));
+        fits = if i == 0 {
+            ok
+        } else {
+            check.push(Node::Apply(Binary::And, fits, ok))
+        };
+        let offset = check.push(Node::Apply(Binary::Shl, first, shift));
+        next.push(check.push(Node::Apply(Binary::Add, data, offset)));
+    }
+    for i in base..params.len() {
+        next.push(i);
+    }
+    check.exit = Exit::Branch(fits, new Edge(blocks.len() + 1, next), retry);
+    blocks.push(check);
+    return blocks;
+}

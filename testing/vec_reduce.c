@@ -25,7 +25,7 @@ long coil_native_len(long handle) {
 }
 
 long coil_native_view(long handle, long writing, long *view) {
-    if (writing || !view) __builtin_trap();
+    if (!view || writing != (handle == out)) __builtin_trap();
     if (!enabled) return 0;
     view[1] = coil_native_len(handle);
     view[0] = (long)data[handle];
