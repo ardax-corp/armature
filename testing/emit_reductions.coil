@@ -20,9 +20,13 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
         ("sum64", Width::I64, Binary::Add),
         ("xor32", Width::I32, Binary::Xor),
         ("xor64", Width::I64, Binary::Xor),
+        ("and32", Width::I32, Binary::And),
+        ("and64", Width::I64, Binary::And),
+        ("or32", Width::I32, Binary::Or),
+        ("or64", Width::I64, Binary::Or),
         ("state64", Width::I64, Binary::Xor),
     ] {
-        let g = reduction_graph(w, op, op == Binary::Xor);
+        let g = reduction_graph(w, op, op == Binary::Xor || op == Binary::And);
         if name == "state64" {
             // Check every exit operand, including the inverted comparison.
             let b = g.blocks[2];

@@ -48,14 +48,31 @@ have unset exits. The returned graph preserves existing block and value IDs
 and appends any new blocks. Check the finished graph with `verify_graph` or
 a [target writer](targets.md).
 
+## Unsigned switches
+
+Use `armature::switches::lower_unsigned(graph, source, selector, cases, fallback)`
+with the same `Case` and `Edge` types. The selector width determines how to
+write a key.
+
+| Selector | `lower` | `lower_unsigned` |
+| --- | --- | --- |
+| I32 | −2147483648 through 2147483647 | 0 through 4294967295 |
+| I64 | Signed Coil `int` | All 64 bits of a Coil `int`, interpreted as unsigned |
+
+For example, to dispatch on unsigned I32 in the example above, import and
+call `lower_unsigned` and replace −2 and −1 with 4294967294 and 4294967295.
+Those two cases form one run. Zero remains separate. For unsigned I64,
+`new Case(-1, hit)` matches 18446744073709551615. The selector passed as an
+edge argument always retains its original bits.
+
 ## Validation
 
-`lower` returns `Result<Graph, SwitchError>`. The source must exist
+Both builders return `Result<Graph, SwitchError>`. The source must exist
 (`InvalidBlock`) and have an unset exit (`AlreadyTerminated`). The selector
-must be an existing I32 or I64 value (`InvalidSelector`). Express keys as
-signed integers of that width. For example, use −1 for the all-ones I32
-bit pattern. Out-of-range I32 keys produce `KeyRange`. Repeated keys produce
+must be an existing I32 or I64 value (`InvalidSelector`).
+Out-of-range I32 keys produce `KeyRange`. Repeated keys produce
 `DuplicateKey`, even when they have identical edges or match the fallback.
+Both errors report the key as supplied.
 
 `InvalidGraph(Error)` carries errors from source type inference, edge checks
 or generated block parameter limits. Each generated block accepts at most
@@ -73,10 +90,15 @@ It uses ordinary graph operations and needs no jump table or relocations
 for table entries.
 
 Each split tests the selector against the first key in the right subtree
-using signed ordering. Leaves use equality for a single key. A closed
-range uses a wrapping subtraction followed by one unsigned comparison
-`(key - low) <= (high - low)`. Known bounds from earlier splits and signed
-type limits can simplify the test or eliminate it entirely.
+using the selected ordering. For unsigned switches, the builder biases the
+keys by the sign bit during construction so runs can span the sign-bit
+boundary. It restores the constants and emits unsigned comparisons directly.
+This avoids extra runtime instructions and extra block parameters for the bias.
+
+Leaves use equality for a single key. A closed range uses a wrapping
+subtraction followed by one unsigned comparison `(key - low) <= (high - low)`.
+Known bounds from earlier splits and type limits can simplify the test or
+eliminate it entirely.
 
 Run `coil test --root src --root ../coil-stdlib/src tests/switches.coil`
 for validation and tree shape tests. Run `scripts/check-switches.sh --cross`

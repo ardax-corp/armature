@@ -8,6 +8,7 @@ use armature::ir::Width;
 use armature::switches::Case;
 use armature::switches::SwitchError;
 use armature::switches::lower;
+use armature::switches::lower_unsigned;
 use armature::targets::open_target;
 use env::args;
 use io::stdout;
@@ -61,10 +62,52 @@ fn sparse() -> Result<Graph, SwitchError> {
     return lower(g, 1, key, cases, new Edge(2, [2]));
 }
 
+// Endpoints and a contiguous range straddling the sign bit. The
+// selector must arrive unchanged when used as an edge argument.
+fn unsigned_edges(Width w) -> Result<Graph, SwitchError> {
+    let entry = Block::new([w, w, w]);
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Sub, 0, 1)));
+    let first = new Edge(1, [1, 2]);
+    let last = new Edge(1, [2, 1]);
+    let center = new Edge(1, [0, 1]);
+    let before = if w == Width::I32 {
+        2147483647
+    } else {
+        9223372036854775807
+    };
+    let after = if w == Width::I32 {
+        2147483648
+    } else {
+        -before - 1
+    };
+    let top = if w == Width::I32 {
+        4294967295
+    } else {
+        -1
+    };
+    let cases: Vec<Case> = [
+        new Case(top, last),
+        new Case(after, center),
+        new Case(1, first),
+        new Case(before, center),
+        new Case(after + 2, new Edge(1, [2, 0])),
+        new Case(top - 1, last),
+        new Case(0, first),
+        new Case(after + 1, center),
+    ];
+    return lower_unsigned(new Graph([entry, end], w), 0, 0, cases, new Edge(1, [0, 0]));
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     let writer = open_target(argv[1], true)?;
-    for item in [("switch_extremes", extremes()), ("switch_sparse", sparse())] {
+    for item in [
+        ("switch_extremes", extremes()),
+        ("switch_sparse", sparse()),
+        ("switch_u32", unsigned_edges(Width::I32)),
+        ("switch_u64", unsigned_edges(Width::I64)),
+    ] {
         let (name, built) = item;
         match built {
             Ok(g) => {

@@ -22,7 +22,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
     if [[ $arch == x86_64 ]]; then
         flags+=(-DGUARD_PAGE)
         objdump -d "$obj" >"$work/disasm"
-        for op in paddd paddq pxor; do grep -qw "$op" "$work/disasm"; done
+        for op in paddd paddq pxor pand por; do grep -qw "$op" "$work/disasm"; done
     elif [[ ${1:-} != --cross ]]; then
         continue
     elif [[ $arch == riscv64+v ]]; then

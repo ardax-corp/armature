@@ -56,7 +56,8 @@ fn recognize(Block body, Edge back, int count) -> Option<Reduction> {
             continue;
         }
         if let Node::Apply(op, a, b) = body.nodes[back.args[acc] - 3] {
-            if (op != Binary::Add && op != Binary::Xor) || (a != acc && b != acc) {
+            if (op != Binary::Add && op != Binary::Xor && op != Binary::And && op != Binary::Or) ||
+               (a != acc && b != acc) {
                 continue;
             }
             let input = if a == acc {
@@ -73,7 +74,7 @@ fn recognize(Block body, Edge back, int count) -> Option<Reduction> {
                 Shape::I64x2
             };
             let k = Kernel::new(shape, 3);
-            // Combine two independent loads before touching the carried sum.
+            // Combine two independent loads before touching the carried value.
             let pair = k.push(Step::Apply(op, 0, 1));
             k.output = k.push(Step::Apply(op, pair, 2));
             return Some(new Reduction(p, count, acc, op, k));
@@ -83,18 +84,32 @@ fn recognize(Block body, Edge back, int count) -> Option<Reduction> {
 }
 
 // Only full batches enter here. The original seed occupies lane zero
-// exactly once. Zero is the identity for both supported operations.
+// exactly once. Every other lane starts with the identity value.
 fn initialize(Reduction r, Block head, int packed) -> Block {
     let b = Block::new(head.params);
     let slot = b.push(Node::AlignedSlot(16, 16));
-    let zero = b.push(Node::Const(Width::I64, 0));
-    let seed = if head.params[r.acc] == Width::I32 {
-        b.push(Node::Convert(Conversion::ZeroExtend, r.acc))
-    } else {
-        r.acc
-    };
+    let identity = b.push(
+        Node::Const(
+            Width::I64,
+            if r.op == Binary::And {
+                -1
+            } else {
+                0
+            },
+        ),
+    );
+    let seed = r.acc;
+    if head.params[r.acc] == Width::I32 {
+        if r.op == Binary::And {
+            // The neighboring I32 lane must start with all bits set.
+            let ones = b.push(Node::Const(Width::I32, -1));
+            let _ = b.push(Node::StoreAt(slot, 4, ones));
+        } else {
+            seed = b.push(Node::Convert(Conversion::ZeroExtend, r.acc));
+        }
+    }
     let _ = b.push(Node::Store(slot, seed));
-    let _ = b.push(Node::StoreAt(slot, 8, zero));
+    let _ = b.push(Node::StoreAt(slot, 8, identity));
     b.exit = Exit::Jump(new Edge(packed, [r.pointer, r.count, slot]));
     return b;
 }

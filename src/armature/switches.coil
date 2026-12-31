@@ -39,10 +39,38 @@ fn same(Edge a, Edge b) -> bool {
     return a.target == b.target && a.args == b.args;
 }
 
-fn runs(Vec<Case> cases, Edge fallback) -> Result<Vec<Run>, SwitchError> {
+// Normalize unsigned keys into the signed domain during construction.
+// I32 inputs arrive zero-extended, so subtracting the sign bit gives
+// the sign-extended result of flipping it. I64 inputs are raw bits.
+fn ordered(int key, int sign) -> int {
+    if sign == 2147483648 {
+        return key - sign;
+    }
+    return key ^ sign;
+}
+
+fn original(int key, int sign) -> int {
+    if sign == 2147483648 {
+        return key + sign;
+    }
+    return key ^ sign;
+}
+
+fn runs(Vec<Case> cases, Edge fallback, int sign) -> Result<Vec<Run>, SwitchError> {
+    // Zero-extended I32 keys already sort correctly. Only unsigned
+    // I64 needs the bias in the sort's inner loop.
+    let mask = if sign < 0 {
+        sign
+    } else {
+        0
+    };
     for i in 1..cases.len() {
-        if cases[i].key < cases[i - 1].key {
-            cases = sort_by(cases, fn (Case item) => item.key);
+        if (cases[i].key ^ mask) < (cases[i - 1].key ^ mask) {
+            if mask == 0 {
+                cases = sort_by(cases, fn (Case item) => item.key);
+            } else {
+                cases = sort_by(cases, fn (Case item) use (mask) => item.key ^ mask);
+            }
             break;
         }
     }
@@ -55,12 +83,13 @@ fn runs(Vec<Case> cases, Edge fallback) -> Result<Vec<Run>, SwitchError> {
         if same(item.edge, fallback) {
             continue;
         }
+        let key = ordered(item.key, sign);
         let last = out.len() - 1;
         // The previous run ends strictly below this key, even at INT_MAX.
-        if last >= 0 && out[last].high + 1 == item.key && same(out[last].edge, item.edge) {
-            out[last].high = item.key;
+        if last >= 0 && out[last].high + 1 == key && same(out[last].edge, item.edge) {
+            out[last].high = key;
         } else {
-            out.push(new Run(item.key, item.key, item.edge));
+            out.push(new Run(key, key, item.edge));
         }
     }
     return Ok(out);
@@ -74,6 +103,7 @@ shared class Tree {
     arms: Vec<Run>,
     fallback: Edge,
     slots: Vec<int>,
+    sign: int,
 }
 
 impl Tree {
@@ -146,32 +176,44 @@ impl Tree {
             if lower && upper {
                 return Ok(run.edge);
             }
+            // Undo the bias on constants and compare unsigned directly.
+            // The original selector remains available on every edge.
+            let low = original(run.low, self.sign);
+            let high = original(run.high, self.sign);
             if run.low == run.high {
-                return self.branch(root, Binary::Eq, 0, run.low, run.edge, self.fallback);
+                return self.branch(root, Binary::Eq, 0, low, run.edge, self.fallback);
             }
             if lower {
-                return self.branch(root, Binary::LeS, 0, run.high, run.edge, self.fallback);
+                let op = if self.sign == 0 {
+                    Binary::LeS
+                } else {
+                    Binary::LeU
+                };
+                return self.branch(root, op, 0, high, run.edge, self.fallback);
             }
             if upper {
-                return self.branch(root, Binary::GeS, 0, run.low, run.edge, self.fallback);
+                let op = if self.sign == 0 {
+                    Binary::GeS
+                } else {
+                    Binary::GeU
+                };
+                return self.branch(root, op, 0, low, run.edge, self.fallback);
             }
             // Wrapping subtraction followed by one unsigned comparison
             // covers both endpoints, including a run crossing zero.
-            return self.branch(
-                root,
-                Binary::LeU,
-                run.low,
-                run.high - run.low,
-                run.edge,
-                self.fallback,
-            );
+            return self.branch(root, Binary::LeU, low, run.high - run.low, run.edge, self.fallback);
         }
         let mid = first + (end - first) / 2;
         let pivot = self.arms[mid].low;
         let adjacent = self.arms[mid - 1].high + 1 == pivot;
         let left = self.build(first, mid, lower, adjacent, false)?;
         let right = self.build(mid, end, true, upper, false)?;
-        return self.branch(root, Binary::LtS, 0, pivot, left, right);
+        let op = if self.sign == 0 {
+            Binary::LtS
+        } else {
+            Binary::LtU
+        };
+        return self.branch(root, op, 0, original(pivot, self.sign), left, right);
     }
 }
 
@@ -190,6 +232,29 @@ fn lower(
     int selector,
     Vec<Case> cases,
     Edge fallback,
+) -> Result<Graph, SwitchError> {
+    return construct(g, source, selector, cases, fallback, false);
+}
+
+/// Unsigned I32 keys use 0 through 4294967295. Unsigned I64 keys use
+/// all 64 bits of a Coil int, so -1 represents the largest key.
+fn lower_unsigned(
+    Graph g,
+    int source,
+    int selector,
+    Vec<Case> cases,
+    Edge fallback,
+) -> Result<Graph, SwitchError> {
+    return construct(g, source, selector, cases, fallback, true);
+}
+
+fn construct(
+    Graph g,
+    int source,
+    int selector,
+    Vec<Case> cases,
+    Edge fallback,
+    bool unsigned,
 ) -> Result<Graph, SwitchError> {
     if source < 0 || source >= g.blocks.len() {
         raise SwitchError::InvalidBlock(source);
@@ -214,18 +279,37 @@ fn lower(
     }
     check_edge(g, source, widths, fallback)?;
     let narrow = widths[selector] == Width::I32;
+    let first = if unsigned {
+        0
+    } else {
+        -2147483648
+    };
+    let last = if unsigned {
+        4294967295
+    } else {
+        2147483647
+    };
     for item in cases {
-        if narrow && (item.key < -2147483648 || item.key > 2147483647) {
+        if narrow && (item.key < first || item.key > last) {
             raise SwitchError::KeyRange(item.key);
         }
         check_edge(g, source, widths, item.edge)?;
     }
-    let arms = runs(cases, fallback)?;
     let max_key = if narrow {
         2147483647
     } else {
         9223372036854775807
     };
+    let sign = if unsigned {
+        if narrow {
+            2147483648
+        } else {
+            -max_key - 1
+        }
+    } else {
+        0
+    };
+    let arms = runs(cases, fallback, sign)?;
     let lower_bound = arms.len() > 0 && arms[0].low == -max_key - 1;
     let upper_bound = arms.len() > 0 && arms[arms.len() - 1].high == max_key;
     if arms.len() == 0 || (arms.len() == 1 && lower_bound && upper_bound) {
@@ -243,7 +327,7 @@ fn lower(
     } else {
         Vec::new()
     };
-    let tree = new Tree(g.blocks, source, selector, widths, arms, fallback, slots);
+    let tree = new Tree(g.blocks, source, selector, widths, arms, fallback, slots, sign);
     let _ = tree.build(0, arms.len(), lower_bound, upper_bound, true)?;
     return Ok(new Graph(tree.blocks, g.result));
 }

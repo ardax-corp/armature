@@ -12,6 +12,7 @@ use armature::ir::Width;
 use armature::switches::Case;
 use armature::switches::SwitchError;
 use armature::switches::lower;
+use armature::switches::lower_unsigned;
 use armature::simplify::simplify_branches;
 
 fn example(Width key) -> Graph {
@@ -177,4 +178,83 @@ test("the signed endpoints tighten bounds without overflowing") {
     let top = new Case(9223372036854775807, hit);
     let wide = example(Width::I64);
     assert!(matches!(Err(SwitchError::DuplicateKey(_)), lower(wide, 0, 0, [top, top], fallback)));
+}
+
+test("unsigned validation keeps the original keys in diagnostics") {
+    let g = example(Width::I32);
+    let d = new Edge(1, [1]);
+    for key in [-1, -2147483648, 4294967296, 9223372036854775807] {
+        assert!(
+            matches!(Err(SwitchError::KeyRange(_)), lower_unsigned(g, 0, 0, [new Case(key, d)], d)),
+        );
+    }
+    let top = new Case(4294967295, d);
+    assert!(
+        matches!(
+            Err(SwitchError::DuplicateKey(4294967295)),
+            lower_unsigned(g, 0, 0, [top, new Case(0, d), top], d),
+        ),
+    );
+    let wide = example(Width::I64);
+    let last = new Case(-1, d);
+    assert!(
+        matches!(
+            Err(SwitchError::DuplicateKey(-1)),
+            lower_unsigned(wide, 0, 0, [last, new Case(0, d), last], d),
+        ),
+    );
+    assert!(matches!(Exit::Unset, g.blocks[0].exit));
+}
+
+test("unsigned switches merge across the sign bit without biasing runtime values") {
+    let d = new Edge(1, [1]);
+    let e = new Edge(1, [2]);
+    for w in [Width::I32, Width::I64] {
+        let g = example(w);
+        let before = if w == Width::I32 {
+            2147483647
+        } else {
+            9223372036854775807
+        };
+        let after = if w == Width::I32 {
+            2147483648
+        } else {
+            -before - 1
+        };
+        let cases: Vec<Case> = [new Case(after, e), new Case(before, e)];
+        let out = lower_unsigned(g, 0, 0, cases, d).unwrap_or(g);
+        assert!(verify_graph(out).is_ok() && out.blocks.len() == 2);
+        let nodes = out.blocks[0].nodes;
+        assert!(nodes.len() == 4);
+        assert!(matches!(Node::Apply(Binary::Sub, 0, 3), nodes[1]));
+        assert!(matches!(Node::Apply(Binary::LeU, 4, 5), nodes[3]));
+        assert!(cases[0].key == after);
+    }
+}
+
+test("unsigned endpoints stay separate and use unsigned splits") {
+    let d = new Edge(1, [1]);
+    let e = new Edge(1, [2]);
+    for w in [Width::I32, Width::I64] {
+        let g = example(w);
+        let last = if w == Width::I32 {
+            4294967295
+        } else {
+            -1
+        };
+        let cases: Vec<Case> = [
+            new Case(last - 1, e),
+            new Case(last, e),
+            new Case(0, e),
+            new Case(1, e),
+        ];
+        let out = lower_unsigned(g, 0, 0, cases, d).unwrap_or(g);
+        assert!(verify_graph(out).is_ok() && out.blocks.len() == 3);
+        assert!(out.blocks[0].nodes.len() == 2);
+        assert!(matches!(Node::Apply(Binary::LtU, 0, 3), out.blocks[0].nodes[1]));
+        assert!(matches!(Node::Apply(Binary::LeU, 0, 3), out.blocks[2].nodes[1]));
+        let top = lower_unsigned(g, 0, 0, [new Case(last - 1, e), new Case(last, e)], d)
+            .unwrap_or(g);
+        assert!(matches!(Node::Apply(Binary::GeU, 0, 3), top.blocks[0].nodes[1]));
+    }
 }

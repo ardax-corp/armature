@@ -17,13 +17,19 @@ use tests::assert;
 
 test("vector reductions preserve seed, induction variables, exit operands and branch polarity") {
     for (lane, shape) in [(Width::I32, Shape::I32x4), (Width::I64, Shape::I64x2)] {
-        for op in [Binary::Add, Binary::Xor] {
+        for op in [Binary::Add, Binary::Xor, Binary::And, Binary::Or] {
             for inverted in [true, false] {
                 let input = reduction_graph(lane, op, inverted);
                 let g = transform_graph(input, vectorize_reductions)?;
                 assert!(g.blocks.len() == 7);
                 assert!(g.blocks[0].nodes[0] == Node::Const(Width::I64, 2 * lanes(shape)));
                 assert!(g.blocks[3].nodes[0] == Node::AlignedSlot(16, 16));
+                let identity = if op == Binary::And {
+                    -1
+                } else {
+                    0
+                };
+                assert!(g.blocks[3].nodes[1] == Node::Const(Width::I64, identity));
                 if let Node::Vector(k, args) = g.blocks[4].nodes[2] {
                     assert!(k.shape == shape && k.inputs == 3 && k.output == 4);
                     assert!(k.steps[0] == Step::Apply(op, 0, 1));
