@@ -109,9 +109,10 @@ to run Armature’s optional optimization passes after MIR import.
   arithmetic, [comparisons](docs/floating.md#comparisons),
   [integer inputs](docs/floating.md#converting-integers-to-floats),
   [saturating casts](docs/floating.md#converting-floats-to-integers), [mixed C calls](docs/calls.md#mixed-scalar-calls) and memory access.
+- [Choose optimization passes](docs/pipeline.md) once for an emitter or per definition.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use [integer switches](docs/switches.md)
-  to dispatch on sparse keys or ranges. Use a [trap exit](docs/blocks.md#runtime-traps)
+  to dispatch on signed or unsigned keys and ranges. Use a [trap exit](docs/blocks.md#runtime-traps)
   for a check that must stop execution on failure.
   An [optional optimization](docs/blocks.md#validation-passes-and-emission)
   removes unused block arguments and computations across loops.
@@ -124,7 +125,8 @@ to run Armature’s optional optimization passes after MIR import.
   [Overlap-safe copies](docs/memory.md#overlap-safe-copies) can be shared or [inlined](docs/blocks.md#inlining-direct-calls).
   Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters and compare-exchange.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
-  An optional pass [removes overwritten private stores](docs/dead-stores.md).
+  Optional passes [reuse known loads](docs/graph-forward.md) and
+  [remove overwritten private stores](docs/dead-stores.md).
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.
@@ -298,6 +300,12 @@ with `validation` (reuse one row). Compare `single` (four separate pass
 calls) with `batch` (the same four passes in one list). Both apply constant
 folding, branch propagation, block merging and dead value removal. Timings
 exclude graph construction and machine code emission.
+
+On Linux, `scripts/bench-validation.sh` counts allocator calls in a separate
+process for 100 function and 100 single-block graph pipelines. Each input
+has 256 additions and runs eight identity passes to isolate validation
+overhead. The count includes startup and fixture construction. Compare
+runs with the same compiler and standard library.
 
 Install the Python disassembler once with `python3 -m pip install capstone==5.0.6`.
 Run the following on each revision, keeping the same host, Coil build,

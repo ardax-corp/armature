@@ -91,3 +91,23 @@ test("discarded widths cannot leak into a shorter unreachable block") {
     assert!(matches!(Err(Error::InvalidOperand(1, 1)), validate_graph(bad)));
     assert!(matches!(Err(Error::InvalidOperand(1, 1)), verify_graph(bad)));
 }
+
+fn shorter(Function f) -> Function {
+    return new Function(f.params, f.result, Vec::new(), f.output);
+}
+
+fn shorter_block(Graph g) -> Graph {
+    let b = Block::new(g.blocks[0].params);
+    b.exit = g.blocks[0].exit;
+    return new Graph([b], g.result);
+}
+
+test("a pass cannot reuse widths left by a longer input") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Apply(Binary::Add, 0, 0));
+    let b = new Block(f.params, f.nodes, Exit::Return(f.output));
+    let g = new Graph([b], w);
+    assert!(matches!(Err(Error::InvalidOutput(1)), transform_many(f, [shorter])));
+    assert!(matches!(Err(Error::InvalidLocal(0, 1)), transform_graph_many(g, [shorter_block])));
+}

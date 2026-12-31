@@ -359,7 +359,9 @@ sides, including signature preservation. For a sequence, use
 Each pass receives the preceding result in list order. The input and
 each result are validated once. Four passes require five checks. The first
 error stops execution, even if a later pass could remove the invalid block.
-An empty list validates and returns the input.
+An empty list validates and returns the input. The batch reuses one
+scratch row for inferred widths across blocks and passes. To apply a list
+to a whole module, [wrap the emitter](pipeline.md).
 
 The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,

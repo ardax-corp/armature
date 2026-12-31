@@ -2,15 +2,8 @@
 // explicit. Layout is last because removing edges can change loop order.
 use armature::graph::Graph;
 use armature::graph::transform_graph_many;
-use armature::fold::fold_graph_constants;
-use armature::simplify::propagate_branches;
-use armature::jumps::bypass_jumps;
-use armature::merge::merge_blocks;
-use armature::division::reduce_graph_divisions;
-use armature::cse::reuse_graph_values;
-use armature::dead::remove_dead_values;
+use armature::pipeline::scalar_graphs;
 use armature::loops::reorder;
-use armature::scalarize::promote_graph_slots;
 
 fn prepare(Graph graph, bool optimize) -> Result<Graph, string> {
     return prepare_with_slots(graph, optimize, false);
@@ -20,18 +13,7 @@ fn prepare_with_slots(Graph graph, bool optimize, bool slots) -> Result<Graph, s
     if !optimize {
         return Ok(reorder(graph));
     }
-    let passes: Vec<Graph -> Graph> = [
-        fold_graph_constants,
-        propagate_branches,
-        bypass_jumps,
-        merge_blocks,
-    ];
-    if slots {
-        passes.push(promote_graph_slots);
-    }
-    passes.push(reduce_graph_divisions);
-    passes.push(reuse_graph_values);
-    passes.push(remove_dead_values);
+    let passes = scalar_graphs(slots);
     return match transform_graph_many(graph, passes) {
         Ok(out) => Ok(reorder(out)),
         Err(_) => Err("invalid graph during optimization"),

@@ -60,7 +60,8 @@ order of analysis, correctness checks and allocator changes.
 The postfix API now supports word comparisons, structured branches and
 loops. The [typed API](docs/typed.md) supports straight-line Bool, I32, I64, F32 and F64
 functions, reusable values, verification, optional optimization passes
-and independently implemented targets.
+and independently implemented targets. [Emitter pipelines](docs/pipeline.md)
+share scalar pass lists across targets and allow per-module policies.
 [Local common subexpression elimination](docs/typed.md#reusing-common-subexpressions)
 reuses repeated calculations with a bounded lookup table. All three native backends use last-use
 information to allocate registers for typed functions. [Typed graphs](docs/blocks.md)
@@ -319,7 +320,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    handles forward loops with multiple inputs, in-place updates, shared
    intermediate results, runtime overlap checks and scalar tails.
    [Integer reductions](docs/vector-reductions.md) handle wrapping sums
-   and XOR over I32 and I64 arrays.
+   and bitwise AND, OR and XOR over I32 and I64 arrays.
    [Vector values](docs/vectors.md#vector-values) support all six shapes,
    pure kernel applications, explicit bit reinterpretation, block
    arguments and snapshots across calls. [Vector callbacks](docs/vectors.md#calling-a-c-function-pointer-with-vectors)

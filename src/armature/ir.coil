@@ -720,7 +720,12 @@ fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
 /// Widths include the parameters. Comparisons always produce I32.
 fn verify(Function f) -> Result<Vec<Width>, Error> {
     check_signature(f.params, f.result)?;
-    let widths = infer(f.params, f.nodes)?;
+    return verify_body(f, Vec::with_capacity(f.params.len() + f.nodes.len()));
+}
+
+// The input signature was checked by verify, or matched it in transform_many.
+fn verify_body(Function f, Vec<Width> scratch) -> Result<Vec<Width>, Error> {
+    let widths = infer_into(scratch, f.params, f.nodes)?;
     if f.output < 0 || f.output >= widths.len() {
         raise Error::InvalidOutput(f.output);
     }
@@ -1292,10 +1297,16 @@ fn transform(Function f, Function -> Function pass) -> Result<Function, Error> {
 
 /// Verify the input and every intermediate function once, in order.
 fn transform_many(Function f, Vec<Function -> Function> passes) -> Result<Function, Error> {
-    let _ = verify(f)?;
+    let widths = verify(f)?;
+    let params = f.params;
+    let result = f.result;
     let current = f;
     for pass in passes {
-        current = checked_pass(current, pass)?;
+        current = pass(current);
+        if current.result != result || current.params != params {
+            raise Error::ChangedSignature;
+        }
+        widths = verify_body(current, widths)?;
     }
     return Ok(current);
 }

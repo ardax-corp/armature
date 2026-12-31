@@ -1,0 +1,86 @@
+// Passes are ordinary ordered lists. Construct them once per compilation
+// unit. A frontend can insert its own rewrites before binding the emitter.
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::transform_many;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::targets::Emitter;
+use armature::fold::fold_constants;
+use armature::fold::fold_graph_constants;
+use armature::simplify::propagate_branches;
+use armature::jumps::bypass_jumps;
+use armature::merge::merge_blocks;
+use armature::division::reduce_divisions;
+use armature::division::reduce_graph_divisions;
+use armature::cse::reuse_values;
+use armature::cse::reuse_graph_values;
+use armature::dead::remove_dead_values;
+use armature::passes::remove_unused;
+use armature::scalarize::promote_slots;
+use armature::scalarize::promote_graph_slots;
+
+fn scalar_functions(bool slots) -> Vec<Function -> Function> {
+    let passes: Vec<Function -> Function> = [fold_constants];
+    if slots {
+        passes.push(promote_slots);
+    }
+    passes.push(reduce_divisions);
+    passes.push(reuse_values);
+    passes.push(remove_unused);
+    return passes;
+}
+
+// Keep scheduling separate so callers can append more control-flow passes.
+fn scalar_graphs(bool slots) -> Vec<Graph -> Graph> {
+    let passes: Vec<Graph -> Graph> = [
+        fold_graph_constants,
+        propagate_branches,
+        bypass_jumps,
+        merge_blocks,
+    ];
+    if slots {
+        passes.push(promote_graph_slots);
+    }
+    passes.push(reduce_graph_divisions);
+    passes.push(reuse_graph_values);
+    passes.push(remove_dead_values);
+    return passes;
+}
+
+shared class Chain<T> {
+    pub passes: Vec<T -> T>,
+}
+
+fn emit_function(
+    Emitter out,
+    Chain<Function> chain,
+    string name,
+    Function f,
+) -> Result<int, Error> {
+    return out.function(name, transform_many(f, chain.passes)?);
+}
+
+fn emit_graph(Emitter out, Chain<Graph> chain, string name, Graph g) -> Result<int, Error> {
+    return out.graph(name, transform_graph_many(g, chain.passes)?);
+}
+
+/// Share a module's original declaration, line and finalization callbacks.
+/// Empty pipelines forward directly, preserving the target's fast path.
+fn with_passes(
+    Emitter out,
+    Vec<Function -> Function> functions,
+    Vec<Graph -> Graph> graphs,
+) -> Emitter {
+    let define = out.function;
+    let build = out.graph;
+    if functions.len() != 0 {
+        let a = new Chain(functions);
+        define = fn (string name, Function f) use (out, a) => emit_function(out, a, name, f);
+    }
+    if graphs.len() != 0 {
+        let b = new Chain(graphs);
+        build = fn (string name, Graph g) use (out, b) => emit_graph(out, b, name, g);
+    }
+    return new Emitter(out.declare, define, build, out.finish, out.lines);
+}

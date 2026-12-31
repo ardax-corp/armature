@@ -1,0 +1,82 @@
+use tests::{assert, matches};
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::pipeline::scalar_functions;
+use armature::pipeline::scalar_graphs;
+use armature::pipeline::with_passes;
+use armature::targets::open_target;
+use armature::loops::reorder;
+
+fn reject(Function f) -> Function {
+    f.output = -1;
+    return f;
+}
+
+fn change(Graph g) -> Graph {
+    let b = Block::new([Width::I32]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], Width::I32);
+}
+
+test("a failed pipeline never commits a definition and sibling emitters share the module") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = 0;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("id", [0], w)));
+    let g = new Graph([b], w);
+    let out = open_target("x86_64", true)?;
+    let bad = with_passes(out, [reject], [change]);
+    let _ = bad.declare("id", [w], w)?;
+    assert!(matches!(Err(Error::InvalidOutput(-1)), bad.function("id", f)));
+    assert!(matches!(Err(Error::ChangedSignature), bad.graph("caller", g)));
+    let plain = with_passes(out, Vec::new(), Vec::new());
+    assert!(plain.function("id", f)? == 0);
+    assert!(out.graph("caller", g)? == 1);
+    if let Some(lines) = bad.lines {
+        assert!((lines.call_sites(1)?).len() == 1);
+    } else {
+        raise "missing lines";
+    }
+    assert!((bad.finish()?).len() > 0);
+}
+
+test("customized scalar pipelines produce the same objects as manual simplification") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let c = f.push(Node::Const(w, 6));
+    f.output = f.push(Node::Apply(Binary::Mul, c, c));
+    let expected = Function::new([w], w);
+    expected.output = expected.push(Node::Const(w, 36));
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    b.exit = Exit::Return(b.push(Node::Load(w, slot)));
+    let simple = Block::new([w]);
+    simple.exit = Exit::Return(0);
+    let graphs = scalar_graphs(true);
+    graphs.push(reorder);
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let out = with_passes(open_target(arch, true)?, scalar_functions(true), graphs);
+        let plain = open_target(arch, true)?;
+        let _ = out.function("square", f)?;
+        let _ = plain.function("square", expected)?;
+        let _ = out.graph("echo", new Graph([b], w))?;
+        let _ = plain.graph("echo", new Graph([simple], w))?;
+        assert!(out.finish()? == plain.finish()?);
+    }
+}

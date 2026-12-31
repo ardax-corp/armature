@@ -1,0 +1,44 @@
+// Isolate verification overhead from the passes themselves.
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform_many;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use io::sync::println;
+
+fn unchanged(Graph g) -> Graph {
+    return g;
+}
+
+fn same(Function f) -> Function {
+    return f;
+}
+
+fn main() {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let v = 0;
+    for i in 0..256 {
+        v = b.push(Node::Apply(Binary::Add, v, 0));
+    }
+    b.exit = Exit::Return(v);
+    let g = new Graph([b], w);
+    let f = new Function([w], w, b.nodes, v);
+    let graphs: Vec<Graph -> Graph> = Vec::new();
+    let functions: Vec<Function -> Function> = Vec::new();
+    for i in 0..8 {
+        graphs.push(unchanged);
+        functions.push(same);
+    }
+    let count = 0;
+    for i in 0..100 {
+        let out = transform_graph_many(g, graphs)?;
+        let result = transform_many(f, functions)?;
+        count += out.blocks[0].nodes.len() + result.nodes.len();
+    }
+    let _ = println(count.show());
+}

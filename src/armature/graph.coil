@@ -161,14 +161,28 @@ fn check_entry(Graph g) -> Result<unit, Error> {
 
 /// Use when inferred widths are not needed after verification.
 fn validate_graph(Graph g) -> Result<unit, Error> {
+    let _ = validation_row(g)?;
+    return Ok(());
+}
+
+fn validation_row(Graph g) -> Result<Vec<Width>, Error> {
+    if g.blocks.len() == 0 {
+        raise Error::EmptyGraph;
+    }
+    let b = g.blocks[0];
+    return validate_into(g, Vec::with_capacity(b.params.len() + b.nodes.len()));
+}
+
+// The final row is scratch storage for the next validation. infer_into
+// clears it before checking any local IDs, including on shorter blocks.
+fn validate_into(Graph g, Vec<Width> widths) -> Result<Vec<Width>, Error> {
     check_entry(g)?;
-    let widths: Vec<Width> = Vec::new();
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
         widths = infer_into(widths, b.params, b.nodes)?;
         verify_exit(g, i, widths, b.exit)?;
     }
-    return Ok(());
+    return Ok(widths);
 }
 
 /// Block-local IDs make dominance a local definition-order check.
@@ -208,10 +222,16 @@ fn transform_graph(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
 
 /// A verified output is already a valid input to the next pass.
 fn transform_graph_many(Graph g, Vec<Graph -> Graph> passes) -> Result<Graph, Error> {
-    validate_graph(g)?;
+    let widths = validation_row(g)?;
+    let params = g.blocks[0].params;
+    let result = g.result;
     let current = g;
     for pass in passes {
-        current = checked_pass(current, pass)?;
+        current = pass(current);
+        widths = validate_into(current, widths)?;
+        if current.result != result || current.blocks[0].params != params {
+            raise Error::ChangedSignature;
+        }
     }
     return Ok(current);
 }
