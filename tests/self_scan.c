@@ -1,13 +1,14 @@
 // The first non-floating width reaches the nested mixed64 call. Fail
 // each allocation and comparison in turn, including inside the callee.
 typedef unsigned long word;
+enum { WIDTH_COUNT = 25 };
 #if defined(__clang__)
 extern _Bool scan(word *, word *) __asm__("armature::ir::has_float");
 #else
 extern _Bool scan(word *, word *) __asm__("\"armature::ir::has_float\"");
 #endif
 
-static word ctx[1], variants[19], input[3], size, reads, calls, stop, reports, queued;
+static word ctx[1], variants[WIDTH_COUNT], input[3], size, reads, calls, stop, reports, queued;
 static word *owner;
 static word lengths, shrink;
 
@@ -36,13 +37,13 @@ word coil_native_rc(word *context, word *value, word action) {
 }
 
 word *coil_native_alloc(word *context, word kind, word data, word count, word extra) {
-    if (kind != 2 || data || count || extra >= 19) __builtin_trap();
+    if (kind != 2 || data || count || extra >= WIDTH_COUNT) __builtin_trap();
     step(context);
     return &variants[extra];
 }
 
 word coil_native_eq(word *context, word *a, word *b) {
-    if (a != owner || !b || *b >= 19 || b != &variants[*b]) __builtin_trap();
+    if (a != owner || !b || *b >= WIDTH_COUNT || b != &variants[*b]) __builtin_trap();
     step(context);
     return *a == *b;
 }
@@ -66,8 +67,8 @@ word queue_cleanup(word *context, word **words, word count) {
 int main(void) {
     if (scan(ctx, input) || reads || owner) return 1;
     size = 3;
-    for (word i = 0; i < 19; ++i) variants[i] = i;
-    for (word i = 0; i < 19; ++i) {
+    for (word i = 0; i < WIDTH_COUNT; ++i) variants[i] = i;
+    for (word i = 0; i < WIDTH_COUNT; ++i) {
         reads = calls = 0;
         input[1] = i;
         int found = i >= 4 && i <= 12;

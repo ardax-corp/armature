@@ -465,10 +465,10 @@ enum Node {
     Direct(string, Vec<int>, Width),
     // Destination pointer followed by the source pointers. Returns destination.
     Vector(Kernel, Vec<int>),
+    IndirectAt(int, Vec<int>, Prototype, int, CallLog),
     // Pure vector expressions over values, with no destination pointer.
     Map(Kernel, Vec<int>),
     Reinterpret(Width, int),
-    IndirectAt(int, Vec<int>, Prototype, int, CallLog),
 }
 
 // A named call has no pointer operand to allocate.

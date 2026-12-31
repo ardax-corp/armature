@@ -91,7 +91,11 @@ for arch in "${targets[@]}"; do
             scripts/archive-object.sh "$archive" --closure "$names" "$arch" \
                 "$work/code.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
                 2>"$work/$mode" || { cat "$work/$mode" >&2; exit 1; }
-            scripts/run-linux-fixture.sh "$arch" "$work/test" "tests/self_$fixture.c" "$work/code.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/test" "tests/self_$fixture.c" "$work/code.o" || {
+                status=$?
+                echo "Self-emission failed for $arch $fixture ($mode), exit $status" >&2
+                exit "$status"
+            }
         done
         cmp "$work/normal" "$work/optimized"
     done
