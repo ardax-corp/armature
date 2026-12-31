@@ -181,6 +181,14 @@ enum arm_shape {
     0x41524d54, 1, 27, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_VARIADIC), \
     0, (defs), (imports)
 
+/* v1.28: ARM_CHECKED can return (site, reason) from an I64 pair
+ * function. Construct (value, 0) explicitly on success. */
+#define ARM_FEATURE_GUARD_STATUS 134217728
+#define ARM_GUARD_STATUS (-2)
+#define ARM_GUARD_STATUS_HEADER(defs, imports) \
+    0x41524d54, 1, 28, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_PAIRS | \
+                       ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_STATUS), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -259,7 +267,7 @@ enum arm_instruction {
     ARM_LOAD_S8 = 92, ARM_LOAD_U8 = 93,
     ARM_LOAD_S16 = 94, ARM_LOAD_U16 = 95,
     ARM_STORE8 = 96, ARM_STORE16 = 97,
-    ARM_CHECKED = 99, /* binary opcode, lhs, rhs, literal site, reporter index or -1 */
+    ARM_CHECKED = 99, /* binary opcode, lhs, rhs, literal site, reporter index, -1 or ARM_GUARD_STATUS */
     ARM_WIDE_CONST = 104, /* literal low word, literal high word */
     ARM_JOIN128 = 105, /* low I64 ID, high I64 ID */
     ARM_WORD128 = 106, /* I128 ID, literal word index (0 low or 1 high) */

@@ -181,10 +181,16 @@ fn uses(Block b) -> Vec<int> {
 // Materialize a common reason only on the failure path. This shortens
 // live ranges in loops and still gives mixed checks one shared handler.
 fn failure(string handler, int common) -> Block {
-    return failure_with_cleanup(handler, common, "", 0);
+    return failure_with_cleanup(handler, common, "", 0, false);
 }
 
-fn failure_with_cleanup(string handler, int common, string release, int count) -> Block {
+fn failure_with_cleanup(
+    string handler,
+    int common,
+    string release,
+    int count,
+    bool status,
+) -> Block {
     let w = Width::I64;
     let site = if common > 0 {
         0
@@ -204,6 +210,10 @@ fn failure_with_cleanup(string handler, int common, string release, int count) -
     } else {
         0
     };
+    if status {
+        fail.exit = Exit::Return(fail.push(Node::Words(site, reason)));
+        return fail;
+    }
     if handler != "" {
         let _ = fail.push(Node::Direct(handler, [reason, site], w));
     }
@@ -335,6 +345,7 @@ class GuardSite {
     pub key: int,
     pub log: Option<TrapLog>,
     pub kind: GuardKind,
+    pub status: bool,
 }
 
 fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
@@ -409,6 +420,7 @@ fn split_checks(
     let shared_exit = -1;
     let shared_handler = "";
     let shared_count = 0;
+    let shared_status = false;
     let fail = -1;
     let index = 0;
     for src in g.blocks {
@@ -488,6 +500,7 @@ fn split_checks(
                     if info.log.is_none() &&
                        shared_exit >= 0 &&
                        shared_handler == info.handler &&
+                       shared_status == info.status &&
                        shared_count == owners.len() {
                         fail = shared_exit;
                     } else {
@@ -497,6 +510,7 @@ fn split_checks(
                             common,
                             release,
                             owners.len(),
+                            info.status,
                         );
                         if let Some(log) = info.log {
                             if let Exit::Trap(r, s) = exit.exit {
@@ -504,6 +518,7 @@ fn split_checks(
                             }
                         } else {
                             shared_handler = info.handler;
+                            shared_status = info.status;
                             shared_count = owners.len();
                             shared_exit = fail;
                         }

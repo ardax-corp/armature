@@ -191,6 +191,8 @@ const SELECT = 33554432;
 
 const VARIADIC = 67108864;
 
+const GUARD_STATUS = 134217728;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -519,8 +521,16 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~134217727) != 0 {
+        if (features & ~268435455) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & GUARD_STATUS) != 0 {
+            if minor < 28 || (features & 1024) == 0 || (features & 4) == 0 {
+                raise "guard status requires typed version 1.28, ARM_FEATURE_CHECKED and ARM_FEATURE_PAIRS";
+            }
+            if (features & 128) != 0 {
+                raise "guard status cannot be combined with ARM_FEATURE_HANDLES";
+            }
         }
         if (features & VARIADIC) != 0 {
             if minor < 27 || (features & 2) == 0 {
@@ -861,7 +871,7 @@ impl Input {
         return Ok(Node::StoreNarrowAt(narrow, address, offset, value));
     }
 
-    fn arithmetic_guard(Vec<Width> widths, int node) -> Result<Node, string> {
+    fn arithmetic_guard(Vec<Width> widths, int node, int definition) -> Result<Node, string> {
         if (self.features & 1024) == 0 {
             raise "checked arithmetic requires ARM_FEATURE_CHECKED";
         }
@@ -909,7 +919,15 @@ impl Input {
             }
         }
         let handler = "";
-        if index != -1 {
+        let status = index == -2;
+        if status {
+            if (self.features & GUARD_STATUS) == 0 {
+                raise "status return requires ARM_FEATURE_GUARD_STATUS";
+            }
+            if self.signatures[definition].result != Width::I64Pair {
+                raise "guard status requires an I64 pair result";
+            }
+        } else if index != -1 {
             if index < self.definitions || index >= self.signatures.len() {
                 raise "expected an imported trap reporter or -1";
             }
@@ -939,7 +957,9 @@ impl Input {
             101 => GuardKind::Bounds,
             default => GuardKind::Arithmetic,
         };
-        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log, mode));
+        self
+            .guards
+            .push(new GuardSite(self.block, node, site, handler, key, self.log, mode, status));
         return Ok(Node::Apply(op, x, y));
     }
 
@@ -1015,7 +1035,7 @@ impl Input {
         return Ok(Node::Vector(k, args));
     }
 
-    fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
+    fn instruction(Vec<Width> widths, int node, int definition) -> Result<Node, string> {
         let op = self.word()?;
         if op == 113 {
             if (self.features & 524288) == 0 {
@@ -1085,7 +1105,7 @@ impl Input {
             return self.vector(false);
         }
         if op == 99 {
-            return self.arithmetic_guard(widths, node);
+            return self.arithmetic_guard(widths, node, definition);
         }
         if op == 1 {
             let w = self.value_type(self.word()?, false)?;
@@ -1340,7 +1360,7 @@ impl Input {
             for j in 0..count {
                 self.value = widths.len();
                 let key = self.at;
-                let node = self.instruction(widths, b.nodes.len())?;
+                let node = self.instruction(widths, b.nodes.len(), index)?;
                 if let Some(h) = self.handles {
                     h.instruction(node)?;
                     if (self.features & GUARD_CLEANUP) != 0 && snapshots.len() < self.guards.len() {

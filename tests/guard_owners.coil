@@ -51,7 +51,7 @@ test("power failure forwards owner IDs through entry, multiply and square edges"
     let _ = b.push(Node::Direct("release", [3], Width::Void));
     let _ = b.push(Node::Direct("release", [0], Width::Void));
     b.exit = Exit::Return(power);
-    let guards: Vec<GuardSite> = [new GuardSite(0, 0, 19, "", 0, None, GuardKind::Power)];
+    let guards: Vec<GuardSite> = [new GuardSite(0, 0, 19, "", 0, None, GuardKind::Power, false)];
     let widths: Vec<Width> = [w, w, w, w, w, w, w];
     let owners: Vec<int> = [3, 0];
     let g = guarded_checks(new Graph([b], w), [widths], guards, [owners], "release");
@@ -93,8 +93,8 @@ test("a safe loop forwards live owners to a later sign-only power check") {
     let _ = b.push(Node::Direct("release", [0], Width::Void));
     b.exit = Exit::Return(first);
     let guards: Vec<GuardSite> = [
-        new GuardSite(0, 3, 11, "unreachable_report", 0, None, GuardKind::Power),
-        new GuardSite(0, 5, 12, "report", 1, None, GuardKind::Power),
+        new GuardSite(0, 3, 11, "unreachable_report", 0, None, GuardKind::Power, false),
+        new GuardSite(0, 5, 12, "report", 1, None, GuardKind::Power, false),
     ];
     let widths: Vec<Width> = [w, w, w, w, w, w, w, w, Width::Void];
     let owners: Vec<int> = [0];
@@ -116,4 +116,51 @@ test("a safe loop forwards live owners to a later sign-only power check") {
         }
     }
     assert!(failures == 1);
+}
+
+test("a hard trap and a status return never share the same failure block") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let guards: Vec<GuardSite> = [];
+    let widths: Vec<Width> = [w, w];
+    let value = 0;
+    for status in [false, true, true, false] {
+        let i = entry.nodes.len();
+        value = entry.push(Node::Apply(Binary::Add, value, 1));
+        guards.push(new GuardSite(0, i, i, "", i, None, GuardKind::Arithmetic, status));
+        widths.push(w);
+    }
+    let zero = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Return(entry.push(Node::Words(value, zero)));
+    widths.push(w);
+    widths.push(Width::I64Pair);
+    let g = guarded_checks(new Graph([entry], Width::I64Pair), [widths], guards, [], "");
+    assert!(verify_graph(g).is_ok());
+    let at = 0;
+    let previous = -1;
+    for i in 0..4 {
+        if let Exit::Branch(_, fail, ok) = g.blocks[at].exit {
+            assert!((fail.target == previous) == (i == 2));
+            let block = g.blocks[fail.target];
+            if i == 1 || i == 2 {
+                if let Exit::Return(id) = block.exit {
+                    if let Node::Words(site, reason) = block.nodes[id - block.params.len()] {
+                        assert!(site == 0 && reason == 1);
+                    } else {
+                        panic "missing status pair";
+                    }
+                } else {
+                    panic "status failure should return";
+                }
+            } else if let Exit::Trap(reason, site) = block.exit {
+                assert!(reason == 1 && site == 0);
+            } else {
+                panic "expected hard trap";
+            }
+            at = ok.target;
+            previous = fail.target;
+        } else {
+            panic "missing guard";
+        }
+    }
 }

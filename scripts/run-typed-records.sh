@@ -7,6 +7,10 @@ groups=(args varargs pairs compact memory moves switch slots vectors wide widths
 if [[ $arch != x86_64-windows ]]; then groups+=(wideabi); fi
 if [[ ${3:-} == --direct ]]; then groups+=(direct); fi
 for flags in 0 3; do
+    output="$fixtures/$arch-status-$flags.exe"
+    clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_status_run.c \
+        "$fixtures/$arch-status-$flags.o" -o "$output"
+    "$output"
     for group in "${groups[@]}"; do
         output="$fixtures/$arch-$group-$flags.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror "tests/typed_${group%s}_run.c" \

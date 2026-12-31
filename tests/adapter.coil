@@ -319,7 +319,7 @@ test("explicit arithmetic checks share failure blocks only for matching reporter
     for name in ["first", "first", "second", "", ""] {
         let i = entry.nodes.len();
         last = entry.push(Node::Apply(Binary::Add, last, 1));
-        guards.push(new GuardSite(0, i, 100 + i, name, i, None, GuardKind::Arithmetic));
+        guards.push(new GuardSite(0, i, 100 + i, name, i, None, GuardKind::Arithmetic, false));
         widths.push(w);
     }
     entry.exit = Exit::Return(last);
@@ -356,7 +356,7 @@ test("typed powers preserve possible failures even with dead results") {
         let _ = b.push(Node::Apply(Binary::Mul, 0, exponent));
         b.exit = Exit::Return(0);
         let guards: Vec<GuardSite> = [
-            new GuardSite(0, 1, 77, "report", 123, None, GuardKind::Power),
+            new GuardSite(0, 1, 77, "report", 123, None, GuardKind::Power, false),
         ];
         let widths: Vec<Width> = [w, w, w];
         let g = explicit_checks(new Graph([b], w), [widths], guards);
@@ -395,7 +395,7 @@ test("typed bounds checks keep dead uses and forward only the index") {
             Exit::Return(1)
         };
         let guards: Vec<GuardSite> = [
-            new GuardSite(0, 1, 23, "report", 44, None, GuardKind::Bounds),
+            new GuardSite(0, 1, 23, "report", 44, None, GuardKind::Bounds, false),
         ];
         let widths: Vec<Width> = [w, w, w, w];
         let g = explicit_checks(new Graph([b], w), [widths], guards);
@@ -433,7 +433,7 @@ test("checked shift limits and signed divisors follow the operand width") {
             let value = b.push(Node::Apply(op, 0, rhs));
             b.exit = Exit::Return(value);
             let guards: Vec<GuardSite> = [
-                new GuardSite(0, 1, 101, "", 1, None, GuardKind::Arithmetic),
+                new GuardSite(0, 1, 101, "", 1, None, GuardKind::Arithmetic, false),
             ];
             let types: Vec<Width> = [w, w, w];
             let g = explicit_checks(new Graph([b], w), [types], guards);
@@ -491,7 +491,7 @@ test("straight-line powers keep effectful operands and skip unnecessary products
             let power = b.push(Node::Apply(Binary::Mul, base, exponent));
             b.exit = Exit::Return(power);
             let guards: Vec<GuardSite> = [
-                new GuardSite(0, 4, 19, "report", 0, None, GuardKind::Power),
+                new GuardSite(0, 4, 19, "report", 0, None, GuardKind::Power, false),
             ];
             let widths: Vec<Width> = [w, w, w, w, w];
             let g = explicit_checks(new Graph([b], w), [widths], guards);

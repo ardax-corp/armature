@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.27 profile to compile a group of
+Use this experimental version 1.28 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127), branches,
@@ -12,6 +12,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [managed pair transfers](#managed-pair-transfers-124),
 [cleanup on failed checks](#cleanup-on-failed-checks-125),
+[returning check failures](#returning-check-failures-128),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
@@ -1040,7 +1041,8 @@ supply its function index. In the example change the import count to
 one, insert a second identical signature before the body, use names
 `"checked_sum,report"` and replace `-1` with `1`. The generated code
 calls the reporter on failure and traps if it returns. Use explicit
-branches for recovery or cleanup. The reporter must use plain scalar roles.
+branches for local recovery or [return the failure to the caller](#returning-check-failures-128).
+The reporter must use plain scalar roles.
 Live owners require [cleanup on failed checks](#cleanup-on-failed-checks-125).
 
 Emit the checked operation even when your producer knows an input is
@@ -1067,6 +1069,52 @@ can share a failure block. The reporter still receives each check's own
 reason and literal site. The debug entry point keeps separate machine
 locations so the debugger can identify the failing expression. Supply
 a source map when those instruction addresses matter.
+
+## Returning check failures (1.28)
+
+Use `ARM_GUARD_STATUS_HEADER(definitions, imports)` to let a caller
+handle the first failed check. For a custom header use minor 28 or
+later with `ARM_FEATURE_GUARD_STATUS` (134217728), `ARM_FEATURE_CHECKED`
+and `ARM_FEATURE_PAIRS`. This extension cannot be combined with
+`ARM_FEATURE_HANDLES`.
+
+Set the reporter operand of `ARM_CHECKED` to `ARM_GUARD_STATUS` (−2).
+The enclosing definition must return `ARM_PAIR(ARM_I64, ARM_I64)`.
+On failure it immediately returns the literal site in the first field
+and the nonzero reason in the second. No reporter or trap runs for that
+check. Prior effects remain visible. On success the checked operation
+produces its usual scalar value and execution continues. Construct
+`(value, 0)` explicitly at each successful return.
+
+For example, this wrapper implements
+`struct status { int64_t value_or_site, reason; };` as its C result.
+With inputs `INT64_MAX` and `1` it returns `{77, 1}`. With inputs `4`
+and `5` it returns `{9, 0}`.
+
+```c
+int64_t words[] = {
+    ARM_GUARD_STATUS_HEADER(1, 0),
+    ARM_PAIR(ARM_I64, ARM_I64), 2, ARM_I64, ARM_I64,
+    1, 3,
+    ARM_CHECKED, ARM_ADD, 0, 1, 77, ARM_GUARD_STATUS,
+    ARM_CONST, ARM_I64, 0,
+    ARM_MAKE_PAIR, 2, 3,
+    ARM_RETURN, 4
+};
+```
+
+The [ordinary reason codes](#checked-arithmetic-111) apply, including
+overflow (1), division or remainder by zero (2) and invalid shift counts
+(4). Add the existing feature bits for [powers](#integer-powers-112),
+[bounds](#bounds-checks-113) or [other integer widths](#checked-integer-widths-118).
+A negative exponent returns reason 3, a product overflow reason 1 and
+a failed bounds check reason 5. Site and reason always occupy I64 fields.
+
+The mode is local to each check. A reporter index still calls the import
+and `-1` still traps directly, even in a function with status returns.
+A caller of a status-returning function must inspect the second field
+before interpreting the first. The source map has no trap or call site
+for a check that returns its failure directly.
 
 ## Integer powers (1.12)
 
