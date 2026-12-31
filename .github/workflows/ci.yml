@@ -24,6 +24,9 @@ jobs:
       - run: scripts/check-precision.sh
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/bench-precision.py --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-coff.sh --adapter
         env:
           COIL_STDLIB: .tools/stdlib/src
@@ -60,6 +63,9 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+      - run: scripts/check-narrow-fields.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-image.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src

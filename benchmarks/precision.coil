@@ -1,0 +1,140 @@
+// Invoke once per workload and mode. Reuse the original graph inputs across
+// iterations and start with a fresh module for every definition batch.
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::scalarize::promote_graph_slots;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use clock::mono_nanos;
+use conv::parse_int;
+use env::args;
+use io::file::read_text;
+use io::file::write_bytes;
+use io::sync::println;
+use precision::{pressure, carried, fields, specialize};
+use text::{Searchable, Text};
+
+class Input {
+    pub name: string,
+    pub caller: Graph,
+    pub callee: Option<Graph>,
+    pub pointer: string,
+    pub variant: string,
+    pub reset: bool,
+}
+
+fn workload(string name, string mode) -> Result<Input, string> {
+    let symbol = mode + "_" + name;
+    if name == "call1" || name == "call8" {
+        let pairs = if name == "call1" {
+            1
+        } else {
+            8
+        };
+        let (callee, caller) = fields(pairs);
+        return Ok(
+            new Input(
+                symbol,
+                caller,
+                Some(callee),
+                "read_pairs" + pairs.show(),
+                "read_fields" + pairs.show(),
+                false,
+            ),
+        );
+    }
+    if name == "carried" {
+        return Ok(new Input(symbol, carried(), None, "", "", false));
+    }
+    if name == "single" || name == "wide" {
+        return Ok(new Input(symbol, pressure(name == "wide"), None, "", "", true));
+    }
+    raise "expected single, wide, carried, call1 or call8";
+}
+
+fn define(Emitter m, Input input, bool ssa) -> Result<int, Error> {
+    if input.reset {
+        let _ = m.declare("reset_pairs", [Width::I64, Width::F32], Width::F32)?;
+    }
+    let elapsed = 0;
+    let caller = input.caller;
+    if let Some(callee) = input.callee {
+        // Keep the public pointer ABI in both modes. The cost of the extra
+        // scalar entry belongs to the specialized version.
+        let _ = m.graph(input.pointer, callee)?;
+        if ssa {
+            let start = mono_nanos();
+            let (body, compact) = specialize(input.pointer, input.variant, callee, caller)?;
+            elapsed = mono_nanos() - start;
+            let _ = m.graph(input.variant, body)?;
+            caller = compact;
+        }
+    } else if ssa {
+        let start = mono_nanos();
+        caller = transform_graph(caller, promote_graph_slots)?;
+        elapsed = mono_nanos() - start;
+    }
+    let _ = m.graph(input.name, caller)?;
+    return Ok(elapsed);
+}
+
+fn peak_kib() -> Result<int, string> {
+    for line in read_text("/proc/self/status").unwrap_or("").split("\n") {
+        if line.starts_with("VmHWM:") {
+            let value = line.slice(6, line.len()).unwrap_or("").trim();
+            return parse_int(value.split(" ")[0]);
+        }
+    }
+    raise "expected VmHWM from Linux /proc/self/status";
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 5 && argv.len() != 6 {
+        raise "expected CASE MODE COUNT OUTPUT [ARCH]";
+    }
+    let mode = argv[2];
+    let count = parse_int(argv[3])?;
+    if (mode != "stack" && mode != "ssa") || count < 1 {
+        raise "expected stack or ssa and a positive iteration count";
+    }
+    let arch = if argv.len() == 6 {
+        argv[5]
+    } else {
+        "x86_64"
+    };
+    let input = workload(argv[1], mode)?;
+    let total = 0;
+    let transforms = 0;
+    let reference: Vec<byte> = Vec::new();
+    for i in 0..count {
+        let m = open_target(arch, true)?;
+        let start = mono_nanos();
+        let elapsed = match define(m, input, mode == "ssa") {
+            Ok(ns) => ns,
+            Err(_) => {
+                raise "precision definition failed";
+            },
+        };
+        total += mono_nanos() - start;
+        transforms += elapsed;
+        let bytes = match m.finish() {
+            Ok(object) => object,
+            Err(_) => {
+                raise "precision object emission failed";
+            },
+        };
+        if i == 0 {
+            reference = bytes;
+        } else if bytes != reference {
+            raise "inconsistent precision output";
+        }
+        if i == count - 1 && write_bytes(argv[4], bytes).is_err() {
+            raise "cannot write object";
+        }
+    }
+    let peak = peak_kib()?;
+    let _ = println(total.show() + " " + transforms.show() + " " + peak.show());
+}

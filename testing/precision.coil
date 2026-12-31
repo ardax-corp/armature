@@ -106,12 +106,11 @@ fn carried() -> Graph {
 
 // Keep the public pointer entry as well as a variant using separate
 // integer and float arguments. Eight pairs exceed register capacity.
-fn field_example(Emitter m, int pairs) -> Result<int, Error> {
+fn fields(int pairs) -> (Graph, Graph) {
     let i = Width::I32;
     let s = Width::F32;
     let p = Width::I64;
     let name = "read_pairs" + pairs.show();
-    let variant = "read_fields" + pairs.show();
     let body = Block::new([s, p, s]);
     let caller = Block::new([s, p, s]);
     let slot = caller.push(Node::StackSlot(pairs * 8));
@@ -136,16 +135,31 @@ fn field_example(Emitter m, int pairs) -> Result<int, Error> {
     }
     body.exit = Exit::Return(body.push(Node::Float(FloatOp::Add, sum, 2)));
     caller.exit = Exit::Return(caller.push(Node::Direct(name, [0, slot, 2], s)));
-    let callee = new Graph([body], s);
-    let g = new Graph([caller], s);
+    return (new Graph([body], s), new Graph([caller], s));
+}
+
+// The benchmark times both the creation of a specialized entry and the
+// replacement of the caller's private pair storage.
+fn specialize(string name, string variant, Graph callee, Graph g) -> Result<(Graph, Graph), Error> {
     let plan = FieldCall::new(name, callee, 1, variant)?;
     let (expanded, count) = plan.rewrite(g)?;
     let compact = transform_graph(expanded, promote_graph_slots)?;
-    if count != 1 || compact.blocks[0].nodes.len() != 2 * pairs + 1 {
+    if count != 1 {
+        raise Error::BadBody;
+    }
+    return Ok((plan.body(), compact));
+}
+
+fn field_example(Emitter m, int pairs) -> Result<int, Error> {
+    let (callee, g) = fields(pairs);
+    let name = "read_pairs" + pairs.show();
+    let variant = "read_fields" + pairs.show();
+    let (body, compact) = specialize(name, variant, callee, g)?;
+    if compact.blocks[0].nodes.len() != 2 * pairs + 1 {
         raise Error::BadBody;
     }
     let _ = m.graph(name, callee)?;
-    let _ = m.graph(variant, plan.body())?;
+    let _ = m.graph(variant, body)?;
     let _ = m.graph("stack_call" + pairs.show(), g)?;
     return m.graph("ssa_call" + pairs.show(), compact);
 }

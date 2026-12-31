@@ -715,7 +715,7 @@ fn main() {
 
 The pass tracks up to 16 distinct fields per `StackSlot` or `AlignedSlot`.
 Each field needs a store before its first load. Reads must match the
-stored width and offset exactly. A store result still denotes the
+stored memory width and offset exactly. A store result still denotes the
 original input. Calls may occur between stores and loads if the slot
 address stays private. The allocator can spill the surviving values.
 Measure call-heavy code before enabling this pass by default.
@@ -760,9 +760,25 @@ If the graph has unreachable blocks, the pass only promotes block-local
 slots. Remove unreachable blocks first to enable cross-block promotion.
 Slots allocated outside the entry block must stay local to be promoted.
 
-The entire slot stays in memory if fields overlap, an access is narrow
-or outside the slot, or the address escapes. Examples include pointer
-arithmetic, storing the pointer, passing it to a call or vector kernel,
+### Byte and halfword fields
+
+Use `StoreNarrow` or `StoreNarrowAt` for a one-byte tag or two-byte
+counter. Read the same field with `LoadNarrow` or `LoadNarrowAt` of the
+same size. Each load selects signed or unsigned extension and an I32
+or I64 result independently. Stores still return the full input. For
+example, storing 384 into a byte returns 384. A later unsigned read
+returns 128 and a signed read returns −128. Only the low stored bits
+matter when a loop updates a field using a different integer width.
+
+[The mixed record example](../testing/narrow_fields.coil) carries a tag,
+a counter and an F32 value through a call and a conditional update.
+Run `scripts/check-narrow-fields.sh --cross` on Linux x86-64 with Clang,
+LLD and QEMU to compare both forms on three Linux targets.
+
+The entire slot stays in memory if fields overlap, an access falls
+outside the slot, or the address escapes. Reading a narrow field at a
+different memory size or as a Bool counts as an overlap. The address escapes
+through pointer arithmetic, storing the pointer, passing it to a call or vector kernel,
 and passing the same address twice on one edge. Other slots remain
 independent. The pass preserves explicit precision changes and leaves
 lifetime management to the producer.

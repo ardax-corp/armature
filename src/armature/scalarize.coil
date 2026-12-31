@@ -7,6 +7,11 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::narrow_bytes;
 use armature::ir::Function;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::Node;
@@ -20,6 +25,9 @@ use armature::passes::remap_node;
 
 class Slot {
     pub bytes: int,
+    // (field key, value ID). Verified byte offsets fit 31 bits, leaving
+    // room for two tag bits without enlarging the ordinary field table.
+    // The tag is zero for typed storage or the narrow access size in bytes.
     pub fields: Vec<(int, int)>,
 }
 
@@ -39,30 +47,39 @@ impl Plan {
         }
     }
 
-    fn access(int id, int base, int offset, int source) {
+    fn access(int id, int base, int offset, int source, int narrow) {
         self.escape(source);
         let slot = self.index[base];
         if slot < 0 {
             return;
         }
         let w = self.widths[id];
-        let size = width_bytes(w);
+        let size = if narrow == 0 {
+            width_bytes(w)
+        } else {
+            narrow
+        };
         if offset < 0 || offset + size > self.slots[slot].bytes {
             self.escape(base);
             return;
         }
+        let key = (offset << 2) | narrow;
         for i in 0..self.slots[slot].fields.len() {
-            let (start, value) = self.slots[slot].fields[i];
-            let stored = self.widths[value];
-            if start == offset && stored == w {
+            let (prior, value) = self.slots[slot].fields[i];
+            if prior == key && (narrow != 0 || self.widths[value] == w) {
                 if source >= 0 {
-                    self.slots[slot].fields[i] = (offset, source);
+                    self.slots[slot].fields[i] = (key, source);
                     value = source;
                 }
                 self.replacement[id] = value;
                 return;
             }
-            if offset < start + width_bytes(stored) && start < offset + size {
+            let start = prior >> 2;
+            let bytes = prior & 3;
+            if bytes == 0 {
+                bytes = width_bytes(self.widths[value]);
+            }
+            if offset < start + bytes && start < offset + size {
                 self.escape(base);
                 return;
             }
@@ -72,7 +89,7 @@ impl Plan {
             self.escape(base);
             return;
         }
-        self.slots[slot].fields.push((offset, source));
+        self.slots[slot].fields.push((key, source));
         self.replacement[id] = source;
     }
 
@@ -92,10 +109,20 @@ impl Plan {
             return;
         }
         match node {
-            Node::Load(_, p) => self.access(id, p, 0, -1),
-            Node::LoadAt(_, p, off) => self.access(id, p, off, -1),
-            Node::Store(p, v) => self.access(id, p, 0, v),
-            Node::StoreAt(p, off, v) => self.access(id, p, off, v),
+            Node::Load(_, p) => self.access(id, p, 0, -1, 0),
+            Node::LoadAt(_, p, off) => self.access(id, p, off, -1, 0),
+            Node::Store(p, v) => self.access(id, p, 0, v, 0),
+            Node::StoreAt(p, off, v) => self.access(id, p, off, v, 0),
+            Node::LoadNarrow(n, _, _, p) => self.access(id, p, 0, -1, narrow_bytes(n)),
+            Node::LoadNarrowAt(
+                n,
+                _,
+                _,
+                p,
+                off,
+            ) => self.access(id, p, off, -1, narrow_bytes(n)),
+            Node::StoreNarrow(n, p, v) => self.access(id, p, 0, v, narrow_bytes(n)),
+            Node::StoreNarrowAt(n, p, off, v) => self.access(id, p, off, v, narrow_bytes(n)),
             default => {
                 let (a, b) = operands(node);
                 self.escape(a);
@@ -144,21 +171,57 @@ impl Plan {
         }
     }
 
-    pub fn edge(Edge edge, Vec<int> ids) -> Edge {
+    pub fn edge(Edge edge, Vec<int> ids, Block out) -> Edge {
         let args: Vec<int> = Vec::with_capacity(edge.args.len());
         for v in edge.args {
             let slot = self.index[v];
             if slot < 0 {
                 args.push(ids[v]);
             } else {
-                for field in self.slots[slot].fields {
-                    let (_, value) = field;
-                    args.push(ids[value]);
+                let first = self.replacement[v];
+                for j in 0..self.slots[slot].fields.len() {
+                    let (key, value) = self.slots[slot].fields[j];
+                    let arg = ids[value];
+                    // Every incoming parameter uses the width of the entry
+                    // store. Later stores may change only the carrier width.
+                    if (key & 3) != 0 && first >= 0 && self.widths[value] != self.widths[first + j] {
+                        arg = resize(out, arg, self.widths[value], self.widths[first + j]);
+                        // All local uses have been rebuilt. Reuse this
+                        // field's virtual input ID for the other edge.
+                        ids[first + j] = arg;
+                        self.slots[slot].fields[j] = (key, first + j);
+                    }
+                    args.push(arg);
                 }
             }
         }
         return new Edge(edge.target, args);
     }
+}
+
+// Preserve the low bits without attributing signedness to the store.
+fn resize(Block out, int value, Width from, Width to) -> int {
+    if from == to {
+        return value;
+    }
+    let op = if to == Width::I32 {
+        Conversion::Truncate
+    } else {
+        Conversion::ZeroExtend
+    };
+    return out.push(Node::Convert(op, value));
+}
+
+fn load_bits(Block out, int value, Width from, Narrow size, Extension mode, Width to) -> int {
+    let bits = narrow_bytes(size) * 8;
+    let v = resize(out, value, from, to);
+    if mode == Extension::Unsigned {
+        let mask = out.push(Node::Const(to, (1 << bits) - 1));
+        return out.push(Node::Apply(Binary::And, v, mask));
+    }
+    let count = out.push(Node::Const(to, width_bytes(to) * 8 - bits));
+    let high = out.push(Node::Apply(Binary::Shl, v, count));
+    return out.push(Node::Apply(Binary::ShrS, high, count));
 }
 
 fn rebuild(Block b, Plan plan) -> Option<Block> {
@@ -210,18 +273,53 @@ fn rebuild(Block b, Plan plan) -> Option<Block> {
                 Node::LoadAt(_, p, _) => p,
                 Node::Store(p, _) => p,
                 Node::StoreAt(p, _, _) => p,
+                Node::LoadNarrow(_, _, _, p) => p,
+                Node::LoadNarrowAt(
+                    _,
+                    _,
+                    _,
+                    p,
+                    _,
+                ) => p,
+                Node::StoreNarrow(_, p, _) => p,
+                Node::StoreNarrowAt(_, p, _, _) => p,
                 default => -1,
             };
             if base >= 0 && plan.index[base] >= 0 {
-                ids[id] = ids[plan.replacement[id]];
+                let source = plan.replacement[id];
+                let value = ids[source];
+                // Narrow stores return the complete operand. Only a load
+                // observes truncation and applies its own extension mode.
+                ids[id] = match node {
+                    Node::LoadNarrow(n, ext, w, _) => load_bits(
+                        out,
+                        value,
+                        plan.widths[source],
+                        n,
+                        ext,
+                        w,
+                    ),
+                    Node::LoadNarrowAt(
+                        n,
+                        ext,
+                        w,
+                        _,
+                        _,
+                    ) => load_bits(out, value, plan.widths[source], n, ext, w),
+                    default => value,
+                };
                 continue;
             }
         }
         ids[id] = out.push(remap_node(node, ids));
     }
     out.exit = match b.exit {
-        Exit::Jump(e) => Exit::Jump(plan.edge(e, ids)),
-        Exit::Branch(c, y, n) => Exit::Branch(ids[c], plan.edge(y, ids), plan.edge(n, ids)),
+        Exit::Jump(e) => Exit::Jump(plan.edge(e, ids, out)),
+        Exit::Branch(c, y, n) => Exit::Branch(
+            ids[c],
+            plan.edge(y, ids, out),
+            plan.edge(n, ids, out),
+        ),
         default => remap_exit(b.exit, ids),
     };
     return Some(out);
@@ -353,8 +451,8 @@ impl Origins {
             plan.replacement[id] = plan.widths.len();
             let fields: Vec<(int, int)> = Vec::new();
             for pair in initial.fields {
-                let (offset, value) = pair;
-                fields.push((offset, plan.widths.len()));
+                let (key, value) = pair;
+                fields.push((key, plan.widths.len()));
                 plan.widths.push(self.entry.widths[value]);
             }
             plan.index[id] = plan.slots.len();

@@ -1,0 +1,71 @@
+use armature::ir::Error;
+
+// A small tagged record, observed after a call and a conditional overwrite.
+// Its two integer fields have different memory and SSA widths.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Node;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::ir::Width;
+use armature::ir::local_slot;
+use armature::scalarize::promote_graph_slots;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn sample() -> Graph {
+    let w = Width::I64;
+    let i = Width::I32;
+    let s = Width::F32;
+    let start = Block::new([w, i, s, i]);
+    let p = start.push(Node::StackSlot(8));
+    let original = start.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+    let other = start.push(Node::StoreNarrowAt(Narrow::Half, p, 2, 1));
+    let _ = start.push(Node::StoreAt(p, 4, 2));
+    // The store result includes the high bits which the slot discards.
+    let check = start.push(Node::Direct("observe", [original, other], i));
+    start.exit = Exit::Branch(3, new Edge(1, [p, check]), new Edge(2, [p, check]));
+    let update = Block::new([w, i]);
+    let tag = update.push(Node::Const(i, 0x123480));
+    let half = update.push(Node::Const(w, 0x1248001));
+    let _ = update.push(Node::StoreNarrow(Narrow::Byte, 0, tag));
+    let _ = update.push(Node::StoreNarrowAt(Narrow::Half, 0, 2, half));
+    update.exit = Exit::Jump(new Edge(2, [0, 1]));
+    let end = Block::new([w, i]);
+    let a = end.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, i, 0));
+    let b = end.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, 0, 0));
+    let c = end.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, 2));
+    let d = end.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, i, 0, 2));
+    let v = end.push(Node::LoadAt(s, 0, 4));
+    end.exit = Exit::Return(end.push(Node::Direct("inspect_fields", [1, a, b, c, d, v], i)));
+    return new Graph([start, update, end], i);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let g = sample();
+    let promoted = transform_graph(g, promote_graph_slots)?;
+    for block in promoted.blocks {
+        for node in block.nodes {
+            if local_slot(node).is_some() {
+                raise Error::Unsupported("record remained in memory");
+            }
+        }
+    }
+    let _ = m.graph("stack_fields", g)?;
+    let _ = m.graph("ssa_fields", promoted)?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

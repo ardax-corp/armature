@@ -1,0 +1,144 @@
+use armature::fold::fold_constants;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Function;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::scalarize::promote_graph_slots;
+use armature::scalarize::promote_slots;
+use tests::assert;
+
+test("byte and halfword loads observe just the low bits in either register width") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let params: Vec<Width> = Vec::new();
+    for source in [w, i] {
+        for dest in [w, i] {
+            for size in [Narrow::Byte, Narrow::Half] {
+                for mode in [Extension::Signed, Extension::Unsigned] {
+                    let f = Function::new(params, dest);
+                    let p = f.push(Node::StackSlot(2));
+                    let x = f.push(Node::Const(source, -32639)); // low half 0x8081
+                    let s = f.push(Node::StoreNarrow(size, p, x));
+                    f.output = f.push(Node::LoadNarrow(size, mode, dest, p));
+                    let optimized = transform(f, promote_slots)?;
+                    let folded = transform(optimized, fold_constants)?;
+                    let expected = if size == Narrow::Byte {
+                        129
+                    } else {
+                        32897
+                    };
+                    if mode == Extension::Signed {
+                        expected = if size == Narrow::Byte {
+                            -127
+                        } else {
+                            -32639
+                        };
+                    }
+                    assert!(folded.nodes[folded.output] == Node::Const(dest, expected));
+                    let stored = new Function(params, source, f.nodes, s);
+                    let full = transform(stored, promote_slots)?;
+                    assert!(full.output == 0 && full.nodes[0] == Node::Const(source, -32639));
+                }
+            }
+        }
+    }
+}
+
+test("independent fields share a slot and keep both store results at their original widths") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let f = Function::new([w, i], w);
+    let p = f.push(Node::AlignedSlot(8, 8));
+    let a = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 1, 0));
+    let b = f.push(Node::StoreNarrowAt(Narrow::Half, p, 2, 1));
+    let c = f.push(Node::StoreAt(p, 4, 1));
+    let before = f.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, i, p, 1));
+    let d = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 1, 1));
+    let after = f.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, p, 1));
+    let half = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, w, p, 2));
+    let word = f.push(Node::LoadAt(i, p, 4));
+    f.output = f.push(Node::Direct("observe", [a, b, c, d, before, after, half, word], w));
+    let out = transform(f, promote_slots)?;
+    assert!(out.nodes[0] == Node::Convert(Conversion::Truncate, 0));
+    if let Node::Direct(_, args, _) = out.nodes[out.nodes.len() - 1] {
+        assert!(args[0] == 0 && args[1] == 1 && args[2] == 1 && args[3] == 1 && args[7] == 1);
+        assert!(args[4] < args[5] && args[5] < args[6]);
+    } else {
+        assert!(false);
+    }
+}
+
+test("incompatible layouts, out of bounds accesses, escapes and reads before stores are retained") {
+    let w = Width::I64;
+    let f = Function::new([w, Width::Bool], w);
+    let p = f.push(Node::StackSlot(4));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Half, p, 1, 0));
+    f.output = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, p, 1));
+    for bad in [
+        Node::StoreNarrowAt(Narrow::Byte, p, 1, 0),
+        Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, p, 2),
+        Node::StoreNarrow(Narrow::Half, p, 0),
+        Node::StoreNarrowAt(Narrow::Half, p, 3, 0),
+        Node::StoreNarrowAt(Narrow::Byte, p, -1, 0),
+        Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, p),
+        Node::StoreAt(p, 2, 1),
+        Node::Load(Width::I32, p),
+        Node::StoreNarrow(Narrow::Byte, 0, p),
+        Node::StoreNarrow(Narrow::Byte, p, p),
+        Node::Direct("escape", [p], w),
+    ] {
+        let copy = f;
+        let _ = copy.push(bad);
+        let result = transform(copy, promote_slots)?;
+        assert!(result.nodes == copy.nodes && result.output == copy.output);
+    }
+    let g = Function::new([w, Width::Bool], w);
+    let q = g.push(Node::StackSlot(1));
+    let _ = g.push(Node::Store(q, 1));
+    g.output = g.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, q));
+    assert!((transform(g, promote_slots)?).nodes == g.nodes);
+}
+
+test("joins and loop backedges carry each field in its entry width after different-width stores") {
+    let w = Width::I64;
+    let i = Width::I32;
+    let entry = Block::new([i, w]);
+    let p = entry.push(Node::StackSlot(3));
+    let _ = entry.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+    let _ = entry.push(Node::StoreNarrowAt(Narrow::Half, p, 1, 1));
+    entry.exit = Exit::Branch(0, new Edge(1, [p, 0, 1]), new Edge(2, [p]));
+    let body = Block::new([w, i, w]);
+    let _ = body.push(Node::StoreNarrow(Narrow::Byte, 0, 2));
+    let _ = body.push(Node::StoreNarrowAt(Narrow::Half, 0, 1, 1));
+    body.exit = Exit::Branch(1, new Edge(1, [0, 1, 2]), new Edge(2, [0]));
+    let last = Block::new([w]);
+    let a = last.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, 0));
+    let b = last.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, i, 0, 1));
+    last.exit = Exit::Return(last.push(Node::Direct("use_fields", [a, b], w)));
+    let graph = new Graph([entry, body, last], w);
+    let out = transform_graph(graph, promote_graph_slots)?;
+    let params: Vec<Width> = [i, w];
+    assert!(out.blocks[0].nodes.len() == 0 && out.blocks[2].params == params);
+    let header = out.blocks[1];
+    assert!(header.params.len() == 4 && header.nodes.len() == 2);
+    if let Exit::Branch(_, yes, no) = header.exit {
+        assert!(yes.args[0] == 4 && yes.args[1] == 5);
+        assert!(no.args[0] == 4 && no.args[1] == 5);
+    } else {
+        assert!(false);
+    }
+    assert!(header.nodes[0] == Node::Convert(Conversion::Truncate, 3));
+    assert!(header.nodes[1] == Node::Convert(Conversion::ZeroExtend, 2));
+    let escape = last;
+    let _ = escape.push(Node::Direct("borrow", [0], w));
+    let kept = transform_graph(new Graph([entry, body, escape], w), promote_graph_slots)?;
+    assert!(kept.blocks[0].nodes == entry.nodes && kept.blocks[1].nodes == body.nodes);
+}
