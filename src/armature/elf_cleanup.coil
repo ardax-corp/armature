@@ -1,0 +1,107 @@
+// All three Linux ELF ABIs pass the exception pointer in the integer
+// result register (RAX, X0 or a0). The landing pad saves it before calling
+// the release function and passes it as the first argument to resume.
+use armature::Code;
+use armature::cfi::Cleanup;
+use armature::cfi::Trace;
+use armature::elf::Module;
+use armature::ir::Error;
+use armature::machine::Machine;
+
+use armature::a64::machine as arm_machine;
+use armature::a64::direct_call as arm_call;
+use armature::rv64::machine as rv_machine;
+use armature::rv64::direct_call as rv_call;
+use armature::x64::machine as x_machine;
+use armature::x64::direct_call as x_call;
+use armature::elf_unwind::arm_setup;
+use armature::elf_unwind::arm_leave;
+use armature::elf_unwind::rv_setup;
+use armature::elf_unwind::rv_leave;
+use armature::x64_unwind::setup as x_setup;
+use armature::x64_unwind::finish_frame as x_leave;
+
+/// Define I64 name(I64 owner, I64 value) in an unwind-enabled ELF module.
+/// The caller retains ownership on normal return. If callee unwinds,
+/// release(owner) runs exactly once before unwinding resumes. The release
+/// function must return normally.
+fn borrowed_call(Module module, string name, string callee, string release) -> Result<int, Error> {
+    return match module.cleanup_machine() {
+        62 => emit_borrowed(module, name, callee, release, x_machine(), x_setup, x_leave, x_call),
+        183 => emit_borrowed(
+            module,
+            name,
+            callee,
+            release,
+            arm_machine(),
+            arm_setup,
+            arm_leave,
+            arm_call,
+        ),
+        243 => emit_borrowed(
+            module,
+            name,
+            callee,
+            release,
+            rv_machine(),
+            rv_setup,
+            rv_leave,
+            rv_call,
+        ),
+        default => Err(Error::Unsupported("borrowed call requires an ELF cleanup target")),
+    };
+}
+
+fn emit_borrowed(
+    Module module,
+    string name,
+    string callee,
+    string release,
+    Machine target,
+    fn(Trace, Code) -> unit setup,
+    fn(Trace, Code) -> unit leave,
+    fn(Code, Machine, string) -> unit call,
+) -> Result<int, Error> {
+    let trace = match module.frame_trace() {
+        Some(t) => t,
+        None => {
+            raise Error::Unsupported("borrowed call requires unwind tables");
+        },
+    };
+    let arg = target.abi.args[0];
+    let code = Code::reserve(96);
+    trace.begin();
+    setup(trace, code);
+    // The fixed frame pointer keeps the CFA stable while we reserve
+    // two words for the owner and exception. Preserve both arguments.
+    target.frame(code, 16, true);
+    target.stack(code, arg, 0, true);
+    let start = code.offset();
+    call(code, target, callee);
+    let end = code.offset();
+
+    // Normal return leaves the callee's result untouched. Restore the
+    // active frame rules at the landing pad after the epilogue.
+    trace.advance(end);
+    trace.rules.emit(0x0a); // DW_CFA_remember_state
+    if target.abi.link < 0 {
+        // System V x86-64: MOV RSP, RBP restores the stack in three bytes
+        // and keeps this wrapper within three 16-byte alignment units.
+        code.x86_rr(0x89, 5, 4, true);
+    } else {
+        target.frame(code, 16, false);
+    }
+    leave(trace, code);
+    target.ret(code);
+    let landing = code.offset();
+    trace.advance(landing);
+    trace.rules.emit(0x0b); // DW_CFA_restore_state
+
+    target.stack(code, target.abi.result, 1, true);
+    target.stack(code, arg, 0, false);
+    call(code, target, release);
+    target.stack(code, arg, 1, false);
+    call(code, target, "_Unwind_Resume");
+    target.trap(code);
+    return module.define_cleanup(name, code.artifact(), [new Cleanup(start, end, landing)]);
+}

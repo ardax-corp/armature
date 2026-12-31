@@ -1,60 +1,11 @@
-// Linux x86-64 System V wrappers for calls with a live owner.
-use armature::Code;
-use armature::RelocKind;
-use armature::cfi::Cleanup;
 use armature::elf::Module;
+use armature::elf_cleanup::borrowed_call as emit;
 use armature::ir::Error;
-use armature::x64::address;
-use armature::x64::frame_change;
-use armature::x64::trap;
-use armature::x64_unwind::setup;
-use armature::x64_unwind::finish_frame;
 
-fn call(Code code, string symbol) {
-    code.emit(0xe8);
-    code.relocate(RelocKind::X86Call32, symbol, -4);
-    code.word(0);
-}
-
-/// Define I64 name(I64 owner, I64 value) in an unwind-enabled ELF module.
-/// The caller retains ownership on normal return. If callee unwinds,
-/// release(owner) runs exactly once before unwinding resumes. The release
-/// function must return normally.
+/// Like elf_cleanup::borrowed_call, restricted to x86-64 System V modules.
 fn borrowed_call(Module module, string name, string callee, string release) -> Result<int, Error> {
-    let trace = match module.frame_trace() {
-        Some(t) => t,
-        None => {
-            raise Error::Unsupported("borrowed call requires unwind tables");
-        },
-    };
-    let code = Code::reserve(48);
-    trace.begin();
-    setup(trace, code);
-    // RBP is stable through both paths. Reserve two words, preserving
-    // call alignment and leaving the incoming RDI and RSI untouched.
-    frame_change(code, 16, true);
-    address(code, 0x89, true, 5, 7, -1, -8); // [rbp - 8] = owner
-    let start = code.offset();
-    call(code, callee);
-    let end = code.offset();
-
-    // Normal return leaves the callee's result in RAX.
-    trace.advance(end);
-    trace.rules.emit(0x0a); // DW_CFA_remember_state
-    frame_change(code, 16, false);
-    finish_frame(trace, code);
-    code.emit(0xc3);
-    let landing = code.offset();
-    trace.advance(landing);
-    trace.rules.emit(0x0b); // DW_CFA_restore_state
-
-    // The unwinder enters with the exception in RAX. Save it across
-    // release, which can freely clobber all caller-saved registers.
-    address(code, 0x89, true, 5, 0, -1, -16); // [rbp - 16] = exception
-    address(code, 0x8b, true, 5, 7, -1, -8); // rdi = owner
-    call(code, release);
-    address(code, 0x8b, true, 5, 7, -1, -16); // rdi = exception
-    call(code, "_Unwind_Resume");
-    trap(code);
-    return module.define_cleanup(name, code.artifact(), [new Cleanup(start, end, landing)]);
+    if module.cleanup_machine() != 62 {
+        raise Error::Unsupported("expected x86-64 System V cleanup target");
+    }
+    return emit(module, name, callee, release);
 }

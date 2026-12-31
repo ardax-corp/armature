@@ -1,3 +1,5 @@
+use armature::builtins::Native;
+use armature::elf_unwind::target;
 use armature::cfi::Cleanup;
 use armature::cfi::valid_cleanups;
 use armature::x64_unwind::table;
@@ -73,4 +75,20 @@ test("call-site byte length uses ULEB128 beyond one byte") {
     f.commit_cleanup(1, 33, regions);
     let bytes = f.tables.finish();
     assert!(bytes.len() == 133 && bytes[3] == 128 && bytes[4] == 1);
+}
+
+test("cleanup and ordinary frames use the same target entry rules") {
+    for pair in [(Native::SystemV64, 16), (Native::Aapcs64, 30), (Native::Lp64d, 1)] {
+        let (cpu, ra) = pair;
+        let (_, f) = target(cpu);
+        let start = f.data.offset();
+        f.commit_cleanup(0, 20, [new Cleanup(4, 8, 12)]);
+        let bytes = f.data.finish();
+        assert!(bytes[14] as int == ra && bytes[start + 16] as int == ra);
+        assert!(f.personality == start + 19 && bytes[start + 18] == 0x9b);
+        assert!(bytes[start + 23] == 0x1b && bytes[start + 24] == 0x1b);
+        for i in 0..7 {
+            assert!(bytes[17 + i] == bytes[start + 25 + i]);
+        }
+    }
 }

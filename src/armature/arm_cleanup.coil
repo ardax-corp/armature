@@ -1,0 +1,11 @@
+use armature::elf::Module;
+use armature::elf_cleanup::borrowed_call as emit;
+use armature::ir::Error;
+
+/// Like elf_cleanup::borrowed_call, restricted to AArch64 AAPCS64 modules.
+fn borrowed_call(Module module, string name, string callee, string release) -> Result<int, Error> {
+    if module.cleanup_machine() != 183 {
+        raise Error::Unsupported("expected AArch64 AAPCS64 cleanup target");
+    }
+    return emit(module, name, callee, release);
+}

@@ -373,8 +373,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    source stepping and backtraces across generated and C frames.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets and the Windows test uses RtlVirtualUnwind.
-   [Linux x86-64 landing pads](docs/modules.md#release-a-resource-during-linux-x86-64-unwinding)
-   release explicit owners and resume system exceptions. Extend cleanup
+   [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
+   release explicit owners and resume system exceptions on x86-64,
+   AArch64 and RV64. Extend cleanup
    to graph calls and the other target ABIs. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.

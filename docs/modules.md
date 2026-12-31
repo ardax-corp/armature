@@ -602,16 +602,22 @@ the branch and loop paths. On x86-64, add
 `--cross` with QEMU user mode and AArch64 and RISC-V Linux GCC cross
 toolchains (including static libc) to run both guest stack walks.
 
-## Release a resource during Linux x86-64 unwinding
+## Release a resource during Linux unwinding
 
-Use `armature::x64_cleanup::borrowed_call` when a System V callback
-borrows an owner and may throw. It defines a wrapper in an
-`armature::elf::Module` created with `Module::unwind(Native::SystemV64)`.
+Use `armature::elf_cleanup::borrowed_call` when a callback borrows an
+owner and may throw. Create an unwind-enabled ELF module for the target
+ABI. The same wrapper API works during native and cross-compilation.
+
+| Linux target | Module constructor | Exception pointer on landing |
+| --- | --- | --- |
+| x86-64 | `Module::unwind(Native::SystemV64)` | RAX |
+| AArch64 | `Module::unwind(Native::Aapcs64)` | X0 |
+| RV64 | `Module::unwind(Native::Lp64d)` | a0 |
 
 ```coil
 use armature::builtins::Native;
 use armature::elf::Module;
-use armature::x64_cleanup::borrowed_call;
+use armature::elf_cleanup::borrowed_call;
 
 fn main() {
     let m = Module::unwind(Native::SystemV64);
@@ -620,7 +626,11 @@ fn main() {
 }
 ```
 
-Link the object using the C++ driver. Supply these functions with C linkage
+The wrapper uses the module’s target. If a caller requires a specific
+ABI, import `borrowed_call` from `armature::x64_cleanup`,
+`armature::arm_cleanup` or `armature::rv_cleanup` to reject a mismatch.
+
+Link the object using the target C++ driver. Supply these functions with C linkage
 and call the generated `guarded_read` from inside a C++ `try` block.
 
 ```cpp
@@ -642,6 +652,19 @@ Run `scripts/check-cleanup-unwind.sh` on Linux x86-64 to build the
 [example module](../examples/cleanup_unwind.coil) and its
 [C++ caller](../tests/cleanup_unwind.cpp). The tests exercise nested
 cleanup, catch and reuse with PIE, non-PIE and shared-library links.
+Add `--cross` to run statically linked AArch64 and RV64 binaries under
+QEMU. Install the GNU cross-C++ compilers, static runtime libraries
+and QEMU user mode. To emit an object on its own, run the following
+from the repository root, replacing `aarch64` with `riscv64` or
+`x86_64` as needed.
+
+```sh
+mkdir -p target
+coil package --fold-calls off --root src --root ../coil-stdlib/src \
+    examples/cleanup_unwind.coil -o target/emit-cleanup
+target/emit-cleanup aarch64 >target/cleanup-arm.o
+```
+
 Keep `.eh_frame` and `.gcc_except_table` when linking. Inspect the
 linked program with `readelf -wf`. Some versions of `readelf` cannot
 resolve the indirect personality reference in a relocatable object.
@@ -656,13 +679,17 @@ and trace together. Each `new Cleanup(start, end, landing)` from
 `[start, end)` and a landing pad offset, all relative to the function.
 Supply a nonempty list of ordered, disjoint intervals inside the body.
 Landing offsets must be nonzero, inside the body and outside all
-protected intervals. Several calls may share one pad.
+protected intervals. Several calls may share one pad. AArch64 and RV64
+require four-byte alignment for the start, end and landing offsets.
 
 The emitter is responsible for instruction boundaries, matching the
-stack state at each pad and preserving the exception pointer in RAX
-across cleanup before calling `_Unwind_Resume`. See the
-[wrapper implementation](../src/armature/x64_cleanup.coil). The ELF
+stack state at each pad and saving the exception pointer from the
+target register listed above across cleanup before calling `_Unwind_Resume`. See the
+[wrapper implementation](../src/armature/elf_cleanup.coil). The ELF
 writer uses `__gcc_personality_v0` with cleanup-only call sites.
+On x86-64 the reference uses the GOT. AArch64 and RV64 share one
+pointer per object in `.data.rel.ro`, so the loader can relocate the
+pointer without writing to `.eh_frame`.
 This API adds no catch clauses and does not infer live resources from
 ordinary graph calls. The typed Coil adapter still requires its
 [explicit failure hooks](coil.md#handle-a-failed-row-share).

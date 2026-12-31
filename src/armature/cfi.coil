@@ -56,6 +56,8 @@ class Frames {
     pub personality: int,
     pub handlers: Vec<(int, int)>,
     pub tables: Code,
+    ra: int,
+    initial: Vec<byte>,
 }
 
 shared class Trace {
@@ -74,21 +76,7 @@ impl Frames {
     /// The plain CIE starts at offset zero. The data alignment factor is -8.
     pub static fn new(int relocation, int ra, Vec<byte> initial) -> Frames {
         let out = Code::reserve(64);
-        out.word(0);
-        out.word(0); // CIE identifier
-        out.emit(1);
-        out.emit(0x7a); // zR
-        out.emit(0x52);
-        out.emit(0);
-        out.emit(1);
-        out.emit(0x78); // SLEB128(-8)
-        out.emit(ra);
-        out.emit(1);
-        out.emit(0x1b); // DW_EH_PE_pcrel | DW_EH_PE_sdata4
-        for b in initial {
-            out.emit(b as int);
-        }
-        pad(out, 0);
+        write_cie(out, ra, initial, false);
         return new Frames(
             out,
             Vec::new(),
@@ -97,6 +85,8 @@ impl Frames {
             0,
             Vec::new(),
             Code::reserve(0),
+            ra,
+            initial,
         );
     }
 }
@@ -135,26 +125,32 @@ impl Trace {
 // site to find the CIE for subsequent FDEs, even after plain definitions.
 const PERSONALITY_OFFSET = 19;
 
-fn cleanup_cie(Code out) {
+// Both CIEs describe the same incoming machine state. Only their
+// augmentations differ, including the encodings of the extra pointers.
+fn write_cie(Code out, int ra, Vec<byte> initial, bool cleanup) {
     let start = out.offset();
     out.word(0);
     out.word(0);
     out.emit(1);
-    out.emit(0x7a); // zPLR
-    out.emit(0x50);
-    out.emit(0x4c);
+    out.emit(0x7a); // zR or zPLR
+    if cleanup {
+        out.emit(0x50);
+        out.emit(0x4c);
+    }
     out.emit(0x52);
     out.emit(0);
     out.emit(1);
     out.emit(0x78); // data alignment -8
-    out.emit(16); // RIP
-    out.emit(7);
-    out.emit(0x9b); // indirect PC-relative sdata4
-    out.word(0); // __gcc_personality_v0@GOTPCREL
-    out.emit(0x1b); // direct PC-relative LSDA
+    out.emit(ra);
+    if cleanup {
+        out.emit(7);
+        out.emit(0x9b); // indirect PC-relative sdata4
+        out.word(0); // relocation to the personality pointer
+        out.emit(0x1b); // direct PC-relative LSDA
+    } else {
+        out.emit(1);
+    }
     out.emit(0x1b); // direct PC-relative initial PC
-    // Same entry rules as x64_unwind::table.
-    let initial: Vec<byte> = [0x0c, 7, 8, 0x90, 1, 0x08, 6];
     for b in initial {
         out.emit(b as int);
     }
@@ -194,11 +190,11 @@ impl Frames {
         self.record(id, size, 0);
     }
 
-    /// x86-64 System V only. The caller validates regions before committing.
+    /// The caller validates regions before committing.
     pub fn commit_cleanup(int id, int size, Vec<Cleanup> regions) {
         if self.personality == 0 {
             self.personality = self.data.offset() + PERSONALITY_OFFSET;
-            cleanup_cie(self.data);
+            write_cie(self.data, self.ra, self.initial, true);
         }
         self.record(id, size, self.personality - PERSONALITY_OFFSET);
         cleanup_table(self.tables, regions);

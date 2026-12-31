@@ -1,0 +1,11 @@
+use armature::elf::Module;
+use armature::elf_cleanup::borrowed_call as emit;
+use armature::ir::Error;
+
+/// Like elf_cleanup::borrowed_call, restricted to RV64 LP64D modules.
+fn borrowed_call(Module module, string name, string callee, string release) -> Result<int, Error> {
+    if module.cleanup_machine() != 243 {
+        raise Error::Unsupported("expected RV64 LP64D cleanup target");
+    }
+    return emit(module, name, callee, release);
+}

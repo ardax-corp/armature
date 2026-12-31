@@ -1,16 +1,30 @@
-use armature::builtins::Native;
+use armature::builtins::{Native, linux_target};
+use env::args;
 use armature::elf::Module;
 use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
-use armature::x64_cleanup::borrowed_call;
+use armature::elf_cleanup::borrowed_call;
 use io::stdout;
 use io::sync::write_all;
 
 fn main() {
-    let m = Module::unwind(Native::SystemV64);
+    let argv = args().unwrap_or(Vec::new());
+    let cpu = if argv.len() == 1 {
+        Native::SystemV64
+    } else if argv.len() == 2 {
+        match linux_target(argv[1]) {
+            Ok(target) => target,
+            Err(message) => {
+                raise Error::Unsupported(message);
+            },
+        }
+    } else {
+        raise Error::BadBody;
+    };
+    let m = Module::unwind(cpu);
     let _ = borrowed_call(m, "guarded_read", "read_row", "release_row")?;
     let _ = borrowed_call(m, "guarded_next", "guarded_read", "release_outer")?;
 

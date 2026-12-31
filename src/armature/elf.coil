@@ -299,6 +299,17 @@ impl Writer {
             local += 1;
             frame_count += 1 + handlers.len();
         }
+        // The fixed-width targets need a local cell for the indirect
+        // personality pointer. The linker can protect it with RELRO.
+        let cell = personality != 0 && machine != 62;
+        let cell_name = names.len();
+        let cell_symbol = local;
+        if cell {
+            for b in to_bytes(".data.rel.ro\0.rela.data.rel.ro\0") {
+                names.push(b);
+            }
+            local += 1;
+        }
         let first_anchor = local;
         local += anchors.len();
         let segment_names: Vec<int> = Vec::new();
@@ -381,6 +392,12 @@ impl Writer {
             sections = (sections + tables.len() + 7) & -8;
             num_sections += 1;
         }
+        let cell_start = sections;
+        let cell_index = num_sections;
+        if cell {
+            sections += 8 + 24;
+            num_sections += 2;
+        }
         let out = new Writer(Vec::with_capacity(sections + num_sections * 64));
         out.put(0x00010102464c457f, 8); // ELF64, little endian, current
         out.put(0, 8);
@@ -426,7 +443,9 @@ impl Writer {
             out.put(0, 4);
             out.put(3, 2); // STB_LOCAL | STT_SECTION
             out.put(
-                if index == table_symbol {
+                if index == cell_symbol {
+                    cell_index
+                } else if index == table_symbol {
                     table_index
                 } else if index == 1 {
                     1
@@ -526,8 +545,13 @@ impl Writer {
             let (id, site) = pair;
             if personality != 0 && personality < site {
                 out.put(personality, 8);
-                out.put(9, 4); // R_X86_64_GOTPCREL, indirect personality pointer
-                out.put(indices.get_or("__gcc_personality_v0", 0) + local, 4);
+                if cell {
+                    out.put(relocation, 4);
+                    out.put(cell_symbol, 4);
+                } else {
+                    out.put(9, 4); // R_X86_64_GOTPCREL
+                    out.put(indices.get_or("__gcc_personality_v0", 0) + local, 4);
+                }
                 out.put(0, 8);
                 personality = 0;
             }
@@ -583,9 +607,16 @@ impl Writer {
         }
         if tables.len() > 0 {
             out.append(tables);
-            while out.data.len() < sections {
+            while out.data.len() < cell_start {
                 out.data.push(0);
             }
+        }
+        if cell {
+            out.put(0, 8); // personality cell
+            out.put(0, 8); // r_offset
+            out.put(absolute64(machine), 4);
+            out.put(indices.get_or("__gcc_personality_v0", 0) + local, 4);
+            out.put(0, 8);
         }
         out.section(0, 0, 0, 0, 0, 0, 0, 0, 0);
         out.section(1, 1, 6, 64, text_size, 0, 0, 16, 0);
@@ -681,6 +712,10 @@ impl Writer {
         }
         if tables.len() > 0 {
             out.section(table_name, 1, 2, table_start, tables.len(), 0, 0, 1, 0);
+        }
+        if cell {
+            out.section(cell_name, 1, 3, cell_start, 8, 0, 0, 8, 0);
+            out.section(cell_name + 13, 4, 64, cell_start + 8, 24, 2, cell_index, 8, 24);
         }
         return out.data;
     }
@@ -881,7 +916,20 @@ impl Module {
         return Ok(self.record(id));
     }
 
-    /// Commit a traced x86-64 function with cleanup-only landing pads.
+    /// ELF e_machine for supported cleanup frames, or zero if unavailable.
+    pub fn cleanup_machine() -> int {
+        if let Some(frames) = self.frames {
+            let cpu = self.target.machine;
+            if (cpu == 62 && frames.relocation == 2) ||
+               (cpu == 183 && frames.relocation == 261) ||
+               (cpu == 243 && frames.relocation == 57) {
+                return cpu;
+            }
+        }
+        return 0;
+    }
+
+    /// Commit a traced Linux function with cleanup-only landing pads.
     /// Regions use function-relative byte offsets and exclusive ends.
     pub fn define_cleanup(
         string name,
@@ -889,13 +937,18 @@ impl Module {
         Vec<Cleanup> regions,
     ) -> Result<int, Error> {
         let size = output.bytes.len();
-        if self.target.machine != 62 || !valid_cleanups(regions, size) {
+        let cpu = self.cleanup_machine();
+        if cpu == 0 || !valid_cleanups(regions, size) {
             raise Error::BadBody;
         }
-        if let Some(frames) = self.frames {
-            if frames.relocation != 2 {
-                raise Error::BadRelocation;
+        if cpu != 62 {
+            for r in regions {
+                if ((r.start | r.end | r.landing) & 3) != 0 {
+                    raise Error::BadBody;
+                }
             }
+        }
+        if let Some(frames) = self.frames {
             let id = self.unit.define_with_dependency(name, output, "__gcc_personality_v0")?;
             self.frames = None;
             frames.commit_cleanup(id, size, regions);
