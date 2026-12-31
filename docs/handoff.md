@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.12 profile to compile a group of
+Use this experimental version 1.13 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -787,6 +787,38 @@ reason 1. Both failures use the same site, here 42. For example,
 `(-2) ** 63` succeeds and `2 ** 63` overflows. The loop needs no
 external math library. It skips unnecessary squares, so raising the
 minimum I64 to the first power succeeds.
+
+## Bounds checks (1.13)
+
+Use `ARM_BOUNDS_HEADER(definitions, imports)` to check a zero-based
+index against an exclusive length. The header includes scalar operations,
+fixed C calls, checked arithmetic and `ARM_FEATURE_BOUNDS` (mask 4096).
+For custom headers the bounds bit requires `ARM_FEATURE_CHECKED` and
+minor 13 or later.
+
+To emit `uint64_t checked_index(uint64_t index, uint64_t length)`,
+use this array in the [C host](#build-a-host) with name `"checked_index"`.
+
+```c
+    int64_t words[] = {
+        ARM_BOUNDS_HEADER(1, 0),
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        1, 1, ARM_CHECKED, ARM_BOUNDS, 0, 1, 23, -1,
+        ARM_RETURN, 2
+    };
+```
+
+The check compares both I64 words as unsigned integers. It returns the
+original index when `index < length`. Otherwise it traps with reason 5
+and the supplied site, here 23. For a signed index and a nonnegative
+signed length, this also rejects every negative index. Zero length always
+fails. Use the same [reporter contract](#checked-arithmetic-111) as
+other checks. The check remains observable when the result is unused.
+
+A bounds check does not access memory. Use the result as an argument
+to a reader or to calculate an address. The caller must guarantee that
+the length is valid and the underlying storage stays live through the
+access.
 
 ## Source locations
 

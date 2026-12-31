@@ -10,7 +10,7 @@ use collections::set::HashSet;
 // consumes them, and the marker itself never enters machine code.
 const OWNER_SNAPSHOT = -3;
 
-// Only integer arithmetic needs guards. Track every operand across splits,
+// Guards cover integer arithmetic and bounds checks. Track every operand across splits,
 // including floating expressions and mixed numeric conversions.
 use armature::ir::operands;
 use armature::ir::variable_inputs;
@@ -191,9 +191,14 @@ fn site_reason(
     HashSet<int> wrapping,
     Vec<GuardSite> guards,
 ) -> int {
-    if guards.len() != 0 && site >= 0 && guards[site].power {
-        // Negative exponent and product overflow need different reasons.
-        return 0;
+    if guards.len() != 0 && site >= 0 {
+        if guards[site].kind == GuardKind::Bounds {
+            return 5;
+        }
+        if guards[site].kind == GuardKind::Power {
+            // Negative exponent and product overflow need different reasons.
+            return 0;
+        }
     }
     let kind = reason_for(op, literal(b, rhs));
     if kind >= 0 && wrapping.contains(site) {
@@ -237,6 +242,12 @@ fn checked(
 
 // Explicit checks have their own handler and source key. The public
 // protocol may mix them with wrapping operations in the very same block.
+enum GuardKind {
+    Arithmetic,
+    Power,
+    Bounds,
+}
+
 class GuardSite {
     pub block: int,
     pub node: int,
@@ -244,7 +255,7 @@ class GuardSite {
     pub handler: string,
     pub key: int,
     pub log: Option<TrapLog>,
-    pub power: bool,
+    pub kind: GuardKind,
 }
 
 fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
@@ -325,11 +336,19 @@ fn split_checks(
                 ids.push(-1);
                 continue;
             }
-            // The input marker describes the two operands only. Replace it
-            // with the loop before any optimization or machine lowering.
-            let power = guards.len() != 0 && location >= 0 && guards[location].power;
+            // Power and bounds markers only describe their operands. A
+            // successful bounds check forwards the original index unchanged.
+            let mode = if guards.len() != 0 && location >= 0 {
+                guards[location].kind
+            } else {
+                GuardKind::Arithmetic
+            };
+            let power = mode == GuardKind::Power;
             let result = if power {
                 -1
+            } else if mode == GuardKind::Bounds {
+                let (x, _) = operands(node);
+                ids[x]
             } else {
                 b.push(remap_node(node, ids))
             };
@@ -410,7 +429,11 @@ fn split_checks(
                         active.push(at);
                     }
                 } else {
-                    let (bad, zero) = guard(b, op, x, y, result);
+                    let (bad, zero) = if mode == GuardKind::Bounds {
+                        (b.push(Node::Apply(Binary::GeU, x, y)), -1)
+                    } else {
+                        guard(b, op, x, y, result)
+                    };
                     let metadata: Vec<int> = Vec::new();
                     if kind == 0 {
                         let bit = b.push(Node::Convert(Conversion::ZeroExtend, zero));

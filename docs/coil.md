@@ -1189,7 +1189,8 @@ operation fails the group with a diagnostic and no object. Omit
 `--typed` to use the existing format 35 path when it supports that group.
 There is no automatic retry. Coil's default backend is unchanged.
 
-Run `scripts/check-direct.sh --cross` after building the host to compare
+Build the archive tools with `COIL_LANG=.tools/coil-lang-edge scripts/build-archive.sh`
+in addition to the host. Run `scripts/check-direct.sh --cross` to compare
 both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
 for host execution and cross-emission only. Set `COIL` to the matching
 compiler binary if it is outside your path.
@@ -1208,6 +1209,7 @@ owns the object representation and provides these C functions.
 | `--retain-return keep` | `H keep(H h)` | Acquire one owner and return the same word |
 | `--release drop` | `void drop(H h)` | Consume exactly one owner |
 | `--array-len size_of` | `int64_t size_of(H h)` | Borrow a vector and return its logical element count |
+| [`--array-read get`](#read-scalar-vectors-directly) | `int64_t get(H h, int64_t index)` | Borrow a vector and return one element as raw bits |
 | [`--array-new make`](#allocate-scalar-vectors-directly) | `H make(const uint64_t *words, int64_t count, int64_t storage)` | Copy the elements and return one owned vector, or zero on failure |
 
 The hooks must return normally. These ordinary C calls have no implicit
@@ -1299,6 +1301,41 @@ retain and return of the same handle. Intermediate arrays, reference
 elements and implicit panic cleanup remain unsupported here. Use
 `scripts/check-direct-handles.sh --cross` for the real runtime comparison
 and failure injection tests.
+
+### Read scalar vectors directly
+
+Pass both `--array-len` and `--array-read` with `--typed` to read scalar
+elements from a borrowed vector. The host supplies both hooks. The
+generated code never dereferences the handle, so these reads need no
+`--allow-memory` grant. On x86-64 Linux, run this example after
+[building the host](#build-and-try-the-rust-host).
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/samples.coil read_int,read_float,read_bool,read_byte,read_pair \
+    x86_64 report --typed --array-len test_length --array-read test_read \
+    --optimize --debug-lines --unwind-tables >target/direct-reads.o
+cc -std=c11 -O2 tests/direct_reads.c target/direct-reads.o -o target/direct-reads
+target/direct-reads
+```
+
+The [test runtime](../tests/direct_reads.c) uses a token and a small
+array. In your runtime, return a nonnegative element count from the
+length hook. Keep the vector live and its length stable through the
+read. The read hook receives an in-range index and returns the element
+as a 64-bit word. Return integers unchanged, bytes zero-extended,
+Booleans as zero or one and floating values as IEEE double bits.
+The generated function converts the word to the declared scalar result.
+Managed elements require a separate ownership contract.
+
+Every read uses a [bounds check](handoff.md#bounds-checks-113), including
+reads marked unchecked in Coil MIR. A failing check skips the read,
+reports reason 5 and the MIR destination ID to the optional reporter,
+then traps if it returns. For example, `read_pair` checks each index
+in order and only checks signed addition after both reads succeed.
+With `--debug-lines`, the length call, bounds failure and read point
+to the indexing expression. Each check requires that no owner needs
+cleanup on its failure path.
 
 ### Use captured bodies in a Rust driver
 

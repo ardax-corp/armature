@@ -76,7 +76,7 @@ mixed_link() {
     "$coil" package --release --emit obj "${args[@]}" -o "$work/program.o"
     python3 testing/runtime_symbols.py "$work/program.o" "${names[@]}" >"$work/ids"
     mapfile -t ids <"$work/ids"
-    expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc)
+    expose=(--globalize-symbol=coil_native_rc --globalize-symbol=coil_native_len --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_index)
     weaken=()
     defines=("$@")
     for i in "${!ids[@]}"; do
@@ -109,23 +109,47 @@ roots=$(IFS=,; echo "${names[*]}")
 hooks=(--typed --array-new test_array --allow-memory)
 reject 'requires --allow-memory' "$work/input.ccoil" int_array x86_64 --array-new test_array
 reject 'requires --array-new' "$work/input.ccoil" int_array x86_64 --retain-return test_retain
-for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
-    opts=("$roots" "$arch" report "${hooks[@]}" --optimize --debug-lines --unwind-tables)
-    "$host" "$work/input.ccoil" "${opts[@]}" >"$work/checked.o"
-    if [[ $arch == x86_64 ]]; then
-        "$host" --source --root "$stdlib" "$src" "${opts[@]}" >"$work/source.o"
-        cmp "$work/source.o" "$work/checked.o"
-    fi
-    if [[ $arch == x86_64 || ( ${1:-} == --cross && $arch != *-* ) ]]; then
-        "$host" "$work/input.ccoil" "$roots" "$arch" "${hooks[@]}" >"$work/$arch.o"
-        for obj in "$work/$arch.o" "$work/checked.o"; do
-            scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/direct_arrays.c "$obj"
-        done
-        python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
-    elif [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
-        cp "$work/checked.o" "$ARMATURE_TYPED_FIXTURES/$arch-direct_arrays.o"
-    fi
-done
+check_operators() {
+    local fixture=$1 arch obj
+    shift
+    for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
+        opts=("$roots" "$arch" report "${hooks[@]}" --optimize --debug-lines --unwind-tables)
+        "$host" "$work/input.ccoil" "${opts[@]}" >"$work/checked.o"
+        if [[ $arch == x86_64 ]]; then
+            "$host" --source --root "$stdlib" "$src" "${opts[@]}" >"$work/source.o"
+            cmp "$work/source.o" "$work/checked.o"
+        fi
+        if [[ $arch == x86_64 || ( ${1:-} == --cross && $arch != *-* ) ]]; then
+            "$host" "$work/input.ccoil" "$roots" "$arch" "${hooks[@]}" >"$work/$arch.o"
+            for obj in "$work/$arch.o" "$work/checked.o"; do
+                scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" "tests/$fixture.c" "$obj"
+            done
+            if [[ $fixture == direct_reads ]]; then
+                scripts/archive-object.sh "$work/input.ccoil" "$roots" "$arch" "$work/ref.o" report --coil-rc --optimize --unwind-tables
+                scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/direct_reads.c "$work/ref.o" -DARCHIVE
+                python3 -B testing/direct_reads.py "${arch%+v}" "$work/run" "$work/checked.o" "$work/ref.o"
+            else
+                python3 -B testing/direct_arrays.py "${arch%+v}" "$work/run" "$work/checked.o"
+            fi
+        elif [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
+            cp "$work/checked.o" "$ARMATURE_TYPED_FIXTURES/$arch-$fixture.o"
+        fi
+    done
+}
+check_operators direct_arrays "${1:-}"
 macros=(INTS DOUBLES FLAGS BYTES CHOOSE EMPTY SINGLES)
 counts='allocations 21 retains 21 releases 0 lengths 0'
 mixed_link -DARRAYS
+
+src=adapters/fixtures/samples.coil
+args=(--root "$stdlib" --fold-calls off --auto-par off "$src")
+"$coil" compile "${args[@]}" -o "$work/input.ccoil"
+names=(read_int read_float read_bool read_byte read_pair)
+roots=$(IFS=,; echo "${names[*]}")
+hooks=(--typed --array-len test_length --array-read test_read)
+reject 'requires --array-len' "$work/input.ccoil" read_int x86_64 --array-read test_read
+reject 'requires --array-read' "$work/input.ccoil" read_int x86_64 --array-len test_length
+check_operators direct_reads "${1:-}"
+macros=(READ_INT READ_FLOAT READ_BOOL READ_BYTE READ_PAIR)
+counts='reads 6 retains 0 releases 0 lengths 6'
+mixed_link -DREADS

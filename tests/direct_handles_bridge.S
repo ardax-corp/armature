@@ -7,7 +7,13 @@
     mov %r15, direct_context(%rip)
     jmp "\target"
 .endm
-#ifdef ARRAYS
+#ifdef READS
+wrap READ_INT, read_int
+wrap READ_FLOAT, read_float
+wrap READ_BOOL, read_bool
+wrap READ_BYTE, read_byte
+wrap READ_PAIR, read_pair
+#elif defined(ARRAYS)
 wrap INTS, int_array
 wrap DOUBLES, double_array
 wrap FLAGS, bool_array

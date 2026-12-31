@@ -39,8 +39,9 @@ pair arguments (1.4, bit 3), compact F32 pairs (1.5, bit 4),
 [opaque handles](handoff.md#opaque-handles-18) (1.8, bit 7),
 [fallible handle calls](handoff.md#fallible-handle-calls-19) (1.9, bit 8),
 [failure returns](handoff.md#failure-returns-110) (1.10, bit 9),
-[checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10) and
-[integer powers](handoff.md#integer-powers-112) (1.12, bit 11)
+[checked arithmetic](handoff.md#checked-arithmetic-111) (1.11, bit 10),
+[integer powers](handoff.md#integer-powers-112) (1.12, bit 11) and
+[bounds checks](handoff.md#bounds-checks-113) (1.13, bit 12)
 in the Linux shared library. The pair extension encodes each field
 type in order. For two 64-bit fields the adapter lowers construction
 and extraction to `Node::Words` and `Node::Word`. The target owns
@@ -65,7 +66,8 @@ and its existing rounding, ownership and calling conventions intact.
 
 The optional [Rust producer](../adapters/archive/src/typed.rs) connects
 Coil compiler bodies to the public typed protocol. It requests 1.11
-for ordinary scalar groups and 1.12 for groups containing integer powers. It converts MIR
+for ordinary scalar groups, 1.12 when integer powers are needed and 1.13
+when bounds checks are needed. It converts MIR
 phi operands into incoming edge arguments and propagates other uses
 backward to their defining blocks. Sorted live-ins follow the phis in
 each block signature. A local ID table is reused across blocks.
@@ -214,6 +216,14 @@ zero-result check and hard trap. They exclude the host allocator.
 | x86-64 | 82 | 82 | 98 | 78 |
 | AArch64 | 92 | 72 | 112 | 88 |
 | RV64 | 132 | 128 | 144 | 128 |
+
+[Indexed reads](coil.md#read-scalar-vectors-directly) use a borrowed
+length call, a checked index and a borrowed read call. The Coil guard
+pass emits one unsigned comparison and forwards the original index on
+success. No runtime layout enters the check. The read stays on the
+success edge even when a caller discards the result. The producer
+keeps separate debug keys for all three operations. A checked failure
+maps both the reporter call and the machine trap to its own key.
 
 The [synthetic runtime](../tests/typed_handle_run.c) uses a fixed arena.
 The table counts dynamic operations during one `typed_attempt` call,

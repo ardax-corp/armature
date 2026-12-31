@@ -34,7 +34,19 @@ long test_array(long words, long count, long storage) {
 }
 #endif
 
+#ifdef READS
+extern long coil_native_index(long, long, long);
+static int reads;
+long test_read(long handle, long index) {
+    ++reads;
+    return coil_native_index(direct_context, handle, index);
+}
+#endif
+
 __attribute__((destructor)) static void report(void) {
+#ifdef READS
+    fprintf(stderr, "reads %d ", reads);
+#endif
 #ifdef ARRAYS
     fprintf(stderr, "allocations %d ", allocations);
 #endif

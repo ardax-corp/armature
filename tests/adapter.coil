@@ -304,7 +304,7 @@ test("numeric host signatures and private product IDs") {
     }
 }
 
-use coil::guards::{explicit_checks, GuardSite};
+use coil::guards::{explicit_checks, GuardKind, GuardSite};
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::ir::Binary;
@@ -318,7 +318,7 @@ test("explicit arithmetic checks share failure blocks only for matching reporter
     for name in ["first", "first", "second", "", ""] {
         let i = entry.nodes.len();
         last = entry.push(Node::Apply(Binary::Add, last, 1));
-        guards.push(new GuardSite(0, i, 100 + i, name, i, None, false));
+        guards.push(new GuardSite(0, i, 100 + i, name, i, None, GuardKind::Arithmetic));
         widths.push(w);
     }
     entry.exit = Exit::Return(last);
@@ -354,7 +354,9 @@ test("typed power keeps its checks even for literal exponents and dead results")
         let exponent = b.push(Node::Const(w, n));
         let _ = b.push(Node::Apply(Binary::Mul, 0, exponent));
         b.exit = Exit::Return(0);
-        let guards: Vec<GuardSite> = [new GuardSite(0, 1, 77, "report", 123, None, true)];
+        let guards: Vec<GuardSite> = [
+            new GuardSite(0, 1, 77, "report", 123, None, GuardKind::Power),
+        ];
         let widths: Vec<Width> = [w, w, w];
         let g = explicit_checks(new Graph([b], w), [widths], guards);
         let failures = 0;
@@ -367,6 +369,41 @@ test("typed power keeps its checks even for literal exponents and dead results")
             }
         }
         assert!(failures == 3);
+        for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            assert!(check_case(t, g).is_ok());
+        }
+    }
+}
+
+test("typed bounds checks keep dead uses and forward only the index") {
+    let w = Width::I64;
+    for keep in [true, false] {
+        let b = Block::new([w, w]);
+        let limit = b.push(Node::Const(w, 0));
+        let checked = b.push(Node::Apply(Binary::Sub, 0, limit));
+        b.exit = if keep {
+            Exit::Return(checked)
+        } else {
+            Exit::Return(1)
+        };
+        let guards: Vec<GuardSite> = [
+            new GuardSite(0, 1, 23, "report", 44, None, GuardKind::Bounds),
+        ];
+        let widths: Vec<Width> = [w, w, w, w];
+        let g = explicit_checks(new Graph([b], w), [widths], guards);
+        if let Exit::Branch(cond, fail, next) = g.blocks[0].exit {
+            assert!(matches!(Node::Apply(Binary::GeU, 0, 2), g.blocks[0].nodes[cond - 2]));
+            assert!(matches!(Node::Const(_, 5), g.blocks[fail.target].nodes[0]));
+            assert!(next.args.len() == 1);
+            let expected = if keep {
+                0
+            } else {
+                1
+            };
+            assert!(next.args[0] == expected);
+        } else {
+            raise "missing bounds check";
+        }
         for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
             assert!(check_case(t, g).is_ok());
         }

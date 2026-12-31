@@ -95,8 +95,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    bypasses format 35 for checked scalar arithmetic, optional math calls,
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern) and
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
-   including borrowed and consuming selectors, vector lengths and
-   [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly).
+   including borrowed and consuming selectors, vector lengths,
+   [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly)
+   and [checked reads](docs/coil.md#read-scalar-vectors-directly).
    Extend it to mutation, intermediate owners and cleanup while preserving source locations.
    Both paths can emit source lines and unwind tables. The [typed scalar
    interface](docs/handoff.md) accepts I32, I64, Bool, native F32 and F64,

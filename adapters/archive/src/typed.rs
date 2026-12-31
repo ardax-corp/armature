@@ -1,4 +1,4 @@
-//! Translate a scalar subset of Coil MIR to the public typed 1.12
+//! Translate a scalar subset of Coil MIR to the public typed 1.13
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::externs::{Bindings, loader_values};
 use compiler::native_mir::{
@@ -11,6 +11,8 @@ use std::collections::{BTreeSet, HashMap};
 const CHECKED: i64 = 99;
 const IPOW: i64 = 100;
 const FEATURE_POWER: i64 = 2048;
+const BOUNDS: i64 = 101;
+const FEATURE_BOUNDS: i64 = 4096;
 pub(crate) const CONST: i64 = 1;
 pub(crate) const CALL: i64 = 2;
 pub(crate) const PROMOTE: i64 = 3;
@@ -209,12 +211,14 @@ pub struct Imports {
     retain: Option<String>,
     release: Option<String>,
     length: Option<String>,
+    read: Option<String>,
     array: Option<String>,
 }
 
 impl Imports {
     pub fn managed(&self) -> bool {
-        self.retain.is_some() || self.release.is_some() || self.length.is_some() || self.array.is_some()
+        self.retain.is_some() || self.release.is_some() || self.length.is_some()
+            || self.read.is_some() || self.array.is_some()
     }
 
     pub fn hook(&mut self, flag: &str, name: &str) -> Result<(), String> {
@@ -222,6 +226,7 @@ impl Imports {
             "--retain-return" => &mut self.retain,
             "--release" => &mut self.release,
             "--array-len" => &mut self.length,
+            "--array-read" => &mut self.read,
             "--array-new" => &mut self.array,
             _ => return Err(format!("unknown handle hook {flag}")),
         };
@@ -242,6 +247,7 @@ struct Calls<'a> {
     retain: Option<i64>,
     release: Option<i64>,
     length: Option<i64>,
+    read: Option<i64>,
     array: Option<i64>,
 }
 
@@ -300,7 +306,7 @@ pub struct Group {
     pub sites: HashMap<(usize, ValueId), i64>,
     // Only fallible sites have extra source positions. Scalar groups
     // retain a single offset per site and never allocate this table.
-    pub failures: HashMap<(usize, ValueId), (Option<i64>, i64)>,
+    pub extra_sites: HashMap<(usize, ValueId), (Option<i64>, i64)>,
 }
 
 impl Group {
@@ -324,7 +330,7 @@ impl Group {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
-            failures: HashMap::new(),
+            extra_sites: HashMap::new(),
         };
         let managed = imports.managed();
         if managed { group.words[3] |= FEATURE_HANDLES; }
@@ -393,23 +399,26 @@ impl Group {
             retain: group.hook(&imports.retain, OWNER, &[BORROW])?,
             release: group.hook(&imports.release, 6, &[OWNER])?,
             length: group.hook(&imports.length, 3, &[BORROW])?,
+            read: group.hook(&imports.read, 3, &[BORROW, 3])?,
             array: group.hook(&imports.array, TRY_OWNER, &[3, 3, 3])?,
         };
         for (i, body) in bodies.iter().enumerate() {
-            let power = group.body(&body.mir, i, lines, owning(&body.name), &calls)
+            let features = group.body(&body.mir, i, lines, owning(&body.name), &calls)
                 .map_err(|e| format!("{}: {e}", body.name))?;
-            if power {
-                // Older readers still accept groups without powers.
-                group.words[2] = 12;
-                group.words[3] |= FEATURE_POWER;
-            }
+            group.words[3] |= features;
+        }
+        // Keep groups readable by the earliest compatible reader.
+        if group.words[3] & FEATURE_BOUNDS != 0 {
+            group.words[2] = 13;
+        } else if group.words[3] & FEATURE_POWER != 0 {
+            group.words[2] = 12;
         }
         Ok(group)
     }
 
     fn body(
         &mut self, f: &MirFunc, index: usize, lines: bool, owned: bool, calls: &Calls,
-    ) -> Result<bool, String> {
+    ) -> Result<i64, String> {
         let reporter = calls.reporter;
         let skipped = loader_values(f)?;
         let local = |v| {
@@ -419,7 +428,7 @@ impl Group {
                 scalar(f.ty(v))
             }
         };
-        let mut power = false;
+        let mut features = 0;
         let Flow { live, starts } = analyze(f)?;
         let out = &mut self.words;
         out.push(starts[f.blocks.len()]);
@@ -482,7 +491,7 @@ impl Group {
                     });
                     if lines {
                         self.sites.insert((index, dest), site);
-                        self.failures.insert((index, dest), (report, out.len() as i64));
+                        self.extra_sites.insert((index, dest), (report, out.len() as i64));
                     }
                     out.extend([TRAP, 0, 1]);
                     continue 'blocks;
@@ -536,7 +545,7 @@ impl Group {
                             (Ty::I64, Bin::Div) => Some(41),
                             (Ty::I64, Bin::Rem) => Some(43),
                             (Ty::I64, Bin::Pow) => {
-                                power = true;
+                                features |= FEATURE_POWER;
                                 Some(IPOW)
                             }
                             _ => None,
@@ -613,6 +622,32 @@ impl Group {
                     }
                     Inst::Unary { op: MirUnaryOp::Neg, src, .. } if f.ty(*src) == Ty::F64 => {
                         out.extend([65, id(src)?]);
+                    }
+                    Inst::Index { array, index: at, .. } => {
+                        // Guard even unchecked MIR. The proof from a different
+                        // compiler pipeline is not part of this interface.
+                        let length = calls.length.ok_or("indexed read requires --array-len")?;
+                        let read = calls.read.ok_or("indexed read requires --array-read")?;
+                        features |= FEATURE_BOUNDS;
+                        let handle = id(array)?;
+                        let start = out.len() as i64;
+                        out.extend([CALL, length, 1, handle]);
+                        let check = out.len() as i64;
+                        out.extend([CHECKED, BOUNDS, id(at)?, next, dest.0 as i64, reporter]);
+                        if lines {
+                            self.sites.insert((index, dest), start);
+                            self.extra_sites.insert((index, dest), (Some(check), out.len() as i64));
+                        }
+                        out.extend([CALL, read, 2, handle, next + 1]);
+                        next += 2;
+                        match f.ty(dest) {
+                            Ty::I64 => {}
+                            Ty::F64 | Ty::Bool => {
+                                out.extend([if f.ty(dest) == Ty::Bool { TO_BOOL } else { BITCAST }, next]);
+                                next += 1;
+                            }
+                            _ => return Err("unsupported indexed result".into()),
+                        }
                     }
                     Inst::ArrayLen { array, .. } => {
                         let callee = calls.length.ok_or("array length requires --array-len")?;
@@ -691,7 +726,7 @@ impl Group {
                 other => return Err(format!("unsupported terminator {other:?}")),
             }
         }
-        Ok(power)
+        Ok(features)
     }
 }
 
@@ -701,10 +736,10 @@ mod tests {
 
     fn encode(f: &MirFunc) -> Result<Vec<i64>, String> {
         f.verify()?;
-        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), failures: HashMap::new() };
+        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             labels: HashMap::new(), reporter: -1, math: [None; MATH.len()],
-            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None, array: None,
+            bindings: &Bindings::default(), first: 0, retain: None, release: None, length: None, read: None, array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)

@@ -43,7 +43,8 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
                 // In the typed subset these are validated loader reads,
                 // removed together with the corresponding release sequence.
                 MirInst::LoadStatic { .. } if checked => continue,
-                MirInst::ArrayLen { dest, .. } | MirInst::Alloc { dest, .. } if checked => *dest,
+                MirInst::Index { dest, .. } | MirInst::ArrayLen { dest, .. }
+                | MirInst::Alloc { dest, .. } if checked => *dest,
                 // The constructor hook already returns an owner.
                 MirInst::RcInc { .. } if checked && offset > 0
                     && matches!(insts[offset - 1], MirInst::Alloc { .. }) => continue,

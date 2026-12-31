@@ -1,6 +1,7 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use coil::handles::Handles;
+use coil::guards::GuardKind;
 use coil::guards::GuardSite;
 use coil::guards::explicit_checks;
 use armature::graph::TrapLog;
@@ -280,8 +281,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~4095) != 0 {
+        if (features & ~8191) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 4096) != 0 && (minor < 13 || (features & 1024) == 0) {
+            raise "bounds require typed version 1.13 and ARM_FEATURE_CHECKED";
         }
         if (features & 2048) != 0 && (minor < 12 || (features & 1024) == 0) {
             raise "power requires typed version 1.12 and ARM_FEATURE_CHECKED";
@@ -464,6 +468,12 @@ impl Input {
         let op = match tag {
             // Use the ordinary two-input shape for type and liveness checks.
             // GuardSite marks the operation for expansion before emission.
+            101 => {
+                if (self.features & 4096) == 0 {
+                    raise "bounds require ARM_FEATURE_BOUNDS";
+                }
+                Binary::Sub
+            },
             100 => {
                 if (self.features & 2048) == 0 {
                     raise "power requires ARM_FEATURE_POWER";
@@ -515,7 +525,12 @@ impl Input {
                 raise "checked arithmetic requires no live owners and a scalar reporter";
             }
         }
-        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log, tag == 100));
+        let mode = match tag {
+            100 => GuardKind::Power,
+            101 => GuardKind::Bounds,
+            default => GuardKind::Arithmetic,
+        };
+        self.guards.push(new GuardSite(self.block, node, site, handler, key, self.log, mode));
         return Ok(Node::Apply(op, x, y));
     }
 
