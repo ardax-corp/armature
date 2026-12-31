@@ -1350,7 +1350,7 @@ allocator directly. `tests/linked.py` checks both results and local stack
 traffic for these functions on the three baseline targets. These sizes
 do not establish execution speed for longer kernels.
 
-## Packed halfword shifts
+## Packed byte and halfword shifts
 
 SSE2 immediate shifts use one amount across the register. For
 [`I16x8` per-lane shifts](vectors.md#per-lane-integer-shifts), first
@@ -1359,7 +1359,22 @@ bits and preserves the original counts when data and counts share a
 register. For amounts 8, 4, 2 and 1, sign-extend the current top bit to
 a lane mask and select the shifted or original lane using
 `x ^ ((shifted ^ x) & mask)`. Double the count words between steps.
-This needs three scratch registers for the counts, mask and candidate.
+
+For `I8x16`, shift the count words left by five. Bits crossing from the
+low byte enter only the low five positions of the high byte, below
+the three positions used for amounts 4, 2 and 1. Compare signed bytes
+against zero to extract each mask. Use byte doubling between steps to
+keep neighboring counts independent. Repeated byte doubling also
+implements the left shift itself.
+
+For right shifts, duplicate each data byte into both halves of a word
+with `PUNPCKLBW` and `PUNPCKHBW`. Shift the words by eight plus the
+requested amount to discard the low copy. A logical result fits an
+unsigned byte and an arithmetic result fits a signed byte, so
+`PACKUSWB` and `PACKSSWB` respectively restore the original lane order
+without saturating. The high temporary can become the mask after packing.
+
+Both widths need three scratch registers for the counts, mask and candidate.
 Reserve XMM13–15 on System V and XMM3–5 on Windows. A shared pair alone
 cannot accommodate this sequence, so those inline regions scalarize.
 
@@ -1370,13 +1385,18 @@ gave these median CPU times. Sizes are ELF function bytes excluding padding.
 
 | Kernel | Scalar bytes | SSE2 bytes | Scalar ns/call | SSE2 ns/call |
 | --- | ---: | ---: | ---: | ---: |
+| `shl8` | 1083 | 162 | 25.18 | 7.37 |
+| `shru8` | 1529 | 223 | 37.19 | 10.64 |
+| `shrs8` | 1529 | 223 | 36.56 | 9.92 |
+| `shift_sum8` | 3314 | 446 | 98.23 | 20.79 |
 | `shl16` | 429 | 190 | 10.44 | 9.09 |
 | `shru16` | 591 | 190 | 15.53 | 9.02 |
 | `shrs16` | 591 | 190 | 15.24 | 8.08 |
 | `shift_sum16` | 1246 | 380 | 27.85 | 8.75 |
 
-The native C check covers all 65,536 halfword values and all 16 effective
-counts in each lane. The linked tests also check nonuniform high bits,
+The [native C check](../tests/vector_value.c) covers every byte value
+paired with every byte count, plus all 65,536 halfword values with all
+16 effective counts in each lane. The linked tests also check nonuniform high bits,
 overlap, chained operations and a by-value arithmetic shift of a vector
 by itself. Timings are local observations and do not gate tests.
 

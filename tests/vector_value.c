@@ -16,6 +16,7 @@ extern bits integer_mix(bits, bits);
 extern bits integer_logic(bits, bits);
 extern bits masked_bytes(bits, bits, bits);
 extern bytes value_bytes(bytes, bytes);
+extern bytes value_self_shift8(bytes);
 extern halves value_self_shift(halves);
 extern halves value_product(halves, halves);
 extern words value_stack(words, words, words, words, words, words, words, words,
@@ -90,6 +91,13 @@ unsigned long long run_vector_value(void) {
     for (unsigned i = 0; i < 16; ++i)
         if (b[i] != 255 - i) return __LINE__;
     // One register supplies both the data and the shift counts.
+    bytes pattern8 = {0, 1, 0x81, 255, 127, 0xac, 128, 0x23, 3, 5, 6, 8, 16, 32, 63, 193};
+    bytes shifted8 = value_self_shift8(pattern8);
+    for (unsigned i = 0; i < 16; ++i) {
+        unsigned n = pattern8[i] & 7;
+        if (shifted8[i] != (unsigned char)(((pattern8[i] ^ 128u) >> n) - (128u >> n)))
+            return __LINE__;
+    }
     halves pattern16 = {0, 1, 0x8001, 0xffff, 0x7fff, 0xabc4, 0x8000, 0x1233};
     halves shifted = value_self_shift(pattern16);
     for (unsigned i = 0; i < 8; ++i) {
@@ -159,23 +167,24 @@ int main(void) {
     if (status) return status;
     status = check_halves();
     if (status) return status;
-    // Cover every byte value and count, including all overflow cases.
+    // Sweep all value/count pairs in every lane, with differing high
+    // bits in neighboring bytes to detect cross-lane contamination.
     byte x[16], y[16], left[16], right[16], sign[16], chain[16];
     for (unsigned a = 0; a < 256; ++a) {
-        for (unsigned i = 0; i < 16; ++i) x[i] = (byte)a;
-        for (unsigned base = 0; base < 256; base += 16) {
-            for (unsigned i = 0; i < 16; ++i) y[i] = (byte)(base + i);
+        for (unsigned i = 0; i < 16; ++i) x[i] = (byte)(a + 73 * i);
+        for (unsigned base = 0; base < 256; ++base) {
+            for (unsigned i = 0; i < 16; ++i) y[i] = (byte)(base + 157 * i);
             shl8(left, x, y);
             shru8(right, x, y);
             shrs8(sign, x, y);
             shift_sum8(chain, x, y);
             for (unsigned i = 0; i < 16; ++i) {
-                unsigned n = y[i] & 7;
-                byte sum = (byte)(a + y[i]);
-                if (left[i] != (byte)(a << n)) return __LINE__;
-                if (right[i] != a >> n) return __LINE__;
+                unsigned n = y[i] & 7, v = x[i];
+                byte sum = (byte)(v + y[i]);
+                if (left[i] != (byte)(v << n)) return __LINE__;
+                if (right[i] != v >> n) return __LINE__;
                 if (sign[i] != signed_right(x[i], n)) return __LINE__;
-                if (chain[i] != (byte)(signed_right(sum, n) + (sum >> (a & 7)))) return __LINE__;
+                if (chain[i] != (byte)(signed_right(sum, n) + (sum >> (v & 7)))) return __LINE__;
             }
         }
     }

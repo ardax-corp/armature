@@ -10,6 +10,7 @@ typedef unsigned char bytes16 __attribute__((vector_size(16)));
 typedef unsigned short halves8 __attribute__((vector_size(16)));
 typedef unsigned long long longs2 __attribute__((vector_size(16)));
 extern bytes16 product8(bytes16, bytes16, bytes16, bytes16);
+extern bytes16 shift_bytes(bytes16, bytes16, bytes16);
 extern halves8 shift_halves(halves8, halves8, halves8);
 extern halves8 product16(halves8, halves8, halves8, halves8);
 extern words4 product32(words4, words4, words4, words4);
@@ -40,6 +41,12 @@ static int check_vectors(unsigned int a, unsigned int b) {
     CHECK_PRODUCT(product16, halves8, unsigned short, 8);
     CHECK_PRODUCT(product32, words4, unsigned int, 4);
     CHECK_PRODUCT(product64, longs2, unsigned long long, 2);
+    bytes16 values = (bytes16)x, factors = (bytes16)y, amounts = (bytes16)w;
+    bytes16 result8 = shift_bytes(values, factors, amounts);
+    for (int i = 0; i < 16; ++i) {
+        unsigned char product = (unsigned char)(values[i] * factors[i]);
+        if (result8[i] != ((product >> (amounts[i] & 7)) ^ factors[i])) return 0;
+    }
     halves8 data = (halves8)x, counts = (halves8)y, bias = (halves8)w;
     halves8 shifted = shift_halves(data, counts, bias);
     for (int i = 0; i < 8; ++i) {

@@ -9,6 +9,8 @@ typedef void *kernel(void *, const void *, const void *);
 extern kernel mul8_scalar, mul8_packed, mul16_scalar, mul16_packed;
 extern kernel mul32_scalar, mul32_packed, mul64_scalar, mul64_packed;
 
+extern kernel shl8_scalar, shl8, shru8_scalar, shru8, shrs8_scalar, shrs8;
+extern kernel shift_sum8_scalar, shift_sum8;
 extern kernel shl16_scalar, shl16, shru16_scalar, shru16, shrs16_scalar, shrs16;
 extern kernel shift_sum16_scalar, shift_sum16;
 
@@ -33,14 +35,18 @@ static int compare(const void *lhs, const void *rhs) {
 int main(int argc, char **argv) {
     kernel *products[][2] = {{mul8_scalar, mul8_packed}, {mul16_scalar, mul16_packed},
                           {mul32_scalar, mul32_packed}, {mul64_scalar, mul64_packed}};
-    kernel *shifts[][2] = {{shl16_scalar, shl16}, {shru16_scalar, shru16},
+    kernel *shifts[][2] = {{shl8_scalar, shl8}, {shru8_scalar, shru8},
+                            {shrs8_scalar, shrs8}, {shift_sum8_scalar, shift_sum8},
+                            {shl16_scalar, shl16}, {shru16_scalar, shru16},
                             {shrs16_scalar, shrs16}, {shift_sum16_scalar, shift_sum16}};
-    const char *names[] = {"shl16", "shru16", "shrs16", "shift_sum16"};
+    const char *names[] = {"shl8", "shru8", "shrs8", "shift_sum8",
+                           "shl16", "shru16", "shrs16", "shift_sum16"};
     int shift = argc == 2 && !strcmp(argv[1], "--shifts");
     if (argc != 1 && !shift) return EXIT_FAILURE;
     kernel *(*cases)[2] = shift ? shifts : products;
     puts(shift ? "      shift   scalar ns   auto ns" : "lane bits   scalar ns   packed ns");
-    for (unsigned i = 0; i < 4; ++i) {
+    size_t count = shift ? sizeof shifts / sizeof shifts[0] : sizeof products / sizeof products[0];
+    for (unsigned i = 0; i < count; ++i) {
         double times[2][samples];
         for (unsigned j = 0; j < samples; ++j) {
             for (unsigned k = 0; k < 2; ++k) {

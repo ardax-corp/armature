@@ -253,6 +253,9 @@ fn value_examples(Module m, Native target) -> Result<unit, Error> {
     let product = Kernel::new(Shape::I16x8, 2);
     product.output = product.push(Step::Apply(Binary::Mul, 0, 1));
     export_value(m, target, "value_product", product)?;
+    let byte_shift = Kernel::new(Shape::I8x16, 1);
+    byte_shift.output = byte_shift.push(Step::Apply(Binary::ShrS, 0, 0));
+    export_value(m, target, "value_self_shift8", byte_shift)?;
     let self_shift = Kernel::new(Shape::I16x8, 1);
     self_shift.output = self_shift.push(Step::Apply(Binary::ShrS, 0, 0));
     export_value(m, target, "value_self_shift", self_shift)?;

@@ -44,7 +44,7 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
                 }
             }
             if packed_shift {
-                if k.shape != Shape::I16x8 {
+                if k.shape != Shape::I16x8 && k.shape != Shape::I8x16 {
                     return 0;
                 }
                 // Per-lane shifts use the pair plus its predecessor.
@@ -408,9 +408,36 @@ fn sse_product(Code code, Shape shape, int dst, int b, int scratch) {
     }
 }
 
-// SSE2 shifts all words by the same immediate. Select shifted lanes
-// independently at each power of two using a sign-expanded count bit.
-fn sse_word_shift(Code code, Binary op, int dst, int b, int scratch) {
+// SSE2 has no byte shift. Repeated byte doubling discards carries.
+// For right shifts duplicate each byte into a word, shift away the
+// low copy plus the requested bits and pack the in-range results.
+fn byte_candidate(Code code, int direction, int amount, int dst, int lo, int hi) {
+    rr(code, 0x6f, lo, dst);
+    if direction == 6 {
+        for i in 0..amount {
+            rr(code, 0xfc, lo, lo); // PADDB
+        }
+        return;
+    }
+    rr(code, 0x6f, hi, dst);
+    rr(code, 0x60, lo, lo); // PUNPCKLBW
+    rr(code, 0x68, hi, hi); // PUNPCKHBW
+    rr(code, 0x71, direction, lo);
+    code.emit(8 + amount);
+    rr(code, 0x71, direction, hi);
+    code.emit(8 + amount);
+    // PSRLW results fit unsigned bytes, PSRAW results fit signed bytes.
+    let pack = if direction == 2 {
+        0x67
+    } else {
+        0x63
+    };
+    rr(code, pack, lo, hi);
+}
+
+// Select shifted lanes independently at each power of two using a
+// sign-expanded count bit. Snapshot counts even for x << x.
+fn sse_narrow_shift(Code code, Shape shape, Binary op, int dst, int b, int scratch) {
     let counts = scratch - 1;
     let mask = scratch;
     let candidate = scratch + 1;
@@ -419,24 +446,50 @@ fn sse_word_shift(Code code, Binary op, int dst, int b, int scratch) {
         Binary::ShrU => 2,
         default => 4,
     };
-    // Snapshot the counts even for x << x. Drop all but the low nibble.
+    let bytes = shape == Shape::I8x16;
+    let first = if bytes {
+        1
+    } else {
+        0
+    };
     rr(code, 0x6f, counts, b);
+    // Align the highest relevant bit with the sign bit. Any spill from
+    // the low byte into the high byte stays below the three tested bits.
     rr(code, 0x71, 6, counts);
-    code.emit(12);
-    for bit in 0..4 {
+    code.emit(if bytes {
+        5
+    } else {
+        12
+    });
+    for bit in first..4 {
         let amount = 8 >> bit;
-        rr(code, 0x6f, mask, counts);
-        rr(code, 0x71, 4, mask); // PSRAW
-        code.emit(15);
-        rr(code, 0x6f, candidate, dst);
-        rr(code, 0x71, direction, candidate);
-        code.emit(amount);
+        if bytes {
+            byte_candidate(code, direction, amount, dst, candidate, mask);
+            rr(code, 0xef, mask, mask);
+            rr(code, 0x64, mask, counts); // PCMPGTB: zero > signed count
+        } else {
+            rr(code, 0x6f, mask, counts);
+            rr(code, 0x71, 4, mask); // PSRAW
+            code.emit(15);
+            rr(code, 0x6f, candidate, dst);
+            rr(code, 0x71, direction, candidate);
+            code.emit(amount);
+        }
         // dst ^= (candidate ^ dst) & mask
         rr(code, 0xef, candidate, dst);
         rr(code, 0xdb, candidate, mask);
         rr(code, 0xef, dst, candidate);
         if amount != 1 {
-            rr(code, 0xfd, counts, counts); // PADDW
+            rr(
+                code,
+                if bytes {
+                    0xfc
+                } else {
+                    0xfd
+                },
+                counts,
+                counts,
+            );
         }
     }
 }
@@ -446,7 +499,7 @@ fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
         rr(code, 0x6f, dst, a);
     }
     if is_shift(op) {
-        sse_word_shift(code, op, dst, b, scratch);
+        sse_narrow_shift(code, shape, op, dst, b, scratch);
         return;
     }
     if op == Binary::Mul && shape != Shape::I16x8 {

@@ -446,13 +446,13 @@ test("word permutations preserve whole halves only and ignore dead arithmetic") 
     }
 }
 
-test("per-lane shifts use NEON at every width and SSE2 for halfwords") {
+test("per-lane shifts use NEON at every width and SSE2 for bytes and halfwords") {
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
             let k = Kernel::new(shape, 2);
             k.output = k.push(Step::Apply(op, 0, 1));
             let x = new Linux(Native::SystemV64, Mode::RequireSimd);
-            let packed = shape == Shape::I16x8;
+            let packed = shape == Shape::I16x8 || shape == Shape::I8x16;
             assert!(generate(x, k).is_ok() == packed);
             assert!(generate(new ByValue(Native::SystemV64), k).is_ok() == packed);
             assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
@@ -539,7 +539,8 @@ test("Win64 shared vector regions reserve both volatile scratch registers") {
         k.output = k.push(Step::Apply(Binary::ShrU, 0, 1));
         assert!(needs_expansion([Node::Vector(k, [0, 1, 2])], win, true));
         assert!(
-            needs_expansion([Node::Vector(k, [0, 1, 2])], win, false) == (shape != Shape::I16x8),
+            needs_expansion([Node::Vector(k, [0, 1, 2])], win, false) ==
+            (shape != Shape::I16x8 && shape != Shape::I8x16),
         );
     }
 }

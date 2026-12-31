@@ -29,6 +29,11 @@ fn build(ObjectWriter m, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     let biased = halves.push(Step::Apply(Binary::Add, shifted, 2));
     halves.output = halves.push(Step::Apply(Binary::Xor, biased, 1));
     let _ = m.define("shift_halves", generate(backend, halves)?)?;
+    let bytes = Kernel::new(Shape::I8x16, 3);
+    let scaled = bytes.push(Step::Apply(Binary::Mul, 0, 1));
+    let right_bytes = bytes.push(Step::Apply(Binary::ShrU, scaled, 2));
+    bytes.output = bytes.push(Step::Apply(Binary::Xor, right_bytes, 1));
+    let _ = m.define("shift_bytes", generate(backend, bytes)?)?;
     let words = Kernel::new(Shape::I32x4, 17);
     let left = words.push(Step::Apply(Binary::Sub, 16, 0));
     let right = words.push(Step::Apply(Binary::Add, 3, 4));
