@@ -690,6 +690,39 @@ fn win_full_range(
     );
 }
 
+// CMOV reads its source unconditionally. Select is eager, so both
+// alternatives are already values and stack sources are valid slots.
+fn choose(Code code, bool wide, int dst, int cond, int yes, int no, int cc) {
+    if yes != no && cc < 0 {
+        if cond >= FIRST_SLOT {
+            address(code, 0x83, false, 4, 7, -1, (cond - FIRST_SLOT) * 8);
+            code.emit(0); // CMP dword [RSP + slot], 0
+        } else {
+            code.x86_rr(0x85, cond, cond, false);
+        }
+        cc = 5; // NE
+    }
+    // Seed the destination with the false arm. If the true arm already
+    // lives there, invert the condition instead of overwriting it.
+    if dst == yes && yes != no {
+        yes = no;
+        no = dst;
+        cc ^= 1;
+    }
+    if no >= FIRST_SLOT {
+        stack_word(code, dst, no - FIRST_SLOT, false);
+    } else if dst != no {
+        code.x86_rr(0x8b, dst, no, wide);
+    }
+    if yes != no {
+        if yes >= FIRST_SLOT {
+            address(code, 0x0f40 | cc, wide, 4, dst, -1, (yes - FIRST_SLOT) * 8);
+        } else {
+            code.x86_rr(0x0f40 | cc, dst, yes, wide);
+        }
+    }
+}
+
 fn emit_body(
     Code code,
     Machine target,
@@ -714,6 +747,7 @@ fn emit_body(
     let final_word = false;
     let last: Vec<int> = Vec::new();
     let carry_set = false;
+    let select_cc = -1;
     while id < end {
         let node = nodes[id - params];
         let location = regs[id];
@@ -996,6 +1030,18 @@ fn emit_body(
                 widths[v],
                 narrow_bytes(size),
             ),
+            Node::Select(cond, yes, no) => {
+                choose(
+                    code,
+                    widths[yes] == Width::I64,
+                    dst,
+                    regs[cond],
+                    regs[yes],
+                    regs[no],
+                    select_cc,
+                );
+                select_cc = -1;
+            },
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 if op == Binary::Mul && location < FIRST_SLOT && id < end {
@@ -1105,6 +1151,21 @@ fn emit_body(
                     }
                 }
                 if compare {
+                    // Whole functions supply a complete root set. At most
+                    // one liveness scan is shared by all candidate pairs.
+                    if output >= 0 && id < end && regs[id] >= 0 {
+                        if let Node::Select(cond, yes, no) = nodes[id - params] {
+                            if cond == id - 1 && yes != cond && no != cond {
+                                if last.len() == 0 {
+                                    last = live_until(params, nodes, [output]);
+                                }
+                                if last[cond] == id {
+                                    select_cc = opcode & 15;
+                                    continue; // no SETcc or spill of the condition
+                                }
+                            }
+                        }
+                    }
                     code.x86_rr(0x0f00 | opcode, 0, dst, false);
                     code.x86_rr(0x0fb6, dst, dst, false);
                 }
@@ -1580,7 +1641,25 @@ fn float_target(Machine m) -> FloatTarget {
         Some(vector_high),
         emit_range,
         None,
+        fp_choose,
     );
+}
+
+// The mixed allocator reserves R10/R11. Test before either scratch
+// is written because a spilled condition can occupy one of them.
+// Integer bit moves also preserve signed zero and signaling NaNs.
+fn fp_choose(Code code, bool wide, int dst, int cond, int yes, int no) {
+    if yes == no {
+        if dst != yes {
+            fp_copy(code, wide, dst, yes);
+        }
+        return;
+    }
+    code.x86_rr(0x85, cond, cond, false);
+    fp_to_bits(code, wide, 10, no);
+    fp_to_bits(code, wide, 11, yes);
+    code.x86_rr(0x0f45, 10, 11, wide);
+    fp_bits(code, wide, dst, 10);
 }
 
 // F32 pairs already occupy XMM0. Mixed records cross the ABI in RAX.

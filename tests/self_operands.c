@@ -12,7 +12,7 @@ extern Pair vector_operands(word *, word *) IR(vector_operands);
 static word context[1], failures;
 word panic(word *ctx, word reason, word site) {
     // Short Permute payload, then a null Node (see --sites).
-    if (ctx != context || reason || site != (failures ? 0UL : 33UL)) __builtin_trap();
+    if (ctx != context || reason || site != (failures ? 0UL : 34UL)) __builtin_trap();
     ++failures;
     return 0;
 }
@@ -34,6 +34,7 @@ int main(void) {
         {2,-1,-1}, {2,22,-1}, // Map, Reinterpret
         {2,-1,-1}, {3,-1,-1}, // PackedCall, PackedDirect
         {5,-1,-1}, // Variadic
+        {3,22,33}, // Select exposes both alternatives here, condition via fixed_inputs
     };
     word fields[] = {11, 22, 33, 44, 55};
     for (word i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
@@ -49,6 +50,11 @@ int main(void) {
     if (!matches(vector_operands(context, step), 22, 33)) return 3;
     step[1] = 1;
     if (!matches(vector_operands(context, step), 22, 33)) return 4;
+    step[1] = 3; // CompareFloat
+    if (!matches(vector_operands(context, step), 22, 33)) return 8;
+    step[1] = 4; // Mask
+    step[2] = 1 << 8;
+    if (!matches(vector_operands(context, step), 11, -1)) return 9;
     step[1] = 2;
     step[2] = 2 << 8;
     if (!matches(vector_operands(context, step), 11, -1) || failures) return 5;

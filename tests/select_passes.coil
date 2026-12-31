@@ -1,0 +1,160 @@
+use armature::cse::reuse_graph_values;
+use armature::cse::reuse_values;
+use armature::fold::fold_constants;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+use armature::passes::remove_unused;
+use armature::simplify::propagate_branches;
+use armature::simplify::simplify_branches;
+use tests::{assert, matches};
+
+test("literal selection preserves bits, including wide halves, NaN payloads and signed zero") {
+    for (w, a, b) in [
+        (Width::Bool, 1, 0),
+        (Width::I32, 0x80000000, -11),
+        (Width::I64, -91, 17),
+        (Width::I128, 41, -13),
+        (Width::F32, 0x7fc00001, 0x80000000),
+        (Width::F64, 0x7ff8000000000001, -9223372036854775807 - 1),
+    ] {
+        for (cw, c, taken) in [
+            (Width::I32, 0x100000000, false),
+            (Width::I32, 0x180000000, true),
+            (Width::I32, -2, true),
+            (Width::Bool, 0, false),
+            (Width::Bool, 1, true),
+        ] {
+            let f = Function::new(Vec::new(), w);
+            let cond = f.push(Node::Const(cw, c));
+            let x = if w == Width::I128 {
+                Node::WideConst(a, -3)
+            } else {
+                Node::Const(w, a)
+            };
+            let y = if w == Width::I128 {
+                Node::WideConst(b, 7)
+            } else {
+                Node::Const(w, b)
+            };
+            let yes = f.push(x);
+            let no = f.push(y);
+            f.output = f.push(Node::Select(cond, yes, no));
+            let folded = transform(f, fold_constants)?;
+            assert!(folded.nodes.len() == 4 && folded.output == 3);
+            assert!(
+                folded.nodes[3] == if taken {
+                    x
+                } else {
+                    y
+                },
+            );
+            let reused = transform(f, reuse_values)?;
+            assert!(reused.nodes[reused.output] == folded.nodes[3]);
+            assert!(f.nodes[3] == Node::Select(cond, yes, no));
+        }
+    }
+}
+
+test("one select with identical arms aliases a parameter and identical literals fold") {
+    let w = Width::I64;
+    let f = Function::new([Width::Bool, w], w);
+    f.output = f.push(Node::Select(0, 1, 1));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 0 && out.output == 1);
+    let a = f.push(Node::Const(w, 9));
+    let b = f.push(Node::Const(w, 9));
+    let selected = f.push(Node::Select(0, a, b));
+    f.output = f.push(Node::Apply(Binary::Add, selected, b));
+    let folded = transform(f, fold_constants)?;
+    assert!(folded.nodes[4] == Node::Const(w, 18));
+}
+
+test("selection cannot duplicate or suppress calls, including the unchosen arm") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let x = f.push(Node::Direct("first", [0], w));
+    let y = f.push(Node::Direct("second", [0], w));
+    let c = f.push(Node::Const(Width::I32, 0x100000000));
+    f.output = f.push(Node::Select(c, x, y));
+    let folded = transform(f, fold_constants)?;
+    assert!(folded.nodes == f.nodes);
+    let out = transform(transform(f, reuse_values)?, remove_unused)?;
+    assert!(out.output == y && out.nodes.len() == 2);
+    assert!(out.nodes[0] == f.nodes[0] && out.nodes[1] == f.nodes[1]);
+}
+
+test("CSE remaps all operands and distinguishes condition, arm order and call region") {
+    let i = Width::I32;
+    let b = Block::new([i, i, i]);
+    let first = b.push(Node::Select(0, 1, 2));
+    let dup = b.push(Node::Select(0, 1, 2));
+    let swapped = b.push(Node::Select(0, 2, 1));
+    let other = b.push(Node::Select(1, 1, 2));
+    let chained = b.push(Node::Select(dup, swapped, other));
+    let _ = b.push(Node::Direct("barrier", [chained], i));
+    let after = b.push(Node::Select(0, 1, 2));
+    b.exit = Exit::Branch(dup, new Edge(1, [after]), new Edge(1, [chained]));
+    let done = Block::new([i]);
+    done.exit = Exit::Return(0);
+    let result = transform_graph(new Graph([b, done], i), reuse_graph_values)?;
+    let out = result.blocks[0];
+    assert!(out.nodes.len() == 6 && out.nodes[3] == Node::Select(first, 4, 5));
+    if let Exit::Branch(c, yes, no) = out.exit {
+        assert!(c == first && yes.args[0] == 8 && no.args[0] == 6);
+    } else {
+        assert!(false);
+    }
+}
+
+test("branches can use the original condition or executable incoming facts") {
+    let i = Width::I32;
+    let b = Block::new([i, i]);
+    let yes = b.push(Node::Const(i, -2));
+    let no = b.push(Node::Const(i, 0x100000000));
+    let sel = b.push(Node::Select(0, yes, no));
+    b.exit = Exit::Branch(sel, new Edge(1, [0]), new Edge(1, [1]));
+    let end = Block::new([i]);
+    end.exit = Exit::Return(0);
+    let simple = transform_graph(new Graph([b, end], i), simplify_branches)?;
+    assert!(matches!(Exit::Branch(0, _, _), simple.blocks[0].exit));
+    let entry = Block::new([i]);
+    let zero = entry.push(Node::Const(i, 0x100000000));
+    entry.exit = Exit::Jump(new Edge(1, [zero, 0]));
+    b.exit = Exit::Branch(sel, new Edge(2, [0]), new Edge(2, [1]));
+    let out = transform_graph(new Graph([entry, b, end], i), propagate_branches)?;
+    if let Exit::Jump(e) = out.blocks[1].exit {
+        assert!(e.target == 2 && e.args[0] == 1);
+    } else {
+        assert!(false);
+    }
+}
+
+test("a known incoming flag forwards only the selected fact through an edge") {
+    let i = Width::I32;
+    let entry = Block::new([i]);
+    let yes = entry.push(Node::Const(Width::Bool, 1));
+    let low_zero = entry.push(Node::Const(i, 0x100000000));
+    entry.exit = Exit::Jump(new Edge(1, [yes, low_zero, 0]));
+    let pick = Block::new([Width::Bool, i, i]);
+    let id = pick.push(Node::Select(0, 1, 2));
+    pick.exit = Exit::Jump(new Edge(2, [id, 2]));
+    let test_flag = Block::new([i, i]);
+    test_flag.exit = Exit::Branch(0, new Edge(3, [0]), new Edge(3, [1]));
+    let end = Block::new([i]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, pick, test_flag, end], i);
+    let out = transform_graph(g, propagate_branches)?;
+    if let Exit::Jump(e) = out.blocks[2].exit {
+        assert!(e.target == 3 && e.args[0] == 1);
+    } else {
+        assert!(false);
+    }
+}

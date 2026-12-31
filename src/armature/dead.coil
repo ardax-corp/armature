@@ -3,7 +3,7 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::passes::is_store;
 use armature::passes::remap_node;
@@ -118,9 +118,10 @@ impl Marks {
                     self.keep(b, arg);
                 }
             } else {
-                let (a, c) = operands(node);
+                let (a, c, extra) = fixed_inputs(node);
                 self.keep(b, a);
                 self.keep(b, c);
+                self.keep(b, extra);
             }
         }
         return remaining > 0;
@@ -192,12 +193,15 @@ fn all_used(Graph g) -> bool {
             while id > n {
                 id -= 1;
                 if (mask & (1 << id)) != 0 {
-                    let (a, c) = operands(b.nodes[id - n]);
+                    let (a, c, extra) = fixed_inputs(b.nodes[id - n]);
                     if a >= 0 {
                         mask |= 1 << a;
                     }
                     if c >= 0 {
                         mask |= 1 << c;
+                    }
+                    if extra >= 0 {
+                        mask |= 1 << extra;
                     }
                 }
             }

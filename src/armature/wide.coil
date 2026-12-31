@@ -206,6 +206,13 @@ fn unpack(Block out, Node call) -> (int, int) {
 // an unsupported expansion to the caller, which owns the Result.
 fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi) -> (int, int) {
     let w = widths[lo.len()];
+    if let Node::Select(c, a, b) = node {
+        if w == Width::I128 {
+            let low = out.push(Node::Select(lo[c], lo[a], lo[b]));
+            let high = out.push(Node::Select(lo[c], hi[a], hi[b]));
+            return (low, high);
+        }
+    }
     if let Node::Convert(Conversion::SaturateI128(sign), v) = node {
         return from_float(out, lo[v], sign, widths[v] == Width::F32);
     }

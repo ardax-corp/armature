@@ -7,6 +7,7 @@ use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::is_packed_call;
+use armature::ir::fixed_inputs;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
 use armature::flow::filled;
@@ -103,6 +104,8 @@ class FloatTarget {
     pub vector_high: Option<fn(Code, int, int, bool) -> unit>,
     pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     pub hooks: Option<CallHooks>,
+    // Preserve the selected FP bit pattern, including signed zero and NaN payloads.
+    pub choose: fn(Code, bool, int, int, int, int) -> unit,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -379,8 +382,8 @@ fn field_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Opti
             fields[offset / stride] = id;
             seen = seen + 1;
         } else {
-            let (a, b) = operands(node);
-            if a == 0 || b == 0 {
+            let (a, b, extra) = fixed_inputs(node);
+            if a == 0 || b == 0 || extra == 0 {
                 return None;
             }
             if let Some(call) = variable_inputs(node) {
@@ -1114,6 +1117,17 @@ fn marked_nodes(
             Node::Unary(op, v) => {
                 let src = read(code, t, wide, regs[v], t.left);
                 t.unary(code, op, wide, dst, src);
+            },
+            Node::Select(c, a, b) => {
+                let yes = read(code, t, wide, regs[a], t.left);
+                let no = if a == b {
+                    yes
+                } else {
+                    read(code, t, wide, regs[b], t.right)
+                };
+                // FP stack reloads may use an integer address scratch.
+                let cond = reload(code, m, gp[c], m.abi.pointer);
+                t.choose(code, wide, dst, cond, yes, no);
             },
             Node::Float(op, a, b) => {
                 let lhs = read(code, t, wide, regs[a], t.left);

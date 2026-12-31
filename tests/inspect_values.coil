@@ -309,3 +309,23 @@ test("CodeView source constraints apply only to Windows inspection targets") {
     assert!(compile(win, f, [new Point(1, "f.coil", 0xffffff, 65535, [x])]).is_ok());
     assert!(compile(new TargetSpec(elf.abi, true), f, [point(1, [x])]).is_err());
 }
+
+test("debug stops preserve the comparison before a select and the selected value afterward") {
+    for (w, kind) in [(Width::I64, Scalar::I64), (Width::F64, Scalar::F64)] {
+        let f = Function::new([Width::I32, Width::I32, w, w], w);
+        let cond = f.push(Node::Apply(Binary::LtU, 0, 1));
+        f.output = f.push(Node::Select(cond, 2, 3));
+        let points: Vec<Point> = [
+            point(5, [new Watch(cond, "take_left", Scalar::I32)]),
+            point(6, [new Watch(f.output, "chosen", kind)]),
+        ];
+        for arch in profiles() {
+            let spec = TargetSpec::parse(arch)?;
+            let plan = compile(spec, f, points)?;
+            let scopes = plan.scopes(0);
+            assert!(scopes.len() == 2 && scopes[0].end <= scopes[1].start);
+            assert!(scopes[0].variables[0].name == "take_left");
+            assert!(scopes[1].variables[0].kind == kind);
+        }
+    }
+}

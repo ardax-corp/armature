@@ -6,7 +6,7 @@ use armature::ir::variable_inputs;
 use armature::Artifact;
 use armature::machine::Condition;
 use armature::ir::Binary;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::immediates::literal;
 use armature::immediates::select;
 use armature::graph::GraphBackend;
@@ -62,8 +62,8 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
     i = i + 1;
     while i < b.nodes.len() {
         let node = b.nodes[i];
-        let (x, y) = operands(node);
-        if x == id || y == id {
+        let (x, y, extra) = fixed_inputs(node);
+        if x == id || y == id || extra == id {
             return false;
         }
         if let Some(pair) = variable_inputs(node) {

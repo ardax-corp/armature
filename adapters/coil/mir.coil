@@ -16,7 +16,7 @@ use string::to_bytes;
 use text::{Searchable, Text};
 use conv::parse_int;
 use armature::ir::Node;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::Binary;
 use armature::ir::Width;
 use armature::graph::Block;
@@ -653,9 +653,10 @@ fn lower(
                     value_use(flags, arg);
                 }
             }
-            let (a, b) = operands(node);
+            let (a, b, extra) = fixed_inputs(node);
             value_use(flags, a);
             value_use(flags, b);
+            value_use(flags, extra);
         }
         for phi in block.phis {
             for pair in phi {

@@ -24,7 +24,7 @@ use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
 // record format has its own independent revision.
-const CODEGEN_VERSION = 6;
+const CODEGEN_VERSION = 7;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
@@ -290,6 +290,12 @@ fn node(Code out, Node v) {
             out.emit(5);
             number(out, size);
             number(out, align);
+        },
+        Node::Select(c, a, b) => {
+            out.emit(31);
+            number(out, c);
+            number(out, a);
+            number(out, b);
         },
         Node::Apply(op, a, b) => {
             out.emit(6);

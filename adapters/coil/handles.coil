@@ -4,7 +4,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Node;
 use armature::ir::call_inputs;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 
 const OWNER = 8;
 
@@ -335,9 +335,10 @@ impl Handles {
             }
             self.roles.push(0);
         } else {
-            let (a, b) = operands(node);
+            let (a, b, extra) = fixed_inputs(node);
             self.scalar(a)?;
             self.scalar(b)?;
+            self.scalar(extra)?;
             self.roles.push(0);
         }
         return Ok(());

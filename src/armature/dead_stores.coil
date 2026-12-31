@@ -12,6 +12,7 @@ use armature::ir::Width;
 use armature::ir::infer;
 use armature::ir::local_slot;
 use armature::ir::narrow_bytes;
+use armature::ir::fixed_inputs;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
@@ -127,7 +128,8 @@ impl Scan {
             return;
         }
         let write = is_store(node);
-        let (a, b) = operands(node);
+        let (a, b, extra) = fixed_inputs(node);
+        self.escape(extra);
         if write {
             // Storing a slot's address exposes it, even in another slot.
             self.escape(a);

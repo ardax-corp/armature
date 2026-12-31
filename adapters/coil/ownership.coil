@@ -2,7 +2,7 @@ use coil::transfers::PairEntries;
 
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
-use armature::ir::{Binary, Conversion, Node, Width, operands};
+use armature::ir::{Binary, Conversion, Node, Width, fixed_inputs};
 use coil::guards::OWNER_SNAPSHOT;
 use coil::guards::reason_for;
 use coil::mir::Source;
@@ -457,9 +457,9 @@ fn uses_released(Node node, Vec<int> owners, int released) -> bool {
             }
         }
     } else {
-        let (a, b) = operands(node);
+        let (a, b, extra) = fixed_inputs(node);
         for i in 0..released {
-            if owners[i] == a || owners[i] == b {
+            if owners[i] == a || owners[i] == b || owners[i] == extra {
                 return true;
             }
         }

@@ -50,6 +50,7 @@ that change definition order.
 | --- | --- |
 | `Node::Const(w, n)` | Low 32 or 64 bits for I32/I64, sign extension for [I128](#128-bit-integers), zero or one for [Bool](#booleans) |
 | `Node::Unary(op, value)` | [Reverse bytes or count bits](#byte-swaps-and-bit-counts) or negate a [Bool](#booleans) |
+| `Node::Select(cond, yes, no)` | [Choose one of two existing scalar values](#conditional-selection) |
 | `Node::Apply(op, a, b)` | Apply `op` to earlier value IDs `a` and `b`, in that order |
 | `Node::Load(w, address)` | Read a [memory value](memory.md) at an I64 address |
 | `Node::Store(address, value)` | Write and return the supplied value |
@@ -91,6 +92,44 @@ widths in the calling language.
 All three targets accept up to 256 [scalar slots](calls.md#abi-contract). Declare the full signature in
 order. The backend loads any additional parameters from the [caller’s stack](calls.md)
 and skips unused ones. Parameter IDs work the same way in either location.
+
+## Conditional selection
+
+Use `Node::Select(cond, yes, no)` when both alternatives are already
+available. A true Bool or a nonzero I32 selects `yes`. Zero selects
+`no`. For an I64 or I128 condition, first use
+`Node::Convert(Conversion::ToBool, id)` to test the full value.
+
+The two alternatives must have the same width. Choose Bool, I32, I64
+(including pointers), I128, F32 or F64. The result retains the selected
+value's exact bits, including the sign of zero and NaN payloads. This
+example compiles a signed minimum for two I64 values.
+
+```coil
+use armature::ir::{Binary, Function, Node, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let less = f.push(Node::Apply(Binary::LtS, 0, 1));
+    f.output = f.push(Node::Select(less, 0, 1));
+    let bytes = generate(new SystemV(), f)?;
+}
+```
+
+**Both alternatives are evaluated.** To skip a call, a potentially
+invalid load or a division by zero, use a [branch](blocks.md). Selecting
+between two valid pointer values and loading through the selected
+pointer is a way to issue just one load.
+
+The scalar passes can fold constant choices, reuse identical selections
+and remove dead values. On x86-64 the integer emitter can feed flags
+from an adjacent single-use comparison directly to `CMOVcc` in a
+straight-line integer function. AArch64 uses `CSEL` and `FCSEL`.
+Baseline RV64 uses local branches. I128 selection chooses both
+64-bit halves with the same condition. Instruction sequences can vary
+with the target and available registers.
 
 ## Booleans
 

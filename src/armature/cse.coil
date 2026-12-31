@@ -8,6 +8,7 @@ use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::is_flag_word;
 use armature::identities::identity;
+use armature::simplify::select_operand;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -48,6 +49,7 @@ fn key(Node node) -> int {
         },
         Node::Word(x, index) => (x + index + 31) & 63,
         Node::Join(x, y) => (x + 13 * y) & 63,
+        Node::Select(c, x, y) => (c + 7 * x + 13 * y) & 63,
         Node::Words(x, y) => (x + 13 * y) & 63,
         Node::Variadic(
             _,
@@ -238,6 +240,11 @@ fn can_rewrite(Vec<Node> nodes, int params) -> bool {
             constants = constants | bit;
             literals = literals | (1 << ((params + i) & 63));
         } else {
+            if nodes.len() == 1 {
+                if let Node::Select(_, yes, no) = node {
+                    return yes == no;
+                }
+            }
             return nodes.len() > 1;
         }
     }
@@ -320,6 +327,8 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
                 }
                 if let Node::Convert(kind, x) = node {
                     replacement = original_bits(nodes, params, start, kind, x);
+                } else if let Node::Select(cond, yes, no) = node {
+                    replacement = select_operand(nodes, params, start, cond, yes, no);
                 } else if let Node::Unary(op, x) = node {
                     replacement = repeated_unary(nodes, params, start, op, x);
                 } else if let Node::Word(pair, index) = node {

@@ -55,6 +55,8 @@ enum Instruction {
     // (-1, symbol) for a named call, (pointer ID, "") for an indirect call.
     // Prototype includes the promoted tail. The final field counts fixed parameters.
     Variadic(int, string, Vec<int>, Prototype, int),
+    // Nonzero Bool or I32, then two already computed scalar values.
+    Select(int, int, int),
 }
 
 fn freeze_node(Node v) -> Instruction {
@@ -66,6 +68,7 @@ fn freeze_node(Node v) -> Instruction {
         Node::StackSlot(size) => Instruction::StackSlot(size),
         Node::AlignedSlot(size, align) => Instruction::AlignedSlot(size, align),
         Node::Apply(op, a, b) => Instruction::Apply(op, a, b),
+        Node::Select(c, a, b) => Instruction::Select(c, a, b),
         Node::Float(op, a, b) => Instruction::Float(op, a, b),
         Node::CompareFloat(op, a, b) => Instruction::CompareFloat(op, a, b),
         Node::Words(a, b) => Instruction::Words(a, b),
@@ -125,6 +128,7 @@ fn thaw_node(Instruction v, CallLog log) -> Node {
         Instruction::StackSlot(size) => Node::StackSlot(size),
         Instruction::AlignedSlot(size, align) => Node::AlignedSlot(size, align),
         Instruction::Apply(op, a, b) => Node::Apply(op, a, b),
+        Instruction::Select(c, a, b) => Node::Select(c, a, b),
         Instruction::Float(op, a, b) => Node::Float(op, a, b),
         Instruction::CompareFloat(op, a, b) => Node::CompareFloat(op, a, b),
         Instruction::Words(a, b) => Node::Words(a, b),

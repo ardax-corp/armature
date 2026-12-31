@@ -296,6 +296,16 @@ with `code.replace_word(site, bits)`. A second range miss produces
 `JumpRange`. Keep node emission and placement replayable, since a retry
 uses a fresh code buffer and repeats the callbacks.
 
+For a complete operand walk, first check `ir::variable_inputs(node)`.
+If it returns `None`, use `ir::fixed_inputs(node)` and visit every
+nonnegative ID in the triple. For `Node::Select(cond, yes, no)`, the
+triple is `(yes, no, cond)`. The older two-address helper
+`ir::operands(node)` returns only `(yes, no)`. Shared liveness tracks
+the condition separately from the target's two-operand `Inputs::uses`
+policy. Test the low 32 bits for nonzero before overwriting any input.
+A selection can read three stack slots. Preserve all other live values
+and handle coincident input IDs.
+
 The node emitter takes `(code, target, nodes, widths, regs, saved)`.
 It emits one block without the exit. Use `immediates::select(target.fits,
 nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
@@ -640,8 +650,14 @@ A target can reject these functions with `Error::Unsupported` or call
    result register. Calls that return through storage still follow the
    target's buffer rules.
 
-   Pass `None` as the final `FloatTarget` constructor argument after
-   `integer` for ordinary scalar lowering. To reserve private storage
+   After `integer`, supply `hooks` and then
+   `choose(code, wide, dst, cond, yes, no)` to `FloatTarget`. The shared
+   emitter reloads all three inputs before calling `choose`. Test the low
+   32 bits of the integer register `cond` and copy the chosen FP register
+   into `dst` without changing its bits. The destination can overlap an
+   alternative. The flag `wide` is true for F64 and false for F32.
+
+   Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,
    prepare, record, None))` from `armature::fp`. The emitter calls
    `reserve(name)` once per non-packed call in layout order, with an

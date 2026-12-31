@@ -5,7 +5,7 @@ use armature::ir::call_inputs;
 use armature::ir::variable_inputs;
 use armature::machine::Machine;
 use armature::machine::BUILTIN_FRAME_LIMIT;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::Error;
 use armature::passes::live_until;
 use armature::stack::FIRST_SLOT;
@@ -242,7 +242,10 @@ fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots
         }
         // Logical operands are conservative here. A folded literal
         // cannot be a parameter and calls were excluded by the caller.
-        let (a, b) = operands(node);
+        let (a, b, extra) = fixed_inputs(node);
+        if extra >= 0 && extra < params && first[extra] > id {
+            first[extra] = id;
+        }
         if a >= 0 && a < params && first[a] > id {
             first[a] = id;
         }
@@ -329,7 +332,10 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
                 }
             }
         } else if last[id] >= 0 {
-            let (a, b) = operands(node);
+            let (a, b, extra) = fixed_inputs(node);
+            if extra >= params && last[extra] > id {
+                allowed[extra - params] = false;
+            }
             if a >= params && last[a] > id {
                 allowed[a - params] = false;
             }
@@ -514,7 +520,7 @@ fn place(
         }
         // Liveness already excludes folded uses. An immediate cannot
         // expire here, so only consider operands with a last use here.
-        let (a, b) = operands(node);
+        let (a, b, extra) = fixed_inputs(node);
         if id > params && regs[id - 1] == FOLDED {
             if let Some(addr) = match_address(nodes, params, id) {
                 // Loads reuse the base. Stores keep their untruncated value
@@ -524,15 +530,17 @@ fn place(
                 if addr.value >= 0 && regs[addr.value] >= 0 {
                     a = addr.value;
                     b = addr.base;
-                    let c = addr.index;
-                    if c != a && c != b && last[c] == id {
-                        if regs[c] >= FIRST_SLOT {
-                            recycled.push(regs[c]);
-                        } else {
-                            release = release | (1 << regs[c]);
-                        }
-                    }
+                    extra = addr.index;
                 }
+            }
+        }
+        // Only the first input may be overwritten. Release the condition
+        // (or indexed store's third input) once even when IDs coincide.
+        if extra >= 0 && extra != a && extra != b && last[extra] == id && regs[extra] >= 0 {
+            if regs[extra] >= FIRST_SLOT {
+                recycled.push(regs[extra]);
+            } else {
+                release |= 1 << regs[extra];
             }
         }
         if a >= 0 && (regs[a] == -1 || regs[a] == EFFECT_ONLY) {

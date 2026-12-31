@@ -17,7 +17,7 @@ use armature::graph::verify_exit;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::ir::node_width;
 use armature::passes::remap_node;
@@ -134,7 +134,10 @@ impl Analysis {
                     self.read(index, id, arg)?;
                 }
             } else {
-                let (x, y) = operands(node);
+                let (x, y, extra) = fixed_inputs(node);
+                if extra >= 0 {
+                    self.read(index, id, extra)?;
+                }
                 if x >= 0 {
                     self.read(index, id, x)?;
                 }

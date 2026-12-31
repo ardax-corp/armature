@@ -23,7 +23,7 @@ use armature::ir::Error;
 use armature::ir::infer;
 use armature::ir::infer_into;
 use armature::ir::local_slot;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
 use armature::passes::remap_node;
@@ -129,9 +129,10 @@ impl Plan {
             Node::StoreNarrow(n, p, v) => self.access(id, p, 0, v, narrow_bytes(n)),
             Node::StoreNarrowAt(n, p, off, v) => self.access(id, p, off, v, narrow_bytes(n)),
             default => {
-                let (a, b) = operands(node);
+                let (a, b, extra) = fixed_inputs(node);
                 self.escape(a);
                 self.escape(b);
+                self.escape(extra);
             },
         }
     }

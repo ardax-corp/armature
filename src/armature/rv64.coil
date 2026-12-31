@@ -66,6 +66,7 @@ use armature::preserve::enter;
 use armature::preserve::leave;
 use armature::preserve::function_plan;
 use armature::stack::reload;
+use armature::branches::copy_reg as move_value;
 use armature::immediates::select;
 use armature::immediates::literal;
 
@@ -575,6 +576,72 @@ fn emit_nodes(
     );
 }
 
+// ADDIW takes just the condition's low word into t6, which is reserved
+// even in a register-only leaf. Branch before any far stack access can
+// reuse t6 to materialize its address.
+fn choose_integer(Code code, Machine m, int dst, int cond, int yes, int no) {
+    if yes == no {
+        move_value(code, m, dst, yes);
+        return;
+    }
+    let test = reload(code, m, cond, 31);
+    i_type(code, 0x1b, 31, test, 0);
+    if yes >= FIRST_SLOT && no >= FIRST_SLOT {
+        let otherwise = code.offset();
+        code.word(0x000f8063); // BEQZ t6, otherwise
+        access(code, m, dst, yes, false);
+        let done = jump(code, -1);
+        let _ = resolve(code, otherwise, code.offset());
+        access(code, m, dst, no, false);
+        let _ = patch(code, done, code.offset());
+        return;
+    }
+    // Prefer the value already in dst. If one operand is spilled, only
+    // reload it on the selected path, after consuming the condition.
+    let use_no = dst == no || yes >= FIRST_SLOT;
+    let first = if use_no {
+        no
+    } else {
+        yes
+    };
+    let other = if use_no {
+        yes
+    } else {
+        no
+    };
+    copy_reg(code, dst, first);
+    let done = code.offset();
+    code.word(if use_no {
+        0x000f8063
+    } else {
+        0x000f9063
+    });
+    move_value(code, m, dst, other);
+    let _ = resolve(code, done, code.offset());
+}
+
+// FSGNJ copies the raw payload (including NaN signs and signed zero).
+// The destination may already contain either alternative.
+fn fp_choose(Code code, bool wide, int dst, int cond, int yes, int no) {
+    if yes == no {
+        if dst != yes {
+            fp_copy(code, wide, dst, yes);
+        }
+        return;
+    }
+    i_type(code, 0x1b, 31, cond, 0);
+    if dst == no {
+        code.word(0x000f8463); // BEQZ t6, +8
+        fp_copy(code, wide, dst, yes);
+    } else {
+        if dst != yes {
+            fp_copy(code, wide, dst, yes);
+        }
+        code.word(0x000f9463); // BNEZ t6, +8
+        fp_copy(code, wide, dst, no);
+    }
+}
+
 fn emit_range(
     Code code,
     Machine target,
@@ -612,6 +679,14 @@ fn emit_range(
         }
         let is_call = false;
         match node {
+            Node::Select(cond, yes, no) => choose_integer(
+                code,
+                target,
+                dst,
+                regs[cond],
+                regs[yes],
+                regs[no],
+            ),
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 let (input, imm) = select(target.fits, nodes, params, op, a, b);
@@ -1114,6 +1189,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         emit_range,
         None,
+        fp_choose,
     );
 }
 

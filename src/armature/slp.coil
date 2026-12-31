@@ -8,6 +8,7 @@ use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Width;
 use armature::ir::lanes;
+use armature::ir::fixed_inputs;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
 use armature::graph::Block;
@@ -34,7 +35,10 @@ fn last_references(Block b) -> Vec<int> {
                 last[arg] = p + i;
             }
         } else {
-            let (a, c) = operands(node);
+            let (a, c, extra) = fixed_inputs(node);
+            if extra >= 0 {
+                last[extra] = p + i;
+            }
             if a >= 0 {
                 last[a] = p + i;
             }

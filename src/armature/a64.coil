@@ -194,6 +194,32 @@ fn memory_word(Code code, int op, int base, int off, int bytes) -> int {
     return op | (17 << 5);
 }
 
+// Test only the low word, which also covers a normalized Bool. Once
+// NZCV holds the condition, both scratch registers are free to reload
+// the alternatives. Stack addressing uses non-flag-setting ADD and LDR.
+fn choose_integer(Code code, Machine m, bool wide, int dst, int cond, int yes, int no) {
+    let test = reload(code, m, cond, 16);
+    code.word(0x7100001f | (test << 5)); // CMP Wn, #0
+    let lhs = reload(code, m, yes, 16);
+    let rhs = reload(code, m, no, 17);
+    let op = if wide {
+        0x9a801000
+    } else {
+        0x1a801000
+    }; // CSEL NE
+    code.word(op | (rhs << 16) | (lhs << 5) | dst);
+}
+
+fn fp_choose(Code code, bool wide, int dst, int cond, int yes, int no) {
+    code.word(0x7100001f | (cond << 5));
+    let op = if wide {
+        0x1e601c00
+    } else {
+        0x1e201c00
+    }; // FCSEL NE
+    code.word(op | (no << 16) | (yes << 5) | dst);
+}
+
 fn load_op(int bytes, Width w, bool signed) -> int {
     let op = match bytes {
         8 => 0xf9400000,
@@ -729,6 +755,15 @@ fn emit_body(
                 widths[v],
                 narrow_bytes(size),
             ),
+            Node::Select(cond, yes, no) => choose_integer(
+                code,
+                target,
+                widths[id - 1] == Width::I64,
+                dst,
+                regs[cond],
+                regs[yes],
+                regs[no],
+            ),
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
                 let (input, imm) = select(target.fits, nodes, params, op, a, b);
@@ -1191,6 +1226,7 @@ fn float_target(Machine m) -> FloatTarget {
         Some(vector_high),
         emit_range,
         None,
+        fp_choose,
     );
 }
 

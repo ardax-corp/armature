@@ -371,6 +371,11 @@ fn check_with(
             Node::Word(_, _) => {
                 raise "two-word results use both register files";
             },
+            Node::Select(cond, a, b) => {
+                read(cells, regs, cond)?;
+                read(cells, regs, a)?;
+                read(cells, regs, b)?;
+            },
             Node::CompareFloat(_, _, _) => {
                 raise "floating point requires the floating register file";
             },

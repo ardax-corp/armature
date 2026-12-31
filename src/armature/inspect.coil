@@ -140,6 +140,7 @@ fn stable(Node node) -> bool {
         Node::Const(_, _) => true,
         Node::Float(_, _, _) => true,
         Node::CompareFloat(_, _, _) => true,
+        Node::Select(_, _, _) => true,
         Node::Convert(_, _) => true,
         Node::Address(_) => true,
         Node::StackSlot(_) => true,

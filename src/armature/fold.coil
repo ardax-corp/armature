@@ -20,6 +20,7 @@ use armature::ir::is_shift;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::simplify::compare;
+use armature::simplify::select_operand;
 use armature::simplify::signed_value;
 
 const MASK32 = 4294967295;
@@ -237,6 +238,28 @@ fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
                     let (other, top) = second;
                     return binary128(op, lo, hi, other, top);
                 }
+            }
+        }
+        return None;
+    }
+    if let Node::Select(cond, yes, no) = node {
+        // Keep IDs stable. Only literals can be duplicated without
+        // evaluating a producer again or changing its identity.
+        let id = select_operand(nodes, base, base, cond, yes, no);
+        let candidate = if id < 0 {
+            yes
+        } else {
+            id
+        };
+        if candidate >= base {
+            let arm = nodes[candidate - base];
+            let literal = match arm {
+                Node::Const(_, _) => true,
+                Node::WideConst(_, _) => true,
+                default => false,
+            };
+            if literal && (id >= 0 || (no >= base && arm == nodes[no - base])) {
+                return Some(arm);
             }
         }
         return None;

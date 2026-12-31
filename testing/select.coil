@@ -1,0 +1,107 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Keep more inputs live than either bank can hold. The predicate, both
+// alternatives and the result can all occupy stack slots at once.
+fn pressure(bool fp) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let live: Vec<int> = Vec::new();
+    for i in 0..40 {
+        live.push(f.push(Node::LoadAt(w, 0, i * 8)));
+        if fp {
+            live.push(f.push(Node::LoadAt(Width::F64, 0, i * 8)));
+        }
+    }
+    let width = if fp {
+        Width::F64
+    } else {
+        w
+    };
+    let c = f.push(Node::LoadAt(Width::I32, 0, 320));
+    let a = f.push(Node::LoadAt(width, 0, 328));
+    let b = f.push(Node::LoadAt(width, 0, 336));
+    let sum = f.push(Node::Select(c, a, b));
+    if fp {
+        sum = f.push(Node::Convert(Conversion::Bitcast, sum));
+    }
+    for i in 0..live.len() {
+        let x = live[i];
+        if fp && i % 2 == 1 {
+            x = f.push(Node::Convert(Conversion::Bitcast, x));
+        }
+        sum = f.push(Node::Apply(Binary::Add, sum, x));
+    }
+    f.output = sum;
+    return f;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let i = Width::I32;
+    let w = Width::I64;
+    let d = Width::F64;
+    for (name, width) in [
+        ("u32", i),
+        ("u64", w),
+        ("bool", Width::Bool),
+        ("f32", Width::F32),
+        ("f64", d),
+    ] {
+        let f = Function::new([i, width, width], width);
+        f.output = f.push(Node::Select(0, 1, 2));
+        let _ = m.function("pick_" + name, f)?;
+    }
+    let big = Width::I128;
+    let wide = Function::new([w, i, w, w], w);
+    let lhs = wide.push(Node::Load(big, 2));
+    let rhs = wide.push(Node::Load(big, 3));
+    let choice = wide.push(Node::Select(1, lhs, rhs));
+    let _ = wide.push(Node::Store(0, choice));
+    wide.output = 0;
+    let _ = m.function("pick_wide", wide)?;
+    let minimum = Function::new([w, w], w);
+    let less = minimum.push(Node::Apply(Binary::LtS, 0, 1));
+    minimum.output = minimum.push(Node::Select(less, 0, 1));
+    let _ = m.function("min_signed", minimum)?;
+    let fp = Function::new([d, d], d);
+    let ordered = fp.push(Node::CompareFloat(FloatCmp::Ordered, 0, 1));
+    fp.output = fp.push(Node::Select(ordered, 0, 1));
+    let _ = m.function("pick_ordered", fp)?;
+    let _ = m.function("pick_pressure", pressure(false))?;
+    let _ = m.function("pick_fp_pressure", pressure(true))?;
+    // The same comparison feeds both the select and the branch. Neither
+    // consumer can defer it past the other.
+    let b = Block::new([w, w]);
+    let c = b.push(Node::Apply(Binary::LtU, 0, 1));
+    let pick = b.push(Node::Select(c, 0, 1));
+    b.exit = Exit::Branch(c, new Edge(1, [pick]), new Edge(2, [pick]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w]);
+    let ones = no.push(Node::Const(w, -1));
+    no.exit = Exit::Return(no.push(Node::Apply(Binary::Xor, 0, ones)));
+    let _ = m.graph("pick_branch", new Graph([b, yes, no], w))?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

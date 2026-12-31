@@ -32,6 +32,25 @@ fn signed_value(Width w, int n) -> int {
     return n;
 }
 
+// Select is eager. Only alias an existing value, never its producer.
+// CSE limits literal inspection to the current call region via start.
+fn select_operand(Vec<Node> nodes, int params, int start, int cond, int yes, int no) -> int {
+    if yes == no {
+        return yes;
+    }
+    if cond >= start {
+        if let Node::Const(_, n) = nodes[cond - params] {
+            // Both I32 and canonical Bool conditions use the low word.
+            return if (n & 0xffffffff) != 0 {
+                yes
+            } else {
+                no
+            };
+        }
+    }
+    return -1;
+}
+
 fn compare(Binary op, int x, int y) -> bool {
     let unsigned_less = if (x < 0) != (y < 0) {
         x >= 0
@@ -78,6 +97,20 @@ fn bit(bool result) -> Option<int> {
 // operands. No recursion or table indexed by every node in the graph.
 fn value(Block b, Vec<Option<int>> params, int id) -> Option<int> {
     if id >= b.params.len() {
+        if let Node::Select(cond, yes, no) = b.nodes[id - b.params.len()] {
+            if let Some(n) = literal(b, params, cond) {
+                return literal(
+                    b,
+                    params,
+                    if n != 0 {
+                        yes
+                    } else {
+                        no
+                    },
+                );
+            }
+            return None;
+        }
         // Floating comparisons have a separate node and may involve NaNs.
         if let Node::Apply(op, a, c) = b.nodes[id - b.params.len()] {
             if is_comparison(op) {
@@ -105,6 +138,22 @@ fn branch_input(Block b, int id) -> int {
         return id;
     }
     let node = b.nodes[id - n];
+    if let Node::Select(cond, yes, no) = node {
+        let selected = select_operand(b.nodes, n, n, cond, yes, no);
+        if selected >= 0 {
+            return selected;
+        }
+        // A branch only observes truthiness, so its yes arm need not be 1.
+        if yes >= n && no >= n {
+            if let Node::Const(w, x) = b.nodes[yes - n] {
+                if let Node::Const(_, y) = b.nodes[no - n] {
+                    if signed_value(w, x) != 0 && signed_value(w, y) == 0 {
+                        return cond;
+                    }
+                }
+            }
+        }
+    }
     if let Node::Convert(Conversion::BoolToI32, v) = node {
         return v;
     }
@@ -208,6 +257,9 @@ fn may_change(Graph g) -> bool {
                 return true;
             }
             if id >= b.params.len() {
+                if let Node::Select(_, _, _) = b.nodes[id - b.params.len()] {
+                    return true;
+                }
                 if let Node::Apply(op, x, y) = b.nodes[id - b.params.len()] {
                     if is_comparison(op) &&
                        (x == y || (possible_literal(g, i, b, x) && possible_literal(g, i, b, y))) {

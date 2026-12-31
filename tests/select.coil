@@ -1,0 +1,99 @@
+use armature::builtins::Native;
+use armature::dead::all_used;
+use armature::dead::remove_dead_values;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::ir::fixed_inputs;
+use armature::passes::last_uses;
+use armature::passes::remove_unused;
+use armature::portable::freeze;
+use armature::ssa::Builder;
+use armature::ssa::analyze;
+use armature::ssa::localize;
+use symbolic::check_case;
+use tests::{assert, matches};
+
+test("selection requires a flag and two matching earlier scalar operands") {
+    let w = Width::I64;
+    for flag in [Width::Bool, Width::I32] {
+        for scalar in [Width::Bool, Width::I32, w, Width::I128, Width::F32, Width::F64] {
+            let f = Function::new([flag, scalar, scalar], scalar);
+            f.output = f.push(Node::Select(0, 1, 2));
+            let types = verify(f)?;
+            assert!(types[3] == scalar);
+        }
+    }
+    let invalid = Function::new([w, w, w], w);
+    invalid.output = invalid.push(Node::Select(0, 1, 2));
+    assert!(matches!(Err(Error::InvalidCondition(3)), verify(invalid)));
+    let mixed = Function::new([Width::I32, w, Width::F64], w);
+    mixed.output = mixed.push(Node::Select(0, 1, 2));
+    assert!(matches!(Err(Error::MixedWidths(3)), verify(mixed)));
+    for op in [Node::Select(-1, 1, 1), Node::Select(0, 3, 1), Node::Select(0, 1, 3)] {
+        mixed.nodes[0] = op;
+        assert!(matches!(Err(Error::InvalidOperand(_, _)), verify(mixed)));
+    }
+}
+
+test("eager selection keeps both side effects and removes unused pure results") {
+    let w = Width::I64;
+    let f = Function::new([w, w, w], w);
+    let cond = f.push(Node::Apply(Binary::Eq, 1, 2));
+    let a = f.push(Node::Store(0, 1));
+    let b = f.push(Node::Store(0, 2));
+    f.output = f.push(Node::Select(cond, a, b));
+    let uses = last_uses(f);
+    assert!(uses[cond] == f.output && uses[a] == f.output && uses[b] == f.output);
+    f.output = 1;
+    let compact = remove_unused(f);
+    assert!(compact.nodes.len() == 2);
+    assert!(compact.nodes[0] == Node::Store(0, 1) && compact.nodes[1] == Node::Store(0, 2));
+}
+
+test("selection condition survives SSA localization, graph pruning and worker transport") {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    let c = b.push(Node::Apply(Binary::LtS, 0, 1));
+    b.end(Exit::Jump(new Edge(1, [])));
+    let _ = b.begin(Vec::new());
+    let pick = b.push(Node::Select(c, 0, 1));
+    b.end(Exit::Return(pick));
+    let p = b.finish(w);
+    let facts = analyze(p)?;
+    assert!(facts.uses[c] == 1);
+    let g = localize(p)?;
+    assert!(g.blocks[1].params.len() == 3 && all_used(g));
+    let _ = g.blocks[1].push(Node::Const(w, 42));
+    let result = freeze(remove_dead_values(g)).thaw();
+    assert!(verify_graph(result).is_ok());
+    assert!(result.blocks[1].params.len() == 3 && result.blocks[1].nodes.len() == 1);
+    let (yes, no, cond) = fixed_inputs(result.blocks[1].nodes[0]);
+    assert!(yes != no && cond >= 0 && cond != yes && cond != no);
+}
+
+test("allocator keeps all distinct and repeated selection inputs until the read") {
+    let w = Width::I32;
+    for op in [
+        Node::Select(0, 1, 2),
+        Node::Select(0, 0, 1),
+        Node::Select(1, 0, 1),
+        Node::Select(0, 0, 0),
+    ] {
+        let b = Block::new([w, w, w]);
+        let x = b.push(op);
+        let y = b.push(Node::Apply(Binary::Xor, 0, 2));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, y)));
+        for t in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            assert!(check_case(t, new Graph([b], w))?);
+        }
+    }
+}

@@ -21,7 +21,7 @@ use armature::ir::MAX_ARGUMENTS;
 use armature::ir::buffer_result;
 use armature::ir::check_symbol;
 use armature::ir::local_slot;
-use armature::ir::operands;
+use armature::ir::fixed_inputs;
 use armature::ir::record_width;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
@@ -41,8 +41,8 @@ fn reads(Node node, int param) -> bool {
         }
         return false;
     }
-    let (a, b) = operands(node);
-    return a == param || b == param;
+    let (a, b, extra) = fixed_inputs(node);
+    return a == param || b == param || extra == param;
 }
 
 // The ABI takes the result width. Storage bounds use the original access.

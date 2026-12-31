@@ -103,6 +103,13 @@ fn live_selected<T: Inputs>(
                 }
             }
         }
+        // The condition is always a physical read, independent of the
+        // target's two-address and immediate selection policy.
+        if let Node::Select(cond, _, _) = node {
+            if last[cond] < 0 {
+                last[cond] = id;
+            }
+        }
         let (a, b) = policy.uses(nodes, params, node);
         if a >= 0 && last[a] < 0 {
             last[a] = id;
@@ -184,6 +191,7 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         Node::Word(v, index) => Node::Word(ids[v], index),
         Node::CompareFloat(op, a, b) => Node::CompareFloat(op, ids[a], ids[b]),
         Node::Float(op, a, b) => Node::Float(op, ids[a], ids[b]),
+        Node::Select(c, a, b) => Node::Select(ids[c], ids[a], ids[b]),
         Node::Apply(op, a, b) => Node::Apply(op, ids[a], ids[b]),
     };
 }

@@ -114,6 +114,7 @@ fn forward_loads(Function f) -> Function {
             Node::StackSlot(_) => {},
             Node::AlignedSlot(_, _) => {},
             Node::Const(_, _) => {},
+            Node::Select(_, _, _) => {},
             Node::Apply(_, _, _) => {},
             Node::Convert(_, _) => {},
             Node::Unary(_, _) => {},

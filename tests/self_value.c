@@ -70,7 +70,10 @@ word panic(word *context, word reason, word site) {
 }
 
 word queue_cleanup(word *context, word *words, word count) {
-    if (context != ctx || !*ctx || reports != queued + 1 || count != 2 || words[1] ||
+    // The literal callee has two slots. The caller reserves a third
+    // for its Select match, empty while resolving the Binary operands.
+    if (context != ctx || !*ctx || reports != queued + 1 || count != 2 + queued || words[1] ||
+        (queued && words[2]) ||
         words[0] != (queued ? (word)op : 0)) __builtin_trap();
     if (++queued == 2) held = 0;
     return 0;

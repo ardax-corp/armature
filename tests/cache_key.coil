@@ -42,14 +42,14 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    // Format 1, codegen 6. Update this fixture on deliberate version bumps.
-    // SHA-256 of 0e "armature.graph" 0106 000000 00 01 01 0101 00 0100.
-    assert!(id(g) == "6001e2105cf431b282ac742246ab9f50e9bda5f200730153def20c5bb1913980");
+    // Format 1, codegen 7. Update this fixture on deliberate version bumps.
+    // SHA-256 of 0e "armature.graph" 0107 000000 00 01 01 0101 00 0100.
+    assert!(id(g) == "cee3133f5652d1f78669ca2b045ff1674694e778771d7a7adde49ff329f630b3");
     // Scalar revision 1, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 010001 followed by the bytes starting at 0106.
+    // 0f "armature.scalar" 010001 followed by the bytes starting at 0107.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "9837b2ac6ff8cc495454802f3562919c44860952246bad794ee965fea5450594");
+    assert!(scalar == "3aa4dca6896fc24c78da5a83db38950a2c519ef3b05a1c7c376d78ce4e2b1a13");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",
@@ -235,4 +235,8 @@ test("SIMD key covers shape, inputs, step operations, permutation and selected o
             Node::Map(new Kernel(s, 2, [Step::Apply(Binary::Sub, 0, 1), p], 3), [0, 1]),
         ],
     )?;
+}
+
+test("selection cache keys distinguish the condition and ordered alternatives") {
+    distinct([Node::Select(0, 1, 2), Node::Select(3, 1, 2), Node::Select(0, 2, 1)])?;
 }

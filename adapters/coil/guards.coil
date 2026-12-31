@@ -16,6 +16,7 @@ const OWNER_SNAPSHOT = -3;
 
 // Guards cover integer arithmetic and bounds checks. Track every operand across splits,
 // including floating expressions and mixed numeric conversions.
+use armature::ir::fixed_inputs;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
 use armature::graph::exit_inputs;
@@ -159,7 +160,10 @@ fn uses(Block b) -> Vec<int> {
                 last[arg] = at;
             }
         }
-        let (x, y) = operands(node);
+        let (x, y, extra) = fixed_inputs(node);
+        if extra >= 0 {
+            last[extra] = at;
+        }
         if x >= 0 {
             last[x] = at;
         }
