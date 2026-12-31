@@ -636,6 +636,20 @@ static void invalid_select(void) {
     reject("pick", handle, COUNT(handle), "received handle");
 }
 
+static void invalid_variadic_reporter(void) {
+    // A generated guard reporter is an ordinary call, even if optimizing
+    // the constant computation could remove that call entirely.
+    int64_t words[] = {
+        ARM_VARIADIC_HEADER(1, 1),
+        ARM_I64, 0, ARM_I64, 2, ARM_I64, ARM_I64,
+        1, 4, ARM_CONST, ARM_I64, 2, ARM_CONST, ARM_I64, 1,
+        ARM_CHECKED, ARM_ADD, 0, 1, 42, 1,
+        ARM_VARIADIC, -1, 1, 2, 0, 1, ARM_RETURN, 3,
+    };
+    words[3] |= ARM_FEATURE_CHECKED;
+    reject("x,report", words, COUNT(words), "ordinary and variadic");
+}
+
 static void invalid_checked(void) {
     int64_t op[] = {ARM_CHECKED_HEADER(1, 1), ARM_I64, 2, ARM_I64, ARM_I64,
                     ARM_I64, 2, ARM_I64, ARM_I64,
@@ -1450,6 +1464,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_pair_transfers();
     cleanup_contract();
     invalid_select();
+    invalid_variadic_reporter();
     invalid_checked();
     invalid_failure();
     invalid_fallible();
@@ -1521,7 +1536,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 67108864;
+    tiny[3] = 134217728;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;

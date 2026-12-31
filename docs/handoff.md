@@ -1,8 +1,9 @@
 # Typed input from C
 
-Use this experimental version 1.26 profile to compile a group of
+Use this experimental version 1.27 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
-F64, explicit precision changes, integer arithmetic, calls, branches,
+F64, explicit precision changes, integer arithmetic, calls,
+[variadic C calls](#variadic-c-calls-127), branches,
 [scalar selection](#scalar-selection-126),
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
@@ -487,8 +488,8 @@ address in a cross-compiled object is unsafe.
 The reader checks argument counts and types against the declared
 signature. It cannot verify the actual linked implementation or the
 address supplied at runtime. Follow the [C ABI contract](calls.md#abi-contract).
-The handoff format accepts fixed signatures only. For [variadic C calls](calls.md#variadic-c-calls),
-use the IR directly. See
+For declarations ending in `...`, use [variadic calls](#variadic-c-calls-127).
+See
 [handle cleanup on unwind](#handle-cleanup-on-unwind-122) before allowing exceptions to escape.
 Source rows can target definition entries, direct calls (including
 imports), indirect calls and traps. Use the caller's definition index
@@ -533,6 +534,60 @@ The [Linux test](../tests/typed_division_run.c) writes all three values
 to a pipe and checks that a returning reporter still leads to a trap.
 Run `scripts/check-typed.sh --cross` after building the library to test
 x86-64, AArch64 and RV64 with Clang, LLD and QEMU user mode.
+
+## Variadic C calls (1.27)
+
+Use `ARM_VARIADIC_HEADER(definitions, imports)` when calling a C
+function declared with `...`, even if that call has no unnamed arguments.
+Custom headers require minor 27 or later, `ARM_FEATURE_VARIADIC`
+(67108864) and `ARM_FEATURE_FFI`. The import signature lists **only the
+fixed parameters** and the result, in the usual result-first order.
+
+The instruction is `ARM_VARIADIC, pointer, import, count, ids...`.
+
+- Set `pointer` to `-1` for a named call or to an I64 value ID for an
+  indirect call. The indirect form uses the signature without creating
+  a linker reference to the import.
+- `import` is the absolute index after the definitions. Definitions cannot
+  serve as variadic signatures.
+- `count` includes all arguments, both fixed and unnamed, up to 256.
+  The fixed prefix must match exactly. The remaining IDs determine the
+  promoted tail. Multiple calls can use different tails with one import.
+  A named import cannot also be called with `ARM_CALL` or as a check reporter.
+
+For example, this wrapper calls `snprintf(dst, size, format, n, x)`.
+Use a matching format string such as `"%d %.2f"` on the destination.
+
+```c
+const char *symbols = "format_pair,snprintf";
+int64_t words[] = {
+    ARM_VARIADIC_HEADER(1, 1),
+    ARM_I32, 5, ARM_I64, ARM_I64, ARM_I64, ARM_I32, ARM_F64,
+    ARM_I32, 3, ARM_I64, ARM_I64, ARM_I64,
+    1, 1,
+    ARM_VARIADIC, -1, 1, 5, 0, 1, 2, 3, 4,
+    ARM_RETURN, 5
+};
+```
+
+For a callback, append an I64 parameter to the wrapper, increase its
+arity to six, and use `ARM_VARIADIC, 5, 1, 5, 0, 1, 2, 3, 4` followed by
+`ARM_RETURN, 6`. Supply the function pointer at run time.
+
+Use `ARM_PROMOTE` for unnamed F32 and `ARM_BOOL_I32` for unnamed Bool.
+Extend narrow integers to I32 with the appropriate signedness. Only I32,
+I64 and F64 are accepted in the tail. Fixed parameters and results also
+accept Bool and F32. Void results follow the ordinary call rule. There is
+no aggregate, vector, I128 or `va_arg` support in this record. Groups
+requiring `ARM_FEATURE_HANDLES` cannot use the variadic extension.
+
+The [target C ABI](calls.md#variadic-c-calls) determines placement.
+Linux and macOS x86-64 set AL to the vector register count. Windows x64
+duplicates FP arguments in the first four positions into integer registers.
+Linux AArch64 uses normal scalar placement. Apple Silicon puts the tail
+in eight-byte stack slots. Linux RV64 LP64D passes unnamed doubles through
+integer registers or stack slots. The producer remains responsible for
+the linked declaration, format string and pointer validity.
 
 ## Two-field results (1.3)
 
@@ -1322,7 +1377,8 @@ The fields are function index, word index, line, column and file path.
 Lines and columns start at one. Use the zero-based function index and
 `-1` for its entry. For a call or trap, save the **absolute zero-based
 index in words** just before appending the `ARM_CALL`, `ARM_INDIRECT`,
-`ARM_CHECKED` or `ARM_TRAP` tag. The checked operation maps both the
+direct `ARM_VARIADIC`, `ARM_CHECKED` or `ARM_TRAP` tag. Indirect
+`ARM_VARIADIC` has no separate source row. The checked operation maps both the
 reporter call and the native trap to this location.
 Keep the runtime reason and site operands independent of this index.
 

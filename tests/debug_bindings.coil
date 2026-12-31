@@ -5,6 +5,7 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::ir::Node;
+use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::pipeline::scalar_graphs;
 use armature::targets::TargetSpec;
@@ -41,6 +42,37 @@ test("one compiled body keeps surviving source IDs across different call and add
         assert!(resolve_symbols(graph, origins) == order);
         let direct = compile(spec, true, graph)?;
         assert!(bound.symbol_sites()? == direct.symbol_sites()?);
+        assert!(encode(bound) == encode(direct));
+    }
+}
+
+test("variadic debug aliases rebind by prefix and indirect calls consume no symbol row") {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::F64]);
+    let full = new Prototype([w, Width::F64], w);
+    let empty = new Prototype([w], w);
+    let a = b.push(full.variadic_direct("first", [1, 2], 1));
+    let c = b.push(full.variadic_indirect(0, [a, 2], 1));
+    b.exit = Exit::Return(b.push(empty.variadic_direct("last", [c], 1)));
+    let g = new Graph([b], w);
+    let origins = new CallOrigins(HashMap::new(), HashMap::new());
+    let _ = origins.entries.insert("first", new CallOrigin("log_values", 14));
+    let _ = origins.entries.insert("last", new CallOrigin("log_values", 26));
+    let expected: Vec<(string, int)> = [("log_values", 14), ("log_values", 26)];
+    for target in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(target)?;
+        let (bound, order) = resolve_body(compile(spec, true, g)?, origins)?;
+        assert!(order == expected && bound.variadic("log_values"));
+        let copy = g;
+        assert!(resolve_symbols(copy, origins) == expected);
+        let direct = compile(spec, true, copy)?;
         assert!(encode(bound) == encode(direct));
     }
 }

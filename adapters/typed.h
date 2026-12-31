@@ -174,6 +174,13 @@ enum arm_shape {
 #define ARM_SELECT_HEADER(defs) \
     0x41524d54, 1, 26, (ARM_FEATURE_SCALARS | ARM_FEATURE_SELECT), 0, (defs)
 
+/* v1.27: a variadic import signature lists only its fixed prefix.
+ * Promote unnamed arguments to I32, I64 or F64 before the call. */
+#define ARM_FEATURE_VARIADIC 67108864
+#define ARM_VARIADIC_HEADER(defs, imports) \
+    0x41524d54, 1, 27, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_VARIADIC), \
+    0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -192,6 +199,7 @@ enum arm_instruction {
     ARM_INDIRECT = 5, /* pointer ID, signature index, argument count, IDs */
     ARM_MAKE_PAIR = 6, ARM_FIELD = 7,
     ARM_SELECT = 8, /* condition ID, true ID, false ID */
+    ARM_VARIADIC = 9, /* -1 or pointer ID, import index, total argument count, all IDs */
     ARM_FADD = 10, ARM_FSUB, ARM_FMUL, ARM_FDIV, ARM_FEQ, ARM_FLT,
     ARM_ADD = 20, ARM_SUB, ARM_MUL, ARM_EQ, ARM_SLT,
     /* ARM_FEATURE_SCALARS */

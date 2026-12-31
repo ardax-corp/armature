@@ -3,7 +3,7 @@
 set -euo pipefail
 arch=$1
 fixtures=$2
-groups=(args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_stack)
+groups=(args varargs pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_stack)
 if [[ $arch != x86_64-windows ]]; then groups+=(wideabi); fi
 if [[ ${3:-} == --direct ]]; then groups+=(direct); fi
 for flags in 0 3; do

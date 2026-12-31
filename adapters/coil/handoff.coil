@@ -61,6 +61,8 @@ use armature::ir::FloatOp;
 use armature::ir::FloatCmp;
 use armature::ir::Conversion;
 use armature::ir::MAX_ARGUMENTS;
+use armature::ir::check_variadic;
+use armature::ir::check_variadic_result;
 use armature::ir::node_width;
 use armature::ir::word_pair_width;
 use armature::ir::mixed_record;
@@ -186,6 +188,8 @@ const PAIR_TRANSFERS = 8388608;
 const GUARD_CLEANUP = 16777216;
 
 const SELECT = 33554432;
+
+const VARIADIC = 67108864;
 
 const MOVE_SYMBOL = ",move";
 
@@ -328,6 +332,7 @@ shared class Input {
     pub at: int,
     names: Vec<string>,
     signatures: Vec<Prototype>,
+    call_kinds: Vec<byte>,
     pub function: string,
     pub block: int,
     pub value: int,
@@ -514,8 +519,17 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~67108863) != 0 {
+        if (features & ~134217727) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & VARIADIC) != 0 {
+            if minor < 27 || (features & 2) == 0 {
+                raise "variadic calls require typed version 1.27 and ARM_FEATURE_FFI";
+            }
+            if (features & 128) != 0 {
+                raise "variadic calls cannot be combined with ARM_FEATURE_HANDLES";
+            }
+            self.call_kinds = Vec::with_capacity(self.names.len());
         }
         if (features & SELECT) != 0 && minor < 26 {
             raise "scalar select requires typed version 1.26";
@@ -672,6 +686,9 @@ impl Input {
                 self.plans.push(plan);
             }
             self.signatures.push(new Prototype(params, result));
+            if (features & VARIADIC) != 0 {
+                self.call_kinds.push(0);
+            }
         }
         if (features & 2097152) != 0 {
             if let Some(h) = self.handles {
@@ -691,6 +708,71 @@ impl Input {
             }
         }
         return Ok(n);
+    }
+
+    // Check the original symbol before optimization or debug aliases can
+    // hide a conflict. Pointer calls only borrow a signature.
+    fn direct_name(int index, int key, bool variadic) -> Result<string, string> {
+        let name = self.names[index];
+        if (self.features & VARIADIC) != 0 {
+            let kind: byte = if variadic {
+                2
+            } else {
+                1
+            };
+            if self.call_kinds[index] != 0 && self.call_kinds[index] != kind {
+                raise "ordinary and variadic calls disagree for " + name;
+            }
+            self.call_kinds[index] = kind;
+        }
+        if let Some(trace) = self.trace {
+            name = trace.call_key(name, key);
+        }
+        return Ok(name);
+    }
+
+    fn variadic(Vec<Width> widths, int key) -> Result<Node, string> {
+        if (self.features & VARIADIC) == 0 {
+            raise "variadic call requires ARM_FEATURE_VARIADIC";
+        }
+        let pointer = self.word()?;
+        if pointer < -1 ||
+           pointer >= widths.len() ||
+           (pointer >= 0 && widths[pointer] != Width::I64) {
+            raise "expected -1 or an I64 variadic pointer";
+        }
+        let index = self.word()?;
+        if index < self.definitions || index >= self.names.len() {
+            raise "expected a variadic import signature";
+        }
+        let sig = self.signatures[index];
+        let fixed = sig.params.len();
+        let args = self.args()?;
+        if args.len() < fixed {
+            raise "missing fixed argument for " + self.names[index];
+        }
+        let params: Vec<Width> = Vec::with_capacity(args.len());
+        for i in 0..args.len() {
+            let v = args[i];
+            if v < 0 || v >= widths.len() {
+                raise "invalid variadic argument " + i.show();
+            }
+            if i < fixed && widths[v] != sig.params[i] {
+                raise "invalid fixed argument " + i.show() + " for " + self.names[index];
+            }
+            params.push(widths[v]);
+        }
+        if let Err(Error::Unsupported(reason)) = check_variadic(params, fixed) {
+            raise reason;
+        }
+        if let Err(Error::Unsupported(reason)) = check_variadic_result(sig.result) {
+            raise reason;
+        }
+        let actual = new Prototype(params, sig.result);
+        if pointer >= 0 {
+            return Ok(actual.variadic_indirect(pointer, args, fixed));
+        }
+        return Ok(actual.variadic_direct(self.direct_name(index, key, true)?, args, fixed));
     }
 
     fn call(Vec<Width> widths, int key, bool indirect) -> Result<Node, string> {
@@ -728,11 +810,7 @@ impl Input {
             }
             return Ok(Node::Indirect(pointer, args, sig));
         }
-        let name = self.names[index];
-        if let Some(trace) = self.trace {
-            name = trace.call_key(name, key);
-        }
-        return Ok(Node::Direct(name, args, sig.result));
+        return Ok(Node::Direct(self.direct_name(index, key, false)?, args, sig.result));
     }
 
     // Describe scalar and vector accesses. A record's register carrier does
@@ -842,10 +920,7 @@ impl Input {
                sig.params[1] != Width::I64 {
                 raise "trap reporter must accept two I64 arguments and return I64";
             }
-            handler = self.names[index];
-            if let Some(trace) = self.trace {
-                handler = trace.call_key(handler, key);
-            }
+            handler = self.direct_name(index, key, false)?;
         }
         if let Some(h) = self.handles {
             if self.cleanups.is_some() && index >= 0 && !h.permits_unwind() {
@@ -1036,6 +1111,9 @@ impl Input {
                 raise "indirect call requires ARM_FEATURE_FFI";
             }
             return self.call(widths, self.at - 1, op == 5);
+        }
+        if op == 9 {
+            return self.variadic(widths, self.at - 1);
         }
         if op == 8 {
             if (self.features & SELECT) == 0 {
@@ -1782,6 +1860,7 @@ fn compile_output(
         0,
         0,
         symbols.split(","),
+        Vec::new(),
         Vec::new(),
         "",
         -1,
