@@ -22,7 +22,27 @@ fn guard_numeric(Vec<Vec<int>> rows, int a, int b, int bias) -> int {
     return fetch_row(rows, 0)[numeric_index(a, b, bias)];
 }
 
+#[inline(never)]
+fn floating_product(float x, float scale) -> float {
+    return x * scale;
+}
+
+#[inline(never)]
+fn floating_index(float x, float scale) -> int {
+    let product = floating_product(x, scale);
+    if product < 0.0 {
+        return (scale + 1.5) as int;
+    }
+    return product as int;
+}
+
+#[inline(never)]
+fn guard_floating(Vec<Vec<int>> rows, float x, float scale) -> int {
+    return fetch_row(rows, 0)[floating_index(x, scale)];
+}
+
 fn main() {
     let rows: Vec<Vec<int>> = [[7, 8, 9]];
     println(guard_numeric(rows, 1, 1, 0).show())?;
+    println(guard_floating(rows, 1.25, 1.5).show())?;
 }

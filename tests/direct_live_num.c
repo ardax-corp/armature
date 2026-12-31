@@ -5,6 +5,7 @@ typedef long long H;
 #define ROW INT64_MAX
 #define COPY (INT64_MIN + 17)
 extern H guard_numeric(H, H, H, H);
+extern H guard_floating(H, double, double);
 extern void write_report(const H *);
 
 static H shared, events;
@@ -67,6 +68,11 @@ static int success(H a, H b, H bias, H expected) {
     return guard_numeric(ROWS, a, b, bias) == expected && events == 12345678;
 }
 
+static int floating(double x, double scale, H expected) {
+    events = 0;
+    return guard_floating(ROWS, x, scale) == expected && events == 12345678;
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) {
         shared = argv[1][1] == '1' ? COPY : ROW;
@@ -80,6 +86,11 @@ int main(int argc, char **argv) {
         // Valid arithmetic reaching the lower and upper bounds, respectively.
         case 'e': guard_numeric(ROWS, INT64_MAX, 1, 0); break;
         case 'f': guard_numeric(ROWS, INT64_MAX, 2, INT64_MAX); break;
+        // The negative branch truncates -1.5 to -1. Positive overflow and
+        // infinity saturate to the exclusive upper bound of the row.
+        case 'g': guard_floating(ROWS, 2., -3.); break;
+        case 'h': guard_floating(ROWS, 0x1p62, 2.); break;
+        case 'i': guard_floating(ROWS, __builtin_inf(), 1.); break;
         }
         return 1;
     }
@@ -92,6 +103,13 @@ int main(int argc, char **argv) {
         if (!success(INT64_MIN, 2, 5, 3)) return 6;
         if (!success(INT64_MIN, -1, INT64_MAX, 0)) return 7;
         if (!success(INT64_MIN, 3, 0, INT64_MAX - 2)) return 8;
+        if (!floating(2.5, 1.5, 3)) return 9;
+        if (!floating(-2., 3., 4)) return 10;
+        if (!floating(2., -2., 0)) return 11;
+        // Both comparisons must be false. Taking the negative branch yields 5.
+        if (!floating(-0., 4., 0)) return 12;
+        if (!floating(__builtin_nan(""), 4., 0)) return 13;
+        if (!floating(0x1.fffffffffffffp62, 1., INT64_MAX - 1023)) return 14;
     }
     return 0;
 }

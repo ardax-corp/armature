@@ -1,12 +1,10 @@
 //! A helper called with a live owner must return normally. This proof
 //! applies to verified MIR and follows the typed encoder's checked integer
 //! semantics. Even a pure callee can panic on overflow.
-use compiler::native_mir::{
-    MirBinOp as Bin, MirCmpOp as Cmp, MirFunc, MirInst as Inst, MirTy as Ty,
-    MirUnaryOp as Unary, Terminator,
-};
+use compiler::native_mir::{MirFunc, MirInst as Inst, MirTy as Ty, MirUnaryOp as Unary, Terminator};
+use std::collections::HashMap;
 
-fn scalar(ty: Ty) -> bool {
+pub(super) fn scalar(ty: Ty) -> bool {
     matches!(ty, Ty::I64 | Ty::Bool | Ty::F64)
 }
 
@@ -15,13 +13,18 @@ fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
         Inst::HostInvoke { .. } => matches!(super::numeric::decode(f, inst), Ok(Some(_))),
         Inst::Const { dest, c } => f.ty(*dest) == c.ty() && scalar(c.ty()),
         Inst::Bin { dest, ty, op, lhs, rhs } => {
-            matches!((ty, op),
-                (Ty::I64 | Ty::Bool, Bin::BitAnd | Bin::BitOr) | (Ty::I64, Bin::Xor))
+            super::inline_binary(*ty, *op).is_some()
                 && f.ty(*dest) == *ty && f.ty(*lhs) == *ty && f.ty(*rhs) == *ty
         }
         Inst::Cmp { dest, ty, op, lhs, rhs } => {
-            (*ty == Ty::I64 || (*ty == Ty::Bool && matches!(op, Cmp::Eq | Cmp::Ne)))
+            super::compare(*ty, *op).is_ok()
                 && f.ty(*dest) == Ty::Bool && f.ty(*lhs) == *ty && f.ty(*rhs) == *ty
+        }
+        Inst::Cast { dest, kind, src, to } => {
+            f.ty(*dest) == *to && super::inline_cast(*kind, f.ty(*src), *to).is_some()
+        }
+        Inst::Unary { dest, op: Unary::Neg, src } => {
+            f.ty(*dest) == Ty::F64 && f.ty(*src) == Ty::F64
         }
         Inst::Unary { dest, op: Unary::Not, src } => {
             f.ty(*dest) == Ty::Bool && matches!(f.ty(*src), Ty::Bool | Ty::I64)
@@ -39,6 +42,25 @@ fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
 }
 
 pub(super) fn safe(f: &MirFunc) -> bool {
+    safe_body(f, false)
+}
+
+// Only discharge direct calls after validating every signature and ruling
+// out recursion. Otherwise keep the postorder for checked guard construction.
+pub(super) fn checked_order(
+    root: u32, bodies: &[super::NativeBody], labels: &HashMap<u32, super::Callee>,
+) -> Result<Option<Vec<u32>>, String> {
+    let order = super::live_graph::order(root, bodies, labels)?;
+    // The caller already tried the leaf case.
+    if order.len() > 1 && order.iter().all(|label| {
+        safe_body(&bodies[labels[label].index as usize].mir, true)
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(order))
+}
+
+fn safe_body(f: &MirFunc, calls_verified: bool) -> bool {
     if f.entry.index() != 0 || f.blocks.is_empty()
         || !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
         || f.params.iter().any(|&v| !scalar(f.ty(v)))
@@ -50,7 +72,9 @@ pub(super) fn safe(f: &MirFunc) -> bool {
     // Strictly increasing targets establish termination without building
     // a second CFG. Check both arms even for a constant condition.
     for (i, b) in f.blocks.iter().enumerate() {
-        if b.id.index() != i || !b.insts.iter().all(|op| safe_inst(f, op)) {
+        if b.id.index() != i || !b.insts.iter().all(|op| {
+            (calls_verified && matches!(op, Inst::Call { .. })) || safe_inst(f, op)
+        }) {
             return false;
         }
         let forward = |j: usize| i < j && j < f.blocks.len();
@@ -69,7 +93,7 @@ pub(super) fn safe(f: &MirFunc) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler::native_mir::{BlockId, Label, MirBlock, MirConst, ValueId};
+    use compiler::native_mir::{BlockId, Label, MirBinOp as Bin, MirBlock, MirConst, ValueId};
 
     fn flip() -> MirFunc {
         let mut f = MirFunc::new("flip");
@@ -151,3 +175,7 @@ mod tests {
         assert!(!safe(&f));
     }
 }
+
+#[cfg(test)]
+#[path = "live_float_tests.rs"]
+mod float_tests;

@@ -120,6 +120,33 @@ fn literal_tags(f: &MirFunc) -> bool {
     found
 }
 
+// Inline scalar operations that cannot call out or trigger a Coil panic.
+// The live-owner proof uses the same tags and signatures as emission.
+fn inline_binary(ty: Ty, op: Bin) -> Option<i64> {
+    Some(match (ty, op) {
+        (Ty::F64, Bin::Add) => 10,
+        (Ty::F64, Bin::Sub) => 11,
+        (Ty::F64, Bin::Mul) => 12,
+        (Ty::F64, Bin::Div) => 13,
+        (Ty::I64 | Ty::Bool, Bin::BitAnd) => 25,
+        (Ty::I64 | Ty::Bool, Bin::BitOr) => 26,
+        (Ty::I64, Bin::Xor) => 27,
+        _ => return None,
+    })
+}
+
+// Each tag consumes one value. A second conversion consumes the first result.
+fn inline_cast(kind: Cast, from: Ty, to: Ty) -> Option<(i64, Option<i64>)> {
+    Some(match (kind, from, to) {
+        (Cast::RoundF32, Ty::F64, Ty::F64) => (DEMOTE, Some(PROMOTE)),
+        (Cast::IntToFloat, Ty::I64, Ty::F64) => (76, None),
+        (Cast::FloatToInt, Ty::F64, Ty::I64) => (SAT_I64, None),
+        (Cast::Word, Ty::Bool, Ty::I64) => (BOOL_I32, Some(ZEXT)),
+        (Cast::Word, Ty::I64, Ty::F64) | (Cast::Word, Ty::F64, Ty::I64) => (BITCAST, None),
+        _ => return None,
+    })
+}
+
 fn compare(ty: Ty, op: Cmp) -> Result<i64, String> {
     use Cmp::*;
     Ok(match (ty, op) {
@@ -1202,16 +1229,8 @@ impl Group {
                             }
                             out.extend([CHECKED, tag, id(lhs)?, id(rhs)?, dest.0 as i64, reporter]);
                         } else {
-                            let tag = match (ty, op) {
-                                (Ty::F64, Bin::Add) => 10,
-                                (Ty::F64, Bin::Sub) => 11,
-                                (Ty::F64, Bin::Mul) => 12,
-                                (Ty::F64, Bin::Div) => 13,
-                                (Ty::I64 | Ty::Bool, Bin::BitAnd) => 25,
-                                (Ty::I64 | Ty::Bool, Bin::BitOr) => 26,
-                                (Ty::I64, Bin::Xor) => 27,
-                                _ => return Err(format!("unsupported {ty:?} {op:?} at {dest}")),
-                            };
+                            let tag = inline_binary(*ty, *op)
+                                .ok_or_else(|| format!("unsupported {ty:?} {op:?} at {dest}"))?;
                             out.extend([tag, id(lhs)?, id(rhs)?]);
                         }
                     }
@@ -1223,26 +1242,14 @@ impl Group {
                             next += 1;
                         }
                     }
-                    Inst::Cast { kind: Cast::RoundF32, src, .. } => {
-                        out.extend([DEMOTE, id(src)?, PROMOTE, next]);
-                        next += 1;
-                    }
-                    Inst::Cast { kind: Cast::IntToFloat, src, .. } if f.ty(*src) == Ty::I64 => {
-                        out.extend([76, id(src)?]);
-                    }
-                    Inst::Cast { kind: Cast::FloatToInt, src, .. } => {
-                        out.extend([SAT_I64, id(src)?]);
-                    }
-                    Inst::Cast { kind: Cast::Word, src, to, .. } => {
-                        match (f.ty(*src), *to) {
-                            (Ty::Bool, Ty::I64) => {
-                                out.extend([BOOL_I32, id(src)?, ZEXT, next]);
-                                next += 1;
-                            }
-                            (Ty::I64, Ty::F64) | (Ty::F64, Ty::I64) => {
-                                out.extend([BITCAST, id(src)?]);
-                            }
-                            _ => return Err(format!("unsupported word cast at {dest}")),
+                    Inst::Cast { kind, src, to, .. } => {
+                        let from = f.ty(*src);
+                        let (first, second) = inline_cast(*kind, from, *to).ok_or_else(||
+                            format!("unsupported {kind:?} cast from {from:?} to {to:?} at {dest}"))?;
+                        out.extend([first, id(src)?]);
+                        if let Some(tag) = second {
+                            out.extend([tag, next]);
+                            next += 1;
                         }
                     }
                     Inst::Unary { op: MirUnaryOp::Not, src, .. } if f.ty(*src) == Ty::Bool => {

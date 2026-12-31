@@ -1,6 +1,7 @@
 //! Order direct helpers for bottom-up guard construction. MIR verification
 //! covers local operands. Cross-body signatures must agree at every call.
-use super::{Callee, Inst, MirFunc, NativeBody, Ty};
+use super::live_calls::scalar;
+use super::{Callee, Inst, MirFunc, NativeBody};
 use std::collections::HashMap;
 
 pub(super) fn order(
@@ -36,12 +37,12 @@ pub(super) fn order(
         let Inst::Call { dest, dest_hi, dest_more, target, args } = inst else { continue };
         let (callee, f) = lookup(target.0)?;
         if dest_hi.is_some() || !dest_more.is_empty() || callee.high.is_some() || callee.option_tag
-            || !matches!(callee.result, Ty::I64 | Ty::Bool) || caller.ty(*dest) != callee.result
+            || !scalar(callee.result) || caller.ty(*dest) != callee.result
             || f.ret_ty != Some(callee.result) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
             || args.len() != f.params.len()
             || args.iter().zip(&f.params).any(|(&arg, &param)| {
                 let ty = caller.ty(arg);
-                !matches!(ty, Ty::I64 | Ty::Bool) || ty != f.ty(param)
+                !scalar(ty) || ty != f.ty(param)
             })
         {
             return Err(format!("{}: nested helper signature mismatch at {dest}", caller.name));
@@ -61,7 +62,8 @@ pub(super) fn order(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use compiler::native_mir::{Label, Terminator, ValueId};
+    use super::super::{Bin, live_calls, live_guard};
+    use compiler::native_mir::{Label, MirTy as Ty, Terminator, ValueId};
 
     fn helper(label: u32, calls: &[u32]) -> NativeBody {
         let mut f = MirFunc::new("helper");
@@ -104,6 +106,61 @@ mod tests {
         bodies.push(helper(4096, &[]));
         let postorder = order(0, &bodies, &labels(&bodies)).unwrap();
         assert!(postorder.into_iter().eq((0..=4096).rev()));
+    }
+
+    #[test]
+    fn repeated_total_calls_do_not_expand_the_guard_plan() {
+        // Twenty bodies describe over half a million calls. Never execute
+        // this tree or duplicate the leaf arithmetic in the caller.
+        let mut bodies: Vec<_> = (0..19).map(|i| helper(i, &[i + 1, i + 1])).collect();
+        let mut leaf = helper(19, &[]);
+        leaf.mir.types.push(Ty::I64);
+        leaf.mir.blocks[0].insts.push(Inst::Bin {
+            dest: ValueId(2), ty: Ty::I64, op: Bin::Xor,
+            lhs: ValueId(0), rhs: ValueId(0),
+        });
+        leaf.mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: None, more: vec![],
+        });
+        bodies.push(leaf);
+        for b in &bodies { b.mir.verify().unwrap(); }
+        let labels = labels(&bodies);
+        assert!(live_guard::analyze(0, &bodies, &labels).unwrap().is_none());
+
+        // Changing just the leaf to a checked operation must restore the
+        // usual expansion limit instead of skipping the overflow check.
+        let Inst::Bin { op, .. } = &mut bodies[19].mir.blocks[0].insts[0] else { unreachable!() };
+        *op = Bin::Add;
+        let error = live_guard::analyze(0, &bodies, &labels).err().unwrap();
+        assert!(error.contains("65536 copied steps"), "{error}");
+    }
+
+    #[test]
+    fn nested_float_calls_require_every_reachable_body_to_be_total() {
+        let mut bodies = [helper(1, &[2, 2]), helper(2, &[3]), helper(3, &[])];
+        for b in &mut bodies {
+            let f = &mut b.mir;
+            f.types.fill(Ty::F64);
+            f.ret_ty = Some(Ty::F64);
+            f.verify().unwrap();
+        }
+        let labels = labels(&bodies);
+        assert!(!live_calls::safe(&bodies[0].mir));
+        assert!(live_guard::analyze(1, &bodies, &labels).unwrap().is_none());
+
+        // A libm call in the deepest helper must defeat the proof even
+        // when both callers only pass through the returned scalar.
+        let f = &mut bodies[2].mir;
+        f.types.push(Ty::F64);
+        f.blocks[0].insts.push(Inst::Bin {
+            dest: ValueId(2), op: Bin::Rem, ty: Ty::F64,
+            lhs: ValueId(0), rhs: ValueId(1),
+        });
+        f.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: None, more: vec![],
+        });
+        f.verify().unwrap();
+        assert!(live_guard::analyze(1, &bodies, &labels).is_err());
     }
 
     #[test]
@@ -170,12 +227,12 @@ mod tests {
         check(|b| b[0].mir.types[3] = Ty::Bool);
         check(|b| b[1].mir.ret_ty = Some(Ty::Bool));
         check(|b| {
-            b[0].mir.types[2..4].fill(Ty::F64);
+            b[0].mir.types[2] = Ty::F64;
             b[1].mir.ret_ty = Some(Ty::F64);
         });
         check(|b| b[1].mir.ret_hi_ty = Some(Ty::I64));
         check(|b| b[1].mir.ret_more_tys.push(Ty::I64));
-        check(|b| for body in b { body.mir.types[1] = Ty::F64; });
+        check(|b| b[1].mir.types[1] = Ty::F64);
         check(|b| for body in b { body.mir.types[1] = Ty::HeapRef; });
     }
 }

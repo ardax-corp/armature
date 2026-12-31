@@ -2023,12 +2023,35 @@ between saving the owner and the final length query or element read.
 Each helper must take scalar arguments and return one scalar. Supported
 operations include constants, integer bitwise operations, integer and
 Boolean comparisons, and forward branches that return on every path.
-A leaf helper can also use `sqrt`, `f32_bits` and `f32_from_bits`.
-Keep those operations separate from checked integer arithmetic because
-the caller can only predict failures using integers and Booleans.
-The helper cannot receive the row or its saved address. For nested calls,
-use the integer helpers described below. Loops and memory accesses
-inside a helper remain unsupported.
+Helpers cannot receive the row or its saved address. Loops and memory
+accesses inside a helper remain unsupported.
+
+### Use a floating-point index calculation
+
+A helper can call other scalar helpers with I64, Boolean or F64 parameters
+and results. The adapter checks the entire call graph for matching
+signatures, recursion and operations that could fail. When every helper
+returns normally, the generated program computes the index once and
+keeps the row live until the read or its bounds check fails.
+
+For example, [guard_floating](../adapters/fixtures/live_num.coil) calls
+`floating_index(x, scale)` while a row is live. That helper calls
+`floating_product(x, scale)`, which returns an F64. For `x = 2.5` and
+`scale = 1.5`, the product is 3.75 and the read uses index 3. A NaN
+product compares false against zero and converts to index 0. Positive
+infinity saturates to the largest I64, so the caller releases the row
+and reports bounds failure at the read.
+
+Supported floating operations include addition, subtraction, multiplication,
+division, negation, comparisons, `sqrt`, rounding to F32, `f32_bits` and
+`f32_from_bits`. Conversions between F64 and I64 use Coil's ordinary
+numeric cast semantics. Floating power and remainder require external
+math calls and are excluded. Keep floating calculations separate from
+helpers that need checked integer arithmetic. The caller can only predict
+arithmetic failures using integers and Booleans.
+
+Run `scripts/check-live-num.sh --cross` to check the calls and release
+order on Linux, including when sharing a row returns the original handle.
 
 ### Check arithmetic while a row is live
 
@@ -2088,12 +2111,14 @@ true and `a - b` otherwise. With `(1, 0)` only the subtraction runs.
 With `(9223372036854775807, 0)` the addition fails in `checked_less`
 before either branch runs.
 
-Nested calls accept I64 and Boolean arguments and return one I64 or
-Boolean. You can combine predicates using Boolean equality, negation,
+For checked arithmetic, nested calls accept I64 and Boolean arguments
+and return one I64 or Boolean. You can combine predicates using Boolean equality, negation,
 bitwise AND and OR, or use a predicate to select an integer value.
 Keep the call graph acyclic. To bound compiler memory for repeated
 calls, the host rejects plans that copy more than 65,536 arithmetic
-and control steps across nested calls for one outer helper.
+and control steps across nested calls for one outer helper. A call graph
+proven to return normally needs no such plan. The adapter visits each
+reachable body once for that proof, even for repeated calls.
 
 Run the [test caller](../tests/direct_guards.c) on Linux x86-64 after
 [building the host](#build-and-try-the-rust-host).

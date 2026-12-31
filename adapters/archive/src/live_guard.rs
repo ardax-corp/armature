@@ -320,7 +320,10 @@ pub(super) fn analyze(root: u32, bodies: &[super::NativeBody],
     const MAX_COPIED_STEPS: usize = 65_536;
     let mut remaining = Some(MAX_COPIED_STEPS);
     let mut children = HashMap::new();
-    for label in super::live_graph::order(root, bodies, labels)? {
+    let Some(order) = super::live_calls::checked_order(root, bodies, labels)? else {
+        return Ok(None);
+    };
+    for label in order {
         let body = &bodies[labels[&label].index as usize];
         let plan = template(&body.mir, &children, &mut remaining, label != root).ok_or_else(|| {
             if remaining.is_none() {
