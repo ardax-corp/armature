@@ -2854,8 +2854,8 @@ impl Reader {
         return Ok(shared_store(handler, kind, trace.record(dst)));
     }
 
-    // Decode the prefix expression in evaluation order. The first two
-    // local IDs name the logical index and the decoded element. Resolve
+    // Decode the prefix expression in evaluation order. The first three
+    // local IDs name the logical index and up to two decoded elements. Resolve
     // other IDs once all invariant arguments have been discovered.
     fn lane_term(LaneTerm plan, int tag, int lane, int depth) -> Result<int, string> {
         if depth > 64 {
@@ -2895,11 +2895,11 @@ impl Reader {
         } else if tag == 1 && lane == 1 {
             plan.ids[0] = 0;
             return Ok(0);
-        } else if tag == 2 && lane == plan.lane && plan.load.len() == 0 {
+        } else if tag == 2 && lane == plan.lane && plan.load.len() < 4 {
             plan.load.push(self.word()?);
             plan.load.push(self.value(Width::I64)?);
             self.expect(lane)?;
-            return Ok(1);
+            return Ok(plan.load.len() / 2);
         } else if tag == 3 {
             let kind = self.octet()?;
             if (lane == 1 && kind > 3) || (lane == 3 && (kind < 10 || kind > 13)) {
@@ -2965,36 +2965,59 @@ impl Reader {
         let array = -1;
         let offset = -1;
         let values: Vec<int> = Vec::new();
+        let paired = false;
         let key = "";
         if term == 3 && fold <= 1 {
             let plan = new LaneTerm(
                 entry,
                 lane,
                 Vec::new(),
-                values,
                 Vec::new(),
                 Vec::new(),
-                [-1, 1],
+                Vec::new(),
+                [-1, 1, 1],
             );
             let _ = self.lane_term(plan, term, lane, 0)?;
-            if plan.load.len() != 2 || (plan.ids[0] == 0) != (indexed == 1) {
+            if plan.load.len() == 0 || (plan.ids[0] == 0) != (indexed == 1) {
                 raise "invalid MIR reduction inputs";
             }
             array = plan.load[0];
             offset = plan.load[1];
-            values = plan.values;
-            // Negative IDs encode -(node index + 1). The final node IDs
-            // follow the index, element and deduplicated invariants.
-            for i in 2..plan.ids.len() {
+            paired = plan.load.len() == 4;
+            // Keep the term's invariant IDs independent of load order.
+            // A second element follows all invariants, before term nodes.
+            let inputs = 2 + plan.values.len();
+            if paired {
+                let other = plan.load[2];
+                if other >= self.count ||
+                   self.data[self.types + other] as int != 3 ||
+                   position(entry.inputs, other) < 0 {
+                    raise "expected borrowed MIR reduction input";
+                }
+                if 9 + plan.values.len() > MAX_ARGUMENTS {
+                    raise "too many MIR reduction inputs";
+                }
+                values.push(other);
+                values.push(plan.load[3]);
+                plan.ids[2] = inputs;
+                inputs += 1;
+                for value in plan.values {
+                    values.push(value);
+                }
+            } else {
+                values = plan.values;
+            }
+            // Negative IDs encode -(node index + 1).
+            for i in 3..plan.ids.len() {
                 if plan.ids[i] < 0 {
-                    plan.ids[i] = 1 + values.len() - plan.ids[i];
+                    plan.ids[i] = inputs - 1 - plan.ids[i];
                 }
             }
             for i in 0..plan.nodes.len() {
                 plan.nodes[i] = remap_node(plan.nodes[i], plan.ids);
             }
             key = handler + "!mapped" + expansions.len().show();
-            expansions.push(mapped(handler, fold, acc, plan.widths, plan.nodes));
+            expansions.push(mapped(handler, fold, acc, plan.widths, plan.nodes, paired));
             fold = FOLD_COUNT;
         } else if indexed != 0 {
             raise "unexpected MIR lane position";
@@ -3039,7 +3062,12 @@ impl Reader {
         }
         let stop = self.value(w)?;
         // The caller owns the scratch across the inlined loop.
-        let slot = self.temporary(block, Node::StackSlot(16));
+        let bytes = if paired {
+            32
+        } else {
+            16
+        };
+        let slot = self.temporary(block, Node::StackSlot(bytes));
         let args: Vec<int> = [context, array, start, limit, offset, init, slot];
         for value in values {
             args.push(value);

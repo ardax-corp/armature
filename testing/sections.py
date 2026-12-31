@@ -2151,29 +2151,40 @@ def extrema():
                 reject(header + struct.pack("<I", 1) + malformed, "unsupported MIR reduction", name, "--coil-rc")
 
 
-def mapped_reductions():
-    header, bodies = fixture_bodies("mapped")
+def check_mapped_fixture(fixture, expected):
+    header, bodies = fixture_bodies(fixture)
     options = ["--coil-unwind", "report_panic"]
-    source = Path("adapters/fixtures/mapped.coil").read_bytes()
-    path = Path("target/mapped.cnmir")
+    source = Path(f"adapters/fixtures/{fixture}.coil").read_bytes()
+    path = Path(f"target/{fixture}.cnmir")
     path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
-    expected = [
-        b"xs[i]", b"i + scale", b"xs[i] * (i + scale)", b"acc += xs[i] * (i + scale)", b"i += 1",
-        b"xs[i]", b"i += 1", b"xs[i]", b"numerator / xs[i]", b"acc += numerator / xs[i]", b"i += 1",
-        b"xs[i]", b"xs[i] - shift", b"acc *= xs[i] - shift", b"i += 1",
-        b"xs[i]", b"i + bias", b"i + bias + 1", b"(i + bias) * (i + bias + 1)",
-        b"(i + bias) * (i + bias + 1) / 2", b"i += 1",
-        b"xs[i]", b"xs[i] / 2", b"(xs[i] / 2) * 3", b"acc += (xs[i] / 2) * 3", b"i += 1"]
     for arch in ("x86_64", "aarch64", "riscv64"):
         for suffix, flags in (("", []), ("-opt", ["--optimize", "--unwind-tables"])):
             run = subprocess.run(["target/test-section", arch, ",".join(bodies), path,
                                   *options, *flags], capture_output=True, check=True)
             rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
             assert [source[r[4]:r[5]].strip() for r in rows] == expected
-            obj = Path(f"target/{arch}-mapped{suffix}.o")
+            obj = Path(f"target/{arch}-{fixture}{suffix}.o")
             obj.write_bytes(run.stdout)
             undefined = subprocess.check_output(["nm", "-u", obj])
             assert b"coil_native_view" in undefined and b"!mapped" not in undefined
+
+    return header, bodies, options
+
+
+def mapped_reductions():
+    check_mapped_fixture("dot", [
+        b"a[i]", b"b[i]", b"i += 1",
+        b"a[i]", b"b[i]", b"a[i] * b[i]", b"acc += a[i] * b[i]", b"i += 1",
+        # Coil's generated length-minus-offset check has no source span.
+        b"a[i]", b"b[i + offset]", b"", b"a[i] + scale", b"i + offset",
+        b"(a[i] + scale) * b[i + offset]", b"acc += (a[i] + scale) * b[i + offset]", b"i += 1"])
+    header, bodies, options = check_mapped_fixture("mapped", [
+        b"xs[i]", b"i + scale", b"xs[i] * (i + scale)", b"acc += xs[i] * (i + scale)", b"i += 1",
+        b"xs[i]", b"i += 1", b"xs[i]", b"numerator / xs[i]", b"acc += numerator / xs[i]", b"i += 1",
+        b"xs[i]", b"xs[i] - shift", b"acc *= xs[i] - shift", b"i += 1",
+        b"xs[i]", b"i + bias", b"i + bias + 1", b"(i + bias) * (i + bias + 1)",
+        b"(i + bias) * (i + bias + 1) / 2", b"i += 1",
+        b"xs[i]", b"xs[i] / 2", b"(xs[i] / 2) * 3", b"acc += (xs[i] / 2) * 3", b"i += 1"])
 
     def change(name, original, replacement, diagnostic):
         assert bodies[name].count(original) == 1
@@ -2191,7 +2202,8 @@ def mapped_reductions():
     for replacement, diagnostic in [
         (bytes([3, 12]) + term[2:], "unsupported MIR reduction operation"),
         (term.replace(load, scale), "invalid MIR reduction inputs"),
-        (term.replace(scale, load), "unsupported MIR reduction term"),
+        (term.replace(scale, bytes([3, 0]) + load + load), "unsupported MIR reduction term"),
+        (term.replace(scale, struct.pack("<BIIB", 2, 1, 25, 1)), "expected borrowed MIR reduction input"),
         (term.replace(load, struct.pack("<BIIB", 2, 1, 25, 1)), "expected borrowed MIR reduction input"),
         (bytes([3, 0]) * 65 + term + scale * 65, "MIR reduction expression too deep"),
     ]:

@@ -1,0 +1,144 @@
+// Set up a store-free mapped reduction with two borrowed vector inputs.
+// All refusals return the original accumulator and logical start, so the
+// scalar continuation sees exactly the original program's checks.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::guards::guard;
+
+fn pass(Vec<int> fixed, int n) -> Vec<int> {
+    for i in 0..n {
+        fixed.push(9 + i);
+    }
+    return fixed;
+}
+
+fn signature(Vec<Width> fixed, Vec<Width> splats) -> Vec<Width> {
+    for w in splats {
+        fixed.push(w);
+    }
+    return fixed;
+}
+
+// Both lengths are checked before either view. Each physical start must
+// be representable, nonnegative, and leave room for every logical lane.
+fn input_range(Block b, string handler, int array, int offset, int count) -> (int, int) {
+    let len = b.push(Node::Direct(handler + "!len", [array], Width::I64));
+    let first = b.push(Node::Apply(Binary::Add, 2, offset));
+    let (overflow, _) = guard(b, Binary::Add, 2, offset, first);
+    let outside = b.push(Node::Apply(Binary::GeU, first, len));
+    let room = b.push(Node::Apply(Binary::Sub, len, first));
+    let exceeds = b.push(Node::Apply(Binary::GtU, count, room));
+    let invalid = b.push(Node::Apply(Binary::Or, overflow, outside));
+    return (first, b.push(Node::Apply(Binary::Or, invalid, exceeds)));
+}
+
+fn cursor(Block b, int slot, int first, int shift) -> (int, int) {
+    let data = b.push(Node::Load(Width::I64, slot));
+    let len = b.push(Node::LoadAt(Width::I64, slot, 8));
+    let end = b.push(Node::Apply(Binary::Add, first, 6));
+    let fits = b.push(Node::Apply(Binary::LeU, end, len));
+    let offset = b.push(Node::Apply(Binary::Shl, first, shift));
+    return (b.push(Node::Apply(Binary::Add, data, offset)), fits);
+}
+
+// Parameters: context, left, start, limit, left offset, accumulator,
+// four-word view buffer, right, right offset, then invariant values.
+// Append the word loop at blocks.len() and the F32 loop two blocks later.
+fn paired_setup(string handler, Width lane, Vec<Width> splats) -> Vec<Block> {
+    let w = Width::I64;
+    let floating = lane == Width::F64;
+    let n = splats.len();
+    let params = signature([w, w, w, w, w, lane, w, w, w], splats);
+    let entry = Block::new(params);
+    let more = entry.push(Node::Apply(Binary::LtS, 2, 3));
+    let retry = new Edge(1, [5, 2]);
+    entry.exit = Exit::Branch(more, new Edge(2, pass([0, 1, 2, 3, 4, 5, 6, 7, 8], n)), retry);
+
+    let done = Block::new([lane, w]);
+    let bits = if floating {
+        done.push(Node::Convert(Conversion::Bitcast, 0))
+    } else {
+        0
+    };
+    done.exit = Exit::Return(done.push(Node::Join(bits, 1)));
+
+    let range = Block::new(params);
+    let count = range.push(Node::Apply(Binary::Sub, 3, 2));
+    let (a, bad_a) = input_range(range, handler, 1, 4, count);
+    let (b, bad_b) = input_range(range, handler, 7, 8, count);
+    let skip = range.push(Node::Apply(Binary::Or, bad_a, bad_b));
+    let valid = new Edge(3, pass([1, 2, 3, 5, 6, a, count, 7, b], n));
+    range.exit = Exit::Branch(skip, retry, valid);
+
+    // From here, arguments 1..6 are index, limit, accumulator, buffer,
+    // left start and count. The right start is argument 8. Replace each
+    // borrowed handle with its view state or buffer address as we go.
+    let types = signature([w, w, w, lane, w, w, w, w, w], splats);
+    let fallback = new Edge(1, [3, 1]);
+    let left = Block::new(types);
+    let read = left.push(Node::Const(w, 0));
+    let state = left.push(Node::Direct(handler + "!view", [0, read, 4], w));
+    let plain = left.push(Node::Const(w, 1));
+    let words = left.push(Node::Apply(Binary::Eq, state, plain));
+    let supported = if floating {
+        let single = left.push(Node::Const(w, -3));
+        let packed = left.push(Node::Apply(Binary::Eq, state, single));
+        left.push(Node::Apply(Binary::Or, words, packed))
+    } else {
+        words
+    };
+    let next = new Edge(4, pass([state, 1, 2, 3, 4, 5, 6, 7, 8], n));
+    left.exit = Exit::Branch(supported, next, fallback);
+
+    let right = Block::new(types);
+    let stride = right.push(Node::Const(w, 16));
+    let slot = right.push(Node::Apply(Binary::Add, 4, stride));
+    let read = right.push(Node::Const(w, 0));
+    let state = right.push(Node::Direct(handler + "!view", [7, read, slot], w));
+    let same = right.push(Node::Apply(Binary::Eq, 0, state));
+    let ready = new Edge(5, pass([0, 1, 2, 3, 4, 5, 6, slot, 8], n));
+    right.exit = Exit::Branch(same, ready, fallback);
+
+    // Neither descriptor is read until both calls returned the same
+    // supported state. No runtime calls occur while traversing the data.
+    let check = Block::new(types);
+    let three = check.push(Node::Const(w, 3));
+    let words = if floating {
+        let plain = check.push(Node::Const(w, 1));
+        check.push(Node::Apply(Binary::Eq, 0, plain))
+    } else {
+        -1
+    };
+    let shift = if floating {
+        let two = check.push(Node::Const(w, 2));
+        check.push(Node::Select(words, three, two))
+    } else {
+        three
+    };
+    let (x, fits_a) = cursor(check, 4, 5, shift);
+    let (y, fits_b) = cursor(check, 7, 8, shift);
+    let fits = check.push(Node::Apply(Binary::And, fits_a, fits_b));
+    let args = pass([x, 1, 2, 3, y], n);
+    if floating {
+        args.push(words);
+    }
+    check.exit = Exit::Branch(fits, new Edge(6, args), fallback);
+    let blocks: Vec<Block> = [entry, done, range, left, right, check];
+    if floating {
+        let loop_types = signature([w, w, w, lane, w], splats);
+        loop_types.push(Width::I32);
+        let dispatch = Block::new(loop_types);
+        let inputs: Vec<int> = Vec::with_capacity(5 + n);
+        for i in 0..(5 + n) {
+            inputs.push(i);
+        }
+        dispatch.exit = Exit::Branch(5 + n, new Edge(7, inputs), new Edge(9, inputs));
+        blocks.push(dispatch);
+    }
+    return blocks;
+}

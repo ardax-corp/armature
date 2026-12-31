@@ -5115,7 +5115,7 @@ the expression remains absolute even when the start is nonzero.
 | `triangular(ctx, xs, bias)` | 0 | Add `xs[i] * float(k * (k + 1) / 2)` with `k = i + bias` |
 | `scaled_halves(ctx, xs)` | 0 | Add `(xs[i] / 2) * 3` with signed division |
 
-This path accepts one vector load per term, binary addition, subtraction,
+This path accepts one or two vector loads per term, binary addition, subtraction,
 multiplication and division, and signed I64 to F64 conversion. The loaded
 element and accumulator must have the same type. Operations run in source
 order. A nonempty valid range can use a read-only word view, or packed F32
@@ -5123,8 +5123,7 @@ storage for F64 elements. An unavailable or short view leaves the entire
 range to Coil's scalar continuation. If an integer operation would trap,
 only earlier elements contribute to the accumulator. The scalar continuation
 resumes at the failing index and reports the original operation's source
-location. Multiple vector loads and stores inside the expression remain
-unsupported.
+location. Terms with more than two loads or with stores remain unsupported.
 
 In floating reductions like `triangular`, the adapter can prove that
 integer arithmetic on indices and loop constants is safe across the
@@ -5135,6 +5134,42 @@ continuation, including its usual overflow checks. Expressions without a
 proof keep their per-element checks. Literal divisors stay visible to
 `--optimize`, so division by two can use shifts with signed truncation
 toward zero. Floating-point operations retain their original order.
+
+#### Compute a dot product
+
+The [dot product fixture](../adapters/fixtures/dot.coil) reads two borrowed
+vectors in one pass. Build it and run the [C example](../tests/dot.c)
+with the archive driver.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/dot.coil -o target/dot.ccoil
+scripts/archive-object.sh target/dot.ccoil dot,dot_int,shifted_dot \
+    x86_64 target/dot.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-dot tests/dot.c target/dot.o
+```
+
+Call `dot(ctx, a, b, start)` for doubles or `dot_int(ctx, a, b, start)`
+for signed 64-bit integers. Each sums `a[i] * b[i]` from `start` up to
+but excluding `a.len()`. Passing the same vector twice computes a sum of
+squares. The loop preserves the original order of floating-point
+multiplications and additions. A shorter second vector can still cause
+a bounds error at the original read. The loop never silently truncates
+to the shorter length.
+
+For a second input with a different starting position, the example
+`shifted_dot(ctx, a, b, start, offset, scale)` starts at 7 and adds
+`(a[i] + scale) * b[i + offset]`. For example, with `start = 1` and
+`offset = 2` the first pair is `a[1]` and `b[3]`.
+
+Keep both borrowed vectors and their view data stable throughout the call,
+including while obtaining the second view. Each `coil_native_view` call
+receives its own two-word output buffer. The fast loop requires two
+word views (state 1), or two packed single-precision views (state -3)
+for floating-point inputs. Mixed layouts, declined views and views too
+short for either requested range use scalar reads from the original
+start. An integer overflow in the fast loop resumes at that element
+with the preceding sum intact.
 
 #### Check the spectral norm workload
 

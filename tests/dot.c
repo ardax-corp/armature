@@ -1,0 +1,200 @@
+// Each view and scalar retry must use the right vector and absolute index.
+extern double dot(long, long, long, long);
+extern long shifted_dot(long, long, long, long, long, long);
+extern long dot_int(long, long, long, long);
+
+enum { count = 13, start = 3 };
+static long data[2][count], length[2], available[2], layout[2];
+static float packed[2][count];
+static long offset;
+static long context, right, views, reads, first, retains, retained, panics, reason, site;
+#define CTX ((long)&context)
+#define ARGS CTX, (long)data[0], (long)data[right]
+
+static long vector(long handle) {
+    if (handle == (long)data[0]) return 0;
+    if (handle == (long)data[1]) return 1;
+    __builtin_trap();
+}
+
+long coil_native_len(long handle) {
+    return length[vector(handle)];
+}
+
+long coil_native_view(long handle, long store, long *out) {
+    long v = vector(handle);
+    if (store || !out || views >= 2 || v != (views ? right : 0)) __builtin_trap();
+    ++views;
+    if (layout[v]) {
+        out[0] = layout[v] == -3 ? (long)packed[v] : handle;
+        out[1] = available[v];
+    }
+    return layout[v];
+}
+
+long coil_native_index(long ctx, long handle, long index) {
+    long v = vector(handle);
+    if (ctx != CTX || index < 0 || index >= length[v] ||
+        index != first + reads / 2 + (reads % 2 ? offset : 0) ||
+        v != (reads % 2 ? right : 0)) __builtin_trap();
+    ++reads;
+    return data[v][index];
+}
+
+long coil_native_rc(long ctx, long result, long how) {
+    if (ctx != CTX || how || panics || retains++) __builtin_trap();
+    retained = result;
+    return 0;
+}
+
+long report_panic(long ctx, long code, long location) {
+    if (ctx != CTX || panics++ || retains) __builtin_trap();
+    reason = code;
+    site = location;
+    return 0;
+}
+
+static void reset(long first_read) {
+    first = first_read;
+    views = reads = retains = panics = 0;
+    offset = 0;
+    right = 1;
+    for (long i = 0; i < 2; ++i) {
+        length[i] = available[i] = count;
+        layout[i] = 1;
+    }
+}
+
+static int success(long value, long expected, long indexed) {
+    return value == expected && !panics && retains == 1 && retained == expected &&
+           reads == indexed;
+}
+
+static int failed(long value, long code, long location, long indexed) {
+    return !value && !retains && panics == 1 && reason == code && site == location &&
+           reads == indexed;
+}
+
+static long bits(double x) {
+    union { double value; long word; } v = {.value = x};
+    return v.word;
+}
+
+int main(void) {
+    long sum = 0, squares = 0;
+    for (long i = 0; i < count; ++i) {
+        data[0][i] = i - 5;
+        data[1][i] = 2 * i + 1;
+        if (i >= start) {
+            sum += data[0][i] * data[1][i];
+            squares += data[0][i] * data[0][i];
+        }
+    }
+    reset(start);
+    if (!success(dot_int(ARGS, start), sum, 0) || views != 2) return 1;
+    reset(start);
+    right = 0;
+    if (!success(dot_int(ARGS, start), squares, 0) || views != 2) return 2;
+    reset(count);
+    if (!success(dot_int(ARGS, count), 0, 0) || views) return 3;
+
+    // Declining either view, or supplying one too short, must restart
+    // both inputs at the start without committing a partial sum.
+    for (long v = 0; v < 2; ++v) {
+        reset(start);
+        layout[v] = 0;
+        if (!success(dot_int(ARGS, start), sum, 2 * (count - start)) || views != v + 1) return 4;
+        reset(start);
+        available[v] = count - 1;
+        if (!success(dot_int(ARGS, start), sum, 2 * (count - start)) || views != 2) return 5;
+    }
+    reset(start);
+    length[1] = 7;
+    if (!failed(dot_int(ARGS, start), 5, 4, 2 * (7 - start) + 1) || views) return 6;
+    reset(0);
+    if (!failed(dot_int(ARGS, -1), 5, 3, 0) || views) return 7;
+
+    // A nonzero right offset and a live invariant must survive every
+    // iteration. Shortening the left view forces the same scalar inputs.
+    long shifted = 7;
+    for (long i = start; i < count - 2; ++i)
+        shifted += (data[0][i] - 3) * data[1][i + 2];
+    for (long missing = 0; missing <= 1; ++missing) {
+        reset(start);
+        offset = 2;
+        length[0] -= 2;
+        available[0] -= 2 + missing;
+        if (!success(shifted_dot(ARGS, start, offset, -3), shifted,
+                     missing * 2 * (count - 2 - start)) || views != 2) return 15;
+    }
+
+    // A view that covers the logical end but misses the shifted last
+    // element must also decline before committing the first pair.
+    reset(start);
+    offset = 2;
+    length[0] -= 2;
+    available[1] -= 1;
+    if (!success(shifted_dot(ARGS, start, offset, -3), shifted,
+                 2 * (count - 2 - start)) || views != 2) return 16;
+
+    // The accumulator prefix survives a failed add. Retrying with a
+    // zero accumulator would incorrectly accept MAX on its own.
+    for (long i = 0; i < count; ++i) data[0][i] = data[1][i] = 1;
+    for (long lane = start; lane < count; ++lane) {
+        data[0][lane] = 0x7fffffffffffffffL;
+        data[1][lane] = 2;
+        reset(lane);
+        if (!failed(dot_int(ARGS, start), 1, 5, 2) || views != 2) return 8;
+        data[1][lane] = 1;
+        if (lane != start) {
+            reset(lane);
+            if (!failed(dot_int(ARGS, start), 1, 6, 2) || views != 2) return 9;
+        }
+        data[0][lane] = 1;
+    }
+
+    volatile double total = 0.0, norm = 0.0;
+    for (long i = 0; i < count; ++i) {
+        packed[0][i] = (float)(i - 7) * 0.7f;
+        packed[1][i] = (float)(i + 1) * -0.3f;
+        double a = packed[0][i], b = packed[1][i];
+        data[0][i] = bits(a);
+        data[1][i] = bits(b);
+        if (i >= start) {
+            volatile double term = a * b, square = a * a;
+            total += term;
+            norm += square;
+        }
+    }
+    for (long state = 1; state >= -3; state -= 4) {
+        reset(start);
+        layout[0] = layout[1] = state;
+        if (bits(dot(ARGS, start)) != bits(total) || views != 2 || reads || panics || retains)
+            return 10;
+        reset(start);
+        right = 0;
+        layout[0] = state;
+        if (bits(dot(ARGS, start)) != bits(norm) || views != 2 || reads || panics || retains)
+            return 11;
+        reset(start);
+        layout[0] = state;
+        layout[1] = state == 1 ? -3 : 1;
+        if (bits(dot(ARGS, start)) != bits(total) || views != 2 || panics || retains ||
+            reads != 2 * (count - start)) return 12;
+    }
+    // Keep source-order addition even when reassociation would preserve a lost unit.
+    for (long i = 0; i < count; ++i) {
+        data[0][i] = bits(0.0);
+        data[1][i] = bits(1.0);
+    }
+    data[0][start] = bits(0x1p54);
+    data[0][start + 1] = bits(1.0);
+    data[0][start + 2] = bits(-0x1p54);
+    data[0][start + 3] = bits(1.0);
+    reset(start);
+    if (dot(ARGS, start) != 1.0 || views != 2 || reads || panics || retains) return 14;
+    reset(start);
+    length[1] = start;
+    if (!failed(bits(dot(ARGS, start)), 5, 1, 1) || views) return 13;
+    return 0;
+}
