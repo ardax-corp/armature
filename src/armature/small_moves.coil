@@ -1,0 +1,175 @@
+use armature::chunks::load_chunk;
+use armature::chunks::store_chunk;
+use armature::copy::Access;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::graph::validate_graph;
+use armature::graph::check_entry;
+use armature::graph::verify_exit;
+use armature::ir::infer_into;
+use armature::inlining::redirect;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::check_symbol;
+use armature::passes::remap_node;
+use armature::reachability::remove_unreachable;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+// Bound both the number of live pieces and the number of times a caller
+// value may need to cross an inserted branch in one original block.
+const MAX_GUARDS = 8;
+
+fn transfer(Builder out, Access mode, int dst, int src, int count) {
+    let size = if mode == Access::UnalignedWords {
+        8
+    } else {
+        1
+    };
+    let pieces: Vec<(int, int, int)> = Vec::new();
+    let off = 0;
+    while off < count {
+        while size > count - off {
+            size = size / 2;
+        }
+        // Keep four-byte pieces as I32 to avoid an extension/truncation pair.
+        let id = if size == 4 {
+            out.push(Node::LoadAt(Width::I32, src, off))
+        } else {
+            load_chunk(out, src, off, size)
+        };
+        pieces.push((off, size, id));
+        off += size;
+    }
+    // A write can overlap any unread source byte in either direction.
+    for piece in pieces {
+        let (offset, bytes, bits) = piece;
+        if bytes == 4 {
+            let _ = out.push(Node::StoreAt(dst, offset, bits));
+        } else {
+            store_chunk(out, dst, offset, bytes, bits);
+        }
+    }
+}
+
+class Site {
+    pub index: int,
+    pub dst: int,
+    pub src: int,
+    pub count: int,
+}
+
+fn expand(Graph g, Access mode, Vec<int> targets, Vec<Vec<Site>> sites) -> Result<Graph, Error> {
+    let out = Builder::new(g.blocks[0].params);
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let first = if i == 0 {
+            0
+        } else {
+            out.begin(b.params)
+        };
+        let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
+        while ids.len() < b.params.len() {
+            ids.push(first + ids.len());
+        }
+        let next = targets[i] + 1;
+        let row = sites[i];
+        let cursor = 0;
+        for j in 0..b.nodes.len() {
+            if cursor == row.len() || row[cursor].index != j {
+                ids.push(out.push(remap_node(b.nodes[j], ids)));
+                continue;
+            }
+            let site = row[cursor];
+            cursor += 1;
+            let dst = ids[site.dst];
+            let src = ids[site.src];
+            // Distinct IDs may still be equal addresses, even null.
+            let needed = out.push(Node::Apply(Binary::Ne, dst, src));
+            out.end(Exit::Branch(needed, new Edge(next, []), new Edge(next + 1, [])));
+            let _ = out.begin(Vec::new());
+            transfer(out, mode, dst, src, site.count);
+            out.end(Exit::Jump(new Edge(next + 1, [])));
+            let _ = out.begin(Vec::new());
+            ids.push(out.push(Node::Const(Width::I64, 0)));
+            next += 2;
+        }
+        out.end(redirect(remap_exit(b.exit, ids), targets));
+    }
+    let result = localize(out.finish(g.result))?;
+    validate_graph(result)?;
+    return Ok(result);
+}
+
+/// The named definition must be fixed and implement copy::move_bytes.
+/// Leave unexpanded calls for a shared definition or inline_calls.
+fn expand_small_moves(Graph g, string symbol, Access mode) -> Result<Graph, Error> {
+    check_symbol(symbol)?;
+    check_entry(g)?;
+    let widths: Vec<Width> = Vec::new();
+    let w = Width::I64;
+    let limit = if mode == Access::UnalignedWords {
+        32
+    } else {
+        8
+    };
+    let sites: Vec<Vec<Site>> = Vec::with_capacity(g.blocks.len());
+    let targets: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let next = 0;
+    for i in 0..g.blocks.len() {
+        targets.push(next);
+        let b = g.blocks[i];
+        widths = infer_into(widths, b.params, b.nodes)?;
+        verify_exit(g, i, widths, b.exit)?;
+        let changed = false;
+        let row: Vec<Site> = Vec::new();
+        for j in 0..b.nodes.len() {
+            if let Node::Direct(name, args, result) = b.nodes[j] {
+                if name != symbol {
+                    continue;
+                }
+                if args.len() != 3 || result != w {
+                    raise Error::SignatureMismatch(symbol);
+                }
+                for v in args {
+                    if widths[v] != w {
+                        raise Error::SignatureMismatch(symbol);
+                    }
+                }
+                let count = limit + 1;
+                if args[0] == args[1] {
+                    count = 0;
+                } else if args[2] >= b.params.len() {
+                    if let Node::Const(_, n) = b.nodes[args[2] - b.params.len()] {
+                        count = n;
+                    }
+                }
+                if count <= 0 {
+                    b.nodes[j] = Node::Const(w, 0);
+                    changed = true;
+                } else if count <= limit && row.len() < MAX_GUARDS {
+                    row.push(new Site(j, args[0], args[1], count));
+                }
+            }
+        }
+        if changed {
+            g.blocks[i] = b;
+        }
+        next += 1 + row.len() * 2;
+        sites.push(row);
+    }
+    if next == g.blocks.len() {
+        return Ok(g);
+    }
+    // SSA localization requires every cross-block use to be dominated
+    // by a reachable definition. Replan only when block indices change.
+    let live = remove_unreachable(g);
+    if live.blocks.len() != g.blocks.len() {
+        return expand_small_moves(live, symbol, mode);
+    }
+    return expand(g, mode, targets, sites);
+}

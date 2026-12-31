@@ -1,5 +1,9 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
+use armature::small_moves::expand_small_moves;
+use armature::copy::Access;
+use armature::copy::move_bytes;
+use armature::inlining::inline_calls;
 use coil::handles::Handles;
 use coil::guards::GuardKind;
 use coil::guards::GuardSite;
@@ -154,6 +158,30 @@ fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
     panic "expected a compact pair instruction";
 }
 
+// Producer names are comma-separated. No user call or source-map alias
+// can collide with this temporary, which is eliminated before emission.
+const MOVE_SYMBOL = ",move";
+
+fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
+    let mode = if spec.unaligned_integers() {
+        Access::UnalignedWords
+    } else {
+        Access::AlignedWords
+    };
+    if optimize {
+        g = match expand_small_moves(g, MOVE_SYMBOL, mode) {
+            Ok(expanded) => expanded,
+            Err(_) => {
+                raise "cannot specialize typed byte move";
+            },
+        };
+    }
+    return match inline_calls(g, MOVE_SYMBOL, move_bytes(mode)) {
+        Ok(expanded) => Ok(expanded),
+        Err(_) => Err("cannot inline typed byte move"),
+    };
+}
+
 shared class Input {
     data: ptr<int>,
     size: int,
@@ -172,6 +200,7 @@ shared class Input {
     handles: Option<Handles>,
     guards: Vec<GuardSite>,
     definitions: int,
+    has_move: bool,
 }
 
 impl Input {
@@ -301,8 +330,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~524287) != 0 {
+        if (features & ~1048575) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 524288) != 0 && (minor < 20 || (features & 32) == 0) {
+            raise "moves require typed version 1.20 and ARM_FEATURE_MEMORY";
         }
         if (features & 262144) != 0 && minor < 19 {
             raise "vector values require typed version 1.19";
@@ -667,6 +699,24 @@ impl Input {
 
     fn instruction(Vec<Width> widths, int node) -> Result<Node, string> {
         let op = self.word()?;
+        if op == 113 {
+            if (self.features & 524288) == 0 {
+                raise "byte move requires ARM_FEATURE_MOVE";
+            }
+            let args: Vec<int> = Vec::with_capacity(3);
+            for i in 0..3 {
+                let v = self.word()?;
+                if v < 0 || v >= widths.len() || widths[v] != Width::I64 {
+                    raise "expected I64 move operand " + i.show();
+                }
+                args.push(v);
+            }
+            if let Some(h) = self.handles {
+                h.callee = -1;
+            }
+            self.has_move = true;
+            return Ok(Node::Direct(MOVE_SYMBOL, args, Width::I64));
+        }
         if op == 111 || op == 112 {
             if (self.features & 262144) == 0 {
                 raise "vector value instruction requires ARM_FEATURE_VECTOR_VALUES";
@@ -1102,6 +1152,10 @@ impl Input {
                 self.callbacks = Some(new CallLog(Vec::new()));
             }
             let graph = self.body(i)?;
+            if self.has_move {
+                graph = lower_moves(graph, spec, optimize)?;
+                self.has_move = false;
+            }
             let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
             if let Some(trace) = self.trace {
                 if let Some(origins) = trace.calls {
@@ -1164,6 +1218,7 @@ fn compile_typed(
         None,
         [],
         0,
+        false,
     );
     return match reader.emit(spec, (flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, locations) {
         Ok(bytes) => Ok(bytes),

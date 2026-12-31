@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check the direct typed scalar memory producer against actual Coil MIR.
+# Check the direct typed memory producer against actual Coil MIR.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/direct-memory.XXXXXXXX)
@@ -7,7 +7,7 @@ trap 'rm -rf -- "$work"' EXIT
 host=target/archive-build/debug/armature-inprocess
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 src=adapters/fixtures/raw.coil
-roots=exchange8,exchange16,exchange32,exchange64,read_after_write
+roots=exchange8,exchange16,exchange32,exchange64,read_after_write,move_range,move_twice
 archive="$work/raw.ccoil"
 "${COIL:-coil}" compile --allow-memory --root "$stdlib" --auto-par off --fold-calls off "$src" -o "$archive"
 
@@ -24,7 +24,7 @@ reject() {
 reject --allow-memory --source --root "$stdlib" "$src" exchange8 x86_64 --typed
 reject --allow-memory "$archive" exchange8 x86_64 --typed
 reject --allow-memory "$archive" read_after_write x86_64 --typed
-reject 'native_id: 280' "$archive" move_range x86_64 --typed --allow-memory
+reject --allow-memory "$archive" move_range x86_64 --typed
 reject 'native_id: 278' --source --root "$stdlib" adapters/fixtures/atomic.coil compare_word x86_64 --typed --allow-memory
 
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
@@ -43,5 +43,5 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "${arch%+v}" "$work/run" tests/typed_direct_memory.c "$work/out.o"
         fi
     done
-    echo "$arch typed scalar memory passed"
+    echo "$arch typed memory passed"
 done

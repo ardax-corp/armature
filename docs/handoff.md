@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.19 profile to compile a group of
+Use this experimental version 1.20 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [two-field results](#two-field-results-13),
@@ -13,7 +13,7 @@ loops, [two-field results](#two-field-results-13),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
 [vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116),
 [wide saturation](#wide-saturation-117), [checked integer widths](#checked-integer-widths-118),
-[vector values](#vector-values-119) and hard traps.
+[vector values](#vector-values-119), [overlap-safe moves](#overlap-safe-moves-120) and hard traps.
 A producer can pass the fields of a small aggregate
 as individual scalar arguments when both ends agree. The producer owns
 that choice and must preserve any public ABI.
@@ -1180,3 +1180,33 @@ int64_t words[] = {
   later call overwrites the buffer. A store returns the stored value.
   The separate `ARM_VECTOR` buffer opcode still requires
   `ARM_FEATURE_VECTORS`.
+
+## Overlap-safe moves (1.20)
+
+Use `ARM_MOVE_HEADER(defs, imports)` and pass `ARM_ALLOW_MEMORY` in the
+host flags. Custom headers need both `ARM_FEATURE_MOVE` and
+`ARM_FEATURE_MEMORY`. For example, compile these words with one
+definition named `move_range` to export a function taking three I64
+arguments and returning I64 zero.
+
+```c
+int64_t words[] = {
+    ARM_MOVE_HEADER(1, 0),
+    ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+    1, 1, ARM_MOVE, 0, 1, 2, ARM_RETURN, 3
+};
+```
+
+The three operand IDs specify the destination address, source address
+and signed byte count in that order. All must be plain I64 values.
+Opaque handles cannot serve as addresses or counts. Equal addresses
+or a nonpositive count cause no memory access. Otherwise provide a
+readable source range and a writable destination range for the full
+count. Neither address needs alignment. The result is as if all source
+bytes were read before any writes. The operation is non-atomic.
+
+Armature inlines the [copy loop](memory.md#overlap-safe-copies) without
+an external symbol or a call-site debug row. With optimization enabled,
+[short constant moves](small-moves.md) can use straight-line loads and
+stores guarded by an address comparison. The [Coil producer](direct-memory.md)
+uses this instruction for `mem::raw::copy`.

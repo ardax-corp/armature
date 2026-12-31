@@ -13,7 +13,8 @@ def readelf(option):
 
 (arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug,
  args_plain, args_debug, memory_plain, memory_debug, slots_plain, slots_debug,
- division_plain, division_debug, fallible_plain, fallible_debug, cleanup_plain, cleanup_debug) = sys.argv[1:]
+ division_plain, division_debug, fallible_plain, fallible_debug, cleanup_plain, cleanup_debug,
+ moves_plain, moves_debug) = sys.argv[1:]
 machine, trap = {
     "x86_64": (62, "0f0b"),
     "aarch64": (183, "000020d4"),
@@ -57,6 +58,7 @@ for obj, reference, source, lines, callbacks in [
     (fallible_debug, fallible_plain, "fallible", [21, 33], [(33, "typed_merge")]),
     (division_debug, division_plain, "division", [14, 15], [(14, "checked_divide")]),
     (slots_debug, slots_plain, "slots", [30], []),
+    (moves_debug, moves_plain, "moves", [27], []),
     (memory_debug, memory_plain, "memory", [15, 24], [(24, "typed_counted")]),
     (args_debug, args_plain, "args", [10, 11, 12, 13],
      [(11, "typed_map"), (13, "typed_shuffle")]),
@@ -64,6 +66,9 @@ for obj, reference, source, lines, callbacks in [
      [(20, "typed_apply32"), (50, "typed_relay32")]),
 ]:
     code = functions(Path(obj), machine)
+    if source == "moves" and int(flags) & 1:
+        # A known seven-byte copy should avoid the general loop.
+        assert 0 < len(code["typed_move_fixed"]) < len(code["typed_move"])
     assert code == functions(Path(reference), machine)
     starts = {fields[-1]: int(fields[1], 16)
               for fields in map(str.split, readelf("-Ws").splitlines())
@@ -89,7 +94,8 @@ for obj, reference, source, lines, callbacks in [
                        for fields in map(str.split, readelf("-Wr").splitlines())
                        if len(fields) >= 5 and fields[4] in names)
         assert calls == [(pcs[line], name) for line, name in zip(lines, names)], calls
-    direct = {"fallible": {"host_append": 21},
+    direct = {"moves": {"typed_move_difference": 27},
+              "fallible": {"host_append": 21},
               "compact": {"host_gp32": 30, "host_fp32": 40},
               "memory": {"host_step": 15}, "slots": {"host_edit": 30}}
     if source in direct:

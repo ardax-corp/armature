@@ -1,0 +1,152 @@
+use tests::assert;
+use armature::small_moves::expand_small_moves;
+use armature::copy::Access;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+
+fn fixed(int count) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let n = b.push(Node::Const(w, count));
+    let zero = b.push(Node::Direct("move", [0, 1, n], w));
+    b.exit = Exit::Return(zero);
+    return new Graph([b], w);
+}
+
+test("all reads precede writes, including the four, two and one byte tails") {
+    let out = expand_small_moves(fixed(15), "move", Access::UnalignedWords)?;
+    assert!(out.blocks.len() == 3);
+    let b = out.blocks[1];
+    assert!(b.nodes.len() == 8);
+    assert!(b.nodes[0] == Node::LoadAt(Width::I64, 1, 0));
+    assert!(b.nodes[1] == Node::LoadAt(Width::I32, 1, 8));
+    assert!(b.nodes[2] == Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, Width::I64, 1, 12));
+    assert!(b.nodes[3] == Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I64, 1, 14));
+    assert!(b.nodes[4] == Node::StoreAt(0, 0, 2));
+    assert!(b.nodes[5] == Node::StoreAt(0, 8, 3));
+    assert!(b.nodes[6] == Node::StoreNarrowAt(Narrow::Half, 0, 12, 4));
+    assert!(b.nodes[7] == Node::StoreNarrowAt(Narrow::Byte, 0, 14, 5));
+}
+
+test("portable accesses use only bytes and a runtime equality guard") {
+    let g = expand_small_moves(fixed(8), "move", Access::AlignedWords)?;
+    assert!(g.blocks.len() == 3);
+    let b = g.blocks[1];
+    let w = Width::I64;
+    assert!(b.nodes.len() == 16);
+    for i in 0..8 {
+        assert!(b.nodes[i] == Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, w, 1, i));
+        assert!(b.nodes[i + 8] == Node::StoreNarrowAt(Narrow::Byte, 0, i, 2 + i));
+    }
+    assert!(g.blocks[0].nodes[1] == Node::Apply(Binary::Ne, 0, 1));
+    if let Exit::Branch(cond, yes, no) = g.blocks[0].exit {
+        assert!(cond == 3 && yes.target == 1 && no.target == 2);
+    } else {
+        assert!(false);
+    }
+    assert!(g.blocks[2].nodes[0] == Node::Const(w, 0));
+}
+
+test("nonpositive counts and equal operands produce zero with no accesses") {
+    let w = Width::I64;
+    for n in [-1, 0] {
+        let g = expand_small_moves(fixed(n), "move", Access::AlignedWords)?;
+        assert!(g.blocks.len() == 1);
+        assert!(g.blocks[0].nodes[1] == Node::Const(w, 0));
+    }
+    let b = Block::new([w, w]);
+    let x = b.push(Node::Direct("move", [0, 0, 1], w));
+    b.exit = Exit::Return(x);
+    let g = expand_small_moves(new Graph([b], w), "move", Access::AlignedWords)?;
+    assert!(g.blocks[0].nodes[0] == Node::Const(w, 0));
+}
+
+test("large or dynamic counts and unrelated names retain calls") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let x = b.push(Node::Direct("move", [0, 1, 2], w));
+    b.exit = Exit::Return(x);
+    let mode = Access::UnalignedWords;
+    let g = expand_small_moves(new Graph([b], w), "move", mode)?;
+    assert!(g.blocks[0].nodes == b.nodes);
+    let a = expand_small_moves(fixed(9), "move", Access::AlignedWords)?;
+    let c = expand_small_moves(fixed(33), "move", mode)?;
+    let d = expand_small_moves(fixed(1), "different", mode)?;
+    assert!(a.blocks[0].nodes == fixed(9).blocks[0].nodes);
+    assert!(c.blocks[0].nodes == fixed(33).blocks[0].nodes);
+    assert!(d.blocks[0].nodes == fixed(1).blocks[0].nodes);
+    let limit = expand_small_moves(fixed(32), "move", mode)?;
+    assert!(limit.blocks[1].nodes.len() == 8);
+}
+
+test("reject signature mismatches even for no-op or dynamic calls") {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::I32]);
+    b.exit = Exit::Return(0);
+    for node in [
+        Node::Direct("move", [0, 0, 2], w),
+        Node::Direct("move", [0, 1], w),
+        Node::Direct("move", [0, 1, 0], Width::I32),
+    ] {
+        let copy = b;
+        let _ = copy.push(node);
+        let result = expand_small_moves(new Graph([copy], w), "move", Access::AlignedWords);
+        if let Err(Error::SignatureMismatch(name)) = result {
+            assert!(name == "move");
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+test("multiple sites preserve live inputs and retarget loop edges") {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::Bool]);
+    let n = b.push(Node::Const(w, 4));
+    let first = b.push(Node::Direct("move", [0, 1, n], w));
+    let second = b.push(Node::Direct("move", [1, 0, n], w));
+    let total = b.push(Node::Apply(Binary::Add, first, second));
+    b.exit = Exit::Branch(2, new Edge(0, [1, 0, 2]), new Edge(1, [total]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let out = expand_small_moves(new Graph([b, end], w), "move", Access::UnalignedWords)?;
+    assert!(out.blocks.len() == 6);
+    if let Exit::Branch(_, yes, no) = out.blocks[4].exit {
+        assert!(yes.target == 0 && no.target == 5);
+        assert!(yes.args.len() == 3 && no.args.len() == 1);
+    } else {
+        assert!(false);
+    }
+}
+
+test("guard budget limits expansion and retains residual calls") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let n = b.push(Node::Const(w, 1));
+    for i in 0..9 {
+        let _ = b.push(Node::Direct("move", [0, 1, n], w));
+    }
+    b.exit = Exit::Return(n);
+    let out = expand_small_moves(new Graph([b], w), "move", Access::AlignedWords)?;
+    assert!(out.blocks.len() == 17);
+    if let Node::Direct(name, _, _) = out.blocks[16].nodes[1] {
+        assert!(name == "move");
+    } else {
+        assert!(false);
+    }
+}
+
+test("unreachable guarded sites do not reference live definitions") {
+    let g = fixed(3);
+    g.blocks.push(g.blocks[0]);
+    let out = expand_small_moves(g, "move", Access::AlignedWords)?;
+    assert!(out.blocks.len() == 3);
+}

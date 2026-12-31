@@ -1,4 +1,4 @@
-//! Scalar mem::raw intrinsics. No calls to the runtime or external symbols.
+//! Scalar and overlap-safe copy intrinsics for mem::raw. No calls to the runtime or external symbols.
 use compiler::native_mir::{MirFunc, MirInst, MirTy, ValueId};
 use crate::typed::{CONST, STORE, ZEXT};
 
@@ -14,6 +14,7 @@ const LOAD_U8: i64 = 93;
 const LOAD_U16: i64 = 95;
 const STORE8: i64 = 96;
 const STORE16: i64 = 97;
+const MOVE: i64 = 113;
 
 #[derive(Clone, Copy)]
 pub enum Access { Disabled, Native, Bytewise }
@@ -38,6 +39,18 @@ impl Access {
         let MirInst::HostInvoke { native_id, dest, dest_hi: None, layout: 0, args } = inst else {
             return Err("expected plain scalar raw memory invocation".into());
         };
+        if f.ty(*dest) != MirTy::I64 || args.iter().any(|&v| f.ty(v) != MirTy::I64) {
+            return Err("invalid raw memory signature".into());
+        }
+        if *native_id == common::MEM_COPY_ID {
+            let [dst, src, count] = args.as_slice() else {
+                return Err("expected copy destination, source and signed byte count".into());
+            };
+            // ARM_MOVE already produces Coil's zero unit word.
+            out.extend([MOVE, id(dst)?, id(src)?, id(count)?]);
+            *next += 1;
+            return Ok(());
+        }
         use common::{MEM_LOAD8_ID, MEM_LOAD16_ID, MEM_LOAD32_ID, MEM_LOAD64_ID,
                      MEM_STORE8_ID, MEM_STORE16_ID, MEM_STORE32_ID, MEM_STORE64_ID};
         let (store, size) = match *native_id {
@@ -51,9 +64,7 @@ impl Access {
             MEM_STORE64_ID => (true, 8),
             _ => return Err(format!("unsupported raw memory host {native_id}")),
         };
-        if args.len() != 1 + usize::from(store) || f.ty(*dest) != MirTy::I64
-            || args.iter().any(|&v| f.ty(v) != MirTy::I64)
-        {
+        if args.len() != 1 + usize::from(store) {
             return Err("invalid raw memory signature".into());
         }
         let ptr = id(&args[0])?;
@@ -142,6 +153,8 @@ mod tests {
             host(MEM_LOAD32_ID, vec![ValueId(0), ValueId(1)]),
             host(MEM_STORE32_ID, vec![ValueId(0)]),
             host(common::MEM_FETCH_ADD64_ID, vec![ValueId(0), ValueId(1)]),
+            host(common::MEM_COPY_ID, vec![ValueId(0), ValueId(1)]),
+            host(common::MEM_COPY_ID, vec![ValueId(0); 4]),
         ] {
             assert!(emit(&f, &malformed, Access::Native).is_err());
         }

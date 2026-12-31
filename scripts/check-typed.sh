@@ -41,6 +41,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/args.o"
         "$work/host" "$arch" "$flags" compact >"$work/compact.o"
         test -s "$work/compact.o"
+        "$work/host" "$arch" "$flags" moves >"$work/moves.o"
+        test -s "$work/moves.o"
         "$work/host" "$arch" "$flags" memory >"$work/memory.o"
         test -s "$work/memory.o"
         "$work/host" "$arch" "$flags" vectors >"$work/vectors.o"
@@ -54,6 +56,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
                 riscv64 "$work/vectors" tests/typed_vector_run.c "$work/vectors.o"
             qemu-riscv64 -cpu rv64,v=true,vlen=512,vext_spec=v1.0 "$work/vectors"
+            QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
+                riscv64 "$work/moves" tests/typed_move_run.c "$work/moves.o"
         fi
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
@@ -70,12 +74,13 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             if [[ $arch != x86_64-windows ]]; then
                 cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
             fi
-            for group in args pairs compact memory slots vectors wide widths handles fallible acquire cleanup; do
+            for group in args pairs compact memory moves slots vectors wide widths handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
         if [[ $arch != *-* ]]; then
             "$work/host" "$arch" "$flags" slots-plain >"$work/slots-plain.o"
+            "$work/host" "$arch" "$flags" moves-plain >"$work/moves-plain.o"
             "$work/host" "$arch" "$flags" memory-plain >"$work/memory-plain.o"
             "$work/host" "$arch" "$flags" args-plain >"$work/args-plain.o"
             "$work/host" "$arch" "$flags" division-plain >"$work/division-plain.o"
@@ -95,7 +100,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 "$work/ffi-plain.o" "$work/ffi.o" "$work/compact-plain.o" "$work/compact.o" \
                 "$work/args-plain.o" "$work/args.o" "$work/memory-plain.o" "$work/memory.o" \
                 "$work/slots-plain.o" "$work/slots.o" "$work/division-plain.o" "$work/division.o" \
-                "$work/fallible-plain.o" "$work/fallible.o" "$work/cleanup-plain.o" "$work/cleanup.o"
+                "$work/fallible-plain.o" "$work/fallible.o" "$work/cleanup-plain.o" "$work/cleanup.o" \
+                "$work/moves-plain.o" "$work/moves.o"
         fi
         if (( execute )); then
             "$work/host" "$arch" "$flags" checked >"$work/checked.o"
@@ -112,6 +118,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/wide" tests/typed_wide_run.c "$work/wide.o"
             scripts/run-linux-fixture.sh "$arch" "$work/wideabi" tests/typed_wideabi_run.c "$work/wideabi.o"
             run_memory "$arch" memory "$flags"
+            scripts/run-linux-fixture.sh "$arch" "$work/moves" tests/typed_move_run.c "$work/moves.o"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
             scripts/run-linux-fixture.sh "$arch" "$work/fallible" tests/typed_fallible_run.c "$work/fallible.o"

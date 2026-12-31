@@ -58,6 +58,9 @@ side effect.
 (destination address, source address, signed byte count) and an I64 zero
 result. Emit it once with `module.graph("shared_copy", graph)?` or
 [inline it](blocks.md#inlining-direct-calls). It has no libc dependency.
+For known short lengths, [expand small moves](small-moves.md) before inlining.
+The [typed C interface](handoff.md#overlap-safe-moves-120) offers the same
+semantics through one instruction.
 
 The graph copies as if the source were saved first. It uses a backward
 loop when the destination begins inside the source at a higher address.

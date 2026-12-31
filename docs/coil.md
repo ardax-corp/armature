@@ -4927,7 +4927,7 @@ and multiword returns require additional runtime integration.
 
 ### Compile raw memory operations
 
-For the in-process host, [compile raw loads and stores directly](direct-memory.md)
+For the in-process host, [compile raw loads, stores and copies directly](direct-memory.md)
 with `--typed --allow-memory`. This grants memory access to all source modules.
 
 For a trusted module using `mem::raw`, explicitly enable memory access

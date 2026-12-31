@@ -122,6 +122,15 @@ impl Handles {
         if let Some(inputs) = call_inputs(node) {
             let (pointer, args) = inputs;
             self.scalar(pointer)?;
+            // The decoder marks internal byte moves with no callee.
+            // Their operands and result must all be ordinary scalars.
+            if self.callee < 0 {
+                for v in args {
+                    self.scalar(v)?;
+                }
+                self.roles.push(0);
+                return Ok(());
+            }
             let expected = self.signatures[self.callee];
             for i in 0..args.len() {
                 let v = args[i];

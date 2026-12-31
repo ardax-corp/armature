@@ -319,6 +319,28 @@ static int64_t vectors[] = {
           ARM_REINTERPRET, ARM_I128, 4, ARM_WORD128, 5, 0, ARM_RETURN, 6,
 };
 
+static const char move_names[] =
+    "typed_move,typed_move_live,typed_move_chain,typed_move_fixed,typed_move_difference";
+static int64_t moves[] = {
+    ARM_MOVE_HEADER(5, 0),
+    BUFFER_SIG,
+    ARM_I64, 4, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+    ARM_F64, 6, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_F64, ARM_F64,
+    ARM_I64, 2, ARM_I64, ARM_I64,
+    ARM_F64, 2, ARM_F64, ARM_F64,
+
+    1, 1, ARM_MOVE, 0, 1, 2, ARM_RETURN, 3,
+    // Preserve the old byte and the seed. A second load must see the move
+    // even though its zero result has no users.
+    1, 6, ARM_LOAD_U8, ARM_I64, 0, 0, ARM_MOVE, 0, 1, 2,
+          ARM_LOAD_U8, ARM_I64, 0, 0, ARM_ADD, 4, 3, ARM_ADD, 7, 6,
+          ARM_XOR, 8, 2, ARM_RETURN, 9,
+    // Two moves in one block with integer and floating values live across them.
+    1, 3, ARM_MOVE, 1, 2, 3, ARM_MOVE, 0, 1, 3, ARM_CALL, 4, 2, 4, 5, ARM_RETURN, 8,
+    1, 2, ARM_CONST, ARM_I64, 7, ARM_MOVE, 0, 1, 2, ARM_RETURN, 3,
+    1, 1, ARM_FSUB, 0, 1, ARM_RETURN, 2,
+};
+
 static const char memory_names[] =
     "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,typed_counted,host_step";
 static int64_t memory[] = {
@@ -786,6 +808,49 @@ static void invalid_slots(void) {
     assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
 }
 
+static void invalid_moves(void) {
+    int64_t m[] = {ARM_MOVE_HEADER(1, 0), BUFFER_SIG,
+                   1, 1, ARM_MOVE, 0, 1, 2, ARM_RETURN, 3};
+    assert(m[14] == ARM_MOVE && ARM_MOVE == 113 && ARM_FEATURE_MOVE == 524288);
+    reject("x", m, COUNT(m), "ARM_ALLOW_MEMORY");
+    m[2] = 19;
+    reject_flags("x", m, COUNT(m), "version 1.20", ARM_ALLOW_MEMORY);
+    m[2] = 20;
+    m[3] &= ~ARM_FEATURE_MEMORY;
+    reject_flags("x", m, COUNT(m), "version 1.20", ARM_ALLOW_MEMORY);
+    m[3] |= ARM_FEATURE_MEMORY;
+    m[3] &= ~ARM_FEATURE_MOVE;
+    reject_flags("x", m, COUNT(m), "ARM_FEATURE_MOVE", ARM_ALLOW_MEMORY);
+    m[3] |= ARM_FEATURE_MOVE;
+    for (int i = 0; i < 3; ++i) {
+        reject_flags("x", m, 15 + i, "truncated", ARM_ALLOW_MEMORY);
+        m[15 + i] = -1;
+        reject_flags("x", m, COUNT(m), "expected I64 move operand", ARM_ALLOW_MEMORY);
+        m[15 + i] = 3; // the result itself
+        reject_flags("x", m, COUNT(m), "expected I64 move operand", ARM_ALLOW_MEMORY);
+        m[15 + i] = i;
+        m[9 + i] = ARM_I32;
+        reject_flags("x", m, COUNT(m), "expected I64 move operand", ARM_ALLOW_MEMORY);
+        m[3] |= ARM_FEATURE_HANDLES;
+        m[9 + i] = ARM_BORROW;
+        reject_flags("x", m, COUNT(m), "expected scalar, received handle", ARM_ALLOW_MEMORY);
+        m[9 + i] = ARM_OWNER;
+        reject_flags("x", m, COUNT(m), "expected scalar, received handle", ARM_ALLOW_MEMORY);
+        m[9 + i] = ARM_I64;
+        m[3] &= ~ARM_FEATURE_HANDLES;
+    }
+    // Each ordinary call must use its own signature. Borrow before the
+    // move, consume afterward and return the move's scalar zero.
+    int64_t owned[] = {ARM_MOVE_HEADER(1, 2), ARM_I64, 4, ARM_I64, ARM_I64, ARM_I64, ARM_OWNER,
+                       ARM_VOID, 1, ARM_BORROW, ARM_VOID, 1, ARM_OWNER,
+                       1, 3, ARM_CALL, 1, 1, 3, ARM_MOVE, 0, 1, 2,
+                       ARM_CALL, 2, 1, 3, ARM_RETURN, 5};
+    owned[3] |= ARM_FEATURE_HANDLES;
+    coil_handle ok = armature_compile_typed_v1("x86_64", "x,inspect,drop", owned, COUNT(owned),
+                                              ARM_ALLOW_MEMORY | 1);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+}
+
 static void invalid_memory(void) {
     reject(memory_names, memory, COUNT(memory), "ARM_ALLOW_MEMORY");
     int64_t load[] = {ARM_TYPED_HEADER(1), ARM_I32, 1, ARM_I64,
@@ -880,6 +945,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_projections();
     invalid_slots();
     invalid_memory();
+    invalid_moves();
     invalid_wide();
     reject("x", NULL, 1, "nonempty");
     reject("x", group, COUNT(group), "function count");
@@ -942,7 +1008,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 524288;
+    tiny[3] = 1048576;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1239,6 +1305,14 @@ int main(int argc, char **argv) {
                                            "2\t186\t30\t1\tslots.coil\n");
     } else if (!strcmp(argv[3], "slots-plain")) {
         h = armature_compile_typed_v1(argv[1], slot_names, slots, COUNT(slots),
+                                     flags | ARM_ALLOW_MEMORY);
+    } else if (!strcmp(argv[3], "moves")) {
+        assert(moves[77] == ARM_CALL);
+        h = armature_compile_typed_debug_v1(argv[1], move_names, moves, COUNT(moves),
+                                           flags | ARM_ALLOW_MEMORY,
+                                           "2\t77\t27\t1\tmoves.coil\n");
+    } else if (!strcmp(argv[3], "moves-plain")) {
+        h = armature_compile_typed_v1(argv[1], move_names, moves, COUNT(moves),
                                      flags | ARM_ALLOW_MEMORY);
     } else if (!strcmp(argv[3], "memory")) {
         assert(memory[93] == ARM_CALL && memory[236] == ARM_INDIRECT);

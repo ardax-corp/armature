@@ -1,4 +1,4 @@
-//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.14
+//! Translate a scalar and two-result subset of Coil MIR to the public typed 1.20
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -38,6 +38,7 @@ const TRY_OWNER: i64 = 10;
 const SLOT: i64 = 98;
 pub(crate) const STORE: i64 = 91;
 const FEATURE_MEMORY: i64 = 32;
+const FEATURE_MOVE: i64 = 524288;
 const FEATURE_SLOTS: i64 = 64;
 const FEATURE_TRY_OWNER: i64 = 256;
 
@@ -547,9 +548,11 @@ impl Group {
             group.words[3] |= features;
         }
         // Keep groups readable by the earliest compatible reader.
-        if imports.borrow.is_some() {
+        if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
+        if group.words[3] & FEATURE_MOVE != 0 {
+            group.words[2] = 20;
+        } else if group.words[3] & FEATURE_PROJECTIONS != 0 {
             group.words[2] = 14;
-            group.words[3] |= FEATURE_PROJECTIONS;
         } else if group.words[3] & FEATURE_BOUNDS != 0 {
             group.words[2] = 13;
         } else if group.words[3] & FEATURE_POWER != 0 {
@@ -983,9 +986,12 @@ impl Group {
                         next += 1;
                         continue;
                     }
-                    Inst::HostInvoke { native_id: common::MEM_LOAD8_ID..=common::MEM_STORE64_ID, .. } => {
+                    Inst::HostInvoke { native_id, .. } if matches!(*native_id,
+                        common::MEM_LOAD8_ID..=common::MEM_STORE64_ID | common::MEM_COPY_ID) =>
+                    {
                         calls.memory.emit(f, inst, id, out, &mut next)?;
                         features |= FEATURE_MEMORY;
+                        if *native_id == common::MEM_COPY_ID { features |= FEATURE_MOVE; }
                         ids.insert(dest, next - 1);
                         continue;
                     }
@@ -1101,6 +1107,40 @@ mod tests {
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
+    }
+
+    #[test]
+    fn copy_requires_memory_and_upgrades_only_groups_using_move() {
+        let mut f = MirFunc::new("move_bytes");
+        f.ret_ty = Some(Ty::I64);
+        f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+        f.types = vec![Ty::I64; 4];
+        f.blocks[0].insts.push(Inst::HostInvoke {
+            dest: ValueId(3), dest_hi: None, layout: 0, native_id: common::MEM_COPY_ID,
+            args: vec![ValueId(2), ValueId(0), ValueId(1)],
+        });
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        let mut bodies = [NativeBody { name: "move_bytes".into(), entry: None, mir: f }];
+        let mut imports = Imports::default();
+        assert!(Group::encode(&bodies, false, false, &imports, "riscv64").is_err());
+        imports.memory = true;
+        let group = Group::encode(&bodies, true, false, &imports, "riscv64").unwrap();
+        assert_eq!(group.words[2], 20);
+        assert_eq!(group.words[3], 1 | 2 | 1024 | FEATURE_MEMORY | FEATURE_MOVE);
+        assert!(group.words.ends_with(&[1, 1, 113, 2, 0, 1, RETURN, 3]));
+        assert!(group.imports.is_empty());
+        for i in 0..4 {
+            bodies[0].mir.types[i] = Ty::F64;
+            assert!(Group::encode(&bodies, false, false, &imports, "x86_64").is_err());
+            bodies[0].mir.types[i] = Ty::I64;
+        }
+        bodies[0].mir.blocks[0].insts[0] = Inst::HostInvoke {
+            dest: ValueId(3), dest_hi: None, layout: 0, native_id: common::MEM_LOAD64_ID,
+            args: vec![ValueId(0)],
+        };
+        let group = Group::encode(&bodies, false, false, &imports, "x86_64").unwrap();
+        assert_eq!(group.words[2], 11);
+        assert_eq!(group.words[3], 1 | 2 | 1024 | FEATURE_MEMORY);
     }
 
     #[test]

@@ -124,6 +124,11 @@ enum arm_shape {
 #define ARM_VECTOR_VALUES_HEADER(defs, imports) \
     0x41524d54, 1, 19, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_I128 | \
                         ARM_FEATURE_VECTOR_VALUES), 0, (defs), (imports)
+/* v1.20: overlap-safe byte move. Requires ARM_ALLOW_MEMORY. */
+#define ARM_FEATURE_MOVE 524288
+#define ARM_MOVE_HEADER(defs, imports) \
+    0x41524d54, 1, 20, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_MEMORY | \
+                        ARM_FEATURE_MOVE), 0, (defs), (imports)
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -208,6 +213,7 @@ enum arm_instruction {
     ARM_SAT_I128 = 109, ARM_SAT_U128 = 110, /* F32 or F64 ID */
     ARM_MAP = 111, /* shape, input count, vector IDs, step count, steps, output */
     ARM_REINTERPRET = 112, /* destination type, source ID */
+    ARM_MOVE = 113, /* I64 dst, src, signed count IDs. Returns I64 zero. */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
 };

@@ -61,6 +61,10 @@ and [integer reductions](vector-reductions.md) while the expected loop
 structure is still present. Append `reorder` after any pass that changes
 control flow. Select vector passes according to the destination and workload.
 
+For fixed copy helpers with a known contract, [expand short moves](small-moves.md)
+after folding lengths and before inlining the remaining calls. Handle
+the fallible graph transformation before passing the result to the emitter.
+
 ## Validation and module state
 
 Each nonempty list validates the input and every intermediate result.
