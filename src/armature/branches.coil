@@ -1,3 +1,8 @@
+use armature::flow::Flow;
+use armature::flow::reverse_order;
+use armature::flow::complete_flow;
+use armature::loops::simple_region;
+use armature::loop_homes::align_region;
 use armature::loop_homes::align_loop_homes;
 use armature::loop_homes::mismatch;
 use armature::overflow::candidate;
@@ -671,27 +676,68 @@ fn plan_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
     if limit == 0 && (!multiple || !needs_alignment(g, plan.regs)) {
         return Ok(());
     }
-    let flow = analyze_flow(g.blocks)?;
+    let (order, rank, starts) = reverse_order(g.blocks)?;
+    let (header, tail) = simple_region(g.blocks, order, rank);
+    if header >= 0 {
+        let count = 0;
+        if limit > 0 {
+            for i in header..tail + 1 {
+                count = needed_slots(plan, order[i], count, limit);
+                if count == limit {
+                    break;
+                }
+            }
+            promote_leaf(plan, target, count);
+        }
+        if header < tail {
+            align_region(target, g, plan.regs, count, order, rank, header, tail);
+        }
+        return Ok(());
+    }
+    return plan_leaf_full(plan, target, g, complete_flow(g.blocks, order, rank, starts));
+}
+
+fn needed_slots(Placements plan, int id, int count, int limit) -> int {
+    if plan.sizes[id] > 0 {
+        let slots = spill_bytes(plan.regs[id]) / 8;
+        if slots >= limit {
+            return limit;
+        }
+        if slots > count {
+            return slots;
+        }
+    }
+    return count;
+}
+
+fn plan_leaf_full(Placements plan, Machine target, Graph g, Flow flow) -> Result<unit, Error> {
+    let limit = if plan.frame > 0 {
+        capacity(target.abi, plan.frame)
+    } else {
+        0
+    };
     let loops = layout(flow);
     if limit == 0 {
         align_loop_homes(target, g, plan.regs, 0, flow, loops);
         return Ok(());
     }
-    // Use one spill mapping throughout the graph so an unchanged edge
-    // stays free even at a loop boundary. Integer frames contain only spills.
     let count = 0;
     for id in flow.order {
-        if loops.depth[id] > 0 && plan.sizes[id] > 0 {
-            let slots = spill_bytes(plan.regs[id]) / 8;
-            if slots > count {
-                count = slots;
-                if count >= limit {
-                    count = limit;
-                    break;
-                }
+        if loops.depth[id] > 0 {
+            count = needed_slots(plan, id, count, limit);
+            if count == limit {
+                break;
             }
         }
     }
+    promote_leaf(plan, target, count);
+    align_loop_homes(target, g, plan.regs, count, flow, loops);
+    return Ok(());
+}
+
+fn promote_leaf(Placements plan, Machine target, int count) {
+    // Use one spill mapping throughout the graph so an unchanged edge
+    // stays free even at a loop boundary. Integer frames contain only spills.
     if count > 0 {
         plan.frame = 0;
         plan.kept = count;
@@ -706,10 +752,6 @@ fn plan_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
             }
         }
     }
-    if multiple {
-        align_loop_homes(target, g, plan.regs, count, flow, loops);
-    }
-    return Ok(());
 }
 
 fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {

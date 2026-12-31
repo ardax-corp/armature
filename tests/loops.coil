@@ -1,0 +1,79 @@
+use armature::flow::analyze_flow;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::place;
+use armature::loops::reorder;
+use armature::loops::simple_region;
+use tests::assert;
+
+fn block(int id, int a, int b) -> Block {
+    let out = Block::new(Vec::new());
+    let tag = out.push(Node::Const(Width::I32, id));
+    out.exit = if a < 0 {
+        Exit::Return(tag)
+    } else if b < 0 {
+        Exit::Jump(new Edge(a, []))
+    } else {
+        Exit::Branch(tag, new Edge(a, []), new Edge(b, []))
+    };
+    return out;
+}
+
+fn check(Vec<Block> blocks, int start, int last) {
+    let f = match analyze_flow(blocks) {
+        Ok(flow) => flow,
+        Err(_) => {
+            raise "invalid test graph";
+        },
+    };
+    let (h, t) = simple_region(blocks, f.order, f.rank);
+    assert!(h == start && t == last);
+    let graph = new Graph(blocks, Width::I32);
+    let expected = place(graph, f);
+    let actual = reorder(graph);
+    assert!(actual.blocks.len() == expected.blocks.len());
+    for i in 0..expected.blocks.len() {
+        assert!(actual.blocks[i].nodes[0] == expected.blocks[i].nodes[0]);
+        let (a, b) = successors(actual.blocks[i].exit);
+        let (c, d) = successors(expected.blocks[i].exit);
+        assert!(a == c && b == d);
+    }
+}
+
+test("simple loops report inclusive RPO ranks, independent of block IDs") {
+    check([block(0, 1, -1), block(1, 2, 3), block(2, 1, -1), block(3, -1, -1)], 1, 2)?;
+    check([block(0, 3, -1), block(1, -1, -1), block(2, 3, -1), block(3, 2, 1)], 1, 2)?;
+    check([block(0, 1, 1), block(1, 1, 1)], 1, 1)?;
+    check([block(0, 1, 2), block(1, 0, 0), block(2, 0, -1)], 0, 2)?;
+    check([block(0, 2, 1), block(1, -1, -1), block(2, -1, -1)], -1, -1)?;
+}
+
+test("identity RPO alone does not imply grouped loops") {
+    // The exit in the middle of the interval must move behind the latch.
+    check([block(0, 1, -1), block(1, 2, 3), block(2, -1, -1), block(3, 1, -1)], -1, -1)?;
+    // Multiple entries, then nested headers, both require full placement.
+    check([block(0, 2, 1), block(1, 2, -1), block(2, 1, -1)], -1, -1)?;
+    check([block(0, 1, -1), block(1, 2, 3), block(2, 2, 1), block(3, -1, -1)], -1, -1)?;
+    // Unreachable blocks cannot be retained even when all visited IDs form a prefix.
+    check([block(0, 1, -1), block(1, -1, -1), block(2, 2, -1)], -1, -1)?;
+}
+
+test("bounded traversal agrees with full flow at and beyond its limit") {
+    for n in [2, 7, 15, 16, 17, 64, 65] {
+        let blocks: Vec<Block> = Vec::new();
+        for i in 0..n - 1 {
+            blocks.push(block(i, i + 1, i + 1));
+        }
+        blocks.push(block(n - 1, 0, -1));
+        check(blocks, 0, n - 1)?;
+    }
+    for invalid in [16, 64, 1000] {
+        let graph = new Graph([block(0, invalid, 1), block(1, -1, -1)], Width::I32);
+        assert!(reorder(graph).blocks[0].exit == graph.blocks[0].exit);
+    }
+}

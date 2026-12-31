@@ -1,6 +1,7 @@
 // Give adjacent blocks in a loop compatible integer registers without
 // revisiting instruction selection or changing the spill plan.
 use armature::flow::Flow;
+use armature::flow::successors;
 use armature::flow::filled;
 use armature::graph::Graph;
 use armature::graph::Edge;
@@ -123,17 +124,56 @@ fn align_loop_homes(Machine m, Graph g, Vec<Vec<int>> regs, int kept, Flow flow,
         if names.len() == 0 {
             names = filled(FIRST_SLOT, -1);
         }
-        match g.blocks[best].exit {
-            Exit::Jump(e) => align_edge(e, regs[best], regs[id], available, names),
-            Exit::Branch(_, yes, no) => {
-                let e = if yes.target == id {
-                    yes
-                } else {
-                    no
-                };
-                align_edge(e, regs[best], regs[id], available, names);
-            },
-            default => {},
+        align_from(g, regs, id, best, available, names);
+    }
+}
+
+fn align_from(Graph g, Vec<Vec<int>> regs, int id, int best, int available, Vec<int> names) {
+    match g.blocks[best].exit {
+        Exit::Jump(e) => align_edge(e, regs[best], regs[id], available, names),
+        Exit::Branch(_, yes, no) => {
+            let e = if yes.target == id {
+                yes
+            } else {
+                no
+            };
+            align_edge(e, regs[best], regs[id], available, names);
+        },
+        default => {},
+    }
+}
+
+// In a single contiguous natural loop every forward predecessor of a
+// body block is in the loop. Forward predecessors of the header are all
+// outside. Equal depths mean the last predecessor in RPO wins, matching
+// the reverse insertion order of the general packed predecessor list.
+fn align_region(
+    Machine m,
+    Graph g,
+    Vec<Vec<int>> regs,
+    int kept,
+    Vec<int> order,
+    Vec<int> rank,
+    int header,
+    int tail,
+) {
+    let available = m.abi.available & ~m.abi.reserved();
+    for i in 0..kept {
+        available |= 1 << m.abi.preserved[i];
+    }
+    let names = filled(FIRST_SLOT, -1);
+    let incoming = filled(order.len(), -1);
+    for i in 0..tail + 1 {
+        let id = order[i];
+        if i >= header && incoming[i] >= 0 && g.blocks[id].params.len() > 0 && regs[id].len() > 0 {
+            align_from(g, regs, id, incoming[i], available, names);
+        }
+        let (a, b) = successors(g.blocks[id].exit);
+        if a >= 0 {
+            incoming[rank[a]] = id;
+        }
+        if b >= 0 {
+            incoming[rank[b]] = id;
         }
     }
 }

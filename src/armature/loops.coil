@@ -230,7 +230,37 @@ fn place(Graph g, Flow f) -> Graph {
 // Acyclic graphs and a single contiguous natural loop already have
 // the desired order. Reject different retreat targets, external entries
 // into the loop body and any block without a path to the header.
-fn grouped(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> bool {
+// Descend in RPO, with successors expressed as ranks and absent edges
+// past the end. A header of -1 means no retreat yet, -2 requests full flow.
+fn extend_region(int i, int x, int y, int header, int tail) -> (int, int) {
+    if x <= i || y <= i {
+        if header < 0 {
+            // The first retreat gives the last possible member of the loop.
+            header = if x <= i {
+                x
+            } else {
+                y
+            };
+            tail = i;
+        }
+        if (x <= i && x != header) || (y <= i && y != header) {
+            return (-2, -1);
+        }
+    }
+    if header >= 0 {
+        if i < header {
+            if (x > header && x <= tail) || (y > header && y <= tail) {
+                return (-2, -1);
+            }
+        } else if x > tail && y > tail {
+            // Every member must advance within the region or return to its header.
+            return (-2, -1);
+        }
+    }
+    return (header, tail);
+}
+
+fn region(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> (int, int) {
     let header = -1;
     let tail = -1;
     let i = order.len();
@@ -247,41 +277,99 @@ fn grouped(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> bool {
         } else {
             rank[b]
         };
-        if x <= i || y <= i {
-            if header < 0 {
-                // In descending RPO the first retreat gives the last
-                // member of a possible contiguous, single-header loop.
-                header = if x <= i {
-                    x
-                } else {
-                    y
-                };
-                tail = i;
-            }
-            if (x <= i && x != header) || (y <= i && y != header) {
-                return false;
-            }
+        let (h, t) = extend_region(i, x, y, header, tail);
+        if h == -2 {
+            return (-2, -1);
         }
-        if header < 0 {
-            continue;
-        }
-        if i < header {
-            if (x > header && x <= tail) || (y > header && y <= tail) {
-                return false;
-            }
-        } else if x > tail && y > tail {
-            // Within this interval every edge either advances, leaves
-            // the region, or returns to the one retreat target.
-            return false;
-        }
+        header = h;
+        tail = t;
     }
-    return true;
+    return (header, tail);
+}
+
+/// Inclusive RPO interval of a single contiguous natural loop, if any.
+fn simple_region(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> (int, int) {
+    let (h, t) = region(blocks, order, rank);
+    return if h < 0 {
+        (-1, -1)
+    } else {
+        (h, t)
+    };
+}
+
+fn grouped(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> bool {
+    let (h, _) = region(blocks, order, rank);
+    return h != -2;
+}
+
+// At most 16 distinct blocks. Follow flow.traversal's false-first DFS,
+// checking the expected finish order as we go. Only while it matches
+// can we use block IDs as RPO ranks in the region test.
+fn visit(
+    Vec<Block> blocks,
+    int i,
+    int seen,
+    int next,
+    int header,
+    int tail,
+) -> (int, int, int, int) {
+    let n = blocks.len();
+    if i < 0 || i >= n || n > 16 {
+        return (0, -1, -2, -1);
+    }
+    let bit = 1 << i;
+    if (seen & bit) != 0 {
+        return (seen, next, header, tail);
+    }
+    seen |= bit;
+    let (a, b) = successors(blocks[i].exit);
+    if b >= 0 {
+        let (s, k, h, t) = visit(blocks, b, seen, next, header, tail);
+        if k < 0 {
+            return (0, -1, -2, -1);
+        }
+        seen = s;
+        next = k;
+        header = h;
+        tail = t;
+    }
+    if a >= 0 {
+        let (s, k, h, t) = visit(blocks, a, seen, next, header, tail);
+        seen = s;
+        next = k;
+        header = h;
+        tail = t;
+    }
+    if next != i + 1 {
+        return (0, -1, -2, -1);
+    }
+    let x = if a < 0 {
+        n
+    } else {
+        a
+    };
+    let y = if b < 0 {
+        n
+    } else {
+        b
+    };
+    let (h, t) = extend_region(i, x, y, header, tail);
+    if h == -2 {
+        return (0, -1, -2, -1);
+    }
+    return (seen, i, h, t);
 }
 
 /// Pass for transform_graph. Its input has already been verified.
 fn reorder(Graph g) -> Graph {
     if g.blocks.len() < 2 {
         return g;
+    }
+    if g.blocks.len() <= 16 {
+        let (_, next, _, _) = visit(g.blocks, 0, 0, g.blocks.len(), -1, -1);
+        if next == 0 {
+            return g;
+        }
     }
     return match reverse_order(g.blocks) {
         Ok(parts) => {

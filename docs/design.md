@@ -54,6 +54,29 @@ A second comparison with 5,000 extra iterations measured 1,318,488
 instructions before and 623,273 after, again with identical output.
 The timings on a shared host varied too much to infer a wall-time gain.
 
+A later comparison against `64777d5` used the same compiler and 100 extra
+iterations per stage. Both builds emitted identical 90-byte x86-64 code.
+The smaller body reflects intervening changes to code generation.
+
+| Stage | 64777d5 | With loop shortcuts |
+| --- | ---: | ---: |
+| Block scheduling | 15,302 | 4,308 |
+| Verified emission | 448,413 | 421,621 |
+| **All nine stages** | **529,796** | **492,008** |
+
+This reduces the total host instruction count by 7.1% on the example.
+Run `scripts/bench-graphs.sh --instructions --rounds 100 --output body.bin`
+on each revision and compare both output files to check code identity.
+
+- For graphs of up to 16 blocks, a bounded depth-first walk can prove
+  that the blocks are already in the required order without allocating
+  traversal tables. A different finish order or an unreachable block
+  sends the graph through the usual scheduler.
+- When an integer leaf has one contiguous natural loop in reverse
+  postorder, the allocator can find its spill requirements directly
+  from that interval. A single scan records the last forward predecessor
+  of each block to pick the same register hints as the full analysis.
+  Nested loops and multiple entries still use the dominator tree.
 - Branch propagation checks whether any exit could change before allocating
   flow tables. A function argument passed through an unconditional entry
   jump remains unknown even when a backedge supplies a constant.

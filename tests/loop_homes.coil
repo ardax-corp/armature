@@ -1,3 +1,4 @@
+use armature::ir::Error;
 use armature::graph::verify_graph;
 use armature::ir::FloatOp;
 use armature::ir::Conversion;
@@ -9,7 +10,10 @@ use armature::a64::float_target as arm;
 use armature::rv64::float_target as rv;
 use armature::branches::LocalAllocator;
 use armature::branches::Placements;
+use armature::branches::placements;
 use armature::branches::plan_for;
+use armature::branches::plan_leaf;
+use armature::branches::plan_leaf_full;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
 use armature::flow::analyze_flow;
@@ -25,9 +29,60 @@ use armature::loops::Layout;
 use armature::loops::apply_order;
 use armature::loops::layout;
 use armature::stack::FIRST_SLOT;
-use leaf_cases::{mixed, optimize};
+use leaf_cases::{mixed, optimize, pressure};
 use symbolic::check_case;
 use tests::assert;
+
+// Each run must start from fresh rows: both planners change register
+// assignments and compact the spill slots in place.
+fn leaf_plans(Graph g, Native cpu, bool allow_saves) -> Result<(Placements, Placements), Error> {
+    let m = native_machine(cpu);
+    if !allow_saves {
+        m.abi.preserved = Vec::new();
+    }
+    let fast = placements(new LocalAllocator(m), g)?;
+    let full = placements(new LocalAllocator(m), g)?;
+    plan_leaf(fast, m, g)?;
+    plan_leaf_full(full, m, g, analyze_flow(g.blocks)?)?;
+    return Ok((fast, full));
+}
+
+fn compare_leaf(Graph g, Native cpu, bool allow_saves) -> Result<Placements, string> {
+    let (fast, full) = match leaf_plans(g, cpu, allow_saves) {
+        Ok(plans) => plans,
+        Err(_) => {
+            raise "leaf planning failed";
+        },
+    };
+    assert!(!fast.live_calls && !full.live_calls);
+    assert!(fast.kept == full.kept && fast.frame == full.frame);
+    assert!(fast.sizes == full.sizes);
+    for i in 0..g.blocks.len() {
+        assert!(fast.regs[i] == full.regs[i], "different homes in block " + i.show());
+        assert!(fast.saves[i] == full.saves[i]);
+    }
+    return Ok(fast);
+}
+
+test("integer leaf plans match full flow analysis with and without spill promotion") {
+    let raw = mixed()?;
+    let scheduled = optimize(mixed()?);
+    let crowded = optimize(pressure()?);
+    let reverse: Vec<int> = [0, 6, 5, 4, 3, 2, 1];
+    let reversed = apply_order(scheduled, reverse, reverse);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        for g in [raw, scheduled, reversed] {
+            let _ = compare_leaf(g, cpu, true)?;
+            let _ = compare_leaf(g, cpu, false)?;
+        }
+        let promoted = compare_leaf(crowded, cpu, true)?;
+        let spilled = compare_leaf(crowded, cpu, false)?;
+        if cpu == Native::SystemV64 {
+            assert!(promoted.kept > 0 && promoted.frame > 0);
+            assert!(spilled.kept == 0 && spilled.frame > promoted.frame);
+        }
+    }
+}
 
 // Follow a single argument by its value ID, independently of allocation.
 // The issue graph forwards each invariant exactly once per internal edge,
@@ -113,6 +168,7 @@ test("a duplicated entry argument can diverge while two carried values swap") {
     done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, diff, 2)));
     let g = new Graph([entry, head, body, done], w);
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let _ = compare_leaf(g, cpu, true)?;
         let m = native_machine(cpu);
         let plan = plan_for(new LocalAllocator(m), m, g)?;
         assert!(plan.regs[1][1] != plan.regs[1][2]);
