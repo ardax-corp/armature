@@ -1,0 +1,104 @@
+use arith::Checked;
+use armature::ir::{Binary, Width};
+use coil::guard_proofs::safe_arithmetic;
+use tests::assert;
+
+// Evaluate one pair using the standard library's checked scalar operations.
+// Narrowing the quotient also rejects I32_MIN / -1. The remainder is legal.
+fn fits(Binary op, Width w, int x, int y) -> bool {
+    if op == Binary::Shl || op == Binary::ShrS {
+        let bits = if w == Width::I32 {
+            32
+        } else {
+            64
+        };
+        return y >= 0 && y < bits;
+    }
+    let result = match op {
+        Binary::Add => x.checked_add(y),
+        Binary::Sub => x.checked_sub(y),
+        Binary::Mul => x.checked_mul(y),
+        Binary::DivS => x.checked_div(y),
+        Binary::RemS => x.checked_rem(y),
+        default => None,
+    };
+    if let Some(value) = result {
+        return w == Width::I64 || (value >= -2147483648 && value <= 2147483647);
+    }
+    return false;
+}
+
+// Compute the failing pairs once. For every rectangle of endpoints,
+// accumulate a bit per failing RHS, then scan all RHS subranges.
+// The grid includes every integer from -2 through 2. Beyond those,
+// extrema of sums, differences and products occur at corners, and all
+// exceptional divisors and shift-count boundaries are present.
+fn rectangles(Width w, int max, int root, int bits) {
+    let min = -max - 1;
+    let grid = [
+        min,
+        min + 1,
+        min / 2,
+        -root - 1,
+        -root,
+        -2,
+        -1,
+        0,
+        1,
+        2,
+        bits - 1,
+        bits,
+        root,
+        root + 1,
+        max / 2,
+        max - 1,
+        max,
+    ];
+    let n = grid.len();
+    for op in [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::DivS,
+        Binary::RemS,
+        Binary::Shl,
+        Binary::ShrS,
+    ] {
+        let failures: Vec<int> = [];
+        for x in grid {
+            let row = 0;
+            for j in 0..n {
+                if !fits(op, w, x, grid[j]) {
+                    row = row | (1 << j);
+                }
+            }
+            failures.push(row);
+        }
+        for a in 0..n {
+            let failed = 0;
+            for b in a..n {
+                failed = failed | failures[b];
+                for c in 0..n {
+                    let mask = 0;
+                    for d in c..n {
+                        mask = mask | (1 << d);
+                        let safe = safe_arithmetic(op, w, grid[a], grid[b], grid[c], grid[d]);
+                        assert!(
+                            safe == ((failed & mask) == 0),
+                            op.show() + " [" + grid[a].show() + "," + grid[b].show() + "] [" +
+                            grid[c].show() + "," + grid[d].show() + "] gave safe=" + safe.show(),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+test("I32 guard proofs match checked arithmetic on every endpoint rectangle") {
+    rectangles(Width::I32, 2147483647, 46340, 32)?;
+}
+
+test("I64 guard proofs match checked arithmetic on every endpoint rectangle") {
+    rectangles(Width::I64, 9223372036854775807, 3037000499, 64)?;
+}

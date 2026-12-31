@@ -25,6 +25,7 @@ cc -O2 -Wall -Wextra -Werror tests/pairs.c "$work/pair-calls.o" "$work/pair-valu
 "$work/pairs"
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/words.coil -o "$work/words.ccoil"
 python3 testing/word_results.py "$work"
+coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/range_guards.coil -o "$work/range.ccoil"
 input=$work/input.ccoil
 coil compile --root "$stdlib" --fold-calls off --auto-par off adapters/fixtures/group.coil -o "$input"
 "$driver" "$input" --list > "$work/entries"
@@ -149,6 +150,14 @@ for arch in x86_64 aarch64 riscv64; do
     for mode in plain optimized; do
         flags=()
         if [[ $mode == optimized ]]; then flags+=(--optimize); fi
+        # Preserve the possible count of 64, even without optional passes.
+        for name in bounded_shift fallible_shift; do
+            "$driver" "$work/range.ccoil" "$name" "$arch" "$work/range.o" report_range "${flags[@]}" --debug-lines
+            readelf -rW "$work/range.o" > "$work/range-relocs"
+            expected=0
+            if [[ $name == fallible_shift ]]; then expected=1; fi
+            test "$(grep -c ' report_range ' "$work/range-relocs")" -eq "$expected"
+        done
         "$driver" "$captures" --closure apply_twice,captured "$arch" "$work/debug-callback.o" \
             "${flags[@]}" "${capture_args[@]}" --debug-lines
         # Link against the fixture's zero-argument integer function.

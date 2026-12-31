@@ -429,8 +429,10 @@ Zero to the power zero returns one. The loop accepts the full nonnegative
 I64 exponent range and needs no external arithmetic helper.
 
 MIN remainder −1 returns zero. A valid left shift can discard high bits.
-Guards for shifts and division disappear when the local literal proves
-the operation safe. A guard for a potentially failing operation stays
+The adapter omits guards when [local integer ranges](design.md#local-integer-ranges)
+prove that a check always succeeds. For example, using `count & 63` as
+an I64 shift count needs no count check. Using `count & 64` can still
+produce 64, so the check stays. A potentially failing operation stays
 even if its result goes unused. The adapter checks only the instructions
 present in the supplied MIR.
 

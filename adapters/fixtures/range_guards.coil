@@ -1,0 +1,15 @@
+// A variable shift count remains in both bodies after frontend lowering.
+#[inline(never)]
+fn bounded_shift(int x, int count) -> int {
+    return x << (count & 63);
+}
+
+#[inline(never)]
+fn fallible_shift(int x, int count) -> int {
+    return x << (count & 127);
+}
+
+fn main() {
+    let _ = bounded_shift(1, 65);
+    let _ = fallible_shift(1, 63);
+}

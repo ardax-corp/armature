@@ -1,0 +1,53 @@
+// Test inclusive signed intervals without evaluating a potentially
+// overflowing expression in the compiler. Division rounds toward zero.
+use armature::ir::{Binary, Width};
+
+fn product_fits(int x, int y, int min, int max) -> bool {
+    if x == 0 || y == 0 {
+        return true;
+    }
+    if x > 0 {
+        return if y > 0 {
+            x <= max / y
+        } else {
+            y >= min / x
+        };
+    }
+    return if y > 0 {
+        x >= min / y
+    } else {
+        x >= max / y
+    };
+}
+
+// Inputs must fit w. Endpoints are independent, so a successful proof
+// applies even when the two operands come from unrelated definitions.
+fn safe_arithmetic(Binary op, Width w, int lo, int hi, int low, int high) -> bool {
+    if w != Width::I32 && w != Width::I64 {
+        return false;
+    }
+    let bits = if w == Width::I32 {
+        32
+    } else {
+        64
+    };
+    let max = 9223372036854775807 >> (64 - bits);
+    let min = ~max;
+    if op == Binary::Add {
+        return (low >= 0 || lo >= min - low) && (high <= 0 || hi <= max - high);
+    }
+    if op == Binary::Sub {
+        return (high <= 0 || lo >= min + high) && (low >= 0 || hi <= max + low);
+    }
+    if op == Binary::Mul {
+        // A bilinear product has extrema at corners of the rectangle.
+        return product_fits(lo, low, min, max) &&
+               (hi == lo || product_fits(hi, low, min, max)) &&
+               (low == high ||
+                (product_fits(lo, high, min, max) && (hi == lo || product_fits(hi, high, min, max))));
+    }
+    if op == Binary::DivS || op == Binary::RemS {
+        return low > 0 || (high < 0 && (op == Binary::RemS || high < -1 || lo > min));
+    }
+    return (op == Binary::Shl || op == Binary::ShrS) && low >= 0 && high < bits;
+}

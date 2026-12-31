@@ -10,6 +10,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
 scripts/check-typed-unwind.sh "$@"
 scripts/check-guard-cleanup.sh "$@"
 scripts/check-pair-guard.sh "$@"
+scripts/check-range-guards.sh "$@"
 
 run_memory() {
     local arch=$1 name=$2 flags=$3

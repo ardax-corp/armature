@@ -820,9 +820,8 @@ The [Coil adapter](coil.md#integer-traps) builds guards after validating
 the original graph. Each guard splits its block and passes live values
 to the continuation. A single failure block receives the reason and MIR
 value ID. The original block indices stay valid, including back edges.
-This works because the adapter only imports pure expressions and Armature
-specifies a result for every operand pair. If a future operation can fault
-on its own, branch before executing that operation.
+Armature defines a result for every operand pair of the integer operations
+used here. If an operation can fault on its own, branch before executing it.
 
 Signed multiplication uses [both halves of the product](typed.md#high-half-multiplication).
 The high half must match the sign extension of the low half. This avoids
@@ -846,6 +845,43 @@ x86-64, 320 to 264 on AArch64 and 308 to 248 on RV64. The loop has no
 stack accesses on any target. The benchmark now counts x86-64 PUSH and
 POP as well as explicit stack operands. Earlier measurements counted only
 explicit stack operands.
+
+### Local integer ranges
+
+The adapter asks `armature::local_range::signed_bounds(block, id, width)`
+for inclusive signed endpoints of verified I32 and I64 values. Each query
+inspects the producer, its literal operands and at most one widening
+conversion. It needs no table of per-value facts. Unknown values, including
+block parameters, span the entire signed width. Evidence comes from literal
+masks, right shifts, bit counts, comparisons, narrow loads and conversions.
+The query leaves arithmetic placeholders opaque until lowering assigns
+their final meaning.
+
+Before creating a failure edge, the adapter tests the worst possible
+operands. For a product it checks the corners of the input rectangle
+with division, so the compiler never needs to evaluate an overflowing
+product. Signed division excludes both zero divisors and the combination
+of MIN and −1. Bounds checks require a nonnegative index whose maximum
+is below the minimum length. On success the original index is forwarded.
+The proof does not move instructions across effects or change the site
+of a remaining failure. Power checks and general I128 intervals stay
+outside this analysis.
+
+Run `scripts/check-range-guards.sh --cross` after building the shared
+library. The [test producer](../tests/range_guards.cpp) pairs safe cases
+with nearby failures, checks reporter relocations and executes the objects.
+Across 38 functions, 20 of 40 checks disappeared. These are ELF `.text`
+bytes from the same producer against the shared library at `cb83be0`
+and with local proofs. Flags 0 and 1 gave identical sizes in each build.
+
+| Linux target | Before | With proofs |
+| --- | ---: | ---: |
+| x86-64 | 4696 | 2915 |
+| AArch64 | 4352 | 2680 |
+| RV64 | 4960 | 2896 |
+
+The fixture concentrates on checked expressions. These sizes do not
+predict whole-program savings or compilation time.
 
 ## Value numbering and control flow
 

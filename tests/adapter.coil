@@ -262,7 +262,7 @@ test("integer powers preserve live inputs and trap sites across multiple splits"
 }
 
 test("recursive I64 imports require an explicit label and matching signature") {
-    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = isub v0, v0\nv2 = call.i64 42 v0\nreturn v2\n}";
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\nv1 = iadd v0, v0\nv2 = call.i64 42 v0\nreturn v2\n}";
     assert!(import_mir(source, "f").is_err());
     assert!(import_recursive_i64(source, "f", 41).is_err());
     assert!(import_recursive_i64(source, "f", -1).is_err());
@@ -431,5 +431,31 @@ test("checked shift limits and signed divisors follow the operand width") {
             let g = explicit_checks(new Graph([b], w), [types], guards);
             assert!((g.blocks.len() == 1) == safe);
         }
+    }
+}
+
+test("local proofs remove only safe checks in imported MIR") {
+    let masked = "v1 = iconst.i64 63\nv2 = iand v0, v1\n";
+    for name in ["ishl", "ishr"] {
+        let body = "v3 = " + name + " v0, v2\nreturn v3";
+        assert!(blocks_for(masked + body) == 1);
+        assert!(blocks_for("v1 = iconst.i64 64\nv2 = iand v0, v1\n" + body) == 3);
+    }
+    for name in ["iadd", "isub", "imul"] {
+        assert!(blocks_for(masked + "v3 = " + name + " v2, v2\nreturn v3") == 1);
+    }
+    let divisor = "v3 = iconst.i64 -9223372036854775808\nv4 = ior v0, v3\n";
+    assert!(blocks_for(masked + divisor + "v5 = idiv v2, v4\nreturn v5") == 1);
+    assert!(blocks_for(divisor + "v5 = irem v0, v4\nreturn v5") == 1);
+    assert!(blocks_for(divisor + "v5 = idiv v0, v4\nreturn v5") == 3);
+    let source = "func @f(v0: i64) -> i64 {\nbb0:\n" + masked +
+                 "v6 = ishl v0, v2\nv7 = iadd v0, v0\nv8 = isub v0, v0\nreturn v6\n}";
+    let g = import_with_handler(source, "f", "report")?;
+    assert!(g.blocks.len() == 3);
+    if let Exit::Branch(_, fail, _) = g.blocks[0].exit {
+        assert!(fail.args.len() == 1);
+        assert!(matches!(Node::Const(_, 7), g.blocks[0].nodes[fail.args[0] - 1]));
+    } else {
+        raise "lost unused overflow check";
     }
 }

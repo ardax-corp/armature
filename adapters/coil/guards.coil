@@ -2,6 +2,8 @@ use armature::checked::Arithmetic;
 use armature::checked::overflow_bit;
 use armature::ir::Extension;
 use coil::sites::Trace;
+use coil::guard_proofs::safe_arithmetic;
+use armature::local_range::signed_bounds;
 use coil::power_loop::power_with_cleanup;
 use collections::set::HashSet;
 
@@ -219,6 +221,7 @@ fn site_reason(
     Block b,
     Width w,
     Binary op,
+    int lhs,
     int rhs,
     int site,
     HashSet<int> wrapping,
@@ -226,6 +229,13 @@ fn site_reason(
 ) -> int {
     if guards.len() != 0 && site >= 0 {
         if guards[site].kind == GuardKind::Bounds {
+            if w == Width::I32 || w == Width::I64 {
+                let (lo, hi) = signed_bounds(b, lhs, w);
+                let (length, _) = signed_bounds(b, rhs, w);
+                if lo >= 0 && hi < length {
+                    return -1;
+                }
+            }
             return 5;
         }
         if guards[site].kind == GuardKind::Power {
@@ -234,11 +244,25 @@ fn site_reason(
         }
     }
     let kind = width_reason(op, literal(b, rhs), w);
-    if kind >= 0 && wrapping.contains(site) {
+    if kind < 0 || wrapping.contains(site) {
+        return -1;
+    }
+    if w == Width::I32 || w == Width::I64 {
+        let (lo, hi) = signed_bounds(b, lhs, w);
+        let (low, high) = signed_bounds(b, rhs, w);
+        if safe_arithmetic(op, w, lo, hi, low, high) {
+            return -1;
+        }
+    }
+    if op == Binary::Sub && lhs == rhs {
         return -1;
     }
     return kind;
 }
+
+// Bounds markers use a placeholder subtraction. Even a block with no
+// possible failures needs remapping to forward the original index.
+const FORWARD_INDEX = -2;
 
 fn block_reason(
     Block b,
@@ -249,22 +273,29 @@ fn block_reason(
 ) -> int {
     let i = 0;
     let prior = -1;
+    let forward = false;
     for node in b.nodes {
         if sites[i] == OWNER_SNAPSHOT {
             // Process even a block whose operations prove safe. Use the
             // uniform (reason, site, owners...) failure signature.
             return 0;
         }
-        if let Node::Apply(op, _, rhs) = node {
+        if let Node::Apply(op, lhs, rhs) = node {
+            if guards.len() != 0 && sites[i] >= 0 && guards[sites[i]].kind == GuardKind::Bounds {
+                forward = true;
+            }
             prior = combine(
                 prior,
-                site_reason(b, widths[rhs], op, rhs, sites[i], wrapping, guards),
+                site_reason(b, widths[rhs], op, lhs, rhs, sites[i], wrapping, guards),
             );
             if prior == 0 {
                 break;
             }
         }
         i = i + 1;
+    }
+    if prior < 0 && forward {
+        return FORWARD_INDEX;
     }
     return prior;
 }
@@ -375,7 +406,7 @@ fn split_checks(
     let fail = -1;
     let index = 0;
     for src in g.blocks {
-        if reasons[index] < 0 {
+        if reasons[index] == -1 {
             index = index + 1;
             continue;
         }
@@ -423,7 +454,7 @@ fn split_checks(
             }
             if let Node::Apply(op, a, c) = node {
                 let w = widths[index][c];
-                let kind = site_reason(src, w, op, c, location, wrapping, guards);
+                let kind = site_reason(src, w, op, a, c, location, wrapping, guards);
                 if kind < 0 {
                     continue;
                 }

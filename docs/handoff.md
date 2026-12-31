@@ -823,6 +823,25 @@ calls the reporter on failure and traps if it returns. Use explicit
 branches for recovery or cleanup. The reporter must use plain scalar roles.
 Live owners require [cleanup on failed checks](#cleanup-on-failed-checks-125).
 
+Emit the checked operation even when your producer knows an input is
+small. The adapter uses [local integer ranges](design.md#local-integer-ranges)
+before splitting blocks, including with flags 0. For example, given
+I64 parameter 0, these instructions return its low byte. The index is
+always in range, so no trap or failure call is generated.
+
+```c
+int64_t words[] = {
+    ARM_BOUNDS_HEADER(1, 0),
+    ARM_I64, 1, ARM_I64,
+    1, 4,
+    ARM_CONST, ARM_I64, 255,
+    ARM_AND, 0, 1,
+    ARM_CONST, ARM_I64, 256,
+    ARM_CHECKED, ARM_BOUNDS, 2, 3, 42, -1,
+    ARM_RETURN, 4
+};
+```
+
 Without source locations, consecutive checks using the same reporter
 can share a failure block. The reporter still receives each check's own
 reason and literal site. The debug entry point keeps separate machine
