@@ -1,0 +1,143 @@
+use tests::{assert, matches};
+use armature::cache::Cache;
+use armature::cache_store::Store;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::pipeline::scalar_graphs;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+
+shared class Memory {
+    pub entries: HashMap<string, Vec<byte>>,
+}
+
+fn cache_for(Memory m) -> Cache {
+    let store = new Store(
+        fn (string id) use (m) => m.entries.get(id),
+        fn (string id, Vec<byte> record) use (m) => m.entries.insert(id, record),
+    );
+    return Cache::new(store, "frontend");
+}
+
+// Vary the input without affecting the graph after folding and dead removal.
+fn leaf(int dead) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let _ = b.push(Node::Const(w, dead));
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let x = b.push(Node::Load(w, slot));
+    let c = b.push(Node::Const(w, 5));
+    let square = b.push(Node::Apply(Binary::Mul, c, c));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, square)));
+    return new Graph([b], w);
+}
+
+fn caller() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, Width::Bool]);
+    b.exit = Exit::Branch(1, new Edge(1, [0]), new Edge(2, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let call = Block::new([w]);
+    let value = call.push(Node::Direct("leaf", [0], w));
+    call.exit = Exit::Jump(new Edge(1, [value]));
+    return new Graph([b, end, call], w);
+}
+
+test("raw and scalar builds share a store without aliasing passes or pre-pass inputs") {
+    let memory = new Memory(HashMap::new());
+    let spec = TargetSpec::parse("x86_64")?;
+    let jobs: Vec<(string, Graph)> = [
+        ("caller", caller()),
+        ("leaf", leaf(10)),
+        ("copy", leaf(10)),
+        ("other", leaf(20)),
+    ];
+    let raw = cache_for(memory);
+    let plain = spec.open_compiled(true)?;
+    assert!(raw.define_all(spec, true, 2, jobs, plain.define_compiled)? == 4);
+    assert!(raw.misses == 3 && raw.hits == 1);
+    let original = plain.object.code.finish()?;
+    for slots in [false, true] {
+        for schedule in [false, true] {
+            let passes = scalar_graphs(slots);
+            if schedule {
+                passes.push(reorder);
+            }
+            let a = transform_graph_many(leaf(10), passes)?;
+            let b = transform_graph_many(leaf(20), passes)?;
+            assert!(a.blocks[0].nodes == b.blocks[0].nodes);
+            let direct = spec.open_object(true)?;
+            for (name, g) in jobs {
+                let _ = direct.code.graph(name, transform_graph_many(g, passes)?)?;
+            }
+            let expected = direct.code.finish()?;
+            for workers in [3, 1, 2] {
+                let cache = cache_for(memory);
+                let m = spec.open_compiled(true)?;
+                let n = cache
+                    .define_scalar(spec, true, workers, jobs, slots, schedule, m.define_compiled)?;
+                // Two distinct leaves optimize to the same body. Only the exact
+                // duplicate hits on a cold build, regardless of its symbol.
+                let misses = if workers == 3 {
+                    3
+                } else {
+                    0
+                };
+                assert!(n == 4 && cache.misses == misses && cache.hits == n - misses);
+                assert!(cache.write_failures == 0);
+                assert!(m.object.code.finish()? == expected);
+            }
+        }
+    }
+    assert!(memory.entries.len() == 15);
+    let warm = cache_for(memory);
+    let again = spec.open_compiled(true)?;
+    assert!(warm.define_all(spec, true, 1, jobs, again.define_compiled)? == 4);
+    assert!(warm.hits == 4 && warm.misses == 0);
+    assert!(again.object.code.finish()? == original);
+}
+
+test("scalar publication and counters stop at the first install or transformation failure") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let bad = new Graph([Block::new([Width::I64])], Width::I64);
+    for workers in [1, 2, 4] {
+        let memory = new Memory(HashMap::new());
+        let warm = cache_for(memory);
+        let writer = spec.open_compiled(false)?;
+        let define = writer.define_compiled;
+        let seed: Vec<(string, Graph)> = [("seed", leaf(1))];
+        assert!(warm.define_scalar(spec, false, workers, seed, true, true, define)? == 1);
+        let cache = cache_for(memory);
+        let jobs: Vec<(string, Graph)> = [
+            ("first", leaf(2)),
+            ("first", leaf(1)),
+            ("later", leaf(3)),
+            ("invalid", bad),
+        ];
+        let conflict = cache.define_scalar(spec, false, workers, jobs, true, true, define);
+        assert!(matches!(Err(Error::DuplicateSymbol), conflict));
+        assert!(cache.misses == 1 && cache.hits == 1 && memory.entries.len() == 2);
+
+        let next = cache_for(memory);
+        let more: Vec<(string, Graph)> = [
+            ("later", leaf(3)),
+            ("cached", leaf(2)),
+            ("invalid", bad),
+            ("first", leaf(4)),
+        ];
+        let failure = next.define_scalar(spec, false, workers, more, true, true, define);
+        assert!(matches!(Err(Error::MissingExit(0)), failure));
+        assert!(next.misses == 2 && next.hits == 1 && memory.entries.len() == 3);
+        assert!(writer.object.code.graph("invalid", leaf(1))? == 4);
+    }
+}

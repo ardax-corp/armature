@@ -26,6 +26,10 @@ use string::to_bytes;
 // record format has its own independent revision.
 const CODEGEN_VERSION = 2;
 
+// Bump when scalar_graphs or reorder can change the graph produced for
+// the same input. Entries keyed after optimization are unaffected.
+const SCALAR_VERSION = 1;
+
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.
 fn number(Code out, int value) {
@@ -473,6 +477,36 @@ fn terminator(Code out, Exit v) {
 fn key(TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     let out = Code::reserve(32 + g.blocks.len() * 16);
     text(out, "armature.graph");
+    return finish_key(out, spec, tables, pipeline, g);
+}
+
+/// Separate domains keep raw and optimized entries distinct even when
+/// callers choose identical pipeline strings and the graph is unchanged.
+fn scalar_key(
+    TargetSpec spec,
+    bool tables,
+    string pipeline,
+    Graph g,
+    bool slots,
+    bool schedule,
+) -> string {
+    let out = Code::reserve(40 + g.blocks.len() * 16);
+    text(out, "armature.scalar");
+    number(out, SCALAR_VERSION);
+    out.emit(if slots {
+        1
+    } else {
+        0
+    });
+    out.emit(if schedule {
+        1
+    } else {
+        0
+    });
+    return finish_key(out, spec, tables, pipeline, g);
+}
+
+fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
     out.emit(abi_tag(spec.abi));

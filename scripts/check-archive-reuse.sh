@@ -97,6 +97,21 @@ for arch in (*linux, "riscv64+v", *desktop):
         parallel.write_bytes(b"replace me")
         actual = emit([driver, *group, arch, parallel, *options, "--jobs", budget])
         assert actual == baseline and parallel.read_bytes() == direct.read_bytes(), (arch, budget)
+    # Reuse the debug store to check separation of input and final graph
+    # keys. Warm lookups must survive a change of thread budget.
+    store = work / f"group-{arch} cache"
+    existing = set(store.glob("*.armcache"))
+    for extra in ([], ["--jobs", "3"]):
+        parallel.write_bytes(b"replace me")
+        actual = emit([driver, *group, arch, parallel, *options, "--cache-dir", store, *extra])
+        assert actual == baseline and parallel.read_bytes() == direct.read_bytes(), arch
+        scalar = set(store.glob("*.armcache")) - existing
+        assert len(scalar) == 3, (arch, scalar)
+        if not extra:
+            for entry in scalar:
+                os.utime(entry, (100, 100))
+        else:
+            assert all(entry.stat().st_mtime == 100 for entry in scalar)
 for arch in linux:
     obj = work / f"context-{arch}.o"
     check(context, arch, obj, [*runtime, *flags], 4)

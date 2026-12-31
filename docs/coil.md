@@ -565,9 +565,9 @@ the Coil runtime, load external libraries or package a complete application.
 Use `--jobs N` to give target lowering a positive thread budget, including
 the assembling thread. With `--jobs N --optimize`, workers also run scalar
 optimization and block layout for each function. Adding `--debug-lines`
-or `--cache-dir` keeps those passes on the calling thread so it can resolve
-source locations or compute cache keys before lowering. Selection, import
-and final assembly always run on the calling thread.
+keeps those passes on the calling thread so it can resolve source locations
+before lowering. Selection, import and final assembly always run on the
+calling thread.
 
 With no extra options the archive driver emits each graph directly. Try
 a small budget first, since moving graphs between threads adds overhead.
@@ -585,11 +585,14 @@ scripts/archive-object.sh target/group.ccoil --closure weighted_total \
 ```
 
 Rebuild the tools when changing compiler revisions. Choose a [trusted cache directory](cache.md).
-`--cache-dir` alone uses a single thread. With both options, the driver
-submits distinct misses to workers and installs every definition in
-selection order. Debug lines and trap-site reports come from the current
-input even on hits. Each cache file holds a relocatable body, so an edit
-to a callee with a stable contract need not invalidate its callers.
+Without `--jobs`, the cache uses a single thread. With `--jobs N`, the
+driver submits distinct misses to workers and installs every definition
+in selection order. With `--optimize` and no `--debug-lines`, the driver
+looks up each imported graph before scalar optimization. A hit skips
+optimization, block layout and target lowering even in single-threaded
+builds. Debug lines and trap-site reports come from the current input
+even on hits. Each cache file holds a relocatable body, so an edit to a
+callee with a stable contract need not invalidate its callers.
 
 The archive script selects `target/armature-emit-cached` only for
 `--cache-dir`. To work with raw native MIR, pass the same flags to that

@@ -72,6 +72,7 @@ class Batch {
     pub define: fn(string, Body) -> Result<int, Error>,
     pub directory: string,
     pub pipeline: string,
+    pub scalar: bool,
 }
 
 shared class Progress {
@@ -388,8 +389,8 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     } else {
         "coil-layout-v1"
     };
-    // Debug aliases and cache keys require the optimized graph here.
-    let parallel_scalar = jobs > 0 && optimize && directory == "" && trace.calls.is_none();
+    // Resolve debug aliases after optimization, before submitting a batch.
+    let batch_scalar = (jobs > 0 || directory != "") && optimize && trace.calls.is_none();
     let i = 0;
     // Bound the lifetime of prepared graphs. Flush a pending prefix even
     // on preparation failure so earlier emission errors retain priority.
@@ -397,7 +398,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         let pending: Vec<(string, Graph)> = Vec::new();
         let failure = "";
         while i < graphs.len() && pending.len() / 32 < workers {
-            if parallel_scalar {
+            if batch_scalar {
                 pending.push((names[i], graphs[i]));
                 i += 1;
                 continue;
@@ -423,17 +424,28 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         if pending.len() != 0 {
             let install = fn (string name, Body body) use (progress) => progress
                 .install(name, body);
-            let result = if parallel_scalar {
+            let result = if batch_scalar && directory == "" {
                 define_scalar(spec, tables, jobs, pending, false, true, install)
             } else if directory == "" {
                 define_all(spec, tables, jobs, pending, install)
             } else if let Some(submit) = cached {
-                submit(new Batch(spec, tables, workers, pending, install, directory, pipeline))
+                submit(
+                    new Batch(
+                        spec,
+                        tables,
+                        workers,
+                        pending,
+                        install,
+                        directory,
+                        pipeline,
+                        batch_scalar,
+                    ),
+                )
             } else {
                 raise "build the cache-enabled emitter for --cache-dir";
             };
             if result.is_err() {
-                if parallel_scalar {
+                if batch_scalar {
                     // Replay only the failed input to retain prepare's diagnostic.
                     let _ = prepare(graphs[progress.next], true)?;
                 }

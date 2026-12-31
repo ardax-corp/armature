@@ -47,6 +47,29 @@ stops installation. Earlier functions remain installed. The counters
 include work up to and including that definition. A failed publication
 can be retried for another occurrence of the same graph.
 
+### Skip scalar passes on a hit
+
+For unoptimized graphs use
+`cache.define_scalar(spec, tables, workers, jobs, slots, schedule, writer.define_compiled)?`.
+Pass the original graphs as `jobs`. For example, use `false, true` for
+the two switches to keep explicit stack storage and schedule blocks after
+the [standard scalar passes](pipeline.md). Set `slots` to true to promote
+eligible private fields. Use `schedule = false` to skip the final reorder.
+The batch uses the same thread budget, counters and error order as
+`define_all`.
+
+The cache hashes the input graph before running any passes. A hit skips
+optimization, scheduling and machine code generation. On a miss, one
+worker performs all three steps and the caller publishes the resulting
+body. Even a single thread can use this path. Source maps that require
+inspecting the transformed graph should still use `define_all` after
+running passes on the caller.
+
+This choice trades reuse across equivalent inputs for less repeated work
+on identical inputs. Two graphs that differ only in an unused constant
+can produce identical machine code but still take two entries. Use the
+[cache benchmark](cache-scalar.md) to compare both placements.
+
 ## What invalidates an entry
 
 The lookup key includes the graph in block order, types, operands, exact
@@ -58,15 +81,22 @@ their order, settings and any external facts that affect lowering in
 
 Changing an out-of-line callee's implementation leaves callers reusable
 when its name and contract stay the same. Inlining a changed callee
-changes the caller graph. A frontend that wants to skip graph construction
-or optimization needs its own dependency tracking upstream. This cache
-starts after those steps.
+changes the caller graph. Skipping graph construction requires your own
+upstream dependency tracking.
+
+The scalar path adds its own key prefix, scalar pass revision, slot
+promotion setting and scheduling setting. It can share a store and
+pipeline string with `define_all` without sharing entries. Include any
+frontend passes or external inputs in the pipeline string as usual.
 
 Backend maintainers should bump `CODEGEN_VERSION` in `cache_key.coil`
 when emitted code or canonical graph encoding changes. Bump
 `FORMAT_VERSION` in `cache_codec.coil` when the record layout changes.
-Update the golden key in `tests/cache_key.coil` for either change. Both
-revisions enter the key, so old files become unreachable without migration.
+Bump `SCALAR_VERSION` in `cache_key.coil` when the built-in scalar
+sequence or scheduling can produce a different graph for the same input.
+This last revision affects only `define_scalar`. Update the corresponding
+golden keys in `tests/cache_key.coil`. Superseded files become unreachable
+without migration.
 
 ## Storage and eviction
 

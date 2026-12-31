@@ -4,13 +4,18 @@ use armature::cache_codec::encode;
 use armature::cache_codec::decode_prefix;
 use armature::cache_digest::Sha256;
 use armature::cache_key::key;
+use armature::cache_key::scalar_key;
 use armature::cache_store::Store;
 use armature::compiled::Body;
 use armature::compile_unit::compile as lower;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::targets::TargetSpec;
-use armature::parallel::define_all as lower_all;
+use armature::parallel::Plan;
+use armature::parallel::run as lower_all;
+use armature::parallel::pipeline as make_passes;
+use armature::parallel::emit;
+use armature::compile_sites::isolate;
 use collections::map::HashMap;
 use string::to_bytes;
 
@@ -50,6 +55,13 @@ fn remember(Completed batch, Body body) -> Result<int, Error> {
     let index = batch.values.len();
     batch.values.push(body);
     return Ok(index);
+}
+
+fn identify(Plan plan, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
+    return match plan {
+        Plan::Raw => key(spec, tables, pipeline, g),
+        Plan::Scalar(slots, schedule) => scalar_key(spec, tables, pipeline, g, slots, schedule),
+    };
 }
 
 class Cache {
@@ -111,13 +123,51 @@ impl Cache {
         Vec<(string, Graph)> functions,
         fn(string, Body) -> Result<int, Error> define,
     ) -> Result<int, Error> {
+        return self.batch(Plan::Raw, spec, tables, workers, functions, define);
+    }
+
+    /// Key the original graph. Only distinct misses need optimization,
+    /// scheduling and code generation. The caller owns the store and writer.
+    pub fn define_scalar(
+        TargetSpec spec,
+        bool tables,
+        int workers,
+        Vec<(string, Graph)> functions,
+        bool slots,
+        bool schedule,
+        fn(string, Body) -> Result<int, Error> define,
+    ) -> Result<int, Error> {
+        return self.batch(Plan::Scalar(slots, schedule), spec, tables, workers, functions, define);
+    }
+
+    fn batch(
+        Plan plan,
+        TargetSpec spec,
+        bool tables,
+        int workers,
+        Vec<(string, Graph)> functions,
+        fn(string, Body) -> Result<int, Error> define,
+    ) -> Result<int, Error> {
         if workers < 1 {
             raise Error::Unsupported("expected a positive compiler thread count");
         }
         let n = functions.len();
         if workers == 1 || n < 2 {
+            let passes: Vec<Graph -> Graph> = Vec::new();
             for (name, g) in functions {
-                let _ = define(name, self.compile(spec, tables, g)?)?;
+                let id = identify(plan, spec, tables, self.pipeline, g);
+                if let Some(body) = self.lookup(id) {
+                    self.hits += 1;
+                    let _ = define(name, body)?;
+                } else {
+                    self.misses += 1;
+                    if passes.len() == 0 && plan != Plan::Raw {
+                        passes = make_passes(plan);
+                    }
+                    let body = emit(spec, tables, plan, passes, isolate(g))?;
+                    let _ = self.publish(id, body);
+                    let _ = define(name, body)?;
+                }
             }
             return Ok(n);
         }
@@ -135,7 +185,7 @@ impl Cache {
             let misses: Vec<(string, Graph)> = Vec::new();
             for i in start..end {
                 let (_, g) = functions[i];
-                let id = key(spec, tables, self.pipeline, g);
+                let id = identify(plan, spec, tables, self.pipeline, g);
                 if let Some(index) = indices.get(id) {
                     order.push(index);
                     continue;
@@ -151,13 +201,18 @@ impl Cache {
             }
 
             let batch = new Completed(Vec::with_capacity(misses.len()));
-            let status = lower_all(
-                spec,
-                tables,
-                workers,
-                misses,
-                fn (string _name, Body body) use (batch) => remember(batch, body),
-            );
+            let status = if misses.len() == 0 {
+                Ok(0)
+            } else {
+                lower_all(
+                    plan,
+                    spec,
+                    tables,
+                    workers,
+                    misses,
+                    fn (string _name, Body body) use (batch) => remember(batch, body),
+                )
+            };
             // Defer any lowering error until all preceding definitions have
             // had a chance to report an earlier symbol or signature conflict.
             for index in order {

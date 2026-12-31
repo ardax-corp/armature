@@ -168,7 +168,9 @@ receives bodies in input order, including the surviving site keys and
 unwind information. Input graphs and their logs are left intact. The same
 prefix and error rules as `define_all` apply to invalid graphs.
 
-Use `define_all` for already optimized graphs. If you need to inspect the
+Use [`Cache.define_scalar`](cache.md#skip-scalar-passes-on-a-hit) to skip
+these passes on unchanged functions. Use `define_all` for already
+optimized graphs. If you need to inspect the
 transformed graph, compute cache keys from it or use custom passes, run
 those passes before submission or build your own worker pool.
 

@@ -1,5 +1,6 @@
 use armature::CallLog;
 use armature::cache_key::key;
+use armature::cache_key::scalar_key;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -44,6 +45,11 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     // Format 1, codegen 2. Update this fixture on deliberate version bumps.
     // SHA-256 of 0e "armature.graph" 0102 000000 00 01 01 0101 00 0100.
     assert!(id(g) == "c10626f744b599712d31c432e8eff1531d9ed3b39f7d716555b7d1a35089f0b5");
+    // Scalar revision 1, no slot promotion, scheduled. The prefix is
+    // 0f "armature.scalar" 010001 followed by the same encoding as above.
+    let spec = TargetSpec::parse("x86_64")?;
+    let scalar = scalar_key(spec, false, "", g, false, true);
+    assert!(scalar == "2dce0411b61cd2fcafb5a7cfd6661f888dfb72379f597a12146e0f7f24188155");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",

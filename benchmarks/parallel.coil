@@ -1,5 +1,7 @@
 // Each invocation builds one fresh module. Generate distinct inputs outside
 // the definition timer, with a stable symbol order for byte comparisons.
+use armature::cache::Cache;
+use armature::cache_files::files;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -69,13 +71,13 @@ fn large(int seed, bool slots) -> Graph {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 7 && argv.len() != 10 {
-        raise "expected TARGET WORKLOAD FUNCTIONS THREADS TABLES OUTPUT [PLACEMENT SLOTS SCHEDULE]";
+    if argv.len() != 7 && argv.len() != 10 && argv.len() != 11 {
+        raise "expected TARGET WORKLOAD FUNCTIONS THREADS TABLES OUTPUT [PLACEMENT SLOTS SCHEDULE [CACHE_DIR]]";
     }
     let placement = "raw";
     let slots = false;
     let schedule = false;
-    if argv.len() == 10 {
+    if argv.len() >= 10 {
         placement = argv[7];
         if placement != "serial" && placement != "worker" {
             raise "expected serial or worker scalar passes";
@@ -109,6 +111,13 @@ fn main() {
     }
     let writer = spec.open_compiled(tables)?;
     let code = writer.object.code;
+    let directory = if argv.len() == 11 {
+        argv[10]
+    } else {
+        ""
+    };
+    let pipeline = "bench-scalar-v1/" + slots.show() + "/" + schedule.show();
+    let cache = Cache::new(files(directory), pipeline);
     let start = mono_nanos();
     if workers == 0 {
         let expected = 0;
@@ -127,7 +136,28 @@ fn main() {
         }
     } else {
         let result = if placement == "worker" {
-            define_scalar(spec, tables, workers, functions, slots, schedule, writer.define_compiled)
+            if directory == "" {
+                define_scalar(
+                    spec,
+                    tables,
+                    workers,
+                    functions,
+                    slots,
+                    schedule,
+                    writer.define_compiled,
+                )
+            } else {
+                cache
+                    .define_scalar(
+                        spec,
+                        tables,
+                        workers,
+                        functions,
+                        slots,
+                        schedule,
+                        writer.define_compiled,
+                    )
+            }
         } else {
             if placement == "serial" {
                 // Replace each input in place, retaining one module of graphs
@@ -147,7 +177,11 @@ fn main() {
                     functions[i] = (name, optimized);
                 }
             }
-            define_all(spec, tables, workers, functions, writer.define_compiled)
+            if directory == "" {
+                define_all(spec, tables, workers, functions, writer.define_compiled)
+            } else {
+                cache.define_all(spec, tables, workers, functions, writer.define_compiled)
+            }
         };
         match result {
             Ok(n) => {
@@ -171,6 +205,11 @@ fn main() {
         raise "cannot write object";
     }
     let _ = println(elapsed.show());
+    if directory != "" {
+        let _ = println(
+            cache.hits.show() + " " + cache.misses.show() + " " + cache.write_failures.show(),
+        );
+    }
     // Linux reports the executable's high water mark without the Python
     // launcher's memory footprint inherited by a child before exec.
     for line in read_text("/proc/self/status").unwrap_or("").split("\n") {
