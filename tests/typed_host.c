@@ -65,15 +65,17 @@ static int64_t group[] = {
 #define EIGHT(t) t,t,t,t,t,t,t,t
 #define PRESSURE(t) TAGGED, 11, EIGHT(t), TAGGED, FLOATS, FLIPPED
 static const char memory_names[] =
-    "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,host_step";
+    "typed_prefix,typed_swap64,typed_flag,typed_narrow,typed_fields,typed_alias,typed_counted,host_step";
 static int64_t memory[] = {
-    ARM_MEMORY_HEADER(6, 1),
+    ARM_MEMORY_HEADER(7, 1),
     ARM_F32, 3, ARM_I64, ARM_I32, ARM_F32,
     ARM_F64, 2, ARM_I64, ARM_F64,
     ARM_BOOL, 1, ARM_I64,
     ARM_I64, 2, ARM_I64, ARM_I64,
     TAGGED, 2, ARM_I64, TAGGED,
     ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+    ARM_F32, 19, ARM_I64, ARM_I32, ARM_BOOL, ARM_I64, ARM_I64, ARM_I64,
+        ARM_I64, ARM_I64, ARM_I64, EIGHT(ARM_F32), ARM_F32, ARM_I64,
     ARM_F32, 2, ARM_F32, ARM_F32,
 
     // The accumulator crosses both a call and a backedge. Zero trips
@@ -82,7 +84,7 @@ static int64_t memory[] = {
        3, ARM_I64, ARM_I32, ARM_F32, 0,
           ARM_BRANCH, 1, 2, 3, 0, 1, 2, 3, 1, 2,
        3, ARM_I64, ARM_I32, ARM_F32, 7,
-          ARM_LOAD, ARM_F32, 0, 0, ARM_CALL, 6, 2, 2, 3, ARM_STORE, 0, 0, 4,
+          ARM_LOAD, ARM_F32, 0, 0, ARM_CALL, 7, 2, 2, 3, ARM_STORE, 0, 0, 4,
           ARM_CONST, ARM_I64, 4, ARM_ADD, 0, 6, ARM_CONST, ARM_I32, 1, ARM_SUB, 1, 8,
           ARM_JUMP, 1, 3, 7, 9, 5,
        1, ARM_F32, 0, ARM_RETURN, 0,
@@ -99,6 +101,15 @@ static int64_t memory[] = {
           ARM_LOAD, ARM_I32, 0, 0, ARM_LOAD, ARM_F32, 0, 4,
           ARM_STORE, 0, 0, 2, ARM_STORE, 0, 4, 3, ARM_MAKE_PAIR, 4, 5, ARM_RETURN, 8,
     1, 2, ARM_STORE, 0, 0, 2, ARM_LOAD, ARM_I64, 1, 0, ARM_RETURN, 4,
+    // Re-enter block zero with updated integer and F32 accumulators.
+    // The last word, float and callback pointer arrive on the stack.
+    2, 4, ARM_INDIRECT, 18, 7, 2, 9, 17,
+          ARM_ADD, 0, 8, ARM_CONST, ARM_I32, 1, ARM_SUB, 1, 21,
+          ARM_BRANCH, 22, 0, 19, 20,22,2,0,0,0,0,0,8, 19,9,9,9,9,9,9,9,17,18,
+                          1, 3, 20, 2, 19,
+       3, ARM_I64, ARM_BOOL, ARM_F32, 5,
+          ARM_UI_F32, 0, ARM_BOOL_I32, 1, ARM_UI_F32, 4,
+          ARM_FADD, 2, 3, ARM_FADD, 6, 5, ARM_RETURN, 7,
 };
 
 static const char compact_names[] =
@@ -534,10 +545,11 @@ int main(int argc, char **argv) {
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
     } else if (!strcmp(argv[3], "memory")) {
-        assert(memory[72] == ARM_CALL);
+        assert(memory[93] == ARM_CALL && memory[236] == ARM_INDIRECT);
         h = armature_compile_typed_debug_v1(argv[1], memory_names, memory, COUNT(memory),
                                            flags | ARM_ALLOW_MEMORY,
-                                           "0\t72\t15\t1\tmemory.coil\n");
+                                           "0\t93\t15\t1\tmemory.coil\n"
+                                           "6\t236\t24\t1\tmemory.coil\n");
     } else if (!strcmp(argv[3], "memory-plain")) {
         h = armature_compile_typed_v1(argv[1], memory_names, memory, COUNT(memory),
                                      flags | ARM_ALLOW_MEMORY);

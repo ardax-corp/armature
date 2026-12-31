@@ -20,6 +20,10 @@ extern Word typed_narrow(Fields *, Word);
 extern Tagged typed_fields(Tagged *, Tagged);
 extern Word typed_alias(Word *, const Word *, Word);
 
+extern float typed_counted(Word, unsigned, _Bool, Word, Word, Word, Word, Word, Word,
+                           float, float, float, float, float, float, float, float, float,
+                           float (*)(float, float));
+
 float host_step(float sum, float x) { return sum + x; }
 
 int main(void) {
@@ -49,5 +53,10 @@ int main(void) {
     Word x = 0, y = 81;
     if (typed_alias(&x, &y, 55) != 81 || x != 55 || y != 81) return 7;
     if (typed_alias(&x, &x, 99) != 99 || x != 99) return 8;
+    for (unsigned n = 1; n <= 32; ++n) {
+        float got = typed_counted(17, n, n & 1, 3, 4, 5, 6, 7, 11,
+                                  -5, 10, 11, 12, 13, 14, 15, 16, 0.25f, host_step);
+        if (got != 12 + n * 11.25f + (n & 1)) return 9;
+    }
     return 0;
 }

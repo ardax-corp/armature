@@ -105,6 +105,13 @@ fn function_plan(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>,
 // The extra words follow the shared spill slots. Save the original
 // registers before loading any incoming values into them.
 fn enter(Code code, Machine t, Vec<Width> params, Vec<int> regs, int frame, int kept) {
+    let total = save_frame(code, t, frame, kept);
+    load_params(code, t, params, regs, total);
+}
+
+// The scalar ABI importer also needs the total displacement for
+// incoming stack parameters. Keep the two prologues in sync.
+fn save_frame(Code code, Machine t, int frame, int kept) -> int {
     let total = t.abi.aligned(frame + kept * 8);
     adjust(code, t, total, true);
     let i = 0;
@@ -112,7 +119,7 @@ fn enter(Code code, Machine t, Vec<Width> params, Vec<int> regs, int frame, int 
         access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, true);
         i = i + 1;
     }
-    load_params(code, t, params, regs, total);
+    return total;
 }
 
 // Copy the return or trap payload out before restoring these registers.

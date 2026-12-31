@@ -71,17 +71,46 @@ has no explicit stack references in either mode.
 
 | Target | Prefix bytes | Prefix instructions | Explicit SP references in prefix | Field exchange bytes | Field exchange instructions |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| x86-64 | 70 | 17 | 6 | 106 → 59 | 26 → 15 |
-| AArch64 | 64 | 16 | 8 | 104 → 60 | 26 → 15 |
-| RV64 | 96 | 24 | 8 | 136 → 76 | 34 → 19 |
+| x86-64 | 78 | 19 | 8 | 106 → 59 | 26 → 15 |
+| AArch64 | 80 | 20 | 10 | 104 → 60 | 26 → 15 |
+| RV64 | 108 | 27 | 10 | 136 → 76 | 34 → 19 |
 
 The optimized loop loads and stores four bytes per element. All three
-targets save the pointer and count across each call. AArch64 and RV64
-also save the return address. RV64 uses some full-register copies to
+targets keep the pointer and count in callee-saved registers. AArch64
+and RV64 save the return address around each call. RV64 uses some full-register copies to
 preserve NaN boxing. No target inserts a numeric precision conversion.
 These are static counts. To reproduce them after building the library,
 install Python Capstone 5.0.6 and run
 `ARMATURE_INSPECT_RECORDS=1 scripts/check-typed.sh --cross`.
+
+### Stack traffic in the F32 prefix loop
+
+The mixed scalar allocator uses the [callee-saved register ranking](#callee-saved-registers)
+for integer values live across calls inside loops. It skips flow analysis
+unless at least one edge goes to the same or an earlier block and at
+least one call needs an integer save. Only reachable loops contribute
+scores. Custom frame setup and unwind tables keep the original save
+policy. The choice happens during allocation in both optimization modes.
+
+The table compares `typed_prefix` from `a7b104f` with the new allocator
+using flags 5. The [linked test](../tests/typed_loop.py) overwrites
+volatile integer registers at every C call and checks the output array,
+return value, restored SP and every preserved integer register. Each
+count includes executed stack reads and writes, including x86-64
+return addresses. It excludes array accesses.
+
+| Linux target | Code bytes | Zero calls | One call | Eight calls | 64 calls |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | 70 → 78 | 1 → 5 | 7 → 7 | 49 → 21 | 385 → 133 |
+| AArch64 | 64 → 80 | 0 → 4 | 6 → 6 | 48 → 20 | 384 → 132 |
+| RV64 | 96 → 108 | 0 → 4 | 6 → 6 | 48 → 20 | 384 → 132 |
+
+Saving both registers once costs four accesses even on a zero-trip
+loop. Each call then avoids four accesses. For nonempty inputs the
+deepest stack access stays 40 bytes below caller SP on x86-64 and 32
+bytes on AArch64 and RV64. To repeat the measurements, install Unicorn
+2.1.4 and Capstone 5.0.6 alongside the cross-test tools and run
+`ARMATURE_INSPECT_LOOPS=1 scripts/check-typed.sh --cross`.
 
 ### Compact floating-point records
 
@@ -588,7 +617,8 @@ for the same fixture before and after direct transfers are below.
 ### Callee-saved registers
 
 For [#15](https://github.com/ardax-corp/armature/issues/15), reuse the
-volatile register masks already computed at calls. Each live bit scores
+volatile register masks already computed at calls. In integer-only
+functions each live bit scores
 one point, or two inside a loop. The loop analysis runs only on graphs
 that have live values across calls and more than one block. A single
 block can identify a self-loop directly. A score of two justifies trying

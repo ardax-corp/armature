@@ -35,6 +35,7 @@ use armature::registers::place;
 use armature::registers::SpillPolicy;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
+use armature::preserve::save_frame;
 
 use armature::branches::MoveSink;
 use armature::branches::copy_reg;
@@ -514,7 +515,7 @@ fn emit_classified(
         plan.aligned_bytes + bytes,
         f.output,
     )?;
-    scalar_entry(code, m, t, sig, f.params, plan, frame);
+    scalar_entry(code, m, t, sig, f.params, plan, frame, 0);
     scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
     if let Some(fields) = direct {
         let i = 0;
@@ -557,13 +558,14 @@ fn scalar_entry(
     Vec<Width> widths,
     ScalarPlan plan,
     int frame,
+    int kept,
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
     if let Some(setup) = t.abi.setup {
         setup(code);
     }
-    adjust(code, m, frame, true);
+    let total = save_frame(code, m, frame, kept);
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {
@@ -601,14 +603,15 @@ fn scalar_entry(
                 wide,
                 dst,
                 t.sp,
-                frame + m.abi.entry_bytes + off,
+                total + m.abi.entry_bytes + off,
                 false,
             ),
         }
         write(code, t, wide, loc, dst);
     }
     // Import floating arguments before any GPR can be reused for a
-    // stacked integer argument. All incoming GPR homes are otherwise fixed.
+    // stacked integer argument. Renamed fixed inputs only move to
+    // preserved registers, which cannot overlap incoming arguments.
     if gp.len() > 0 {
         id = 0;
         for arg in sig.args {
@@ -626,7 +629,7 @@ fn scalar_entry(
                         t,
                         widths[id],
                         dst,
-                        frame + m.abi.entry_bytes + off,
+                        total + m.abi.entry_bytes + off,
                         false,
                     );
                     if widths[id] == Width::Bool {
@@ -635,8 +638,13 @@ fn scalar_entry(
                     if loc >= FIRST_SLOT {
                         access(code, m, dst, loc, true);
                     }
-                } else if widths[id] == Width::Bool {
-                    m.import_bool(code, loc);
+                } else if let Location::Integer(src) = arg {
+                    if src != loc {
+                        m.copy(code, loc, src);
+                    }
+                    if widths[id] == Width::Bool {
+                        m.import_bool(code, loc);
+                    }
                 }
             }
             id = id + 1;

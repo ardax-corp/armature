@@ -487,7 +487,9 @@ optimized objects with the host C compiler.
 The [memory tests](../tests/typed_memory_run.c) exercise an in-place
 F32 loop with an imported call, a negative F64 offset, byte and halfword
 extensions, boolean normalization, overlapping addresses and individual
-record fields.
+record fields. A second loop calls through a stacked function pointer,
+carries a boolean and two accumulators back to block zero, and reads
+incoming stack arguments from both register banks.
 The [compact pair tests](../tests/typed_compact_run.c) check all three
 layouts, both register banks under pressure, F32 rounding, signed zero
 and NaN payloads through direct and indirect C calls.

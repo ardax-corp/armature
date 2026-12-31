@@ -1,3 +1,6 @@
+use armature::scalar_graph::preserve_loop_inputs;
+use armature::scalar_graph::plan_blocks;
+use armature::graph::verify_graph;
 use armature::fp::scalar_plan;
 use armature::fp::stack_relay;
 use armature::darwin::scalar_target as apple;
@@ -502,4 +505,32 @@ test("stack relays decline inputs requiring normalization or bank transfers") {
     assert!(matches!(Location::Stack(_), sig.args[16]));
     let fallback = stack_relay(r, u, g, verify(g)?, sig)?;
     assert!(fallback.is_none());
+}
+
+test("mixed loops rename live integer inputs but keep float saves and fixed frames") {
+    let i = Width::I64;
+    let f = Width::F32;
+    let b = Block::new([i, Width::I32, f, f]);
+    let v = b.push(Node::Call(0, [2], f));
+    let total = b.push(Node::Float(FloatOp::Add, 3, v));
+    b.exit = Exit::Branch(1, new Edge(0, [0, 1, total, 3]), new Edge(1, [total]));
+    let done = Block::new([f]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([b, done], f);
+    let types = verify_graph(g)?;
+    let m = native_machine(Native::SystemV64);
+    let t = x86(m);
+    let sig = t.abi.classify(b.params, f)?;
+    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
+    let saved = plans[0].gp_live[0];
+    let fp = plans[0].fp_live[0];
+    assert!(saved != 0 && fp != 0);
+    let fixed = x86(m);
+    fixed.abi.setup = Some(fn (Code c) => c.emit(0));
+    assert!(preserve_loop_inputs(m, fixed, g, plans, frame)? == 0);
+    assert!(preserve_loop_inputs(m, t, g, plans, 4080)? == 0);
+    assert!(plans[0].gp_live[0] == saved);
+    assert!(preserve_loop_inputs(m, t, g, plans, frame)? == 2);
+    assert!(plans[0].gp_live[0] == 0 && plans[0].fp_live[0] == fp);
+    assert!(plans[0].gp[0] == m.abi.preserved[1] && plans[0].gp[1] == m.abi.preserved[0]);
 }

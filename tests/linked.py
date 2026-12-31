@@ -867,20 +867,21 @@ def check_vectors(arch):
     print(arch, count, "vector executions passed")
 
 
-for target in ("x86_64", "aarch64", "riscv64"):
-    check(target)
-    check_limbs(target)
-    check_vectors(target)
-    check_c_entry(target, "vector-value")
-    check_traps(target)
-    check_sites(target)
-    check_c_entry(target, "void")
-    check_c_entry(target, "data")
-    check_c_entry(target, "floating")
-    # Keep independent instruction budgets for both groups of C callers.
-    check_c_entry(target, "records", "run_float_records")
-    check_c_entry(target, "records", "run_integer_records")
-    check_records(target)
-    check_flags(target)
-    check_mixed_clobbers(target)
-    check_rotation(target)
+if __name__ == "__main__":
+    for target in ("x86_64", "aarch64", "riscv64"):
+        check(target)
+        check_limbs(target)
+        check_vectors(target)
+        check_c_entry(target, "vector-value")
+        check_traps(target)
+        check_sites(target)
+        check_c_entry(target, "void")
+        check_c_entry(target, "data")
+        check_c_entry(target, "floating")
+        # Keep independent instruction budgets for both groups of C callers.
+        check_c_entry(target, "records", "run_float_records")
+        check_c_entry(target, "records", "run_integer_records")
+        check_records(target)
+        check_flags(target)
+        check_mixed_clobbers(target)
+        check_rotation(target)

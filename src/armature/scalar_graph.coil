@@ -41,6 +41,13 @@ use armature::fp::scalar_nodes;
 use armature::fp::scalar_result;
 use armature::convention::Signature;
 use armature::machine::Machine;
+use armature::flow::analyze_flow;
+use armature::flow::successors;
+use armature::flow::filled;
+use armature::loops::layout;
+use armature::preserve::tally;
+use armature::preserve::choose;
+use armature::preserve::rename;
 use armature::stack::FIRST_SLOT;
 use armature::stack::access;
 use armature::stack::reload;
@@ -246,6 +253,7 @@ class ScalarBody {
     pub plans: Vec<ScalarPlan>,
     pub first_float: int,
     pub local_bases: Vec<(int, int)>,
+    pub kept: int,
 }
 
 class EdgeMoves {
@@ -318,7 +326,16 @@ fn transfer_words<T: MoveSink>(
 
 impl GraphBody for ScalarBody {
     pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame) {
-        scalar_entry(code, m, body.target, body.entry, entry.params, body.plans[0], frame);
+        scalar_entry(
+            code,
+            m,
+            body.target,
+            body.entry,
+            entry.params,
+            body.plans[0],
+            frame,
+            body.kept,
+        );
     }
     pub fn instructions(
         ScalarBody body,
@@ -376,6 +393,60 @@ impl GraphBody for ScalarBody {
     }
 }
 
+// Only pay for loop analysis when a backward edge and a live integer
+// across a call both exist. A backward edge alone need not form a loop.
+// Targets with their own prologue own their unwind rules as well.
+fn preserve_loop_inputs(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<ScalarPlan> plans,
+    int frame,
+) -> Result<int, Error> {
+    if t.abi.setup.is_some() || m.abi.preserved.len() == 0 || frame >= 4080 {
+        return Ok(0);
+    }
+    let backward = false;
+    let live = false;
+    for i in 0..plans.len() {
+        if !backward {
+            let (a, b) = successors(g.blocks[i].exit);
+            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
+        }
+        if !live {
+            for mask in plans[i].gp_live {
+                if mask != 0 {
+                    live = true;
+                    break;
+                }
+            }
+        }
+        if live && backward {
+            break;
+        }
+    }
+    if !live || !backward {
+        return Ok(0);
+    }
+    let flow = analyze_flow(g.blocks)?;
+    let loops = layout(flow);
+    let scores = filled(FIRST_SLOT, 0);
+    for id in flow.order {
+        if loops.depth[id] > 0 {
+            tally(scores, plans[id].gp_live, true);
+        }
+    }
+    let (kept, removed) = choose(m.abi, scores, frame);
+    if kept > 0 {
+        // Rename before building combined homes, including the integer
+        // halves of pairs. Edge scheduling sees the final locations.
+        for i in 0..plans.len() {
+            rename(plans[i].gp, plans[i].gp_live, scores, removed);
+        }
+    }
+    return Ok(kept);
+}
+
 fn emit_scalar_graph(
     Machine m,
     FloatTarget t,
@@ -402,6 +473,7 @@ fn emit_scalar_graph(
         },
         Ok(plan) => plan,
     };
+    let kept = preserve_loop_inputs(m, t, g, plans, frame)?;
     let local_bases: Vec<(int, int)> = Vec::new();
     if has_locals {
         local_bases = Vec::with_capacity(n);
@@ -437,13 +509,13 @@ fn emit_scalar_graph(
         homes.push(row);
     }
     return emit_layout(
-        new ScalarBody(t, sig, plans, base, local_bases),
+        new ScalarBody(t, sig, plans, base, local_bases, kept),
         m,
         g,
         types,
         homes,
         frame,
-        0,
+        kept,
     );
 }
 

@@ -67,7 +67,15 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             "$work/host" "$arch" 1 memory >"$work/memory-opt.o"
             "$work/host" "$arch" 1 compact >"$work/compact-opt.o"
             if (( execute )); then
-                scripts/run-linux-fixture.sh "$arch" "$work/memory-opt" tests/typed_memory_run.c "$work/memory-opt.o"
+                options=()
+                if [[ $arch == x86_64 && ${ARMATURE_INSPECT_LOOPS:-0} == 1 ]]; then
+                    options=(-no-pie) # linked.py loads fixed-address executables.
+                fi
+                scripts/run-linux-fixture.sh "$arch" "$work/memory-opt" "${options[@]}" \
+                    tests/typed_memory_run.c "$work/memory-opt.o"
+                if [[ ${ARMATURE_INSPECT_LOOPS:-0} == 1 ]]; then
+                    python3 -B tests/typed_loop.py "$arch" "$work/memory-opt"
+                fi
                 scripts/run-linux-fixture.sh "$arch" "$work/compact-opt" tests/typed_compact_run.c "$work/compact-opt.o"
             fi
             python3 -B testing/typed_records.py "$arch" "$work/compact.o" "$work/compact-opt.o" \

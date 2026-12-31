@@ -320,7 +320,16 @@ A target can reject these functions with `Error::Unsupported` or call
    `m.abi.entry_bytes + off` relative to entry SP. Include any return
    address on the stack in `entry_bytes`. The classifier includes
    positional home space in `off`. The call emitter adds the outgoing
-   frame size once. Keep the setup callback stack-neutral.
+   frame size once. If your setup callback pushes a frame record, include
+   its size in `entry_bytes` and undo it on both returns and trap exits.
+
+   Mixed scalar graphs can use `m.abi.preserved` for integer values live
+   across loop calls. The emitter saves those registers above the shared
+   frame, including any locals and private result storage. Its argument
+   importer uses the total aligned displacement for both banks. Set
+   `preserved` to an empty list to disable this choice. Supplying
+   `t.abi.setup` also disables it in the scalar emitter so the target's
+   unwind rules keep describing the registers actually saved.
 
    If the ABI requires scalar classification but can lend extra vector
    registers in integer-only code, use

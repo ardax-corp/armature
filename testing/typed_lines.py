@@ -52,7 +52,7 @@ def check_callbacks(code, starts, pcs, sites):
 for obj, reference, source, lines, callbacks in [
     (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
      [(10, "typed_relay"), (13, "typed_notify")]),
-    (memory_debug, memory_plain, "memory", [15], []),
+    (memory_debug, memory_plain, "memory", [15, 24], [(24, "typed_counted")]),
     (args_debug, args_plain, "args", [10, 11, 12, 13],
      [(11, "typed_map"), (13, "typed_shuffle")]),
     (compact_debug, compact_plain, "compact", [20, 30, 40, 50],
