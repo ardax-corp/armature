@@ -10,6 +10,11 @@ extern Flipped typed_both32(Tagged);
 extern Flipped typed_swap32(Tagged);
 extern Flipped typed_apply32(Flipped (*)(Tagged), Tagged);
 extern Floats typed_float32(Floats, Flipped);
+extern Floats typed_relay32(Floats (*)(Floats, Flipped), Floats, Flipped);
+
+static Floats select_fields(Floats p, Flipped r) {
+    return (Floats){r.value, p.x};
+}
 extern Tagged typed_gp32(PARAMS(Word));
 extern Tagged typed_fp32(PARAMS(float));
 
@@ -50,6 +55,10 @@ int main(void) {
         Flipped y = typed_apply32(callback, t);
         if (y.tag != ((t.tag + 17) ^ 0xa53cde07u) ||
             ((Bits){.value = y.value}).bits != bits) return 2;
+        Floats pass = typed_relay32(select_fields, (Floats){t.value, 1.5f},
+                                    (Flipped){-0.0f, t.tag});
+        if (((Bits){.value = pass.x}).bits != 0x80000000u ||
+            ((Bits){.value = pass.y}).bits != bits) return 8;
         // The first float is forwarded as the second field without rounding.
         Floats p = typed_float32((Floats){t.value, 1.5f}, (Flipped){2.0f, t.tag});
         if (p.x != 3.5f || ((Bits){.value = p.y}).bits != bits) return 7;

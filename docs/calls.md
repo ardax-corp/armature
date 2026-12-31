@@ -28,6 +28,22 @@ ensure typed calls and definitions agree within one object. Declare external
 prototypes with `Module.declare` to check the first use too. You still need
 to match the linked C implementation.
 
+## Returning a record from a call
+
+To forward a two-field result unchanged, set `Function.output` or
+`Exit::Return` to the call ID. Use the same result width, including
+field order, in both signatures. This works with named and indirect
+calls. For example, a wrapper around a function returning two floats
+can use `Width::F32Pair` in both places without extracting the fields.
+
+When the call is the last instruction in its block, the emitter can
+leave a register result where the caller expects it. The call still
+executes, has a source location when supplied, and returns through
+the wrapper's normal epilogue. A later call can overwrite those
+registers, so Armature saves a result that must survive one.
+On Windows x64, 16-byte results still use a private buffer to keep
+the callee's writes separate from the caller's destination.
+
 ## Calling and defining void functions
 
 Use `Width::Void` as the result in a function, graph, declaration or

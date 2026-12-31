@@ -61,8 +61,8 @@ through RAX, even if a prior call used a hidden result pointer.
 
 The Linux function sizes below compare the same inputs with optimization
 disabled and enabled (flags 0 and 1). Neither includes unwind prologues
-or alignment padding. At `ca96ad8` both settings produced the first
-column of each comparison. The [local reuse pass](typed.md#reusing-common-subexpressions)
+or alignment padding. Both use the same ABI result forwarding.
+The [local reuse pass](typed.md#reusing-common-subexpressions)
 now removes redundant bit transfers and field packing before dead-value
 elimination.
 
@@ -74,14 +74,14 @@ an additional helper call.
 
 | Target | `typed_swap32` bytes | `typed_gp32` bytes | `typed_fp32` bytes |
 | --- | ---: | ---: | ---: |
-| x86-64 | 88 → 31 | 892 → 100 | 298 → 52 |
-| AArch64 | 88 → 32 | 256 → 60 | 300 → 52 |
-| RV64 | 120 → 60 | 360 → 100 | 388 → 84 |
+| x86-64 | 88 → 31 | 882 → 90 | 288 → 42 |
+| AArch64 | 88 → 32 | 248 → 52 | 292 → 44 |
+| RV64 | 120 → 60 | 316 → 56 | 344 → 40 |
 
 For the x86-64 integer pressure case the instruction count falls from
-190 to 22. Explicit RSP references fall from 132 to 18. This static
+188 to 20. Explicit RSP references fall from 132 to 18. This static
 count includes frame adjustments. The optimized wrapper still copies
-stack arguments and moves the result from RAX to XMM0 and back.
+stack arguments and leaves the result in RAX.
 
 After [building the library](handoff.md#build-a-host), run
 `scripts/check-typed.sh --cross` to execute both forms and check their
@@ -148,6 +148,33 @@ the other target names. These measurements describe this leaf only.
 The [linked tests](../tests/typed_pair_run.c) also cover keeping a
 result live across a callback, where ABI register reuse requires
 preserving the earlier fields.
+
+### Returning a call result unchanged
+
+The scalar register planner recognizes a block whose last instruction
+is a call and whose return uses exactly that call ID and record width.
+Both register banks treat the call as an effect with no temporary
+destination. The emitters still perform argument setup, the call, stack
+cleanup and the epilogue. No other value can be live through this call.
+A later instruction or an edge to another block disables this shortcut.
+Windows x64 lowers compact results directly to the returned integer
+word and keeps hidden buffers for 16-byte results.
+
+The table compares the same [typed fixtures](../tests/typed_host.c)
+compiled with `c17db93` and with result forwarding. Sizes are Linux
+symbol bytes with flags 1. `typed_route` returns a double pair from
+either a named call or a callback. `typed_forward_words` returns two
+integers. `typed_relay32` returns two floats from a callback.
+
+| Target | `typed_route` | `typed_forward_words` | `typed_relay32` |
+| --- | ---: | ---: | ---: |
+| x86-64 | 85 → 45 | 24 → 14 | 18 → 18 |
+| AArch64 | 96 → 64 | 32 → 24 | 40 → 32 |
+| RV64 | 132 → 100 | 36 → 28 | 80 → 36 |
+
+Use the `pairs` group for the first two functions and `compact` for
+the third. As a control, `typed_keep` returns the first of two calls.
+Its size stays at 98 bytes on x86-64 and 116 on AArch64 and RV64.
 
 ### Required input
 

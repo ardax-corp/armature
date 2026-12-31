@@ -616,6 +616,15 @@ fn call_result(Node node) -> Width {
     };
 }
 
+// A verified block can leave a register record in its ABI locations
+// when the only consumer of its final call is the matching return.
+fn returns_record_call(Vec<Node> nodes, int params, int output, Width result) -> bool {
+    return output >= params &&
+           output == params + nodes.len() - 1 &&
+           record_width(result) &&
+           call_result(nodes[nodes.len() - 1]) == result;
+}
+
 fn indirect_call(Node node) -> bool {
     return buffer_result(call_result(node));
 }

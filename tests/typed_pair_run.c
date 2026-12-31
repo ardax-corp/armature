@@ -12,6 +12,13 @@ extern Item typed_item(Word, double);
 extern Reversed typed_flip(Word, double);
 extern Item typed_join(_Bool, Word, double);
 extern Item typed_live(Factory, Word, double);
+extern Doubles typed_route(_Bool, Doubles (*)(double, double), double, double);
+extern Words typed_forward_words(Word, Word);
+extern Item typed_keep(Factory, Word, double);
+
+static Doubles identity(double x, double y) {
+    return (Doubles){x, y};
+}
 
 Item host_item(Word tag, double weight) {
     return (Item){tag + 11, weight * 3};
@@ -27,11 +34,19 @@ int main(void) {
         double y = i * 0.125;
         Words w = typed_words(x, ~x);
         if (w.first != ~x || w.second != x) return 1;
+        w = typed_forward_words(x, ~x);
+        if (w.first != ~x || w.second != x) return 9;
         Doubles d = typed_doubles(y, 4 - y);
         if (d.first != 4 - y || d.second != y) return 2;
+        d = typed_route(0, identity, y, 4 - y);
+        if (d.first != 4 - y || d.second != y) return 10;
+        d = typed_route(1, identity, y, 4 - y);
+        if (d.first != y || d.second != 4 - y) return 11;
         Item a = typed_item(x, y);
         if (a.tag != x || a.weight != y) return 3;
         Item b = host_item(x, y);
+        Item kept = typed_keep(adjust, x, y);
+        if (kept.tag != b.tag || kept.weight != b.weight) return 12;
         Reversed r = typed_flip(x, y);
         if (r.tag != b.tag || r.weight != b.weight) return 4;
         Item c = typed_join(1, x, y);

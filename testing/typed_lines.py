@@ -11,7 +11,7 @@ def readelf(option):
     return subprocess.check_output(["readelf", option, obj], text=True)
 
 
-arch, plain, obj, ffi_plain, ffi_debug = sys.argv[1:]
+arch, flags, plain, obj, ffi_plain, ffi_debug, compact_plain, compact_debug = sys.argv[1:]
 machine, trap = {
     "x86_64": (62, "0f0b"),
     "aarch64": (183, "000020d4"),
@@ -35,22 +35,42 @@ assert actual == sorted(expected.items(), key=lambda row: row[1]), (actual, expe
 
 # Compare mixed-bank and integer-only callback rows to their actual
 # instruction encodings. Direct calls still use linker relocations.
-obj = ffi_debug
-code = functions(Path(obj), machine)
-assert code == functions(Path(ffi_plain), machine)
-starts = {fields[-1]: int(fields[1], 16)
-          for fields in map(str.split, readelf("-Ws").splitlines())
-          if len(fields) == 8 and fields[3] == "FUNC"}
-rows = re.findall(r"ffi\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
-assert [int(line) for line, _ in rows] == [9, 10, 12, 13], rows
-pcs = {int(line): int(pc, 0) for line, pc in rows}
-for line, name in [(10, "typed_relay"), (13, "typed_notify")]:
-    at = pcs[line] - starts[name]
-    assert 0 <= at < len(code[name])
-    insn = code[name][at:at + 4]
-    if machine == 62:  # REX + CALL r64
-        assert insn[0] in (0x40, 0x41) and insn[1] == 0xff and insn[2] & 0xf8 == 0xd0
-    elif machine == 183:  # BLR Xn
-        assert int.from_bytes(insn, "little") & 0xfffffc1f == 0xd63f0000
-    else:  # JALR ra, 0(rs1)
-        assert int.from_bytes(insn, "little") & 0xfff07fff == 0xe7
+def check_callbacks(code, starts, pcs, sites):
+    for line, name in sites:
+        at = pcs[line] - starts[name]
+        assert 0 <= at < len(code[name])
+        insn = code[name][at:at + 4]
+        if machine == 62:  # REX + CALL r64
+            assert insn[0] in (0x40, 0x41) and insn[1] == 0xff and insn[2] & 0xf8 == 0xd0
+        elif machine == 183:  # BLR Xn
+            assert int.from_bytes(insn, "little") & 0xfffffc1f == 0xd63f0000
+        else:  # JALR ra, 0(rs1)
+            assert int.from_bytes(insn, "little") & 0xfff07fff == 0xe7
+
+
+for obj, reference, source, lines, callbacks in [
+    (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
+     [(10, "typed_relay"), (13, "typed_notify")]),
+    (compact_debug, compact_plain, "compact", [20, 30, 40, 50],
+     [(20, "typed_apply32"), (50, "typed_relay32")]),
+]:
+    code = functions(Path(obj), machine)
+    assert code == functions(Path(reference), machine)
+    starts = {fields[-1]: int(fields[1], 16)
+              for fields in map(str.split, readelf("-Ws").splitlines())
+              if len(fields) == 8 and fields[3] == "FUNC"}
+    # Check the final instruction ranges, including epilogues after calls.
+    if int(flags) & 2:
+        ranges = re.findall(r" FDE .* pc=([0-9a-f]+)\.\.([0-9a-f]+)", readelf("-wf"))
+        frames = sorted((int(lo, 16), int(hi, 16)) for lo, hi in ranges)
+        expected = sorted((starts[name], starts[name] + len(body)) for name, body in code.items())
+        assert frames == expected, (frames, expected)
+    rows = re.findall(rf"{source}\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
+    assert [int(line) for line, _ in rows] == lines, rows
+    pcs = {int(line): int(pc, 0) for line, pc in rows}
+    check_callbacks(code, starts, pcs, callbacks)
+    if source == "compact":
+        sites = {fields[4]: int(fields[0], 16) - (machine == 62)
+                 for fields in map(str.split, readelf("-Wr").splitlines())
+                 if len(fields) >= 5 and fields[4] in ("host_gp32", "host_fp32")}
+        assert sites == {"host_gp32": pcs[30], "host_fp32": pcs[40]}, (sites, pcs)

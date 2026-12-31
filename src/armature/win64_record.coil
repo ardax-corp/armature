@@ -1,6 +1,7 @@
 use armature::ir::Prototype;
 use armature::ir::two_fields;
 use armature::ir::record_width;
+use armature::ir::returns_record_call;
 use armature::ir::Conversion;
 use armature::records::compact_bits;
 use armature::ir::call_result;
@@ -153,7 +154,13 @@ fn result_signature(Prototype proto, Width out) -> Prototype {
     return new Prototype(with_destination(proto.params), out);
 }
 
-fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int, Error> {
+fn receive_pair(
+    Block block,
+    Node call,
+    Width result,
+    int buffer,
+    bool forward_word,
+) -> Result<int, Error> {
     // A previous 16-byte result may already have reserved a buffer.
     // Eight-byte records always use RAX, including after such calls.
     let out = Width::IndirectResult;
@@ -183,6 +190,9 @@ fn receive_pair(Block block, Node call, Width result, int buffer) -> Result<int,
             raise Error::Unsupported("unexpected pair call");
         },
     };
+    if forward_word {
+        return Ok(id);
+    }
     if buffer < 0 {
         let bits = block.push(Node::Convert(Conversion::Bitcast, id));
         return Ok(block.push(Node::Convert(compact_bits(result), bits)));
@@ -237,6 +247,16 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         for i in 0..b.params.len() {
             ids.push(shift + i);
         }
+        // The raw I64 call result is already the correct RAX payload.
+        // Never forward a hidden buffer, which may alias caller storage.
+        let forward_id = -1;
+        if !hidden {
+            if let Exit::Return(value) = b.exit {
+                if returns_record_call(b.nodes, b.params.len(), value, g.result) {
+                    forward_id = value;
+                }
+            }
+        }
         let buffer = -1;
         for node in b.nodes {
             let mapped = remap_node(node, ids);
@@ -247,13 +267,13 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
                 if two_fields(w) && buffer < 0 {
                     buffer = out.push(Node::AlignedSlot(16, 16));
                 }
-                ids.push(receive_pair(out, mapped, w, buffer)?);
+                ids.push(receive_pair(out, mapped, w, buffer, ids.len() == forward_id)?);
             } else {
                 ids.push(out.push(mapped));
             }
         }
         let exit = remap_exit(b.exit, ids);
-        if !hidden && record_width(g.result) {
+        if !hidden && record_width(g.result) && forward_id < 0 {
             if let Exit::Return(value) = exit {
                 let bits = out.push(Node::Convert(compact_bits(g.result), value));
                 exit = Exit::Return(out.push(Node::Convert(Conversion::Bitcast, bits)));

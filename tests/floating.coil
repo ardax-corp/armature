@@ -30,6 +30,7 @@ use armature::graph::Exit;
 use armature::graph::generate_graph;
 use armature::convention::Location;
 use armature::x64::SystemV;
+use armature::win64::Win64;
 use armature::a64::Aapcs;
 use armature::rv64::Lp64d;
 use armature::x64::float_target as x86;
@@ -412,4 +413,50 @@ test("a mixed pair inherits the dying second field in its register bank") {
     let _ = f.push(Node::Direct("observe", [value], w));
     let live = scalar_plan(m, t, f, verify(f)?, sig.args, [pair])?;
     assert!(live.regs[pair] != live.regs[value]);
+}
+
+fn relay(Width result) -> Function {
+    let f = Function::new([Width::I64, Width::F64], result);
+    f.output = f.push(Node::Call(0, [1], result));
+    return f;
+}
+
+test("terminal record calls have the same instruction stream as a scalar relay") {
+    let scalar = relay(Width::F64);
+    let x = generate(new SystemV(), scalar)?;
+    let a = generate(new Aapcs(), scalar)?;
+    let r = generate(new Lp64d(), scalar)?;
+    let win = generate(new Win64(), scalar)?;
+    for w in [
+        Width::I32F32,
+        Width::F32I32,
+        Width::F32Pair,
+        Width::I64Pair,
+        Width::F64Pair,
+        Width::I64F64,
+        Width::F64I64,
+    ] {
+        let f = relay(w);
+        assert!(generate(new SystemV(), f)? == x);
+        assert!(generate(new Aapcs(), f)? == a);
+        assert!(generate(new Lp64d(), f)? == r);
+        if w == Width::I32F32 || w == Width::F32I32 || w == Width::F32Pair {
+            assert!(generate(new Win64(), f)? == win);
+        } else {
+            // Win64 needs private writable storage for a 16-byte result.
+            assert!(generate(new Win64(), f)? != win);
+        }
+    }
+}
+
+test("a later call keeps the earlier record live in both banks") {
+    let f = relay(Width::F64Pair);
+    let m = native_machine(Native::SystemV64);
+    let t = x86(m);
+    let sig = t.abi.classify(f.params, f.result)?;
+    let terminal = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output])?;
+    assert!(terminal.regs[f.output] < 0 && terminal.gp[f.output] < 0);
+    let _ = f.push(Node::Direct("tick", [], Width::F64Pair));
+    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output])?;
+    assert!(live.regs[f.output] >= 0 && live.gp[f.output] >= 0);
 }

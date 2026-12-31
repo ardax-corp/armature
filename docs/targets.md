@@ -466,6 +466,13 @@ A target can reject these functions with `Error::Unsupported` or call
    returning. Keep the first field in the low 32 bits and preserve both
    bit patterns. See [mixed returns](calls.md#mixed-struct-results).
 
+   When a block returns its final call's register record unchanged,
+   the scalar emitter leaves the value in its ABI locations and skips
+   both transfers. Keep `record_result` limited to representation changes.
+   Stack cleanup and the function epilogue must preserve every ABI
+   result register. Calls that return through storage still follow the
+   target's buffer rules.
+
    Put `local_address(code, dst, offset)` between `record_result` and
    `integer`. Compute the address of the fixed frame's stack pointer
    plus the byte offset in integer register `dst`, preserving all other

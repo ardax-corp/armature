@@ -10,6 +10,8 @@ use armature::ir::Width;
 use armature::ir::two_fields;
 use armature::ir::mixed64;
 use armature::ir::record_width;
+use armature::ir::returns_record_call;
+use armature::registers::EFFECT_ONLY;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
 use armature::ir::Error;
@@ -222,6 +224,12 @@ fn plan_live(
     Vec<Location> args,
     Vec<int> last,
 ) -> Result<ScalarPlan, Error> {
+    // No values survive a terminal call except its own result. Mark the
+    // call as effect-only in both banks so mixed_call emits the call and
+    // stack cleanup without copying the result into temporary homes.
+    if returns_record_call(f.nodes, f.params.len(), f.output, f.result) {
+        last[f.output] = f.output;
+    }
     let local_bytes = 0;
     let aligned_bytes = 0;
     let integer_last: Vec<int> = Vec::new();
@@ -864,6 +872,10 @@ fn scalar_result(
     let regs = plan.regs;
     let gp = plan.gp;
     if result_loc == Location::Void {
+        return;
+    }
+    if record_width(w) && regs[output] == EFFECT_ONLY {
+        // plan_live left the final call's result in the ABI registers.
         return;
     }
     if let Location::Singles(n) = result_loc {

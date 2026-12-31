@@ -434,6 +434,12 @@ The [pair argument tests](../tests/typed_arg_run.c) cover both register
 banks, stack placement, callbacks and a loop back to block zero.
 The [pair tests](../tests/typed_pair_run.c) check all four field orders,
 a join, two results live across a callback, signed zero and NaN payloads.
+They also cover [returning a record unchanged](calls.md#returning-a-record-from-a-call)
+on both arms of a branch. The ELF checks compare the instruction bytes
+with and without debug lines and verify that the compact record call
+sites still point at the actual calls. With unwind tables enabled,
+they also compare frame description ranges with the emitted function
+boundaries.
 The [FFI tests](../tests/typed_ffi_run.c) call C functions and callbacks,
 pass 18 mixed arguments and verify the order of void side effects.
 The [scalar extension tests](../tests/typed_scalar_run.c) compare generated

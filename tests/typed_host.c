@@ -66,29 +66,31 @@ static int64_t group[] = {
 #define PRESSURE(t) TAGGED, 11, EIGHT(t), TAGGED, FLOATS, FLIPPED
 static const char compact_names[] =
     "typed_swap32,typed_apply32,typed_float32,typed_gp32,typed_fp32,"
-    "typed_both32,host_swap32,host_gp32,host_fp32,host_wide32";
+    "typed_both32,typed_relay32,host_swap32,host_gp32,host_fp32,host_wide32";
 static int64_t compact[] = {
-    ARM_F32_PAIR_HEADER(6, 4),
+    ARM_F32_PAIR_HEADER(7, 4),
     FLIPPED, 1, TAGGED,
     FLIPPED, 2, ARM_I64, TAGGED,
     FLOATS, 2, FLOATS, FLIPPED,
     PRESSURE(ARM_I64), PRESSURE(ARM_F32),
     FLIPPED, 1, TAGGED,
+    FLOATS, 3, ARM_I64, FLOATS, FLIPPED,
     FLIPPED, 1, TAGGED,
     PRESSURE(ARM_I64), PRESSURE(ARM_F32),
     ARM_PAIR(ARM_I64, ARM_I64), 1, TAGGED,
     // Cross an edge with a reconstructed pair.
     2, 3, ARM_FIELD,0,1, ARM_FIELD,0,0, ARM_MAKE_PAIR,1,2, ARM_JUMP,1,1,3,
        1, FLIPPED, 0, ARM_RETURN,0,
-    1, 5, ARM_CALL,6,1,1, ARM_FIELD,2,1, ARM_FIELD,2,0, ARM_MAKE_PAIR,3,4,
-       ARM_INDIRECT,0,6,1,5, ARM_RETURN,6,
+    1, 5, ARM_CALL,7,1,1, ARM_FIELD,2,1, ARM_FIELD,2,0, ARM_MAKE_PAIR,3,4,
+       ARM_INDIRECT,0,7,1,5, ARM_RETURN,6,
     1, 5, ARM_FIELD,0,1, ARM_FIELD,1,0, ARM_FADD,2,3, ARM_FIELD,0,0,
        ARM_MAKE_PAIR,4,5, ARM_RETURN,6,
-    1, 1, ARM_CALL,7,11,7,1,2,3,4,5,6,0,8,9,10, ARM_RETURN,11,
     1, 1, ARM_CALL,8,11,7,1,2,3,4,5,6,0,8,9,10, ARM_RETURN,11,
+    1, 1, ARM_CALL,9,11,7,1,2,3,4,5,6,0,8,9,10, ARM_RETURN,11,
     // Use both a hidden destination and a register result on Win64.
-    1, 8, ARM_CALL,9,1,0, ARM_CALL,6,1,0, ARM_FIELD,1,0, ARM_TRUNC,3,
-       ARM_FIELD,2,1, ARM_ADD,4,5, ARM_FIELD,2,0, ARM_MAKE_PAIR,7,6, ARM_RETURN,8
+    1, 8, ARM_CALL,10,1,0, ARM_CALL,7,1,0, ARM_FIELD,1,0, ARM_TRUNC,3,
+       ARM_FIELD,2,1, ARM_ADD,4,5, ARM_FIELD,2,0, ARM_MAKE_PAIR,7,6, ARM_RETURN,8,
+    1, 1, ARM_INDIRECT,0,2,2,1,2, ARM_RETURN,3
 };
 
 #define ITEM ARM_PAIR(ARM_I64, ARM_F64)
@@ -126,34 +128,45 @@ static int64_t pair_args[] = {
 };
 
 static const char pair_names[] =
-    "typed_words,typed_doubles,typed_item,typed_flip,typed_join,typed_live,host_item";
+    "typed_words,typed_doubles,typed_item,typed_flip,typed_join,typed_live,"
+    "typed_route,typed_forward_words,typed_keep,host_item";
 static int64_t pairs[] = {
-    ARM_PAIR_HEADER(6, 1),
+    ARM_PAIR_HEADER(9, 1),
     ARM_PAIR(ARM_I64, ARM_I64), 2, ARM_I64, ARM_I64,
     ARM_PAIR(ARM_F64, ARM_F64), 2, ARM_F64, ARM_F64,
     ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
     ARM_PAIR(ARM_F64, ARM_I64), 2, ARM_I64, ARM_F64,
     ARM_PAIR(ARM_I64, ARM_F64), 3, ARM_BOOL, ARM_I64, ARM_F64,
     ARM_PAIR(ARM_I64, ARM_F64), 3, ARM_I64, ARM_I64, ARM_F64,
-    ARM_PAIR(ARM_I64, ARM_F64), 2, ARM_I64, ARM_F64,
+    DOUBLES, 4, ARM_BOOL, ARM_I64, ARM_F64, ARM_F64,
+    WORDS, 2, ARM_I64, ARM_I64,
+    ITEM, 3, ARM_I64, ARM_I64, ARM_F64,
+    ITEM, 2, ARM_I64, ARM_F64,
 
     1, 1, ARM_MAKE_PAIR, 1, 0, ARM_RETURN, 2,
     1, 1, ARM_MAKE_PAIR, 1, 0, ARM_RETURN, 2,
     1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2,
     // Extract the imported result and return it in reverse field order.
-    1, 4, ARM_CALL, 6, 2, 0, 1,
+    1, 4, ARM_CALL, 9, 2, 0, 1,
           ARM_FIELD, 2, 1, ARM_FIELD, 2, 0, ARM_MAKE_PAIR, 3, 4, ARM_RETURN, 5,
     // A locally defined and an imported call feed a common pair parameter.
     4, 0, ARM_BRANCH, 0, 1, 2, 1, 2, 2, 2, 1, 2,
        2, ARM_I64, ARM_F64, 1, ARM_CALL, 2, 2, 0, 1, ARM_JUMP, 3, 1, 2,
-       2, ARM_I64, ARM_F64, 1, ARM_CALL, 6, 2, 0, 1, ARM_JUMP, 3, 1, 2,
+       2, ARM_I64, ARM_F64, 1, ARM_CALL, 9, 2, 0, 1, ARM_JUMP, 3, 1, 2,
        1, ARM_PAIR(ARM_I64, ARM_F64), 0, ARM_RETURN, 0,
     // Both results must survive reuse of the target's ABI return storage.
-    1, 9, ARM_CALL, 6, 2, 1, 2,
-          ARM_INDIRECT, 0, 6, 2, 1, 2,
+    1, 9, ARM_CALL, 9, 2, 1, 2,
+          ARM_INDIRECT, 0, 9, 2, 1, 2,
           ARM_FIELD, 3, 0, ARM_FIELD, 4, 0, ARM_ADD, 5, 6,
           ARM_FIELD, 3, 1, ARM_FIELD, 4, 1, ARM_FSUB, 8, 9,
           ARM_MAKE_PAIR, 7, 10, ARM_RETURN, 11,
+    // Both exits return a call unchanged, one through a pointer.
+    3, 0, ARM_BRANCH, 0, 1, 3, 1, 2, 3, 2, 2, 2, 3,
+       3, ARM_I64, ARM_F64, ARM_F64, 1, ARM_INDIRECT, 0, 1, 2, 1, 2, ARM_RETURN, 3,
+       2, ARM_F64, ARM_F64, 1, ARM_CALL, 1, 2, 0, 1, ARM_RETURN, 2,
+    1, 1, ARM_CALL, 0, 2, 0, 1, ARM_RETURN, 2,
+    // A later call must not overwrite the actual result.
+    1, 2, ARM_CALL, 9, 2, 1, 2, ARM_INDIRECT, 0, 9, 2, 1, 2, ARM_RETURN, 3,
 };
 
 static const char ffi_names[] =
@@ -435,6 +448,14 @@ int main(int argc, char **argv) {
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
     } else if (!strcmp(argv[3], "compact")) {
+        assert(compact[185] == ARM_INDIRECT && compact[213] == ARM_CALL &&
+               compact[231] == ARM_CALL && compact[278] == ARM_INDIRECT);
+        h = armature_compile_typed_debug_v1(argv[1], compact_names, compact, COUNT(compact), flags,
+                                           "1\t185\t20\t1\tcompact.coil\n"
+                                           "3\t213\t30\t1\tcompact.coil\n"
+                                           "4\t231\t40\t1\tcompact.coil\n"
+                                           "6\t278\t50\t1\tcompact.coil\n");
+    } else if (!strcmp(argv[3], "compact-plain")) {
         h = armature_compile_typed_v1(argv[1], compact_names, compact, COUNT(compact), flags);
     } else if (!strcmp(argv[3], "args")) {
         assert(pair_args[147] == ARM_CALL && pair_args[152] == ARM_INDIRECT);
