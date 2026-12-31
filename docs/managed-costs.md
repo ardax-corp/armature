@@ -70,3 +70,33 @@ Use `--iterations`, `--repeat` and `--output` to change the run.
 Time includes C++ exception handling where applicable. The handles here
 are tokens. This experiment cannot measure the exception allocator or
 the cost of freeing real managed objects.
+
+## Sample measurements
+
+Armature `697a2d2` on an AMD EPYC 9V74 Linux x86-64 host with GCC 14.2.0
+and the [precision baseline's Coil executable](precision.md#baseline-with-separate-passes)
+produced adapter SHA-256
+`cc983bdfbe38db7dac12c05b183f6f36e8f7b98a4de055a7a0b33b8f41042d2a`.
+I ran each benchmark separately with the defaults above, prefixing its
+command with `taskset -c 2` to keep processes on one CPU. Timings are
+median ± median absolute deviation over five samples.
+
+| Flags | Compile µs | Compiler KiB | Unique ns | Shared ns | Program KiB unique / shared |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0 | 926 ± 210 | 14612 | 30.6 ± 2.1 | 57.2 ± 7.5 | 624 / 620 |
+| 1 | 1424 ± 241 | 15640 | 33.9 ± 5.0 | 47.1 ± 5.1 | 624 / 624 |
+
+The vector objects were byte-identical with 349 bytes of function code.
+The timings therefore give no evidence of faster generated code from
+enabling optimization. Each unique update requested 76 bytes and each
+shared update requested 152 bytes. All allocations were freed.
+
+| Flags | Success ns | Reporter exception ns | Observer exception ns |
+| --- | ---: | ---: | ---: |
+| 2 | 38.0 ± 1.7 | 1154 ± 79 | 1440 ± 81 |
+| 3 | 33.7 ± 0.6 | 1107 ± 67 | 1696 ± 235 |
+
+Both guard functions occupied 552 code bytes each, excluding unwind tables.
+All three paths released exactly three owners per call. The timing difference
+between the two exceptional paths includes the observer, reporter and
+different throw sites. This comparison cannot isolate landing pad cost.

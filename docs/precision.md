@@ -119,3 +119,36 @@ for extra pass time. Reduced downstream work offsets part of the cost in
 some cases. Keep both passes opt-in and measure representative applications
 before choosing defaults. This single shared-host run cannot establish
 timing thresholds or predict other ABIs.
+
+## Checked promotion comparison
+
+On the same CPU model and compiler version as the baseline, Armature
+`697a2d2` ran the following command with no concurrent builds. Substitute
+an allowed CPU number for 2 on your machine.
+
+```sh
+taskset -c 2 scripts/bench-precision.py --compare-passes --repeat 11
+```
+
+Each row gives median pass times in µs with median absolute deviations
+across eleven samples. The ratio uses the paired samples before taking
+the median. It can differ from the ratio of the displayed medians.
+
+| Build | Case | Separate µs | Combined µs | Combined / separate |
+| --- | --- | ---: | ---: | ---: |
+| dev | single | 495.0 ± 110.1 | 360.2 ± 58.5 | 63.8% |
+| dev | wide | 368.1 ± 40.1 | 357.7 ± 62.2 | 98.5% |
+| dev | carried | 116.8 ± 50.7 | 114.8 ± 33.9 | 107.4% |
+| dev | call1 | 103.5 ± 25.4 | 98.8 ± 56.3 | 80.7% |
+| dev | call8 | 513.5 ± 249.3 | 479.9 ± 129.2 | 81.4% |
+| release | single | 389.6 ± 91.0 | 280.8 ± 47.9 | 72.9% |
+| release | wide | 316.1 ± 61.7 | 250.2 ± 13.2 | 77.9% |
+| release | carried | 63.1 ± 7.4 | 62.7 ± 8.8 | 99.8% |
+| release | call1 | 77.4 ± 15.1 | 65.8 ± 15.1 | 87.5% |
+| release | call8 | 299.3 ± 58.8 | 278.2 ± 35.3 | 89.6% |
+
+The combined pass reduced median paired time for both call fixtures
+in this run. The carried loop saw essentially no change in release and
+a small slowdown in development. With this much variability, measure
+your own inputs before choosing a pipeline. Both paths emitted identical
+objects. The combined pass still exceeded the proposed analysis budgets.
