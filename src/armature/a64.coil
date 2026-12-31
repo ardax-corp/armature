@@ -364,8 +364,8 @@ fn shift_literal(Code code, Binary op, int size, int dst, int lhs, int count) {
     }
 }
 
-// MSUB needs the unmodified dividend as its accumulator. If the result
-// aliases it, use a free reload scratch for the quotient. With both
+// MSUB needs both original operands. After spill promotion the result
+// can occupy the divisor's register as well as the dividend's. With both
 // arguments and the result spilled, multiply first and reload the dividend.
 fn divide(
     Code code,
@@ -383,7 +383,7 @@ fn divide(
 ) {
     let rem = op == Binary::RemS || op == Binary::RemU;
     let q = dst;
-    if rem && dst == lhs {
+    if rem && (dst == lhs || dst == rhs) {
         q = if lhs == 16 || rhs == 16 {
             17
         } else {

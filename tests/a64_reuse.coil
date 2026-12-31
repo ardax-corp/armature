@@ -1,0 +1,62 @@
+use armature::Code;
+use armature::a64::emit_nodes;
+use armature::a64::machine;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::stack::FIRST_SLOT;
+use tests::assert;
+
+// A dying divisor's stack slot can become both the RHS and the output
+// register when the leaf allocator promotes it to a preserved register.
+test("AArch64 remainder holds both operands until MSUB after slot promotion") {
+    let m = machine();
+    for w in [Width::I32, Width::I64] {
+        let size = if w == Width::I64 {
+            0x80000000
+        } else {
+            0
+        };
+        for op in [Binary::RemS, Binary::RemU] {
+            let div = if op == Binary::RemS {
+                0x1ac00c00
+            } else {
+                0x1ac00800
+            };
+            for rhs in m.abi.preserved {
+                for lhs in [0, rhs, FIRST_SLOT] {
+                    let code = Code::reserve(12);
+                    emit_nodes(code, m, [Node::Apply(op, 0, 1)], [w, w, w], [lhs, rhs, rhs], []);
+                    let spilled = lhs == FIRST_SLOT;
+                    let pos = if spilled {
+                        4
+                    } else {
+                        0
+                    };
+                    let x = if spilled {
+                        16
+                    } else {
+                        lhs
+                    };
+                    let quotient = if spilled {
+                        17
+                    } else {
+                        16
+                    };
+                    if spilled {
+                        assert!(code.read_word(0) == 0xf94003f0); // LDR X16, [SP]
+                    }
+                    assert!(code.offset() == pos + 8);
+                    assert!(
+                        code.read_word(pos) == (size | div | (rhs << 16) | (x << 5) | quotient),
+                    );
+                    // MSUB dst, quotient, rhs, lhs
+                    assert!(
+                        code.read_word(pos + 4) ==
+                        (size | 0x1b008000 | (rhs << 16) | (x << 10) | (quotient << 5) | rhs),
+                    );
+                }
+            }
+        }
+    }
+}

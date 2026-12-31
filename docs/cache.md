@@ -116,10 +116,11 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Code generation revision 12 fixes x86-64 operations whose result reuses
-the right input register after slot promotion. Rebuild objects produced
-with revisions 9 through 11, particularly code using I128 division.
-The revision is shared across targets, so upgrading from revision 11
+Code generation revision 13 fixes register reuse in x86-64 carry chains
+and AArch64 remainder instructions. Revision 12 fixed reuse of the right
+input after x86-64 spill promotion, affecting I128 division. Rebuild
+previously linked objects containing affected arithmetic.
+The revision is shared across targets, so upgrading from revision 12
 repopulates both raw and scalar entries on every target. The record
 format and scalar pass revisions remain at 1.
 

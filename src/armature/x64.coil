@@ -793,32 +793,39 @@ fn emit_body(
                     3
                 })];
                 let zero = zero_word(nodes, params, b);
-                let dest = if !zero && result == regs[b] && result != regs[a] {
-                    10
+                if !zero && result == regs[b] && result != regs[a] {
+                    // Fusion spans several IDs, so even a register-only
+                    // layout can reuse the right operand and keep R10/R11
+                    // live. ADC commutes. For SBB, a - b - CF equals
+                    // a + ~b + (1 - CF), with borrow = !carry out.
+                    if !carry_set {
+                        code.emit(0xf5); // CMC
+                        code.x86_rr(0xf7, 2, result, true); // NOT
+                    }
+                    code.x86_rr(0x13, result, regs[a], true);
+                    if !carry_set {
+                        code.emit(0xf5);
+                    }
                 } else {
-                    result
-                };
-                if dest != regs[a] {
-                    copy_reg(code, dest, regs[a]);
-                }
-                let opcode = if carry_set {
-                    0x13
-                } else {
-                    0x1b
-                };
-                if zero {
-                    let group = if carry_set {
-                        2
+                    if result != regs[a] {
+                        copy_reg(code, result, regs[a]);
+                    }
+                    if zero {
+                        let group = if carry_set {
+                            2
+                        } else {
+                            3
+                        };
+                        code.x86_rr(0x83, group, result, true);
+                        code.emit(0);
                     } else {
-                        3
-                    };
-                    code.x86_rr(0x83, group, dest, true);
-                    code.emit(0);
-                } else {
-                    code.x86_rr(opcode, dest, regs[b], true);
-                }
-                if result != dest {
-                    copy_reg(code, result, dest);
+                        let opcode = if carry_set {
+                            0x13
+                        } else {
+                            0x1b
+                        };
+                        code.x86_rr(opcode, result, regs[b], true);
+                    }
                 }
             }
             if final_word {

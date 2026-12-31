@@ -1,0 +1,72 @@
+use armature::ir::Node;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Width;
+use armature::ir::Function;
+use armature::ir::generate;
+use armature::limbs::add_carry;
+use armature::limbs::sub_borrow;
+use armature::x64::SystemV;
+use armature::x64::function_layout;
+use tests::assert;
+
+// A multi-node carry step can reuse the right operand's home even in a
+// register-only function. Keep argument eight live in R10 across both
+// steps and consume both halves and the outgoing flag after fusion.
+fn chain(bool add) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w, w, w, w, w, w, w], w);
+    let x = if add {
+        let v = f.push(Node::Apply(Binary::Xor, 2, 3));
+        f.push(Node::Apply(Binary::Xor, v, 6))
+    } else {
+        let v = f.push(Node::Apply(Binary::Xor, 3, 4));
+        f.push(Node::Apply(Binary::Xor, v, 5))
+    };
+    let (lo, bit) = if add {
+        add_carry(f, 0, 1, None)
+    } else {
+        sub_borrow(f, 0, 1, None)
+    };
+    let (hi, flag) = if add {
+        add_carry(f, 5, 4, Some(bit))
+    } else {
+        sub_borrow(f, 2, 6, Some(bit))
+    };
+    let rest = f.push(Node::Convert(Conversion::ZeroExtend, flag));
+    for val in [rest, hi, lo, 7] {
+        x = f.push(Node::Apply(Binary::Xor, x, val));
+    }
+    f.output = x;
+    return f;
+}
+
+test("x64 fused ADC and SBB preserve a live R10 when reusing the high right operand") {
+    for add in [false, true] {
+        let f = chain(add);
+        let (regs, frame, _) = function_layout(f)?;
+        assert!(frame == 0 && regs[7] == 10);
+        let bytes = generate(new SystemV(), f)?;
+        let sequence: Vec<byte> = if add {
+            assert!(regs[15] == regs[4] && regs[4] == 8);
+            // ADD RAX,RSI / ADC R8,R9 / SETB DIL
+            [0x48, 0x03, 0xc6, 0x4d, 0x13, 0xc1, 0x40, 0x0f, 0x92, 0xc7]
+        } else {
+            assert!(regs[15] == regs[6] && regs[6] == 0);
+            // SUB R8,RSI / CMC / NOT RAX / ADC RAX,RDX / CMC / SETB DL
+            [0x4c, 0x2b, 0xc6, 0xf5, 0x48, 0xf7, 0xd0, 0x48, 0x13, 0xc2, 0xf5, 0x40, 0x0f, 0x92, 0xc2]
+        };
+        let found = false;
+        for start in 0..(bytes.len() - sequence.len() + 1) {
+            let i = 0;
+            while i < sequence.len() && bytes[start + i] == sequence[i] {
+                i += 1;
+            }
+            if i == sequence.len() {
+                found = true;
+                break;
+            }
+        }
+        assert!(found);
+    }
+}
