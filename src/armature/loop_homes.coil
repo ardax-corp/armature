@@ -1,0 +1,139 @@
+// Give adjacent blocks in a loop compatible integer registers without
+// revisiting instruction selection or changing the spill plan.
+use armature::flow::Flow;
+use armature::flow::filled;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::loops::Layout;
+use armature::machine::Machine;
+use armature::registers::occupied;
+use armature::stack::FIRST_SLOT;
+
+fn register(int loc) -> bool {
+    return loc >= 0 && loc < FIRST_SLOT;
+}
+
+fn mismatch(Edge e, Vec<int> src, Vec<int> dst) -> bool {
+    if src.len() == 0 || dst.len() == 0 {
+        return false;
+    }
+    let i = 0;
+    for id in e.args {
+        let from = src[id];
+        let to = dst[i];
+        if from != to && register(from) && register(to) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// One injective rename for the entire block preserves the allocator's
+// aliasing constraints and all local live ranges. A duplicated source
+// supplies at most one hint. Reserve the second scratch even where a
+// register-only block happened to borrow it from the spill path.
+fn align_edge(Edge edge, Vec<int> src, Vec<int> dst, int available, Vec<int> names) {
+    if !mismatch(edge, src, dst) {
+        return;
+    }
+    let live = occupied(dst);
+    let free = available;
+    let left = live;
+    let i = 0;
+    for id in edge.args {
+        let old = dst[i];
+        let want = src[id];
+        if register(old) && register(want) && (free & (1 << want)) != 0 {
+            names[old] = want;
+            free &= ~(1 << want);
+            left &= ~(1 << old);
+        }
+        i += 1;
+    }
+
+    // Keep every unclaimed home that is still available. Fill the
+    // remaining holes from the same register bank, never a new save.
+    let r = 0;
+    while r < FIRST_SLOT {
+        if (left & free & (1 << r)) != 0 {
+            names[r] = r;
+            free &= ~(1 << r);
+            left &= ~(1 << r);
+        }
+        r += 1;
+    }
+    r = 0;
+    let next = 0;
+    while left != 0 {
+        if (left & (1 << r)) != 0 {
+            if free == 0 {
+                return;
+            }
+            while (free & (1 << next)) == 0 {
+                next += 1;
+            }
+            names[r] = next;
+            free &= ~(1 << next);
+            left &= ~(1 << r);
+        }
+        r += 1;
+    }
+    i = 0;
+    while i < dst.len() {
+        let old = dst[i];
+        if register(old) {
+            dst[i] = names[old];
+        }
+        i += 1;
+    }
+}
+
+// Walk each natural loop from its incoming edge in reverse postorder.
+// A value passed unchanged along both arms of a diamond reaches the
+// join in the same home. Loop-carried updates still use parallel copies.
+fn align_loop_homes(Machine m, Graph g, Vec<Vec<int>> regs, int kept, Flow flow, Layout loops) {
+    let available = m.abi.available & ~m.abi.reserved();
+    for i in 0..kept {
+        available |= 1 << m.abi.preserved[i];
+    }
+    let names: Vec<int> = Vec::new();
+    for id in flow.order {
+        let h = loops.header[id];
+        if id == 0 ||
+           h < 0 ||
+           loops.irreducible[h] ||
+           loops.limit[h] == loops.position[h] + 1 ||
+           g.blocks[id].params.len() == 0 ||
+           regs[id].len() == 0 {
+            continue;
+        }
+        let best = -1;
+        for j in flow.starts[id]..flow.starts[id + 1] {
+            let pred = flow.predecessors[j];
+            if flow.rank[pred] < flow.rank[id] &&
+               (best < 0 || loops.depth[pred] > loops.depth[best]) {
+                best = pred;
+            }
+        }
+        if best < 0 {
+            continue;
+        }
+        if names.len() == 0 {
+            names = filled(FIRST_SLOT, -1);
+        }
+        match g.blocks[best].exit {
+            Exit::Jump(e) => align_edge(e, regs[best], regs[id], available, names),
+            Exit::Branch(_, yes, no) => {
+                let e = if yes.target == id {
+                    yes
+                } else {
+                    no
+                };
+                align_edge(e, regs[best], regs[id], available, names);
+            },
+            default => {},
+        }
+    }
+}

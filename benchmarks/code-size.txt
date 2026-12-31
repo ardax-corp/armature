@@ -1,115 +1,121 @@
-# target case bytes stack_accesses
-x86_64 add5 5 0
-aarch64 add5 8 0
-riscv64 add5 8 0
-x86_64 pressure 632 38
-aarch64 pressure 572 20
-riscv64 pressure 700 28
-x86_64 constants 316 0
-aarch64 constants 388 0
-riscv64 constants 484 0
-x86_64 diamonds 2180 0
-aarch64 diamonds 2308 0
-riscv64 diamonds 2052 0
-x86_64 nested 41 0
-aarch64 nested 40 0
-riscv64 nested 40 0
-x86_64 carried 894 96
-aarch64 carried 632 50
-riscv64 carried 680 66
-x86_64 arguments 34 0
-aarch64 arguments 48 2
-riscv64 arguments 48 2
-x86_64 calls 803 42
-aarch64 calls 1168 94
-riscv64 calls 1104 82
-x86_64 apply 29 2
-aarch64 apply 44 4
-riscv64 apply 48 4
-x86_64 series 60 0
-aarch64 series 40 0
-riscv64 series 60 0
-x86_64 checked 183 0
-aarch64 checked 164 0
-riscv64 checked 196 0
-x86_64 delay2 59 0
-aarch64 delay2 72 0
-riscv64 delay2 72 0
-x86_64 delay4 137 6
-aarch64 delay4 120 0
-riscv64 delay4 120 0
-x86_64 delay6 199 10
-aarch64 delay6 168 0
-riscv64 delay6 168 0
-x86_64 delay14 607 58
-aarch64 delay14 400 8
-riscv64 delay14 480 28
-x86_64 const8 108 0
-aarch64 const8 132 0
-riscv64 const8 164 0
-x86_64 const12 160 0
-aarch64 const12 196 0
-riscv64 const12 244 0
-x86_64 const20 264 0
-aarch64 const20 324 0
-riscv64 const20 404 0
-x86_64 call_loop 91 6
-aarch64 call_loop 100 8
-riscv64 call_loop 112 8
-x86_64 add5-ordered 5 0
-aarch64 add5-ordered 8 0
-riscv64 add5-ordered 8 0
-x86_64 pressure-ordered 632 38
-aarch64 pressure-ordered 572 20
-riscv64 pressure-ordered 700 28
-x86_64 constants-ordered 316 0
-aarch64 constants-ordered 388 0
-riscv64 constants-ordered 484 0
-x86_64 diamonds-ordered 2180 0
-aarch64 diamonds-ordered 2308 0
-riscv64 diamonds-ordered 2052 0
-x86_64 nested-ordered 41 0
-aarch64 nested-ordered 40 0
-riscv64 nested-ordered 40 0
-x86_64 carried-ordered 894 96
-aarch64 carried-ordered 632 50
-riscv64 carried-ordered 680 66
-x86_64 arguments-ordered 34 0
-aarch64 arguments-ordered 48 2
-riscv64 arguments-ordered 48 2
-x86_64 calls-ordered 803 42
-aarch64 calls-ordered 1168 94
-riscv64 calls-ordered 1104 82
-x86_64 apply-ordered 29 2
-aarch64 apply-ordered 44 4
-riscv64 apply-ordered 48 4
-x86_64 series-ordered 60 0
-aarch64 series-ordered 40 0
-riscv64 series-ordered 60 0
-x86_64 checked-ordered 151 0
-aarch64 checked-ordered 120 0
-riscv64 checked-ordered 152 0
-x86_64 delay2-ordered 59 0
-aarch64 delay2-ordered 72 0
-riscv64 delay2-ordered 72 0
-x86_64 delay4-ordered 137 6
-aarch64 delay4-ordered 120 0
-riscv64 delay4-ordered 120 0
-x86_64 delay6-ordered 199 10
-aarch64 delay6-ordered 168 0
-riscv64 delay6-ordered 168 0
-x86_64 delay14-ordered 607 58
-aarch64 delay14-ordered 400 8
-riscv64 delay14-ordered 480 28
-x86_64 const8-ordered 108 0
-aarch64 const8-ordered 132 0
-riscv64 const8-ordered 164 0
-x86_64 const12-ordered 160 0
-aarch64 const12-ordered 196 0
-riscv64 const12-ordered 244 0
-x86_64 const20-ordered 264 0
-aarch64 const20-ordered 324 0
-riscv64 const20-ordered 404 0
-x86_64 call_loop-ordered 91 6
-aarch64 call_loop-ordered 100 8
-riscv64 call_loop-ordered 112 8
+# target case bytes stack_accesses register_moves
+x86_64 add5 5 0 0
+aarch64 add5 8 0 0
+riscv64 add5 8 0 0
+x86_64 pressure 632 38 1
+aarch64 pressure 572 20 0
+riscv64 pressure 700 28 0
+x86_64 constants 316 0 1
+aarch64 constants 388 0 0
+riscv64 constants 484 0 0
+x86_64 diamonds 2180 0 193
+aarch64 diamonds 2308 0 192
+riscv64 diamonds 2052 0 192
+x86_64 nested 41 0 2
+aarch64 nested 40 0 0
+riscv64 nested 40 0 0
+x86_64 carried 894 96 21
+aarch64 carried 632 50 37
+riscv64 carried 680 66 33
+x86_64 arguments 34 0 2
+aarch64 arguments 48 2 2
+riscv64 arguments 48 2 2
+x86_64 calls 803 42 85
+aarch64 calls 1168 94 115
+riscv64 calls 1104 82 112
+x86_64 apply 29 2 2
+aarch64 apply 44 4 2
+riscv64 apply 48 4 3
+x86_64 series 40 0 1
+aarch64 series 40 0 0
+riscv64 series 40 0 2
+x86_64 checked 119 0 10
+aarch64 checked 120 0 7
+riscv64 checked 132 0 8
+x86_64 delay2 59 0 0
+aarch64 delay2 72 0 0
+riscv64 delay2 72 0 0
+x86_64 delay4 137 6 0
+aarch64 delay4 120 0 0
+riscv64 delay4 120 0 0
+x86_64 delay6 199 10 0
+aarch64 delay6 168 0 0
+riscv64 delay6 168 0 0
+x86_64 delay14 607 58 0
+aarch64 delay14 400 8 0
+riscv64 delay14 480 28 0
+x86_64 const8 108 0 1
+aarch64 const8 132 0 0
+riscv64 const8 164 0 0
+x86_64 const12 160 0 1
+aarch64 const12 196 0 0
+riscv64 const12 244 0 0
+x86_64 const20 264 0 1
+aarch64 const20 324 0 0
+riscv64 const20 404 0 0
+x86_64 call_loop 91 6 8
+aarch64 call_loop 100 8 7
+riscv64 call_loop 112 8 9
+x86_64 mixed 104 4 6
+aarch64 mixed 72 0 2
+riscv64 mixed 68 0 4
+x86_64 add5-ordered 5 0 0
+aarch64 add5-ordered 8 0 0
+riscv64 add5-ordered 8 0 0
+x86_64 pressure-ordered 632 38 1
+aarch64 pressure-ordered 572 20 0
+riscv64 pressure-ordered 700 28 0
+x86_64 constants-ordered 316 0 1
+aarch64 constants-ordered 388 0 0
+riscv64 constants-ordered 484 0 0
+x86_64 diamonds-ordered 2180 0 193
+aarch64 diamonds-ordered 2308 0 192
+riscv64 diamonds-ordered 2052 0 192
+x86_64 nested-ordered 41 0 2
+aarch64 nested-ordered 40 0 0
+riscv64 nested-ordered 40 0 0
+x86_64 carried-ordered 894 96 21
+aarch64 carried-ordered 632 50 37
+riscv64 carried-ordered 680 66 33
+x86_64 arguments-ordered 34 0 2
+aarch64 arguments-ordered 48 2 2
+riscv64 arguments-ordered 48 2 2
+x86_64 calls-ordered 803 42 85
+aarch64 calls-ordered 1168 94 115
+riscv64 calls-ordered 1104 82 112
+x86_64 apply-ordered 29 2 2
+aarch64 apply-ordered 44 4 2
+riscv64 apply-ordered 48 4 3
+x86_64 series-ordered 40 0 1
+aarch64 series-ordered 40 0 0
+riscv64 series-ordered 40 0 2
+x86_64 checked-ordered 125 0 10
+aarch64 checked-ordered 120 0 7
+riscv64 checked-ordered 132 0 8
+x86_64 delay2-ordered 59 0 0
+aarch64 delay2-ordered 72 0 0
+riscv64 delay2-ordered 72 0 0
+x86_64 delay4-ordered 137 6 0
+aarch64 delay4-ordered 120 0 0
+riscv64 delay4-ordered 120 0 0
+x86_64 delay6-ordered 199 10 0
+aarch64 delay6-ordered 168 0 0
+riscv64 delay6-ordered 168 0 0
+x86_64 delay14-ordered 607 58 0
+aarch64 delay14-ordered 400 8 0
+riscv64 delay14-ordered 480 28 0
+x86_64 const8-ordered 108 0 1
+aarch64 const8-ordered 132 0 0
+riscv64 const8-ordered 164 0 0
+x86_64 const12-ordered 160 0 1
+aarch64 const12-ordered 196 0 0
+riscv64 const12-ordered 244 0 0
+x86_64 const20-ordered 264 0 1
+aarch64 const20-ordered 324 0 0
+riscv64 const20-ordered 404 0 0
+x86_64 call_loop-ordered 91 6 8
+aarch64 call_loop-ordered 100 8 7
+riscv64 call_loop-ordered 112 8 9
+x86_64 mixed-ordered 104 4 6
+aarch64 mixed-ordered 72 0 2
+riscv64 mixed-ordered 68 0 4

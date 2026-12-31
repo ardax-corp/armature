@@ -1,3 +1,4 @@
+use leaf_cases::{mixed, optimize};
 use armature::ssa::scheduled_graph;
 use armature::ssa::number_graph;
 use armature::ssa::analyze;
@@ -418,6 +419,13 @@ fn main() {
         pressure(true, 12)
     } else if argv[2] == "const20" {
         pressure(true, 20)
+    } else if argv[2] == "mixed" {
+        match mixed() {
+            Ok(loop_graph) => optimize(loop_graph),
+            Err(_) => {
+                raise "mixed loop scheduling failed";
+            },
+        }
     } else if argv[2] == "series" {
         series()
     } else if argv[2] == "checked" {

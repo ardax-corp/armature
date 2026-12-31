@@ -1,64 +1,14 @@
-use armature::graph::Edge;
-use armature::graph::Exit;
-use armature::graph::Graph;
-use armature::graph::generate_graph;
-use armature::ir::Binary;
+use leaf_cases::mixed;
 use armature::ir::Error;
-use armature::ir::Node;
-use armature::ir::Width;
+use armature::graph::generate_graph;
 use armature::loops::reorder;
 use armature::pipeline::scalar_graphs;
-use armature::ssa::Builder;
-use armature::ssa::scheduled_graph;
 use armature::x64::SystemV;
 use clock::mono_nanos;
 use conv::parse_int;
 use env::args;
 use io::file::write_bytes;
 use io::sync::println;
-
-// Branchy loop from issue #35, also used for the pass measurements in #43.
-fn c(Builder b, int n) -> int {
-    return b.push(Node::Const(Width::I64, n));
-}
-
-fn op(Builder b, Binary o, int x, int y) -> int {
-    return b.push(Node::Apply(o, x, y));
-}
-
-/// while i < n { if (x & 1) == 0 { x = x + a * b } else { x = x ^ (c - d) }; s = s + x; i = i + 1 }
-fn mixed() -> Result<Graph, Error> {
-    let w = Width::I64;
-    let b = Builder::new([w, w, w, w, w, w]); // n x a b c d
-    let zero = c(b, 0);
-    b.end(Exit::Jump(new Edge(1, [zero, 1, zero])));
-    let i = b.begin([w, w, w]);
-    let x = i + 1;
-    let s = i + 2;
-    b.end(Exit::Branch(op(b, Binary::LtS, i, 0), new Edge(2, Vec::new()), new Edge(6, Vec::new())));
-    let _ = b.begin(Vec::new());
-    let bit = op(b, Binary::And, x, c(b, 1));
-    b.end(
-        Exit::Branch(
-            op(b, Binary::Eq, bit, c(b, 0)),
-            new Edge(3, Vec::new()),
-            new Edge(4, Vec::new()),
-        ),
-    );
-    let _ = b.begin(Vec::new());
-    let p = op(b, Binary::Add, x, op(b, Binary::Mul, 2, 3));
-    b.end(Exit::Jump(new Edge(5, [p])));
-    let _ = b.begin(Vec::new());
-    let q = op(b, Binary::Xor, x, op(b, Binary::Sub, 4, 5));
-    b.end(Exit::Jump(new Edge(5, [q])));
-    let y = b.begin([w]);
-    let t = op(b, Binary::Add, s, y);
-    let j = op(b, Binary::Add, i, c(b, 1));
-    b.end(Exit::Jump(new Edge(1, [j, y, t])));
-    let _ = b.begin(Vec::new());
-    b.end(Exit::Return(s));
-    return scheduled_graph(b.finish(w));
-}
 
 // Give each pass the output of its predecessors. Repeat only the selected
 // stage, keeping the input fixed. Every run saves the complete final body.

@@ -1,3 +1,5 @@
+use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::mismatch;
 use armature::overflow::candidate;
 use armature::ir::buffer_result;
 use armature::wide::has_wide;
@@ -622,29 +624,60 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
     return Ok(plan);
 }
 
-// Only repeated spills justify an extra function-wide save and restore.
-// Use one mapping throughout the graph, so an unchanged edge stays free
-// even at a loop boundary. Integer frames contain only spill slots.
-fn promote_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
+// Look for a real transfer before constructing loop data for a
+// register-only graph. A self edge cannot benefit from a permutation.
+fn needs_alignment(Graph g, Vec<Vec<int>> regs) -> bool {
+    for i in 0..g.blocks.len() {
+        match g.blocks[i].exit {
+            Exit::Jump(e) => {
+                if e.target != i && mismatch(e, regs[i], regs[e.target]) {
+                    return true;
+                }
+            },
+            Exit::Branch(_, a, b) => {
+                if (a.target != i && mismatch(a, regs[i], regs[a.target])) ||
+                   (b.target != i && mismatch(b, regs[i], regs[b.target])) {
+                    return true;
+                }
+            },
+            default => {},
+        }
+    }
+    return false;
+}
+
+fn plan_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
     let backward = false;
+    let multiple = false;
     for i in 0..g.blocks.len() {
         if plan.saves[i].len() != 0 {
             return Ok(());
         }
-        if !backward {
+        if !multiple {
             let (a, b) = successors(g.blocks[i].exit);
-            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
+            multiple = (a >= 0 && a < i) || (b >= 0 && b < i);
+            backward = backward || multiple || a == i || b == i;
         }
     }
     if !backward {
         return Ok(());
     }
-    let limit = capacity(target.abi, plan.frame);
-    if limit == 0 {
+    let limit = if plan.frame > 0 {
+        capacity(target.abi, plan.frame)
+    } else {
+        0
+    };
+    if limit == 0 && (!multiple || !needs_alignment(g, plan.regs)) {
         return Ok(());
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
+    if limit == 0 {
+        align_loop_homes(target, g, plan.regs, 0, flow, loops);
+        return Ok(());
+    }
+    // Use one spill mapping throughout the graph so an unchanged edge
+    // stays free even at a loop boundary. Integer frames contain only spills.
     let count = 0;
     for id in flow.order {
         if loops.depth[id] > 0 && plan.sizes[id] > 0 {
@@ -672,18 +705,21 @@ fn promote_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error>
             }
         }
     }
+    if multiple {
+        align_loop_homes(target, g, plan.regs, count, flow, loops);
+    }
     return Ok(());
 }
 
 fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {
     let plan = placements(source, g)?;
-    if target.abi.preserved.len() == 0 {
+    if !plan.live_calls {
+        if g.blocks.len() > 1 || plan.frame > 0 {
+            plan_leaf(plan, target, g)?;
+        }
         return Ok(plan);
     }
-    if !plan.live_calls {
-        if plan.frame > 0 {
-            promote_leaf(plan, target, g)?;
-        }
+    if target.abi.preserved.len() == 0 {
         return Ok(plan);
     }
     let scores: Vec<int> = Vec::new();

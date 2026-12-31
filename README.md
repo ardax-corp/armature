@@ -394,12 +394,14 @@ sizes. Repeat on an idle host before drawing conclusions from timing or
 RSS changes. For example, after saving the second run, use
 `diff -u /tmp/armature-before.txt /tmp/armature-after.txt`.
 
-The command builds a release executable and runs nineteen cases for each
+The command builds a release executable and runs twenty cases for each
 target. They cover a small add, 24 live computed values, 24 live constants,
 64 chained diamonds, nested loops, a loop carrying 32 values plus a counter,
 20 indirect calls, a single call with a live value and two versions of
 the same loop. `series` fixes the original wrapping graph for comparisons.
 `checked` imports the loop from optimized Coil MIR with overflow guards.
+`mixed` tracks register copies in a branching loop with five invariant
+arguments and three changing values.
 `call_loop` calls a function pointer once per iteration. Its static stack
 count includes entry and exit. The [execution tests](docs/differential.md)
 separately measure per-iteration stack traffic.
@@ -428,6 +430,7 @@ once, using the requested node budget divided by its node count.
 | `o_stack` | Static stack accesses in the ordered code |
 | `bytes` | Raw machine code size, excluding ELF metadata |
 | `stack` | Static instructions with an RSP or SP memory operand plus x86-64 PUSH and POP. Excludes address calculations and implicit call/return accesses |
+| `moves`, `o_moves` | Register-to-register MOV or MV instructions across the whole function in original and ordered layouts. Excludes memory transfers and immediate loads |
 | `RSS_KiB` | Highest Linux process peak RSS across samples, including runtime, inputs and saved assignments, excluding the build and disassembler |
 | `allocs` | Estimated host allocator calls per direct compilation with `--allocations`, otherwise `n/a` |
 
@@ -461,11 +464,12 @@ Run the same static checks as CI with the benchmark dependencies above.
 scripts/bench-graphs.sh --check --samples 1 --nodes 5000
 ```
 
-CI fails when code bytes or stack accesses exceed the
+CI fails when code bytes, stack accesses or register moves exceed the
 [checked-in limits](benchmarks/code-size.txt) for either layout on any target. Timing and
 RSS are informational. The add, delay2, diamonds, nested loops, both versions
-of the series loop and all four constant reductions must stay stack-free. The checker also disassembles a deliberate stack
-store on each architecture and verifies that the zero-access limit rejects it.
+of the series loop and all four constant reductions must stay stack-free. The checker also
+disassembles a stack store and a register copy on each architecture and
+verifies that the corresponding zero limits reject them.
 
 When accepting a change, inspect the disassembly and confirm the tradeoff.
 Use `scripts/bench-graphs.sh --record --samples 1 --nodes 5000` to replace

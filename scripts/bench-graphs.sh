@@ -8,24 +8,24 @@ if [[ ${1:-} == --instructions ]]; then
     shift
     command -v valgrind >/dev/null || { echo "Install Valgrind with Callgrind" >&2; exit 1; }
     "${COIL:-coil}" package --release --fold-calls off --allow-write \
-        --root src --root "$stdlib" benchmarks/stages.coil -o target/bench-stages
+        --root src --root testing --root "$stdlib" benchmarks/stages.coil -o target/bench-stages
     exec python3 benchmarks/stages.py "$@"
 fi
 build=(--release --fold-calls off --allow-read --allow-write
-    --root src --root adapters --root "$stdlib" benchmarks/graphs.coil)
+    --root src --root adapters --root testing --root "$stdlib" benchmarks/graphs.coil)
 if [[ " $* " == *" --allocations "* ]]; then
     if [[ $(uname -s) != Linux ]]; then
         echo "--allocations requires Linux and a linker supporting --wrap" >&2
         exit 1
     fi
-    coil package "${build[@]}" --emit obj -o target/count-graphs.o
+    "${COIL:-coil}" package "${build[@]}" --emit obj -o target/count-graphs.o
     link=(target/count-graphs.o -Wl,--gc-sections -ldl -lgcc_s -lutil -lrt -lpthread -lm -lc)
     cc "${link[@]}" -o target/bench-graphs
     cc -std=c11 -O2 -Wall -Wextra -Werror benchmarks/allocations.c \
         -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc "${link[@]}" -o target/count-graphs
 else
-    coil package "${build[@]}" -o target/bench-graphs
+    "${COIL:-coil}" package "${build[@]}" -o target/bench-graphs
 fi
-coil dissect --fold-calls off --root "$stdlib" --fn series adapters/fixtures/integer.coil > target/bench-series.mir
-coil targets | sed -n "1p"
+"${COIL:-coil}" dissect --fold-calls off --root "$stdlib" --fn series adapters/fixtures/integer.coil > target/bench-series.mir
+"${COIL:-coil}" targets | sed -n "1p"
 python3 benchmarks/report.py "$@"

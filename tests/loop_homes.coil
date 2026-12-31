@@ -1,0 +1,162 @@
+use armature::graph::verify_graph;
+use armature::ir::FloatOp;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::scalar_graph::plan_blocks;
+use armature::scalar_graph::preserve_loop_inputs;
+use armature::x64::float_target as x86;
+use armature::a64::float_target as arm;
+use armature::rv64::float_target as rv;
+use armature::branches::LocalAllocator;
+use armature::branches::Placements;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::Layout;
+use armature::loops::apply_order;
+use armature::loops::layout;
+use armature::stack::FIRST_SLOT;
+use leaf_cases::{mixed, optimize};
+use symbolic::check_case;
+use tests::assert;
+
+// Follow a single argument by its value ID, independently of allocation.
+// The issue graph forwards each invariant exactly once per internal edge,
+// but its parameter number changes across blocks. Include the backedge
+// and both incoming edges of the join, even after changing layout.
+fn check_forwarding(Graph g, Placements plan, Layout loops, int input) {
+    let ids = filled(g.blocks.len(), -1);
+    ids[0] = input;
+    let internal = 0;
+    for src in loops.order {
+        let edges: Vec<Edge> = match g.blocks[src].exit {
+            Exit::Jump(edge) => [edge],
+            Exit::Branch(_, yes, no) => [yes, no],
+            default => Vec::new(),
+        };
+        for edge in edges {
+            let dst = edge.target;
+            if loops.depth[dst] == 0 {
+                continue;
+            }
+            assert!(ids[src] >= 0);
+            let next = -1;
+            for i in 0..edge.args.len() {
+                if edge.args[i] == ids[src] {
+                    assert!(next == -1);
+                    next = i;
+                }
+            }
+            assert!(next >= 0 && (ids[dst] == -1 || ids[dst] == next));
+            ids[dst] = next;
+            if loops.depth[src] > 0 {
+                let reg = plan.regs[src][ids[src]];
+                assert!(reg >= 0 && reg < FIRST_SLOT);
+                assert!(
+                    plan.regs[dst][next] == reg,
+                    "entry argument " + input.show() + " moved on edge " + src.show() + " -> " +
+                    dst.show(),
+                );
+                internal += 1;
+            }
+        }
+    }
+    assert!(internal == 6);
+}
+
+test("issue 35 keeps all five invariant arguments in place on every internal edge") {
+    let original = optimize(mixed()?);
+    // Keep the entry, reverse the remaining physical block order. This
+    // permutation is its own inverse and puts the latch before the header.
+    let order: Vec<int> = [0, 6, 5, 4, 3, 2, 1];
+    assert!(original.blocks.len() == order.len());
+    let reversed = apply_order(original, order, order);
+    for g in [original, reversed] {
+        let loops = layout(analyze_flow(g.blocks)?);
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let m = native_machine(cpu);
+            let plan = plan_for(new LocalAllocator(m), m, g)?;
+            assert!(plan.frame == 0);
+            // n, a, b, c, d. Input 1 is the changing accumulator x.
+            for input in [0, 2, 3, 4, 5] {
+                check_forwarding(g, plan, loops, input)?;
+            }
+            assert!(check_case(cpu, g).is_ok());
+        }
+    }
+}
+
+test("a duplicated entry argument can diverge while two carried values swap") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3, 3]));
+    let head = Block::new([w, w, w, w, w]); // count, x, y, delta, total
+    let zero = head.push(Node::Const(w, 0));
+    let more = head.push(Node::Apply(Binary::GtS, 0, zero));
+    head.exit = Exit::Branch(more, new Edge(2, [2, 3, 0, 4, 1]), new Edge(3, [1, 2, 4]));
+    let body = Block::new([w, w, w, w, w]); // y, delta, count, total, x
+    let one = body.push(Node::Const(w, 1));
+    let n = body.push(Node::Apply(Binary::Sub, 2, one));
+    let sum = body.push(Node::Apply(Binary::Add, 3, 1));
+    body.exit = Exit::Jump(new Edge(1, [n, 0, 4, 1, sum]));
+    let done = Block::new([w, w, w]);
+    let diff = done.push(Node::Apply(Binary::Sub, 0, 1));
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, diff, 2)));
+    let g = new Graph([entry, head, body, done], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        assert!(plan.regs[1][1] != plan.regs[1][2]);
+        assert!(plan.regs[1][3] != plan.regs[1][4]);
+        assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+test("integer homes align in a mixed loop without extra saves or changes to the floating bank") {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, w, d]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2]));
+    let h = Block::new([w, w, d]);
+    let zero = h.push(Node::Const(w, 0));
+    let more = h.push(Node::Apply(Binary::GtS, 0, zero));
+    h.exit = Exit::Branch(more, new Edge(2, [1, 0, 2]), new Edge(3, [1, 2]));
+    let b = Block::new([w, w, d]);
+    let one = b.push(Node::Const(w, 1));
+    let left = b.push(Node::Apply(Binary::Sub, 1, one));
+    let sum = b.push(Node::Apply(Binary::Add, 0, one));
+    let twice = b.push(Node::Float(FloatOp::Add, 2, 2));
+    b.exit = Exit::Jump(new Edge(1, [left, sum, twice]));
+    let done = Block::new([w, d]);
+    let integer = done.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), 1));
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, 0, integer)));
+    let g = new Graph([entry, h, b, done], w);
+
+    let widths = verify_graph(g)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        m.abi.preserved = Vec::new();
+        let t = match cpu {
+            Native::SystemV64 => x86(m),
+            Native::Aapcs64 => arm(m),
+            Native::Lp64d => rv(m),
+        };
+
+        let sig = t.abi.classify(entry.params, w)?;
+        let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
+        let fp = plans[2].regs;
+        let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+        assert!(kept == 0 && frame == 0 && plans[2].regs == fp);
+        assert!(plans[1].gp[0] == plans[2].gp[1]);
+        assert!(plans[1].gp[1] == plans[2].gp[0]);
+    }
+}

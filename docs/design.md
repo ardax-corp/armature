@@ -633,9 +633,9 @@ install Python Capstone 5.0.6 and run
 
 The mixed scalar allocator uses the [callee-saved register ranking](#callee-saved-registers)
 for integer values live across calls inside loops. It checks for a
-backward edge before analyzing loops. This analysis runs only when a call
-needs an integer save or a leaf graph has integer spills. Only reachable
-loops contribute scores. Targets with custom frame setup must opt in through the
+backward edge before analyzing loops. This analysis runs when a call
+needs an integer save or a leaf graph has integer spills or potential
+register copies between loop blocks. Only reachable loops contribute scores. Targets with custom frame setup must opt in through the
 [save callback](targets.md#floating-point-encoders). The choice happens
 during allocation in both optimization modes.
 
@@ -1074,8 +1074,10 @@ helper value escapes or when a debugger needs to watch the predicate.
 | AArch64 | 200 | 164 | 120 |
 | RV64 | 216 | 196 | 152 |
 
-All three still use zero stack accesses. The
-[size limits](../benchmarks/code-size.txt) track both layouts separately.
+These measurements isolate overflow fusion before register alignment.
+With loop registers aligned, the same unscheduled check uses 119 bytes on
+x86-64, 120 on AArch64 and 132 on RV64. All three still use zero stack
+accesses. The [size limits](../benchmarks/code-size.txt) track both layouts separately.
 
 On x86-64, a jump to an already emitted block can use a two-byte
 instruction when the displacement from its end fits in a signed byte.
@@ -1173,7 +1175,7 @@ one save mask per call through emission. In exchange, the emitter can
 reserve exactly the largest aligned spill frame once, reuse the plan if
 a branch needs a longer encoding and target successor homes directly.
 
-The allocator prefers registers from an incoming edge of the immediately
+The initial allocation prefers registers from an incoming edge of the immediately
 preceding block. A dedicated result register stays available for local
 definitions where possible. Without this preference, extending a value
 in RAX across a checked multiply introduced four stack accesses. Blocks
@@ -1185,7 +1187,40 @@ order and every register is available, reuse that list. Check the physical
 locations because the value IDs can be permuted. Otherwise build hints
 with space for at most one entry per physical integer register. A jump
 uses its edge arguments directly as liveness roots. A conditional reserves
-room for both outgoing lists and at most two comparison operands.
+room for both outgoing lists and up to two comparison operands, or the
+two inputs and wrapped result of a fused overflow test.
+
+### Register assignments across loop edges
+
+For [#35](https://github.com/ardax-corp/armature/issues/35), the final
+leaf graph plan aligns integer registers across blocks in natural loops.
+It visits reachable blocks in reverse postorder. At each join it prefers
+an already visited predecessor with the greatest loop depth. This gives
+both arms of a branch a common starting assignment even when one arm is
+far away in the emitted layout.
+
+An incoming register can supply at most one parameter. The allocator
+keeps unclaimed registers where possible and assigns the remaining
+values distinct free registers. It applies the same rename to all uses
+of each physical register in that block. Reusing the original live ranges
+avoids another allocation pass. It uses a scratch table of 32 register
+numbers across the graph. Only registers already available to the
+function can be selected, including registers saved during spill
+promotion. Neither the external entry nor the floating-point bank changes.
+When the mapping cannot fit, the original assignments stand. Parallel
+copies still handle conflicting join inputs and changing recurrences.
+
+The `mixed` benchmark forwards five invariant arguments through a loop
+with a branch and a join. None of these arguments changes register on
+any of the six internal edges, including the back edge. The static
+counts below cover the entire function and include copies needed for
+two-address arithmetic.
+
+| Target | Bytes before → after | Register moves before → after |
+| --- | ---: | ---: |
+| x86-64 | 259 → 104 | 55 → 6 |
+| AArch64 | 208 → 72 | 36 → 2 |
+| RV64 | 200 → 68 | 36 → 4 |
 
 On a Linux x86-64 host with Coil a798e38, these changes reduced host
 allocator calls per compilation of 64 diamonds from 5,870 to 5,678 on

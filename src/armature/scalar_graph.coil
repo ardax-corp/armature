@@ -52,6 +52,8 @@ use armature::flow::analyze_flow;
 use armature::flow::successors;
 use armature::flow::filled;
 use armature::loops::layout;
+use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::mismatch;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
@@ -533,9 +535,36 @@ fn has_gp_spill(Vec<ScalarPlan> plans) -> bool {
     return false;
 }
 
-// Only analyze loops with a potential saving: repeated call saves, or
-// GP spills in a leaf. A backward edge alone need not form a loop.
-// Targets with their own prologue own their unwind rules as well.
+// A permutation cannot remove a self-edge move or a transfer between
+// registers and slots. Avoid building a separate GP table in those cases.
+fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
+    for i in 0..plans.len() {
+        let src = plans[i].gp;
+        if src.len() == 0 {
+            continue;
+        }
+        match g.blocks[i].exit {
+            Exit::Jump(e) => {
+                if e.target != i && mismatch(e, src, plans[e.target].gp) {
+                    return true;
+                }
+            },
+            Exit::Branch(_, yes, no) => {
+                if yes.target != i && mismatch(yes, src, plans[yes.target].gp) {
+                    return true;
+                }
+                if no.target != i && mismatch(no, src, plans[no.target].gp) {
+                    return true;
+                }
+            },
+            default => {},
+        }
+    }
+    return false;
+}
+
+// A target-specific prologue must describe any new callee saves, but
+// leaf register permutations need no change to the frame or unwind data.
 fn preserve_loop_inputs(
     Machine m,
     FloatTarget t,
@@ -544,12 +573,11 @@ fn preserve_loop_inputs(
     int frame,
     bool tracked,
 ) -> Result<int, Error> {
-    if (t.abi.setup.is_some() && !tracked) ||
-       m.abi.preserved.len() == 0 ||
-       frame >= m.abi.frame_limit {
-        return Ok(0);
-    }
+    let can_save = (t.abi.setup.is_none() || tracked) &&
+                   m.abi.preserved.len() != 0 &&
+                   frame < m.abi.frame_limit;
     let backward = false;
+    let across = false;
     let live = false;
     let leaf = true;
     for i in 0..plans.len() {
@@ -558,9 +586,13 @@ fn preserve_loop_inputs(
         if plans[i].gp_live.len() != 0 || plans[i].fp_live.len() != 0 {
             leaf = false;
         }
-        if !backward {
+        if !across {
             let (a, b) = successors(g.blocks[i].exit);
-            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
+            across = (a >= 0 && a < i) || (b >= 0 && b < i);
+            backward = backward || across || a == i || b == i;
+        }
+        if !leaf && !can_save {
+            return Ok(0);
         }
         if !live {
             for mask in plans[i].gp_live {
@@ -574,27 +606,45 @@ fn preserve_loop_inputs(
             break;
         }
     }
-    if !backward || (!live && (!leaf || frame == 0 || !has_gp_spill(plans))) {
+    if !backward || (!leaf && !live) {
+        return Ok(0);
+    }
+    let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
+    if leaf && !promote && (!across || !has_gp_moves(g, plans)) {
         return Ok(0);
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
     if leaf {
         let kept = 0;
-        for id in flow.order {
-            if loops.depth[id] == 0 || plans[id].frame == 0 {
-                continue;
-            }
-            kept = promote_loop(m.abi, plans[id].gp, frame, kept);
-            if kept > 0 {
-                // The GP slots follow the FP slots in one namespace.
-                // Preserve FP offsets and trim the unused end of the GP bank.
-                let bytes = spill_bytes(plans[id].gp);
-                let fp_bytes = spill_bytes(plans[id].regs);
-                if fp_bytes > bytes {
-                    bytes = fp_bytes;
+        if promote {
+            for id in flow.order {
+                if loops.depth[id] == 0 || plans[id].frame == 0 {
+                    continue;
                 }
-                plans[id].frame = m.abi.aligned(bytes);
+                kept = promote_loop(m.abi, plans[id].gp, frame, kept);
+                if kept > 0 {
+                    // The GP slots follow the FP slots in one namespace.
+                    // Preserve FP offsets and trim the unused end of the GP bank.
+                    let bytes = spill_bytes(plans[id].gp);
+                    let fp_bytes = spill_bytes(plans[id].regs);
+                    if fp_bytes > bytes {
+                        bytes = fp_bytes;
+                    }
+                    plans[id].frame = m.abi.aligned(bytes);
+                }
+            }
+        }
+        // Promotion can create or eliminate moves. Run the check once,
+        // on the final GP homes, before debug plans and pair encoding.
+        if across && (!promote || has_gp_moves(g, plans)) {
+            let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
+            for plan in plans {
+                rows.push(plan.gp);
+            }
+            align_loop_homes(m, g, rows, kept, flow, loops);
+            for i in 0..plans.len() {
+                plans[i].gp = rows[i];
             }
         }
         return Ok(kept);
