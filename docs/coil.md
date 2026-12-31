@@ -1247,7 +1247,8 @@ must agree on the dispatcher and signature.
 Functions accepting a callback must return one scalar. Dispatcher
 results and explicit arguments may use `i64`, `bool` or
 `f64`. Tokens can come from parameters or [named function values](#choose-a-function-in-the-direct-producer).
-Returning a token, constructing a closure with captures, passing dictionaries
+For [scalar captures](#borrow-scalar-captures-directly), the token is a
+borrowed environment address. Returning a token, passing dictionaries
 or combining these bindings with managed ownership hooks is unsupported.
 See [archive callback dispatch](#dispatch-function-parameters) for
 separately compiled consumers and providers.
@@ -1310,6 +1311,61 @@ with no partially applied arguments are supported. For counted MIR the
 producer checks the private root saves, clears, releases and exception
 cleanup before removing them. Each save and its matching clear must
 occur in one block. Custom cleanup is unsupported.
+
+### Borrow scalar captures directly
+
+With `--typed --allow-memory`, the in-process host can store a lambda’s
+captures in its creator’s stack frame. It emits the dispatcher in the
+same object. The dispatcher reads the saved values and calls the lambda
+with the captures followed by its ordinary arguments. The resulting
+object needs neither an allocator nor a C dispatcher for these calls.
+
+In the [capture example](../adapters/fixtures/captures.coil), `captured`
+saves an integer, a double and a Boolean. `apply_twice` borrows the
+environment for both calls. After [building the host](#build-and-try-the-rust-host),
+run on x86-64 Linux.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/captures.coil \
+    captured x86_64 --typed --allow-memory --optimize --debug-lines --unwind-tables \
+    --capture-in captured invoke_capture i64,i64,i64 \
+    --callback apply_twice 0 invoke_capture i64,i64,i64 >target/direct-captures.o
+cc -std=c11 -O2 -DCAPTURES_MAIN tests/captures.c target/direct-captures.o -o target/run-captures
+target/run-captures
+```
+
+The first three lines are `318`, `259` and `206`. The dispatcher type
+starts with the result, then the I64 environment address, then the
+ordinary argument types. Use the same symbol and signature at every
+callback binding that invokes the environment.
+
+| Option before the dispatcher name and type | Targets |
+| --- | --- |
+| `--capture-in FUNCTION` | The single distinct captured lambda constructed by the named function |
+| `--capture-all-in FUNCTION` | All captured lambdas constructed by that function, in MIR order |
+| `--capture LABEL` | A numeric label, a comma-separated list of labels or an `@NAME` from the selected group |
+
+Multiple targets can share a dispatcher even if their captured types
+differ. For [two lambdas](../adapters/fixtures/two_captures.coil), use
+`--capture-all-in two invoke_two i64,i64,i64` and
+`--callback apply 0 invoke_two i64,i64,i64` with root `two`.
+The dispatcher checks an eight-byte tag before reading any fields and
+traps on unknown tags. Single-target environments omit the tag.
+Each environment holds 1–16 scalar fields (`i64`, `bool` or `f64`) at
+eight-byte intervals. Tags and layouts are private to the object.
+
+Keep the environment alive for the entire call. Use only a matching
+environment with its dispatcher. An integer handle from `--function`
+cannot share that dispatcher. Captured references, partial application,
+escaping environments and custom cleanup are unsupported. The host
+checks the compiler's root bookkeeping before removing it.
+
+In a [loop](../adapters/fixtures/iteration.coil), a construction outside
+the entry block can reuse one stack slot when all uses finish in that
+block. For root `repeated`, use `--capture-in repeated invoke_i i64,i64,i64`
+and `--callback visit 0 invoke_i i64,i64,i64`. A closure carried into the
+next iteration needs separate storage and is rejected by this path.
 
 ### Return pairs directly
 

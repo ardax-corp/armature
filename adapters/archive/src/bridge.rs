@@ -114,8 +114,15 @@ impl Backend {
             return Err("expected a separate trap reporter symbol".into());
         }
         let group = crate::typed::Group::encode(bodies, debug.is_some(), report, imports, arch, optimize)?;
-        if report || !group.imports.is_empty() {
+        if report || !group.imports.is_empty() || !group.generated.is_empty() {
             let mut list = names.into_bytes();
+            for name in &group.generated {
+                if name == handler || bodies.iter().any(|b| b.name == *name) || group.imports.contains(name) {
+                    return Err(format!("symbol conflicts with generated dispatcher {name}"));
+                }
+                list.push(b',');
+                list.extend(name.as_bytes());
+            }
             if report {
                 list.push(b',');
                 list.extend(handler.as_bytes());
@@ -136,7 +143,7 @@ impl Backend {
         // after the encoder has assigned absolute instruction positions.
         let handle = if let Some(debug) = debug {
             let mut rows = Vec::new();
-            crate::locations::write_mapped(&mut rows, bodies, debug, true, |id, dest| {
+            crate::locations::write_mapped(&mut rows, bodies, debug, true, &group.dispatch_sites, |id, dest| {
                 let key = (id, dest);
                 let site = group.sites.get(&key).copied()
                     .ok_or_else(|| format!("missing source origin for {id}:{dest}"))?;

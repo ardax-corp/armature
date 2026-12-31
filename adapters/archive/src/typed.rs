@@ -12,6 +12,10 @@ use std::collections::{BTreeSet, HashMap};
 mod callbacks;
 #[path = "named.rs"]
 mod named;
+#[path = "environments.rs"]
+mod environments;
+#[path = "local_capture.rs"]
+mod local_capture;
 #[path = "switches.rs"]
 mod switches;
 
@@ -295,6 +299,7 @@ pub struct Imports {
     pub bindings: Bindings,
     pub callbacks: callbacks::Bindings,
     functions: named::Functions,
+    pub captures: bool,
     pub memory: bool,
     pub atomic_runtime: bool,
     pub balance_switches: bool,
@@ -319,7 +324,23 @@ impl Imports {
         self.functions.add(target, handle, dispatcher)
     }
 
+    pub fn capture(&mut self, flag: &str, target: &str, symbol: &str, signature: &str)
+        -> Result<(), String>
+    {
+        let dispatcher = self.callbacks.dispatcher(symbol, signature)?;
+        self.captures = true;
+        match flag {
+            "--capture-all-in" => self.functions.add_all(target, dispatcher),
+            "--capture-in" => self.functions.add_capture(target, true, dispatcher),
+            "--capture" => self.functions.add_capture(target, false, dispatcher),
+            _ => Err("unknown capture option".into()),
+        }
+    }
+
     pub fn check_options(&self, optimize: bool) -> Result<(), String> {
+        if self.captures && !self.memory {
+            return Err("--capture requires --allow-memory".into());
+        }
         if !self.callbacks.is_empty() && self.managed() {
             return Err("--callback cannot be combined with managed handle hooks".into());
         }
@@ -363,6 +384,7 @@ impl Imports {
 struct Calls<'a> {
     callbacks: Option<callbacks::Plan>,
     named: named::Plan,
+    dispatchers: environments::Dispatchers,
     switches: bool,
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
@@ -483,6 +505,9 @@ impl OwnedRead {
 }
 
 pub struct Group {
+    pub generated: Vec<String>,
+    // Generated definition, original lambda body and absolute CALL word.
+    pub dispatch_sites: Vec<(usize, usize, i64)>,
     pub imports: Vec<String>,
     pub words: Vec<i64>,
     pub sites: HashMap<(usize, ValueId), i64>,
@@ -515,7 +540,7 @@ impl Group {
     ) -> Result<Self, String> {
         imports.check_options(optimize)?;
         let mut group = Self {
-            imports: Vec::new(),
+            generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
             sites: HashMap::new(),
             extra_sites: HashMap::new(),
@@ -568,9 +593,17 @@ impl Group {
                 }
             }
         }
+        let mut named = named::Plan::default();
+        let mut dispatchers = environments::Dispatchers::default();
+        let mut callbacks = if imports.callbacks.is_empty() { None } else {
+            named = imports.functions.plan(bodies, &imports.callbacks)?;
+            let plan = imports.callbacks.plan(bodies, &labels, &named)?;
+            dispatchers = environments::Dispatchers::declare(&mut group, &imports.callbacks, &named)?;
+            Some(plan)
+        };
         let reporter = if report {
             group.words.extend([3, 2, 3, 3]); // I64 (I64 reason, I64 site)
-            bodies.len() as i64
+            group.words[5]
         } else {
             -1
         };
@@ -601,13 +634,11 @@ impl Group {
                 }
             }
         }
-        let mut named = named::Plan::default();
-        let callbacks = if imports.callbacks.is_empty() { None } else {
-            named = imports.functions.plan(bodies, &imports.callbacks)?;
-            Some(imports.callbacks.plan(bodies, &labels, &mut group, &named)?)
-        };
+        if let Some(plan) = &mut callbacks {
+            dispatchers.bind(&mut group, &imports.callbacks, plan)?;
+        }
         let calls = Calls {
-            labels, reporter, math, atomics, callbacks, named,
+            labels, reporter, math, atomics, callbacks, named, dispatchers,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
@@ -628,6 +659,7 @@ impl Group {
                 .map_err(|e| format!("{}: {e}", body.name))?;
             group.words[3] |= features;
         }
+        calls.dispatchers.emit(&mut group, &imports.callbacks, &calls.named, lines)?;
         // Keep groups readable by the earliest compatible reader.
         if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
         if group.words[3] & FEATURE_SWITCH != 0 {
@@ -867,9 +899,15 @@ impl Group {
                 let ty = local(dest)?;
                 match inst {
                     Inst::Phi { .. } => continue,
-                    Inst::Alloc { kind: MirAllocKind::Fn { .. }, .. } => {
-                        let token = calls.named.handle(index, dest).ok_or("unbound function target")?;
+                    Inst::Alloc { kind: MirAllocKind::Fn { .. }, elems, .. } => {
                         if lines { self.sites.insert((index, dest), 0); }
+                        if let Some(capture) = calls.named.capture(index, dest) {
+                            let tag = calls.dispatchers.tags[capture];
+                            let slot = environments::snapshot(out, &mut next, tag, elems, id)?;
+                            ids.insert(dest, slot);
+                            continue;
+                        }
+                        let token = calls.named.handle(index, dest).ok_or("unbound function target")?;
                         out.extend([CONST, 3, token]);
                     }
                     Inst::ClearWord { value, .. } if f.ty(dest) == Ty::Bool
@@ -1240,10 +1278,10 @@ mod tests {
 
     fn encode_with(f: &MirFunc, labels: HashMap<u32, Callee>) -> Result<Vec<i64>, String> {
         f.verify()?;
-        let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
+        let mut group = Group { generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             memory: crate::raw::Access::Disabled,
-            callbacks: None, named: named::Plan::default(),
+            callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
             switches: false,
             labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,

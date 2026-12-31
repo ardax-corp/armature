@@ -1,33 +1,60 @@
-//! Capture-free function values can be represented by an embedding-defined
-//! token. Only erase the compiler's private, balanced root bookkeeping.
+//! Function values are embedding-defined tokens or borrowed stack environments.
+//! Only erase the compiler's private, balanced root bookkeeping.
 use super::{callbacks, Cast, Inst, MirAllocKind, MirConst, MirFunc, NativeBody, Ty, ValueId};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
-struct Token {
-    handle: i64,
-    dispatcher: usize,
+enum Binding {
+    Token(i64),
+    Capture,
+    InParent { all: bool },
 }
 
 #[derive(Default)]
 pub(super) struct Functions {
-    entries: Vec<(String, Token)>,
+    entries: Vec<(String, usize, Binding)>,
     handles: HashSet<(usize, i64)>,
+}
+
+pub(super) struct Capture {
+    pub(super) dispatcher: usize,
+    pub(super) target: usize,
+    pub(super) fields: Vec<Ty>,
+}
+
+#[derive(Clone, Copy)]
+enum Root {
+    Token { dispatcher: usize, handle: i64 },
+    Environment(usize),
 }
 
 #[derive(Default)]
 pub(super) struct Plan {
-    roots: HashMap<(usize, ValueId), Token>,
+    pub(super) captures: Vec<Capture>,
+    roots: HashMap<(usize, ValueId), Root>,
     skipped: HashMap<usize, HashSet<ValueId>>,
 }
 
 impl Plan {
     pub(super) fn dispatcher(&self, body: usize, v: ValueId) -> Option<usize> {
-        self.roots.get(&(body, v)).map(|t| t.dispatcher)
+        Some(match *self.roots.get(&(body, v))? {
+            Root::Token { dispatcher, .. } => dispatcher,
+            Root::Environment(id) => self.captures[id].dispatcher,
+        })
     }
 
     pub(super) fn handle(&self, body: usize, v: ValueId) -> Option<i64> {
-        self.roots.get(&(body, v)).map(|t| t.handle)
+        match *self.roots.get(&(body, v))? {
+            Root::Token { handle, .. } => Some(handle),
+            _ => None,
+        }
+    }
+
+    pub(super) fn capture(&self, body: usize, v: ValueId) -> Option<usize> {
+        match *self.roots.get(&(body, v))? {
+            Root::Environment(id) => Some(id),
+            _ => None,
+        }
     }
 
     pub(super) fn skip(&self, body: usize, v: ValueId) -> bool {
@@ -45,7 +72,35 @@ impl Functions {
         if !self.handles.insert((dispatcher, handle)) {
             return Err("duplicate function handle in dispatcher".into());
         }
-        self.entries.push((target.into(), Token { handle, dispatcher }));
+        self.entries.push((target.into(), dispatcher, Binding::Token(handle)));
+        Ok(())
+    }
+
+    pub(super) fn add_capture(&mut self, target: &str, by_parent: bool, dispatcher: usize)
+        -> Result<(), String>
+    {
+        if by_parent { return self.add_parent(target, dispatcher, false); }
+        if let Some(name) = target.strip_prefix('@') {
+            if name.is_empty() { return Err("unknown capture target @".into()); }
+            self.entries.push((target.into(), dispatcher, Binding::Capture));
+        } else {
+            if target.split(',').any(|s| s.parse::<u32>().is_err()) {
+                return Err(format!("unknown capture target {target}"));
+            }
+            self.entries.extend(target.split(',').map(|s| (s.into(), dispatcher, Binding::Capture)));
+        }
+        Ok(())
+    }
+
+    pub(super) fn add_all(&mut self, parent: &str, dispatcher: usize) -> Result<(), String> {
+        self.add_parent(parent, dispatcher, true)
+    }
+
+    fn add_parent(&mut self, parent: &str, dispatcher: usize, all: bool) -> Result<(), String> {
+        if parent.is_empty() || parent.starts_with("--") {
+            return Err("invalid capture parent".into());
+        }
+        self.entries.push((parent.into(), dispatcher, Binding::InParent { all }));
         Ok(())
     }
 
@@ -57,42 +112,116 @@ impl Functions {
         if !self.entries.is_empty() {
             let mut names = HashMap::new();
             let mut labels = HashMap::new();
-            for body in bodies {
+            for (i, body) in bodies.iter().enumerate() {
+                names.entry(&*body.name).and_modify(|v| *v = None).or_insert(Some(i));
                 if let Some(label) = body.entry {
-                    names.entry(&*body.name).and_modify(|v| *v = None).or_insert(Some(label.0));
-                    labels.insert(label.0, &body.mir);
+                    if labels.insert(label.0, i).is_some() {
+                        return Err(format!("ambiguous function target {}", label.0));
+                    }
                 }
             }
-            for (name, token) in &self.entries {
-                let label = match name.strip_prefix('@') {
-                    Some(key) => names.get(key).copied().flatten(),
-                    None => name.parse().ok(),
-                }.ok_or_else(|| format!("unknown function target {name}"))?;
-                let f = labels.get(&label).ok_or_else(|| format!("unknown function target {name}"))?;
-                if targets.insert(label, (*token, f.params.len(), false)).is_some() {
-                    return Err(format!("duplicate function target {name}"));
+            let mut environments = HashMap::new();
+            for (name, dispatcher, binding) in &self.entries {
+                let dispatcher = *dispatcher;
+                let captured = !matches!(binding, Binding::Token(_));
+                if dispatcher >= bindings.len() { return Err("unknown callback dispatcher".into()); }
+                if environments.insert(dispatcher, captured).is_some_and(|prev| prev != captured) {
+                    return Err("cannot mix function handles and captures in one dispatcher".into());
                 }
-                bindings.check_target(token.dispatcher, f)
-                    .map_err(|_| format!("function signature mismatch for {name}"))?;
+                let kind = if captured { "capture" } else { "function" };
+                let unknown = || format!("unknown {kind} target {name}");
+                let mut bind = |label| -> Result<(), String> {
+                    let &target = labels.get(&label).ok_or_else(unknown)?;
+                    if targets.contains_key(&label) {
+                        return Err(format!("duplicate function target {label}"));
+                    }
+                    let f = &bodies[target].mir;
+                    let arity = bindings.signature(dispatcher).2.len() - 1;
+                    let mismatch = || format!("{kind} signature mismatch for {name}");
+                    let count = f.params.len().checked_sub(arity).ok_or_else(mismatch)?;
+                    let root = match *binding {
+                        Binding::Token(handle) if count == 0 => Root::Token { dispatcher, handle },
+                        Binding::Token(_) => return Err(mismatch()),
+                        _ => {
+                            if !(1..=16).contains(&count) || f.params.len() > 256 {
+                                return Err(mismatch());
+                            }
+                            let fields: Vec<_> = f.params[..count].iter().map(|&v| f.ty(v)).collect();
+                            if fields.iter().any(|ty| !matches!(ty, Ty::I64 | Ty::F64 | Ty::Bool)) {
+                                return Err("expected scalar capture fields".into());
+                            }
+                            let id = plan.captures.len();
+                            plan.captures.push(Capture { dispatcher, target, fields });
+                            Root::Environment(id)
+                        }
+                    };
+                    bindings.check_target(dispatcher, f, count).map_err(|_| mismatch())?;
+                    targets.insert(label, (root, arity, false));
+                    Ok(())
+                };
+                if let Binding::InParent { all } = binding {
+                    let i = names.get(name.as_str()).copied().flatten().ok_or_else(unknown)?;
+                    let mut seen = HashSet::new();
+                    for op in bodies[i].mir.blocks.iter().flat_map(|b| &b.insts) {
+                        if let Inst::Alloc { kind: MirAllocKind::Fn { target, .. }, elems, .. } = op
+                            && !elems.is_empty() && seen.insert(target.0)
+                        {
+                            if !all && seen.len() > 1 {
+                                return Err(format!("expected one captured target in {name}"));
+                            }
+                            bind(target.0)?;
+                        }
+                    }
+                    if seen.is_empty() { return Err(format!("no captured targets in {name}")); }
+                } else {
+                    let label = match name.strip_prefix('@') {
+                        Some(key) => names.get(key).copied().flatten().and_then(|i| bodies[i].entry.map(|l| l.0)),
+                        None => name.parse().ok(),
+                    }.ok_or_else(unknown)?;
+                    bind(label)?;
+                }
             }
         }
         for (i, body) in bodies.iter().enumerate() {
             let f = &body.mir;
             let mut has_functions = false;
-            for op in f.blocks.iter().flat_map(|b| &b.insts) {
-                let Inst::Alloc { dest, kind: MirAllocKind::Fn { target, operand, mask }, elems, kinds } = op
-                    else { continue };
-                let (token, n, used) = targets.get_mut(&target.0)
-                    .ok_or_else(|| format!("unbound function target {}", target.0))?;
-                if f.ty(*dest) != Ty::HeapRef || *operand as usize != *n << 16
-                    || *mask != 0 || !elems.is_empty() || *kinds != 0
-                {
-                    return Err("expected a capture-free function with matching arity".into());
+            let mut has_environment = false;
+            let mut local = false;
+            for block in &f.blocks {
+                for op in &block.insts {
+                    let Inst::Alloc { dest, kind: MirAllocKind::Fn { target, operand, mask }, elems, kinds } = op
+                        else { continue };
+                    let (root, arity, used) = targets.get_mut(&target.0)
+                        .ok_or_else(|| format!("unbound function target {}", target.0))?;
+                    let fields = match *root {
+                        Root::Token { .. } => &[][..],
+                        Root::Environment(id) => {
+                            local |= block.id != f.entry;
+                            has_environment = true;
+                            plan.captures[id].fields.as_slice()
+                        }
+                    };
+                    // Each packed two-bit field must denote a scalar word.
+                    let packed = fields.iter().fold(0, |k, _| (k << 2) | 1);
+                    if f.ty(*dest) != Ty::HeapRef || *operand as usize != (*arity << 16) | fields.len()
+                        || *mask != 0 || elems.len() != fields.len() || *kinds != packed
+                        || elems.iter().zip(fields).any(|(&v, &ty)| f.ty(v) != ty)
+                    {
+                        return Err(if fields.is_empty() {
+                            "expected a capture-free function with matching arity"
+                        } else { "capture signature mismatch or malformed scalar layout" }.into());
+                    }
+                    *used = true;
+                    plan.roots.insert((i, *dest), *root);
+                    has_functions = true;
                 }
-                *used = true;
-                plan.roots.insert((i, *dest), *token);
-                has_functions = true;
             }
+            if has_environment && f.blocks.iter().filter_map(|b| b.term.as_ref())
+                .any(|t| t.successors().any(|dst| dst == f.entry))
+            {
+                return Err("stack captures require a single entry lifetime".into());
+            }
+            if local { super::local_capture::check(f)?; }
             if has_functions && (!f.homes.is_empty() || f.cleanup.is_some()) {
                 let skipped = cleanup(f)?;
                 plan.skipped.insert(i, skipped);
@@ -215,6 +344,128 @@ mod tests {
             };
             assert!(names.plan(&bodies, &bindings).is_err());
         }
+    }
+
+    fn captured(count: u32) -> [NativeBody; 2] {
+        let mut target = MirFunc::new("lambda");
+        target.ret_ty = Some(Ty::I64);
+        target.params = (0..count).map(ValueId).collect();
+        target.types = vec![Ty::I64; count as usize];
+        target.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(0)), hi: None, more: vec![],
+        });
+        let mut parent = MirFunc::new("outer");
+        parent.ret_ty = Some(Ty::I64);
+        parent.params = vec![ValueId(0)];
+        parent.types = vec![Ty::I64, Ty::HeapRef, Ty::I64];
+        parent.blocks[0].insts = vec![
+            Inst::Alloc {
+                dest: ValueId(1), kind: MirAllocKind::Fn { target: Label(42), operand: count, mask: 0 },
+                elems: vec![ValueId(0); count as usize],
+                kinds: (0..count).fold(0, |k, _| (k << 2) | 1),
+            },
+            Inst::CallIndirect { dest: ValueId(2), callee: ValueId(1), args: vec![], pair: None, dicts: 0 },
+        ];
+        parent.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(2)), hi: None, more: vec![],
+        });
+        [
+            NativeBody { name: "lambda".into(), entry: Some(Label(42)), mir: target },
+            NativeBody { name: "outer".into(), entry: Some(Label(43)), mir: parent },
+        ]
+    }
+
+    #[test]
+    fn captured_roots_require_scalar_layout_and_a_single_entry_lifetime() {
+        use super::super::BlockId;
+        let mut bindings = callbacks::Bindings::default();
+        let symbol = bindings.dispatcher("invoke", "i64,i64").unwrap();
+        let mut names = Functions::default();
+        names.add_capture("@lambda", false, symbol).unwrap();
+        for n in [0, 17] { assert!(names.plan(&captured(n), &bindings).is_err()); }
+        for n in [1, 16] {
+            let plan = names.plan(&captured(n), &bindings).unwrap();
+            assert_eq!(plan.handle(1, ValueId(1)), None);
+            assert_eq!(plan.capture(1, ValueId(1)), Some(0));
+            assert_eq!(plan.captures[0].fields, vec![Ty::I64; n as usize]);
+            assert_eq!(plan.captures[0].target, 0);
+        }
+        let mut bodies = captured(1);
+        for ty in [Ty::HeapRef, Ty::F64, Ty::Bool] {
+            bodies[0].mir.types[0] = ty;
+            assert!(names.plan(&bodies, &bindings).is_err());
+        }
+        bodies[0].mir.types[0] = Ty::I64;
+        for (operand, mask, kinds) in [(0, 0, 1), (65537, 0, 1), (1, 1, 1), (1, 0, 2), (1, 0, 0)] {
+            bodies[1].mir.blocks[0].insts[0] = Inst::Alloc {
+                dest: ValueId(1), kind: MirAllocKind::Fn { target: Label(42), operand, mask },
+                elems: vec![ValueId(0)], kinds,
+            };
+            assert!(names.plan(&bodies, &bindings).is_err());
+        }
+        let mut bodies = captured(1);
+        bodies[1].mir.blocks[0].term = Some(Terminator::Jump { dest: BlockId(0) });
+        assert!(names.plan(&bodies, &bindings).is_err());
+        let mut bodies = captured(1);
+        let mut later = bodies[1].mir.blocks[0].clone();
+        later.id = BlockId(1);
+        bodies[1].mir.blocks[0].insts.clear();
+        bodies[1].mir.blocks[0].term = Some(Terminator::Jump { dest: later.id });
+        bodies[1].mir.blocks.push(later);
+        assert!(names.plan(&bodies, &bindings).is_ok());
+    }
+
+    #[test]
+    fn captured_bindings_keep_declaration_order_and_disallow_token_aliases() {
+        let mut bindings = callbacks::Bindings::default();
+        let symbol = bindings.dispatcher("invoke", "i64,i64").unwrap();
+        let mut bodies = Vec::from(captured(1));
+        let [mut other, _] = captured(1);
+        other.name = "second".into();
+        other.entry = Some(Label(12));
+        bodies.push(other);
+        let f = &mut bodies[1].mir;
+        f.types.extend([Ty::HeapRef, Ty::HeapRef]);
+        for (v, label) in [(3, 42), (4, 12)] {
+            f.blocks[0].insts.push(Inst::Alloc {
+                dest: ValueId(v), kind: MirAllocKind::Fn { target: Label(label), operand: 1, mask: 0 },
+                elems: vec![ValueId(0)], kinds: 1,
+            });
+        }
+        let mut single = Functions::default();
+        single.add_capture("outer", true, symbol).unwrap();
+        assert!(single.plan(&bodies, &bindings).is_err());
+        let mut all = Functions::default();
+        all.add_all("outer", symbol).unwrap();
+        let plan = all.plan(&bodies, &bindings).unwrap();
+        assert_eq!(plan.captures.len(), 2);
+        assert_eq!(plan.capture(1, ValueId(1)), Some(0));
+        assert_eq!(plan.capture(1, ValueId(3)), Some(0));
+        assert_eq!(plan.capture(1, ValueId(4)), Some(1));
+        all.add_capture("@second", false, symbol).unwrap();
+        assert!(all.plan(&bodies, &bindings).is_err());
+        let mut reverse = Functions::default();
+        assert!(reverse.add_capture("12,,42", false, symbol).is_err());
+        reverse.add_capture("12,42", false, symbol).unwrap();
+        assert_eq!(reverse.plan(&bodies, &bindings).unwrap().capture(1, ValueId(4)), Some(0));
+        reverse.add("@outer", "1", symbol).unwrap();
+        assert!(reverse.plan(&bodies, &bindings).err().unwrap().contains("cannot mix"));
+    }
+
+    #[test]
+    fn stack_environments_reach_a_dispatch_site_but_never_escape() {
+        let mut bindings = callbacks::Bindings::default();
+        let symbol = bindings.dispatcher("invoke", "i64,i64").unwrap();
+        let mut names = Functions::default();
+        names.add_capture("outer", true, symbol).unwrap();
+        let mut bodies = captured(1);
+        let named = names.plan(&bodies, &bindings).unwrap();
+        let plan = bindings.plan(&bodies, &HashMap::new(), &named).unwrap();
+        assert_eq!(plan[&(1, ValueId(1))], symbol);
+        bodies[1].mir.blocks[0].term = Some(Terminator::Return {
+            lo: Some(ValueId(1)), hi: None, more: vec![],
+        });
+        assert!(bindings.plan(&bodies, &HashMap::new(), &named).unwrap_err().contains("escaped"));
     }
 
     #[test]

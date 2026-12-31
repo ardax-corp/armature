@@ -97,6 +97,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    bypasses format 35 for checked scalar arithmetic, optional math calls,
    [integer switches](docs/direct-switch.md),
    [borrowed callback parameters](docs/coil.md#dispatch-borrowed-function-parameters-directly),
+   [borrowed scalar closures](docs/coil.md#borrow-scalar-captures-directly),
    [callback choices and named function values](docs/coil.md#choose-a-function-in-the-direct-producer),
    [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern),

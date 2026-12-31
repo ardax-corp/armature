@@ -6,14 +6,15 @@ use std::io::Write;
 pub fn write(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
 ) -> Result<(), String> {
-    write_mapped(rows, selected, debug, false, |_, dest| Ok([dest.0 as i64]))
+    write_mapped(rows, selected, debug, false, &[], |_, dest| Ok([dest.0 as i64]))
 }
 
 pub fn write_mapped<I: IntoIterator<Item = i64>>(
     rows: &mut impl Write, selected: &[NativeBody], debug: &common::ProgramDebug,
-    checked: bool,
+    checked: bool, dispatch_sites: &[(usize, usize, i64)],
     key: impl Fn(usize, compiler::native_mir::ValueId) -> Result<I, String>,
 ) -> Result<(), String> {
+    let mut anchors = Vec::new();
     for (id, body) in selected.iter().enumerate() {
         let position = |loc| {
             let (_, outer) = debug.inline_frames(loc);
@@ -32,6 +33,7 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
         // Use the earliest known outer location as an entry anchor.
         let entry = mir.value_locs.values().chain(mir.op_locs.values())
             .chain(mir.term_locs.values()).filter_map(|loc| position(*loc)).min();
+        if !dispatch_sites.is_empty() { anchors.push(entry); }
         if let Some(first) = entry {
             record(-1, first)?;
         }
@@ -82,6 +84,13 @@ pub fn write_mapped<I: IntoIterator<Item = i64>>(
             if let Some(loc) = origin {
                 for target in key(id, dest)? { record(target, loc)?; }
             }
+        }
+    }
+    // A generated dispatcher has no source body. Attribute each outgoing
+    // call to the same entry anchor as its selected lambda.
+    for &(dispatcher, target, site) in dispatch_sites {
+        if let Some((path, line, col)) = anchors[target] {
+            writeln!(rows, "{dispatcher}\t{site}\t{line}\t{col}\t{path}").map_err(|e| e.to_string())?;
         }
     }
     Ok(())

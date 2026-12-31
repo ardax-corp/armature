@@ -1,6 +1,6 @@
 //! Scalar callbacks borrow opaque handles. Prove each handle's role on
 //! the original MIR before encoding any of them as ordinary I64 values.
-use super::{Callee, Group, Inst, MirFunc, NativeBody, Ty, ValueId, owning, scalar};
+use super::{Callee, Inst, MirFunc, NativeBody, Ty, ValueId, owning};
 use std::collections::{HashMap, HashSet};
 
 struct Dispatcher {
@@ -125,11 +125,20 @@ impl Bindings {
         Ok(id)
     }
 
-    pub(super) fn check_target(&self, id: usize, f: &MirFunc) -> Result<(), String> {
+    pub(super) fn len(&self) -> usize { self.dispatchers.len() }
+
+    pub(super) fn signature(&self, id: usize) -> (&str, Ty, &[Ty]) {
+        let sig = &self.dispatchers[id];
+        (&sig.name, sig.result, &sig.params)
+    }
+
+    // A closure target takes its captures as leading arguments, then the
+    // arguments of the dispatcher after the environment pointer.
+    pub(super) fn check_target(&self, id: usize, f: &MirFunc, fields: usize) -> Result<(), String> {
         let sig = self.dispatchers.get(id).ok_or("unknown callback dispatcher")?;
         if f.ret_ty != Some(sig.result) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty()
-            || f.params.len() + 1 != sig.params.len()
-            || f.params.iter().zip(&sig.params[1..]).any(|(&v, &ty)| f.ty(v) != ty)
+            || f.params.len() != fields + sig.params.len() - 1
+            || f.params[fields..].iter().zip(&sig.params[1..]).any(|(&v, &ty)| f.ty(v) != ty)
         {
             return Err(format!("{}: callback signature mismatch for {}", f.name, sig.name));
         }
@@ -137,7 +146,7 @@ impl Bindings {
     }
 
     pub(super) fn plan(
-        &self, bodies: &[NativeBody], labels: &HashMap<u32, Callee>, group: &mut Group,
+        &self, bodies: &[NativeBody], labels: &HashMap<u32, Callee>,
         named: &super::named::Plan,
     ) -> Result<Plan, String> {
         let mut params = HashMap::new();
@@ -258,16 +267,11 @@ impl Bindings {
                 resolve(&mut slots, &mut pending, src, id)?;
             }
         }
-        // Reuse the slot map for emission. Repeated invocations and relay
-        // declarations sharing a contract need just one import.
-        let first = (group.words[5] + group.words[6]) as usize;
+        // A dispatcher can be a generated definition or an external
+        // import. The encoder assigns its final call index after validation.
         for slot in params.values_mut() {
-            *slot = first + slots[*slot].resolved
+            *slot = slots[*slot].resolved
                 .ok_or("unbound callback parameter without a dispatch site")?;
-        }
-        for sig in &self.dispatchers {
-            let args = sig.params.iter().copied().map(scalar).collect::<Result<Vec<_>, _>>()?;
-            group.import(&sig.name, scalar(sig.result)?, &args)?;
         }
         Ok(params)
     }
@@ -276,7 +280,7 @@ impl Bindings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{CALL, Imports, Terminator};
+    use super::super::{CALL, Group, Imports, Terminator};
     use compiler::native_mir::Label;
 
     fn body(name: &str, label: u32, targets: &[u32], invoke: bool) -> NativeBody {
@@ -470,10 +474,7 @@ mod tests {
         bindings.add("choose", "1", "apply", "i64,i64,i64").unwrap();
         bindings.add("choose", "2", "apply", "i64,i64,i64").unwrap();
         let plan = |body: &NativeBody| {
-            let mut group = Group {
-                words: vec![0; 7], imports: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new(),
-            };
-            bindings.plan(std::slice::from_ref(body), &HashMap::new(), &mut group, &Default::default())
+            bindings.plan(std::slice::from_ref(body), &HashMap::new(), &Default::default())
         };
         assert_eq!(plan(&body).unwrap()[&(0, ValueId(4))], 0);
         if let Inst::Select { els, .. } = &mut body.mir.blocks[0].insts[0] {
