@@ -19,6 +19,9 @@ extern _Bool patch_arm(word *, word *, word, word) METHOD("patch_arm");
 extern word x86_rr(word *, word *, word, word, word, _Bool) METHOD("x86_rr");
 extern word *finish_buffer(word *, word *);
 
+// Code has a three-word header followed by branch_destination, pending,
+// relocations and bytes. The runtime callback receives a field index.
+enum { HEADER_WORDS = 3, BYTES_SLOT = 3, BYTES_WORD = HEADER_WORDS + BYTES_SLOT };
 static word stores, cause, retains;
 static word context[1], original, bytes[64], length, unique, attempts;
 static word stop_at, panics, last, previous;
@@ -40,10 +43,10 @@ word coil_native_len(word *array) {
     return length;
 }
 word coil_native_cow_field(word *ctx, word *object, word slot) {
-    if (ctx != context || slot != 2 || *ctx) __builtin_trap();
+    if (ctx != context || slot != BYTES_SLOT || *ctx) __builtin_trap();
     ++unique;
     if (stop_at == 0) *ctx = 1;
-    else object[5] = (word)bytes;
+    else object[BYTES_WORD] = (word)bytes;
     return (word)object;
 }
 word coil_native_array_push(word *ctx, word *array, word value) {
@@ -71,7 +74,7 @@ word panic(word *ctx, word reason, word site) {
 }
 
 int main(void) {
-    word code[] = {2, 0, 768, 0, 0, (word)&original};
+    word code[] = {2, 0, 4 << 8, (word)-1, 0, 0, (word)&original};
     stop_at = 99;
     emit(context, code, 0x1ff);
     put_word(context, code, -0x76543211L);
@@ -146,9 +149,9 @@ int main(void) {
     // leave the original field intact and retain nothing on a bailout.
     shared = copy;
     if (finish_buffer(context, code) != copy || retains != 2 || shares != 2 ||
-        code[5] != (word)bytes) return 14;
+        code[BYTES_WORD] != (word)bytes) return 14;
     shared = 0;
     if (finish_buffer(context, code) || retains != 2 || shares != 3 ||
-        panics != 7 || !*context || code[5] != (word)bytes) return 15;
+        panics != 7 || !*context || code[BYTES_WORD] != (word)bytes) return 15;
     return 0;
 }
