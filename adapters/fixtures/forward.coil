@@ -20,6 +20,33 @@ fn pick_result(Result<Token, Token> a, Result<Token, Token> b, bool first) -> Re
     return b;
 }
 
+#[inline(never)]
+fn relay_option(Option<Token> a, Option<Token> b, bool first) -> Option<Token> {
+    return pick_option(a, b, first);
+}
+
+#[inline(never)]
+fn relay_result(
+    Result<Token, Token> a,
+    Result<Token, Token> b,
+    bool first,
+) -> Result<Token, Token> {
+    return pick_result(a, b, first);
+}
+
+#[inline(never)]
+fn token_empty(Option<Token> item) -> bool {
+    if let None = item {
+        return true;
+    }
+    return false;
+}
+
+#[inline(never)]
+fn relay_empty(Option<Token> item) -> bool {
+    return token_empty(item);
+}
+
 fn main() {
     let a = new Token(7);
     let b = new Token(9);
@@ -27,10 +54,11 @@ fn main() {
     let none: Option<Token> = None;
     let good: Result<Token, Token> = Ok(a);
     let bad: Result<Token, Token> = Err(b);
-    if let Some(point) = pick_option(some, none, true) {
+    println(relay_empty(none).show())?;
+    if let Some(point) = relay_option(some, none, true) {
         println(point.x.show())?;
     }
-    if let Err(point) = pick_result(good, bad, false) {
+    if let Err(point) = relay_result(good, bad, false) {
         println(point.x.show())?;
     }
     if let Some(point) = pick_option(none, some, false) {

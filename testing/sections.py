@@ -1374,6 +1374,42 @@ def niche_owned_body(archive, name):
     return archive[start:end]
 
 
+def relay_checks(header, bodies, options):
+    def call(target, first=0, extra=0):
+        label, = struct.unpack_from("<I", bodies[target], len(target) + 8)
+        return struct.pack("<BIB6I", 8, 3, extra, 0, label, 3, first, 1, 2)
+
+    for suffix, kind, other in [("option", 4, "result"), ("result", 5, "option")]:
+        relay = "relay_" + suffix
+        pick = "pick_" + suffix
+        direct = call(pick)
+        ret = struct.pack("<BBIBI", 2, 1, 3, 0, 0)
+        types = struct.pack("<I4B", 4, kind, kind, 2, kind)
+        assert bodies[relay].count(direct + ret) == bodies[relay].count(types) == 1
+        # A consuming entry, a different tag encoding and a borrowed entry
+        # all have the same native signature. Test either declaration order.
+        for order in (list(bodies), list(reversed(bodies))):
+            data = header + struct.pack("<I", len(order)) + b"".join(bodies[n] for n in order)
+            for wrong in (call(pick + "$own"), call("pick_" + other)):
+                reject(data.replace(direct, wrong), "managed MIR call signature mismatch",
+                       ",".join(order), *options)
+            wrong = struct.pack("<I4B", 4, 3, kind, 2, kind)
+            assert data.count(types) == 1
+            reject(data.replace(types, wrong), "managed MIR call signature mismatch",
+                   ",".join(order), *options)
+
+        data = header + struct.pack("<I", 2) + bodies[pick] + bodies[relay]
+        names = pick + "," + relay
+        reject(data.replace(direct, call(pick, first=3)), "expected MIR niche parameter",
+               names, *options)
+        reject(data.replace(direct, call(pick, extra=1)), "expected single managed MIR call result",
+               names, *options)
+        wrong = struct.pack("<I4B", 4, kind, kind, 2, 3)
+        reject(data.replace(types, wrong), "expected managed MIR call result", names, *options)
+        wrong = direct + struct.pack("<BBIBI", 2, 1, 0, 0, 0)
+        reject(data.replace(direct + ret, wrong), "wrong retained MIR return", names, *options)
+
+
 def forward_checks():
     header, bodies = fixture_bodies("forward")
     archive = Path("target/forward.ccoil").read_bytes()
@@ -1409,13 +1445,28 @@ def forward_checks():
             error = "already consumed" if symbol == own else "unsupported MIR niche producer"
             reject(data.replace(action, doubled), error, symbol, "--coil-rc")
 
+    options = ["--coil-unwind", "relay_bail"]
+    relay_checks(header, bodies, options)
+    # A wrapper has no live cleanup words and needs no deferred-release
+    # hook. Scalar-only calls also need no runtime retain or release.
+    scalar = Path("target/forward-scalar.cnmir")
+    scalar.write_bytes(header + struct.pack("<I", 2) + bodies["relay_empty"] + bodies["token_empty"])
+    obj = Path("target/forward-scalar.o")
+    obj.write_bytes(subprocess.check_output(["target/test-section", "x86_64",
+                                            "relay_empty,token_empty", scalar, "--coil-rc"]))
+    assert b"coil_native_rc" not in subprocess.check_output(["nm", "-u", obj])
+    source = Path("adapters/fixtures/forward.coil").read_bytes()
     path = Path("target/forward.cnmir")
     path.write_bytes(header + struct.pack("<I", len(bodies)) + b"".join(bodies.values()))
     for arch in ("x86_64", "aarch64", "riscv64"):
+        command = ["target/test-section", arch, ",".join(bodies), path]
+        subprocess.check_output(command + ["--coil-rc"])
         for suffix, flags in (("", []), ("-opt", ["--optimize"])):
-            obj = subprocess.check_output(["target/test-section", arch, ",".join(bodies),
-                                           path, "--coil-rc", *flags])
-            Path(f"target/{arch}-forward{suffix}.o").write_bytes(obj)
+            run = subprocess.run(command + options + flags, capture_output=True, check=True)
+            rows = [list(map(int, line.split())) for line in run.stderr.splitlines()]
+            assert [source[r[4]:r[5]] for r in rows] == [
+                b"pick_option(a, b, first)", b"pick_result(a, b, first)", b"token_empty(item)"]
+            Path(f"target/{arch}-forward{suffix}.o").write_bytes(run.stdout)
 
 
 def niche_checks():

@@ -3763,8 +3763,41 @@ unchanged and use C `_Bool` for `first`. True selects `a` and false selects
 Release each nonzero result once. Coil's reference counter accepts a
 zero word for either operation. The adapter checks that the returned
 parameter has the declared MIR encoding. A plain heap reference or a
-different tag layout cannot substitute for it. See the [C test](../tests/forward.c)
-for calls with aliased inputs.
+different tag layout cannot substitute for it.
+
+#### Pass an option or result through a call
+
+In the same example, `relay_option` and `relay_result` call the borrowed
+selectors and return the selected word. Use `--closure` to include their
+definitions and `--coil-unwind` to propagate a panic from the call. Run
+the [C test](../tests/forward.c) with its test runtime on x86-64 Linux.
+
+```bash
+scripts/archive-object.sh target/forward.ccoil --closure \
+    'relay_option,relay_result,relay_empty,pick_option$own,pick_result$own' \
+    x86_64 target/relay.o --coil-unwind relay_bail --optimize --debug-lines --unwind-tables
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/forward.c target/relay.o -o target/check-relay
+target/check-relay
+```
+
+For a trapping build, `--coil-rc` also accepts these calls. Neither
+mode needs a deferred-release hook for the relay itself.
+
+The debug rows identify the calls in the Coil source. The unwind tables
+let a native stack walker traverse the relays.
+
+The relay takes the same arguments as its selector. The callee retains
+the selected word once. The relay checks the context before handing that
+owner to its caller, with no second retain. If the context indicates a
+panic, the relay reports reason zero at its call site and returns a zero
+placeholder. Check the context to distinguish a panic from `None`.
+
+For a managed return the adapter accepts a final call in a single-block
+borrowed function. It must return the exact call result. The callee must
+also borrow its arguments and its MIR result encoding must match the
+wrapper's. A scalar result works too. For example, `relay_empty(context,
+item)` passes an option to `token_empty` and returns a Boolean without
+any reference-count operations.
 
 #### Consume an option or result
 
@@ -3991,8 +4024,9 @@ If true, it returns the F64 from `ordinate(series)`. Otherwise it calls
 
 The adapter forwards the context as the first argument of each call.
 Both `--coil-rc` and `--coil-unwind` accept same-group calls between
-borrowed functions returning one or two scalars. Supply scalar arguments and
-borrowed heap parameters only. The adapter checks the original MIR
+borrowed functions returning one or two scalars. Supply scalar arguments,
+borrowed heap parameters or intact [one-word option and result
+parameters](#pass-an-option-or-result-through-a-call). The adapter checks the original MIR
 parameter and result types, including the distinction between heap
 handles and I64. It rejects missing callees, owning twins, and handles
 borrowed from fields or elements as call arguments. Calls may mutate

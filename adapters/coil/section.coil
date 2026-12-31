@@ -2949,10 +2949,39 @@ impl Reader {
         string handler,
         Trace trace,
     ) -> Result<(int, int, string), string> {
+        return self.read_managed_call(
+            if forward_handle {
+                3
+            } else {
+                -1
+            },
+            false,
+            uses,
+            entry,
+            block,
+            context,
+            handler,
+            trace,
+        );
+    }
+
+    // Only borrowed callers may pass intact niche parameters. Constructor
+    // and builder protocols keep their own restrictions on live inputs.
+    fn read_managed_call(
+        int result_kind,
+        bool niche_inputs,
+        Vec<int> uses,
+        Source entry,
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+    ) -> Result<(int, int, string), string> {
+        let forward_handle = result_kind >= 0;
         let dst = self.word()?;
         let first = if forward_handle {
-            if dst >= self.count || self.data[self.types + dst] as int != 3 {
-                raise "expected MIR heap call result";
+            if dst >= self.count || self.data[self.types + dst] as int != result_kind {
+                raise "expected managed MIR call result";
             }
             Width::I64
         } else {
@@ -2961,7 +2990,7 @@ impl Reader {
         let result = first;
         let extra = self.octet()?;
         if forward_handle && extra != 0 {
-            raise "expected single MIR heap call result";
+            raise "expected single managed MIR call result";
         }
         let high = -1;
         let second = Width::I64;
@@ -2990,6 +3019,11 @@ impl Reader {
                 if position(entry.inputs, id) < 0 {
                     uses.push(id);
                 }
+            } else if niche_inputs &&
+                      id < self.count &&
+                      (self.data[self.types + id] as int == 4 ||
+                       self.data[self.types + id] as int == 5) {
+                let _ = self.niche_parameter(entry, self.data[self.types + id] as int, id)?;
             } else {
                 let _ = self.width(id)?;
             }
@@ -5969,7 +6003,19 @@ impl Reader {
                     retained = self.niche_parameter(entry, kind, source)?;
                     continue;
                 }
-                if niche_result && tag > 5 && !(owned && tag == 53) {
+                // A direct managed result already carries the callee's
+                // retain. Transfer it only at the return of this block.
+                // A niche wrapper has no live cleanup words on failure.
+                let forward_handle = (niche_result ||
+                                      (kind == 3 && retention == Retention::Cleanup)) &&
+                                     n == 1 &&
+                                     i + 1 == count &&
+                                     pending < 0 &&
+                                     retained < 0;
+                if niche_result &&
+                   tag > 5 &&
+                   !(owned && tag == 53) &&
+                   !(forward_handle && tag == 8 && !owned) {
                     raise "unsupported MIR niche producer";
                 }
                 if niche &&
@@ -6011,17 +6057,14 @@ impl Reader {
                     count_result = true;
                     continue;
                 }
-                // A direct heap result already carries the callee's
-                // retain. Transfer it only at the return of this block.
-                let forward_handle = retention == Retention::Cleanup &&
-                                     kind == 3 &&
-                                     n == 1 &&
-                                     i + 1 == count &&
-                                     pending < 0 &&
-                                     retained < 0;
                 if tag == 8 && (scalar_return || forward_handle) && !owned {
-                    let (lo, hi, key) = self.managed_call(
-                        forward_handle,
+                    let (lo, hi, key) = self.read_managed_call(
+                        if forward_handle {
+                            kind
+                        } else {
+                            -1
+                        },
+                        niche,
                         element_uses,
                         entry,
                         block,

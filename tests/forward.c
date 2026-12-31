@@ -2,16 +2,28 @@
 // that argument and drops the other, even when both refer to one object.
 typedef unsigned long word;
 typedef word picker(word *, word, word, _Bool);
-extern picker pick_option, pick_result;
+extern picker relay_option, relay_result;
+extern _Bool relay_empty(word *, word);
 extern picker own_option __asm__("pick_option$own");
 extern picker own_result __asm__("pick_result$own");
 
 static word context[1], samples[2], calls, observed, action;
 
+static word fail, failures, site;
+
 word coil_native_rc(word *ctx, word object, word operation) {
     if (ctx != context || *ctx || ++calls != 1) __builtin_trap();
     observed = object;
     action = operation;
+    // Simulate an unwinding callee even though the chosen word is nonzero.
+    if (fail) *ctx = 2;
+    return 0;
+}
+
+word relay_bail(word *ctx, word reason, word location) {
+    if (ctx != context || *ctx != 2 || !fail || reason) __builtin_trap();
+    failures++;
+    site = location;
     return 0;
 }
 
@@ -19,6 +31,7 @@ static int check(picker *borrow, picker *consume, word a, word b) {
     for (int first = 0; first < 2; ++first) {
         word keep = first ? a : b, drop = first ? b : a;
         calls = 0;
+        // The relay returns the callee's retained word without retaining it again.
         if (borrow(context, a, b, first) != keep ||
             calls != 1 || action != 0 || observed != keep) return 1;
         calls = 0;
@@ -30,11 +43,20 @@ static int check(picker *borrow, picker *consume, word a, word b) {
 
 int main(void) {
     word a = (word)&samples[0], b = (word)&samples[1];
-    if (check(pick_option, own_option, a, b)) return 1;
-    if (check(pick_option, own_option, a, 0)) return 2;
-    if (check(pick_option, own_option, a, a)) return 3;
-    if (check(pick_result, own_result, a, b | 1)) return 4;
-    if (check(pick_result, own_result, a | 1, a)) return 5;
-    if (check(pick_result, own_result, b | 1, b | 1)) return 6;
-    return context[0] != 0;
+    if (check(relay_option, own_option, a, b)) return 1;
+    if (check(relay_option, own_option, a, 0)) return 2;
+    if (check(relay_option, own_option, a, a)) return 3;
+    if (check(relay_result, own_result, a, b | 1)) return 4;
+    if (check(relay_result, own_result, a | 1, a)) return 5;
+    if (check(relay_result, own_result, b | 1, b | 1)) return 6;
+    calls = 0;
+    if (!relay_empty(context, 0) || relay_empty(context, a) || calls) return 9;
+    fail = 1;
+    calls = 0;
+    if (relay_option(context, a, 0, 1) || calls != 1 || failures != 1 ||
+        site != 0 || observed != a || action) return 7;
+    *context = calls = 0;
+    if (relay_result(context, a, b | 1, 0) || calls != 1 || failures != 2 ||
+        site != 1 || observed != (b | 1) || action) return 8;
+    return *context != 2;
 }

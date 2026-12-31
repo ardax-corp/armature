@@ -86,7 +86,7 @@ args=(--root adapters/fixtures --root "${COIL_STDLIB:-../coil-stdlib/src}"
 coil compile "${args[@]}" -o "$work/program.ccoil"
 coil package --release --emit obj "${args[@]}" -o "$work/program.o"
 names=("${selected[@]/#/construct::}"
-       forward::pick_option forward::pick_result 'forward::pick_option$own' 'forward::pick_result$own'
+       forward::relay_option forward::relay_result 'forward::pick_option$own' 'forward::pick_result$own'
        buffers::batch buffers::shifted buffers::shifted_bytes buffers::shifted_flags buffers::shifted_doubles buffers::shifted_singles buffers::prepend_numbers 'buffers::prepend_rows$own' buffers::build_buffers 'buffers::build_rows$own' buffers::choose_batch buffers::select_batch buffers::last_batch 'buffers::workspace$own' buffers::fill_buffers buffers::pack_buffers buffers::encode_words buffers::index_buffers buffers::repeat_buffer buffers::alternate 'buffers::index_buffers$own' 'buffers::repeat_buffer$own' 'buffers::alternate$own' construct::contains_event construct::overlap construct::active_total construct::sum_heads construct::any_positive
        lanes::choice_or lanes::sum_pair lanes::weighted lanes::fraction lanes::make_pairs lanes::make_options lanes::append_pair lanes::replace_pair lanes::build_pairs lanes::collect_pairs lanes::maybe_pairs lanes::save_pairs lanes::save_options lanes::build_line lanes::save_line lanes::save_table lanes::refresh_table lanes::matches_choice lanes::update_matches lanes::clear_cell lanes::reset_table lanes::schedule lanes::select_choices lanes::gather_choices lanes::gather_mixed lanes::matches_mixed lanes::collect_options lanes::collect_adjusted
        lanes::add_row lanes::set_row lanes::add_pairs lanes::row_value lanes::clear_entry lanes::fill_entry lanes::change_pair lanes::clear_option
@@ -101,7 +101,7 @@ names=("${selected[@]/#/construct::}"
        context_slots::advance_counter context_slots::swap_scale context_slots::flip_flag
        products::coordinate products::ordinate products::enabled products::element products::width products::origin products::extend products::add_float products::add_flag products::pick products::fill products::set_x products::set_y products::set_active products::set_origin_x products::set_origin products::append_point products::point_sum products::active_or)
 macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_STATUS
-        PICK_OPTION PICK_RESULT TAKE_OPTION TAKE_RESULT
+        RELAY_OPTION RELAY_RESULT TAKE_OPTION TAKE_RESULT
         BATCH SHIFTED SHIFTED_BYTES SHIFTED_FLAGS SHIFTED_DOUBLES SHIFTED_SINGLES PREPEND_NUMBERS PREPEND_OWN BUILD_BUFFERS BUILD_ROWS CHOOSE_BATCH SELECT_BATCH LAST_BATCH WORKSPACE FILL_BUFFERS PACK_BUFFERS ENCODE_WORDS INDEX_BUFFERS REPEAT_BUFFER ALTERNATE INDEX_OWN REPEAT_OWN ALTERNATE_OWN CONTAINS_EVENT OVERLAP ACTIVE_TOTAL SUM_HEADS ANY_POSITIVE
         CHOICE_OR SUM_PAIR WEIGHTED FRACTION MAKE_PAIRS MAKE_OPTIONS APPEND_PAIR REPLACE_PAIR BUILD_PAIRS COLLECT_PAIRS MAYBE_PAIRS SAVE_PAIRS SAVE_OPTIONS BUILD_LINE SAVE_LINE SAVE_TABLE REFRESH_TABLE MATCHES_CHOICE UPDATE_MATCHES CLEAR_CELL RESET_TABLE SCHEDULE SELECT_CHOICES GATHER_CHOICES GATHER_MIXED MATCHES_MIXED COLLECT_OPTIONS COLLECT_ADJUSTED
         ADD_ROW SET_ROW ADD_PAIRS ROW_VALUE CLEAR_ENTRY FILL_ENTRY CHANGE_PAIR CLEAR_OPTION
@@ -112,7 +112,7 @@ macros=("${constructors[@]^^}" OWN_OPTION OWN_ERROR OWN_MAYBE OWN_OUTCOME OWN_ST
         COORDINATE ORDINATE ENABLED ELEMENT WIDTH ORIGIN EXTEND ADD_FLOAT ADD_FLAG PICK FILL SET_X SET_Y SET_ACTIVE SET_ORIGIN_X SET_ORIGIN APPEND_POINT POINT_SUM ACTIVE_OR)
 # Only bridge single-word entries. Pair calls stay inside the Armature group,
 # independent of the toolkit's private register convention.
-group=("${names[@]}" buffers::buffers 'Vec::new$ptr' 'Vec::with_capacity$scalar' 'Vec::with_capacity$singles' 'Vec::with_capacity$bytes' 'Vec::with_capacity$ptr' lanes::choice lanes::get_item lanes::forward_choice lanes::choice_or_none lanes::forward_positive lanes::positive_value lanes::adjusted lanes::forward_mixed lanes::mixed_choice construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
+group=("${names[@]}" forward::pick_option forward::pick_result buffers::buffers 'Vec::new$ptr' 'Vec::with_capacity$scalar' 'Vec::with_capacity$singles' 'Vec::with_capacity$bytes' 'Vec::with_capacity$ptr' lanes::choice lanes::get_item lanes::forward_choice lanes::choice_or_none lanes::forward_positive lanes::positive_value lanes::adjusted lanes::forward_mixed lanes::mixed_choice construct::positive construct::include_row products::point_words products::flipped_words products::both_scaled products::active_words)
 slots=(--coil-static 0 i64 --coil-static 1 f64 --coil-static 2 bool)
 scripts/archive-object.sh "$work/program.ccoil" "$(IFS=,; echo "${group[*]}")" \
     x86_64 "$work/armature.o" --coil-unwind unexpected_panic --defer unexpected_cleanup --mixed-pairs private_ "${slots[@]}" 2>"$work/normal-sites" || { cat "$work/normal-sites" >&2; exit 1; }
