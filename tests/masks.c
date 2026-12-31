@@ -8,6 +8,7 @@ extern double scale_ints(long, long, long, double);
 extern long masked_count(long, long, long, long);
 
 enum { count = 13, start = 2 };
+static unsigned char bytes[count];
 static long data[count], context, layout, available;
 static long views, reads, first, retains, retained, panics, reason, site;
 #define CTX ((long)&context)
@@ -22,7 +23,7 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (handle != HANDLE || store || !out || ++views > 1) __builtin_trap();
     if (layout) {
-        out[0] = handle;
+        out[0] = layout == -2 ? (long)bytes : handle;
         out[1] = available;
     }
     return layout;
@@ -62,6 +63,40 @@ static int success(long value, long expected, long indexed, long requested) {
 static int failed(long value, long code, long location, long indexed) {
     return !value && !retains && panics == 1 && reason == code && site == location &&
            reads == indexed;
+}
+
+static int byte_views(void) {
+    long sum = 0, parity = 7, matches = 0;
+    double scaled = 0.0;
+    for (long i = 0; i < count; ++i) {
+        data[i] = bytes[i] = (unsigned char)(i * 43 + 83);
+        if (i < start) continue;
+        if (data[i] > 127) sum += data[i];
+        parity ^= data[i] & 255;
+        matches += (data[i] & 128) == 0;
+        scaled += (data[i] + 1) * -0.5;
+    }
+    reset(0, start);
+    layout = -2;
+    if (!success(fold_xor(ARGS, start, 255), parity, 0, 1)) return 14;
+    reset(0, start);
+    layout = -2;
+    if (!success(masked_count(ARGS, start, 128), matches, 0, 1)) return 15;
+    reset(0, start);
+    layout = -2;
+    if (scale_ints(ARGS, start, -0.5) != scaled || retains || panics || views != 1 || reads)
+        return 16;
+    // The branch and addition both read the same unsigned byte.
+    reset(0, start);
+    layout = -2;
+    if (!success(sum_above(ARGS, start, 127), sum, 0, 1)) return 17;
+    reset(2, start);
+    layout = -2;
+    if (!success(sum_above(ARGS, start, 127), sum, count - start, 1)) return 18;
+    reset(0, start);
+    layout = -99;
+    if (!success(sum_above(ARGS, start, 127), sum, count - start, 1)) return 19;
+    return 0;
 }
 
 int main(void) {
@@ -134,5 +169,5 @@ int main(void) {
         if (!failed(sum_above(ARGS, start, 0), 1, 7, lane - start + 1) || views != 1) return 11;
         data[lane] = 1;
     }
-    return 0;
+    return byte_views();
 }

@@ -10,6 +10,7 @@ DECLARE(max_last);
 
 static long words[32], length, state, reads, views, retained, result;
 static float singles[32];
+static unsigned char bytes[32];
 #define HANDLE ((long)words)
 #define CTX ((long)&reads)
 #define ARGS CTX, HANDLE
@@ -21,7 +22,7 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (handle != HANDLE || store || views++) __builtin_trap();
     if (state) {
-        out[0] = state == 1 ? HANDLE : (long)singles;
+        out[0] = state == 1 ? HANDLE : state == -2 ? (long)bytes : (long)singles;
         out[1] = length;
     }
     return state;
@@ -71,6 +72,10 @@ static int integers(void) {
         CHECK_INT(max_last, hi);
         x = x * 6364136223846793005ul + 1;
         long value = length == 28 ? -__LONG_MAX__ - 1 : length == 29 ? __LONG_MAX__ : (long)x;
+        if (state == -2) {
+            bytes[length] = (unsigned char)value;
+            value = bytes[length];
+        }
         words[length] = value;
         if (value < lo) lo = value;
         if (value > hi) hi = value;
@@ -102,7 +107,8 @@ static int floating(double seed, int single) {
 }
 
 int main(void) {
-    for (state = 0; state <= 1; ++state) {
+    for (int layout = 0; layout < 3; ++layout) {
+        state = layout == 2 ? -2 : layout;
         int failure = integers();
         if (failure) return failure;
     }

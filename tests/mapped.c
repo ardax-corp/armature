@@ -10,6 +10,7 @@ extern double triangular(long, long, long);
 enum { count = 13 };
 static long data[count], context, layout, available;
 static float packed[count];
+static unsigned char bytes[count];
 static long views, reads, next, panics, reason, location, retains, retained;
 #define CTX ((long)&context)
 #define HANDLE ((long)data)
@@ -22,7 +23,7 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (handle != HANDLE || store || !out || views++) __builtin_trap();
     if (layout) {
-        out[0] = layout == -3 ? (long)packed : HANDLE;
+        out[0] = layout == -3 ? (long)packed : layout == -2 ? (long)bytes : HANDLE;
         out[1] = available;
     }
     return layout;
@@ -105,6 +106,22 @@ int main(void) {
         if (!success(shifted_product(CTX, HANDLE, 1), product, indexed * count)) return 2;
         reset(state, length, 0);
         if (!success(divided(CTX, HANDLE, -29), quotient, indexed * count)) return 3;
+    }
+
+    // Byte divisors are unsigned. Zero still resumes at the exact lane.
+    long total = 0;
+    for (long i = 0; i < count; ++i) {
+        bytes[i] = (unsigned char)(255 - i);
+        data[i] = bytes[i];
+        total += 1024 / data[i];
+    }
+    reset(-2, count, 0);
+    if (!success(divided(CTX, HANDLE, 1024), total, 0)) return 17;
+    for (long i = 0; i < count; ++i) {
+        bytes[i] = data[i] = 0;
+        reset(-2, count, i);
+        if (!failed(divided(CTX, HANDLE, 1024), 2, 8)) return 18;
+        data[i] = bytes[i] = (unsigned char)(255 - i);
     }
 
     volatile double sum64 = 0.5;

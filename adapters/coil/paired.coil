@@ -46,15 +46,31 @@ fn cursor(Block b, int slot, int first, int shift) -> (int, int) {
     return (b.push(Node::Apply(Binary::Add, data, offset)), fits);
 }
 
-fn supported(Block b, int state, bool floating) -> int {
+// The element type determines the only compatible packed layout.
+// State 1 always denotes an eight-byte word.
+fn packed_shift(bool floating) -> int {
+    return if floating {
+        2
+    } else {
+        0
+    };
+}
+
+fn supported(Block b, int state, bool floating) -> (int, int) {
     let plain = b.push(Node::Const(Width::I64, 1));
     let words = b.push(Node::Apply(Binary::Eq, state, plain));
-    if !floating {
-        return words;
-    }
-    let single = b.push(Node::Const(Width::I64, -3));
-    let packed = b.push(Node::Apply(Binary::Eq, state, single));
-    return b.push(Node::Apply(Binary::Or, words, packed));
+    let tag = b.push(
+        Node::Const(
+            Width::I64,
+            if floating {
+                -3
+            } else {
+                -2
+            },
+        ),
+    );
+    let packed = b.push(Node::Apply(Binary::Eq, state, tag));
+    return (words, b.push(Node::Apply(Binary::Or, words, packed)));
 }
 
 // Parameters: context, left, start, limit, left offset, accumulator,
@@ -94,7 +110,7 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let left = Block::new(types);
     let read = left.push(Node::Const(w, 0));
     let state = left.push(Node::Direct(handler + "!view", [0, read, 4], w));
-    let ok = supported(left, state, floating);
+    let (_, ok) = supported(left, state, floating);
     let next = new Edge(4, pass([state, 1, 2, 3, 4, 5, 6, 7, 8], n));
     left.exit = Exit::Branch(ok, next, fallback);
 
@@ -103,7 +119,7 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let slot = right.push(Node::Apply(Binary::Add, 4, stride));
     let read = right.push(Node::Const(w, 0));
     let state = right.push(Node::Direct(handler + "!view", [7, read, slot], w));
-    let ok = supported(right, state, floating);
+    let (_, ok) = supported(right, state, floating);
     let ready = new Edge(5, pass([0, 1, 2, 3, 4, 5, 6, state, 8], n));
     right.exit = Exit::Branch(ok, ready, fallback);
 
@@ -113,49 +129,39 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let stride = check.push(Node::Const(w, 16));
     let slot = check.push(Node::Apply(Binary::Add, 4, stride));
     let three = check.push(Node::Const(w, 3));
-    let shift_a = three;
-    let shift_b = three;
-    let layouts: Vec<int> = Vec::new();
-    if floating {
-        let two = check.push(Node::Const(w, 2));
-        let plain = check.push(Node::Const(w, 1));
-        let word_a = check.push(Node::Apply(Binary::Eq, 0, plain));
-        let word_b = check.push(Node::Apply(Binary::Eq, 7, plain));
-        shift_a = check.push(Node::Select(word_a, three, two));
-        shift_b = check.push(Node::Select(word_b, three, two));
-        layouts.push(word_b);
-        layouts.push(word_a);
-    }
+    let narrow = check.push(Node::Const(w, packed_shift(floating)));
+    let plain = check.push(Node::Const(w, 1));
+    let word_a = check.push(Node::Apply(Binary::Eq, 0, plain));
+    let word_b = check.push(Node::Apply(Binary::Eq, 7, plain));
+    let shift_a = check.push(Node::Select(word_a, three, narrow));
+    let shift_b = check.push(Node::Select(word_b, three, narrow));
     let (x, fits_a) = cursor(check, 4, 5, shift_a);
     let (y, fits_b) = cursor(check, slot, 8, shift_b);
     let fits = check.push(Node::Apply(Binary::And, fits_a, fits_b));
     let args = pass([x, 1, 2, 3, y], n);
-    for flag in layouts {
-        args.push(flag);
-    }
+    args.push(word_b);
+    args.push(word_a);
     check.exit = Exit::Branch(fits, new Edge(6, args), fallback);
     let blocks: Vec<Block> = [entry, done, range, left, right, check];
-    if floating {
-        // Dispatch once, first on the left width and then the right.
-        // Each branch drops the flag it tested from the outgoing edge.
-        let types = signature([w, w, w, acc, w], splats);
-        let inputs: Vec<int> = Vec::with_capacity(5 + n);
-        for i in 0..(5 + n) {
-            inputs.push(i);
-        }
-        let left_inputs = inputs;
-        left_inputs.push(5 + n);
-        types.push(Width::I32);
-        let both = types;
-        both.push(Width::I32);
-        let choose = Block::new(both);
-        choose.exit = Exit::Branch(6 + n, new Edge(7, left_inputs), new Edge(8, left_inputs));
-        blocks.push(choose);
-        for first in [9, 13] {
-            let second = Block::new(types);
-            second.exit = Exit::Branch(5 + n, new Edge(first, inputs), new Edge(first + 2, inputs));
-            blocks.push(second);
-        }
+    // Dispatch once, first on the left width and then the right.
+    // Each branch drops the flag it tested from the outgoing edge.
+    let types = signature([w, w, w, acc, w], splats);
+    let inputs: Vec<int> = Vec::with_capacity(5 + n);
+    for i in 0..(5 + n) {
+        inputs.push(i);
+    }
+    let left_inputs = inputs;
+    left_inputs.push(5 + n);
+    types.push(Width::I32);
+    let both = types;
+    both.push(Width::I32);
+    let choose = Block::new(both);
+    choose.exit = Exit::Branch(6 + n, new Edge(7, left_inputs), new Edge(8, left_inputs));
+    blocks.push(choose);
+    for first in [9, 13] {
+        let second = Block::new(types);
+        second.exit = Exit::Branch(5 + n, new Edge(first, inputs), new Edge(first + 2, inputs));
+        blocks.push(second);
     }
     return blocks;
 }

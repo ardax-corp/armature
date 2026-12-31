@@ -1,0 +1,84 @@
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::mapped::mapped;
+use coil::reduction::FOLD_COUNT;
+use coil::reduction::is_float;
+use coil::reduction::reduction;
+use tests::assert;
+
+// Count only element loads. The view descriptors contain word pointers
+// and element counts in both layouts.
+fn packed_loads(Graph g) -> (int, int) {
+    let bytes = 0;
+    let singles = 0;
+    for block in g.blocks {
+        for node in block.nodes {
+            match node {
+                Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I64, _) => {
+                    bytes += 1;
+                },
+                Node::LoadNarrowAt(
+                    Narrow::Byte,
+                    Extension::Unsigned,
+                    Width::I64,
+                    _,
+                    0,
+                ) => {
+                    bytes += 1;
+                },
+                Node::Load(Width::F32, _) => {
+                    singles += 1;
+                },
+                default => {},
+            }
+        }
+    }
+    return (bytes, singles);
+}
+
+test("all plain fold graphs verify with one type-compatible packed loop") {
+    for fold in 0..FOLD_COUNT {
+        let g = reduction("test", fold);
+        assert!(verify_graph(g).is_ok());
+        let (bytes, singles) = packed_loads(g);
+        if is_float(fold) {
+            assert!(bytes == 0 && singles == 1);
+        } else {
+            assert!(bytes == 1 && singles == 0);
+        }
+    }
+}
+
+test("mapped loops dispatch independently on the two storage layouts") {
+    for paired in [false, true] {
+        let rhs = if paired {
+            2
+        } else {
+            1
+        };
+        let term: Vec<Node> = [Node::Apply(Binary::Add, 1, rhs)];
+        let w = Width::I64;
+        let g = mapped("test", 0, w, w, [], term, paired);
+        assert!(verify_graph(g).is_ok());
+        // Each side is packed in two of the four paired paths.
+        let expected = if paired {
+            4
+        } else {
+            1
+        };
+        let (bytes, singles) = packed_loads(g);
+        assert!(bytes == expected && singles == 0);
+        let f = Width::F64;
+        let term: Vec<Node> = [Node::Float(FloatOp::Mul, 1, rhs)];
+        let g = mapped("test", 0, f, f, [], term, paired);
+        assert!(verify_graph(g).is_ok());
+        let (bytes, singles) = packed_loads(g);
+        assert!(singles == expected && bytes == 0);
+    }
+}

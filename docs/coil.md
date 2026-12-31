@@ -4998,14 +4998,25 @@ element, even though the mathematical sum fits in I64. A nonzero
 
 **Link `coil_native_view` for all reductions**, including sums and products.
 For a valid range of at least four elements, Armature requests a read-only
-view with `coil_native_view(xs, 0, out)`. State 1 supplies a pointer and a
-word count in the two slots of `out`. If the view covers the requested
-range, the generated loop reads directly from storage without runtime
-calls. Short ranges, unsupported layouts and insufficient view lengths
-use `coil_native_index`. Keep the borrowed vector stable until return.
+view with `coil_native_view(xs, 0, out)`. Set `out[0]` to the data pointer
+and `out[1]` to the number of elements in the full vector. The return
+value describes how to read each element.
+
+| State | Storage for integer reductions | How Armature reads it |
+| --- | --- | --- |
+| 1 | Eight-byte words | Load one signed I64 |
+| -2 | Packed bytes | Load one byte and zero-extend to I64 |
+| 0 or any other value | Unavailable or incompatible | Call `coil_native_index` |
+
+For example, the bytes `[0, 127, 128, 255]` have a sum of 510. No padding
+is required after the last byte. Offsets and lengths always count elements.
+If the view covers the requested range, the generated loop reads directly
+from storage without runtime calls. Short ranges and insufficient view
+lengths use `coil_native_index`. Keep the borrowed vector stable until return.
 
 The bitwise folds `common_bits`, `any_bits`, `parity` and `parity_range`
-combine four words at a time using a [vector kernel](vectors.md), then
+read packed bytes individually. On word storage they combine four words
+at a time using a [vector kernel](vectors.md), then
 process up to three remaining words individually. They reuse the 16-byte
 view buffer for partial results. The archive driver uses SSE2 on x86-64,
 NEON on AArch64 and scalar instructions on baseline RISC-V.
@@ -5121,8 +5132,10 @@ multiplication, division, signed I64 to F64 conversion, comparisons and
 integer bitwise operations. Both loads must have the same logical type.
 The accumulator can have a different type, for example when counting
 matches between two floating-point vectors. Operations run in source
-order. A nonempty valid range can use a read-only word view, or packed F32
-storage for F64 elements. An unavailable or short view leaves the entire
+order. A nonempty valid range can use a read-only word view, packed bytes
+for I64 elements (state -2) or packed F32 for F64 elements (state -3).
+The input type determines which layouts are valid, even when the result
+has a different type. An unavailable or short view leaves the entire
 range to Coil's scalar continuation. If an integer operation would trap,
 only earlier elements contribute to the accumulator. The scalar continuation
 resumes at the failing index and reports the original operation's source
@@ -5329,13 +5342,13 @@ input uses packed storage.
 
 Keep both borrowed vectors and their view data stable throughout the call,
 including while obtaining the second view. Each `coil_native_view` call
-receives its own two-word output buffer. Integer inputs require word
-views (state 1). For floating-point inputs each view can independently
+receives its own two-word output buffer. Each integer input can use words
+(state 1) or unsigned bytes (state -2). Each floating-point input can
 use words or packed singles (state -3). The loop chooses the two strides
-once, so a packed input can be multiplied by a full-precision input
-without copying or narrowing the latter. The compiler emits four versions
-of the inner loop for a pair of floating-point inputs. This increases
-code size and keeps storage checks outside the loop.
+independently, so a packed input can be multiplied by a full-precision
+input without copying or narrowing the latter. The compiler emits four
+versions of the inner loop for a pair of inputs. This increases code
+size and keeps storage checks outside the loop.
 
 Declined, unsupported or short
 views use scalar reads from the original start. An integer overflow in
@@ -5372,7 +5385,8 @@ it. This applies even to inputs held in full-width words.
 With a matching Coil checkout and the archive driver built, the following
 runs the nine numerical functions from Coil's `vec_reduce.coil` example.
 The [host harness](../testing/vec_reduce.c) checks return values and
-stored elements for five starting indices with views enabled and declined.
+stored elements for five starting indices with views declined, with word
+views, and with packed bytes for the integer input.
 It supplies its own data and bypasses the example's timing and I/O code.
 
 Run on Linux x86-64. The cross-target runs also require Clang, LLD and
@@ -5393,10 +5407,14 @@ for arch in x86_64 aarch64 riscv64; do
 done
 ```
 
-To time the three store loops on the x86-64 host, reuse the object above.
+To time the three store loops and four integer reductions on the x86-64
+host, reuse the object above. The first command grants word views and
+the second grants unsigned byte views for values cycling from 0 to 255.
 
 ```bash
 scripts/run-linux-fixture.sh x86_64 target/time-stores -DTIME_STORES \
+    testing/vec_reduce.c target/x86_64-vec-reduce.o
+scripts/run-linux-fixture.sh x86_64 target/time-bytes -DTIME_BYTES \
     testing/vec_reduce.c target/x86_64-vec-reduce.o
 ```
 

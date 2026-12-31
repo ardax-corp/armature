@@ -17,6 +17,7 @@ extern long parity_range(long, long, long, long, long);
 static long data[32], length, checks, reads, trace[64];
 static long views, state, available;
 static long *storage = data;
+static unsigned char octets[32], *bytes = octets;
 static float packed[32], *singles = packed;
 static long panics, reason, site, counted, word;
 #define CTX ((long)&reads)
@@ -30,7 +31,8 @@ long coil_native_len(long handle) {
 long coil_native_view(long handle, long store, long *out) {
     if (handle != (long)data || store || !out || views++) __builtin_trap();
     if (state) {
-        out[0] = state == 1 ? (long)storage : state == -3 ? (long)singles : 0;
+        out[0] = state == 1 ? (long)storage :
+                 state == -2 ? (long)bytes : state == -3 ? (long)singles : 0;
         out[1] = available;
     }
     return state;
@@ -139,7 +141,7 @@ static int floating(void) {
     return 0;
 }
 #if defined(__linux__) && !defined(CROSS_ENTRY)
-// Trap even a single speculative lane past the end of a word view.
+// Trap even a single speculative lane past the end of each layout.
 static int boundary(void) {
     long page = sysconf(_SC_PAGESIZE);
     if (page < (long)sizeof data) return 34;
@@ -165,6 +167,19 @@ static int boundary(void) {
         reset();
         if (sum_single(ARGS, 0.0) != length * 0.5 || panics || reads || views != 1) return 49;
     }
+    state = -2;
+    for (length = 4; length <= 32; ++length) {
+        available = length;
+        bytes = (unsigned char *)(area + page - length);
+        long expected = 0;
+        for (long i = 0; i < length; ++i) {
+            bytes[i] = 128 + i;
+            expected ^= bytes[i];
+        }
+        reset();
+        if (parity(ARGS, length, 0) != expected || panics || reads || views != 1) return 54;
+    }
+    bytes = octets;
     storage = data;
     singles = packed;
     state = 0;
@@ -299,12 +314,62 @@ static int bitwise(void) {
     if (parity_range(ARGS, -1, 6, seed) || !panics || reason != 5 || reads || views) return 33;
     reset();
     if (parity(ARGS, 33, seed) || !panics || reason != 5 || site != 3 || reads != 32 || views) return 30;
-    // A short view must not commit a prefix. Packed storage is opaque.
+    // A short view must not commit a prefix, regardless of layout.
     available = 31;
     for (state = 1; state >= -3; --state) {
         reset();
         if (!success(parity(ARGS, 32, seed), x, 32) || views != 1) return 31;
     }
+    state = 0;
+    return 0;
+}
+
+static int byte_views(void) {
+    const long max = 0x7fffffffffffffffL;
+    long seed = -1234567, x = seed, mask = -1, any = 0, sum = 0;
+    state = -2;
+    length = available = 13;
+    for (long i = 0; i < length; ++i) {
+        data[i] = bytes[i] = 128 + (i * 17 % 128);
+        mask &= data[i];
+        any |= data[i];
+        if (i >= 3) {
+            x ^= data[i];
+            sum += data[i];
+        }
+    }
+    reset();
+    if (common_bits(ARGS) != mask || panics || reads || views != 1 || counted != 1) return 55;
+    reset();
+    if (any_bits(ARGS) != any || panics || reads || views != 1 || counted != 1) return 56;
+    reset();
+    if (parity_range(ARGS, 3, length, seed) != x || panics || reads || views != 1 ||
+        counted != 1 || word != x) return 57;
+    reset();
+    if (total_range(ARGS, 3, length, -9) != sum - 9 || panics || reads || views != 1 ||
+        counted != 1 || word != sum - 9) return 58;
+    available--;
+    reset();
+    if (total_range(ARGS, 3, length, -9) != sum - 9 || panics || reads != length - 3 ||
+        trace[0] != 3 || views != 1 || counted != 1) return 59;
+    available++;
+    // The accumulator reaches MAX just before each selected lane.
+    long init = max;
+    for (long i = 3; i < length; ++i) {
+        reset();
+        if (total_range(ARGS, 3, length, init) || panics != 1 || reason != 1 || site != 23 ||
+            reads != 1 || trace[0] != i || views != 1 || counted) return 60;
+        init -= data[i];
+    }
+    for (long i = 0; i < length; ++i) data[i] = bytes[i] = 255;
+    reset();
+    length = 7;
+    if (product(ARGS) != 70110209207109375L || panics || reads || views != 1 ||
+        counted != 1) return 61;
+    reset();
+    length = 13;
+    if (product(ARGS) || panics != 1 || reason != 1 || site != 6 ||
+        reads != 1 || trace[0] != 7 || views != 1 || counted) return 62;
     state = 0;
     return 0;
 }
@@ -351,6 +416,7 @@ int main(void) {
         trace[0] || trace[1] != 1 || trace[2] != 1) return 10;
     int status = bitwise();
     if (!status) status = ordered();
+    if (!status) status = byte_views();
 #if defined(__linux__) && !defined(CROSS_ENTRY)
     if (!status) status = boundary();
 #endif

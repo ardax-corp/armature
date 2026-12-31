@@ -9,6 +9,8 @@ use armature::ir::FloatOp;
 use armature::ir::FloatCmp;
 use armature::ir::Conversion;
 use armature::ir::Node;
+use armature::ir::Narrow;
+use armature::ir::Extension;
 use armature::ir::Width;
 use coil::guards::guard;
 use armature::vector::{Kernel, Shape, Step};
@@ -224,24 +226,31 @@ fn view_blocks(Vec<Block> blocks, string handler, int fold, Binary op, Width acc
     let state = setup.push(Node::Direct(handler + "!view", [1, zero, 8], w));
     let plain = setup.push(Node::Const(w, 1));
     let words = setup.push(Node::Apply(Binary::Eq, state, plain));
-    if acc == Width::F64 {
-        // Each layout has a range check, loop body and advance block.
-        let packed = setup.push(Node::Const(w, -3));
-        let singles = setup.push(Node::Apply(Binary::Eq, state, packed));
-        let either = setup.push(Node::Apply(Binary::Or, words, singles));
-        let dispatch = Block::new([w, w, w, w, w, acc, w, w, w, Width::I32]);
-        dispatch.exit = Exit::Branch(9, new Edge(8, args), new Edge(11, args));
-        setup.exit = Exit::Branch(either, new Edge(7, [0, 1, 2, 3, 4, 5, 6, 7, 8, words]), scalar);
-        blocks.push(setup);
-        blocks.push(dispatch);
+    // Keep word views on the direct edge. Their bitwise loop includes
+    // an extra tail block before the alternate path.
+    let next = if fold >= 2 && fold < FLOAT_BASE {
+        11
     } else {
-        setup.exit = Exit::Branch(words, new Edge(7, args), scalar);
-        blocks.push(setup);
-    }
+        10
+    };
+    setup.exit = Exit::Branch(
+        words,
+        new Edge(7, args),
+        new Edge(next, [0, 1, 2, 3, 4, 5, 6, 7, 8, state]),
+    );
+    blocks.push(setup);
     append_view(blocks, params, scalar, fold, op, acc, false);
-    if acc == Width::F64 {
-        append_view(blocks, params, scalar, fold, op, acc, true);
-    }
+    let dispatch = Block::new([w, w, w, w, w, acc, w, w, w, w]);
+    let layout = if acc == Width::F64 {
+        -3
+    } else {
+        -2
+    };
+    let packed = dispatch.push(Node::Const(w, layout));
+    let supported = dispatch.push(Node::Apply(Binary::Eq, 9, packed));
+    dispatch.exit = Exit::Branch(supported, new Edge(next + 1, args), scalar);
+    blocks.push(dispatch);
+    append_view(blocks, params, scalar, fold, op, acc, true);
 }
 
 fn append_view(
@@ -251,23 +260,30 @@ fn append_view(
     int fold,
     Binary op,
     Width acc,
-    bool single,
+    bool packed,
 ) {
+    let single = packed && acc == Width::F64;
+    let bytes = packed && acc == Width::I64;
     let w = Width::I64;
     let view = Block::new(params);
     let data = view.push(Node::Load(w, 8));
     let len = view.push(Node::LoadAt(w, 8, 8));
     let last = view.push(Node::Apply(Binary::Add, 6, 7));
     let fits = view.push(Node::Apply(Binary::LeU, last, len));
-    let shift = view.push(Node::Const(w, if single {
-        2
+    let offset = if bytes {
+        6
     } else {
-        3
-    }));
-    let offset = view.push(Node::Apply(Binary::Shl, 6, shift));
+        let bits = if single {
+            2
+        } else {
+            3
+        };
+        let shift = view.push(Node::Const(w, bits));
+        view.push(Node::Apply(Binary::Shl, 6, shift))
+    };
     let first = view.push(Node::Apply(Binary::Add, data, offset));
     let id = blocks.len() + 1;
-    if fold >= 2 && fold < FLOAT_BASE {
+    if !bytes && fold >= 2 && fold < FLOAT_BASE {
         view.exit = Exit::Branch(fits, new Edge(id, [first, 7, 3, 5, 8]), scalar);
         blocks.push(view);
         bitwise_blocks(blocks, op);
@@ -280,21 +296,26 @@ fn append_view(
     // operation succeeds. Overflow resumes at exactly the failing lane.
     let loop_types: Vec<Width> = [w, w, w, acc];
     let body = Block::new(loop_types);
-    let element = body.push(
-        Node::Load(if single {
-            Width::F32
-        } else {
-            w
-        }, 0),
-    );
+    // A byte view exposes exactly one unsigned byte per element. A
+    // wider load could cross the end of the borrowed storage.
+    let element = if bytes {
+        body.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 0))
+    } else if single {
+        body.push(Node::Load(Width::F32, 0))
+    } else {
+        body.push(Node::Load(w, 0))
+    };
     finish_lane(body, fold, op, element, single, id + 1, false);
     blocks.push(body);
     let advance = Block::new(loop_types);
-    let step = advance.push(Node::Const(w, if single {
+    let stride = if bytes {
+        1
+    } else if single {
         4
     } else {
         8
-    }));
+    };
+    let step = advance.push(Node::Const(w, stride));
     let cursor = advance.push(Node::Apply(Binary::Add, 0, step));
     let one = advance.push(Node::Const(w, 1));
     let pos = advance.push(Node::Apply(Binary::Add, 1, one));

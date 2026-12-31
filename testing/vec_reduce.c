@@ -12,6 +12,7 @@ extern double dot_keep(long, long, long, long, long);
 
 enum { n = 8192, integers = 1, left, right, out };
 static long data[5][n], enabled, context;
+static unsigned char bytes[n];
 #define CTX ((long)&context)
 
 static long bits(double x) {
@@ -28,6 +29,10 @@ long coil_native_view(long handle, long writing, long *view) {
     if (!view || writing != (handle == out)) __builtin_trap();
     if (!enabled) return 0;
     view[1] = coil_native_len(handle);
+    if (enabled == 2 && handle == integers) {
+        view[0] = (long)bytes;
+        return -2;
+    }
     view[0] = (long)data[handle];
     return 1;
 }
@@ -84,7 +89,7 @@ static int check(long start) {
     return 0;
 }
 
-#ifdef TIME_STORES
+#if defined(TIME_STORES) || defined(TIME_BYTES)
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -96,27 +101,41 @@ static int compare(const void *x, const void *y) {
 
 static int measure(void) {
     enum { samples = 9, calls = 201 };
+#ifdef TIME_BYTES
+    const char *names[] = {"sum", "count", "xor", "vmax"};
+    const long granted = 2;
+#else
     const char *names[] = {"scale", "map_total", "dot_keep"};
+    const long granted = 1;
+#endif
     puts("kernel      declined    granted   (ns/element)");
-    for (int kernel = 0; kernel < 3; ++kernel) {
+    for (size_t kernel = 0; kernel < sizeof names / sizeof names[0]; ++kernel) {
         double times[2][samples];
         double reference = 0;
         for (int sample = 0; sample <= samples; ++sample) {
             for (int j = 0; j < 2; ++j) {
-                enabled = (sample + j) % 2;
+                int mode = (sample + j) % 2;
+                enabled = mode ? granted : 0;
                 double result = 0;
                 clock_t start = clock();
                 for (int i = 0; i < calls; ++i) {
+#ifdef TIME_BYTES
+                    if (kernel == 0) result += sum(CTX, integers, i % 3);
+                    else if (kernel == 1) result += count(CTX, integers, 7, i % 3);
+                    else if (kernel == 2) result += xor(CTX, integers, i % 3);
+                    else result += vmax(CTX, integers, i % 3);
+#else
                     if (kernel == 0) result += scale(CTX, out, left, 1.5, i % 3);
                     else if (kernel == 1) result += map_total(CTX, out, integers, i % 3);
                     else result += dot_keep(CTX, out, left, right, i % 3);
+#endif
                 }
                 clock_t end = clock();
                 if (start == (clock_t)-1 || end <= start) return 10;
                 if (!sample && !j) reference = result;
                 if (result != reference) return 11;
                 // Starts 0, 1 and 2 occur equally often. Skip the warm-up.
-                if (sample) times[enabled][sample - 1] =
+                if (sample) times[mode][sample - 1] =
                     1e9 * (end - start) / CLOCKS_PER_SEC / (calls * (n - 1));
             }
         }
@@ -134,14 +153,21 @@ int main(void) {
         data[left][i] = bits(a(i));
         data[right][i] = bits(b(i));
     }
-    for (enabled = 0; enabled <= 1; ++enabled) {
+    for (enabled = 0; enabled <= 2; ++enabled) {
+        if (enabled == 2) {
+            for (long i = 0; i < n; ++i) data[integers][i] = bytes[i] = (unsigned char)i;
+        }
         const long starts[] = {0, 1, 2, n - 1, n};
         for (long i = 0; i < 5; ++i) {
             int result = check(starts[i]);
             if (result) return result;
         }
     }
-#ifdef TIME_STORES
+#ifdef TIME_BYTES
+    return measure();
+#elif defined(TIME_STORES)
+    // Use the same signed input for both timing modes.
+    for (long i = 0; i < n; ++i) data[integers][i] = i % 23 - 10;
     return measure();
 #else
     return 0;

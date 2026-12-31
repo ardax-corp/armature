@@ -7,6 +7,7 @@ extern long dot_int(long, long, long, long);
 enum { count = 13, start = 3 };
 static long data[2][count], length[2], available[2], layout[2];
 static float packed[2][count];
+static unsigned char bytes[2][count];
 static long offset;
 static long context, right, views, reads, first, retains, retained, panics, reason, site;
 #define CTX ((long)&context)
@@ -27,7 +28,8 @@ long coil_native_view(long handle, long store, long *out) {
     if (store || !out || views >= 2 || v != (views ? right : 0)) __builtin_trap();
     ++views;
     if (layout[v]) {
-        out[0] = layout[v] == -3 ? (long)packed[v] : handle;
+        out[0] = layout[v] == -3 ? (long)packed[v] :
+                 layout[v] == -2 ? (long)bytes[v] : handle;
         out[1] = available[v];
     }
     return layout[v];
@@ -120,6 +122,60 @@ static int mixed(long wide) {
     return 0;
 }
 
+static void byte_views(int mask, long shift, long retry) {
+    reset(retry);
+    offset = shift;
+    length[0] = available[0] = count - shift;
+    for (int v = 0; v < 2; ++v)
+        if (mask & (1 << v)) layout[v] = -2;
+}
+
+static int byte_dots(void) {
+    for (int mask = 1; mask <= 3; ++mask) {
+        for (long shift = 0; shift <= 2; shift += 2) {
+            for (long i = 0; i < count; ++i) {
+                bytes[0][i] = (unsigned char)(255 - 17 * (i - start));
+                bytes[1][i] = (unsigned char)(128 + 37 * (i - start));
+                // Make accidental narrowing of a word operand observable.
+                data[0][i] = mask & 1 ? bytes[0][i] : i - 0x100000000L;
+                data[1][i] = mask & 2 ? bytes[1][i] : i + 0x100000000L;
+            }
+            long end = count - shift, scale = shift ? -3 : 0;
+            long expected = shift ? 7 : 0;
+            for (long i = start; i < end; ++i)
+                expected += (data[0][i] + scale) * data[1][i + shift];
+            // A short descriptor on either side restarts both reads.
+            for (int short_side = -1; short_side < 2; ++short_side) {
+                byte_views(mask, shift, start);
+                if (short_side >= 0) --available[short_side];
+                long result = shift ? shifted_dot(ARGS, start, shift, scale) : dot_int(ARGS, start);
+                if (views != 2 || !success(result, expected, short_side < 0 ? 0 : 2 * (end - start)))
+                    return 19;
+            }
+            if (mask == 3) continue;
+            int narrow = mask == 1 ? 0 : 1;
+            // Make the multiply fail, then only the accumulation. The
+            // latter needs every prior unit of the prefix to overflow.
+            for (long lane = start + 1; lane < end; ++lane) {
+                for (int multiply = 0; multiply <= 1; ++multiply) {
+                    for (int i = 0; i < count; ++i)
+                        bytes[narrow][i] = data[0][i] = data[1][i] = 1;
+                    long n = lane + (narrow ? shift : 0);
+                    bytes[narrow][n] = data[narrow][n] = multiply ? 255 : 1;
+                    long prefix = (shift ? 7 : 0) + lane - start;
+                    data[1 - narrow][lane + (narrow ? 0 : shift)] =
+                        0x7fffffffffffffffL - (multiply ? 0 : prefix - 1);
+                    byte_views(mask, shift, lane);
+                    long result = shift ? shifted_dot(ARGS, start, shift, 0) : dot_int(ARGS, start);
+                    if (views != 2 || !failed(result, 1, (shift ? 14 : 6) - multiply, 2))
+                        return 20;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 int main(void) {
     long sum = 0, squares = 0;
     for (long i = 0; i < count; ++i) {
@@ -196,6 +252,8 @@ int main(void) {
         data[0][lane] = 1;
     }
 
+    int byte_result = byte_dots();
+    if (byte_result) return byte_result;
     volatile double total = 0.0, norm = 0.0;
     for (long i = 0; i < count; ++i) {
         packed[0][i] = (float)(i - 7) * 0.7f;

@@ -6,6 +6,8 @@ extern counter count_float_eq, count_float_ne, count_float_lt, count_float_le, c
 
 enum { length = 12, start = 2 };
 static long data[2][length], layout[2], context;
+static unsigned char bytes[length];
+static long key = -1, available = length;
 static float packed[2][length];
 static long inputs, views, reads, first, retains, retained, panics, reason, site;
 #define CTX ((long)&context)
@@ -27,8 +29,9 @@ long coil_native_view(long handle, long store, long *out) {
     long v = vector(handle);
     if (store || !out || views++ != v) __builtin_trap();
     if (layout[v]) {
-        out[0] = layout[v] == -3 ? (long)packed[v] : handle;
-        out[1] = length;
+        out[0] = layout[v] == -3 ? (long)packed[v] :
+                 layout[v] == -2 ? (long)bytes : handle;
+        out[1] = available;
     }
     return layout[v];
 }
@@ -61,14 +64,14 @@ static void reset(long first_read) {
 
 static int check(counter *fn, long matches, long disabled) {
     reset(start);
-    long result = fn(CTX, LEFT, inputs == 1 ? -1 : RIGHT, start, -5);
+    long result = fn(CTX, LEFT, inputs == 1 ? key : RIGHT, start, -5);
     return result == matches - 5 && retained == result && retains == 1 && !panics &&
            views == inputs && reads == (disabled ? inputs * (length - start) : 0);
 }
 
 static int overflow(counter *fn, long lane, long location) {
     reset(lane);
-    return !fn(CTX, LEFT, inputs == 1 ? -1 : RIGHT, start, 0x7fffffffffffffffL) &&
+    return !fn(CTX, LEFT, inputs == 1 ? key : RIGHT, start, 0x7fffffffffffffffL) &&
            panics == 1 && reason == 1 && site == location && !retains &&
            views == inputs && reads == inputs;
 }
@@ -98,6 +101,22 @@ int main(void) {
         if (!overflow(ints[i], int_first[i], 1 + 3 * i)) return 3;
     }
 
+    // Keep the same relation to the key as above, including the first
+    // true lane for every predicate. Both 128 and 255 must zero-extend.
+    static const unsigned char values[] = {128, 128, 0, 64, 127, 128, 129, 130, 131, 132, 254, 255};
+    key = 128;
+    for (long i = 0; i < length; ++i) data[0][i] = bytes[i] = values[i];
+    layout[0] = -2;
+    for (long i = 0; i < 6; ++i) {
+        if (!check(ints[i], int_matches[i], 0)) return 7;
+        if (!overflow(ints[i], int_first[i], 1 + 3 * i)) return 8;
+    }
+    available = length - 1;
+    if (!check(count_int_gt, 6, 1)) return 9;
+    available = length;
+    layout[0] = -99;
+    if (!check(count_int_gt, 6, 1)) return 10;
+
     // Three unordered pairs contribute only to !=. Both signs of zero
     // compare equal, as do the two positive infinities.
     const float nan = __builtin_nanf(""), inf = __builtin_inff();
@@ -112,6 +131,10 @@ int main(void) {
         data[0][i] = bits(left[i]);
         data[1][i] = bits(right[i]);
     }
+    // A byte view cannot supply a floating-point source.
+    layout[0] = 1;
+    layout[1] = -2;
+    if (!check(count_float_eq, 3, 1)) return 11;
     for (long i = 0; i < 6; ++i) {
         layout[0] = 1;
         layout[1] = 0;
