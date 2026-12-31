@@ -315,6 +315,9 @@ fn check_with(
             Node::PackedCall(_, _) => {
                 raise "vector calls require the mixed allocator";
             },
+            Node::PackedDirect(_, _, _) => {
+                raise "vector calls require the mixed allocator";
+            },
             Node::Map(_, _) => {
                 raise "expand vector maps before checking allocation";
             },

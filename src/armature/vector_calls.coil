@@ -374,10 +374,6 @@ impl CallPlan {
         }
         let adapter = match self.route {
             Route::Packed => {
-                let ptr = pointer;
-                if ptr < 0 {
-                    ptr = sink.append_node(Node::Address(name));
-                }
                 let inputs: Vec<int> = Vec::with_capacity(args.len() * 2);
                 for i in 0..args.len() {
                     let v = args[i];
@@ -389,7 +385,12 @@ impl CallPlan {
                         inputs.push(v);
                     }
                 }
-                let pair = sink.append_node(Node::PackedCall(ptr, inputs));
+                let call = if pointer < 0 {
+                    Node::PackedDirect(name, inputs, self.signature)
+                } else {
+                    Node::PackedCall(pointer, inputs)
+                };
+                let pair = sink.append_node(call);
                 let lo = sink.append_node(Node::Word(pair, 0));
                 let hi = sink.append_node(Node::Word(pair, 1));
                 let result = sink.append_node(Node::Join(lo, hi));

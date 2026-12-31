@@ -69,6 +69,7 @@ fn key(Node node) -> int {
             _,
         ) => -2,
         Node::PackedCall(_, _) => -2,
+        Node::PackedDirect(_, _, _) => -2,
         Node::Call(_, _, _) => -2,
         default => -1,
     };

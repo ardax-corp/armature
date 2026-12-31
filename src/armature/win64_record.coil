@@ -18,6 +18,7 @@ use armature::graph::remap_exit;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
 use armature::ir::Node;
+use armature::ir::is_packed_call;
 use armature::ir::Width;
 use armature::chunks::load_chunk;
 use armature::chunks::store_chunk;
@@ -214,7 +215,7 @@ fn receive_pair(
 
 // A packed result uses I64Pair internally, but arrives in XMM0.
 fn record_call(Node node) -> bool {
-    if let Node::PackedCall(_, _) = node {
+    if is_packed_call(node) {
         return false;
     }
     return record_width(call_result(node));

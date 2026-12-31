@@ -26,7 +26,7 @@ word coil_native_rc(word *context, word *value, word action) {
 }
 
 word panic(word *context, word reason, word site) {
-    if (context != ctx || reason || site >= 9) __builtin_trap();
+    if (context != ctx || reason || site >= 11) __builtin_trap();
     // Short and null prototypes fail at the same nested read. Short
     // payload and allocation failure each have a separate source site.
     if (reports && (site == last_site) != (reports == 1)) __builtin_trap();
@@ -64,5 +64,7 @@ int main(void) {
     if (result(ctx, located) != &other || owners != 4 || reports != 4) return 9;
     word vector[] = {3, 28, 2 << 8, 0, 0};
     if (result(ctx, vector) != &packed || owners != 4 || reports != 4) return 10;
+    word named[] = {3, 29, 3 << 8, 0, 0, 0};
+    if (result(ctx, named) != &packed || owners != 4 || reports != 4) return 11;
     return 0;
 }

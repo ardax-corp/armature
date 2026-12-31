@@ -2,6 +2,7 @@ use armature::Code;
 use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::ir::is_packed_call;
 use armature::ir::operands;
 use armature::ir::variable_inputs;
 use armature::flow::filled;
@@ -388,7 +389,7 @@ fn stack_relay(
         return Ok(None);
     }
     let node = f.nodes[0];
-    if let Node::PackedCall(_, _) = node {
+    if is_packed_call(node) {
         return Ok(None);
     }
     if call_result(node) != f.result {
@@ -692,6 +693,7 @@ fn scalar_nodes(
     for node in nodes {
         let cross = match node {
             Node::PackedCall(_, _) => true,
+            Node::PackedDirect(_, _, _) => true,
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
             Node::IndirectAt(
@@ -721,6 +723,7 @@ fn scalar_nodes(
             let (pointer, inputs) = pair;
             let name = match node {
                 Node::Direct(symbol, _, _) => symbol,
+                Node::PackedDirect(symbol, _, _) => symbol,
                 default => "",
             };
             let live = if gp_live.len() == 0 {
@@ -1244,8 +1247,8 @@ fn mixed_call(
     int live,
     int fp_live,
 ) -> Result<unit, Error> {
-    if let Node::PackedCall(_, _) = node {
-        return packed_call(code, m, t, widths, gp, regs, pointer, inputs, id, live, fp_live);
+    if is_packed_call(node) {
+        return packed_call(code, m, t, widths, gp, regs, pointer, inputs, name, id, live, fp_live);
     }
     let result = call_result(node);
     let params: Vec<Width> = Vec::with_capacity(inputs.len());
@@ -1391,7 +1394,9 @@ fn positional_copies(
             slot += 1;
         }
     }
-    copy_reg(code, m, m.abi.pointer, source(gp[pointer], words));
+    if pointer >= 0 {
+        copy_reg(code, m, m.abi.pointer, source(gp[pointer], words));
+    }
     let i = 0;
     let pos = 0;
     while i < inputs.len() {
@@ -1421,6 +1426,7 @@ fn packed_call(
     Vec<int> regs,
     int pointer,
     Vec<int> inputs,
+    string name,
     int id,
     int live,
     int fp_live,
@@ -1526,9 +1532,7 @@ fn packed_call(
         pos += 1;
     }
     move_floats(code, m, t, floats, doubles);
-    if positional {
-        m.call(code, m.abi.pointer);
-    } else {
+    if !positional {
         i = 0;
         pos = 0;
         while i < prefix {
@@ -1544,6 +1548,12 @@ fn packed_call(
             }
             pos += 1;
         }
+    }
+    if pointer < 0 {
+        t.direct(code, m, name);
+    } else if positional {
+        m.call(code, m.abi.pointer);
+    } else {
         let fnptr = reload(code, m, source(gp[pointer], words), m.abi.pointer);
         m.call(code, fnptr);
     }

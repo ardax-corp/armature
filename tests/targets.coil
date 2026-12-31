@@ -182,7 +182,15 @@ test("vector call plans select the platform route and keep logical types") {
     let v = Width::I32x4;
     let w = Width::I64;
     let s = Width::F32;
-    for arch in ["riscv64", "riscv64+v", "aarch64", "x86_64-windows"] {
+    for arch in [
+        "riscv64",
+        "riscv64+v",
+        "aarch64",
+        "x86_64",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
         let target = TargetSpec::parse(arch)?;
         let writer = target.open_framed(true)?;
         let sig = new Prototype([v, s], v);
@@ -202,6 +210,26 @@ test("vector call plans select the platform route and keep logical types") {
         f.output = 1;
         let id = writer.object.code.function("caller", f)?;
         assert!(id == 0);
+        if let Some(lines) = writer.object.code.lines {
+            let sites = lines.call_sites(id)?;
+            assert!(sites.len() == 1);
+            let (pc, symbol) = sites[0];
+            assert!(symbol == "scale" && pc > 0);
+            assert!(lines.symbol_sites(id)? == sites);
+        } else {
+            assert!(false);
+        }
+        if target.abi != PlatformAbi::LinuxLp64d {
+            // Same physical words, incompatible logical shape.
+            let conflict = plan(writer, "unused", new Prototype([Width::F32x4, s], v))?;
+            let other = Function::new([w, s], w);
+            let input = other.push(Node::Load(Width::F32x4, 0));
+            let types = infer(other.params, other.nodes)?;
+            let _ = conflict.direct(other, types, "scale", [input, 1])?;
+            other.output = 0;
+            assert!(writer.object.code.function("conflict", other).is_err());
+            assert!(writer.object.code.declare("scale", [w, s], w).is_err());
+        }
         let slots = 0;
         for node in f.nodes {
             if let Node::AlignedSlot(_, _) = node {

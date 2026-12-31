@@ -16,10 +16,13 @@ for target in x86_64 aarch64 riscv64 riscv64+v; do
         echo "Unexpected vector adapter on $target" >&2
         exit 1
     fi
-    if [[ $target == riscv64* ]]; then
-        readelf -rW "$work/vectors.o" >"$work/relocs"
-        grep -Eq 'R_RISCV_CALL(_PLT)? .* value_offsets ' "$work/relocs"
-    fi
+    readelf -rW "$work/vectors.o" >"$work/relocs"
+    case "$target" in
+        x86_64) call=R_X86_64_PLT32 ;;
+        aarch64) call=R_AARCH64_CALL26 ;;
+        riscv64*) call='R_RISCV_CALL(_PLT)?' ;;
+    esac
+    grep -Eq "$call .* value_offsets " "$work/relocs"
     if [[ $target == riscv64+v ]]; then
         export QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0
     fi

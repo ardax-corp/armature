@@ -495,6 +495,7 @@ fn place(
                 if !spill && result_reg >= 0 && last[id] < last.len() {
                     dst = match node {
                         Node::PackedCall(_, _) => -1,
+                        Node::PackedDirect(_, _, _) => -1,
                         Node::Call(_, _, _) => -1,
                         Node::Indirect(_, _, _) => -1,
                         Node::IndirectAt(

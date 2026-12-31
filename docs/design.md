@@ -1809,6 +1809,11 @@ signatures remain open optimization and ABI work.
 Use a [call plan](vectors.md#calling-a-c-function-pointer-with-vectors)
 to check the logical prototype before lowering. `Node::PackedCall` is
 the physical indirect call for targets with a vector result register.
+`Node::PackedDirect` carries a symbol and the logical prototype alongside
+the same physical operands. The verifier checks the word count and scalar
+types. The object writer stages the logical prototype with the other
+named calls, preserving lane shapes across definitions. The target's
+ordinary direct-call hook emits the relocation and records the site.
 A pair of I64 IDs, low word first, denotes one vector. Each F32 or F64
 consumes one position. The result uses `I64Pair` internally and arrives
 in a single SIMD register.
@@ -1830,7 +1835,7 @@ eight-byte slot per position, including home slots for all register
 positions. Round that space up to 16 bytes and append one private copy
 per vector argument. Store the words and capture the call target before
 assigning pointers, since an argument register can hold either source.
-Struct lowering skips `PackedCall`, including when the enclosing function
+Struct lowering skips both packed call forms when the enclosing function
 returns a struct through a hidden destination.
 
 A target opting in supplies its argument registers in `abi.floats`

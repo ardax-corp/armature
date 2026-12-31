@@ -1,6 +1,7 @@
 // Fixed two-field C arguments, with one logical ID per pair. Plan the
 // complete signature once. The result ABI is handled by the emitter.
 use armature::ir::Node;
+use armature::ir::is_packed_call;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::two_fields;
@@ -209,7 +210,7 @@ impl PairPlan {
 
     /// The caller has checked the logical arguments against the prototype.
     pub fn lower_call(Block b, Node node) -> Result<Node, PlanError> {
-        if let Node::PackedCall(_, _) = node {
+        if is_packed_call(node) {
             raise PlanError::InvalidScalar(-1);
         }
         if let Some(input) = call_inputs(node) {

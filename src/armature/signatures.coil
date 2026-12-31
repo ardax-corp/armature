@@ -40,6 +40,13 @@ impl Signatures {
     pub fn calls(Signatures pending, Vec<Width> params, Vec<Node> nodes) -> Result<bool, Error> {
         let widths: Vec<Width> = Vec::new();
         for node in nodes {
+            if let Node::PackedDirect(name, _, proto) = node {
+                if self.known.contains(name) {
+                    let _ = self.declare(name, proto.params, proto.result)?;
+                } else {
+                    let _ = pending.declare(name, proto.params, proto.result)?;
+                }
+            }
             if let Node::Direct(name, args, result) = node {
                 if widths.len() == 0 {
                     widths = infer(params, nodes)?;

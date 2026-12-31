@@ -29,6 +29,9 @@ fn forward_loads(Function f) -> Function {
             Node::PackedCall(_, _) => {
                 address = -1;
             },
+            Node::PackedDirect(_, _, _) => {
+                address = -1;
+            },
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
             Node::Vector(_, _) => {

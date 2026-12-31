@@ -323,7 +323,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and Arm64 pass the first eight arguments in SIMD registers and
    the rest on the stack. Windows x64 passes private vector copies by
    address. On x86-64 and Arm64, only signatures above 256 operand
-   slots need adapters.
+   slots need adapters. Named calls without adapters use direct
+   relocations and appear in the source map call-site list.
    Extend ordinary call signatures
    with vector ABI classification, add more loop forms and implement
    feature selection for additional instruction sets.

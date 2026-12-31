@@ -384,7 +384,13 @@ fn main() {
   `let y = scale.direct(f, widths, "scale4", [x, 2])?;`. The C symbol
   `scale4` must match `scale_fn`. It can be defined in this module or
   supplied by the linker. The pointer parameter is then unused and can
-  be removed if you also renumber the inputs.
+  be removed if you also renumber the inputs. When `needs_adapter()` is
+  false, named calls use a direct call relocation. Use
+  `lines.call_sites(caller_id)?` to find the instruction for a
+  [source map](modules.md#linux-source-maps). For these direct calls on
+  x86-64 and Arm64, the module checks the full vector prototype across
+  all callers.
+  On RV64, the module checks the lowered I128 signature.
 - On both RV64 targets, `needs_adapter()` returns false. The plan checks
   the original vector types, reinterprets each vector as I128, and emits
   an ordinary direct or indirect call. The result is reinterpreted back
@@ -397,17 +403,18 @@ fn main() {
   register. Later arguments go straight to the outgoing stack area,
   with vectors aligned to 16 bytes. F32 occupies four bytes on Apple
   Arm64 and eight elsewhere. No input cells are needed. Values live
-  across the call may still require saves or spills. Named calls
-  take the [symbol address](modules.md#take-the-address-of-a-symbol)
-  and call through it.
+  across the call may still require saves or spills.
 - On Windows x64, `needs_adapter()` also returns false through 256
   operand slots. Each vector gets a private 16-byte aligned copy in
   the outgoing frame. The first four parameters use the corresponding
   integer register for a vector pointer or XMM register for a scalar.
   Later pointers and scalars follow the 32-byte home area. The vector
-  result arrives in XMM0. Named calls use the symbol address.
+  result arrives in XMM0.
 - Above 256 operand slots on x86-64 or Arm64, `needs_adapter()`
-  returns true. A named call also takes the symbol address.
+  returns true. A named call passes the
+  [symbol address](modules.md#take-the-address-of-a-symbol) to the adapter.
+  Each plan checks its own inputs. The module cannot compare prototypes
+  across calls through symbol addresses.
   Each invocation reserves one aligned 16-byte cell per argument, with
   a minimum of one. The result reuses cell zero after all inputs have
   been read. The adapter receives the function pointer, destination and

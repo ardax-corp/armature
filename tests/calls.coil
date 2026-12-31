@@ -221,3 +221,27 @@ test("Windows unpacks a vector return before writing an ordinary struct result")
     f.output = f.push(Node::PackedCall(0, []));
     assert!(generate(new Win64(), f).is_ok());
 }
+
+test("named SIMD calls validate the prototype against physical words") {
+    let v = Width::I8x16;
+    let w = Width::I64;
+    let s = Width::F32;
+    let f = Function::new([w, s], w);
+    f.output = 0;
+    for sig in [
+        new Prototype([w, s], v),
+        new Prototype([v, Width::F64], v),
+        new Prototype([v], v),
+        new Prototype([v, s, s], v),
+        new Prototype([v, s], w),
+    ] {
+        let bad = f;
+        let _ = bad.push(Node::PackedDirect("scale", [0, 0, 1], sig));
+        assert!(verify(bad).is_err());
+    }
+    let sig = new Prototype([v, s], v);
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::PackedDirect("scale", [0, 0, 1], sig));
+    let live = remove_unused(f);
+    assert!(live.nodes.len() == 1 && verify(live).is_ok());
+}
