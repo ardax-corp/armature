@@ -16,13 +16,17 @@ for arch in "${targets[@]}"; do
         compiler=("$arch-linux-gnu-g++" -static)
         run=("qemu-$arch")
     fi
-    for mode in throwing conditional pair_cleanup; do
+    for mode in throwing conditional pair_cleanup managed_pairs; do
         source="tests/typed_$mode.cpp"
         if [[ $mode == pair_cleanup ]]; then source=tests/pair_cleanup.cpp; fi
-        for flags in 2 3; do
+        modes=(2 3)
+        if [[ $mode == managed_pairs ]]; then modes=(0 1 2 3); fi
+        for flags in "${modes[@]}"; do
+            options=()
+            if ((flags < 2)); then options+=(-DNO_CLEANUP); fi
             "$work/host" "$arch" "$flags" "$mode" >"$work/function.o"
             "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables \
-                -fomit-frame-pointer -Wl,-z,text -DPAIR_TYPED "$source" "$work/function.o" -o "$work/run"
+                -fomit-frame-pointer -Wl,-z,text -DPAIR_TYPED "${options[@]}" "$source" "$work/function.o" -o "$work/run"
             "${run[@]}" "$work/run"
         done
         echo "$arch typed $mode passed (plain and optimized)"

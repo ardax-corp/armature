@@ -1,0 +1,155 @@
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::handles::{Handles, OWNER, BORROW, ON_SUCCESS};
+use tests::assert;
+
+fn imported(Handles h, Vec<int> args, int result) -> Result<int, string> {
+    let index = h.results.len();
+    h.pending = args;
+    h.signature(result, false, true)?;
+    return Ok(index);
+}
+
+fn after_call(Handles h, int index, Node call) -> Result<Vec<int>, string> {
+    h.callee = index;
+    h.instruction(call)?;
+    return h.unwind_owners(call);
+}
+
+fn project(Handles h, int id) -> Result<unit, string> {
+    h.instruction(Node::Word(id, 0))?;
+    h.instruction(Node::Word(id, 1))?;
+    return h.finish_fields();
+}
+
+// Value 0 is an ordinary pair. Value 1 has one or two managed fields.
+fn pending_pair(int tag) -> Result<Handles, string> {
+    let h = Handles::new();
+    h.pending = [0];
+    h.signature(0, false, false)?;
+    let pair = imported(h, [], tag)?;
+    h.begin(0, 0);
+    let owners = after_call(h, pair, Node::Direct("make", [], Width::I64Pair))?;
+    assert!(owners.len() == 0);
+    return Ok(h);
+}
+
+test("managed pair signatures require an import and a nonempty two-bit mask") {
+    for tag in [101, 102, 103] {
+        let h = Handles::new();
+        assert!(h.signature(tag, true, false).is_err());
+        h.pending = [ON_SUCCESS];
+        assert!(h.signature(tag, true, true).is_err());
+    }
+    for tag in [100, 104, 107] {
+        let h = Handles::new();
+        assert!(h.signature(tag, false, true).is_err());
+    }
+}
+
+test("both managed pair fields are required immediately and in order") {
+    for node in [Node::Word(1, 1), Node::Word(0, 0), Node::Const(Width::I64, 0)] {
+        let h = pending_pair(102)?;
+        assert!(h.instruction(node).is_err());
+    }
+    for node in [Node::Word(1, 0), Node::Word(0, 1), Node::Direct("make", [], Width::I64Pair)] {
+        let h = pending_pair(101)?;
+        h.instruction(Node::Word(1, 0))?;
+        assert!(h.instruction(node).is_err());
+    }
+    let h = pending_pair(102)?;
+    assert!(h.finish_fields().is_err());
+    assert!(h.edge(0, new Edge(1, [0])).is_err());
+    h.instruction(Node::Word(1, 0))?;
+    // A scalar first field cannot hide the outstanding second projection.
+    assert!(h.finish_fields().is_err());
+    assert!(h.finish(0, 0, Exit::Return(2)).is_err());
+}
+
+test("mask selects exactly one owned field and leaves the other scalar") {
+    for tag in [101, 102] {
+        let h = pending_pair(tag)?;
+        let probe = imported(h, [BORROW, 0], 0)?;
+        let release = imported(h, [OWNER], 0)?;
+        project(h, 1)?;
+        let owner = if tag == 101 {
+            2
+        } else {
+            3
+        };
+        let scalar = 5 - owner;
+        assert!(!h.permits_guard(-1));
+        let expected: Vec<int> = [owner];
+        assert!(
+            after_call(h, probe, Node::Direct("read", [owner, scalar], Width::I64))? == expected,
+        );
+        assert!((after_call(h, release, Node::Direct("drop", [owner], Width::Void))?).len() == 0);
+        assert!(h.permits_guard(-1));
+        h.finish(0, 0, Exit::Return(scalar))?;
+    }
+}
+
+test("the original pair is inaccessible after projection and owners stay opaque") {
+    for field in [0, 1] {
+        let h = pending_pair(103)?;
+        project(h, 1)?;
+        assert!(h.instruction(Node::Word(1, field)).is_err());
+        assert!(h.instruction(Node::Load(Width::I64, 2 + field)).is_err());
+        assert!(h.edge(0, new Edge(1, [1, 2, 3])).is_err());
+    }
+    let h = pending_pair(101)?;
+    project(h, 1)?;
+    h.callee = imported(h, [OWNER], 0)?;
+    assert!(h.instruction(Node::Direct("drop", [3], Width::Void)).is_err());
+    assert!(h.finish(0, 0, Exit::Return(3)).is_err());
+}
+
+test("pair fields remain independent obligations even if their bits alias") {
+    let h = Handles::new();
+    h.pending = [OWNER, OWNER];
+    h.signature(OWNER, false, false)?;
+    let split = imported(h, [OWNER, BORROW], 103)?;
+    let observe = imported(h, [BORROW, BORROW, BORROW], 0)?;
+    let release = imported(h, [OWNER], 0)?;
+    h.begin(0, 0);
+    // A throw consumes 0 and creates neither field. Only 1 survives.
+    let initial: Vec<int> = [1];
+    assert!(after_call(h, split, Node::Direct("split", [0, 1], Width::I64Pair))? == initial);
+    project(h, 2)?;
+    let both: Vec<int> = [4, 3, 1];
+    assert!(after_call(h, observe, Node::Direct("read", [3, 4, 3], Width::I64))? == both);
+    let remaining: Vec<int> = [4, 1];
+    assert!(after_call(h, release, Node::Direct("drop", [3], Width::Void))? == remaining);
+    let last: Vec<int> = [4];
+    assert!(after_call(h, release, Node::Direct("drop", [1], Width::Void))? == last);
+    h.finish(0, 0, Exit::Return(4))?;
+}
+
+test("projected owners cannot be duplicated on an edge or consumed twice") {
+    let h = pending_pair(103)?;
+    project(h, 1)?;
+    assert!(h.edge(0, new Edge(1, [2, 2, 3])).is_err());
+    let k = pending_pair(103)?;
+    project(k, 1)?;
+    k.callee = imported(k, [OWNER], 0)?;
+    k.instruction(Node::Direct("drop", [2], Width::Void))?;
+    assert!(k.instruction(Node::Direct("drop", [2], Width::Void)).is_err());
+}
+
+test("projected owners survive reordering across a block and a second pair call") {
+    let h = pending_pair(103)?;
+    project(h, 1)?;
+    h.finish(0, 0, Exit::Jump(new Edge(1, [3, 0, 2])))?;
+    h.pending = [OWNER, 0, OWNER];
+    h.begin(0, 1);
+    let make = imported(h, [OWNER], 102)?;
+    let consume = imported(h, [OWNER, OWNER], 0)?;
+    let expected: Vec<int> = [2];
+    assert!(after_call(h, make, Node::Direct("replace", [0], Width::I64Pair))? == expected);
+    project(h, 3)?;
+    assert!((after_call(h, consume, Node::Direct("drops", [2, 5], Width::Void))?).len() == 0);
+    h.finish(0, 1, Exit::Return(4))?;
+    h.verify()?;
+}

@@ -1,13 +1,13 @@
 # Typed input from C
 
-Use this experimental version 1.22 profile to compile a group of
+Use this experimental version 1.23 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
 [local stack storage](#local-stack-storage-17),
-[opaque handles](#opaque-handles-18),
+[opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
@@ -1326,7 +1326,8 @@ except for the designated direct release hook and inline moves.
 Protected calls accept scalar and pair arguments and can return a scalar,
 a pair or void. Add `ARM_FEATURE_PAIRS` for pair results and also
 `ARM_FEATURE_PAIR_ARGS` for pair parameters. Compact layouts require
-`ARM_FEATURE_F32_PAIRS`. Keep each owner in its own handle parameter.
+`ARM_FEATURE_F32_PAIRS`. Pass handle arguments separately. An import may also return
+[owned fields](#managed-pair-results-123).
 [The pair cleanup fixture](../tests/pair_cleanup.cpp) exercises both
 return fields across an explicit release and checks the unwind path.
 
@@ -1334,3 +1335,59 @@ A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume
 to the system unwinder. The feature does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).
+
+## Managed pair results (1.23)
+
+Use `ARM_MANAGED_PAIR_HEADER(defs, imports)` when a C function returns
+a two-field struct containing one or two owned handles. For a custom
+header, set minor 23 and include `ARM_FEATURE_MANAGED_PAIRS` (4194304),
+`ARM_FEATURE_PAIRS`, `ARM_FEATURE_HANDLES` and `ARM_FEATURE_FFI`.
+A field can be `ARM_OWNER`, `ARM_I64` or `ARM_F64`. The platform uses
+the ordinary C struct ABI with an integer word for each handle.
+
+For example, a callback returns two owned references. Return the first
+to the host and release the second. Replace the array in
+[Build a host](#build-a-host) with this one and use the symbol list
+`"take_first,acquire_type,release_item"`.
+
+```c
+    int64_t words[] = {
+        ARM_MANAGED_PAIR_HEADER(1, 2),
+        ARM_OWNER, 1, ARM_I64,
+        ARM_PAIR(ARM_OWNER, ARM_OWNER), 0,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 4,
+        ARM_INDIRECT, 0, 1, 0, // callback ID 0, signature 1, no arguments
+        ARM_FIELD, 1, 0,       // first owner becomes ID 2
+        ARM_FIELD, 1, 1,       // second owner becomes ID 3
+        ARM_CALL, 2, 1, 3,
+        ARM_RETURN, 2
+    };
+```
+
+Use these declarations when linking the generated object. Only the
+signature of `acquire_type` is used. Supply a nonthrowing `release_item`
+and release the returned handle once when finished.
+
+```c
+struct items { int64_t first, second; };
+extern int64_t take_first(struct items (*acquire)(void));
+extern void release_item(int64_t);
+```
+
+Immediately after `ARM_CALL` or `ARM_INDIRECT`, extract field zero and
+then field one, even when one field is an unused number. The pair ID is
+then consumed. Use the two projected IDs for subsequent calls, returns
+or block edges. Each owner must be transferred or released independently,
+even when the callback returns two references to the same object. A
+zero handle has no special failure meaning here.
+
+With [unwind cleanup](#handle-cleanup-on-unwind-122), the import remains
+responsible for unfinished work if it throws. No result field exists
+on that path. If a later call throws, cleanup releases the projected
+owners still held by the caller, in descending local ID order.
+
+Only import results accept owned fields. Generated definitions still pass
+and return handles individually. Borrowed fields, conditional fields and
+nested records are unsupported. Run `scripts/check-typed-unwind.sh --cross`
+after building the library to exercise all five layouts on Linux.

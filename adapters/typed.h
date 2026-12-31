@@ -141,6 +141,13 @@ enum arm_shape {
     0x41524d54, 1, 22, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                        ARM_FEATURE_CLEANUP), 0, (defs), (imports), (release)
 
+/* v1.23: an import can return ARM_PAIR with one or two ARM_OWNER fields.
+ * Follow the call immediately with ARM_FIELD 0 then ARM_FIELD 1. */
+#define ARM_FEATURE_MANAGED_PAIRS 4194304
+#define ARM_MANAGED_PAIR_HEADER(defs, imports) \
+    0x41524d54, 1, 23, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_PAIRS | ARM_FEATURE_MANAGED_PAIRS), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

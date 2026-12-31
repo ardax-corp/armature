@@ -1078,6 +1078,111 @@ static void invalid_wide(void) {
     assert(coil_handle_release(h));
 }
 
+static coil_handle managed_pairs(const char *arch, int flags) {
+    // ID 0 is the input owner, 1 the imported pair, 2 and 3 its fields.
+    // Keep the scalar projection live through the observer and both drops.
+    #define ACQUIRE(index) ARM_CALL, index, 1, 0, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1
+    #define DROP(id) ARM_CALL, 11, 1, id
+    #define MIXED(index, owner, value) 1, 6, ACQUIRE(index), \
+        ARM_CALL, 10, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
+    int64_t input[] = {
+        ARM_CLEANUP_HEADER(5, 7, 11),
+        ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER,
+        ARM_F64, 1, ARM_OWNER, ARM_F64, 2, ARM_OWNER, ARM_I64,
+        ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_BORROW,
+        ARM_PAIR(ARM_OWNER, ARM_I64), 1, ARM_BORROW,
+        ARM_PAIR(ARM_I64, ARM_OWNER), 1, ARM_BORROW,
+        ARM_PAIR(ARM_OWNER, ARM_F64), 1, ARM_BORROW,
+        ARM_PAIR(ARM_F64, ARM_OWNER), 1, ARM_BORROW,
+        ARM_I64, 2, ARM_BORROW, ARM_BORROW,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 7, ACQUIRE(5), ARM_CALL, 10, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
+        MIXED(6, 2, 3), MIXED(7, 3, 2), MIXED(8, 2, 3),
+        // One extra input for the callback. The F64 field is ID 3.
+        1, 6, ARM_INDIRECT, 1, 9, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+        ARM_CALL, 10, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
+    };
+    #undef MIXED
+    #undef DROP
+    #undef ACQUIRE
+    input[2] = 23;
+    input[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_MANAGED_PAIRS;
+    int64_t count = COUNT(input);
+    if (!(flags & 2)) {
+        // The ordinary handle ABI has no release index in its header.
+        input[3] &= ~ARM_FEATURE_CLEANUP;
+        memmove(input + 7, input + 8, (count - 8) * sizeof(*input));
+        --count;
+    }
+    return armature_compile_typed_v1(arch,
+        "managed_oo,managed_oi,managed_io,managed_of,managed_fo,"
+        "acquire_oo,acquire_oi,acquire_io,acquire_of,callback_type,inspect_pair,drop_managed",
+        input, count, flags);
+}
+
+static void invalid_managed_pairs(void) {
+    const char *names = "read,acquire,drop";
+    // ID 0 is a managed pair, ID 1 its owner and ID 2 the raw word.
+    #define READER ARM_MANAGED_PAIR_HEADER(1, 2), ARM_I64, 0, \
+        ARM_PAIR(ARM_OWNER, ARM_I64), 0, ARM_VOID, 1, ARM_OWNER
+    #define SPLIT ARM_CALL, 1, 0, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1
+    #define RELEASE ARM_CALL, 2, 1, 1
+    int64_t v[] = {READER, 1, 4, SPLIT, RELEASE, ARM_RETURN, 2};
+    coil_handle h = armature_compile_typed_v1("x86_64", names, v, COUNT(v), 1);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    v[2] = 22;
+    reject(names, v, COUNT(v), "managed pair");
+    v[2] = 23;
+    const int required[] = {ARM_FEATURE_MANAGED_PAIRS, ARM_FEATURE_HANDLES, ARM_FEATURE_PAIRS};
+    for (int i = 0; i < COUNT(required); ++i) {
+        v[3] &= ~required[i];
+        reject(names, v, COUNT(v), "");
+        v[3] |= required[i];
+    }
+    const int invalid_fields[] = {ARM_BORROW, ARM_TRY_OWNER, ARM_ON_SUCCESS, ARM_I32, ARM_F32};
+    for (int i = 0; i < COUNT(invalid_fields); ++i) {
+        v[11] = invalid_fields[i];
+        reject(names, v, COUNT(v), "");
+    }
+    v[11] = ARM_I64;
+    // Skipping even a raw field, delaying a projection or reusing the
+    // original aggregate would let a caller bypass the ownership check.
+    int64_t skipped[] = {READER, 1, 4, ARM_CALL, 1, 0, ARM_FIELD, 0, 0,
+                         RELEASE, ARM_CONST, ARM_I64, 9, ARM_RETURN, 3};
+    int64_t delayed[] = {READER, 1, 5, ARM_CALL, 1, 0, ARM_FIELD, 0, 0,
+                         ARM_CONST, ARM_I64, 9, ARM_FIELD, 0, 1, RELEASE, ARM_RETURN, 3};
+    int64_t reversed[] = {READER, 1, 4, ARM_CALL, 1, 0, ARM_FIELD, 0, 1,
+                          ARM_FIELD, 0, 0, ARM_CALL, 2, 1, 2, ARM_RETURN, 1};
+    int64_t reuse[] = {READER, 1, 5, SPLIT, RELEASE, ARM_FIELD, 0, 1, ARM_RETURN, 4};
+    int64_t leak[] = {READER, 1, 3, SPLIT, ARM_RETURN, 2};
+    int64_t twice[] = {READER, 1, 5, SPLIT, RELEASE, RELEASE, ARM_RETURN, 2};
+    int64_t raw[] = {READER, 1, 5, SPLIT, ARM_ADD, 1, 2, RELEASE, ARM_RETURN, 3};
+    reject(names, skipped, COUNT(skipped), "");
+    reject(names, delayed, COUNT(delayed), "");
+    reject(names, reversed, COUNT(reversed), "");
+    reject(names, reuse, COUNT(reuse), "");
+    reject(names, leak, COUNT(leak), "");
+    reject(names, twice, COUNT(twice), "");
+    reject(names, raw, COUNT(raw), "");
+    #undef RELEASE
+    #undef SPLIT
+    #undef READER
+    // Returning the first owner accounts for it, but the second field
+    // must still be projected before the block terminates.
+    int64_t partial[] = {ARM_MANAGED_PAIR_HEADER(1, 1), ARM_OWNER, 0,
+                         ARM_PAIR(ARM_OWNER, ARM_I64), 0,
+                         1, 2, ARM_CALL, 1, 0, ARM_FIELD, 0, 0, ARM_RETURN, 1};
+    reject("local,get", partial, COUNT(partial), "");
+    int64_t defined[] = {ARM_MANAGED_PAIR_HEADER(1, 0), ARM_PAIR(ARM_OWNER, ARM_I64),
+                         2, ARM_I64, ARM_I64, 1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    reject("local", defined, COUNT(defined), "");
+    int64_t argument[] = {ARM_MANAGED_PAIR_HEADER(1, 1), ARM_VOID, 0,
+                          ARM_VOID, 1, ARM_PAIR(ARM_I64, ARM_OWNER), 1, 0, ARM_RETURN_VOID};
+    argument[3] |= ARM_FEATURE_PAIR_ARGS;
+    reject("local,take", argument, COUNT(argument), "");
+}
+
 static void cleanup_contract(void) {
     const char *symbols = "invoke,callback,drop_ref";
     // The indirect callback borrows nothing. The caller must still
@@ -1148,6 +1253,7 @@ static void cleanup_contract(void) {
 }
 
 static void invalid(coil_runtime *runtime) {
+    invalid_managed_pairs();
     cleanup_contract();
     invalid_checked();
     invalid_failure();
@@ -1220,7 +1326,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 4194304;
+    tiny[3] = 8388608;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1439,6 +1545,8 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "managed_pairs")) {
+        h = managed_pairs(argv[1], flags);
     } else if (!strcmp(argv[3], "pair_cleanup")) {
         // Keep the owner outside the pair ABI. Release it on normal
         // return while both words of the result are still live.

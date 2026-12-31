@@ -74,13 +74,19 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         "$work/host" "$arch" "$flags" handles-raw >"$work/handles-raw.o"
         cmp "$work/handles.o" "$work/handles-raw.o"
         "$work/host" "$arch" "$flags" division >"$work/division.o"
+        # The managed result is a regular C struct on every target.
+        # Enable exception cleanup only in the Linux unwind suite.
+        if [[ $arch == *-* ]]; then
+            "$work/host" "$arch" "$((flags & 1))" managed_pairs >"$work/managed_pairs.o"
+            test -s "$work/managed_pairs.o"
+        fi
         # The native CI jobs link these with their own platform C compiler.
         if [[ $arch == *-* && -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_TYPED_FIXTURES"
             if [[ $arch != x86_64-windows ]]; then
                 cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
             fi
-            for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup; do
+            for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_pairs; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi

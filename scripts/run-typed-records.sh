@@ -13,6 +13,10 @@ for flags in 0 3; do
             "$fixtures/$arch-$group-$flags.o" -o "$output"
         "$output"
     done
+    output="$fixtures/$arch-managed_pairs-$flags.exe"
+    clang++ -std=c++17 -O2 -DNO_CLEANUP tests/typed_managed_pairs.cpp \
+        "$fixtures/$arch-managed_pairs-$flags.o" -o "$output"
+    "$output"
     if [[ ${3:-} == --direct ]]; then
         output="$fixtures/$arch-direct_atomics-$flags.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_direct_atomics.c \

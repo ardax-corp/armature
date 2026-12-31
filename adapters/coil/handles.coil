@@ -14,6 +14,12 @@ const TRY_OWNER = 10;
 
 const ON_SUCCESS = 11;
 
+// Internal result tags. Bits zero and one identify independently owned
+// fields. Plain scalar pairs keep the ordinary scalar role.
+const PAIR_BASE = 100;
+
+const FIELD_ORDER = "managed pair requires ARM_FIELD 0 then ARM_FIELD 1 immediately after the call";
+
 const MOVED = -1;
 
 fn owned(int role) -> bool {
@@ -35,16 +41,25 @@ shared class Handles {
     conditional: int,
     intact: int,
     waiting: bool,
+    pair: int,
     unwind_ids: Vec<int>,
     scanned: int,
 }
 
 impl Handles {
     pub static fn new() -> Handles {
-        return new Handles([], [], [], -1, [], [], [], 0, [], 0, 0, false, [], 0);
+        return new Handles([], [], [], -1, [], [], [], 0, [], 0, 0, false, -1, [], 0);
     }
 
     pub fn signature(int tag, bool allow_try, bool imported) -> Result<unit, string> {
+        if tag >= PAIR_BASE {
+            if tag == PAIR_BASE || tag > PAIR_BASE + 3 {
+                raise "invalid managed pair ownership mask";
+            }
+            if !imported {
+                raise "managed pair results require an imported signature";
+            }
+        }
         if tag == TRY_OWNER && !allow_try {
             raise "fallible owner results require an imported signature or ARM_FEATURE_FAILURE";
         }
@@ -63,7 +78,7 @@ impl Handles {
                 raise "ARM_ON_SUCCESS requires an ARM_TRY_OWNER result";
             }
         }
-        let result = if tag == OWNER || tag == TRY_OWNER || tag == BORROW {
+        let result = if tag == OWNER || tag == TRY_OWNER || tag == BORROW || tag > PAIR_BASE {
             tag
         } else {
             0
@@ -127,8 +142,43 @@ impl Handles {
         return Ok(());
     }
 
+    // No call or edge may intervene between a successful return and its
+    // two projections. The producing call's exceptional path therefore
+    // never observes obligations for fields it did not receive.
+    fn project(Node node) -> Result<unit, string> {
+        let pair = self.pair;
+        let field = self.roles.len() - pair - 1;
+        if let Node::Word(id, index) = node {
+            if id == pair && index == field {
+                let mask = self.roles[pair] - PAIR_BASE;
+                if (mask & (1 << field)) != 0 {
+                    self.roles.push(OWNER);
+                    self.live += 1;
+                } else {
+                    self.roles.push(0);
+                }
+                if field == 1 {
+                    self.roles[pair] = MOVED;
+                    self.pair = -1;
+                }
+                return Ok(());
+            }
+        }
+        raise FIELD_ORDER;
+    }
+
+    pub fn finish_fields() -> Result<unit, string> {
+        if self.pair >= 0 {
+            raise FIELD_ORDER;
+        }
+        return Ok(());
+    }
+
     // call() already checked every operand ID and the signature arity.
     pub fn instruction(Node node) -> Result<unit, string> {
+        if self.pair >= 0 {
+            return self.project(node);
+        }
         if self.waiting {
             raise "fallible call must immediately precede ARM_CHECK_OWNER";
         }
@@ -182,6 +232,8 @@ impl Handles {
             }
             if result == OWNER {
                 self.live += 1;
+            } else if result > PAIR_BASE {
+                self.pair = self.roles.len();
             }
             self.roles.push(result);
         } else if let Node::Vector(_, buffers) = node {
@@ -256,6 +308,7 @@ impl Handles {
     }
 
     pub fn edge(int block, Edge edge) -> Result<unit, string> {
+        self.finish_fields()?;
         let row: Vec<int> = Vec::with_capacity(edge.args.len());
         let remaining = self.live;
         for v in edge.args {
@@ -284,6 +337,7 @@ impl Handles {
     // Check the selector once and each alternative independently. edge()
     // restores ownership after recording the roles on a successful path.
     pub fn switch_start(int selector) -> Result<unit, string> {
+        self.finish_fields()?;
         if self.waiting {
             raise "fallible call requires ARM_CHECK_OWNER";
         }
@@ -317,6 +371,7 @@ impl Handles {
     // their role exactly and cannot duplicate an owner. Therefore having
     // all of them live proves that no original obligation was replaced.
     pub fn failure(int index) -> Result<unit, string> {
+        self.finish_fields()?;
         if self.results[index] != TRY_OWNER {
             raise "ARM_RETURN_FAILURE requires an ARM_TRY_OWNER result";
         }
@@ -333,6 +388,7 @@ impl Handles {
     }
 
     pub fn finish(int index, int block, Exit exit) -> Result<unit, string> {
+        self.finish_fields()?;
         if self.waiting {
             raise "fallible call requires ARM_CHECK_OWNER";
         }

@@ -223,6 +223,13 @@ loop needs no iterative dataflow pass. Ordinary scalar groups skip these
 checks. Opaque handles become I64 operands in core IR. They carry no
 implicit uniqueness, alias or purity guarantees.
 
+[Managed pair results](handoff.md#managed-pair-results-123) encode the
+two ownership bits in the adapter's result role. The verifier keeps
+one pending pair ID until both projections have been read. No call
+or branch can observe a partially unpacked record. Each projected owner
+then follows the same rules as any other handle. The core IR still sees
+the ordinary pair width and can optimize the projections after verification.
+
 The [1.22 extension](handoff.md#handle-cleanup-on-unwind-122) snapshots
 caller obligations after checking each call. A conditional transfer
 remains with the original caller on throw. At block entry the verifier
