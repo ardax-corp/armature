@@ -41,7 +41,7 @@ pub(super) fn safe_inst(f: &MirFunc, inst: &Inst) -> bool {
     }
 }
 
-pub(super) fn safe(f: &MirFunc) -> bool {
+pub(crate) fn safe(f: &MirFunc) -> bool {
     safe_body(f, false)
 }
 

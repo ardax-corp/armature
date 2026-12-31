@@ -19,7 +19,7 @@ mod live_graph;
 #[path = "live_guard.rs"]
 mod live_guard;
 #[path = "live_calls.rs"]
-mod live_calls;
+pub(crate) mod live_calls;
 #[path = "callbacks.rs"]
 mod callbacks;
 #[path = "factory.rs"]

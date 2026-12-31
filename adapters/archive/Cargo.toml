@@ -7,15 +7,24 @@ default-run = "armature-select"
 
 # Optional driver glue. Use the same Coil checkout as the archive producer.
 [dependencies]
-coil-cli = { path = "coil-lang/coil-cli" }
+coil-cli = { path = "coil-lang/coil-cli", optional = true }
 compiler = { path = "coil-lang/compiler" }
 common = { path = "coil-lang/common" }
+object = { version = "0.39", default-features = false, features = ["std", "read_core", "elf"], optional = true }
 
 [profile.dev]
 debug = 0
 
 [features]
-embedded = []
+default = ["cli"]
+cli = ["dep:coil-cli"]
+embedded = ["cli"]
+leaves = ["dep:object"]
+
+[[bin]]
+name = "armature-select"
+path = "src/main.rs"
+required-features = ["cli"]
 
 [[bin]]
 name = "armature-inprocess"
