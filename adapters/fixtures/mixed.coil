@@ -1,0 +1,22 @@
+use io::sync::println;
+
+#[inline(never)]
+fn leaf_bits(int a, int b) -> int {
+    return (a ^ b) & 255;
+}
+
+#[inline(never)]
+fn leaf_blend(float a, float b) -> float {
+    return (a - b) * 0.5;
+}
+
+#[inline(never)]
+fn needs_check(int x, int y) -> int {
+    return x + y;
+}
+
+fn main() {
+    let value = leaf_bits(-1, 7);
+    println(needs_check(value, 3).show())?;
+    println(leaf_blend(11.0, 2.0).show())?;
+}

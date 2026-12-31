@@ -54,6 +54,8 @@ accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
+The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
+use Armature for selected scalar functions in a Linux executable.
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
 when compiling typed words to an object or a Linux JIT image.
