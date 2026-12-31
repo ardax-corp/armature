@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--libm] [--extern NAME SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL] [--array-len SYMBOL] [--array-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL] [--keep-text SYMBOL] [--array-new SYMBOL]] [--optimize] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut optimize = false;
@@ -46,6 +46,7 @@ fn run() -> Result<(), String> {
             "--typed" => typed = true,
             "--allow-libc" => libc = true,
             "--allow-memory" => imports.memory = true,
+            "--atomic-runtime" => imports.atomic_runtime = true,
             flag @ ("--retain-return" | "--release" | "--array-len" | "--array-read" | "--array-borrow" | "--array-write" | "--array-replace" | "--share-row" | "--keep-text" | "--array-new") => {
                 let (_, symbol) = options.next().ok_or_else(|| format!("expected {flag} SYMBOL"))?;
                 imports.hook(flag, symbol)?;
@@ -61,6 +62,10 @@ fn run() -> Result<(), String> {
             _ => return Err(format!("invalid option {option:?}")),
         }
     }
+    if imports.atomic_runtime && !typed {
+        return Err("--atomic-runtime requires --typed".into());
+    }
+    imports.check_memory_grant()?;
     if !typed && (!imports.bindings.is_empty() || libc || imports.memory || imports.managed()) {
         return Err("foreign and handle options require --typed in the in-process host".into());
     }

@@ -255,6 +255,17 @@ fn math_index(op: &Bin) -> Option<usize> {
     }
 }
 
+// Ordinary I64 FFI calls. The caller supplies the target's atomic
+// runtime at link time. Never substitute a non-atomic load/store pair.
+const ATOMICS: [(u16, &str, &[i64]); 2] = [
+    (common::MEM_CAS64_ID, "armature_cas64", &[3, 3, 3]),
+    (common::MEM_FETCH_ADD64_ID, "armature_fetch_add64", &[3, 3]),
+];
+
+fn atomic_index(native_id: u16) -> Option<usize> {
+    ATOMICS.iter().position(|&(id, _, _)| id == native_id)
+}
+
 const OWNER: i64 = 8;
 const BORROW: i64 = 9;
 const FEATURE_HANDLES: i64 = 128;
@@ -263,6 +274,7 @@ const FEATURE_HANDLES: i64 = 128;
 pub struct Imports {
     pub bindings: Bindings,
     pub memory: bool,
+    pub atomic_runtime: bool,
     pub libm: bool,
     retain: Option<String>,
     release: Option<String>,
@@ -277,6 +289,13 @@ pub struct Imports {
 }
 
 impl Imports {
+    pub fn check_memory_grant(&self) -> Result<(), String> {
+        if self.atomic_runtime && !self.memory {
+            return Err("--atomic-runtime requires --allow-memory".into());
+        }
+        Ok(())
+    }
+
     pub fn managed(&self) -> bool {
         self.retain.is_some() || self.release.is_some() || self.length.is_some()
             || self.read.is_some() || self.borrow.is_some() || self.write.is_some() || self.array.is_some()
@@ -310,6 +329,7 @@ struct Calls<'a> {
     labels: HashMap<u32, Callee>,
     reporter: i64,
     math: [Option<i64>; MATH.len()],
+    atomics: [Option<i64>; ATOMICS.len()],
     bindings: &'a Bindings,
     first: i64,
     retain: Option<i64>,
@@ -436,21 +456,25 @@ pub struct Group {
 
 impl Group {
     fn hook(&mut self, symbol: &Option<String>, result: i64, params: &[i64]) -> Result<Option<i64>, String> {
-        let Some(name) = symbol else { return Ok(None) };
-        if self.imports.contains(name) {
+        symbol.as_deref().map(|name| self.import(name, result, params)).transpose()
+    }
+
+    fn import(&mut self, name: &str, result: i64, params: &[i64]) -> Result<i64, String> {
+        if self.imports.iter().any(|s| s == name) {
             return Err(format!("conflicting import {name}"));
         }
         let index = self.words[5] + self.words[6];
         self.words[6] += 1;
         self.words.extend([result, params.len() as i64]);
         self.words.extend_from_slice(params);
-        self.imports.push(name.clone());
-        Ok(Some(index))
+        self.imports.push(name.into());
+        Ok(index)
     }
 
     pub fn encode(
         bodies: &[NativeBody], lines: bool, report: bool, imports: &Imports, arch: &str,
     ) -> Result<Self, String> {
+        imports.check_memory_grant()?;
         let mut group = Self {
             imports: Vec::new(),
             words: vec![0x41524d54, 1, 11, 1 | 2 | 1024, 0, bodies.len() as i64, report as i64],
@@ -508,26 +532,34 @@ impl Group {
             -1
         };
         let mut math = [None; MATH.len()];
-        if imports.libm {
+        let mut atomics = [None; ATOMICS.len()];
+        if imports.libm || imports.atomic_runtime {
             let mut used = [false; MATH.len()];
+            let mut atomic_used = [false; ATOMICS.len()];
             for inst in bodies.iter().flat_map(|b| &b.mir.blocks).flat_map(|b| &b.insts) {
-                if let Inst::Bin { ty: Ty::F64, op, .. } = inst
-                    && let Some(slot) = math_index(op)
-                {
-                    used[slot] = true;
+                match inst {
+                    Inst::Bin { ty: Ty::F64, op, .. } if imports.libm => {
+                        if let Some(slot) = math_index(op) { used[slot] = true; }
+                    }
+                    Inst::HostInvoke { native_id, .. } if imports.atomic_runtime => {
+                        if let Some(slot) = atomic_index(*native_id) { atomic_used[slot] = true; }
+                    }
+                    _ => {}
                 }
             }
             for (slot, name) in MATH.into_iter().enumerate() {
                 if used[slot] {
-                    math[slot] = Some(bodies.len() as i64 + group.words[6]);
-                    group.words[6] += 1;
-                    group.words.extend([5, 2, 5, 5]); // F64 (F64, F64)
-                    group.imports.push(name.into());
+                    math[slot] = Some(group.import(name, 5, &[5, 5])?);
+                }
+            }
+            for (slot, (_, name, params)) in ATOMICS.into_iter().enumerate() {
+                if atomic_used[slot] {
+                    atomics[slot] = Some(group.import(name, 3, params)?);
                 }
             }
         }
         let calls = Calls {
-            labels, reporter, math,
+            labels, reporter, math, atomics,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
             first: imports.bindings.signatures(&mut group.words, &mut group.imports, imports.memory)?,
@@ -995,6 +1027,22 @@ impl Group {
                         ids.insert(dest, next - 1);
                         continue;
                     }
+                    Inst::HostInvoke { native_id, dest_hi, layout, args, .. } => {
+                        let slot = atomic_index(*native_id)
+                            .ok_or_else(|| format!("unsupported instruction in {}: {inst:?}", b.id))?;
+                        let callee = calls.atomics[slot].ok_or_else(|| {
+                            format!("atomic operation {native_id} requires --atomic-runtime")
+                        })?;
+                        let (_, name, params) = ATOMICS[slot];
+                        if dest_hi.is_some() || *layout != 0 || f.ty(dest) != Ty::I64
+                            || args.len() != params.len() || args.iter().any(|&v| f.ty(v) != Ty::I64)
+                        {
+                            return Err(format!("invalid atomic signature for {name}"));
+                        }
+                        if lines { self.sites.insert((index, dest), out.len() as i64); }
+                        out.extend([CALL, callee, args.len() as i64]);
+                        for v in args { out.push(id(v)?); }
+                    }
                     Inst::ExternCall { .. } => {
                         if skipped.is_empty() { return Err("missing extern loader".into()); }
                         let site = calls.bindings.emit(f, inst, calls.first, id, out, &mut next)?;
@@ -1100,13 +1148,88 @@ mod tests {
         let mut group = Group { imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let calls = Calls {
             memory: crate::raw::Access::Disabled,
-            labels, reporter: -1, math: [None; MATH.len()],
+            labels, reporter: -1, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, keep: None,
             length: Some(1), read: None, borrow: None, write: Some(2), array: None,
         };
         group.body(f, 0, false, false, &calls)?;
         Ok(group.words)
+    }
+
+    fn atomic_body(native_id: u16, args: Vec<ValueId>) -> NativeBody {
+        let mut f = MirFunc::new("atomic");
+        f.ret_ty = Some(Ty::I64);
+        f.params = vec![ValueId(0), ValueId(1), ValueId(2)];
+        f.types = vec![Ty::I64; 4];
+        f.blocks[0].insts.push(Inst::HostInvoke {
+            dest: ValueId(3), dest_hi: None, layout: 0, native_id, args,
+        });
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        NativeBody { name: "atomic".into(), entry: None, mir: f }
+    }
+
+    #[test]
+    fn atomic_imports_follow_the_reporter_and_only_include_selected_helpers() {
+        let imports = Imports { memory: true, atomic_runtime: true, libm: true, ..Default::default() };
+        for (host, symbol, args, expected) in [
+            (common::MEM_CAS64_ID, "armature_cas64", vec![ValueId(2), ValueId(0), ValueId(1)],
+                vec![CALL, 2, 3, 2, 0, 1, RETURN, 3]),
+            (common::MEM_FETCH_ADD64_ID, "armature_fetch_add64", vec![ValueId(1), ValueId(0)],
+                vec![CALL, 2, 2, 1, 0, RETURN, 3]),
+        ] {
+            let body = atomic_body(host, args);
+            let group = Group::encode(&[body], true, true, &imports, "riscv64").unwrap();
+            assert_eq!(group.imports, [symbol]);
+            assert_eq!(group.words[6], 2); // reporter plus the requested helper
+            assert_eq!(group.words[3], 1 | 2 | 1024); // no inline memory operations
+            let site = group.sites[&(0, ValueId(3))] as usize;
+            assert_eq!(&group.words[site..], expected);
+        }
+        let load = atomic_body(common::MEM_LOAD64_ID, vec![ValueId(0)]);
+        let group = Group::encode(&[load], false, false, &imports, "aarch64").unwrap();
+        assert!(group.imports.is_empty());
+    }
+
+    #[test]
+    fn atomic_host_requires_both_options_and_unambiguous_symbols() {
+        let body = atomic_body(common::MEM_FETCH_ADD64_ID, vec![ValueId(0), ValueId(1)]);
+        let encode = |opts: &Imports| Group::encode(std::slice::from_ref(&body), false, false, opts, "x86_64");
+        let mut opts = Imports::default();
+        opts.atomic_runtime = true;
+        assert!(encode(&opts).err().unwrap().contains("--allow-memory"));
+        opts.memory = true;
+        opts.atomic_runtime = false;
+        assert!(encode(&opts).err().unwrap().contains("--atomic-runtime"));
+        opts.atomic_runtime = true;
+        opts.bindings.add("other", "armature_fetch_add64", "i64,i64,i64").unwrap();
+        assert!(encode(&opts).err().unwrap().contains("conflicting import"));
+    }
+
+    #[test]
+    fn atomic_helpers_require_exact_single_word_signatures() {
+        let imports = Imports { atomic_runtime: true, memory: true, ..Default::default() };
+        let cas = || atomic_body(common::MEM_CAS64_ID, vec![ValueId(0), ValueId(1), ValueId(2)]);
+        let reject = |body| assert!(Group::encode(&[body], false, false, &imports, "x86_64").is_err());
+        reject(atomic_body(common::MEM_CAS64_ID, vec![ValueId(0), ValueId(1)]));
+        reject(atomic_body(common::MEM_FETCH_ADD64_ID, vec![ValueId(0), ValueId(1), ValueId(2)]));
+        for index in 0..4 {
+            let mut bad = cas();
+            bad.mir.types[index] = Ty::F64;
+            if index == 3 { bad.mir.ret_ty = Some(Ty::F64); }
+            reject(bad);
+        }
+        let mut tagged = cas();
+        if let Inst::HostInvoke { layout, .. } = &mut tagged.mir.blocks[0].insts[0] {
+            *layout = 4;
+        }
+        reject(tagged);
+        let mut pair = cas();
+        pair.mir.types.push(Ty::I64);
+        if let Inst::HostInvoke { dest_hi, .. } = &mut pair.mir.blocks[0].insts[0] {
+            *dest_hi = Some(ValueId(4));
+        }
+        reject(pair);
     }
 
     #[test]

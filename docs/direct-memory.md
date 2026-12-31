@@ -64,9 +64,49 @@ another byte.
 The producer encodes host invocation 280 as one `ARM_MOVE` instruction
 and requests typed interface 1.20 with both memory and move features.
 Groups without copies retain their earlier compatible version.
-The direct producer rejects atomic host invocations. Separate atomic
-helper bindings are available in the
-[archive object driver](coil.md#link-atomic-word-operations).
+
+## Atomic words
+
+Pass `--typed --allow-memory --atomic-runtime` to call the target's
+[atomic helpers](memory.md#atomic-word-operations). The first two flags
+alone only enable ordinary memory access. The third authorizes the
+following C imports for the selected group.
+
+| Coil operation | Imported name | Arguments |
+| --- | --- | --- |
+| `mem::raw::cas64` | `armature_cas64` | address, expected, desired |
+| `mem::raw::fetch_add64` | `armature_fetch_add64` | address, delta |
+
+Each argument and result occupies one 64-bit word. Both functions return
+the previous value with sequentially consistent ordering. Compare-exchange
+succeeds when the result equals the expected word. Addition wraps modulo
+2⁶⁴. Use live, writable, eight-byte aligned storage and make every
+concurrent access atomic. Discarding the result keeps the memory effect.
+
+The in-process host emits only the imports used. Keep their symbols
+distinct from your definitions and other imports. Link a single helper
+object into the program. After building the [archive driver](coil.md#compile-selected-functions-from-a-coil-archive)
+and [in-process host](coil.md#build-and-try-the-rust-host), run this
+example on Linux x86-64.
+
+```sh
+host=target/archive-build/debug/armature-inprocess
+"$host" --source --root ../coil-stdlib/src adapters/fixtures/atomic.coil \
+    compare_word,increment_word,publish_word x86_64 \
+    --typed --allow-memory --atomic-runtime --optimize --debug-lines --unwind-tables \
+    >target/direct-caller.o
+target/armature-emit x86_64 --atomic-runtime >target/direct-helpers.o
+cc -O2 -pthread tests/atomics.c target/direct-caller.o target/direct-helpers.o -o target/direct-threads
+target/direct-threads
+```
+
+For archives, replace the source and root arguments with the path to
+the trusted `.ccoil` file. Keep both permission flags. For cross-compilation
+use the same target for both commands except on RV64. There, compile
+the caller for `riscv64` or `riscv64+v` and the helpers for `riscv64+a`.
+The linked program requires the A extension in addition to the caller's
+requirements. For custom symbols use the [archive driver's explicit host
+bindings](coil.md#link-atomic-word-operations).
 
 ## Verification
 
@@ -78,3 +118,8 @@ bytes, partially overlapping accesses and signed copy lengths with and
 without optimization.
 Set `ARMATURE_TYPED_FIXTURES` to keep macOS and Windows objects for native
 tests.
+
+Run `scripts/check-direct-atomics.sh --cross` for the atomic fixture.
+It checks grants, imported symbols, source and archive agreement, call
+locations, unwind ranges and the observed results. Contention checks
+run on x86-64 Linux. Native macOS and Windows jobs also exercise threads.

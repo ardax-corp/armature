@@ -14,6 +14,10 @@ for flags in 0 3; do
         "$output"
     done
     if [[ ${3:-} == --direct ]]; then
+        output="$fixtures/$arch-direct_atomics-$flags.exe"
+        clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_direct_atomics.c \
+            "$fixtures/$arch-direct_atomics-$flags.o" "$fixtures/$arch-atomic_helpers.o" -o "$output"
+        "$output"
         for group in direct_pairs direct_select direct_memory; do
             src=tests/pairs.c
             if [[ $group == direct_select ]]; then src=tests/typed_direct_pairs.c; fi

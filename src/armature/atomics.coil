@@ -14,9 +14,56 @@ enum Operation {
     CompareExchange,
     FetchAdd,
     Exchange,
+    FetchAnd,
+    FetchOr,
+    FetchXor,
+}
+
+// Locked AND/OR/XOR do not return the previous word. CMPXCHG returns
+// the observed value in RAX, including on failure. Recompute the desired
+// word in volatile R8 on each retry without reloading or changing the mask.
+fn x86_bits(int opcode, bool windows) -> Vec<byte> {
+    let code = Code::reserve(17);
+    let address = if windows {
+        1
+    } else {
+        7
+    }; // RCX or RDI
+    let mask = if windows {
+        2
+    } else {
+        6
+    }; // RDX or RSI
+    code.emit(0x48);
+    code.emit(0x8b);
+    code.emit(address); // mov rax,[address]
+    let retry = code.offset();
+    code.x86_rr(0x89, 0, 8, true); // mov r8,rax
+    code.x86_rr(opcode, mask, 8, true);
+    code.emit(0xf0);
+    code.emit(0x4c);
+    code.emit(0x0f);
+    code.emit(0xb1);
+    code.emit(address); // lock cmpxchg [address],r8
+    code.emit(0x75);
+    code.emit(retry - code.offset() - 1); // jne retry
+    code.emit(0xc3);
+    return code.finish();
 }
 
 fn x86(Operation op, bool windows) -> Vec<byte> {
+    match op {
+        Operation::FetchAnd => {
+            return x86_bits(0x21, windows);
+        },
+        Operation::FetchOr => {
+            return x86_bits(0x09, windows);
+        },
+        Operation::FetchXor => {
+            return x86_bits(0x31, windows);
+        },
+        default => {},
+    }
     let code = Code::reserve(9);
     // Copy the second argument to RAX, which receives the previous word.
     code.emit(0x48);
@@ -93,7 +140,15 @@ fn aapcs(Operation op) -> Vec<byte> {
             code.word(0xc804fc01); // stlxr w4,x1,[x0]
             code.word(0x35ffffc4); // cbnz w4,retry
         } else {
-            code.word(0x8b010043); // add x3,x2,x1
+            // Compute x3 from the acquired x2 and mask/delta x1.
+            code.word(
+                match op {
+                    Operation::FetchAnd => 0x8a010043, // and
+                    Operation::FetchOr => 0xaa010043, // orr
+                    Operation::FetchXor => 0xca010043, // eor
+                    default => 0x8b010043, // add
+                },
+            );
             code.word(0xc804fc03); // stlxr w4,x3,[x0]
             code.word(0x35ffffa4); // cbnz w4,retry
         }
@@ -112,10 +167,17 @@ fn lp64d_a(Operation op) -> Vec<byte> {
         code.word(0x1ac5332f); // sc.d.rl t1,a2,(a0)
         code.word(0xfe031ae3); // bnez t1,retry
         code.word(0x00028513); // done: mv a0,t0
-    } else if op == Operation::Exchange {
-        code.word(0x0eb5352f); // amoswap.d.aqrl a0,a1,(a0)
     } else {
-        code.word(0x06b5352f); // amoadd.d.aqrl a0,a1,(a0)
+        // AMO.d.aqrl a0,a1,(a0) returns the old doubleword.
+        code.word(
+            match op {
+                Operation::Exchange => 0x0eb5352f, // amoswap
+                Operation::FetchAnd => 0x66b5352f, // amoand
+                Operation::FetchOr => 0x46b5352f, // amoor
+                Operation::FetchXor => 0x26b5352f, // amoxor
+                default => 0x06b5352f, // amoadd
+            },
+        );
     }
     code.word(0x00008067); // ret
     return code.finish();

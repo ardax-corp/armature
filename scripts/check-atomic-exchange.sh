@@ -11,10 +11,12 @@ trap 'rm -rf -- "$work"' EXIT
 for arch in x86_64 aarch64 riscv64+a x86_64-macos aarch64-macos x86_64-windows; do
     obj="$work/$arch-exchange.o"
     "$work/emit" "$arch" >"$obj"
+    bits="$work/$arch-bits.o"
+    "$work/emit" "$arch" bits >"$bits"
     if [[ $arch == *-* ]]; then
         if [[ -n ${ARMATURE_GRAPH_FIXTURES:-} ]]; then
             mkdir -p "$ARMATURE_GRAPH_FIXTURES"
-            cp "$obj" "$ARMATURE_GRAPH_FIXTURES/"
+            cp "$obj" "$bits" "$ARMATURE_GRAPH_FIXTURES/"
         fi
         continue
     fi
@@ -25,7 +27,8 @@ for arch in x86_64 aarch64 riscv64+a x86_64-macos aarch64-macos x86_64-windows; 
         continue
     fi
     scripts/run-linux-fixture.sh "${arch%+a}" "$work/run" "${flags[@]}" tests/atomic_exchange.c "$obj"
-    echo "$arch exchange passed"
+    scripts/run-linux-fixture.sh "${arch%+a}" "$work/run" "${flags[@]}" tests/atomic_bits.c "$bits"
+    echo "$arch exchange and bitwise atomics passed"
 done
 if [[ ${1:-} == --cross ]]; then
     LC_ALL=C python3 -B testing/exchange_check.py "$work"

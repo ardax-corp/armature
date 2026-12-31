@@ -5,7 +5,18 @@ use io::sync::write_all;
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    let bytes = atomic_helpers(argv[1], [(Operation::Exchange, "exchange_word")])?;
+    let ops: Vec<(Operation, string)> = if argv.len() == 3 && argv[2] == "bits" {
+        [
+            (Operation::FetchAnd, "fetch_and_word"),
+            (Operation::FetchOr, "fetch_or_word"),
+            (Operation::FetchXor, "fetch_xor_word"),
+        ]
+    } else if argv.len() == 2 {
+        [(Operation::Exchange, "exchange_word")]
+    } else {
+        raise "usage: emit_exchange TARGET [bits]";
+    };
+    let bytes = atomic_helpers(argv[1], ops)?;
     if write_all(stdout(), bytes).is_err() {
         raise "write failed";
     }

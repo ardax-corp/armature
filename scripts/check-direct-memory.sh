@@ -25,7 +25,6 @@ reject --allow-memory --source --root "$stdlib" "$src" exchange8 x86_64 --typed
 reject --allow-memory "$archive" exchange8 x86_64 --typed
 reject --allow-memory "$archive" read_after_write x86_64 --typed
 reject --allow-memory "$archive" move_range x86_64 --typed
-reject 'native_id: 278' --source --root "$stdlib" adapters/fixtures/atomic.coil compare_word x86_64 --typed --allow-memory
 
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for flags in 0 3; do

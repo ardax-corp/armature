@@ -97,7 +97,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    bypasses format 35 for checked scalar arithmetic, optional math calls,
    [two-scalar returns and calls](docs/coil.md#return-pairs-directly),
    [fixed C imports](docs/coil.md#link-a-scalar-c-extern),
-   [raw loads, stores and overlap-safe copies](docs/direct-memory.md) and
+   [raw loads, stores and overlap-safe copies](docs/direct-memory.md),
+   [atomic word calls](docs/direct-memory.md#atomic-words) and
    [managed handle calls](docs/coil.md#pass-managed-handles-directly)
    including borrowed and consuming selectors, joins of borrows, vector lengths,
    [scalar vector allocation](docs/coil.md#allocate-scalar-vectors-directly),

@@ -35,3 +35,29 @@ test("atomic helpers require an operation and explicit RV64 A support") {
         assert!(atomic_helpers(arch, [(Operation::Exchange, "swap")]).is_err());
     }
 }
+
+test("select any subset of bitwise operations with caller-chosen C names") {
+    let ops: Vec<(Operation, string)> = [
+        (Operation::FetchAnd, "clear_flags"),
+        (Operation::FetchOr, "set_flags"),
+        (Operation::FetchXor, "toggle_flags"),
+    ];
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64+a",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let all = atomic_helpers(arch, ops)?;
+        for pair in ops {
+            let one = atomic_helpers(arch, [pair])?;
+            assert!(one.len() > 0 && one.len() < all.len());
+        }
+        let duplicate = (Operation::Exchange, "set_flags");
+        assert!(atomic_helpers(arch, [ops[1], duplicate]).is_err());
+    }
+    assert!(atomic_helpers("riscv64", ops).is_err());
+    assert!(atomic_helpers("riscv64+v", ops).is_err());
+}

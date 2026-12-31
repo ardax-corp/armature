@@ -1147,6 +1147,10 @@ implementation. Returning from the reporter triggers a native trap.
 With `--debug-lines`, the reporter call and trap refer to the arithmetic
 expression when Coil has a source span.
 
+For [raw loads, stores and copies](direct-memory.md), pass
+`--typed --allow-memory`. Add `--atomic-runtime` to bind
+[compare-exchange and fetch-add](direct-memory.md#atomic-words).
+
 For [floating power and remainder](#floating-power-and-remainder), pass
 `--typed --libm`. The host imports only the symbols the selected group
 uses. Keep those names separate from your functions and trap reporter.
@@ -4979,6 +4983,9 @@ The provider must follow Coil's signed length and zero result conventions.
 A C `memmove` needs a wrapper to implement these conventions.
 
 ### Link atomic word operations
+
+For the in-process host, follow the [direct typed example](direct-memory.md#atomic-words).
+The file driver uses explicit host bindings as shown below.
 
 The [atomic helpers](memory.md#atomic-word-operations) implement
 `mem::raw::cas64` (host 278) and `mem::raw::fetch_add64` (host 279).

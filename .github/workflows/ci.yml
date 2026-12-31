@@ -68,7 +68,7 @@ jobs:
           for arch in aarch64 riscv64; do
             scripts/run-linux-fixture.sh "$arch" "target/$arch-precision" tests/precision.c "target/$arch-precision.o"
           done
-      - name: Check custom ELF targets, switches, vector reductions and atomic exchange
+      - name: Check custom ELF targets, switches, vector reductions and atomic helpers
         env:
           COIL_STDLIB: .tools/stdlib/src
           ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
@@ -182,8 +182,10 @@ jobs:
           set /p "VSROOT="<target\vs.txt
           if not defined VSROOT exit /b 1
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o
+          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o || exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\direct-threads.exe /link target\typed-fixtures\x86_64-windows-direct_atomics-3.o target\typed-fixtures\x86_64-windows-atomic_helpers.o
       - run: ./target/atomic-threads.exe
+      - run: ./target/direct-threads.exe
   macos:
     needs: [test, archive]
     strategy:
@@ -227,3 +229,10 @@ jobs:
           target/precision
       - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp "target/macho-$(uname -m)-atomic-calls.o" "target/macho-$(uname -m)-atomics.o" -o target/atomic-threads
       - run: target/atomic-threads
+      - name: Check contention through direct typed callers
+        run: |
+          arch=x86_64-macos
+          if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
+          clang++ -std=c++17 -O2 tests/platform_atomics.cpp \
+            "target/typed-fixtures/$arch-direct_atomics-3.o" "target/typed-fixtures/$arch-atomic_helpers.o" -o target/direct-threads
+          target/direct-threads

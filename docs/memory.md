@@ -90,6 +90,7 @@ calls even when the previous value is unused.
 | Compare-exchange | address, expected, desired | Replace the word only if it equals expected. Retry a lost reservation. |
 | Fetch-add | address, delta | Add modulo 2⁶⁴. |
 | Exchange | address, desired | Replace the word unconditionally. |
+| [Fetch-and, fetch-or, fetch-xor](atomic-bits.md) | address, mask | Combine the word with the mask using AND, OR or XOR. |
 
 All return the **previous word** and are sequentially consistent. For
 compare-exchange, equality between the return value and expected indicates
@@ -112,14 +113,14 @@ The target is independent of the build machine.
 For the existing [Coil host bindings](coil.md#link-atomic-word-operations),
 `atomic_object(arch, cas_name, add_name)` still emits only
 `Operation::CompareExchange` and `Operation::FetchAdd`, in that order.
-Exchange requires no change to these bindings.
+The [direct Coil producer](direct-memory.md#atomic-words) uses the same two helpers.
 
 | Target | Implementation |
 |---|---|
-| `x86_64`, `x86_64-macos` | Locked CMPXCHG, locked XADD and memory XCHG with System V registers |
-| `x86_64-windows` | Locked CMPXCHG, locked XADD and memory XCHG with Windows x64 registers |
+| `x86_64`, `x86_64-macos` | Locked CMPXCHG (including bitwise retry loops), locked XADD and memory XCHG with System V registers |
+| `x86_64-windows` | Locked CMPXCHG (including bitwise retry loops), locked XADD and memory XCHG with Windows x64 registers |
 | `aarch64`, `aarch64-macos` | LDAXR and STLXR loops without an LSE requirement |
-| `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD.D.AQRL and AMOSWAP.D.AQRL |
+| `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD, AMOSWAP, AMOAND, AMOOR and AMOXOR with .D.AQRL |
 
 These helpers are leaf functions. They preserve the stack pointer and
 do not need a frame. Pass C symbol names without a leading underscore

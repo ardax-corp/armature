@@ -124,7 +124,7 @@ to run Armature’s optional optimization passes after MIR import.
 - Use [memory operations](docs/memory.md) to read and update 8-, 16-, 32- or
   64-bit fields in caller-owned buffers from typed functions or blocks.
   [Overlap-safe copies](docs/memory.md#overlap-safe-copies) can be shared or [inlined](docs/blocks.md#inlining-direct-calls).
-  Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters, exchange and compare-exchange.
+  Use [atomic helpers](docs/memory.md#atomic-word-operations) for shared 64-bit counters, exchange, compare-exchange and [bitwise updates](docs/atomic-bits.md).
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Optional passes [reuse known loads](docs/graph-forward.md) and
   [remove overwritten private stores](docs/dead-stores.md).
