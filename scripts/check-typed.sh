@@ -67,6 +67,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         fi
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
+        "$work/host" "$arch" "$flags" managed_stack >"$work/managed_stack.o"
         "$work/host" "$arch" "$flags" handles >"$work/handles.o"
         "$work/host" "$arch" "$flags" fallible >"$work/fallible.o"
         "$work/host" "$arch" "$flags" acquire >"$work/acquire.o"
@@ -86,7 +87,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             if [[ $arch != x86_64-windows ]]; then
                 cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
             fi
-            for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_pairs; do
+            for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_pairs managed_stack; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -133,6 +134,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/switch" tests/typed_switch_run.c "$work/switch.o"
             scripts/run-linux-fixture.sh "$arch" "$work/moves" tests/typed_move_run.c "$work/moves.o"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
+            scripts/run-linux-fixture.sh "$arch" "$work/managed_stack" tests/typed_managed_stack_run.c "$work/managed_stack.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
             scripts/run-linux-fixture.sh "$arch" "$work/fallible" tests/typed_fallible_run.c "$work/fallible.o"
             scripts/run-linux-fixture.sh "$arch" "$work/acquire" tests/typed_acquire_run.c "$work/acquire.o"

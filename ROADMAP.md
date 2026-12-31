@@ -146,9 +146,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [by-value arguments](docs/handoff.md#by-value-pair-arguments-14).
    [Exceptional cleanup](docs/handoff.md#handle-cleanup-on-unwind-122)
    is opt-in for scalar and pair calls, including definitions with conditional
-   transfers. [Imported pairs](docs/handoff.md#managed-pair-results-123)
-   may return one or two owners. Extend managed fields to generated
-   definitions and by-value parameters.
+   transfers. [Managed pairs](docs/handoff.md#managed-pair-transfers-124)
+   can carry one or two owners through by-value parameters and results
+   of imports and generated definitions. Extend this to larger records.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)

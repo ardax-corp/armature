@@ -1082,13 +1082,16 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     // ID 0 is the input owner, 1 the imported pair, 2 and 3 its fields.
     // Keep the scalar projection live through the observer and both drops.
     #define ACQUIRE(index) ARM_CALL, index, 1, 0, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1
-    #define DROP(id) ARM_CALL, 11, 1, id
+    #define DROP(id) ARM_CALL, 14, 1, id
     #define MIXED(index, owner, value) 1, 6, ACQUIRE(index), \
-        ARM_CALL, 10, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
+        ARM_CALL, 13, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
     int64_t input[] = {
-        ARM_CLEANUP_HEADER(5, 7, 11),
+        ARM_CLEANUP_HEADER(8, 7, 14),
         ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER,
         ARM_F64, 1, ARM_OWNER, ARM_F64, 2, ARM_OWNER, ARM_I64,
+        ARM_PAIR(ARM_OWNER, ARM_OWNER), 2, ARM_OWNER, ARM_PAIR(ARM_OWNER, ARM_OWNER),
+        ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_PAIR(ARM_OWNER, ARM_OWNER),
+        ARM_PAIR(ARM_F64, ARM_OWNER), 2, ARM_PAIR(ARM_OWNER, ARM_F64), ARM_PAIR(ARM_F64, ARM_OWNER),
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_BORROW,
         ARM_PAIR(ARM_OWNER, ARM_I64), 1, ARM_BORROW,
         ARM_PAIR(ARM_I64, ARM_OWNER), 1, ARM_BORROW,
@@ -1096,17 +1099,29 @@ static coil_handle managed_pairs(const char *arch, int flags) {
         ARM_PAIR(ARM_F64, ARM_OWNER), 1, ARM_BORROW,
         ARM_I64, 2, ARM_BORROW, ARM_BORROW,
         ARM_VOID, 1, ARM_OWNER,
-        1, 7, ACQUIRE(5), ARM_CALL, 10, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
-        MIXED(6, 2, 3), MIXED(7, 3, 2), MIXED(8, 2, 3),
+        1, 7, ACQUIRE(8), ARM_CALL, 13, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
+        MIXED(9, 2, 3), MIXED(10, 3, 2), MIXED(11, 2, 3),
         // One extra input for the callback. The F64 field is ID 3.
-        1, 6, ARM_INDIRECT, 1, 9, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
-        ARM_CALL, 10, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
+        1, 6, ARM_INDIRECT, 1, 12, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+        ARM_CALL, 13, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
+        // Outer retains only ID 0 while the inner frame owns the pair.
+        // After the call it owns all three until the explicit drop.
+        1, 9, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1, ARM_MAKE_PAIR, 2, 3, ARM_CALL, 6, 1, 4,
+        ARM_FIELD, 5, 0, ARM_FIELD, 5, 1, ARM_CALL, 13, 2, 6, 7, DROP(0),
+        ARM_MAKE_PAIR, 6, 7, ARM_RETURN, 10,
+        // Inner inspects and returns both owners in reverse order.
+        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_CALL, 13, 2, 1, 2,
+        ARM_MAKE_PAIR, 2, 1, ARM_RETURN, 4,
+        // Two mixed parameters must be split in signature order.
+        1, 8, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1,
+        ARM_CALL, 13, 2, 2, 5, ARM_FADD, 3, 4, DROP(5), ARM_MAKE_PAIR, 7, 2, ARM_RETURN, 9,
     };
     #undef MIXED
     #undef DROP
     #undef ACQUIRE
-    input[2] = 23;
-    input[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_MANAGED_PAIRS;
+    input[2] = 24;
+    input[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_MANAGED_PAIRS | ARM_FEATURE_PAIR_ARGS |
+                ARM_FEATURE_PAIR_TRANSFERS;
     int64_t count = COUNT(input);
     if (!(flags & 2)) {
         // The ordinary handle ABI has no release index in its header.
@@ -1116,6 +1131,7 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     }
     return armature_compile_typed_v1(arch,
         "managed_oo,managed_oi,managed_io,managed_of,managed_fo,"
+        "transfer_outer,transfer_inner,transfer_mixed,"
         "acquire_oo,acquire_oi,acquire_io,acquire_of,callback_type,inspect_pair,drop_managed",
         input, count, flags);
 }
@@ -1181,6 +1197,68 @@ static void invalid_managed_pairs(void) {
                           ARM_VOID, 1, ARM_PAIR(ARM_I64, ARM_OWNER), 1, 0, ARM_RETURN_VOID};
     argument[3] |= ARM_FEATURE_PAIR_ARGS;
     reject("local,take", argument, COUNT(argument), "");
+}
+
+static void invalid_pair_transfers(void) {
+    #define OO ARM_PAIR(ARM_OWNER, ARM_OWNER)
+    #define OI ARM_PAIR(ARM_OWNER, ARM_I64)
+    #define IO ARM_PAIR(ARM_I64, ARM_OWNER)
+    #define PROJECT(id) ARM_FIELD, id, 0, ARM_FIELD, id, 1
+    int64_t valid[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OO, 1, OO,
+                       1, 3, PROJECT(0), ARM_MAKE_PAIR, 2, 1, ARM_RETURN, 3};
+    coil_handle h = armature_compile_typed_v1("x86_64", "swap", valid, COUNT(valid), 0);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    valid[2] = 23;
+    reject("swap", valid, COUNT(valid), "");
+    valid[2] = 24;
+    const int required[] = {ARM_FEATURE_PAIR_TRANSFERS, ARM_FEATURE_MANAGED_PAIRS, ARM_FEATURE_PAIR_ARGS};
+    for (int i = 0; i < COUNT(required); ++i) {
+        valid[3] &= ~required[i];
+        reject("swap", valid, COUNT(valid), "");
+        valid[3] |= required[i];
+    }
+    // A definition can return a managed pair without accepting one.
+    int64_t create[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OI, 2, ARM_OWNER, ARM_I64,
+                        1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    create[3] &= ~ARM_FEATURE_PAIR_ARGS;
+    h = armature_compile_typed_v1("x86_64", "create", create, COUNT(create), 1);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    create[3] &= ~ARM_FEATURE_PAIR_TRANSFERS;
+    reject("create", create, COUNT(create), "");
+
+    int64_t delayed[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OO, 1, OO,
+                         1, 4, ARM_CONST, ARM_I64, 0, PROJECT(0), ARM_MAKE_PAIR, 2, 3, ARM_RETURN, 4};
+    int64_t unordered[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OO, 2, OI, IO,
+                           1, 5, PROJECT(1), PROJECT(0), ARM_MAKE_PAIR, 3, 4, ARM_RETURN, 6};
+    int64_t duplicate[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OO, 1, ARM_OWNER,
+                           1, 1, ARM_MAKE_PAIR, 0, 0, ARM_RETURN, 1};
+    int64_t borrowed[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OI, 2, ARM_BORROW, ARM_I64,
+                          1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    int64_t stale[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), OO, 2, ARM_OWNER, ARM_OWNER,
+                       1, 2, ARM_MAKE_PAIR, 0, 1, ARM_CONST, ARM_I64, 3, ARM_RETURN, 2};
+    int64_t raw[] = {ARM_PAIR_TRANSFER_HEADER(1, 0), WORDS, 2, ARM_OWNER, ARM_I64,
+                     1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2};
+    int64_t wrong[] = {ARM_PAIR_TRANSFER_HEADER(1, 1), ARM_VOID, 2, ARM_OWNER, ARM_I64,
+                       ARM_VOID, 1, IO, 1, 2, ARM_MAKE_PAIR, 0, 1, ARM_CALL, 1, 1, 2, ARM_RETURN_VOID};
+    int64_t reused[] = {ARM_PAIR_TRANSFER_HEADER(1, 1), ARM_OWNER, 2, ARM_OWNER, ARM_I64,
+                        ARM_VOID, 1, OI, 1, 2, ARM_MAKE_PAIR, 0, 1, ARM_CALL, 1, 1, 2, ARM_RETURN, 0};
+    int64_t twice[] = {ARM_PAIR_TRANSFER_HEADER(1, 1), ARM_VOID, 2, ARM_OWNER, ARM_I64,
+                       ARM_VOID, 2, OI, OI, 1, 2, ARM_MAKE_PAIR, 0, 1, ARM_CALL, 1, 2, 2, 2, ARM_RETURN_VOID};
+    reject("delayed", delayed, COUNT(delayed), "");
+    reject("unordered", unordered, COUNT(unordered), "");
+    reject("duplicate", duplicate, COUNT(duplicate), "");
+    reject("borrowed", borrowed, COUNT(borrowed), "");
+    reject("stale", stale, COUNT(stale), "");
+    reject("raw", raw, COUNT(raw), "");
+    reject("wrong,take", wrong, COUNT(wrong), "");
+    reject("reused,take", reused, COUNT(reused), "");
+    reject("twice,take", twice, COUNT(twice), "");
+    #undef PROJECT
+    #undef IO
+    #undef OI
+    #undef OO
 }
 
 static void cleanup_contract(void) {
@@ -1254,6 +1332,7 @@ static void cleanup_contract(void) {
 
 static void invalid(coil_runtime *runtime) {
     invalid_managed_pairs();
+    invalid_pair_transfers();
     cleanup_contract();
     invalid_checked();
     invalid_failure();
@@ -1326,7 +1405,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 8388608;
+    tiny[3] = 16777216;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1545,6 +1624,26 @@ int main(int argc, char **argv) {
     int flags = atoi(argv[2]);
     if (argc == 3) {
         h = armature_compile_typed_v1(argv[1], names, group, COUNT(group), flags);
+    } else if (!strcmp(argv[3], "managed_stack")) {
+        // Two consecutive packs, with one integer register left on RV64.
+        // Only the ABI planner knows how many slots each pair needs.
+        int64_t input[] = {
+            ARM_PAIR_TRANSFER_HEADER(1, 1),
+            ARM_PAIR(ARM_OWNER, ARM_OWNER), 2, ARM_OWNER, ARM_OWNER,
+            ARM_PAIR(ARM_OWNER, ARM_OWNER), 9,
+            ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+            ARM_PAIR(ARM_OWNER, ARM_I64), ARM_PAIR(ARM_I64, ARM_OWNER),
+            1, 13,
+            ARM_CONST, ARM_I64, 1, ARM_CONST, ARM_I64, 2, ARM_CONST, ARM_I64, 3,
+            ARM_CONST, ARM_I64, 4, ARM_CONST, ARM_I64, 5, ARM_CONST, ARM_I64, 6,
+            ARM_CONST, ARM_I64, 7,
+            ARM_MAKE_PAIR, 0, 2, ARM_MAKE_PAIR, 8, 1,
+            ARM_CALL, 1, 9, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+            ARM_FIELD, 11, 0, ARM_FIELD, 11, 1,
+            ARM_MAKE_PAIR, 12, 13, ARM_RETURN, 14,
+        };
+        h = armature_compile_typed_v1(argv[1], "forward_items,receive_items",
+                                      input, COUNT(input), flags);
     } else if (!strcmp(argv[3], "managed_pairs")) {
         h = managed_pairs(argv[1], flags);
     } else if (!strcmp(argv[3], "pair_cleanup")) {

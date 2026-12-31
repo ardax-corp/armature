@@ -167,6 +167,10 @@ fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
 
 // Producer names are comma-separated. No user call or source-map alias
 // can collide with this temporary, which is eliminated before emission.
+const MANAGED_PAIRS = 4194304;
+
+const PAIR_TRANSFERS = 8388608;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -254,15 +258,18 @@ impl Input {
 
     // Ownership stays in the adapter. ABI planning sees the same two
     // words as a C struct with an integer in each handle position.
-    fn pair_type(bool result) -> Result<(Width, int), string> {
+    fn pair_type(bool allow_managed) -> Result<(Width, int), string> {
         if (self.features & 4) == 0 {
             raise "pair type requires ARM_FEATURE_PAIRS";
         }
         let a = self.word()?;
         let b = self.word()?;
-        let tag = 7;
+        let tag = 0;
         if a == OWNER || b == OWNER {
-            if !result || (self.features & 4194304) == 0 {
+            if !allow_managed {
+                raise "managed pair parameters require ARM_FEATURE_PAIR_TRANSFERS and a function signature";
+            }
+            if (self.features & MANAGED_PAIRS) == 0 {
                 raise "managed pair results require ARM_FEATURE_MANAGED_PAIRS";
             }
             tag = PAIR_BASE;
@@ -280,7 +287,7 @@ impl Input {
         if let Some(width) = word_pair_width(first, second) {
             return Ok((width, tag));
         }
-        if tag != 7 {
+        if tag != 0 {
             raise "managed pair fields must be ARM_OWNER, ARM_I64 or ARM_F64";
         }
         if (self.features & 16) != 0 {
@@ -292,7 +299,7 @@ impl Input {
         raise "pair fields must be I64 or F64 without ARM_FEATURE_F32_PAIRS";
     }
 
-    fn value_type(int tag, bool result, bool pair) -> Result<Width, string> {
+    fn value_type(int tag, bool result) -> Result<Width, string> {
         if tag == 10 || tag == 11 {
             if (self.features & 256) == 0 {
                 raise "fallible handles require ARM_FEATURE_TRY_OWNER";
@@ -317,11 +324,7 @@ impl Input {
             return Ok(Width::Void);
         }
         if tag == 7 {
-            if !pair {
-                raise "pair types require a signature result or non-entry block parameter";
-            }
-            let (width, _) = self.pair_type(false)?;
-            return Ok(width);
+            raise "pair types require a signature result or non-entry block parameter";
         }
         return self.scalar(tag);
     }
@@ -349,12 +352,27 @@ impl Input {
         };
     }
 
-    fn params(bool block) -> Result<Vec<Width>, string> {
+    fn params(bool signature) -> Result<Vec<Width>, string> {
         let n = self.count(MAX_ARGUMENTS)?;
         let result: Vec<Width> = Vec::with_capacity(n);
         for i in 0..n {
             let tag = self.word()?;
-            result.push(self.value_type(tag, false, block)?);
+            if tag == 7 {
+                if signature && (self.features & 8) == 0 {
+                    raise "pair types require a signature result or non-entry block parameter without ARM_FEATURE_PAIR_ARGS";
+                }
+                // Keep the ownership mask on the logical parameter. The
+                // target may split its two fields between registers and stack.
+                let (width, role) = self.pair_type(
+                    signature && (self.features & PAIR_TRANSFERS) != 0,
+                )?;
+                result.push(width);
+                if let Some(h) = self.handles {
+                    h.pending.push(role);
+                }
+                continue;
+            }
+            result.push(self.value_type(tag, false)?);
             if let Some(h) = self.handles {
                 let role = if tag == 8 || tag == 9 || tag == 11 {
                     tag
@@ -386,10 +404,13 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~8388607) != 0 {
+        if (features & ~16777215) != 0 {
             raise "unsupported required feature bits " + features.show();
         }
-        if (features & 4194304) != 0 && (minor < 23 || (features & 132) != 132) {
+        if (features & PAIR_TRANSFERS) != 0 && (minor < 24 || (features & MANAGED_PAIRS) == 0) {
+            raise "pair transfers require typed version 1.24 and ARM_FEATURE_MANAGED_PAIRS";
+        }
+        if (features & MANAGED_PAIRS) != 0 && (minor < 23 || (features & 132) != 132) {
             raise "managed pair results require typed version 1.23, ARM_FEATURE_PAIRS and ARM_FEATURE_HANDLES";
         }
         if (features & 2097152) != 0 {
@@ -443,7 +464,9 @@ impl Input {
             if minor < 8 || (features & 2) == 0 {
                 raise "handles require typed version 1.8 and ARM_FEATURE_FFI";
             }
-            self.handles = Some(Handles::new());
+            let h = Handles::new();
+            h.pair_transfers = (features & PAIR_TRANSFERS) != 0;
+            self.handles = Some(h);
         }
         if (features & 64) != 0 && (minor < 7 || (features & 32) == 0) {
             raise "local slots require typed version 1.7 and ARM_FEATURE_MEMORY";
@@ -501,9 +524,9 @@ impl Input {
             let (result, role) = if tag == 7 {
                 self.pair_type(true)?
             } else {
-                (self.value_type(tag, true, false)?, tag)
+                (self.value_type(tag, true)?, tag)
             };
-            let params = self.params((features & 8) != 0)?;
+            let params = self.params(true)?;
             if is_vector(result) {
                 raise "use an explicit buffer for a vector result";
             }
@@ -859,7 +882,7 @@ impl Input {
             return self.arithmetic_guard(widths, node);
         }
         if op == 1 {
-            let w = self.value_type(self.word()?, false, false)?;
+            let w = self.value_type(self.word()?, false)?;
             let bits = self.word()?;
             return Ok(Node::Const(w, bits));
         }
@@ -1080,7 +1103,7 @@ impl Input {
             let params = if i == 0 {
                 sig.params
             } else {
-                self.params(true)?
+                self.params(false)?
             };
             if let Some(h) = self.handles {
                 h.begin(index, i);

@@ -1,0 +1,193 @@
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::handles::{Handles, OWNER, BORROW, ON_SUCCESS, TRY_OWNER};
+use tests::assert;
+
+fn signature(Handles h, Vec<int> params, int result, bool imported) -> Result<int, string> {
+    let id = h.results.len();
+    h.pending = params;
+    h.signature(result, true, imported)?;
+    return Ok(id);
+}
+
+fn entry(Vec<int> params, int result) -> Result<Handles, string> {
+    let h = Handles::new();
+    h.pair_transfers = true;
+    let _ = signature(h, params, result, false)?;
+    h.begin(0, 0);
+    return Ok(h);
+}
+
+fn fields(Handles h, int pair) -> Result<unit, string> {
+    h.instruction(Node::Word(pair, 0))?;
+    h.instruction(Node::Word(pair, 1))?;
+    return Ok(());
+}
+
+fn after_call(Handles h, int callee, Node node) -> Result<Vec<int>, string> {
+    h.callee = callee;
+    h.instruction(node)?;
+    return h.unwind_owners(node);
+}
+
+test("pair transfers require explicit opt-in and valid parameter masks") {
+    for imported in [true, false] {
+        let h = Handles::new();
+        assert!(signature(h, [101], 0, imported).is_err());
+        for tag in [100, 104, 107] {
+            let k = Handles::new();
+            k.pair_transfers = true;
+            assert!(signature(k, [0, tag], 0, imported).is_err());
+        }
+    }
+    let h = Handles::new();
+    let _ = signature(h, [OWNER, 0], 0, false)?;
+    h.begin(0, 0);
+    assert!(h.instruction(Node::Words(0, 1)).is_err());
+}
+
+test("entry pairs require both projections in signature order") {
+    for node in [Node::Word(3, 0), Node::Word(1, 1), Node::Word(0, 0), Node::Const(Width::I64, 0)] {
+        let h = entry([0, 102, 0, 101], 0)?;
+        assert!(h.instruction(node).is_err());
+    }
+    let h = entry([0, 102, 0, 101], 0)?;
+    fields(h, 1)?;
+    assert!(h.finish_fields().is_err());
+    assert!(h.instruction(Node::Word(3, 1)).is_err());
+    let k = entry([102], 0)?;
+    k.instruction(Node::Word(0, 0))?;
+    assert!(k.finish(0, 0, Exit::Return(1)).is_err());
+}
+
+test("projected entry pairs repack for a matching managed return") {
+    for mask in [101, 102, 103] {
+        let h = entry([mask], mask)?;
+        fields(h, 0)?;
+        h.finish_fields()?;
+        h.instruction(Node::Words(1, 2))?;
+        h.finish_fields()?;
+        h.finish(0, 0, Exit::Return(3))?;
+    }
+    // Both fields may change position if the declared ownership changes too.
+    let h = entry([101], 102)?;
+    fields(h, 0)?;
+    h.instruction(Node::Words(2, 1))?;
+    h.finish(0, 0, Exit::Return(3))?;
+}
+
+test("consecutive packs transfer once and unwind excludes both inputs and new results") {
+    let h = entry([OWNER, 101, OWNER, 102], 103)?;
+    let probe = signature(h, [BORROW], 0, true)?;
+    let replace = signature(h, [102, BORROW, 101], 103, false)?;
+    let dispose = signature(h, [103], 0, true)?;
+    fields(h, 1)?; // 4 owner, 5 scalar
+    fields(h, 3)?; // 6 scalar, 7 owner
+    h.finish_fields()?;
+    let before: Vec<int> = [7, 4, 2, 0];
+    assert!(after_call(h, probe, Node::Direct("read", [4], Width::I64))? == before);
+    h.instruction(Node::Words(4, 5))?; // 9
+    h.instruction(Node::Words(6, 7))?; // 10
+    let during: Vec<int> = [2, 0];
+    let call = Node::Direct("replace", [10, 0, 9], Width::I64Pair);
+    assert!(after_call(h, replace, call)? == during);
+    fields(h, 11)?;
+    let after: Vec<int> = [13, 12, 2, 0];
+    assert!(after_call(h, probe, Node::Direct("read", [13], Width::I64))? == after);
+    h.instruction(Node::Words(0, 2))?;
+    let remaining: Vec<int> = [13, 12];
+    assert!(after_call(h, dispose, Node::Direct("dispose", [15], Width::Void))? == remaining);
+    h.instruction(Node::Words(13, 12))?;
+    h.finish(0, 0, Exit::Return(17))?;
+}
+
+test("packing requires distinct live owners and excludes borrowed or conditional inputs") {
+    let h = entry([OWNER], 103)?;
+    assert!(h.instruction(Node::Words(0, 0)).is_err());
+    for role in [BORROW, ON_SUCCESS] {
+        for node in [Node::Words(0, 1), Node::Words(1, 0)] {
+            let k = entry([role, OWNER], TRY_OWNER)?;
+            assert!(k.instruction(node).is_err());
+        }
+    }
+    let k = entry([OWNER, 0], 101)?;
+    k.instruction(Node::Words(0, 1))?;
+    assert!(k.instruction(Node::Words(1, 0)).is_err());
+}
+
+test("pack masks must match call arguments and returns exactly") {
+    for tag in [0, 102, 103] {
+        let h = entry([OWNER, 0], tag)?;
+        h.instruction(Node::Words(0, 1))?;
+        assert!(h.finish(0, 0, Exit::Return(2)).is_err());
+        let k = entry([OWNER, 0], 0)?;
+        k.callee = signature(k, [tag], 0, true)?;
+        k.instruction(Node::Words(0, 1))?;
+        assert!(k.instruction(Node::Direct("take", [2], Width::Void)).is_err());
+    }
+    let h = entry([0, 0], 101)?;
+    h.instruction(Node::Words(0, 1))?;
+    assert!(h.finish(0, 0, Exit::Return(2)).is_err());
+}
+
+test("packed obligations cannot escape, be unpacked or survive intervening operations") {
+    for node in [Node::Const(Width::I64, 1), Node::Word(2, 0), Node::Words(2, 1)] {
+        let h = entry([OWNER, 0], 101)?;
+        h.instruction(Node::Words(0, 1))?;
+        assert!(h.instruction(node).is_err());
+    }
+    let h = entry([OWNER, 0], TRY_OWNER)?;
+    h.instruction(Node::Words(0, 1))?;
+    assert!(!h.permits_guard(-1));
+    assert!(h.switch_start(1).is_err());
+    assert!(h.edge(0, new Edge(1, [2])).is_err());
+    assert!(h.failure(0).is_err());
+    assert!(h.finish(0, 0, Exit::Trap(1, 1)).is_err());
+}
+
+test("every pack must be transferred exactly once by the next call or return") {
+    for n in 0..2 {
+        let h = entry([OWNER, OWNER, 0], 101)?;
+        h.instruction(Node::Words(0, 2))?;
+        h.instruction(Node::Words(1, 2))?;
+        if n == 0 {
+            h.callee = signature(h, [101], 0, true)?;
+            assert!(h.instruction(Node::Direct("take", [4], Width::Void)).is_err());
+        } else {
+            assert!(h.finish(0, 0, Exit::Return(4)).is_err());
+        }
+    }
+    let h = entry([OWNER, 0], 0)?;
+    h.callee = signature(h, [101, 101], 0, true)?;
+    h.instruction(Node::Words(0, 1))?;
+    assert!(h.instruction(Node::Direct("duplicate", [2, 2], Width::Void)).is_err());
+    let k = entry([OWNER, 0], 0)?;
+    k.callee = signature(k, [101], 0, true)?;
+    k.instruction(Node::Words(0, 1))?;
+    k.instruction(Node::Direct("take", [2], Width::Void))?;
+    assert!(k.instruction(Node::Direct("again", [2], Width::Void)).is_err());
+}
+
+test("managed pairs may enter blocks only as separate fields") {
+    let h = entry([101], 101)?;
+    fields(h, 0)?;
+    h.finish(0, 0, Exit::Jump(new Edge(1, [2, 1])))?;
+    h.pending = [0, OWNER];
+    h.begin(0, 1);
+    h.instruction(Node::Words(1, 0))?;
+    h.finish(0, 1, Exit::Return(2))?;
+    h.verify()?;
+
+    let k = entry([], 0)?;
+    k.pending = [101];
+    k.begin(0, 1);
+    assert!(k.finish_fields().is_err());
+}
+
+test("a matching return pack cannot hide an unrelated owner") {
+    let h = entry([OWNER, 0, OWNER], 101)?;
+    h.instruction(Node::Words(0, 1))?;
+    assert!(h.finish(0, 0, Exit::Return(3)).is_err());
+}

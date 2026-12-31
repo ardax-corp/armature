@@ -16,11 +16,17 @@ extern "C" H managed_oi(H);
 extern "C" H managed_io(H);
 extern "C" double managed_of(H);
 extern "C" double managed_fo(H, Reversed (*)(H));
+extern "C" Words transfer_outer(H, Words);
+extern "C" Words transfer_inner(Words);
+extern "C" Reversed transfer_mixed(Number, Reversed);
 
 static constexpr H input = INT64_MIN, integer = 0x7123456789abcdef;
 static constexpr double number = -123.25;
 static H first, second;
-enum Failure { None, Acquire, Inspect };
+enum Failure { None, Acquire, Inspect, Returned };
+enum Path { Imported, Inner, Outer, Mixed };
+static Path path;
+static H released[3];
 static Failure fail;
 static bool two;
 static unsigned calls, drops;
@@ -38,6 +44,13 @@ extern "C" Number acquire_of(H h) { acquire(h); return {first, number}; }
 extern "C" Reversed acquire_fo(H h) { acquire(h); return {number, first}; }
 
 extern "C" H inspect_pair(H x, H y) {
+    if (path != Imported) {
+        assert(!drops && (!calls || (path == Outer && calls == 1)));
+        assert(x == (calls ? second : first) && y == (calls ? first : second));
+        ++calls;
+        if (fail == (calls == 1 ? Inspect : Returned)) throw fail;
+        return integer;
+    }
     assert(calls == 1 && !drops && x == first && y == (two ? second : input));
     ++calls;
     if (fail == Inspect) throw Inspect;
@@ -45,8 +58,13 @@ extern "C" H inspect_pair(H x, H y) {
 }
 
 extern "C" void drop_managed(H h) noexcept {
-    assert(calls == (fail == Acquire ? 1u : 2u));
     assert(std::uncaught_exceptions() == (fail == None ? 0 : 1));
+    if (path != Imported) {
+        assert(calls && drops < 3);
+        released[drops++] = h;
+        return;
+    }
+    assert(calls == (fail == Acquire ? 1u : 2u));
     if (fail == Acquire) {
         // The result never materialized.
         assert(!drops && h == input);
@@ -84,10 +102,51 @@ static void check(T (*invoke)(H), T expected, bool two_owners) {
     }
 }
 
+static void transfer(Failure mode) {
+    fail = mode;
+    calls = drops = 0;
+    try {
+        if (path == Mixed) {
+            Reversed out = transfer_mixed({first, number}, {0.5, second});
+            assert(out.value == number + 0.5 && out.owner == first);
+            assert(drops == 1 && released[0] == second);
+        } else {
+            Words in{first, second};
+            Words out = path == Outer ? transfer_outer(input, in) : transfer_inner(in);
+            assert(out.first == second && out.second == first);
+            if (path == Outer) assert(drops == 1 && released[0] == input);
+            else assert(!drops);
+        }
+        assert(mode == None);
+    } catch (Failure origin) {
+        assert(mode != None && origin == mode);
+        // The owner order reverses when the inner function returns.
+        // The outer caller's independent owner is released last.
+        assert(drops == (path == Outer ? 3u : 2u));
+        assert(released[0] == (mode == Returned ? first : second));
+        assert(released[1] == (mode == Returned ? second : first));
+        if (path == Outer) assert(released[2] == input);
+    }
+    assert(calls == (path == Outer && mode != Inspect ? 2u : 1u));
+    assert(!std::uncaught_exceptions());
+}
+
 int main() {
     check(managed_oo, integer, true);
     check(managed_oi, integer, false);
     check(managed_io, integer, false);
     check(managed_of, number, false);
     check(+[](H h) { return managed_fo(h, acquire_fo); }, number, false);
+    for (Path route : {Inner, Outer, Mixed}) {
+        path = route;
+        for (bool alias : {false, true}) {
+            first = alias ? input : INT64_MAX;
+            second = alias ? input : -97;
+#ifndef NO_CLEANUP
+            transfer(Inspect);
+            if (path == Outer) transfer(Returned);
+#endif
+            transfer(None);
+        }
+    }
 }

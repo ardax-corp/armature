@@ -225,7 +225,11 @@ implicit uniqueness, alias or purity guarantees.
 
 [Managed pair results](handoff.md#managed-pair-results-123) encode the
 two ownership bits in the adapter's result role. The verifier keeps
-one pending pair ID until both projections have been read. No call
+one pending pair ID until both projections have been read. At entry,
+a forward cursor visits managed parameters in declaration order.
+Packing consumes scalar owners and increments a count of pending
+transfers. Only a matching call or return can clear this count. No
+exceptional site needs a second cleanup list for packed owners. No call
 or branch can observe a partially unpacked record. Each projected owner
 then follows the same rules as any other handle. The core IR still sees
 the ordinary pair width and can optimize the projections after verification.

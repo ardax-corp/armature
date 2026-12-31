@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.23 profile to compile a group of
+Use this experimental version 1.24 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
@@ -8,6 +8,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
+[managed pair transfers](#managed-pair-transfers-124),
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
@@ -599,8 +600,9 @@ once on **each** outgoing edge, including backedges. A borrow can be
 omitted when dead or forwarded as a borrow. A branch may move the same
 owner down both alternatives because only one executes. Returning a
 borrow from a definition, forging a handle constant, using handles as raw memory addresses,
-packing them into pairs and passing them as ordinary I64 values are
-rejected. Use a host function to inspect or update the object. Reacquire
+packing them into ordinary scalar pairs and passing them as raw I64 values
+are rejected. Use [managed pairs](#managed-pair-transfers-124) to transfer
+multiple owners in one C struct. Use a host function to inspect or update the object. Reacquire
 any raw interior address after an operation that could invalidate it.
 The reader cannot verify host implementations, raw pointer aliases,
 uniqueness, foreign exceptions or cleanup inside imports.
@@ -1326,8 +1328,8 @@ except for the designated direct release hook and inline moves.
 Protected calls accept scalar and pair arguments and can return a scalar,
 a pair or void. Add `ARM_FEATURE_PAIRS` for pair results and also
 `ARM_FEATURE_PAIR_ARGS` for pair parameters. Compact layouts require
-`ARM_FEATURE_F32_PAIRS`. Pass handle arguments separately. An import may also return
-[owned fields](#managed-pair-results-123).
+`ARM_FEATURE_F32_PAIRS`. Pass handle arguments separately or use
+[managed pair transfers](#managed-pair-transfers-124).
 [The pair cleanup fixture](../tests/pair_cleanup.cpp) exercises both
 return fields across an explicit release and checks the unwind path.
 
@@ -1387,7 +1389,71 @@ responsible for unfinished work if it throws. No result field exists
 on that path. If a later call throws, cleanup releases the projected
 owners still held by the caller, in descending local ID order.
 
-Only import results accept owned fields. Generated definitions still pass
-and return handles individually. Borrowed fields, conditional fields and
+With the 1.23 header, only import results accept owned fields. Use the
+[1.24 extension](#managed-pair-transfers-124) for generated results or
+by-value parameters. Borrowed fields, conditional fields and
 nested records are unsupported. Run `scripts/check-typed-unwind.sh --cross`
 after building the library to exercise all five layouts on Linux.
+
+## Managed pair transfers (1.24)
+
+Use `ARM_PAIR_TRANSFER_HEADER(defs, imports)` to accept or return one or
+two owned handles in a two-field struct. The same signature works for
+generated functions, imports and callbacks. A custom header needs minor
+24, `ARM_FEATURE_PAIR_TRANSFERS` (8388608) and the
+[managed pair result features](#managed-pair-results-123). Include
+`ARM_FEATURE_PAIR_ARGS` when passing pairs by value.
+
+For example, `adjust` accepts a handle with a weight, adds a delta to
+the weight and returns both fields in reverse order. It moves the
+original ownership obligation without retaining or releasing the handle.
+Use this array with [the host](#build-a-host) and symbol list `"adjust"`.
+
+```c
+    int64_t words[] = {
+        ARM_PAIR_TRANSFER_HEADER(1, 0),
+        ARM_PAIR(ARM_F64, ARM_OWNER), 2, ARM_PAIR(ARM_OWNER, ARM_F64), ARM_F64,
+        1, 4,
+        ARM_FIELD, 0, 0,       // owner 2
+        ARM_FIELD, 0, 1,       // weight 3
+        ARM_FADD, 3, 1,        // updated weight 4
+        ARM_MAKE_PAIR, 4, 2,   // result 5 consumes owner 2
+        ARM_RETURN, 5
+    };
+```
+
+Link the object against a C caller using these declarations.
+
+```c
+struct weighted { int64_t owner; double weight; };
+struct adjusted { double weight; int64_t owner; };
+extern struct adjusted adjust(struct weighted input, double delta);
+```
+
+1. At function entry, project both fields of each managed pair parameter
+   in parameter order, using `ARM_FIELD` zero then one. Do this before
+   any other work. Each pair uses one logical parameter ID. Skip ordinary
+   parameters when deciding which pairs to project.
+2. Keep the projected values separate during computation. To cross
+   a block edge, pass each field to its own block parameter. Use
+   `ARM_OWNER` for an owned field. Managed pairs cannot be block parameters.
+3. Prepare all other arguments before packing owners. Each `ARM_MAKE_PAIR`
+   consumes its owner operands once. Use consecutive packs for several
+   managed arguments and transfer them all in the next `ARM_CALL` or
+   `ARM_INDIRECT`. For a return, pack one pair and immediately use
+   `ARM_RETURN`. The field order, scalar types and ownership positions
+   must match the signature. Borrowed and conditional handles cannot
+   be packed.
+4. After a call returning a managed pair, immediately extract fields
+   zero and one as in [1.23](#managed-pair-results-123). To forward the
+   returned pair, extract its fields and pack them again.
+
+A callee takes ownership of all transferred fields even if it throws.
+With [exception cleanup](#handle-cleanup-on-unwind-122), the caller
+releases only the owners it kept. After a normal return, the caller
+owns the returned fields. To enable cleanup, use `ARM_CLEANUP_HEADER`,
+set word 2 to 24 and add `ARM_FEATURE_PAIRS`, `ARM_FEATURE_PAIR_ARGS`,
+`ARM_FEATURE_MANAGED_PAIRS` and `ARM_FEATURE_PAIR_TRANSFERS` to word 3.
+Pass compile flag 2 for unwind tables. See the
+[host fixture](../tests/typed_host.c) and
+[exception tests](../tests/typed_managed_pairs.cpp) for a nested call.
