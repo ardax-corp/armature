@@ -133,3 +133,55 @@ test("a caller can reject legal loops based on the proposed kernel") {
     let doubles = transform_graph(fixture(Width::F64, true), select_loops)?;
     assert!(words.blocks.len() == 5 && doubles.blocks.len() == 3);
 }
+
+// Just one pointer. No other buffer can carry a forward dependence.
+fn self_map() -> Graph {
+    let w = Width::I64;
+    let h = Block::new([w, w]);
+    let zero = h.push(Node::Const(w, 0));
+    let more = h.push(Node::Apply(Binary::Ne, 1, zero));
+    h.exit = Exit::Branch(more, new Edge(1, [0, 1]), new Edge(2, [0]));
+    let b = Block::new(h.params);
+    let stride = b.push(Node::Const(w, 8));
+    let one = b.push(Node::Const(w, 1));
+    let x = b.push(Node::Load(w, 0));
+    let twice = b.push(Node::Apply(Binary::Add, x, x));
+    let out = b.push(Node::Apply(Binary::Xor, twice, x));
+    let _ = b.push(Node::Store(0, out));
+    let next = b.push(Node::Apply(Binary::Add, 0, stride));
+    let n = b.push(Node::Apply(Binary::Sub, 1, one));
+    b.exit = Exit::Jump(new Edge(0, [next, n]));
+    let done = new Block([w], Vec::new(), Exit::Return(0));
+    return new Graph([h, b, done], w);
+}
+
+use armature::ir::Step;
+
+test("in-place map advances once, shares lane values and only guards the count") {
+    let g = transform_graph(self_map(), vectorize_loops)?;
+    assert!(g.blocks.len() == 5 && g.blocks[0].nodes.len() == 2);
+    if let Node::Vector(k, args) = g.blocks[3].nodes[0] {
+        assert!(args.len() == 2 && args[0] == 0 && args[1] == 0);
+        assert!(k.inputs == 1 && k.steps.len() == 2 && k.output == 2);
+        assert!(k.steps[0] == Step::Apply(Binary::Add, 0, 0));
+        assert!(k.steps[1] == Step::Apply(Binary::Xor, 1, 0));
+    } else {
+        raise "missing vector operation";
+    }
+    assert!(g.blocks[3].nodes.len() == 6);
+}
+
+test("loop map excludes induction operands, unused loads and extra stores") {
+    for operand in [0, 1, 2, 3] {
+        let g = self_map();
+        g.blocks[1].nodes[4] = Node::Apply(Binary::Xor, 5, operand);
+        let out = transform_graph(g, vectorize_loops)?;
+        assert!(out.blocks.len() == 3);
+    }
+    for extra in [Node::Store(0, 4), Node::Load(Width::I64, 0), Node::StoreAt(0, 8, 6)] {
+        let g = self_map();
+        g.blocks[1].nodes.push(extra);
+        let out = transform_graph(g, vectorize_loops)?;
+        assert!(out.blocks.len() == 3);
+    }
+}

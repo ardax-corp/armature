@@ -46,9 +46,9 @@ fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
     return schedule(x86, k, last, shared_fp).is_none();
 }
 
-// Scalarizing floating lanes puts the entire body on the shared FP
-// register bank. Decide this before committing to any packed schedule,
-// including schedules in earlier blocks.
+// Scalarizing floating lanes puts this block on the shared FP bank.
+// Targets with one graph-wide callback also propagate the requirement
+// to the other blocks in lower_graph.
 fn requirements(Vec<Node> nodes, Packing packing, bool shared_fp) -> (bool, bool) {
     let change = false;
     for node in nodes {

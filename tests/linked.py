@@ -756,13 +756,14 @@ def check_vectors(arch):
         return cpu.reg_read(result)
 
     if arch != "riscv64":
-        for name, xop, aop in (("array_add", "paddd", "add"), ("array_delta", "subpd", "fsub"),
+        for name, xop, aop in (("array_add", "paddd", "add"), ("array_mix", "pxor", "eor"),
+                               ("array_update", "mulpd", "fmul"), ("array_delta", "subpd", "fsub"),
                                ("double_product", "mulpd", "fmul"),
                                ("product_delta", "mulpd", "fmul"), ("dot_pairs", "mulpd", "fmul"),
                                ("mul_then_add", "paddq", "add"), ("mul_then_add_blocks", "paddq", "add")):
             ops = []
             for ins in decoder.disasm(cpu.mem_read(symbols[name], 256), symbols[name]):
-                if arch == "x86_64" or ".4s" in ins.op_str or ".2d" in ins.op_str:
+                if arch == "x86_64" or ".4s" in ins.op_str or ".2d" in ins.op_str or ".16b" in ins.op_str:
                     ops.append(ins.mnemonic)
                 assert ins.mnemonic not in ("call", "bl", "blr")
                 if ins.mnemonic == "ret":
@@ -823,6 +824,36 @@ def check_vectors(arch):
                     assert cpu.mem_read(base, data.size) == data.pack(*want), (
                         arch, name, gap, n, left, right)
                     count += 1
+    # In-place uses one advancing pointer for both reading and writing.
+    # Recompute the oracle in memory order for all short overlaps.
+    for n in range(10):
+        for gap in range(-4, 5):
+            src = 5 + gap
+            data = struct.Struct("<20d")
+            want = [rng.randrange(-32, 32) / 64 for _ in range(20)]
+            cpu.mem_write(base, data.pack(*want))
+            for i in range(n):
+                diff = want[5+i] - want[src+i]
+                want[5+i] += diff * diff
+            assert invoke("array_update", base+40, base+8*src, n) == base+40+8*n
+            assert cpu.mem_read(base, data.size) == data.pack(*want), (arch, gap, n)
+            count += 1
+    # Each input can independently carry a dependence across iterations.
+    for n in range(18):
+        for gap in range(-5, 6):
+            for role in range(3):
+                inputs = [24, 42, 60]
+                inputs[role] = 6 + gap
+                data = struct.Struct("<80I")
+                want = [rng.getrandbits(32) for _ in range(80)]
+                cpu.mem_write(base, data.pack(*want))
+                for i in range(n):
+                    x, y, z = (want[p+i] for p in inputs)
+                    want[6+i] = ((x+y) & 0xffffffff) ^ z
+                ptrs = [base+4*p for p in inputs]
+                assert invoke("array_mix", base+24, *ptrs, n) == base+24+4*n
+                assert cpu.mem_read(base, data.size) == data.pack(*want), (arch, gap, n, role)
+                count += 1
     p, q = TOP + 256, TOP + 288
     cpu.mem_write(p, struct.pack("<dd", 1.5, 6.0))
     cpu.mem_write(q, struct.pack("<dd", 4.0, -0.5))

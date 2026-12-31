@@ -62,7 +62,7 @@ for name, code in expected.items():
     assert actual[name] == code, (name, code.hex(), actual[name].hex())
 for name in ("integer_bytes", "value_bytes", "value_product", "value_stack", "value_reverse", "value_scale",
              "value_self_shift", "value_self_shift8",
-             "array_add", "dot_pairs", "product_delta", "double_product", "sum_nine", "mul_then_add", "mul_then_add_blocks"):
+             "array_add", "array_update", "array_mix", "dot_pairs", "product_delta", "double_product", "sum_nine", "mul_then_add", "mul_then_add_blocks"):
     assert any(op & 0x7f == 0x57 for op in actual[name][::4]), name
 for name, code in functions(Path("target/rvv-base.o")).items():
     assert all(op & 0x7f != 0x57 for op in code[::4]), name

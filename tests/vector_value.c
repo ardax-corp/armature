@@ -8,6 +8,8 @@ typedef double doubles __attribute__((vector_size(16)));
 
 typedef unsigned __int128 bits;
 extern unsigned *array_add(unsigned *, const unsigned *, const unsigned *, unsigned long);
+extern unsigned *array_mix(unsigned *, const unsigned *, const unsigned *, const unsigned *, unsigned long);
+extern double *array_update(double *, const double *, unsigned long);
 extern double *array_delta(double *, const double *, const double *, unsigned long);
 extern unsigned *packed_differences(unsigned *, const unsigned *, const unsigned *);
 extern bits integer_products(bits, bits, bits, bits);
@@ -45,6 +47,23 @@ unsigned long long run_vector_value(void) {
     if (array_delta(values+1, values, offsets, 5) != values+6) return __LINE__;
     if (values[1] != -0.5 || values[2] != -2.5 || values[3] != 0.5 ||
         values[4] != 4.5 || values[5] != -0.5) return __LINE__;
+    double updated[] = {-1, 3, 5, 2, 1, 42};
+    double source[] = {0x1p-27, -2, 4, 0, 0};
+    if (array_update(updated, source, 5) != updated + 5) return __LINE__;
+    // The product rounds before addition. Fusing the two steps changes lane zero.
+    if (updated[0] != 0x1p-26 || updated[1] != 28 || updated[2] != 6 ||
+        updated[3] != 6 || updated[4] != 2 || updated[5] != 42) return __LINE__;
+    unsigned mixed[11];
+    mixed[0] = 4;
+    mixed[10] = 23;
+    if (array_mix(mixed+1, ones, sums, mixed, 9) != mixed+10) return __LINE__;
+    for (unsigned i = 0; i < 9; ++i)
+        if (mixed[i+1] != ((8+i) ^ mixed[i])) return __LINE__;
+    if (mixed[10] != 23) return __LINE__;
+    unsigned output[9];
+    if (array_mix(output, ones, sums, mixed, 9) != output+9) return __LINE__;
+    for (unsigned i = 0; i < 9; ++i)
+        if (output[i] != mixed[i+1]) return __LINE__;
     // A borrow must stop at each byte boundary. Keep both halves of
     // the mask live across the generated function-to-function call.
     bits x = ((bits)0x4001000200030004ULL << 64) | 0x9000000000000010ULL;

@@ -1,6 +1,8 @@
 use armature::ir::buffer_result;
 use armature::vector_packed::Packing;
 use armature::vector_lower::lower_graph;
+use armature::vector_lower::requirements;
+use armature::vector_lower::expand as expand_vectors;
 use armature::Code;
 use armature::Artifact;
 use armature::graph::Graph;
@@ -138,7 +140,7 @@ fn lower_banked(
         mixed = scalar || needs_scalar_graph(g, types);
     }
     if mixed {
-        return emit_scalar_graph(target, make_float(target), g, types, None);
+        return emit_scalar_graph(target, make_float(target), g, types, None, None);
     }
     let plan = plan_for(new LocalAllocator(target), target, g)?;
     let body = new IntegerBody(plan, emit_nodes);
@@ -195,19 +197,24 @@ fn lower_ranges(
     Packing packing,
     Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
-    let shared = shares_graph_bank(g, types);
-    if let Some(lowered) = lower_graph(g, packing, shared)? {
-        g = lowered;
+    // Block parameters carry every live value across edges. A floating
+    // tail therefore need not reserve registers in an integer-only loop
+    // body. Revisit earlier kernels only within a block where fallback
+    // introduces scalar floating values.
+    let changed = false;
+    for i in 0..g.blocks.len() {
+        let block = g.blocks[i];
+        let (_, shared) = bank_usage(block.nodes, types[i]);
+        let (needed, after) = requirements(block.nodes, packing, shared);
+        if needed {
+            g.blocks[i] = expand_vectors(block, packing, after)?;
+            changed = true;
+        }
+    }
+    if changed {
         types = verify_graph(g)?;
-        // A scalarized floating kernel can introduce the first FP value.
-        shared = shared || shares_graph_bank(g, types);
     }
-    if !shared {
-        let full = t;
-        full.integer = unshared;
-        return emit_scalar_graph(target, full, g, types, saves);
-    }
-    return emit_scalar_graph(target, t, g, types, saves);
+    return emit_scalar_graph(target, t, g, types, saves, Some(unshared));
 }
 
 // A legalized I128 return joins its two integer halves after the
@@ -227,16 +234,6 @@ fn bank_usage(Vec<Node> nodes, Vec<Width> widths) -> (bool, bool) {
         }
     }
     return (false, false);
-}
-
-fn shares_graph_bank(Graph g, Vec<Vec<Width>> types) -> bool {
-    for i in 0..types.len() {
-        let (_, shared) = bank_usage(g.blocks[i].nodes, types[i]);
-        if shared {
-            return true;
-        }
-    }
-    return false;
 }
 
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
@@ -260,11 +257,30 @@ fn needs_float(Vec<Vec<Width>> types) -> bool {
     return false;
 }
 
+// Use the final widths after any fallback within this block.
+fn block_target(
+    FloatTarget t,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+) -> FloatTarget {
+    if let Some(full) = unshared {
+        let (_, shared) = bank_usage(nodes, widths);
+        if !shared {
+            t.integer = full;
+        }
+    }
+    return t;
+}
+
 // Use one location namespace for a simultaneous transfer. Integer
 // registers and slots keep their normal IDs. Floating registers follow
 // the last slot of the shared frame. A slot can change register files
 // between blocks, so scheduling the two files separately is unsafe.
 class ScalarBody {
+    pub unshared: Option<
+        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
+    >,
     pub target: FloatTarget,
     pub entry: Signature,
     pub plans: Vec<ScalarPlan>,
@@ -372,7 +388,7 @@ impl GraphBody for ScalarBody {
         return scalar_nodes(
             code,
             m,
-            body.target,
+            block_target(body.target, block.nodes, widths, body.unshared),
             block.nodes,
             widths,
             body.plans[index],
@@ -473,6 +489,7 @@ fn emit_scalar_graph(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
 ) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
@@ -480,7 +497,8 @@ fn emit_scalar_graph(
         let entry = g.blocks[0];
         if let Exit::Return(id) = entry.exit {
             let f = new Function(entry.params, g.result, entry.nodes, id);
-            return emit_classified(m, t, f, types[0], sig);
+            let bank = block_target(t, entry.nodes, types[0], unshared);
+            return emit_classified(m, bank, f, types[0], sig);
         }
     }
     // A deferred comparison can increase peak spill pressure. Locals
@@ -530,7 +548,7 @@ fn emit_scalar_graph(
         homes.push(row);
     }
     return emit_layout(
-        new ScalarBody(t, sig, plans, base, local_bases, kept, saves),
+        new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves),
         m,
         g,
         types,

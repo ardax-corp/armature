@@ -95,6 +95,58 @@ fn array_loop(Width lane) -> Graph {
     return new Graph([head, single, done], w);
 }
 
+// dst[i] = (dst[i] - src[i])² + dst[i]. Both uses of the difference
+// share one vector value. The original destination stays live until add.
+fn update_loop() -> Graph {
+    let w = Width::I64;
+    let h = Block::new([w, w, w]);
+    let zero = h.push(Node::Const(w, 0));
+    let more = h.push(Node::Apply(Binary::Ne, 2, zero));
+    h.exit = Exit::Branch(more, new Edge(1, [0, 1, 2]), new Edge(2, [0]));
+    let b = Block::new(h.params);
+    let x = b.push(Node::Load(Width::F64, 0));
+    let y = b.push(Node::Load(Width::F64, 1));
+    let d = b.push(Node::Float(FloatOp::Sub, x, y));
+    let square = b.push(Node::Float(FloatOp::Mul, d, d));
+    let sum = b.push(Node::Float(FloatOp::Add, square, x));
+    let _ = b.push(Node::Store(0, sum));
+    let step = b.push(Node::Const(w, 8));
+    let one = b.push(Node::Const(w, 1));
+    let out = b.push(Node::Apply(Binary::Add, 0, step));
+    let src = b.push(Node::Apply(Binary::Add, 1, step));
+    let n = b.push(Node::Apply(Binary::Sub, 2, one));
+    b.exit = Exit::Jump(new Edge(0, [out, src, n]));
+    let done = new Block([w], Vec::new(), Exit::Return(0));
+    return new Graph([h, b, done], w);
+}
+
+// Load the third input after the first operation. Kernel input IDs
+// still precede all step IDs, independent of the scalar load order.
+fn mix_loop() -> Graph {
+    let w = Width::I64;
+    let h = Block::new([w, w, w, w, w]);
+    let zero = h.push(Node::Const(w, 0));
+    let more = h.push(Node::Apply(Binary::Ne, 4, zero));
+    h.exit = Exit::Branch(more, new Edge(1, [0, 1, 2, 3, 4]), new Edge(2, [0]));
+    let b = Block::new(h.params);
+    let x = b.push(Node::Load(Width::I32, 1));
+    let y = b.push(Node::Load(Width::I32, 2));
+    let sum = b.push(Node::Apply(Binary::Add, x, y));
+    let z = b.push(Node::Load(Width::I32, 3));
+    let mixed = b.push(Node::Apply(Binary::Xor, sum, z));
+    let _ = b.push(Node::Store(0, mixed));
+    let step = b.push(Node::Const(w, 4));
+    let next: Vec<int> = [];
+    for i in 0..4 {
+        next.push(b.push(Node::Apply(Binary::Add, i, step)));
+    }
+    let one = b.push(Node::Const(w, 1));
+    next.push(b.push(Node::Apply(Binary::Sub, 4, one)));
+    b.exit = Exit::Jump(new Edge(0, next));
+    let done = new Block([w], Vec::new(), Exit::Return(0));
+    return new Graph([h, b, done], w);
+}
+
 // Dot product over count pairs of doubles. Round each product and
 // accumulate in source order. The scalar accumulator crosses each region.
 fn dot_pairs(Kernel multiply) -> Graph {
@@ -129,6 +181,9 @@ fn inline_examples(Module m) -> Result<unit, Error> {
     let passes: Vec<Graph -> Graph> = [vectorize_loops, reorder];
     let _ = m.graph("array_add_scalar", transform_graph(add_loop, reorder)?)?;
     let _ = m.graph("array_add", transform_graph_many(add_loop, passes)?)?;
+    let _ = m.graph("array_update_scalar", transform_graph(update_loop(), reorder)?)?;
+    let _ = m.graph("array_update", transform_graph_many(update_loop(), passes)?)?;
+    let _ = m.graph("array_mix", transform_graph_many(mix_loop(), passes)?)?;
     let _ = m.graph("array_delta", transform_graph_many(array_loop(Width::F64), passes)?)?;
     let w = Width::I64;
     let k = Kernel::new(Shape::F64x2, 2);

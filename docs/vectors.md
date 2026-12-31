@@ -524,7 +524,7 @@ multiply preserves the separate rounding of each product and addition.
 ## Automatic loop vectorization
 
 Use `armature::vector_loops::vectorize_loops` to optimize a counted
-forward loop over two input arrays. The pass generates a one-time
+forward loop over one or more arrays. The pass generates a one-time
 overlap check, a loop over 16-byte groups and a scalar path for the
 remainder. It does not need pointer alias annotations. Run it before
 block layout, for example with the following pipeline.
@@ -542,25 +542,37 @@ fn prepare(Graph g) -> Result<Graph, Error> {
 fn main() {}
 ```
 
-See `array_loop` in [examples/vector.coil](../examples/vector.coil)
-for the full scalar input graph. It generates these C functions.
+See `array_loop`, `update_loop` and `mix_loop` in
+[examples/vector.coil](../examples/vector.coil) for the scalar input
+graphs. They generate these C functions.
 
 ```c
 uint32_t *array_add(uint32_t *dst, const uint32_t *a, const uint32_t *b, uint64_t n);
 double *array_delta(double *dst, const double *a, const double *b, uint64_t n);
+double *array_update(double *dst, const double *src, uint64_t n);
+uint32_t *array_mix(uint32_t *dst, const uint32_t *a, const uint32_t *b,
+                    const uint32_t *c, uint64_t n);
 ```
 
-Pass a count of **elements**. Both functions return the advanced pointer
-`dst + n`. The first computes a wrapping sum, the second computes
-`a[i] - b[i]`. A zero count touches no array memory. Each buffer must
+Pass a count of **elements**. Each function returns the advanced pointer
+`dst + n`.
+
+| Function | Per-element calculation |
+| --- | --- |
+| `array_add` | Wrapping sum of `a[i]` and `b[i]` |
+| `array_delta` | `a[i] - b[i]` |
+| `array_update` | Compute `d = dst[i] - src[i]`, then store `d * d + dst[i]` with separate rounding for multiplication and addition |
+| `array_mix` | `(a[i] + b[i]) ^ c[i]` with wrapping addition |
+
+A zero count touches no array memory. Each buffer must
 otherwise cover at least `n` naturally aligned elements. Use ordinary
 memory and the default floating-point environment.
 
 Overlapping arrays behave like the original scalar loop, which reads
-both elements and then writes one result, in increasing index order.
+the inputs and then writes one result, in increasing index order.
 If `dst` starts one element after `a`, iteration 1 must read the
 value written by iteration 0. The guard keeps the whole loop scalar
-when the destination starts 1 to 15 bytes ahead of either input.
+when the destination starts 1 to 15 bytes ahead of any input.
 Exact aliasing, writes behind an input, and forward distances of at
 least 16 bytes are safe within a group. Later groups still observe all
 previous writes. There is no temporary array or read past the last
@@ -568,20 +580,21 @@ element.
 
 ### Recognized loop form
 
-- Use two blocks with the same four I64 parameters in any order.
-  Three are destination and input pointers and the fourth is an unsigned
-  remaining count. The header defines an I64 zero followed by an
-  `Eq` or `Ne` comparison against the count. Branch to the body for a
-  nonzero count, passing the four parameters unchanged. The other
-  edge exits the loop.
-- The body loads one element from each input, computes a single
-  [supported binary operation](#automatic-straight-line-vectorization)
-  and stores it at the destination. Use `Load` and `Store` or their
-  zero-offset `At` forms. Each pointer has a distinct parameter even
-  if the runtime addresses are identical.
-- Define one shared I64 byte stride of 4 or 8 and an I64 one. Add the
-  stride to each pointer, subtract one from the count, then jump back
-  with the four updated values in the original order. Put the constant
+- Use two blocks with the same I64 parameters in any order. Give each
+  advancing pointer one parameter, plus one unsigned remaining count.
+  For an in-place operation use the same parameter to load and store.
+- In the header define an I64 zero followed by an `Eq` or `Ne` comparison
+  against the count. Branch to the body for a nonzero count, passing
+  the parameters unchanged. The other edge exits the loop.
+- Load each input once and store one output. Use `Load` and `Store` or
+  their zero-offset `At` forms. All elements must have one common type
+  from I32, I64, F32 and F64.
+- Combine the loaded IDs using [supported binary operations](#automatic-straight-line-vectorization).
+  An ID may be used more than once. Loads can occur between operations.
+  Every load and arithmetic step must contribute to the store.
+- Define an I64 byte stride of 4 or 8 and an I64 one. Add the stride
+  to each pointer once, subtract one from the count, then jump back
+  with the updated values in the original order. Put the constant
   on the right of each arithmetic operation.
 
 Additional instructions, calls, checks, reductions, unequal strides and
@@ -593,7 +606,9 @@ enabling it.
 ### Selecting loops by target
 
 `vectorize_loops_if(g, select)` calls a `Kernel -> bool` policy once for
-each legal loop. Return false to keep the original scalar loop.
+each legal loop. The proposed kernel exposes the number of inputs and
+the entire sequence of steps, so your policy can take register pressure
+and instruction support into account. Return false to keep the scalar loop.
 For instance, this policy only allows four-lane I32 kernels. A frontend
 can instead use its target's instruction support or code size budget.
 The default `vectorize_loops` accepts all recognized loops.

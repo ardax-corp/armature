@@ -1459,9 +1459,9 @@ code size only. No timing is inferred from emulation.
 ## Guarded array loops
 
 [Loop vectorization](vectors.md#automatic-loop-vectorization) adds
-a one-time dependence check and a scalar tail. Compare the same I32
-addition graph with and without this pass on a Linux host. Both
-versions use the same block layout pass.
+a one-time dependence check and a scalar tail. Compare I32 addition
+and an in-place F64 update with and without this pass on a Linux host.
+Both versions use the same block layout pass.
 
 ```sh
 mkdir -p target
@@ -1470,7 +1470,7 @@ coil --fold-calls off --root src --root ../coil-stdlib/src examples/vector.coil 
     -- "$host" > "target/$host-vector.o"
 cc -std=c11 -O2 benchmarks/vector_loops.c "target/$host-vector.o" -o target/vector-loops
 target/vector-loops
-readelf -sW "target/$host-vector.o" | grep -E ' array_add(_scalar)?$'
+readelf -sW "target/$host-vector.o" | grep -E ' array_(add|update)(_scalar)?$'
 ```
 
 The benchmark alternates modes and reports the median of seven samples
@@ -1493,6 +1493,40 @@ lane operations while retaining the guards. Skip this pass for a target
 without suitable SIMD unless measurements justify the larger code.
 The cross-target tests check results and memory accesses independently
 of these measurements.
+
+### In-place and multi-input loops
+
+The recognizer walks backwards from a single store. It marks every
+contributing load and arithmetic step in one table indexed by local
+value ID. A separate mark identifies pointer increments, the count
+decrement and their constants. Anything left over disqualifies the loop.
+A forward walk reuses that table to map scalar IDs to kernel IDs.
+This keeps shared subexpressions intact and takes linear time and space
+in the size of the candidate. A pointer used for both load and store
+advances once and needs no overlap test against itself.
+
+On targets with separate emission callbacks for shared and unshared
+registers, each block uses its own floating-point register requirements.
+A value live across an edge appears explicitly in the destination
+parameters. This lets a packed loop with only pointer and count parameters
+use the volatile vector bank even when its scalar tail needs floating
+registers. If a floating kernel falls back to scalar operations, all
+kernels in that block are reconsidered with the smaller register set.
+
+The update benchmark computes `d = dst[i] - src[i]`, then
+`dst[i] = d * d + dst[i]`. It starts each destination a quarter below
+the corresponding source so repeated calls converge. Both versions
+must finish with identical results. On the same CPU model, two local
+runs with 64 doubles measured 217–270 ns per scalar call and 35–58 ns
+per guarded call. These timings depend on system load. The sizes below
+exclude padding and include the scalar tail in each guarded function.
+
+| ELF target | Scalar update bytes | Guarded update bytes | Guarded three-input mix bytes |
+| --- | ---: | ---: | ---: |
+| x86-64 | 82 | 176 | 199 |
+| AArch64 | 48 | 124 | 172 |
+| RV64 baseline | 84 | 180 | 292 |
+| RV64 with V | 84 | 160 | 176 |
 
 ## Call argument measurements
 
