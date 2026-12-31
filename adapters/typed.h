@@ -129,6 +129,11 @@ enum arm_shape {
 #define ARM_MOVE_HEADER(defs, imports) \
     0x41524d54, 1, 20, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_MEMORY | \
                         ARM_FEATURE_MOVE), 0, (defs), (imports)
+/* v1.21: signed and unsigned integer switch terminators. */
+#define ARM_FEATURE_SWITCH 1048576
+#define ARM_SWITCH_HEADER(defs, imports) \
+    0x41524d54, 1, 21, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_SWITCH), \
+    0, (defs), (imports)
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -220,6 +225,8 @@ enum arm_instruction {
 enum arm_terminator {
     ARM_RETURN = 1, ARM_JUMP, ARM_BRANCH, ARM_TRAP, ARM_RETURN_VOID,
     ARM_CHECK_OWNER, /* immediately after a fallible call: success edge, failure edge */
-    ARM_RETURN_FAILURE /* no operands, restores the conditional inputs */
+    ARM_RETURN_FAILURE, /* no operands, restores the conditional inputs */
+    /* selector ID, case count, fallback edge, then (literal key, edge) per case */
+    ARM_SWITCH = 8, ARM_SWITCH_U = 9
 };
 #endif

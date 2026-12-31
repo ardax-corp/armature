@@ -1,9 +1,9 @@
 # Typed input from C
 
-Use this experimental version 1.20 profile to compile a group of
+Use this experimental version 1.21 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls, branches,
-loops, [two-field results](#two-field-results-13),
+loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
 [local stack storage](#local-stack-storage-17),
@@ -143,6 +143,7 @@ simultaneously. Use one of these terminators.
 | `ARM_JUMP` | edge |
 | `ARM_BRANCH` | Bool or I32 condition ID, true edge, false edge |
 | `ARM_TRAP` | I64 reason ID, I64 site ID |
+| [`ARM_SWITCH`, `ARM_SWITCH_U`](#integer-switches-121) | Selector ID, case count, fallback edge, then a key and edge per case |
 
 A trap terminates execution at a native trap instruction. There is no
 recoverable exception or language panic handler. Emit explicit guards
@@ -1210,3 +1211,47 @@ an external symbol or a call-site debug row. With optimization enabled,
 [short constant moves](small-moves.md) can use straight-line loads and
 stores guarded by an address comparison. The [Coil producer](direct-memory.md)
 uses this instruction for `mem::raw::copy`.
+
+## Integer switches (1.21)
+
+Use `ARM_SWITCH_HEADER(defs, imports)` or add `ARM_FEATURE_SWITCH` to
+a version 1.21 header. A switch ends a block. It produces no value.
+Use `ARM_SWITCH` for signed keys or `ARM_SWITCH_U` for unsigned keys.
+Both take a plain I32 or I64 selector.
+
+For example, replace the word array in [the host](#build-a-host) with
+the following and change the symbol from `difference` to `route`. The C
+signature is `int64_t route(int32_t key, int64_t hit, int64_t miss)`.
+
+```c
+int64_t words[] = {
+    ARM_SWITCH_HEADER(1, 0),
+    ARM_I64, 3, ARM_I32, ARM_I64, ARM_I64,
+    2,                               // two blocks
+    0, ARM_SWITCH, 0, 4,             // no instructions, selector 0, four cases
+           1, 1, 2,                  // fallback passes miss to block 1
+       42, 1, 1, 1,                  // 42 passes hit to block 1
+       -2, 1, 1, 1,
+       -1, 1, 1, 1,
+        0, 1, 1, 1,
+    1, ARM_I64, 0, ARM_RETURN, 0     // block 1 returns its parameter
+};
+```
+
+Every key is a literal word. For signed I32 use −2147483648 through
+2147483647. For unsigned I32 use 0 through 4294967295. For I64 use
+the complete bit pattern, so `-1` denotes the maximum unsigned key
+with `ARM_SWITCH_U`. Keys may be unsorted. Duplicate keys are errors.
+A zero case count always selects the fallback.
+
+Each edge contains a block index, an argument count and the local IDs
+to pass. The fallback comes first and is mandatory. All targets must
+be declared in the input function. Each edge must satisfy the
+destination's types and [ownership rules](#opaque-handles-18), including
+cases that lead to the same block as the fallback. An owner can be
+transferred once on each alternative. A handle cannot select a case.
+
+The [switch builder](switches.md) merges adjacent cases with identical
+edges and generates a balanced comparison tree. Each generated block
+can receive up to 256 distinct inputs including the selector. No extra
+host permission, runtime symbol or jump table is required.

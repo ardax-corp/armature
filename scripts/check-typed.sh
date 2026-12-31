@@ -41,6 +41,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         test -s "$work/args.o"
         "$work/host" "$arch" "$flags" compact >"$work/compact.o"
         test -s "$work/compact.o"
+        "$work/host" "$arch" "$flags" switch >"$work/switch.o"
+        test -s "$work/switch.o"
         "$work/host" "$arch" "$flags" moves >"$work/moves.o"
         test -s "$work/moves.o"
         "$work/host" "$arch" "$flags" memory >"$work/memory.o"
@@ -58,6 +60,8 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             qemu-riscv64 -cpu rv64,v=true,vlen=512,vext_spec=v1.0 "$work/vectors"
             QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
                 riscv64 "$work/moves" tests/typed_move_run.c "$work/moves.o"
+            QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 scripts/run-linux-fixture.sh \
+                riscv64 "$work/switch" tests/typed_switch_run.c "$work/switch.o"
         fi
         "$work/host" "$arch" "$flags" slots >"$work/slots.o"
         test -s "$work/slots.o"
@@ -74,7 +78,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             if [[ $arch != x86_64-windows ]]; then
                 cp "$work/wideabi.o" "$ARMATURE_TYPED_FIXTURES/$arch-wideabi-$flags.o"
             fi
-            for group in args pairs compact memory moves slots vectors wide widths handles fallible acquire cleanup; do
+            for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
         fi
@@ -118,6 +122,7 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             scripts/run-linux-fixture.sh "$arch" "$work/wide" tests/typed_wide_run.c "$work/wide.o"
             scripts/run-linux-fixture.sh "$arch" "$work/wideabi" tests/typed_wideabi_run.c "$work/wideabi.o"
             run_memory "$arch" memory "$flags"
+            scripts/run-linux-fixture.sh "$arch" "$work/switch" tests/typed_switch_run.c "$work/switch.o"
             scripts/run-linux-fixture.sh "$arch" "$work/moves" tests/typed_move_run.c "$work/moves.o"
             scripts/run-linux-fixture.sh "$arch" "$work/slots" tests/typed_slot_run.c "$work/slots.o"
             scripts/run-linux-fixture.sh "$arch" "$work/handles" tests/typed_handle_run.c "$work/handles.o"
@@ -148,14 +153,16 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
         fi
         if [[ $arch == x86_64 ]]; then
             cc -O2 -DTEST_TRAP tests/typed_run.c "$obj" -o "$work/trap"
-            python3 - "$work/trap" <<'PY'
+            cc -O2 -DTEST_TRAP tests/typed_switch_run.c "$work/switch.o" -o "$work/switch-trap"
+            python3 - "$work/trap" "$work/switch-trap" <<'PY'
 import resource
 import signal
 import subprocess
 import sys
 
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-assert subprocess.run([sys.argv[1]]).returncode == -signal.SIGILL
+for path in sys.argv[1:]:
+    assert subprocess.run([path]).returncode == -signal.SIGILL, path
 PY
         fi
     done

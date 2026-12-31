@@ -319,6 +319,56 @@ static int64_t vectors[] = {
           ARM_REINTERPRET, ARM_I128, 4, ARM_WORD128, 5, 0, ARM_RETURN, 6,
 };
 
+static const char switch_names[] =
+    "typed_switch_i32,typed_switch_u32,typed_switch_twice,typed_switch_checked";
+static int64_t switches[] = {
+    ARM_SWITCH_HEADER(4, 0),
+    ARM_I64, 3, ARM_I32, ARM_I64, ARM_I64,
+    ARM_I32, 1, ARM_I32,
+    ARM_I64, 4, ARM_I64, ARM_I64, ARM_I64, ARM_I64,
+    ARM_I64, 2, ARM_I64, ARM_I64,
+
+    // The target stays the same, but the selected edge permutes the
+    // arguments. Only keys 0 and 1 can be merged into a single range.
+    2, 1, ARM_ADD, 1, 2, ARM_SWITCH, 0, 5, 1, 2, 3, 3,
+          INT32_MAX, 1, 2, 2, 1,
+          0,         1, 2, 3, 2,
+          INT32_MIN, 1, 2, 1, 2,
+          1,         1, 2, 3, 2,
+          -1,        1, 2, 3, 1,
+       2, ARM_I64, ARM_I64, 1, ARM_SUB, 0, 1, ARM_RETURN, 2,
+
+    // Unsigned I32 keys are zero-extended. An empty switch is a jump.
+    3, 3, ARM_CONST, ARM_I32, 11, ARM_CONST, ARM_I32, 22, ARM_CONST, ARM_I32, 33,
+          ARM_SWITCH_U, 0, 3, 1, 1, 0,
+          UINT32_MAX,          1, 1, 1,
+          0,                   1, 1, 2,
+          INT64_C(2147483648), 1, 1, 3,
+       1, ARM_I32, 0, ARM_SWITCH_U, 0, 0, 2, 1, 0,
+       1, ARM_I32, 0, ARM_RETURN, 0,
+
+    // Signed and unsigned trees share source block numbering. Forward
+    // the second selector with the chosen pair of payloads.
+    3, 0, ARM_SWITCH, 0, 3, 1, 3, 1, 2, 3,
+          INT64_MIN, 1, 3, 1, 3, 2,
+          INT64_MAX, 1, 3, 1, 0, 2,
+          -1,        1, 3, 1, 3, 0,
+       3, ARM_I64, ARM_I64, ARM_I64, 0, ARM_SWITCH_U, 0, 4, 2, 1, 0,
+          -1,        2, 1, 1,
+          0,         2, 1, 2,
+          INT64_MIN, 2, 1, 1,
+          INT64_MAX, 2, 1, 2,
+       1, ARM_I64, 0, ARM_RETURN, 0,
+
+    // Guard expansion must preserve the checked result as selector and
+    // fallback argument, as well as both inputs on the other edges.
+    2, 1, ARM_CHECKED, ARM_ADD, 0, 1, 42, -1, ARM_SWITCH, 2, 3, 1, 1, 2,
+          INT64_MIN, 1, 1, 0,
+          INT64_MAX, 1, 1, 1,
+          0,         1, 1, 0,
+       1, ARM_I64, 0, ARM_RETURN, 0,
+};
+
 static const char move_names[] =
     "typed_move,typed_move_live,typed_move_chain,typed_move_fixed,typed_move_difference";
 static int64_t moves[] = {
@@ -808,6 +858,97 @@ static void invalid_slots(void) {
     assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
 }
 
+static void invalid_switches(void) {
+    int64_t s[] = {ARM_SWITCH_HEADER(1, 0), ARM_I64, 2, ARM_I32, ARM_I64,
+                   2, 0, ARM_SWITCH, 0, 2, 1, 1, 1,
+                   4, 1, 1, 1, 7, 1, 1, 1,
+                   1, ARM_I64, 0, ARM_RETURN, 0};
+    assert(s[13] == ARM_SWITCH && s[23] == 7 && ARM_SWITCH == 8 && ARM_SWITCH_U == 9);
+    s[2] = 20;
+    reject("x", s, COUNT(s), "version 1.21");
+    s[2] = 21;
+    s[3] &= ~ARM_FEATURE_SWITCH;
+    reject("x", s, COUNT(s), "ARM_FEATURE_SWITCH");
+    s[3] |= ARM_FEATURE_SWITCH;
+    reject("x", s, 14, "truncated");
+    reject("x", s, 24, "truncated");
+    s[15] = -1;
+    reject("x", s, COUNT(s), "invalid count");
+    s[15] = 7; // fewer than three words remaining per case
+    reject("x", s, COUNT(s), "invalid count");
+    s[15] = 2;
+    s[14] = 2;
+    reject("x", s, COUNT(s), "expected I32 or I64 switch selector");
+    s[14] = 0;
+    s[9] = ARM_F64;
+    reject("x", s, COUNT(s), "expected I32 or I64 switch selector");
+    s[9] = ARM_I32;
+    s[23] = 4; // duplicates must be rejected even on redundant edges
+    reject("x", s, COUNT(s), "duplicate switch key");
+    s[23] = INT64_C(2147483648);
+    reject("x", s, COUNT(s), "switch key out of range");
+    s[23] = -INT64_C(2147483649);
+    reject("x", s, COUNT(s), "switch key out of range");
+    s[13] = ARM_SWITCH_U;
+    s[23] = -1;
+    reject("x", s, COUNT(s), "switch key out of range");
+    s[23] = INT64_C(4294967296);
+    reject("x", s, COUNT(s), "switch key out of range");
+    s[23] = 7;
+    // Check both the fallback and an arm that could otherwise be elided.
+    for (int target = 16; target <= 24; target += 8) {
+        s[target] = 2;
+        reject("x", s, COUNT(s), "unknown target block");
+        s[target] = 1;
+        s[target + 2] = 0;
+        reject("x", s, COUNT(s), "wrong type at edge");
+        s[target + 2] = -1;
+        reject("x", s, COUNT(s), "unknown terminator value");
+        s[target + 2] = 1;
+    }
+    int64_t arity[] = {ARM_SWITCH_HEADER(1, 0), ARM_I64, 1, ARM_I64,
+                       2, 0, ARM_SWITCH, 0, 1, 1, 1, 0, 7, 1, 0,
+                       1, ARM_I64, 0, ARM_RETURN, 0};
+    reject("x", arity, COUNT(arity), "wrong argument count");
+
+    // Block 3 will exist after lowering the first switch. It must remain
+    // inaccessible to producer edges, including those on later switches.
+    int64_t hidden[] = {ARM_SWITCH_HEADER(1, 0), BUFFER_SIG,
+                        3, 0, ARM_SWITCH, 0, 2, 1, 1, 0, 4, 1, 1, 1, 8, 1, 1, 2,
+                        1, ARM_I64, 0, ARM_SWITCH, 0, 1, 2, 1, 0, 5, 3, 1, 0,
+                        1, ARM_I64, 0, ARM_RETURN, 0};
+    reject("x", hidden, COUNT(hidden), "unknown target block 3");
+
+    // Every arm independently transfers the same owner, exactly once.
+    s[3] |= ARM_FEATURE_HANDLES;
+    s[7] = s[10] = s[28] = ARM_OWNER;
+    coil_handle ok = armature_compile_typed_v1("x86_64", "x", s, COUNT(s), 1);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+    s[14] = 1;
+    reject("x", s, COUNT(s), "expected scalar, received handle");
+    s[14] = 0;
+    s[9] = ARM_I64;
+    s[26] = 0;
+    reject("x", s, COUNT(s), "untransferred owner");
+    s[26] = 1;
+    s[18] = 0;
+    reject("x", s, COUNT(s), "untransferred owner");
+
+    // Logical ID 6 is out of bounds even though compact pair expansion
+    // creates additional physical values before the switch.
+    int64_t pair[] = {ARM_F32_PAIR_HEADER(1, 0), ARM_F32, 2, ARM_I32, ARM_F32,
+                      2, 4, ARM_MAKE_PAIR, 0, 1, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+                      ARM_CONST, ARM_F32, 0, ARM_SWITCH, 3, 1, 1, 1, 5, -11, 1, 1, 4,
+                      1, ARM_F32, 0, ARM_RETURN, 0};
+    pair[2] = 21;
+    pair[3] |= ARM_FEATURE_SWITCH;
+    ok = armature_compile_typed_v1("x86_64", "x", pair, COUNT(pair), 0);
+    assert(ok && armature_size_v1(ok) > 0 && coil_handle_release(ok));
+    assert(pair[34] == 4);
+    pair[34] = 6;
+    reject("x", pair, COUNT(pair), "unknown terminator value");
+}
+
 static void invalid_moves(void) {
     int64_t m[] = {ARM_MOVE_HEADER(1, 0), BUFFER_SIG,
                    1, 1, ARM_MOVE, 0, 1, 2, ARM_RETURN, 3};
@@ -946,6 +1087,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_slots();
     invalid_memory();
     invalid_moves();
+    invalid_switches();
     invalid_wide();
     reject("x", NULL, 1, "nonempty");
     reject("x", group, COUNT(group), "function count");
@@ -1008,7 +1150,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 1048576;
+    tiny[3] = 2097152;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;
@@ -1306,6 +1448,9 @@ int main(int argc, char **argv) {
     } else if (!strcmp(argv[3], "slots-plain")) {
         h = armature_compile_typed_v1(argv[1], slot_names, slots, COUNT(slots),
                                      flags | ARM_ALLOW_MEMORY);
+    } else if (!strcmp(argv[3], "switch")) {
+        switches[3] |= ARM_FEATURE_CHECKED;
+        h = armature_compile_typed_v1(argv[1], switch_names, switches, COUNT(switches), flags);
     } else if (!strcmp(argv[3], "moves")) {
         assert(moves[77] == ARM_CALL);
         h = armature_compile_typed_debug_v1(argv[1], move_names, moves, COUNT(moves),

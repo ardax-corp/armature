@@ -183,7 +183,7 @@ impl Handles {
         return Ok(());
     }
 
-    fn edge(int block, Edge edge) -> Result<unit, string> {
+    pub fn edge(int block, Edge edge) -> Result<unit, string> {
         let row: Vec<int> = Vec::with_capacity(edge.args.len());
         let remaining = self.live;
         for v in edge.args {
@@ -207,6 +207,15 @@ impl Handles {
         }
         self.edges.push((block, edge.target, row));
         return Ok(());
+    }
+
+    // Check the selector once and each alternative independently. edge()
+    // restores ownership after recording the roles on a successful path.
+    pub fn switch_start(int selector) -> Result<unit, string> {
+        if self.waiting {
+            raise "fallible call requires ARM_CHECK_OWNER";
+        }
+        return self.scalar(selector);
     }
 
     // On success the new owner replaces the conditional inputs. On

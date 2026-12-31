@@ -1,5 +1,9 @@
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
+use armature::switches::Case;
+use armature::switches::Dispatch;
+use armature::switches::SwitchError;
+use armature::switches::lower_many;
 use armature::small_moves::expand_small_moves;
 use armature::copy::Access;
 use armature::copy::move_bytes;
@@ -182,6 +186,29 @@ fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string>
     };
 }
 
+fn exit_error(Error error) -> string {
+    return match error {
+        Error::EdgeWidth(_, to, arg) => "wrong type at edge to block " + to.show() + " argument " +
+                                        arg.show(),
+        Error::EdgeArity(_, to) => "wrong argument count at edge to block " + to.show(),
+        Error::InvalidTarget(_, to) => "unknown target block " + to.show(),
+        Error::InvalidLocal(_, v) => "unknown terminator value " + v.show(),
+        Error::WrongResult => "wrong return type",
+        Error::InvalidCondition(_) => "expected Bool or I32 condition",
+        Error::InvalidTrapOperand(_, v) => "expected I64 trap operand at value " + v.show(),
+        default => "invalid terminator",
+    };
+}
+
+fn switch_error(SwitchError error) -> string {
+    return match error {
+        SwitchError::DuplicateKey(key) => "duplicate switch key " + key.show(),
+        SwitchError::KeyRange(key) => "switch key out of range " + key.show(),
+        SwitchError::InvalidGraph(e) => exit_error(e),
+        default => "invalid switch",
+    };
+}
+
 shared class Input {
     data: ptr<int>,
     size: int,
@@ -330,8 +357,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~1048575) != 0 {
+        if (features & ~2097151) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & 1048576) != 0 && minor < 21 {
+            raise "switches require typed version 1.21";
         }
         if (features & 524288) != 0 && (minor < 20 || (features & 32) == 0) {
             raise "moves require typed version 1.20 and ARM_FEATURE_MEMORY";
@@ -905,6 +935,49 @@ impl Input {
         return Ok(new Edge(target, args));
     }
 
+    fn switch_edge(Vec<int> ids) -> Result<Edge, string> {
+        let edge = self.edge()?;
+        if let Some(h) = self.handles {
+            h.edge(self.block, edge)?;
+        }
+        if ids.len() == 0 {
+            return Ok(edge);
+        }
+        for v in edge.args {
+            if v < 0 || v >= ids.len() {
+                raise "unknown terminator value " + v.show();
+            }
+        }
+        return Ok(remap_edge(edge, ids));
+    }
+
+    fn dispatch(Vec<Width> widths, Vec<int> ids, bool unsigned) -> Result<Dispatch, string> {
+        if (self.features & 1048576) == 0 {
+            raise "switch requires ARM_FEATURE_SWITCH";
+        }
+        let selector = self.word()?;
+        if selector < 0 ||
+           selector >= widths.len() ||
+           (widths[selector] != Width::I32 && widths[selector] != Width::I64) {
+            raise "expected I32 or I64 switch selector";
+        }
+        if let Some(h) = self.handles {
+            h.switch_start(selector)?;
+        }
+        if ids.len() != 0 {
+            selector = ids[selector];
+        }
+        // Every case needs at least a key, target and edge arity.
+        let count = self.count((self.size - self.at) / 3)?;
+        let fallback = self.switch_edge(ids)?;
+        let cases: Vec<Case> = Vec::with_capacity(count);
+        for i in 0..count {
+            let key = self.word()?;
+            cases.push(new Case(key, self.switch_edge(ids)?));
+        }
+        return Ok(new Dispatch(self.block, selector, cases, fallback, unsigned));
+    }
+
     fn terminator(int tag, Width result) -> Result<Exit, string> {
         if tag == 1 {
             if result == Width::Void {
@@ -938,6 +1011,7 @@ impl Input {
         if n == 0 {
             raise "expected an entry block";
         }
+        let switches: Vec<Dispatch> = Vec::new();
         let blocks: Vec<Block> = Vec::new();
         let widths: Vec<Width> = Vec::new();
         let ids: Vec<int> = Vec::new();
@@ -1014,7 +1088,9 @@ impl Input {
             }
             self.value = -1;
             let tag = self.word()?;
-            if tag == 6 {
+            if tag == 8 || tag == 9 {
+                switches.push(self.dispatch(widths, ids, tag == 9)?);
+            } else if tag == 6 {
                 if (self.features & 256) == 0 {
                     raise "ARM_CHECK_OWNER requires ARM_FEATURE_TRY_OWNER";
                 }
@@ -1070,13 +1146,22 @@ impl Input {
             blocks.push(b);
         }
         let graph = new Graph(blocks, sig.result);
+        if switches.len() > 0 {
+            self.block = -1;
+            graph = match lower_many(graph, switches) {
+                Ok(lowered) => lowered,
+                Err(e) => {
+                    raise switch_error(e);
+                },
+            };
+        }
         let rows: Vec<Vec<Width>> = [];
         let guard = 0;
         // Forward edges need the destination declarations. Reuse one
         // width row rather than retaining all value types across blocks.
         for i in 0..n {
             self.block = i;
-            let b = blocks[i];
+            let b = graph.blocks[i];
             widths = match infer_into(widths, b.params, b.nodes) {
                 Ok(row) => row,
                 Err(_) => {
@@ -1084,19 +1169,7 @@ impl Input {
                 },
             };
             if let Err(error) = verify_exit(graph, i, widths, b.exit) {
-                let reason = match error {
-                    Error::EdgeWidth(_, to, arg) => "wrong type at edge to block " + to.show() +
-                                                    " argument " + arg.show(),
-                    Error::EdgeArity(_, to) => "wrong argument count at edge to block " + to.show(),
-                    Error::InvalidTarget(_, to) => "unknown target block " + to.show(),
-                    Error::InvalidLocal(_, v) => "unknown terminator value " + v.show(),
-                    Error::WrongResult => "wrong return type",
-                    Error::InvalidCondition(_) => "expected Bool or I32 condition",
-                    Error::InvalidTrapOperand(_, v) => "expected I64 trap operand at value " +
-                                                       v.show(),
-                    default => "invalid terminator",
-                };
-                raise reason;
+                raise exit_error(error);
             }
             if self.guards.len() > 0 {
                 if guard < self.guards.len() && self.guards[guard].block == i {
