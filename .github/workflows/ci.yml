@@ -66,6 +66,9 @@ jobs:
       - run: scripts/check-narrow-fields.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
+      - run: scripts/check-dead-cover.sh --cross
+        env:
+          COIL_STDLIB: .tools/stdlib/src
       - run: scripts/check-image.sh --cross
         env:
           COIL_STDLIB: .tools/stdlib/src
@@ -217,6 +220,7 @@ jobs:
         run: |
           scripts/build-library.sh
           scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
+          scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
           scripts/bench-cleanup.py --iterations 100 --repeat 1
           scripts/check-aot-panic.sh
           scripts/build-inprocess.sh

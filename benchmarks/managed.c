@@ -32,6 +32,36 @@ static uint64_t peak_kib(void) {
 #include "armature.h"
 #include "typed.h"
 
+#ifdef COIL_VALUES
+// The snapshot and the original are different owning handles. The
+// snapshot has to observe the pre-append data even after mutation.
+static const char names[] = "trial,values_new,values_snapshot,values_append,values_sum,values_release";
+static int64_t program[] = {
+    ARM_HANDLE_HEADER(1, 5),
+    ARM_I64, 2, ARM_I64, ARM_BOOL,
+    ARM_OWNER, 0,
+    ARM_OWNER, 1, ARM_BORROW,
+    ARM_VOID, 2, ARM_BORROW, ARM_I64,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_VOID, 1, ARM_OWNER,
+
+    3, 1, ARM_CALL, 1, 0, ARM_BRANCH, 1, 1, 2, 2, 0, 2, 2, 2, 0,
+       2, ARM_OWNER, ARM_I64, 7,
+          ARM_CALL, 2, 1, 0,
+          ARM_CALL, 3, 2, 0, 1,
+          ARM_CALL, 4, 1, 0,
+          ARM_CALL, 4, 1, 2,
+          ARM_ADD, 4, 5,
+          ARM_CALL, 5, 1, 2,
+          ARM_CALL, 5, 1, 0,
+          ARM_RETURN, 6,
+       2, ARM_OWNER, ARM_I64, 3,
+          ARM_CALL, 3, 2, 0, 1,
+          ARM_CALL, 4, 1, 0,
+          ARM_CALL, 5, 1, 0,
+          ARM_RETURN, 3,
+};
+#else
 // Both paths pass the same vector and element to the same generated
 // update. Only the shared case keeps a second owner across this call.
 static int64_t program[] = {
@@ -58,10 +88,12 @@ static int64_t program[] = {
        1, ARM_OWNER, 2, ARM_CALL, 7, 1, 0, ARM_CALL, 4, 1, 0, ARM_RETURN, 1,
 };
 
+static const char names[] = "update,trial,vec_unique,vec_copy,vec_release,vec_append,"
+                            "vec_retain,vec_read,vec_create";
+#endif
+
 int main(int argc, char **argv) {
     if (argc != 3 || (strcmp(argv[1], "0") && strcmp(argv[1], "1"))) return 2;
-    const char *names = "update,trial,vec_unique,vec_copy,vec_release,vec_append,"
-                        "vec_retain,vec_read,vec_create";
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
     int flags = atoi(argv[1]);

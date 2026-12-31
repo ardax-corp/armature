@@ -1,0 +1,67 @@
+// Distinct owners share only the vector storage. Retaining the shared
+// class itself would expose the append through both handles.
+static let checking: bool = true;
+
+static let snapshots: int = 0;
+
+static let destroyed: int = 0;
+
+shared class Values {
+    pub items: Vec<int>,
+}
+
+impl Values {
+    fn drop() {
+        destroyed += 1;
+    }
+}
+
+extern fn values_new() -> Values {
+    // Reserve spare capacity, so an unaliased append needs no growth.
+    let items: Vec<int> = Vec::with_capacity(32);
+    for i in 1..17 {
+        items.push(i);
+    }
+    return new Values(items);
+}
+
+extern fn values_snapshot(Values source) -> Values {
+    snapshots += 1;
+    return new Values(source.items);
+}
+
+extern fn values_append(Values value, int item) {
+    value.items.push(item);
+}
+
+extern fn values_sum(Values value) -> int {
+    // Check the original prefix independently of the sum before timing.
+    if checking {
+        for i in 0..16 {
+            if value.items[i] != i + 1 {
+                panic "vector prefix changed";
+            }
+        }
+    }
+    let sum = 0;
+    for item in value.items {
+        sum += item;
+    }
+    return sum;
+}
+
+extern fn values_begin() {
+    checking = false;
+}
+
+extern fn values_length(Values value) -> int {
+    return value.items.len();
+}
+
+extern fn values_snapshots() -> int {
+    return snapshots;
+}
+
+extern fn values_destroyed() -> int {
+    return destroyed;
+}
