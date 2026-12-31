@@ -58,5 +58,20 @@ assert subprocess.run([sys.argv[1]]).returncode == -signal.SIGILL
 PY
         fi
     done
+    # Measure only the optimized leaf, without unwind prologues or padding.
+    case "$arch" in
+        x86_64) limit=12 ;;
+        aarch64) limit=24 ;;
+        riscv64|riscv64+v) limit=12 ;;
+        *) limit=0 ;;
+    esac
+    if (( limit )); then
+        "$work/host" "$arch" 1 args >"$work/leaf.o"
+        size=$(readelf -Ws "$work/leaf.o" | awk '$8 == "typed_mix" {print $3}')
+        if [[ ! $size =~ ^[1-9][0-9]*$ ]] || (( size > limit )); then
+            echo "$arch typed_mix size ${size:-missing}, expected 1..$limit bytes" >&2
+            exit 1
+        fi
+    fi
     echo "$arch typed standalone emission passed"
 done

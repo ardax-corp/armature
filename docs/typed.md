@@ -753,6 +753,15 @@ root, and word packing and extraction. It recognizes swapped operands
 for commutative operations. A match also lets later expressions reuse
 the shared result. Value IDs can change.
 
+A field read from a pair constructed in the same block can use the
+original field ID directly. For example, `Node::Word(pair, 1)` reuses
+`y` when `pair` was produced by `Node::Words(x, y)` or by the I128
+constructor `Node::Join(x, y)`. This preserves floating-point bits,
+including signed zero and NaN payloads. Run dead-value elimination
+afterwards to remove an unused constructor. The optimization does not
+look through block parameters or through calls between construction
+and extraction.
+
 Each block starts fresh. Calls end reuse to avoid keeping additional
 values live across calls. Loads, stores, stack allocations, symbol
 addresses, floating-point arithmetic and conversions stay separate.

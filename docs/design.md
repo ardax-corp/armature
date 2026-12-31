@@ -63,13 +63,26 @@ block so a loop can carry updated fields without repeating incoming
 loads or decoding register carriers twice.
 
 The [by-value fixture](../tests/typed_arg_run.c) combines an I64/F64
-pair and an F64/I64 pair in `typed_mix`. With flags 1, the initial
-Linux bodies are 25 bytes on x86-64, 44 on AArch64 and 32 on RV64.
-All three use registers throughout. The x86-64 and RV64 emitters move
-the floating result out of the return register and back. AArch64
-also copies integer inputs before addition. Use the `args` group in
-the typed host to check future field projection and register allocation
-changes against this baseline.
+pair and an F64/I64 pair in `typed_mix`. With optimization enabled, local field
+reads reuse the original scalar values. When the first operand lives
+in the other register bank, the allocator can reuse a dying second
+operand for the result. This leaves only an add, a subtract and a
+return on RV64. AArch64 still transfers floating fields between
+integer and floating-point registers to meet the calling convention.
+
+The table compares Linux objects from `77e2bde` with these changes.
+Both use flags 1 (optimization without unwind tables). The function
+sizes exclude alignment padding. The section sizes include padding
+between all six functions in the `args` group.
+
+| Target | `typed_mix` bytes | `args` text section bytes |
+| --- | ---: | ---: |
+| x86-64 | 25 → 12 | 536 → 435 |
+| AArch64 | 44 → 24 | 584 → 516 |
+| RV64 | 32 → 12 | 516 → 432 |
+
+Run `scripts/check-typed.sh --cross` after rebuilding the shared library
+to check the function size limits and execute the by-value fixture.
 
 ### Two-field result cost
 

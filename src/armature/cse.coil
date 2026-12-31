@@ -101,7 +101,31 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
             } else {
                 out.nodes
             };
-            if previous >= start && same(nodes[previous - params], node) {
+            // Project directly from a local constructor. Unlike a table
+            // hit, the selected field may itself be a parameter. Do not
+            // extend its lifetime across a call to recover the field.
+            let replacement = -1;
+            if let Node::Word(pair, index) = node {
+                if pair >= start {
+                    replacement = match nodes[pair - params] {
+                        Node::Words(x, y) => if index == 0 {
+                            x
+                        } else {
+                            y
+                        },
+                        Node::Join(x, y) => if index == 0 {
+                            x
+                        } else {
+                            y
+                        },
+                        default => -1,
+                    };
+                }
+            }
+            if replacement < 0 && previous >= start && same(nodes[previous - params], node) {
+                replacement = previous;
+            }
+            if replacement >= 0 {
                 // Only allocate the map and copy the prefix on the first hit.
                 if ids.len() == 0 {
                     ids = Vec::with_capacity(params + b.nodes.len());
@@ -113,7 +137,7 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
                         out.nodes.push(b.nodes[j]);
                     }
                 }
-                ids.push(previous);
+                ids.push(replacement);
                 continue;
             }
             table.slots[slot] = base + id;

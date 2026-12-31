@@ -1,3 +1,4 @@
+use armature::fp::scalar_plan;
 use armature::Code;
 use armature::fp::move_floats;
 use armature::stack::FIRST_SLOT;
@@ -390,4 +391,25 @@ test("single FP argument moves skip holes and reload at the destination precisio
     t.memory(expected, false, b, t.sp, 8, false);
     t.memory(expected, true, c, t.sp, 16, false);
     assert!(code.finish() == expected.finish());
+}
+
+test("a mixed pair inherits the dying second field in its register bank") {
+    let w = Width::I64;
+    let d = Width::F64;
+    let f = Function::new([w, d, d], Width::I64F64);
+    let tag = f.push(Node::Apply(Binary::Add, 0, 0));
+    let value = f.push(Node::Float(FloatOp::Sub, 1, 2));
+    f.output = f.push(Node::Words(tag, value));
+    let widths = verify(f)?;
+    let m = native_machine(Native::SystemV64);
+    let t = x86(m);
+    let sig = t.abi.classify(f.params, f.result)?;
+    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
+    assert!(plan.regs[value] == t.abi.float_result);
+    assert!(plan.regs[f.output] == plan.regs[value]);
+    // A second use of the float after packing keeps the two homes distinct.
+    let pair = f.output;
+    let _ = f.push(Node::Direct("observe", [value], w));
+    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [pair])?;
+    assert!(live.regs[pair] != live.regs[value]);
 }

@@ -78,3 +78,40 @@ test("rewritten IDs reach calls, edges and trap exits without crossing blocks") 
     assert!(out.blocks[2].nodes.len() == 1 && out.blocks[2].exit == Exit::Trap(1, 1));
     assert!(g.blocks[2].exit == Exit::Trap(1, 2));
 }
+
+test("fields of local constructors reuse the original scalar IDs") {
+    let w = Width::I64;
+    let d = Width::F64;
+    let f = Function::new([w, d], Width::F64I64);
+    let p = f.push(Node::Words(0, 1));
+    let high = f.push(Node::Word(p, 1));
+    let low = f.push(Node::Word(p, 0));
+    f.output = f.push(Node::Words(high, low));
+    let out = transform(f, reuse_values)?;
+    assert!(out.nodes.len() == 2 && out.nodes[1] == Node::Words(1, 0));
+    // Fold after the output IDs have diverged from the input IDs.
+    let g = Function::new([w, w], w);
+    let x = g.push(Node::Join(0, 1));
+    let a = g.push(Node::Word(x, 1));
+    let y = g.push(Node::Words(a, 0));
+    g.output = g.push(Node::Word(y, 0));
+    let compact = transform(g, reuse_values)?;
+    assert!(compact.output == 1 && compact.nodes.len() == 2);
+}
+
+test("field reuse respects calls and does not infer a constructor at a join") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let pair = entry.push(Node::Words(0, 1));
+    let _ = entry.push(Node::Direct("tick", [], w));
+    let field = entry.push(Node::Word(pair, 1));
+    entry.exit = Exit::Jump(new Edge(1, [pair, field]));
+    let joined = Block::new([Width::I64Pair, w]);
+    let first = joined.push(Node::Word(0, 0));
+    let sum = joined.push(Node::Apply(Binary::Add, first, 1));
+    joined.exit = Exit::Return(sum);
+    let g = new Graph([entry, joined], w);
+    let out = transform_graph(g, reuse_graph_values)?;
+    assert!(out.blocks[0].nodes == entry.nodes);
+    assert!(out.blocks[1].nodes == joined.nodes);
+}

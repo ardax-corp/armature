@@ -451,8 +451,9 @@ fn place(
         // Liveness already excludes folded uses. An immediate cannot
         // expire here, so only consider operands with a last use here.
         let (a, b) = operands(node);
-        if a >= 0 && regs[a] == -1 {
-            // A commuted literal has no home. Reuse the other operand.
+        if a >= 0 && (regs[a] == -1 || regs[a] == EFFECT_ONLY) {
+            // A folded literal or a value in the other register bank has
+            // no home here. Reuse the sole resident operand on its last use.
             a = b;
             b = -1;
         }
