@@ -1,6 +1,8 @@
 // Only blocks that a pass touched are validated again. Every way to break
 // a graph must still be found, also when the broken edge leaves a block
 // that the pass never touched.
+use armature::coalesce_params::coalesce_params;
+use armature::dead_stores::remove_dead_graph_stores;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -13,7 +15,11 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::loops::reorder;
+use armature::offsets::fold_graph_offsets;
 use armature::pipeline::scalar_graphs;
+use armature::slp::vectorize_graph;
+use armature::vector_loops::vectorize_loops;
+use armature::vector_reductions::vectorize_reductions;
 use tests::{assert, matches};
 
 fn sample() -> Graph {
@@ -140,7 +146,13 @@ test("every broken block and edge is found after a pass") {
 
 test("a graph with nothing to improve keeps its block objects through every pass") {
     let g = sample();
-    let passes = scalar_graphs(false);
+    let passes = scalar_graphs(true);
+    passes.push(vectorize_loops);
+    passes.push(vectorize_reductions);
+    passes.push(fold_graph_offsets);
+    passes.push(remove_dead_graph_stores);
+    passes.push(coalesce_params);
+    passes.push(vectorize_graph);
     passes.push(reorder);
     for pass in passes {
         let out = transform_graph(g, pass)?;

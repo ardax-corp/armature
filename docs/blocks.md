@@ -613,6 +613,8 @@ see all three logical functions in GDB.
    calls in the callee first or expand them in the combined graph later.
    Each occurrence gets a separate range. The source of the original
    direct call supplies the caller location for its inline frame.
+   Unused values keep their positions here. Optimize the mapped graphs in
+   the first step to drop them.
 3. Pass the resulting map to `compile(spec, input)?`. Keep the map and
    graph together. Independent edits or passes that reorder nodes require
    rebuilding the map. The compiler resolves addresses after branch layout.
