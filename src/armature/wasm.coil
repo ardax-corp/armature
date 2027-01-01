@@ -1,6 +1,9 @@
 // Standalone wasm32 modules. A definition is staged until both verification
 // and encoding succeed. Function indices are assigned only at finish().
 use armature::Code;
+use armature::data::Segment;
+use armature::data::Storage;
+use armature::data::Pointer;
 use armature::dwarf::uleb;
 use armature::dwarf::sleb;
 use armature::wasm_body::Fixup;
@@ -59,16 +62,89 @@ class Module {
     names: Vec<string>,
     bodies: HashMap<string, Body>,
     memory: bool,
+    storage: Segment,
+    offsets: HashMap<string, int>,
 }
 
 impl Module {
     pub static fn new() -> Module {
-        return new Module(Signatures::new(), Vec::new(), HashMap::new(), false);
+        return new Module(
+            Signatures::new(),
+            Vec::new(),
+            HashMap::new(),
+            false,
+            Segment::new(Storage::Writable),
+            HashMap::new(),
+        );
+    }
+
+    // One linear address space. The base follows the optional shadow stack
+    // and is finalized only once all functions have been seen.
+    fn reserve(string name, Vec<byte> bytes, int size, int align) -> Result<int, Error> {
+        if name == "memory" ||
+           self.bodies.contains("memory") ||
+           self.signatures.contains(name) ||
+           self.offsets.contains(name) {
+            raise Error::DuplicateSymbol;
+        }
+        let symbol = match symbol_bytes(name) {
+            Ok(valid) => valid,
+            Err(_) => {
+                raise Error::BadSymbol;
+            },
+        };
+        let start = self.storage.append(name, symbol, align, size, bytes)?;
+        let _ = self.offsets.insert(name, start);
+        self.memory = true;
+        return Ok(start);
+    }
+
+    pub fn data(string name, Vec<byte> bytes, int align, bool writable) -> Result<int, Error> {
+        // Wasm does not enforce per-range write protection.
+        return self.reserve(name, bytes, bytes.len(), align);
+    }
+
+    pub fn zeroed(string name, int size, int align) -> Result<int, Error> {
+        return self.reserve(name, Vec::new(), size, align);
+    }
+
+    pub fn data_with_pointers(
+        string name,
+        Vec<byte> bytes,
+        int align,
+        Vec<Pointer> pointers,
+    ) -> Result<int, Error> {
+        let end = 0;
+        for fix in pointers {
+            if symbol_bytes(fix.symbol).is_err() {
+                raise Error::BadSymbol;
+            }
+            if align < 8 ||
+               fix.offset < end ||
+               (fix.offset & 7) != 0 ||
+               fix.offset > bytes.len() - 8 {
+                raise Error::BadRelocation;
+            }
+            end = fix.offset + 8;
+            for i in fix.offset..end {
+                if bytes[i] != 0 {
+                    raise Error::BadRelocation;
+                }
+            }
+        }
+        let start = self.reserve(name, bytes, bytes.len(), align)?;
+        for fix in pointers {
+            self.storage.pointers.push(new Pointer(start + fix.offset, fix.symbol, fix.addend));
+        }
+        return Ok(start);
     }
 
     pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
         if symbol_bytes(name).is_err() {
             raise Error::BadSymbol;
+        }
+        if self.offsets.contains(name) {
+            raise Error::DuplicateSymbol;
         }
         check_signature(params, result)?;
         let _ = signature(params, result)?;
@@ -90,7 +166,7 @@ impl Module {
         if symbol_bytes(name).is_err() {
             raise Error::BadSymbol;
         }
-        if self.bodies.contains(name) {
+        if self.bodies.contains(name) || self.offsets.contains(name) {
             raise Error::DuplicateSymbol;
         }
         let params = g.blocks[0].params;
@@ -101,6 +177,13 @@ impl Module {
             let _ = self.signatures.calls_with_widths(pending, b.params, b.nodes, types[i])?;
         }
         let body = encode(g, types)?;
+        for (_, fix) in body.calls {
+            if let Fixup::Direct(target) = fix {
+                if self.offsets.contains(target) {
+                    raise Error::DuplicateSymbol;
+                }
+            }
+        }
         if (self.memory || body.memory) && (name == "memory" || self.bodies.contains("memory")) {
             raise Error::DuplicateSymbol;
         }
@@ -121,6 +204,11 @@ impl Module {
         let indirect = Code::reserve(32);
         let sites = 0;
         let table = false;
+        for fix in self.storage.pointers {
+            if self.bodies.contains(fix.symbol) {
+                table = true;
+            }
+        }
         let stack = false;
         // Order imports by first use. Unused declarations need no host stub.
         for name in self.names {
@@ -136,6 +224,9 @@ impl Module {
                         }
                     },
                     Fixup::Address(target) => {
+                        if self.offsets.contains(target) {
+                            continue;
+                        }
                         if !self.bodies.contains(target) {
                             raise Error::UnresolvedRelocations;
                         }
@@ -165,7 +256,7 @@ impl Module {
         uleb(functions, count);
         uleb(
             exports,
-            count + if self.memory {
+            count + self.storage.items.len() + if self.memory {
                 1
             } else {
                 0
@@ -203,32 +294,52 @@ impl Module {
             uleb(refs, count + 1);
             section(out, 4, refs);
         }
+        let pages = if stack {
+            1 + STACK_PAGES
+        } else {
+            1
+        };
+        let base = pages * 65536;
+        if self.storage.size > 0x100000000 - base {
+            raise Error::Unsupported("static storage exceeds wasm32 memory");
+        }
         if self.memory {
-            let mem = Code::reserve(3);
+            let mem = Code::reserve(5);
             mem.emit(1);
             mem.emit(0);
-            uleb(
-                mem,
-                if stack {
-                    1 + STACK_PAGES
-                } else {
-                    1
-                },
-            );
+            uleb(mem, pages + ((self.storage.size + 65535) >> 16));
             section(out, 5, mem);
-            if stack {
-                let globals = Code::reserve(12);
-                globals.emit(1);
-                globals.emit(0x7f);
-                globals.emit(1);
-                globals.emit(0x41);
-                sleb(globals, (1 + STACK_PAGES) * 65536);
-                globals.emit(0x0b);
-                section(out, 6, globals);
-            }
             blob(exports, to_bytes("memory"));
             exports.emit(2);
             exports.emit(0);
+        }
+        let first = if stack {
+            1
+        } else {
+            0
+        };
+        if stack || self.storage.items.len() > 0 {
+            let globals = Code::reserve(12);
+            uleb(globals, first + self.storage.items.len());
+            if stack {
+                globals.emit(0x7f);
+                globals.emit(1);
+                globals.emit(0x41);
+                sleb(globals, base);
+                globals.emit(0x0b);
+            }
+            for i in 0..self.storage.items.len() {
+                let item = self.storage.items[i];
+                globals.emit(0x7e);
+                globals.emit(0);
+                globals.emit(0x42);
+                sleb(globals, base + item.offset);
+                globals.emit(0x0b);
+                blob(exports, item.name);
+                exports.emit(3);
+                uleb(exports, first + i);
+            }
+            section(out, 6, globals);
         }
         section(out, 7, exports);
         if table {
@@ -259,10 +370,13 @@ impl Module {
                 }
                 match fixup {
                     Fixup::Direct(target) => uleb(linked, required(indices.get(target))?),
-                    Fixup::Address(target) => sleb(
-                        linked,
-                        required(indices.get(target))? - imports.len() + 1,
-                    ),
+                    Fixup::Address(target) => {
+                        if let Some(offset) = self.offsets.get(target) {
+                            sleb(linked, base + offset);
+                        } else {
+                            sleb(linked, required(indices.get(target))? - imports.len() + 1);
+                        }
+                    },
                     Fixup::Indirect(_, _) => {
                         uleb(linked, next_type);
                         next_type = next_type + 1;
@@ -276,6 +390,53 @@ impl Module {
             blob(code, linked.finish());
         }
         section(out, 10, code);
+        // Zeroed storage consumes address space but no bytes in the file.
+        let initialized = 0;
+        for item in self.storage.items {
+            if item.bytes.len() > 0 {
+                initialized += 1;
+            }
+        }
+        if initialized > 0 {
+            let data = Code::reserve(32);
+            uleb(data, initialized);
+            let next = 0;
+            for item in self.storage.items {
+                if item.bytes.len() == 0 {
+                    continue;
+                }
+                data.emit(0);
+                data.emit(0x41);
+                sleb(data, ((base + item.offset) << 32) >> 32);
+                data.emit(0x0b);
+                let bytes = item.bytes;
+                while next < self.storage.pointers.len() {
+                    let fix = self.storage.pointers[next];
+                    if fix.offset >= item.offset + item.size {
+                        break;
+                    }
+                    let value = 0;
+                    if let Some(offset) = self.offsets.get(fix.symbol) {
+                        value = base + offset;
+                        if fix.addend < -value || fix.addend > 0xffffffff - value {
+                            raise Error::BadRelocation;
+                        }
+                        value += fix.addend;
+                    } else {
+                        if fix.addend != 0 || !self.bodies.contains(fix.symbol) {
+                            raise Error::BadRelocation;
+                        }
+                        value = required(indices.get(fix.symbol))? - imports.len() + 1;
+                    }
+                    for j in 0..8 {
+                        bytes[fix.offset - item.offset + j] = ((value >> (8 * j)) & 255) as byte;
+                    }
+                    next += 1;
+                }
+                blob(data, bytes);
+            }
+            section(out, 11, data);
+        }
         return Ok(out.finish());
     }
 }

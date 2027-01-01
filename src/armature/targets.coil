@@ -501,23 +501,9 @@ impl TargetSpec {
 
 /// Select the target explicitly, independent of the build host.
 fn open_target(string arch, bool tables) -> Result<Emitter, string> {
-    // A final WebAssembly module has no native platform ABI or object writer.
     if arch == "wasm32" {
-        if tables {
-            raise "wasm32 does not support native unwind tables";
-        }
-        let m = new Session(Wasm::new());
-        return Ok(
-            new Emitter(
-                fn (string name, Vec<Width> params, Width result) use (m) => m
-                    .writer
-                    .declare(name, params, result),
-                fn (string name, Function f) use (m) => m.writer.function(name, f),
-                fn (string name, Graph g) use (m) => m.writer.graph(name, g),
-                fn () use (m) => m.writer.finish(),
-                None,
-            ),
-        );
+        let writer = open_object(arch, tables)?;
+        return Ok(writer.code);
     }
     let spec = TargetSpec::parse(arch)?;
     return spec.open(tables);
@@ -525,6 +511,36 @@ fn open_target(string arch, bool tables) -> Result<Emitter, string> {
 
 /// Select a writer for both typed IR and object-level definitions.
 fn open_object(string arch, bool tables) -> Result<ObjectWriter, string> {
+    if arch == "wasm32" {
+        if tables {
+            raise "wasm32 does not support native unwind tables";
+        }
+        let m = new Session(Wasm::new());
+        let code = new Emitter(
+            fn (string name, Vec<Width> params, Width result) use (m) => m
+                .writer
+                .declare(name, params, result),
+            fn (string name, Function f) use (m) => m.writer.function(name, f),
+            fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+            fn () use (m) => m.writer.finish(),
+            None,
+        );
+        return Ok(
+            new ObjectWriter(
+                code,
+                fn (string name, Vec<byte> bytes, int align, bool writable) use (m) => m
+                    .writer
+                    .data(name, bytes, align, writable),
+                fn (string name, Vec<byte> bytes, int align, Vec<Pointer> pointers) use (m) => m
+                    .writer
+                    .data_with_pointers(name, bytes, align, pointers),
+                fn (string name, int size, int align) use (m) => m.writer.zeroed(name, size, align),
+                fn (string name, Artifact body) => Err(
+                    Error::Unsupported("wasm32 requires typed definitions"),
+                ),
+            ),
+        );
+    }
     let spec = TargetSpec::parse(arch)?;
     return spec.open_object(tables);
 }

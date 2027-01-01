@@ -13,12 +13,32 @@ use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::Width;
-use armature::targets::Emitter;
-use armature::targets::open_target;
+
+use armature::targets::open_object;
+use armature::targets::ObjectWriter;
+use armature::data::Pointer;
 use io::stdout;
 use io::sync::write_all;
 
-fn build(Emitter m) -> Result<Vec<byte>, Error> {
+fn build(ObjectWriter writer) -> Result<Vec<byte>, Error> {
+    let m = writer.code;
+    let init: Vec<byte> = [4, 9, 17, 25];
+    let zeros: Vec<byte> = Vec::new();
+    for i in 0..16 {
+        zeros.push(0 as byte);
+    }
+    let _ = writer
+        .data_with_pointers(
+            "links",
+            zeros,
+            8,
+            [new Pointer(0, "bytes", 2), new Pointer(8, "double", 0)],
+        )?;
+    let _ = writer.zeroed("pool", 70000, 16)?;
+    let _ = writer.data("bytes", init, 64, false)?;
+    let read = Function::new(Vec::new(), Width::I64);
+    read.output = read.push(Node::Address("links"));
+    let _ = m.function("getLinks", read)?;
     let w = Width::I64;
     let i = Width::I32;
     for item in [
@@ -95,7 +115,7 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
 }
 
 fn main() {
-    let m = open_target("wasm32", false)?;
+    let m = open_object("wasm32", false)?;
     match build(m) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

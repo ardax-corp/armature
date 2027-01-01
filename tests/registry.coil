@@ -18,7 +18,7 @@ test("target registration is local and duplicate names cannot change a writer") 
     let targets = TargetRegistry::new();
     assert!(targets.open("wasm32", false).is_ok());
     assert!(targets.open("wasm32", true).is_err());
-    assert!(targets.open_object("wasm32", false).is_err());
+    assert!(targets.open_object("wasm32", false).is_ok());
     for invalid in ["", "a\0b", "x86_64", "riscv64+v", "x86_64-macos", "x86_64-windows", "wasm32"] {
         assert!(targets.register(invalid, demo).is_err());
     }

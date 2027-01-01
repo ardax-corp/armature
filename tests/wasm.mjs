@@ -42,3 +42,10 @@ for (const x of values) {
         assert.equal(f.rol(x, y), signed((x << shift) | (unsigned(x) >> (64n - shift))));
     }
 }
+const view = new DataView(f.memory.buffer);
+assert.equal(f.getLinks(), f.links.value);
+assert.equal(f.bytes.value % 64n, 0n);
+assert.equal(view.getUint8(Number(f.bytes.value) + 2), 17);
+assert.equal(view.getBigUint64(Number(f.links.value), true), f.bytes.value + 2n);
+assert.equal(f.invoke(view.getBigUint64(Number(f.links.value) + 8, true), 7), 14);
+assert.equal(view.getBigUint64(Number(f.pool.value) + 69992, true), 0n);
