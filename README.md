@@ -247,6 +247,9 @@ and displacement boundaries.
 The [limit checks](docs/differential.md#representable-limits) run branches,
 frames and relocations just inside and just outside each representable range.
 
+[Fuzzing](docs/fuzzing.md) runs the random generators on new seeds every
+night. Run `scripts/fuzz.py --minutes 10` to do the same locally.
+
 ### Inspect an object
 
 To generate an AArch64 object independently, run
