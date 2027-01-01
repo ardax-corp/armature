@@ -1,5 +1,9 @@
 # Integer reductions
 
+This pass accepts one fixed loop form. For totals with an index, a bounds
+check, a condition or a product of two arrays, and for minima and maxima,
+see [counted loops](counted-loops.md).
+
 Use `armature::vector_reductions::vectorize_reductions` to replace a
 counted loop with a SIMD reduction and a scalar tail. The pass supports
 wrapping sums and products, plus bitwise AND, OR and XOR over I32 and

@@ -67,10 +67,12 @@ To choose your own passes, supply a `Vec<Function -> Function>` and a
 `Vec<Graph -> Graph>`. For private memory, consider [load forwarding](graph-forward.md)
 before [removing overwritten stores](dead-stores.md), then remove dead
 values. After a pass unifies local values, [merge matching block
-parameters](coalesce-params.md) before removing dead values. For loops, run [vectorization](vectors.md#automatic-loop-vectorization)
-and [integer reductions](vector-reductions.md) while the expected loop
-structure is still present. Append `reorder` after any pass that changes
-control flow. Select vector passes according to the destination and workload.
+parameters](coalesce-params.md) before removing dead values. For loops, run
+[vectorization](counted-loops.md) while the expected loop structure is
+still present. Two smaller passes cover one
+[array loop](vectors.md#automatic-loop-vectorization) and one
+[reduction](vector-reductions.md) form. Append `reorder` after any pass
+that changes control flow. Select vector passes according to the destination and workload.
 
 For fixed copy helpers with a known contract, [expand short moves](small-moves.md)
 after folding lengths and before inlining the remaining calls. Handle
@@ -117,6 +119,7 @@ you pass to `optimize` or `places::transform`.
 | [`dead_stores::remove_dead_graph_stores_tracked`](dead-stores.md) | Overwritten stores lose their positions. |
 | [`coalesce_params::coalesce_params_tracked`](coalesce-params.md) | Merging repeated parameters leaves all positions intact. |
 | [`vector_loops::vectorize_loops_tracked`](vectors.md#automatic-loop-vectorization) | The packed kernel takes the first scalar load's position. |
+| [`counted_loops::vectorize_counted_loops_tracked`](counted-loops.md#keep-source-positions) | Each packed kernel takes the position of its store or total. |
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
