@@ -97,6 +97,9 @@ both after any change to IR, passes, allocation or encoding.
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
 | `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, vectors by value, structs returned through a buffer, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
 
+A [nightly run](fuzzing.md) of every random generator on new seeds opens an
+issue for each kind of failure.
+
 The [limit checks](differential.md#representable-limits) cover branch reach
 and frame sizes just inside and outside each encodable range, with the
 source, call and unwind positions around branches that grow.

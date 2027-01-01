@@ -209,7 +209,7 @@ fn total(Loop l, int acc) -> int {
 
 /// Loop over elements 1 to n, so that neighbors on both sides exist.
 fn random_loop(int seed) -> Result<Graph, Error> {
-    let r = new Random(seed * 7919 + 17);
+    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
     for _ in 0..3 {
         let _ = r.next(2);
     }

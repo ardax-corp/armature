@@ -1,0 +1,85 @@
+name: Fuzz
+# New random programs on main every night. Start a run by hand for another
+# branch, length or seed. Only a run on main opens issues. A pull request
+# that changes the fuzzer itself gets a short run.
+on:
+  schedule:
+    - cron: '43 3 * * *'
+  pull_request:
+    paths:
+      - .github/workflows/fuzz.yml
+      - scripts/fuzz.py
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to keep starting new programs
+        default: '60'
+      seed:
+        description: First seed (empty picks one from the run number)
+        default: ''
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    outputs:
+      found: ${{ steps.run.outputs.found }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install emulators and cross compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user \
+            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+          python3 -m pip install unicorn==2.1.4 capstone==5.0.6
+      - name: Run new random programs
+        id: run
+        env:
+          MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '3' || '60') }}
+          # Each run starts a million seeds after the one before it.
+          SEED: ${{ inputs.seed || format('{0}000000', github.run_number) }}
+        run: |
+          status=0
+          scripts/fuzz.py --minutes "$MINUTES" --seed "$SEED" || status=$?
+          if [[ -f target/fuzz/findings.json ]]; then
+            head -c 900000 target/fuzz/summary.md >>"$GITHUB_STEP_SUMMARY"
+            echo "found=$status" >>"$GITHUB_OUTPUT"
+          fi
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: failure() && steps.run.outputs.found == '1'
+        with:
+          name: findings
+          path: target/fuzz
+          retention-days: 30
+  report:
+    needs: fuzz
+    if: failure() && needs.fuzz.outputs.found == '1' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: findings
+          path: findings
+      - run: scripts/fuzz.py --report findings
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FUZZ_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
