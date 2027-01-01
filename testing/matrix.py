@@ -13,6 +13,7 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 from elf_functions import functions
 import matrix_cases as m
+import rv64_isa
 from matrix_cases import (BITS, BOOL, CALLBACK, DATA, F32, FLOATS, I32, I128, SHARED,
                           edges_of, encode, generate, has_nan, inputs, interpret, map_exit, operand_ids, reply,
                           reply_value, types_of)
@@ -367,6 +368,8 @@ def compile_cases(arch, cases, directory):
         return symbols, errors
     obj = Path(directory) / f"{arch}.o"
     obj.write_bytes(run.stdout)
+    if arch == "riscv64":
+        rv64_isa.check(obj)
     errors = dict(line.split(" ", 1) for line in run.stderr.decode().splitlines())
     return functions(obj, MACHINES[arch]), errors
 

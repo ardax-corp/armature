@@ -1,0 +1,112 @@
+// Emit the same functions for one RV64 profile. Each optional extension has
+// a code sequence here that would be selected if the profile allowed it.
+use armature::Artifact;
+use armature::atomics::atomic_object;
+use armature::builtins::ElfTarget;
+use armature::builtins::riscv64_elf;
+use armature::elf::Module;
+use armature::graph::Graph;
+use armature::graph::generate_graph_artifact;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate_artifact;
+use armature::rv64::Rv64;
+use armature::rv64::Zba;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn zba_function(Function f) -> Result<Artifact, Error> {
+    return generate_artifact(new Zba(), f);
+}
+
+fn zba_graph(Graph g) -> Result<Artifact, Error> {
+    return generate_graph_artifact(new Zba(), g);
+}
+
+fn indexed(Width lane, int shift) -> Function {
+    let w = Width::I64;
+    let f = Function::new([w, w], lane);
+    let by = f.push(Node::Const(w, shift));
+    let index = f.push(Node::Apply(Binary::Shl, 1, by));
+    f.output = f.push(Node::Load(lane, f.push(Node::Apply(Binary::Add, 0, index))));
+    return f;
+}
+
+fn packed(Shape shape) -> Function {
+    let w = Width::I64;
+    let k = Kernel::new(shape, 2);
+    k.output = if shape == Shape::F32x4 || shape == Shape::F64x2 {
+        k.push(Step::Float(FloatOp::Mul, 0, 1))
+    } else {
+        k.push(Step::Apply(Binary::Add, 0, 1))
+    };
+    let f = Function::new([w, w, w], w);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    return f;
+}
+
+fn fill(Module m) -> Result<Vec<byte>, Error> {
+    for (name, lane, shift) in [
+        ("index_word", Width::I32, 2),
+        ("index_long", Width::I64, 3),
+        ("index_float", Width::F32, 2),
+        ("index_double", Width::F64, 3),
+    ] {
+        let _ = m.function(name, indexed(lane, shift))?;
+    }
+    for (name, shape) in [
+        ("pack_word", Shape::I32x4),
+        ("pack_long", Shape::I64x2),
+        ("pack_float", Shape::F32x4),
+        ("pack_double", Shape::F64x2),
+    ] {
+        let _ = m.function(name, packed(shape))?;
+    }
+    return Ok(m.finish());
+}
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    if arch == "riscv64+a" {
+        return atomic_object(arch, "cas", "add");
+    }
+    if arch != "riscv64" && arch != "riscv64+v" && arch != "riscv64+zba" {
+        raise "expected riscv64, riscv64+a, riscv64+v or riscv64+zba";
+    }
+    let target = if arch == "riscv64+zba" {
+        let target = ElfTarget::new(243, 4, 4, zba_function, zba_graph);
+        target.attributes = Some((".riscv.attributes", 0x70000003, new Zba().attributes()));
+        target
+    } else {
+        riscv64_elf(new Rv64(arch == "riscv64+v"))
+    };
+    let module = match Module::with_target(target) {
+        Ok(m) => m,
+        Err(_) => {
+            raise "invalid target";
+        },
+    };
+    return match fill(module) {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            raise "emission failed";
+        },
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected one RV64 profile";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "write failed";
+    }
+}
