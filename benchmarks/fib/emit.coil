@@ -40,7 +40,7 @@ fn fib() -> Graph {
     let sum = Block::new([w, w]);
     let b = sum.push(Node::Direct("fib", [1], w));
     checked(sum, Arithmetic::Add, 0, b, 1, []);
-    let overflow = Block::new([]);
+    let overflow = Block::new(Vec::new());
     let reason = overflow.push(Node::Const(w, 1));
     overflow.exit = Exit::Trap(reason, reason);
     return new Graph([entry, done, first, second, sum, overflow], w);
