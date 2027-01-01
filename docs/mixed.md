@@ -617,15 +617,25 @@ path of the driver under test.
 
 This is a partial bootstrap. The package still uses Coil's ordinary backend
 for entry wrappers, runtime code and any rejected implementation. With
-the pinned compiler and both selection modes, the driver at `aa36d90`
+the pinned compiler and both selection modes, the driver at `164a26f`
 installed 17 of 1,890 package bodies, including eight enum classifiers
 and the scalar work after the array reads in `vector_packed::word_order`.
-It also compiled 10 return blocks in eight other functions, including
-AArch64 memory encoding and RISC-V immediate selection. The two drivers
-produced identical bytes for six emitter objects and 36 kernels across
-three hosts, three output architectures, two
-optimization settings and two computations. The macOS and Windows checks
+It also compiled 52 block endings across 30 distinct function names.
+These include 25 branch conditions, 17 jump updates and 10 returns.
+The block counts include separate instantiations with the same name.
+Examples include AArch64 memory encoding, x86-64 indexed addressing
+and RISC-V immediate selection. The two drivers produced identical
+bytes for six emitter objects and 36 kernels across three hosts, three
+output architectures, two optimization settings and two computations. The macOS and Windows checks
 compare object bytes only.
+
+For capacity planning, one Linux x86-64 run of the full
+`scripts/bootstrap-mixed.sh --cross` command took 13 minutes 18 seconds
+with the optimized host compiler already built. The largest child process
+reached 5.44 GiB of resident memory (Linux `ru_maxrss`). This includes
+Coil compilation and cross-target testing. It does not isolate Armature's
+own memory use. Run full driver builds sequentially on memory-limited
+machines.
 
 ## Compile functions that call each other
 
