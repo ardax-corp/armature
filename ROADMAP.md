@@ -424,7 +424,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    preserve saved locals and unwind information at retained Linux calls
    in ELF objects and JIT images. Source maps cover
    [pair returns, result buffers and vector kernels](docs/blocks.md#map-pair-results-and-vector-kernels)
-   including scalar fallback. Extend inline records to CodeView.
+   including scalar fallback. Debug results expose
+   [stack slot locations](docs/modules.md#locate-a-stack-variable)
+   after final spill placement and register saves.
+   Extend inline records to CodeView.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets, including [relocated stubs](docs/modules.md#unwind-through-hand-written-code).
    JIT plans cover import tail jumps with a single frame record.

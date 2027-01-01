@@ -7,6 +7,7 @@ use armature::dwarf::Location;
 use armature::dwarf::Parameters;
 use armature::dwarf::Variable;
 use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -41,9 +42,13 @@ extern "jit_unwind_host" {
     fn invoke_walk(int entry, int distance, int x) -> int;
 }
 
-fn outer() -> (Graph, Statement) {
+fn outer() -> (Graph, Statement, int) {
     let w = Width::I64;
     let block = Block::new([w, w]);
+    let saved = block.push(Node::AlignedSlot(16, 16));
+    let delta = block.push(Node::Const(w, 1000));
+    let snapshot = block.push(Node::Apply(Binary::Add, 1, delta));
+    let _ = block.push(Node::Store(saved, snapshot));
     let values: Vec<Watch> = [new Watch(1, "seed", Scalar::I64)];
     let terms: Vec<int> = Vec::new();
     let costs: Vec<int> = Vec::new();
@@ -60,8 +65,10 @@ fn outer() -> (Graph, Statement) {
     // The only caller specializes the private inner function to 42.
     let fixed = block.push(Node::Const(w, 42));
     let nested = block.push(Node::Direct("inspect_inner", [0, fixed], w));
-    let point = new Point(nested, "examples/jit_inspect.coil", 62, 5, values);
+    let point = new Point(nested, "examples/jit_inspect.coil", 67, 5, values);
     let total = block.push(Node::Apply(Binary::Add, nested, 1));
+    let recovered = block.push(Node::Load(w, saved));
+    total = block.push(Node::Apply(Binary::Add, total, recovered));
     let sum = costs[0];
     for i in 0..terms.len() {
         total = block.push(Node::Apply(Binary::Add, total, terms[i]));
@@ -71,7 +78,7 @@ fn outer() -> (Graph, Statement) {
     }
     let cost = block.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), sum));
     block.exit = Exit::Return(block.push(Node::Apply(Binary::Add, total, cost)));
-    return (new Graph([block], w), new Statement(0, point, nested + 1));
+    return (new Graph([block], w), new Statement(0, point, nested + 1), saved);
 }
 
 fn at(int line) -> Source {
@@ -86,7 +93,7 @@ fn forward_probe() -> Result<Mapped, string> {
     let sum = block.push(Node::Apply(Binary::Add, call, 1));
     block.exit = Exit::Return(sum);
     let values: Vec<Watch> = [new Watch(1, "input_value", Scalar::I64)];
-    let positions: Vec<Source> = [at(85), at(86), at(87)];
+    let positions: Vec<Source> = [at(92), at(93), at(94)];
     return call_statements(
         new Graph([block], w),
         positions,
@@ -99,7 +106,7 @@ fn inner() -> Result<Mapped, string> {
     let block = Block::new([w, w]);
     let forwarded = block.push(Node::Direct("forward_probe", [0, 1], w));
     block.exit = Exit::Return(forwarded);
-    let caller = mapped(new Graph([block], w), [at(100), at(101)])?;
+    let caller = mapped(new Graph([block], w), [at(107), at(108)])?;
     return expand(caller, "forward_probe", forward_probe()?);
 }
 
@@ -120,14 +127,29 @@ fn checked<T>(Result<T, string> result) -> Result<T, LoadError> {
 fn main() {
     let cpu = host()?;
     let m = Module::unwind(cpu);
-    let (caller, nested) = outer();
+    let (caller, nested, saved) = outer();
     let a = checked(compile_unwind(cpu, caller, [nested]))?;
     let expanded = checked(inner())?;
     let b = checked(compile_inline(cpu, expanded))?;
     let first = linked(m.define_framed("inspect_outer", a.body))?;
     let second = linked(m.define_framed("inspect_inner", b.body))?;
     let rows = a.rows(first);
-    let scopes = a.scopes(first);
+    // Keep the initialized slot visible across every save and reload of
+    // the watched values. Its frame pointer stays fixed through the call.
+    let slot = match a.slot(0, saved) {
+        Some(value) => value,
+        None => {
+            raise LoadError::SourceMap("missing outer stack slot");
+        },
+    };
+    let snapshot = checked(slot.variable("snapshot", Scalar::I64, 0))?;
+    let parts = a.scopes(first);
+    let scopes: Vec<Scope> = [
+        new Scope(first, parts[0].start, parts[parts.len() - 1].end, [snapshot]),
+    ];
+    for part in parts {
+        scopes.push(part);
+    }
     for row in b.rows(second) {
         rows.push(row);
     }
@@ -164,8 +186,8 @@ fn main() {
         )?;
     image.close()?;
     // probe returns 43. Both frames add 42, then outer adds the
-    // integer and floating sums of 43 through 74.
-    if result != 43 + 2 * 42 + 2 * 1872 {
+    // saved snapshot and the integer and floating sums of 43 through 74.
+    if result != 43 + 2 * 42 + 1042 + 2 * 1872 {
         panic "incorrect result or missing JIT unwind frames";
     }
     let _ = println("JIT inspection and native stack walk passed");

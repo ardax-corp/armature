@@ -1,0 +1,204 @@
+use armature::builtins::Native;
+use armature::dwarf::Location;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Output;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::mapped;
+use armature::inspect::StackSlot;
+use armature::inspect_target::profile;
+use armature::scalar_graph::SlotLayout;
+use armature::scalar_graph::emit_mapped_slots;
+use armature::ir::Binary;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn two_blocks() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let p = entry.push(Node::StackSlot(9));
+    let _ = entry.push(Node::AlignedSlot(65536, 16)); // unused
+    let q = entry.push(Node::AlignedSlot(17, 16));
+    let _ = entry.push(Node::Store(p, 0));
+    let _ = entry.push(Node::Store(q, 0));
+    entry.exit = Exit::Jump(new Edge(1, [p]));
+    let next = Block::new([w]);
+    let a = next.push(Node::AlignedSlot(8, 16));
+    let b = next.push(Node::StackSlot(8));
+    let _ = next.push(Node::Store(a, 0));
+    let _ = next.push(Node::Store(b, 0));
+    next.exit = Exit::Return(next.push(Node::Load(w, 0)));
+    let positions: Vec<Source> = [];
+    for file in ["entry", "next"] {
+        for line in 1..7 {
+            positions.push(new Source(file, line, 1));
+        }
+    }
+    return mapped(new Graph([entry, next], w), positions);
+}
+
+// Decode each address directly at the instruction attributed to its slot.
+fn check_address(Output out, Native cpu, StackSlot slot) {
+    let path = if slot.block == 0 {
+        "entry"
+    } else {
+        "next"
+    };
+    let code = out.artifact.bytes;
+    for row in out.rows(0) {
+        if row.path != path || row.line != slot.id {
+            continue;
+        }
+        let pc = row.offset;
+        if cpu == Native::SystemV64 {
+            // LEA reg, [RSP] or LEA reg, [RSP + disp8].
+            assert!((code[pc] as int & 0xfb) == 0x48 && code[pc + 1] == 0x8d as byte);
+            assert!(code[pc + 3] == 0x24 as byte);
+            let mode = (code[pc + 2] as int) & 0xc7;
+            if slot.offset == 0 {
+                assert!(mode == 4);
+            } else {
+                assert!(mode == 0x44 && code[pc + 4] as int == slot.offset);
+            }
+        } else {
+            let word = 0;
+            for i in 0..4 {
+                word |= (code[pc + i] as int) << (8 * i);
+            }
+            if cpu == Native::Aapcs64 {
+                // ADD Xd, SP, #imm12
+                assert!((word & 0xffffffe0) == (0x910003e0 | (slot.offset << 10)));
+            } else {
+                // ADDI rd, sp, imm12
+                assert!((word & 0xfffff07f) == (0x10013 | (slot.offset << 20)));
+            }
+        }
+        return;
+    }
+    panic "missing address instruction for local";
+}
+
+fn check_layout(Vec<StackSlot> slots, Native cpu, bool framed) {
+    assert!(slots.len() == 4);
+    // 24 ordinary bytes, then 48 aligned bytes. Without a frame pointer,
+    // x86-64 enters with the return address at RSP and needs no padding.
+    let wide = if !framed && cpu == Native::SystemV64 {
+        24
+    } else {
+        32
+    };
+    let offsets = [0, wide, wide + 32, 16];
+    let blocks = [0, 0, 1, 1];
+    let ids = [1, 3, 1, 2];
+    let sizes = [9, 17, 8, 8];
+    let alignments = [8, 16, 16, 8];
+    let (sp, fp) = match cpu {
+        Native::SystemV64 => (7, 6),
+        Native::Aapcs64 => (31, 29),
+        Native::Lp64d => (2, 8),
+    };
+    // All framed paths allocate 80 bytes. RV64's s0 also spans the
+    // incoming frame record, whereas RBP and X29 point just below it.
+    let depth = if cpu == Native::Lp64d {
+        96
+    } else {
+        80
+    };
+    for i in 0..slots.len() {
+        let s = slots[i];
+        assert!(s.block == blocks[i] && s.id == ids[i]);
+        assert!(s.bytes == sizes[i] && s.alignment == alignments[i]);
+        assert!(s.offset == offsets[i]);
+        if framed {
+            assert!(s.location == Location::Relative(fp, s.offset - depth));
+        } else {
+            assert!(s.location == Location::Relative(sp, s.offset));
+        }
+    }
+}
+
+test("mapped slot locations match instructions, independent local regions and frame records") {
+    let input = two_blocks()?;
+    for (arch, cpu) in [
+        ("x86_64", Native::SystemV64),
+        ("aarch64", Native::Aapcs64),
+        ("riscv64", Native::Lp64d),
+    ] {
+        let plain = compile(TargetSpec::parse(arch)?, input)?;
+        let framed = compile_unwind(cpu, input)?;
+        check_layout(plain.stack_slots(), cpu, false)?;
+        check_layout(framed.stack_slots(), cpu, true)?;
+        for s in plain.stack_slots() {
+            check_address(plain, cpu, s)?;
+            assert!(plain.slot(s.block, s.id) == Some(s));
+        }
+        for s in framed.stack_slots() {
+            assert!(framed.slot(s.block, s.id) == Some(s));
+        }
+        for (block, id) in [(-1, 1), (0, -1), (0, 0), (0, 2), (1, 3), (2, 1)] {
+            assert!(plain.slot(block, id).is_none() && framed.slot(block, id).is_none());
+        }
+    }
+}
+
+test("scalar kernel expansion preserves original stack slot IDs") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let kernel = Kernel::new(Shape::I64x2, 1);
+    kernel.output = kernel.push(Step::Apply(Binary::Add, 0, 0));
+    let dst = b.push(Node::Vector(kernel, [0, 1]));
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, dst));
+    b.exit = Exit::Return(b.push(Node::Load(w, slot)));
+    let p = new Source("kernel", 1, 1);
+    let input = mapped(new Graph([b], w), [p, p, p, p, p])?;
+    let plain = compile(TargetSpec::parse("riscv64")?, input)?;
+    let framed = compile_unwind(Native::Lp64d, input)?;
+    for slots in [plain.stack_slots(), framed.stack_slots()] {
+        assert!(slots.len() == 1 && slots[0].block == 0 && slots[0].id == slot);
+    }
+    assert!(plain.slot(0, slot).is_some() && framed.slot(0, slot).is_some());
+}
+
+test("reusing a slot layout clears old offsets and frame size on failed emission") {
+    let target = profile(TargetSpec::parse("aarch64")?, false)?;
+    let input = two_blocks()?;
+    let g = input.graph;
+    let types = verify_graph(g)?;
+    let offsets: Vec<int> = [];
+    let layout = new SlotLayout(0, []);
+    for limit in [256, 32, 256] {
+        target.machine.abi.frame_limit = limit;
+        let result = emit_mapped_slots(
+            target.machine,
+            target.scalar,
+            g,
+            types,
+            None,
+            None,
+            None,
+            offsets,
+            false,
+            Some(layout),
+        );
+        if limit == 32 {
+            assert!(result.is_err() && offsets.len() == 0);
+            assert!(layout.frame == 0 && layout.slots.len() == 0);
+        } else {
+            assert!(result.is_ok() && offsets.len() == 3);
+            assert!(layout.frame == 80 && layout.slots.len() == 4);
+            assert!(layout.slots[2] == (1, 1, 64));
+        }
+    }
+}

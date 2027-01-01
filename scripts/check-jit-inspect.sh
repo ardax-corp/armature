@@ -55,7 +55,7 @@ echo END physical caller\n
 frame 3
 info source
 info locals
-if seed != 42
+if seed != 42 || snapshot != 1042 || ((unsigned long)&snapshot & 15) != 0
     quit 1
 end
 GDB
@@ -85,6 +85,7 @@ grep -Eq "^#1 .*forward_probe .*jit_inspect.coil:$helper$" "$work/log"
 grep -Eq "^#2 .*(inspect_inner|apply_factor) .*jit_inspect.coil:$inner$" "$work/log"
 grep -Eq "^#3 .*inspect_outer .*jit_inspect.coil:$outer$" "$work/log"
 grep -Eq '^#4 .*invoke_walk ' "$work/log"
+grep -Fx 'snapshot = 1042' "$work/log"
 grep -Fq 'Armature JIT example' "$work/log"
 grep -Fq 'Compilation directory is .' "$work/log"
 grep -Eq '^Source language is c[.]?$' "$work/log"

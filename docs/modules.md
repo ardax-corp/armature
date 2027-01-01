@@ -772,6 +772,52 @@ configured for the function, integer and floating register maps to DWARF
 numbers, the stack pointer's DWARF number and a callback that emits one
 flag-preserving no-op. Set `coff` for CodeView source position limits.
 
+### Locate a stack variable
+
+Use `result.slot(block, id)` to find the storage behind a
+`Node::StackSlot` or `Node::AlignedSlot`. A watch on the node itself
+shows the address. The slot descriptor lets a debugger read the
+contents at that address. Both `armature::inspect` and
+[`armature::inline_debug`](blocks.md#preserve-source-locations-through-inlining)
+provide the lookup on plain and unwind-enabled results.
+
+1. Save the ID returned by `block.push(Node::AlignedSlot(16, 16))`.
+   For a single `Function`, use block zero. For a graph, use the block
+   and value IDs in the input to compilation, after any inlining or
+   optimization. Internal vector kernel expansion preserves these IDs
+   for lookups.
+2. Match `result.slot(block, id)` against `Some(slot)`. Missing or
+   unused slots return `None`. To visit every allocated local, iterate
+   over `result.stack_slots()` in block and value ID order. These
+   descriptors exclude compiler spill slots.
+3. For an I64 stored at the beginning of the slot, create
+   `slot.variable("count", Scalar::I64, 0)?`. The last argument is the
+   byte offset within the slot. The method rejects a field that extends
+   into padding or past the allocation. Use the scalar type that matches
+   the stored representation.
+4. Add the variable to a [lexical scope](#inspect-local-variables) over
+   the machine instructions where it is initialized and live. Keep
+   outer scopes before nested ones. Use a new range if the source
+   variable moves or the storage is reused.
+
+Each `armature::inspect::StackSlot` provides `block`, `id`, the requested
+`bytes` and `alignment`, and the final byte `offset` from the stack
+pointer after the prologue. Its `location` is a DWARF register-relative
+address. With `compile_unwind`, the base is RBP on x86-64, X29 on AArch64
+or s0 on RV64. These frame registers stay fixed across calls. Plain
+compilation uses the stack pointer, so restrict the scope to instructions
+where it has its normal body value. Exclude the prologue, epilogue and
+temporary stack adjustments such as outgoing call areas.
+
+See the [JIT example](../examples/jit_inspect.coil) for a local visible
+while a native callee is running. For direct use of the graph emitter,
+`armature::scalar_graph::emit_mapped_slots` takes the same arguments as
+`emit_mapped_mode` followed by `Some(layout)`. Construct
+`new SlotLayout(0, [])` from that module. Its `slots` contain
+`(block, value_id, offset)` triples in the supplied graph's numbering.
+Its `frame` counts the bytes allocated below the ABI entry record,
+including saved registers and padding. A failed emission clears the layout.
+
 ### Inspect branches and loops
 
 Use `armature::inspect::compile_graph(spec, graph, points)?` to follow

@@ -226,6 +226,15 @@ class ScalarPlan {
     pub aligned_bytes: int,
 }
 
+// One cursor per alignment region. Both the emitter and optional stack
+// maps use this order, skipping slots without a materialized address.
+fn place_local(int base, int aligned, int size, int alignment) -> (int, int, int) {
+    if alignment == 16 {
+        return (aligned, base, aligned + ((size + 15) & -16));
+    }
+    return (base, base + ((size + 7) & -8), aligned);
+}
+
 // Spills may reuse space between blocks. Addressable objects must stay
 // distinct even when the pointer survives only in memory or a callee.
 fn frame_size(Machine m, int spills, int locals, int wide, int id) -> Result<(int, int), Error> {
@@ -289,11 +298,9 @@ fn plan_live(
                     if size > m.abi.frame_limit - local_bytes - aligned_bytes {
                         raise Error::FrameLimit(index);
                     }
-                    if alignment == 16 {
-                        aligned_bytes = aligned_bytes + ((size + 15) & -16);
-                    } else {
-                        local_bytes = local_bytes + ((size + 7) & -8);
-                    }
+                    let (_, next, wide) = place_local(local_bytes, aligned_bytes, size, alignment);
+                    local_bytes = next;
+                    aligned_bytes = wide;
                 }
             }
             if two_fields(widths[index]) {
@@ -919,13 +926,10 @@ fn marked_nodes(
                 } else {
                     loc
                 };
-                if alignment == 16 {
-                    t.local_address(code, dst, aligned_base);
-                    aligned_base = aligned_base + ((size + 15) & -16);
-                } else {
-                    t.local_address(code, dst, local_base);
-                    local_base = local_base + ((size + 7) & -8);
-                }
+                let (offset, next, wide) = place_local(local_base, aligned_base, size, alignment);
+                t.local_address(code, dst, offset);
+                local_base = next;
+                aligned_base = wide;
                 if loc >= FIRST_SLOT {
                     access(code, m, dst, loc, true);
                 }

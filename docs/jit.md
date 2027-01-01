@@ -376,6 +376,16 @@ the value of the read-only byte `inspect_factor` in GDB.
    For each result, call `m.define_framed(name, result.body)?`. Append
    rows and scopes using the returned ID. Obtain the inline site list
    from the inner result's `sites(id)` method.
+
+   To show the outer function's stored local, keep the ID from
+   `let saved = block.push(Node::AlignedSlot(16, 16))`. Look up
+   `a.slot(0, saved)` on the compiled outer graph. Here `0` is the
+   block index. When the slot exists, create the debugger variable with
+   `slot.variable("snapshot", Scalar::I64, 0)?`. The final argument is
+   the byte offset within the slot. Store the integer in the first
+   eight bytes before the call. The frame pointer stays fixed even as
+   the outgoing stack area changes, so one scope can cover the whole
+   call. List it before the nested save and restore scopes.
 3. Create a `debug_plan` with the host page size. Build
    [debug information](#describe-source-names-and-visibility) with the
    [compilation unit](#identify-a-jit-compilation-unit), rows,
@@ -388,8 +398,10 @@ the value of the read-only byte `inspect_factor` in GDB.
 4. Break inside the probe. Use `bt`, then `frame 1` and `info locals` to
    inspect `input_value` in the inlined `forward_probe`. Move up through
    `inspect_inner`, where `info args` shows `factor = 42`, to
-   `inspect_outer`. Only physical frames participate
-   in system unwinding. Finish the stack walk before closing the loaded image.
+   `inspect_outer`. Run `info locals` there to see `snapshot = 1042`
+   alongside the live integer and floating-point values. Only physical
+   frames participate in system unwinding. Finish the stack walk before
+   closing the loaded image.
 
 ### Integrate another observer
 

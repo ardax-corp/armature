@@ -40,6 +40,8 @@ use armature::fp::SaveMap;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
 use armature::fp::frame_size;
+use armature::fp::place_local;
+use armature::ir::local_slot;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
@@ -344,6 +346,40 @@ fn block_target(
 shared class GraphMarkers {
     pub blocks: Vec<Option<Markers>>,
     pub plans: Vec<ScalarPlan>,
+}
+
+/// Final steady stack allocation after the ABI entry record. Each
+/// materialized slot is (block, local value ID, byte offset from body SP).
+shared class SlotLayout {
+    pub frame: int,
+    pub slots: Vec<(int, int, int)>,
+}
+
+impl SlotLayout {
+    pub fn capture(Graph g, Vec<ScalarPlan> plans, Vec<(int, int)> bases, int frame) {
+        self.frame = frame;
+        for i in 0..bases.len() {
+            let plan = plans[i];
+            if plan.local_bytes == 0 && plan.aligned_bytes == 0 {
+                continue;
+            }
+            let (base, aligned) = bases[i];
+            let block = g.blocks[i];
+            let id = block.params.len();
+            for node in block.nodes {
+                if let Some(slot) = local_slot(node) {
+                    if plan.gp[id] >= 0 {
+                        let (size, alignment) = slot;
+                        let (offset, next, wide) = place_local(base, aligned, size, alignment);
+                        self.slots.push((i, id, offset));
+                        base = next;
+                        aligned = wide;
+                    }
+                }
+                id += 1;
+            }
+        }
+    }
 }
 
 // Use one location namespace for a simultaneous transfer. Integer
@@ -746,8 +782,41 @@ fn emit_mapped_mode(
     Vec<int> offsets,
     bool watches,
 ) -> Result<Artifact, Error> {
+    return emit_mapped_slots(m, t, g, types, saves, unshared, markers, offsets, watches, None);
+}
+
+/// A requested slot layout uses the normal block planner even for a
+/// one-block forwarding stub. Failed emission leaves both outputs empty.
+fn emit_mapped_slots(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+    Vec<int> offsets,
+    bool watches,
+    Option<SlotLayout> layout,
+) -> Result<Artifact, Error> {
+    if let Some(map) = layout {
+        map.frame = 0;
+        map.slots.clear();
+    }
     offsets.clear();
-    let result = emit_graph_impl(m, t, g, types, saves, unshared, markers, true, offsets, watches);
+    let result = emit_with_layout(
+        m,
+        t,
+        g,
+        types,
+        saves,
+        unshared,
+        markers,
+        true,
+        offsets,
+        watches,
+        layout,
+    );
     if let Ok(artifact) = result {
         offsets.push(artifact.bytes.len());
     } else {
@@ -768,9 +837,38 @@ fn emit_graph_impl(
     Vec<int> offsets,
     bool watches,
 ) -> Result<Artifact, Error> {
+    return emit_with_layout(
+        m,
+        t,
+        g,
+        types,
+        saves,
+        unshared,
+        markers,
+        mapped,
+        offsets,
+        watches,
+        None,
+    );
+}
+
+fn emit_with_layout(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<SaveMap> saves,
+    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<GraphMarkers> markers,
+    bool mapped,
+    Vec<int> offsets,
+    bool watches,
+    Option<SlotLayout> layout,
+) -> Result<Artifact, Error> {
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     if n == 1 &&
+       layout.is_none() &&
        markers.is_none() &&
        !captures_values(t) &&
        (result_bytes(sig) > 0 || (sig.stack_bytes > 0 && g.blocks[0].nodes.len() == 1)) {
@@ -870,7 +968,13 @@ fn emit_graph_impl(
     }
     let body = new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers);
     if mapped {
-        return emit_layout_labels(body, m, g, types, homes, frame, kept, offsets);
+        let artifact = emit_layout_labels(body, m, g, types, homes, frame, kept, offsets)?;
+        // Wait for the final branch layout. Retries reuse the same frame,
+        // including any spill compaction and preserved register prefix.
+        if let Some(map) = layout {
+            map.capture(g, plans, local_bases, m.abi.aligned(frame + kept * 8));
+        }
+        return Ok(artifact);
     }
     return emit_layout(body, m, g, types, homes, frame, kept);
 }

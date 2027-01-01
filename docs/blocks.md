@@ -758,6 +758,10 @@ both ELF objects and JIT images on x86-64, AArch64 and RV64.
    `result.sites(id)`. A single call can produce several scopes as
    registers are saved and the stack pointer changes. Keep all three
    lists independent.
+   To describe an initialized local, look up its
+   [stack slot](modules.md#locate-a-stack-variable) with
+   `result.slot(block, id)` and include the variable in the appropriate
+   scope. The framed location remains valid across outgoing stack changes.
 4. For [ELF](modules.md#inspect-a-suspended-caller), pass the three
    lists to `finish_debug_inline`. For a [JIT image](jit.md#inspect-suspended-jit-callers),
    use `load_debug_inline` with the module's debug plan. Only physical

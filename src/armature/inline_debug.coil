@@ -42,7 +42,12 @@ use armature::reachability::reachable_ids;
 use armature::reachability::retain_reachable;
 use armature::fp::Markers;
 use armature::scalar_graph::GraphMarkers;
-use armature::scalar_graph::emit_mapped_mode;
+use armature::scalar_graph::emit_mapped_slots;
+use armature::scalar_graph::SlotLayout;
+use armature::ir::local_slot;
+use armature::inspect::StackSlot;
+use armature::inspect::find_slot;
+use armature::inspect::describe_slots;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectFormat;
 use armature::ir::Error;
@@ -430,9 +435,19 @@ class Output {
     lines: Vec<Line>,
     calls: Vec<InlineSite>,
     locals: Vec<Scope>,
+    slots: Vec<StackSlot>,
 }
 
 impl Output {
+    /// Look up an allocated local by its block and original SSA value ID.
+    pub fn slot(int block, int id) -> Option<StackSlot> {
+        return find_slot(self.slots, block, id);
+    }
+
+    pub fn stack_slots() -> Vec<StackSlot> {
+        return self.slots;
+    }
+
     pub fn rows(int id) -> Vec<Line> {
         let rows: Vec<Line> = Vec::with_capacity(self.lines.len());
         for p in self.lines {
@@ -485,6 +500,14 @@ class FramedOutput {
 }
 
 impl FramedOutput {
+    pub fn slot(int block, int id) -> Option<StackSlot> {
+        return self.output.slot(block, id);
+    }
+
+    pub fn stack_slots() -> Vec<StackSlot> {
+        return self.output.stack_slots();
+    }
+
     pub fn rows(int id) -> Vec<Line> {
         return self.output.rows(id);
     }
@@ -507,7 +530,7 @@ fn compile_unwind(Native cpu, Mapped input) -> Result<FramedOutput, string> {
     let (m, saves) = prepare_frame(p, p.machine());
     let target = linux_profile(cpu, m, scalar(p, m));
     let policy = new Kernels(p.packing, Some(p.unshared));
-    let output = compile_ranges(target, input, types, Some(saves), policy)?;
+    let output = compile_layout(target, input, types, Some(saves), policy, Some(cpu))?;
     let body = Framed::capture(frames, output.artifact, input.graph, pending);
     return Ok(new FramedOutput(body, output));
 }
@@ -527,6 +550,15 @@ fn expand_kernels(
     Mapped input,
     Vec<Vec<Width>> types,
     Packing packing,
+) -> Result<(Mapped, Vec<Vec<Width>>), string> {
+    return expand_slots(input, types, packing, Vec::new());
+}
+
+fn expand_slots(
+    Mapped input,
+    Vec<Vec<Width>> types,
+    Packing packing,
+    Vec<(int, int, int)> renames,
 ) -> Result<(Mapped, Vec<Vec<Width>>), string> {
     let changed = false;
     let cursor = 0;
@@ -557,6 +589,10 @@ fn expand_kernels(
         let old = input.positions[i];
         let row: Vec<Source> = Vec::with_capacity(lowered.nodes.len() + 1);
         for j in 0..b.nodes.len() {
+            if map.starts[j] != j && local_slot(b.nodes[j]).is_some() {
+                let id = b.params.len() + j;
+                renames.push((i, map.ids[id], id));
+            }
             for k in map.starts[j]..map.starts[j + 1] {
                 row.push(old[j]);
             }
@@ -594,13 +630,25 @@ fn compile_ranges(
     Option<SaveMap> saves,
     Kernels policy,
 ) -> Result<Output, string> {
+    return compile_layout(target, source, original, saves, policy, None);
+}
+
+fn compile_layout(
+    Profile target,
+    Mapped source,
+    Vec<Vec<Width>> original,
+    Option<SaveMap> saves,
+    Kernels policy,
+    Option<Native> framed,
+) -> Result<Output, string> {
     check_layout(source)?;
     validate_stops(source.graph, source.stops, original, true)?;
     // A caller may compile the same map for several target profiles.
     // Keep the original graph, positions and watches intact on all paths.
     let work = source;
     let widths = original;
-    let (input, types) = expand_kernels(work, widths, policy.packing)?;
+    let renames: Vec<(int, int, int)> = [];
+    let (input, types) = expand_slots(work, widths, policy.packing, renames)?;
     let g = input.graph;
     let stops = input.stops;
     let cursor = 0;
@@ -640,7 +688,8 @@ fn compile_ranges(
     }
     let offsets: Vec<int> = Vec::with_capacity(blocks.len() + 1);
     let trace = new GraphMarkers(blocks, Vec::new());
-    let artifact = match emit_mapped_mode(
+    let layout = new SlotLayout(0, []);
+    let artifact = match emit_mapped_slots(
         target.machine,
         target.scalar,
         g,
@@ -650,6 +699,7 @@ fn compile_ranges(
         Some(trace),
         offsets,
         stops.len() > 0,
+        Some(layout),
     ) {
         Ok(a) => a,
         Err(_) => {
@@ -741,5 +791,6 @@ fn compile_ranges(
     if cursor != stops.len() {
         raise "missing inline watch marker";
     }
-    return Ok(new Output(artifact, lines, sites, scopes));
+    let slots = describe_slots(source.graph, layout, target.stack, framed, renames)?;
+    return Ok(new Output(artifact, lines, sites, scopes, slots));
 }

@@ -35,7 +35,10 @@ use armature::graph::Exit;
 use armature::graph::verify_graph;
 use armature::graph::exit_inputs;
 use armature::scalar_graph::GraphMarkers;
-use armature::scalar_graph::emit_marked_graph;
+use armature::scalar_graph::emit_mapped_slots;
+use armature::scalar_graph::SlotLayout;
+use armature::ir::local_slot;
+use armature::ir::width_bytes;
 use armature::fp::Markers;
 use armature::fp::CallFrame;
 use armature::calls::count_live;
@@ -74,13 +77,129 @@ class Statement {
     pub until: int,
 }
 
+/// Addressable storage for a live StackSlot or AlignedSlot node.
+/// The offset is in bytes from SP after the prologue. The debugger
+/// location uses a stable frame register when compiled with unwind rules.
+class StackSlot {
+    pub block: int,
+    pub id: int,
+    pub bytes: int,
+    pub alignment: int,
+    pub offset: int,
+    pub location: Location,
+}
+
+impl StackSlot {
+    /// Describe initialized scalar storage at a byte offset within this
+    /// slot. The caller supplies the lexical range where the value is live.
+    pub fn variable(string name, Scalar kind, int field) -> Result<Variable, string> {
+        if name == "" || name.contains("\0") {
+            raise "invalid stack variable name";
+        }
+        let size = width_bytes(storage(kind));
+        if field < 0 || self.bytes < size || field > self.bytes - size {
+            raise "stack variable exceeds its slot";
+        }
+        if let Location::Relative(reg, base) = self.location {
+            if base <= 0x7fffffffffffffff - field {
+                return Ok(new Variable(name, kind, Location::Relative(reg, base + field)));
+            }
+        }
+        raise "invalid stack slot location";
+    }
+}
+
+fn find_slot(Vec<StackSlot> slots, int block, int id) -> Option<StackSlot> {
+    let lo = 0;
+    let hi = slots.len();
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let slot = slots[mid];
+        if slot.block == block && slot.id == id {
+            return Some(slot);
+        }
+        if slot.block < block || (slot.block == block && slot.id < id) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return None;
+}
+
+// Merge the final allocations and any renumbered source slots in block
+// order. A dead slot may have been renumbered but has no allocation.
+fn describe_slots(
+    Graph source,
+    SlotLayout layout,
+    int stack,
+    Option<Native> framed,
+    Vec<(int, int, int)> renames,
+) -> Result<Vec<StackSlot>, string> {
+    let reg = stack;
+    let base = 0;
+    if let Some(cpu) = framed {
+        // RBP and X29 point at the frame record. RV64 s0 points at
+        // the incoming SP, sixteen bytes above that record.
+        reg = match cpu {
+            Native::SystemV64 => 6,
+            Native::Aapcs64 => 29,
+            Native::Lp64d => 8,
+        };
+        base = -layout.frame;
+        if cpu == Native::Lp64d {
+            base -= 16;
+        }
+    }
+    let slots: Vec<StackSlot> = Vec::with_capacity(layout.slots.len());
+    let cursor = 0;
+    for (block, value, offset) in layout.slots {
+        let id = value;
+        while cursor < renames.len() {
+            let (b, lowered, original) = renames[cursor];
+            if b > block || (b == block && lowered > value) {
+                break;
+            }
+            cursor += 1;
+            if b == block && lowered == value {
+                id = original;
+                break;
+            }
+        }
+        let b = source.blocks[block];
+        let index = id - b.params.len();
+        if index < 0 || index >= b.nodes.len() {
+            raise "invalid source stack slot ID";
+        }
+        let (bytes, alignment) = match local_slot(b.nodes[index]) {
+            Some(size) => size,
+            None => {
+                raise "missing source stack slot";
+            },
+        };
+        let location = Location::Relative(reg, base + offset);
+        slots.push(new StackSlot(block, id, bytes, alignment, offset, location));
+    }
+    return Ok(slots);
+}
+
 class Inspection {
     pub artifact: Artifact,
     lines: Vec<Line>,
     locals: Vec<Scope>,
+    slots: Vec<StackSlot>,
 }
 
 impl Inspection {
+    /// Look up an allocated local by its block and original SSA value ID.
+    pub fn slot(int block, int id) -> Option<StackSlot> {
+        return find_slot(self.slots, block, id);
+    }
+
+    pub fn stack_slots() -> Vec<StackSlot> {
+        return self.slots;
+    }
+
     pub fn rows(int id) -> Vec<Line> {
         let rows: Vec<Line> = Vec::with_capacity(self.lines.len());
         for s in self.lines {
@@ -432,6 +551,19 @@ fn compile_body(
     Option<SaveMap> saves,
     Vec<Vec<Width>> types,
 ) -> Result<Inspection, string> {
+    return compile_layout(target, g, points, coff, safe, saves, types, None);
+}
+
+fn compile_layout(
+    Profile target,
+    Graph g,
+    Vec<Statement> points,
+    bool coff,
+    fn(Node) -> bool safe,
+    Option<SaveMap> saves,
+    Vec<Vec<Width>> types,
+    Option<Native> framed,
+) -> Result<Inspection, string> {
     if points.len() == 0 || buffer_result(g.result) {
         raise "inspection needs a scalar graph and at least one point";
     }
@@ -465,7 +597,8 @@ fn compile_body(
         raise "inspection block IDs must exist and be in increasing order";
     }
     let trace = new GraphMarkers(blocks, Vec::new());
-    let artifact = match emit_marked_graph(
+    let layout = new SlotLayout(0, []);
+    let artifact = match emit_mapped_slots(
         target.machine,
         target.scalar,
         g,
@@ -473,6 +606,9 @@ fn compile_body(
         saves,
         None,
         Some(trace),
+        Vec::new(),
+        true,
+        Some(layout),
     ) {
         Ok(body) => body,
         Err(_) => {
@@ -508,7 +644,8 @@ fn compile_body(
             }
         }
     }
-    return Ok(new Inspection(artifact, lines, scopes));
+    let slots = describe_slots(g, layout, target.stack, framed, [])?;
+    return Ok(new Inspection(artifact, lines, scopes, slots));
 }
 
 fn calls(Vec<Node> nodes) -> bool {
@@ -568,6 +705,14 @@ class FramedInspection {
 }
 
 impl FramedInspection {
+    pub fn slot(int block, int id) -> Option<StackSlot> {
+        return self.inspection.slot(block, id);
+    }
+
+    pub fn stack_slots() -> Vec<StackSlot> {
+        return self.inspection.stack_slots();
+    }
+
     pub fn rows(int id) -> Vec<Line> {
         return self.inspection.rows(id);
     }
@@ -599,7 +744,16 @@ fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedIn
     let target = linux_profile(cpu, m, scalar(p, m));
     let types = checked_types(g)?;
     let pending = frame_signatures(g, types)?;
-    let inspected = compile_body(target, g, points, false, stable_or_call, Some(saves), types)?;
+    let inspected = compile_layout(
+        target,
+        g,
+        points,
+        false,
+        stable_or_call,
+        Some(saves),
+        types,
+        Some(cpu),
+    )?;
     let body = Framed::capture(frames, inspected.artifact, g, pending);
     return Ok(new FramedInspection(body, inspected));
 }
