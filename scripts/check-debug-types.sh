@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check recursive types and inspect both alternatives of a tagged object.
+# Check recursive types, tagged objects and nested fixed arrays.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -20,7 +20,14 @@ for arch in "${targets[@]}"; do
     "$dwarf" --debug-info "$work/$arch.o" >"$work/$arch.meta"
     grep -q DW_TAG_pointer_type "$work/$arch.meta"
     grep -q DW_TAG_structure_type "$work/$arch.meta"
-    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 5 ]]
+    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 7 ]]
+    [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 2 ]]
+    [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 2 ]]
+    [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 2 ]]
+    for count in 2 3; do
+        grep -Eq "DW_AT_count[[:space:]]+\((0x)?0*${count}\)" "$work/$arch.meta"
+    done
+    [[ $(grep -c DW_AT_GNU_vector "$work/$arch.meta") == 0 ]]
     grep -q DW_TAG_variant_part "$work/$arch.meta"
     [[ $(grep -cw DW_TAG_variant "$work/$arch.meta") == 2 ]]
     [[ $(grep -c DW_AT_discr_value "$work/$arch.meta") == 2 ]]
@@ -30,14 +37,16 @@ done
 cc -O0 -g0 -x c - -x none "$work/x86_64.o" -o "$work/run" <<'C'
 struct Node { long value; struct Node *next; };
 struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
-extern struct Node *identity(struct Node *, struct Choice *);
+struct Grid { long id; int cells[2][3]; };
+extern struct Node *identity(struct Node *, struct Choice *, struct Grid *);
 int main(void) {
     struct Node tail = {42, 0}, head = {-7, &tail};
     struct Choice choice = {.tag = 1, .debit = -11};
-    if (identity(&head, &choice) != &head) return 1;
+    struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}}};
+    if (identity(&head, &choice, &grid) != &head) return 1;
     choice.tag = 2;
     choice.credit = 31;
-    return identity(&head, &choice) != &head;
+    return identity(&head, &choice, &grid) != &head;
 }
 C
 cat >"$work/inspect.gdb" <<'GDB'
@@ -49,6 +58,8 @@ run
 printf "node size %d, pointer size %d\n", (int)sizeof(*head), (int)sizeof(head)
 printf "head %ld, tail %ld, end %d\n", head->value, head->next->value, head->next->next == 0
 printf "snapshot %ld, tail %ld\n", snapshot.value, snapshot.next->value
+printf "grid size %d, cells %d, row %d\n", (int)sizeof(*grid), (int)sizeof(grid->cells), (int)sizeof(grid->cells[0])
+printf "grid %ld, cells %d %d %d\n", grid->id, grid->cells[0][2], grid->cells[1][0], grid->cells[1][2]
 printf "first choice "
 output *choice
 printf "\n"
@@ -62,6 +73,8 @@ GDB
     grep -Fxq "node size 16, pointer size 8" "$work/log" &&
     grep -Fxq "head -7, tail 42, end 1" "$work/log" &&
     grep -Fxq "snapshot -7, tail 42" "$work/log" &&
+    grep -Fxq "grid size 32, cells 24, row 12" "$work/log" &&
+    grep -Fxq "grid 73, cells -7 -1000 30" "$work/log" &&
     awk '/^first choice / && /debit = -11/ && !/credit/ { first = 1 }
          /^second choice / && /credit = 31/ && !/debit/ { second = 1 }
          END { exit !(first && second) }' "$work/log" &&
@@ -69,3 +82,4 @@ GDB
     { cat "$work/log" >&2; exit 1; }
 echo "GDB followed recursive pointers from both an argument and a memory-backed local"
 echo "GDB displayed only the active payload after the discriminant changed"
+echo "GDB sized and indexed both rows of a fixed array inside a record"

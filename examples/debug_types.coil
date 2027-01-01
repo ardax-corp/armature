@@ -1,7 +1,8 @@
 // C source model for the debugger.
 // struct Node { long value; struct Node *next; };
 // struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
-// struct Node *identity(struct Node *head, struct Choice *choice) {
+// struct Grid { long id; int cells[2][3]; };
+// struct Node *identity(struct Node *head, struct Choice *choice, struct Grid *grid) {
 //     struct Node snapshot = *head;
 //     return head;
 // }
@@ -25,13 +26,15 @@ use io::stdout;
 use io::sync::write_all;
 
 fn object(string arch) -> Result<Vec<byte>, string> {
-    // This identity function preserves both incoming pointers throughout.
+    // This identity function preserves all three incoming pointers throughout.
     let code = Code::reserve(4);
     let reg = 0;
     let second = 1; // x1
+    let third = 2; // x2
     if arch == "x86_64" || arch == "x86_64-macos" {
         reg = 5; // rdi
         second = 4; // rsi
+        third = 1; // rdx
         code.word(0xc3f88948); // mov rax, rdi then ret
     } else if arch == "aarch64" || arch == "aarch64-macos" {
         reg = 0; // x0
@@ -39,13 +42,14 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     } else if arch == "riscv64" {
         reg = 10; // a0
         second = 11; // a1
+        third = 12; // a2
         code.word(0x00008067); // ret
     } else {
         raise "unsupported target";
     }
 
     let path = "examples/debug_types.coil";
-    let info = DebugInfo::new([new Line(0, 0, path, 6, 8)]);
+    let info = DebugInfo::new([new Line(0, 0, path, 7, 8)]);
     info.metadata = Some(new CompilationUnit(path, ".", "example compiler", 2));
     // Index 0 points forward to the record at 1. Its next field refers
     // back to index 0. Field offsets and the record size are in bytes.
@@ -56,15 +60,25 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     let tag = new Field("tag", Scalar::U32, 0);
     let debit = new Variant(1, [new Field("debit", Scalar::I64, 8)]);
     let credit = new Variant(2, [new Field("credit", Scalar::U64, 8)]);
+    // Each of the two rows contains three contiguous signed 32-bit cells.
+    let grid_fields: Vec<Field> = [
+        new Field("id", Scalar::I64, 0),
+        new Field("cells", Scalar::Type(6), 8),
+    ];
     info.types = [
         Type::Pointer(node),
         Type::Record("Node", 16, fields),
         Type::Pointer(Scalar::Type(3)),
         Type::Tagged("Choice", 16, tag, [debit, credit]),
+        Type::Pointer(Scalar::Type(5)),
+        Type::Record("Grid", 32, grid_fields),
+        Type::Array(Scalar::Type(7), 2),
+        Type::Array(Scalar::I32, 3),
     ];
     let head = new Variable("head", pointer, Location::Register(reg));
     let choice = new Variable("choice", Scalar::Type(2), Location::Register(second));
-    info.parameters.push(new Parameters(0, [head, choice]));
+    let grid = new Variable("grid", Scalar::Type(4), Location::Register(third));
+    info.parameters.push(new Parameters(0, [head, choice, grid]));
     // No copy is needed since this function never mutates the pointee.
     let snapshot = new Variable("snapshot", node, Location::Relative(reg, 0));
     info.scopes.push(new Scope(0, 0, code.offset(), [snapshot]));

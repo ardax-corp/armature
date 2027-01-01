@@ -58,6 +58,9 @@ echo END physical caller\n
 frame 3
 info source
 info locals
+if sizeof(samples) != 16 || samples[0] != snapshot || samples[1] != seed
+    quit 1
+end
 if seed != 42 || snapshot != 1042 || ((unsigned long)&snapshot & 15) != 0
     quit 1
 end

@@ -348,6 +348,9 @@ test("a stack variable uses the slot contents and excludes alignment padding") {
         assert!(s.typed_variable("obj", Scalar::Type(0), 1, types).is_ok());
         assert!(s.typed_variable("obj", Scalar::Type(0), 2, types).is_err());
         assert!(s.typed_variable("ptr", Scalar::Type(1), 5, types).is_ok());
+        types.push(Type::Array(Scalar::I32, 3));
+        assert!(s.typed_variable("items", Scalar::Type(2), 0, types).is_ok());
+        assert!(s.typed_variable("items", Scalar::Type(2), 4, types).is_err());
         assert!(s.variable("obj", Scalar::Type(0), 0).is_err());
         let value = s.variable("value", Scalar::I64, 0)?;
         assert!(value.location == s.location);

@@ -625,6 +625,14 @@ impl TypeRefs {
                     self.reference(info, kind, current);
                     info.emit(8);
                 },
+                Type::Array(element, count) => {
+                    info.emit(34);
+                    self.reference(info, element, current);
+                    info.emit(35);
+                    info.emit(0); // Explicit zero origin regardless of DW_AT_language.
+                    uleb(info, count);
+                    info.emit(0);
+                },
                 Type::Record(name, size, fields) => {
                     info.emit(18);
                     text(info, name);
@@ -686,6 +694,9 @@ fn local_types(
         match item {
             Type::Pointer(kind) => {
                 refs[type_index(kind)] = 1;
+            },
+            Type::Array(element, _) => {
+                refs[type_index(element)] = 1;
             },
             Type::Tagged(_, _, tag, cases) => {
                 refs[type_index(tag.kind)] = 1;
@@ -1381,22 +1392,43 @@ fn write_info(
             }
         }
     }
+    let arrays = false;
+    let tagged = false;
     for item in debug.types {
-        if let Type::Tagged(_, _, _, _) = item {
-            let _ = abbrev.pop();
-            // DW_TAG_variant_part with DW_AT_discr, then DW_TAG_variant
-            // with signed or unsigned DW_AT_discr_value and optional children.
-            let part: Vec<byte> = [20, 0x33, 1, 0x15, 0x13, 0, 0];
-            let signed: Vec<byte> = [21, 0x19, 1, 0x16, 0x0d, 0, 0];
-            let unsigned: Vec<byte> = [22, 0x19, 1, 0x16, 0x0f, 0, 0];
-            let empty_signed: Vec<byte> = [23, 0x19, 0, 0x16, 0x0d, 0, 0];
-            let empty_unsigned: Vec<byte> = [24, 0x19, 0, 0x16, 0x0f, 0, 0, 0];
-            for entry in [part, signed, unsigned, empty_signed, empty_unsigned] {
-                for b in entry {
-                    abbrev.push(b);
-                }
-            }
+        if let Type::Array(_, _) = item {
+            arrays = true;
+        } else if let Type::Tagged(_, _, _, _) = item {
+            tagged = true;
+        }
+        if arrays && tagged {
             break;
+        }
+    }
+    if arrays {
+        // Ordinary arrays do not carry DW_AT_GNU_vector. Their subrange
+        // has DW_AT_lower_bound (data1) and DW_AT_count (udata).
+        let _ = abbrev.pop();
+        let array: Vec<byte> = [34, 1, 1, 0x49, 0x13, 0, 0];
+        let range: Vec<byte> = [35, 0x21, 0, 0x22, 0x0b, 0x37, 0x0f, 0, 0, 0];
+        for entry in [array, range] {
+            for b in entry {
+                abbrev.push(b);
+            }
+        }
+    }
+    if tagged {
+        let _ = abbrev.pop();
+        // DW_TAG_variant_part with DW_AT_discr, then DW_TAG_variant
+        // with signed or unsigned DW_AT_discr_value and optional children.
+        let part: Vec<byte> = [20, 0x33, 1, 0x15, 0x13, 0, 0];
+        let signed: Vec<byte> = [21, 0x19, 1, 0x16, 0x0d, 0, 0];
+        let unsigned: Vec<byte> = [22, 0x19, 1, 0x16, 0x0f, 0, 0];
+        let empty_signed: Vec<byte> = [23, 0x19, 0, 0x16, 0x0d, 0, 0];
+        let empty_unsigned: Vec<byte> = [24, 0x19, 0, 0x16, 0x0f, 0, 0, 0];
+        for entry in [part, signed, unsigned, empty_signed, empty_unsigned] {
+            for b in entry {
+                abbrev.push(b);
+            }
         }
     }
     let info = Code::reserve(64);

@@ -62,6 +62,8 @@ enum Type {
     Pointer(Scalar),
     Record(string, int, Vec<Field>),
     Tagged(string, int, Field, Vec<Variant>),
+    // Contiguous elements indexed from zero, with a positive fixed count.
+    Array(Scalar, int),
 }
 
 fn check_id(int id, int count) -> Result<(), string> {
@@ -71,34 +73,138 @@ fn check_id(int id, int count) -> Result<(), string> {
     return Ok(());
 }
 
-// Return the storage width and the embedded record, if any.
-fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
+fn scalar_bytes(Scalar kind) -> Result<int, string> {
     return match kind {
-        Scalar::Type(id) => {
-            check_id(id, types.len())?;
-            match types[id] {
-                Type::Pointer(_) => Ok((8, -1)),
-                Type::Record(_, size, _) => Ok((size, id)),
-                Type::Tagged(_, size, _, _) => Ok((size, id)),
-            }
-        },
-        Scalar::Bool => Ok((1, -1)),
-        Scalar::I32 => Ok((4, -1)),
-        Scalar::U32 => Ok((4, -1)),
-        Scalar::F32 => Ok((4, -1)),
-        Scalar::I64 => Ok((8, -1)),
-        Scalar::U64 => Ok((8, -1)),
-        Scalar::F64 => Ok((8, -1)),
-        Scalar::I128 => Ok((16, -1)),
-        Scalar::U128 => Ok((16, -1)),
-        Scalar::Vector(_) => Ok((16, -1)),
+        Scalar::Bool => Ok(1),
+        Scalar::I32 => Ok(4),
+        Scalar::U32 => Ok(4),
+        Scalar::F32 => Ok(4),
+        Scalar::I64 => Ok(8),
+        Scalar::U64 => Ok(8),
+        Scalar::F64 => Ok(8),
+        Scalar::I128 => Ok(16),
+        Scalar::U128 => Ok(16),
+        Scalar::Vector(_) => Ok(16),
+        Scalar::Type(_) => Err("unresolved DWARF type reference"),
     };
+}
+
+// A resolved entry gives the byte width and the terminal record ID.
+// Pointers end by-value containment even when their target is a record.
+fn lookup(Scalar kind, Vec<(int, int)> layouts) -> Result<(int, int), string> {
+    if let Scalar::Type(id) = kind {
+        check_id(id, layouts.len())?;
+        return Ok(layouts[id]);
+    }
+    return Ok((scalar_bytes(kind)?, -1));
+}
+
+fn array_size(int bytes, int count) -> Result<int, string> {
+    if count <= 0 || bytes <= 0 || count > 0x7fffffffffffffff / bytes {
+        raise "invalid DWARF array count or size";
+    }
+    return Ok(bytes * count);
+}
+
+// Resolve anonymous chains once, in either declaration order. A named
+// record ends a chain, so a linked list can contain pointers to itself.
+// Pending entries double as a backwards path, avoiding recursion or a
+// separate traversal stack even for deep arrays of one element.
+fn resolve(Vec<Type> types) -> Result<Vec<(int, int)>, string> {
+    let layouts: Vec<(int, int)> = Vec::with_capacity(types.len());
+    for i in 0..types.len() {
+        match types[i] {
+            Type::Record(_, size, _) => {
+                if size <= 0 {
+                    raise "invalid DWARF record name or size";
+                }
+                layouts.push((size, i));
+            },
+            Type::Tagged(_, size, _, _) => {
+                if size <= 0 {
+                    raise "invalid DWARF tagged type name or size";
+                }
+                layouts.push((size, i));
+            },
+            default => layouts.push((0, -1)),
+        }
+    }
+    for i in 0..types.len() {
+        let (ready, _) = layouts[i];
+        if ready > 0 {
+            continue;
+        }
+        let kind = Scalar::Type(i);
+        let parent = -1;
+        while let Scalar::Type(id) = kind {
+            check_id(id, types.len())?;
+            let (width, _) = layouts[id];
+            if width > 0 {
+                break;
+            }
+            if width < 0 {
+                raise "cyclic DWARF pointer or array chain";
+            }
+            layouts[id] = (-1, parent);
+            parent = id;
+            kind = match types[id] {
+                Type::Pointer(inner) => inner,
+                Type::Array(inner, _) => inner,
+                default => {
+                    raise "invalid DWARF record size";
+                },
+            };
+        }
+        let (bytes, record) = lookup(kind, layouts)?;
+        while parent >= 0 {
+            let (_, link) = layouts[parent];
+            if let Type::Array(_, count) = types[parent] {
+                bytes = array_size(bytes, count)?;
+            } else {
+                bytes = 8;
+                record = -1;
+            }
+            layouts[parent] = (bytes, record);
+            parent = link;
+        }
+    }
+    return Ok(layouts);
+}
+
+// A single stack watch needs only the dimensions along its own path.
+// Pointers have a fixed width independent of their referenced layout.
+fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
+    let count = 1;
+    let depth = 0;
+    while let Scalar::Type(id) = kind {
+        check_id(id, types.len())?;
+        match types[id] {
+            Type::Pointer(_) => {
+                return Ok((array_size(8, count)?, -1));
+            },
+            Type::Record(_, size, _) => {
+                return Ok((array_size(size, count)?, id));
+            },
+            Type::Tagged(_, size, _, _) => {
+                return Ok((array_size(size, count)?, id));
+            },
+            Type::Array(element, n) => {
+                if depth >= types.len() {
+                    raise "cyclic DWARF array";
+                }
+                count = array_size(count, n)?;
+                depth += 1;
+                kind = element;
+            },
+        }
+    }
+    return Ok((array_size(scalar_bytes(kind)?, count)?, -1));
 }
 
 fn check_fields(
     int size,
     Vec<Field> fields,
-    Vec<Type> types,
+    Vec<(int, int)> layouts,
     HashMap<string, int> names,
     int index,
     int tag_start,
@@ -112,7 +218,7 @@ fn check_fields(
             raise "invalid or duplicate DWARF field name";
         }
         let _ = names.insert(key, index);
-        let (width, record) = storage(field.kind, types)?;
+        let (width, record) = lookup(field.kind, layouts)?;
         if field.offset < end || width <= 0 || width > size - field.offset {
             raise "overlapping, unordered or out-of-bounds DWARF field";
         }
@@ -141,11 +247,16 @@ fn tag_fits(Scalar kind, int value) -> bool {
     };
 }
 
-fn check_tagged(int size, Field tag, Vec<Variant> cases, Vec<Type> types) -> Result<(), string> {
+fn check_tagged(
+    int size,
+    Field tag,
+    Vec<Variant> cases,
+    Vec<(int, int)> layouts,
+) -> Result<(), string> {
     if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !tag_fits(tag.kind, 0) {
         raise "invalid DWARF discriminant or empty variant list";
     }
-    let (width, _) = storage(tag.kind, types)?;
+    let (width, _) = lookup(tag.kind, layouts)?;
     if tag.offset < 0 || width > size - tag.offset {
         raise "out-of-bounds DWARF discriminant";
     }
@@ -158,38 +269,30 @@ fn check_tagged(int size, Field tag, Vec<Variant> cases, Vec<Type> types) -> Res
         }
         // Cases share storage and may reuse field names, except the tag.
         let _ = names.insert(tag.name, i);
-        let _ = check_fields(size, item.fields, types, names, i, tag.offset, tag.offset + width)?;
+        let _ = check_fields(size, item.fields, layouts, names, i, tag.offset, tag.offset + width)?;
     }
     return Ok(());
 }
 
 fn validate(Vec<Type> types) -> Result<(), string> {
+    let layouts = resolve(types)?;
     let next: Vec<int> = Vec::with_capacity(types.len());
     let names: HashMap<string, int> = HashMap::new();
     for i in 0..types.len() {
         match types[i] {
-            Type::Pointer(kind) => {
-                // A named record breaks a pointer chain, allowing linked lists.
-                let link = -1;
-                if let Scalar::Type(id) = kind {
-                    check_id(id, types.len())?;
-                    if let Type::Pointer(_) = types[id] {
-                        link = id;
-                    }
-                }
-                next.push(link);
-            },
+            Type::Pointer(_) => next.push(-1),
+            Type::Array(_, _) => next.push(-1),
             Type::Record(name, size, fields) => {
-                if name == "" || name.contains("\0") || size <= 0 {
+                if name == "" || name.contains("\0") {
                     raise "invalid DWARF record name or size";
                 }
-                next.push(check_fields(size, fields, types, names, i, 0, 0)?);
+                next.push(check_fields(size, fields, layouts, names, i, 0, 0)?);
             },
             Type::Tagged(name, size, tag, cases) => {
-                if name == "" || name.contains("\0") || size <= 0 {
+                if name == "" || name.contains("\0") {
                     raise "invalid DWARF tagged type name or size";
                 }
-                check_tagged(size, tag, cases, types)?;
+                check_tagged(size, tag, cases, layouts)?;
                 // The tag reserves at least one byte, so every by-value
                 // payload is strictly smaller and cannot close a cycle.
                 next.push(-1);
@@ -208,7 +311,7 @@ fn validate(Vec<Type> types) -> Result<(), string> {
             id = target;
         }
         if next[id] == mark {
-            raise "cyclic DWARF pointer chain or by-value record";
+            raise "cyclic DWARF by-value record";
         }
     }
     return Ok(());

@@ -1,7 +1,9 @@
 use armature::Target;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::Field;
+use armature::dwarf::Lane;
 use armature::dwarf::Line;
+use armature::dwarf::LocationRange;
 use armature::dwarf::Location;
 use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
@@ -141,4 +143,44 @@ test("DWARF validates byte bounds, field order and record and member names") {
         let field = new Field("y", Scalar::U32, offset);
         assert!(!valid([Type::Record("Pair", 8, [x, field])], first, mem));
     }
+}
+
+test("JIT arrays keep full counts, forward references and vector elements") {
+    let kind = Scalar::Type(0);
+    let types: Vec<Type> = [
+        Type::Array(Scalar::Type(1), 300),
+        Type::Array(Scalar::Vector(Lane::F32), 2),
+    ];
+    let debug = mapped(types, kind, Location::Relative(7, 0));
+    let out = encode_jit_info(4096, 4, ["entry"], [16], [4], debug)?;
+    let info = out.info;
+    let outer = reference(info, 11, 0x70)?;
+    assert!(info[outer] == 34);
+    // Subrange, lower bound zero, ULEB 300 and end of children.
+    assert!(read(info, outer + 5, 5) == 0x0002ac0023);
+    let inner = read(info, outer + 1, 4);
+    assert!(inner == outer + 10 && info[inner] == 34);
+    assert!(read(info, inner + 5, 4) == 0x00020023);
+    let element = read(info, inner + 1, 4);
+    assert!(element < outer && info[element] == 32);
+    assert!(read(info, element + 5, 3) == 0x000421);
+    assert!(out.info_rela.len() == 0);
+}
+
+test("every live interval for a DWARF array needs addressable storage") {
+    let first = Scalar::Type(0);
+    let array = Type::Array(Scalar::I32, 4);
+    let mem = Location::Relative(7, 8);
+    let reg = Location::Register(0);
+    let start = new LocationRange(0, 2, mem);
+    for loc in [reg, Location::Constant(1), Location::Words([reg, mem])] {
+        assert!(!valid([array], first, loc));
+        let ranges = Location::Ranges([start, new LocationRange(2, 4, loc)]);
+        let debug = mapped([array], first, ranges);
+        assert!(encode_jit_info(4096, 1, ["entry"], [16], [4], debug).is_err());
+    }
+    let moved = Location::Ranges([start, new LocationRange(2, 4, Location::Relative(6, 0))]);
+    let good = mapped([array], first, moved);
+    assert!(encode_jit_info(4096, 1, ["entry"], [16], [4], good).is_ok());
+    assert!(valid([Type::Pointer(Scalar::Type(1)), array], first, reg));
 }

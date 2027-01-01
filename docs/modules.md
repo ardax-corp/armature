@@ -811,8 +811,8 @@ uses its first two entries for an argument and a local.
 Build `fields` as a `Vec<Field>` with `new Field("value", Scalar::I64, 0)`
 and `new Field("next", Scalar::Type(0), 8)`. Each `Scalar::Type(i)` refers
 to the zero-based entry in this compilation unit. Forward references
-let the list refer to itself. By-value containment and chains made up
-entirely of pointers must be acyclic.
+let the list refer to itself. By-value containment must be acyclic. A cycle through pointers
+and arrays needs a named record or tagged type along the way.
 
 Supply the target ABI's size and byte offsets when cross-compiling.
 Records have positive size. List fields in byte order with unique names,
@@ -835,6 +835,39 @@ Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
 scalars only. Run `scripts/check-debug-types.sh --cross` to verify five
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
+
+## Inspect fixed arrays
+
+Use `Type::Array(element, count)` in `DebugInfo.types` to describe a
+zero-based array of contiguous elements. The count is a positive
+element count. Each element occupies its target size including any
+record padding. The total size in bytes must fit a positive signed
+64-bit integer. Use a pointer and a separate length for a buffer whose
+length is known only at runtime.
+
+The [debugger example](../examples/debug_types.coil) describes the C
+field `int cells[2][3]` inside a 32-byte `Grid`. The first eight bytes
+hold an I64 identifier. The remaining 24 bytes hold two 12-byte rows.
+
+| Index | Entry | Meaning |
+| --- | --- | --- |
+| 4 | `Type::Pointer(Scalar::Type(5))` | Pointer passed as the third argument |
+| 5 | `Type::Record("Grid", 32, grid_fields)` | The field `new Field("cells", Scalar::Type(6), 8)` follows the identifier |
+| 6 | `Type::Array(Scalar::Type(7), 2)` | Two rows |
+| 7 | `Type::Array(Scalar::I32, 3)` | Three signed integers per row |
+
+Run `scripts/check-debug-types.sh --cross` to verify ELF and Mach-O
+objects and exercise GDB on x86-64 Linux. At the first breakpoint in
+`identity`, `p sizeof(grid->cells[0])` returns 12 and
+`p grid->cells[1][0]` returns -1000.
+
+For a local stored directly in a stack slot, use
+`slot.typed_variable("cells", Scalar::Type(6), 0, info.types)?` with a
+slot of at least 24 bytes. Arrays require a memory location throughout
+each live range. A pointer to an array can live in a register. Each
+dimension has its own DWARF subrange with an explicit zero lower bound.
+Use `Scalar::Vector(lane)` for SIMD values, including as array elements.
+These type entries describe debugger views and leave the call ABI unchanged.
 
 ## Inspect tagged variants
 

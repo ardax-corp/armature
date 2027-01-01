@@ -6,6 +6,7 @@ use armature::dwarf::Subprogram;
 use armature::dwarf::Location;
 use armature::dwarf::LocationRange;
 use armature::dwarf::Parameters;
+use armature::dwarf::Type;
 use armature::dwarf::Variable;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
@@ -50,6 +51,7 @@ fn outer() -> (Graph, Statement, int) {
     let delta = block.push(Node::Const(w, 1000));
     let snapshot = block.push(Node::Apply(Binary::Add, 1, delta));
     let _ = block.push(Node::Store(saved, snapshot));
+    let _ = block.push(Node::StoreAt(saved, 8, 1));
     let values: Vec<Watch> = [new Watch(1, "seed", Scalar::I64)];
     let terms: Vec<int> = Vec::new();
     let costs: Vec<int> = Vec::new();
@@ -66,7 +68,7 @@ fn outer() -> (Graph, Statement, int) {
     // The only caller specializes the private inner function to 42.
     let fixed = block.push(Node::Const(w, 42));
     let nested = block.push(Node::Direct("inspect_inner", [0, fixed], w));
-    let point = new Point(nested, "examples/jit_inspect.coil", 68, 5, values);
+    let point = new Point(nested, "examples/jit_inspect.coil", 70, 5, values);
     let total = block.push(Node::Apply(Binary::Add, nested, 1));
     let recovered = block.push(Node::Load(w, saved));
     total = block.push(Node::Apply(Binary::Add, total, recovered));
@@ -94,7 +96,7 @@ fn forward_probe() -> Result<Mapped, string> {
     let sum = block.push(Node::Apply(Binary::Add, call, 1));
     block.exit = Exit::Return(sum);
     let values: Vec<Watch> = [new Watch(1, "input_value", Scalar::I64)];
-    let positions: Vec<Source> = [at(93), at(94), at(95)];
+    let positions: Vec<Source> = [at(95), at(96), at(97)];
     return call_statements(
         new Graph([block], w),
         positions,
@@ -107,7 +109,7 @@ fn inner() -> Result<Mapped, string> {
     let block = Block::new([w, w]);
     let forwarded = block.push(Node::Direct("forward_probe", [0, 1], w));
     block.exit = Exit::Return(forwarded);
-    let caller = mapped(new Graph([block], w), [at(108), at(109)])?;
+    let caller = mapped(new Graph([block], w), [at(110), at(111)])?;
     return expand(caller, "forward_probe", forward_probe()?);
 }
 
@@ -144,9 +146,12 @@ fn main() {
         },
     };
     let snapshot = checked(slot.variable("snapshot", Scalar::I64, 0))?;
+    // A second view spans both initialized words of the same frame slot.
+    let types: Vec<Type> = [Type::Array(Scalar::I64, 2)];
+    let samples = checked(slot.typed_variable("samples", Scalar::Type(0), 0, types))?;
     let parts = a.scopes(first);
     let scopes: Vec<Scope> = [
-        new Scope(first, parts[0].start, parts[parts.len() - 1].end, [snapshot]),
+        new Scope(first, parts[0].start, parts[parts.len() - 1].end, [snapshot, samples]),
     ];
     for part in parts {
         scopes.push(part);
@@ -176,6 +181,7 @@ fn main() {
     ];
     let info = DebugInfo::new(rows);
     info.metadata = Some(metadata);
+    info.types = types;
     info.parameters = parameters;
     info.scopes = scopes;
     info.sites = b.sites(second);

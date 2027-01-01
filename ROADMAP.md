@@ -451,6 +451,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [inline frames](docs/modules.md#show-arguments-in-inline-frames).
    [Pointer and record types](docs/modules.md#inspect-pointers-and-records)
    describe recursive objects in ELF, Mach-O and Linux JIT images.
+   [Fixed arrays](docs/modules.md#inspect-fixed-arrays) preserve dimensions
+   and element types for indexing in GDB.
    [Tagged variants](docs/modules.md#inspect-tagged-variants) select the
    active fields using an explicit discriminant.
    [DWARF location lists](docs/modules.md#track-a-moving-value) follow

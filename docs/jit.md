@@ -402,8 +402,8 @@ Construct `info` with `armature::dwarf::DebugInfo::new(rows)`. Set
 For [inline arguments](modules.md#show-arguments-in-inline-frames),
 set `info.inline_parameters` using indices into `info.sites`. The
 indices stay fixed when the loader binds the code to a new address.
-Use `info.types` for [pointers, records](modules.md#inspect-pointers-and-records)
-and [tagged variants](modules.md#inspect-tagged-variants). Type indices
+Use `info.types` for [pointers and records](modules.md#inspect-pointers-and-records),
+[fixed arrays](modules.md#inspect-fixed-arrays) and [tagged variants](modules.md#inspect-tagged-variants). Type indices
 are local to this descriptor and stay the same when the image moves.
 
 For each physical function with a separate source name or private
@@ -488,7 +488,12 @@ the value of the read-only byte `inspect_factor` in GDB.
    block index. When the slot exists, create the debugger variable with
    `slot.variable("snapshot", Scalar::I64, 0)?`. The final argument is
    the byte offset within the slot. Store the integer in the first
-   eight bytes before the call. The frame pointer stays fixed even as
+   eight bytes and the seed in the next eight bytes before the call.
+   To inspect both together, set `info.types` to
+   `[Type::Array(Scalar::I64, 2)]` and add
+   `slot.typed_variable("samples", Scalar::Type(0), 0, info.types)?`
+   to the same scope. This view uses the existing slot without copying it.
+   The frame pointer stays fixed even as
    the outgoing stack area changes, so one scope can cover the whole
    call. List it before the nested save and restore scopes.
 3. Create a `debug_plan` with the host page size. Build
@@ -506,7 +511,9 @@ the value of the read-only byte `inspect_factor` in GDB.
    from the watch ranges for the probe statement. Move up through
    `inspect_inner`, where `info args` shows `factor = 42`, to
    `inspect_outer`. Run `info locals` there to see `snapshot = 1042`
-   alongside the live integer and floating-point values. Only physical
+   alongside the live integer and floating-point values. Check
+   `p samples[0]` for the snapshot and `p samples[1]` for the original
+   seed of 42. Only physical
    frames participate in system unwinding. Finish the stack walk before
    closing the loaded image.
 
