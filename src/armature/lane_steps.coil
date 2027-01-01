@@ -1,0 +1,556 @@
+// Translate the scalar calculation of one loop result into lane steps.
+// Every lane repeats the same operations on its own element. Return NONE
+// for anything whose lanes could differ from the scalar result.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::loop_trace::Trace;
+
+const NONE = 0x10000000;
+
+const MAX_STEPS = 32;
+
+/// Where a kernel input comes from. Every source is 16 bytes in memory.
+enum Source {
+    // A load in the loop body, and the number of groups it is ahead.
+    Element(int, int),
+    // The same loop value in every lane.
+    Repeated(int),
+    // The same bits in every lane.
+    Literal(int),
+    // Running lanes of the accumulator.
+    Total,
+}
+
+/// Builds the steps for one result. Inputs have negative IDs until the
+/// number of inputs is known. Input i is -1 - i.
+shared class Lanes {
+    pub trace: Trace,
+    pub shape: Shape,
+    pub element: Width,
+    pub bytes: int,
+    pub sources: Vec<Source>,
+    steps: Vec<Step>,
+    values: Vec<int>,
+    flags: Vec<int>,
+    exact: Vec<int>,
+    total: int,
+    lag: int,
+    input: int,
+}
+
+fn cleared(int n, int value) -> Vec<int> {
+    let v: Vec<int> = Vec::with_capacity(n);
+    while v.len() < n {
+        v.push(value);
+    }
+    return v;
+}
+
+fn shape_of(Width element, int bytes) -> Option<Shape> {
+    return match element {
+        Width::F32 => Some(Shape::F32x4),
+        Width::F64 => Some(Shape::F64x2),
+        default => match bytes {
+            1 => Some(Shape::I8x16),
+            2 => Some(Shape::I16x8),
+            4 => Some(Shape::I32x4),
+            8 => Some(Shape::I64x2),
+            default => None,
+        },
+    };
+}
+
+/// The low `bytes` of a value repeated in all eight bytes of a word.
+fn repeated_bits(int value, int bytes) -> int {
+    let x = value;
+    if bytes == 1 {
+        x = x & 255;
+        x = x | (x << 8);
+    }
+    if bytes <= 2 {
+        x = x & 65535;
+        x = x | (x << 16);
+    }
+    if bytes <= 4 {
+        x = x & 0xffffffff;
+        x = x | (x << 32);
+    }
+    return x;
+}
+
+fn unsigned_order(Binary op) -> Binary {
+    return match op {
+        Binary::LtS => Binary::LtU,
+        Binary::LeS => Binary::LeU,
+        Binary::GtS => Binary::GtU,
+        Binary::GeS => Binary::GeU,
+        default => op,
+    };
+}
+
+impl Lanes {
+    /// `total` is the accumulator parameter, or -1 for a stored result.
+    pub static fn open(Trace trace, Width element, int bytes, int total) -> Option<Lanes> {
+        if let Some(shape) = shape_of(element, bytes) {
+            let n = trace.count();
+            return Some(
+                new Lanes(
+                    trace,
+                    shape,
+                    element,
+                    bytes,
+                    Vec::new(),
+                    Vec::new(),
+                    cleared(n, 0),
+                    cleared(n, 0),
+                    cleared(2 * n, 0),
+                    total,
+                    0,
+                    NONE,
+                ),
+            );
+        }
+        return None;
+    }
+
+    // A narrow element is calculated in I32 or I64 registers. Only its low
+    // bits are stored, and only those bits exist in a lane.
+    fn narrow() -> bool {
+        return self.bytes < 4;
+    }
+
+    fn floating() -> bool {
+        return self.element == Width::F32 || self.element == Width::F64;
+    }
+
+    fn step(Step s) -> int {
+        self.steps.push(s);
+        return self.steps.len() - 1;
+    }
+
+    fn apply(Binary op, int a, int b) -> int {
+        if a == NONE || b == NONE || self.steps.len() >= MAX_STEPS {
+            return NONE;
+        }
+        return self.step(Step::Apply(op, a, b));
+    }
+
+    fn source(Source wanted) -> int {
+        for i in 0..self.sources.len() {
+            let same = match self.sources[i] {
+                Source::Element(a, x) => match wanted {
+                    Source::Element(b, y) => x == y && self.same_address(a, b),
+                    default => false,
+                },
+                Source::Repeated(a) => match wanted {
+                    Source::Repeated(b) => a == b,
+                    default => false,
+                },
+                Source::Literal(a) => match wanted {
+                    Source::Literal(b) => a == b,
+                    default => false,
+                },
+                Source::Total => match wanted {
+                    Source::Total => true,
+                    default => false,
+                },
+            };
+            if same {
+                return -1 - i;
+            }
+        }
+        self.sources.push(wanted);
+        return -self.sources.len();
+    }
+
+    // The caller rejects loops where a store could separate the loads.
+    fn same_address(int a, int b) -> bool {
+        let (p, x, _) = self.trace.access(a) ?? (-1, 0, 0);
+        let (q, y, _) = self.trace.access(b) ?? (-2, 0, 0);
+        if p == q {
+            return x == y;
+        }
+        return self.trace.distance(p, q) == Some(x - y);
+    }
+
+    fn literal(int bits) -> int {
+        return self.source(Source::Literal(repeated_bits(bits, self.bytes)));
+    }
+
+    // Integer operations of the element type, or of any integer type when
+    // only the low bits of the element matter.
+    fn fits(int id) -> bool {
+        let w = self.trace.widths[id];
+        if self.narrow() {
+            return w == Width::I32 || w == Width::I64;
+        }
+        return w == self.element;
+    }
+
+    /// Steps for one result, or None. Each further group repeats the steps
+    /// for the next 16 bytes of every load. A plain total joins the groups
+    /// first, so that only one step per iteration waits for the last total.
+    pub fn result(int id, int groups) -> Option<Kernel> {
+        let output = NONE;
+        let plain = false;
+        if let Some(Node::Apply(op, a, b)) = self.trace.node(id) {
+            let join = if op == Binary::Sub {
+                Binary::Add
+            } else {
+                op
+            };
+            plain = groups > 1 && (a == self.total || (b == self.total && op == join));
+            if plain {
+                let term = if a == self.total {
+                    b
+                } else {
+                    a
+                };
+                let sum = self.value(term);
+                for lag in 1..groups {
+                    self.advance(lag);
+                    sum = self.apply(join, sum, self.value(term));
+                }
+                output = self.apply(op, self.source(Source::Total), sum);
+            }
+        }
+        if !plain {
+            if self.total >= 0 {
+                self.input = self.source(Source::Total);
+            }
+            output = self.value(id);
+            for lag in 1..groups {
+                self.advance(lag);
+                self.input = output;
+                output = self.value(id);
+            }
+        }
+        if output == NONE {
+            return None;
+        }
+        let n = self.sources.len();
+        let k = Kernel::new(self.shape, n);
+        for s in self.steps {
+            let next = match s {
+                Step::Apply(op, a, b) => Step::Apply(op, place(a, n), place(b, n)),
+                Step::Float(op, a, b) => Step::Float(op, place(a, n), place(b, n)),
+                default => s,
+            };
+            let _ = k.push(next);
+        }
+        k.output = place(output, n);
+        return Some(k);
+    }
+
+    fn advance(int lag) {
+        self.lag = lag;
+        self.values = cleared(self.trace.count(), 0);
+        self.flags = cleared(self.trace.count(), 0);
+    }
+
+    // Cached values are offset by one input limit, so zero means absent.
+    fn value(int id) -> int {
+        if id == self.total {
+            return self.input;
+        }
+        if self.values[id] == 0 {
+            self.values[id] = self.find_value(id) + 2 * NONE;
+        }
+        return self.values[id] - 2 * NONE;
+    }
+
+    fn find_value(int id) -> int {
+        let t = self.trace;
+        if t.fixed(id) {
+            if !self.fits(id) {
+                return NONE;
+            }
+            if let Some(n) = t.literal(id) {
+                return self.literal(n);
+            }
+            return self.source(Source::Repeated(id));
+        }
+        if let Some(node) = t.node(id) {
+            if let Some(access) = t.access(id) {
+                let (address, _, bytes) = access;
+                if t.stored(id) >= 0 ||
+                   bytes != self.bytes ||
+                   t.strides[address] != bytes ||
+                   !self.fits(id) {
+                    return NONE;
+                }
+                return self.source(Source::Element(id, self.lag));
+            }
+            return match node {
+                Node::Float(op, a, b) => {
+                    let x = self.value(a);
+                    let y = self.value(b);
+                    if x == NONE || y == NONE || !self.fits(id) || self.steps.len() >= MAX_STEPS {
+                        NONE
+                    } else {
+                        self.step(Step::Float(op, x, y))
+                    }
+                },
+                Node::Apply(op, a, b) => self.arithmetic(id, op, a, b),
+                Node::Select(c, a, b) => self.choose(id, c, a, b),
+                Node::Convert(how, a) => self.converted(id, how, a),
+                default => NONE,
+            };
+        }
+        return NONE;
+    }
+
+    fn arithmetic(int id, Binary op, int a, int b) -> int {
+        if self.floating() {
+            return NONE;
+        }
+        if is_comparison(op) {
+            return self.zero_or_one(id);
+        }
+        if !self.fits(id) {
+            return NONE;
+        }
+        return match op {
+            Binary::Add => self.apply(op, self.value(a), self.value(b)),
+            Binary::Sub => self.apply(op, self.value(a), self.value(b)),
+            Binary::Mul => self.apply(op, self.value(a), self.value(b)),
+            Binary::And => self.apply(op, self.value(a), self.value(b)),
+            Binary::Or => self.apply(op, self.value(a), self.value(b)),
+            Binary::Xor => self.apply(op, self.value(a), self.value(b)),
+            Binary::Shl => self.shift_left(id, a, b),
+            Binary::ShrU => self.shift_right(op, a, b),
+            Binary::ShrS => self.shift_right(op, a, b),
+            default => NONE,
+        };
+    }
+
+    // A flag is an I32 in the scalar code. Use it only in lanes of a width
+    // that holds the same zero or one.
+    fn zero_or_one(int id) -> int {
+        if !self.narrow() && self.element != Width::I32 {
+            return NONE;
+        }
+        return self.apply(Binary::And, self.flag(id), self.literal(1));
+    }
+
+    // Multiplication by a power of two needs fewer SSE2 instructions than
+    // a shift with separate counts, and the same number elsewhere.
+    fn shift_left(int id, int a, int b) -> int {
+        let x = self.value(a);
+        if let Some(n) = self.trace.literal(b) {
+            let bits = if self.trace.widths[id] == Width::I64 {
+                63
+            } else {
+                31
+            };
+            let count = n & bits;
+            if count == 0 {
+                return x;
+            }
+            if count == 1 {
+                return self.apply(Binary::Add, x, x);
+            }
+            if count >= 8 * self.bytes {
+                return self.literal(0);
+            }
+            if self.bytes == 2 || self.bytes == 4 {
+                return self.apply(Binary::Mul, x, self.literal(1 << count));
+            }
+            return self.apply(Binary::Shl, x, self.literal(count));
+        }
+        if self.narrow() {
+            return NONE;
+        }
+        return self.apply(Binary::Shl, x, self.value(b));
+    }
+
+    // The bits shifted into a narrow lane are the sign or zero bits of its
+    // full scalar value.
+    fn shift_right(Binary op, int a, int b) -> int {
+        if self.narrow() {
+            let count = self.trace.literal(b) ?? -1;
+            if count < 0 || count >= 8 * self.bytes {
+                return NONE;
+            }
+            if self.extends(a, false) {
+                op = Binary::ShrU;
+            } else if op != Binary::ShrS || !self.extends(a, true) {
+                return NONE;
+            }
+            if count == 0 {
+                return self.value(a);
+            }
+        }
+        return self.apply(op, self.value(a), self.value(b));
+    }
+
+    // (yes ^ no) & mask ^ no picks each lane without a blend instruction.
+    fn choose(int id, int cond, int yes, int no) -> int {
+        if self.floating() || !self.fits(id) {
+            return NONE;
+        }
+        let m = self.flag(cond);
+        if m == NONE {
+            return NONE;
+        }
+        if self.trace.literal(no) == Some(0) {
+            return self.apply(Binary::And, self.value(yes), m);
+        }
+        let x = self.value(no);
+        let both = self.apply(Binary::Xor, self.value(yes), x);
+        return self.apply(Binary::Xor, self.apply(Binary::And, both, m), x);
+    }
+
+    fn converted(int id, Conversion how, int a) -> int {
+        let same_bits = match how {
+            Conversion::SignExtend => true,
+            Conversion::ZeroExtend => true,
+            Conversion::Truncate => true,
+            Conversion::BoolToI32 => {
+                return self.zero_or_one(a);
+            },
+            default => false,
+        };
+        if !same_bits || self.floating() {
+            return NONE;
+        }
+        if self.narrow() {
+            return self.value(a);
+        }
+        // An I64 comparison has I64 lanes. Widening its I32 flag keeps them.
+        if how == Conversion::ZeroExtend && self.element == Width::I64 {
+            return self.apply(Binary::And, self.flag(a), self.literal(1));
+        }
+        return NONE;
+    }
+
+    // A lane of all ones or all zeros for a zero or one flag.
+    fn flag(int id) -> int {
+        if self.flags[id] == 0 {
+            self.flags[id] = self.find_flag(id) + 2 * NONE;
+        }
+        return self.flags[id] - 2 * NONE;
+    }
+
+    fn find_flag(int id) -> int {
+        return match self.trace.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::Apply(op, a, b) => {
+                if is_comparison(op) {
+                    self.compare(op, a, b)
+                } else {
+                    match op {
+                        Binary::And => self.apply(op, self.flag(a), self.flag(b)),
+                        Binary::Or => self.apply(op, self.flag(a), self.flag(b)),
+                        Binary::Xor => self.apply(op, self.flag(a), self.flag(b)),
+                        default => NONE,
+                    }
+                }
+            },
+            Node::Convert(Conversion::BoolToI32, a) => self.flag(a),
+            Node::Convert(Conversion::ToBool, a) => self.flag(a),
+            Node::Unary(Unary::Not, a) => self.apply(Binary::Xor, self.flag(a), self.literal(-1)),
+            default => NONE,
+        };
+    }
+
+    fn compare(Binary op, int a, int b) -> int {
+        if self.floating() || !self.fits(a) {
+            return NONE;
+        }
+        if self.narrow() {
+            if self.extends(a, false) && self.extends(b, false) {
+                op = unsigned_order(op);
+            } else if !self.extends(a, true) || !self.extends(b, true) {
+                return NONE;
+            }
+        }
+        return self.apply(op, self.value(a), self.value(b));
+    }
+
+    // Whether the scalar value is exactly its lane with sign or zero bits
+    // above it. Cached as one for yes and two for no.
+    fn extends(int id, bool signed) -> bool {
+        let key = if signed {
+            2 * id + 1
+        } else {
+            2 * id
+        };
+        if self.exact[key] == 0 {
+            self.exact[key] = if self.find_extends(id, signed) {
+                1
+            } else {
+                2
+            };
+        }
+        return self.exact[key] == 1;
+    }
+
+    fn find_extends(int id, bool signed) -> bool {
+        let t = self.trace;
+        if id == self.total {
+            return false;
+        }
+        if let Some(n) = t.literal(id) {
+            let half = 1 << (8 * self.bytes - 1);
+            return if signed {
+                n >= -half && n < half
+            } else {
+                n >= 0 && n < 2 * half
+            };
+        }
+        return match t.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::LoadNarrow(_, kind, _, _) => (kind == Extension::Signed) == signed &&
+                                               t.access(id).is_some(),
+            Node::LoadNarrowAt(
+                _,
+                kind,
+                _,
+                _,
+                _,
+            ) => (kind == Extension::Signed) == signed,
+            Node::Apply(op, a, b) => {
+                if is_comparison(op) {
+                    true
+                } else {
+                    match op {
+                        Binary::And => if signed {
+                            self.extends(a, true) && self.extends(b, true)
+                        } else {
+                            self.extends(a, false) || self.extends(b, false)
+                        },
+                        Binary::Or => self.extends(a, signed) && self.extends(b, signed),
+                        Binary::Xor => self.extends(a, signed) && self.extends(b, signed),
+                        Binary::ShrU => !signed && self.extends(a, false),
+                        Binary::ShrS => self.extends(a, signed),
+                        default => false,
+                    }
+                }
+            },
+            Node::Select(_, a, b) => self.extends(a, signed) && self.extends(b, signed),
+            Node::Convert(how, a) => match how {
+                Conversion::BoolToI32 => true,
+                Conversion::SignExtend => self.extends(a, signed),
+                Conversion::Truncate => self.extends(a, signed),
+                Conversion::ZeroExtend => !signed && self.extends(a, false),
+                default => false,
+            },
+            default => false,
+        };
+    }
+}
+
+fn place(int id, int inputs) -> int {
+    return if id < 0 {
+        -1 - id
+    } else {
+        inputs + id
+    };
+}
