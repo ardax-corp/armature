@@ -205,19 +205,30 @@ test("unframed mapped calls also follow saved inputs across adjacent calls") {
         [p, p, p, p],
         [new Statement(0, first, second, [x]), new Statement(0, second, second + 1, [x])],
     )?;
-    for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"] {
+    // Two calls pay for one callee-saved home. Apple Arm64's fixed
+    // prologue keeps the existing stack save at SP + 0 instead.
+    for (arch, expected) in [
+        ("x86_64", Location::Register(3)),
+        ("aarch64", Location::Register(19)),
+        ("riscv64", Location::Register(9)),
+        ("riscv64+v", Location::Register(9)),
+        ("x86_64-macos", Location::Register(3)),
+        ("aarch64-macos", Location::Relative(31, 0)),
+    ] {
         let out = compile(TargetSpec::parse(arch)?, input)?;
         let scopes = out.scopes(0);
-        let seen = 0;
+        assert!(out.artifact.relocations.len() == 2);
         for relocation in out.artifact.relocations {
+            let seen = 0;
             for scope in scopes {
                 if scope.start <= relocation.offset && relocation.offset < scope.end {
-                    assert!(matches!(Location::Relative(_, _), scope.variables[0].location));
+                    assert!(scope.variables.len() == 1 && scope.variables[0].name == "x");
+                    assert!(scope.variables[0].location == expected);
                     seen += 1;
                 }
             }
+            assert!(seen == 1);
         }
-        assert!(seen == 2);
     }
 }
 
