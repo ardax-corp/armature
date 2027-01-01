@@ -13,12 +13,12 @@ done
 names+=,armature::x64::relative_jump,armature::a64::copy_reg,armature::a64::conditional_jump
 names+=,armature::a64::jump,armature::a64::resolve
 names+=,armature::rv64::constant,armature::rv64::jump,armature::rv64::resolve
-obj="$work/emitters.o"
 patch=$(target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     armature::x64::patch "$work/patch.cnmir")
 python3 -B testing/conditional_field.py "$work/patch.cnmir" "$patch"
 for host in "$@"; do
     for mode in normal optimized; do
+        obj="$work/$host-$mode-emitters.o"
         flags=()
         if [[ $mode == optimized ]]; then flags+=(--optimize); fi
         scripts/archive-object.sh "$work/driver.ccoil" --closure "$names" "$host" "$obj" \

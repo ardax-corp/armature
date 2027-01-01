@@ -548,20 +548,25 @@ is recommended for this build.
 ```sh
 scripts/build-archive.sh
 scripts/build-mixed.sh --optimized
-LD_LIBRARY_PATH="$PWD/target" RUST_MIN_STACK=16777216 \
-  COIL_ARMATURE_LEAVES='*' COIL_ARMATURE_AUDIT=1 \
-  target/mixed-build/ci-debug/coil package --no-build-cache --fold-calls off \
-    --auto-par off --root src --root adapters --root "$COIL_STDLIB" --allow-read \
-    adapters/native.coil -o target/mixed-driver 2>target/mixed-driver.log
-scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross
+scripts/bootstrap-mixed.sh --cross
 ```
+
+This enables automatic selection, the refusal audit and scalar return
+blocks. It writes `target/mixed-driver` and `target/mixed-driver.log`.
+Set `ARMATURE_MIXED_COMPILER` to use another build of the mixed compiler.
+To repeat just the comparison, run
+`scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross`.
+To run the full build in GitHub Actions, manually start the
+[Mixed Coil packages workflow](../.github/workflows/mixed.yml) and enable
+the **bootstrap** input.
 
 Keep one package build per log. The check requires an installed Armature
 function and verifies that the installed count matches the selection.
 It compares region allocator and atomic helper objects, including
 diagnostics when RISC-V atomics are unavailable. Both drivers then recompile
-the instruction emitters. The check runs the resulting integer and floating
-point kernels and compares their machine code byte for byte. Omit `--cross`
+the instruction emitters. The check compares the entire objects, including
+relocations, unwind records and line tables. It runs the resulting integer
+and floating-point kernels and compares their machine code byte for byte. Omit `--cross`
 to run the recompiled emitters on x86-64 only. Use `ARMATURE_DRIVER_ARCHIVE`
 to reuse the input archive from the same sources. For individual object
 comparisons, `scripts/archive-object.sh` accepts `ARMATURE_EMITTER` as the
@@ -569,10 +574,13 @@ path of the driver under test.
 
 This is a partial bootstrap. The package still uses Coil's ordinary backend
 for entry wrappers, runtime code and any rejected implementation. With
-the pinned compiler and these flags, the driver at `5bfa1f4` installed
-16 of 1,890 package bodies, including eight enum classifiers and the
-scalar part of `machine::Abi::reserved`. The two drivers produced identical
-bytes for 36 kernels across three hosts, three output architectures, two
+the pinned compiler and both selection modes, the driver at `aa36d90`
+installed 17 of 1,890 package bodies, including eight enum classifiers
+and the scalar work after the array reads in `vector_packed::word_order`.
+It also compiled 10 return blocks in eight other functions, including
+AArch64 memory encoding and RISC-V immediate selection. The two drivers
+produced identical bytes for six emitter objects and 36 kernels across
+three hosts, three output architectures, two
 optimization settings and two computations. The macOS and Windows checks
 compare object bytes only.
 

@@ -1,6 +1,12 @@
 name: Mixed Coil packages
 on:
   workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Rebuild the full mixed driver and compare its output with stock Coil
+        required: false
+        default: false
+        type: boolean
   push:
     branches: [main]
     paths:
@@ -82,3 +88,13 @@ jobs:
           scripts/check-mixed-fields.sh --aarch64
           scripts/check-mixed-reads.sh --aarch64
           scripts/check-mixed-tails.sh --aarch64
+      - name: Bootstrap the mixed driver and execute its recompiled kernels
+        if: github.event_name == 'workflow_dispatch' && inputs.bootstrap
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          sudo apt-get install -y --no-install-recommends clang lld
+          scripts/build-archive.sh
+          scripts/build-mixed.sh --optimized
+          scripts/bootstrap-mixed.sh --cross

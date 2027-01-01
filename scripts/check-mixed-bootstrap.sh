@@ -54,5 +54,14 @@ ln -s ../driver.ccoil "$work/stock/driver.ccoil"
 ln -s ../driver.ccoil "$work/mixed/driver.ccoil"
 scripts/check-self-kernels.sh "$work/stock" "${hosts[@]}"
 ARMATURE_EMITTER="$driver" scripts/check-self-kernels.sh "$work/mixed" "${hosts[@]}"
+# Compare complete objects too, including relocations, unwind records and
+# line tables. Executing a small kernel alone cannot check those sections.
+for host in "${hosts[@]}"; do
+    for mode in normal optimized; do
+        obj="$host-$mode-emitters.o"
+        cmp "$work/stock/$obj" "$work/mixed/$obj"
+    done
+done
+echo "mixed bootstrap emitter objects match the stock driver"
 for raw in "$work/stock"/*.bin; do cmp "$raw" "$work/mixed/${raw##*/}"; done
 echo "mixed bootstrap kernels match the stock driver"
