@@ -1,5 +1,6 @@
 // Vectorize a counted forward map. The header and body carry one
 // unsigned element count and one parameter per advancing pointer.
+use armature::places::Places;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -235,6 +236,48 @@ fn scalar_body(Block body, Edge back, int index, int count, Edge done, bool inve
     return b;
 }
 
+// Both map and reduction loops replace the header with a group test
+// and move the original test to the scalar latch and tail entry.
+fn track_header(Places places, int h, int body, int guard_nodes) -> Vec<int> {
+    let header = places.rows[h];
+    let guard = filled(guard_nodes + 1, header[1]);
+    guard[guard_nodes] = header[2];
+    places.rows[h] = guard;
+    let row = places.rows[body];
+    // Replace the old backedge jump with the original comparison sequence.
+    row[row.len() - 1] = header[0];
+    row.push(header[1]);
+    row.push(header[2]);
+    places.rows[body] = row;
+    return header;
+}
+
+// Match vector_body's emission order. Only the tracked path needs to
+// recover the first load, so the ordinary loop plan carries no source IDs.
+fn packed_row(Block body, Edge back, int count, Vec<int> row, Vec<int> header) -> Vec<int> {
+    let n = body.params.len();
+    let packed: Vec<int> = Vec::with_capacity(n + 5);
+    for i in 0..body.nodes.len() {
+        if load_shape(body.nodes[i]).is_some() {
+            packed.push(row[i]);
+            break;
+        }
+    }
+    let pointer = if count == 0 {
+        1
+    } else {
+        0
+    };
+    packed.push(row[back.args[pointer] - n]);
+    packed.push(row[back.args[count] - n]);
+    for update in back.args {
+        packed.push(row[update - n]);
+    }
+    packed.push(header[1]);
+    packed.push(header[2]);
+    return packed;
+}
+
 fn accept(Kernel k) -> bool {
     return true;
 }
@@ -246,6 +289,14 @@ fn vectorize_loops(Graph g) -> Graph {
 
 /// Let callers apply a target-specific cost policy after proving legality.
 fn vectorize_loops_if(Graph g, Kernel -> bool select) -> Graph {
+    return vectorize_loops_if_tracked(g, select, None);
+}
+
+fn vectorize_loops_tracked(Graph g, Option<Places> places) -> Graph {
+    return vectorize_loops_if_tracked(g, accept, places);
+}
+
+fn vectorize_loops_if_tracked(Graph g, Kernel -> bool select, Option<Places> places) -> Graph {
     let n = g.blocks.len();
     for h in 0..n {
         let head = g.blocks[h];
@@ -318,6 +369,13 @@ fn vectorize_loops_if(Graph g, Kernel -> bool select) -> Graph {
                     );
                     g.blocks.push(vector_body(m, head, packed, tail));
                     g.blocks.push(head);
+                    if let Some(map) = places {
+                        let header = track_header(map, h, enter.target, g.blocks[h].nodes.len());
+                        map
+                            .rows
+                            .push(packed_row(body, back, count, map.rows[enter.target], header));
+                        map.rows.push(header);
+                    }
                 }
             }
         }

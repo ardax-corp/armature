@@ -1,5 +1,6 @@
 // Counted integer reductions over one contiguous input. Sums and products wrap at
 // lane width. Checked operations and floating point cannot be reassociated.
+use armature::flow::filled;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -13,8 +14,10 @@ use armature::ir::Step;
 use armature::ir::Width;
 use armature::ir::lanes;
 use armature::ir::width_bytes;
+use armature::places::Places;
 use armature::slp::source;
 use armature::vector_loops::scalar_body;
+use armature::vector_loops::track_header;
 
 class Reduction {
     pub pointer: int,
@@ -162,6 +165,15 @@ fn vectorize_reductions(Graph g) -> Graph {
 
 /// Let a frontend retain a scalar loop based on the proposed packed kernel.
 fn vectorize_reductions_if(Graph g, Kernel -> bool select) -> Graph {
+    return vectorize_reductions_if_tracked(g, select, None);
+}
+
+/// Preserve source keys on both the scalar path and the packed reduction.
+fn vectorize_reductions_tracked(Graph g, Option<Places> places) -> Graph {
+    return vectorize_reductions_if_tracked(g, accept, places);
+}
+
+fn vectorize_reductions_if_tracked(Graph g, Kernel -> bool select, Option<Places> places) -> Graph {
     let w = Width::I64;
     for h in 0..g.blocks.len() {
         let head = g.blocks[h];
@@ -234,6 +246,25 @@ fn vectorize_reductions_if(Graph g, Kernel -> bool select) -> Graph {
                     g.blocks.push(batch(r, setup + 1, setup + 2));
                     g.blocks.push(horizontal(r, head, tail));
                     g.blocks.push(head);
+                    if let Some(map) = places {
+                        // Identify updates by their backedge arguments. Scalar
+                        // producers may compute them in any legal order.
+                        let row = map.rows[enter.target];
+                        let n = body.params.len();
+                        let acc = row[back.args[r.acc] - n];
+                        let pointer = row[back.args[r.pointer] - n];
+                        let left = row[back.args[r.count] - n];
+                        let header = track_header(map, h, enter.target, guard.nodes.len());
+                        map.rows.push(filled(g.blocks[setup].nodes.len() + 1, acc));
+                        // Keep this sequence aligned with batch above.
+                        map
+                            .rows
+                            .push(
+                                [pointer, pointer, acc, pointer, left, left, header[1], header[2]],
+                            );
+                        map.rows.push(filled(g.blocks[setup + 2].nodes.len() + 1, acc));
+                        map.rows.push(header);
+                    }
                 }
             }
         }

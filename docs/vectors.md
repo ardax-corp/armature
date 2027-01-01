@@ -935,6 +935,21 @@ function and an entry check for fewer loop iterations. For short arrays
 or targets that scalarize the kernel, measure both versions before
 enabling it.
 
+### Preserve loop source positions
+
+For [source-mapped graphs](pipeline.md#preserve-source-positions-through-optimization),
+run `vectorize_loops_tracked` before `reorder_tracked`. The entry checks
+use the loop comparison's position. The packed kernel uses the first
+scalar load's position. Pointer advances and the count decrement keep
+their individual positions, even if the scalar loop computes them in
+a different order. The scalar remainder keeps the original body positions
+and repeats the header test at the end of each iteration.
+
+A target policy can use `vectorize_loops_if_tracked(g, select, places)`
+in a custom tracked pass. Forward the supplied `Option<Places>` unchanged.
+Rejecting a candidate leaves its source rows intact. The same pipeline
+can also [track integer reductions](vector-reductions.md#debug-a-vectorized-reduction).
+
 ### Selecting loops by target
 
 `vectorize_loops_if(g, select)` calls a `Kernel -> bool` policy once for

@@ -112,6 +112,37 @@ measure against the original loop. To filter legal reductions, call
 `Kernel -> bool` callback can check the proposed shape and steps.
 Returning false leaves the candidate unchanged.
 
+## Debug a vectorized reduction
+
+Use `vectorize_reductions_tracked` from `armature::vector_reductions`
+with [mapped optimization](pipeline.md#preserve-source-positions-through-optimization).
+The [debug_sum example](../testing/emit_reductions.coil) attaches positions
+from the [scalar reference](../tests/debug_reduction.c) before rewriting
+the loop. It calls `optimize(input, [vectorize_reductions_tracked, reorder_tracked])?`
+and emits the resulting graph with `compile_unwind`. A frontend with a
+target policy can wrap `vectorize_reductions_if_tracked(g, select, places)`
+instead.
+
+The accumulator expression covers several instruction ranges. A
+breakpoint there may hit while initializing the lanes, processing a
+batch, combining the lanes or adding a remaining element. The pointer
+and count updates retain their own locations. For one stop per input
+element, keep the scalar loop.
+
+To inspect the example on Linux x86-64, run these commands from the
+repository root with Coil and GDB on your path. Line 8 in the reference
+function is the accumulator update.
+
+```sh
+mkdir -p target
+coil package --fold-calls off --root src --root testing --root ../coil-stdlib/src \
+    testing/emit_reductions.coil -o target/emit-reductions
+target/emit-reductions x86_64 --debug-sum > target/tracked-sum.o
+cc -O2 tests/debug_reduction.c target/tracked-sum.o -o target/tracked-sum
+gdb -batch -ex 'list tests/debug_reduction.c:8' -ex 'maint info line-table debug_reduction.c' target/tracked-sum
+objdump -dl --disassemble=tracked_sum target/tracked-sum
+```
+
 Run `scripts/check-vector-reductions.sh` on Linux x86-64 to check
 generated code against a [C reference](../tests/vector_reductions.c)
 with a protected page after each input. Add `--cross` with Clang, LLD

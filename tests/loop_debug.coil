@@ -1,0 +1,71 @@
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::graph::transform_graph_many;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::mapped;
+use armature::inline_debug::optimize;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::loops::reorder_tracked;
+use armature::vector_reductions::vectorize_reductions;
+use armature::vector_reductions::vectorize_reductions_tracked;
+use reduction_graph::reduction_graph;
+use tests::assert;
+
+test("scheduled reduction kernels and scalar tails retain their accumulator source") {
+    for (lane, inverted) in [(Width::I32, false), (Width::I64, true)] {
+        let g = reduction_graph(lane, Binary::Add, inverted);
+        let positions: Vec<Source> = [];
+        for line in 1..12 {
+            positions.push(new Source("loop.coil", line, 1));
+        }
+        // The accumulator update comes from a different source file.
+        positions[6] = new Source("sum.coil", 42, 9);
+        let original = mapped(g, positions)?;
+        let scheduled = optimize(original, [vectorize_reductions_tracked, reorder_tracked])?;
+        let reference = transform_graph_many(g, [vectorize_reductions, reorder])?;
+        let kernels = 0;
+        for i in 0..scheduled.graph.blocks.len() {
+            let b = scheduled.graph.blocks[i];
+            for j in 0..b.nodes.len() {
+                if let Node::Vector(_, _) = b.nodes[j] {
+                    let p = scheduled.positions[i][j];
+                    assert!(p.path == "sum.coil" && p.line == 42 && p.column == 9);
+                    kernels += 1;
+                }
+            }
+        }
+        assert!(kernels == 1);
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let plain = Module::unwind(cpu);
+            let _ = plain.graph("sum", reference)?;
+            let framed = compile_unwind(cpu, scheduled)?;
+            let elf = Module::unwind(cpu);
+            let id = elf.define_framed("sum", framed.body)?;
+            // Compare both machine code and frame rules before adding DWARF.
+            assert!(elf.finish() == plain.finish());
+            let rows = framed.rows(id);
+            let last = -1;
+            let updates = 0;
+            let scalar_load = false;
+            for row in rows {
+                assert!(row.offset > last && row.id == id);
+                last = row.offset;
+                if row.path == "sum.coil" {
+                    assert!(row.line == 42 && row.column == 9);
+                    updates += 1;
+                } else {
+                    assert!(row.path == "loop.coil" && row.column == 1 && row.line != 7);
+                    scalar_load = scalar_load || row.line == 6;
+                }
+            }
+            // Multiple code ranges implement the update, even on scalar RV64.
+            assert!(updates >= 2 && scalar_load);
+            assert!(elf.finish_debug(rows).is_ok());
+        }
+        assert!(original.positions.len() == 3 && original.positions[1].len() == 7);
+    }
+}

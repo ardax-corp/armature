@@ -106,6 +106,8 @@ you pass to `optimize` or `places::transform`.
 | [`dead_stores::remove_dead_graph_stores_tracked`](dead-stores.md) | Overwritten stores lose their positions. |
 | [`graph_forward::forward_graph_loads_tracked`](graph-forward.md) | Forwarded loads lose their positions. |
 | [`coalesce_params::coalesce_params_tracked`](coalesce-params.md) | Merging repeated parameters leaves all positions intact. |
+| [`vector_loops::vectorize_loops_tracked`](vectors.md#automatic-loop-vectorization) | The packed kernel takes the first scalar load's position. |
+| [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
 For stack fields, run `dead::remove_dead_values_tracked` after offset

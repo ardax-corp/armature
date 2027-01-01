@@ -1,3 +1,11 @@
+use armature::builtins::linux_target;
+use armature::elf::Module;
+use armature::inline_debug::Source;
+use armature::inline_debug::mapped;
+use armature::inline_debug::optimize;
+use armature::inline_debug::compile_unwind;
+use armature::loops::reorder_tracked;
+use armature::vector_reductions::vectorize_reductions_tracked;
 use reduction_graph::reduction_graph;
 use armature::graph::Exit;
 use armature::graph::transform_graph_many;
@@ -48,8 +56,37 @@ fn build(Emitter m) -> Result<Vec<byte>, Error> {
     return m.finish();
 }
 
+// Use the source lines of the matching scalar function in tests/debug_reduction.c.
+fn debug_sum(string arch) -> Result<Vec<byte>, string> {
+    let cpu = linux_target(arch)?;
+    let g = reduction_graph(Width::I32, Binary::Add, false);
+    let positions: Vec<Source> = [];
+    // Header, stride constants, load, add, pointer and count updates,
+    // backedge and return. Each block includes one position for its exit.
+    for line in [6, 6, 6, 9, 10, 7, 8, 9, 10, 6, 12] {
+        positions.push(new Source("tests/debug_reduction.c", line, 0));
+    }
+    let input = mapped(g, positions)?;
+    let result = optimize(input, [vectorize_reductions_tracked, reorder_tracked])?;
+    let frame = compile_unwind(cpu, result)?;
+    let m = Module::unwind(cpu);
+    let id = match m.define_framed("tracked_sum", frame.body) {
+        Ok(i) => i,
+        Err(_) => {
+            raise "cannot define reduction frame";
+        },
+    };
+    return m.finish_debug(frame.rows(id));
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 3 && argv[2] == "--debug-sum" {
+        if write_all(stdout(), debug_sum(argv[1])?).is_err() {
+            raise "write failed";
+        }
+        return;
+    }
     let writer = open_target(argv[1], true)?;
     match build(writer) {
         Ok(bytes) => {
