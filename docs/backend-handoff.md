@@ -88,33 +88,29 @@ Each numbered item can be owned independently unless it names a dependency.
 
 ### 1. Establish a correctness baseline
 
-**Audit.** Start in [the differential harness](differential.md). Inventory
-what the generator, interpreter, symbolic checker and native fixtures each
-cover. Pick the first uncovered combination of a checked operation, a
-high-pressure join and a call. Build a small deterministic graph with both
-outcomes reachable. Check the returned value or trap site, memory effects
-and preserved live values with passes off and on. Run on all three Linux
-ISAs. If an emulator lacks the instruction, use a native or QEMU fixture
-and record that distinction. Keep the failing seed and minimized IR.
+**Covered.** [Two harnesses](differential.md) compare compiled graphs with
+Python interpreters on all three Linux ISAs, with passes off and on. Run
+both after any change to IR, passes, allocation or encoding.
 
-Then extend the matrix where evidence is missing.
+| Harness | Covers |
+| --- | --- |
+| `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization |
 
-- Exercise Bool normalization, I32/I64/I128 boundaries, carry and borrow
-  chains, variable shifts, signed division overflow, zero divisors,
-  checked arithmetic and explicit traps. Keep wrapping, checked and
-  trapping operations distinct. Use [typed semantics](typed.md) and
-  `limbs.coil` before proposing additional arbitrary-precision primitives.
-- Check [F32 and F64](floating.md) rounding, signed zero, NaNs, infinities,
-  saturating conversions and precision changes against runtime execution.
-  Test nondefault rounding modes, restore the caller's environment and
-  document assumptions before allowing reassociation or folding.
-- Stress critical edges, cycles in copies, many parameters, nested loops,
-  switches, unreachable blocks, aliasing stores and calls that invalidate
-  forwarded loads. Check frame and branch limits just inside and outside
-  representable ranges. Validate emitted instructions independently.
+**Audit.** Extend the matrix where evidence is missing.
+
+- Model the floating registers and two-word values in the [allocation checker](../testing/symbolic.coil).
+  It skips graphs that use them today.
+- Check frame and branch limits just inside and outside representable
+  ranges. Validate emitted instructions independently.
+- Add records, variadic calls and atomics to random graphs, or record why the
+  dedicated tests are enough.
+- Document assumptions before allowing floating-point reassociation, or folding
+  that would fix a rounding mode at compile time.
 - For every new operation cover verification, use enumeration, remapping,
   folding, legality of deletion, lowering, cache identity, source locations
-  and negative tests. Document the supported input surfaces.
+  and negative tests. Add it to the matrix generator and interpreter. Document
+  the supported input surfaces.
 
 ### 2. Finish ABI and cross-target coverage
 
@@ -223,12 +219,12 @@ inputs including dispatch and tail costs before enabling automatic selection.
 
 ### 7. Reduce compilation cost and generated program footprint
 
-**Audit before tuning.** Profile verification, passes, allocation, emission,
-linking and cache lookup separately. Start with [design measurements](design.md),
+**Audit before tuning.** Run `scripts/bench-costs.sh` on the same host
+before and after a change. The [cost baseline](costs.md) covers each stage,
+each graph pass on and off, memory, code size, stack traffic and run time
+for eight workloads. Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
-and [precision costs](precision.md). Reproduce the baseline on the same
-host. Use tiny functions, large graphs, high register pressure, many
-calls and repeated module builds. Measure both cold and warm runs.
+and [precision costs](precision.md).
 
 - Investigate loop homes, reuse of freed volatile registers, leaf saved
   registers, next-use spilling and rematerialization. Include save/restore
@@ -236,17 +232,11 @@ calls and repeated module builds. Measure both cold and warm runs.
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
-- Stress [parallel compilation](parallel-scalar.md) and [cache reuse](cache.md)
-  under worker limits, misses, eviction, stale versions and partial failures.
-  Compare serial, parallel, cold and warm bytes plus relocations and debug
-  rows. Change one input at a time, including target features, symbols and
-  unwind mode. Follow the cache revision rules when output changes.
-  Only read executable artifacts from trusted writers.
-- Track compile time, allocations, peak RSS, text and metadata sizes,
-  stack traffic, maximum frame, execution time and runtime allocations.
-  Report distributions, tool versions, CPU, options and workload sizes.
-  Use deterministic size and stack checks in CI. A single CI timing
-  sample is a smoke test.
+- Follow up on the [open observations](costs.md#where-to-look-next) in the
+  baseline. Choices inside the emitter, such as immediates and loop
+  registers, still need switches before their cost can be isolated.
+- When output changes, follow the [cache revision rules](cache.md#what-invalidates-an-entry).
+  Extend `tests/cache_stress.coil` when a new input reaches the cache key.
 
 ### 8. Keep the public backend usable
 
@@ -297,6 +287,7 @@ export PATH="$PWD/.tools:$PATH"
 scripts/check-docs.sh
 scripts/test.sh --cross
 scripts/differential.sh --seed 0 --count 48
+scripts/check-matrix.sh --seed 0 --count 200
 scripts/check-encodings.sh
 ```
 
@@ -309,8 +300,8 @@ host and toolchain prerequisites.
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-cleanup-unwind.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
-| Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-parallel-image.sh --cross` |
-| Cost regression smoke test | `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
+| Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
+| Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
 
 **Working in parallel.** Assign separate owners to IR and tests, ABI and
 allocation, platform metadata and loaders, or performance measurement.

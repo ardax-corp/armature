@@ -1,0 +1,371 @@
+// Compile one workload from testing/cost_cases.coil in a fresh process.
+// benchmarks/costs.py chooses the passes, repeats samples and checks output.
+use cost_cases::workload;
+use armature::a64::float_target as arm_floats;
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::cache::Cache;
+use armature::cache_key::key;
+use armature::cache_memory::Memory;
+use armature::coalesce_params::coalesce_params;
+use armature::compile_unit::compile;
+use armature::compiled::Body;
+use armature::cse::reuse_graph_values;
+use armature::dead::remove_dead_values;
+use armature::dead_stores::remove_dead_graph_stores;
+use armature::division::reduce_graph_divisions;
+use armature::fold::fold_graph_constants;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::graph::validate_graph;
+use armature::graph::verify_graph;
+use armature::graph_forward::forward_graph_loads;
+use armature::image::Module;
+use armature::ir::Error;
+use armature::jumps::bypass_jumps;
+use armature::loops::reorder;
+use armature::merge::merge_blocks;
+use armature::offsets::fold_graph_offsets;
+use armature::pipeline::scalar_graphs;
+use armature::rv64::float_target as rv_floats;
+use armature::scalar_graph::legalize_ranges;
+use armature::scalar_graph::needs_scalar_graph;
+use armature::scalar_graph::plan_blocks;
+use armature::scalarize::promote_graph_slots;
+use armature::simplify::propagate_branches;
+use armature::slp::vectorize_graph;
+use armature::targets::TargetSpec;
+use armature::vector_loops::vectorize_loops;
+use armature::vector_packed::Packing;
+use armature::vector_reductions::vectorize_reductions;
+use armature::x64::float_target as x86_floats;
+use clock::mono_nanos;
+use collections::map::HashMap;
+use conv::parse_int;
+use env::args;
+use io::file::read_text;
+use io::file::write_bytes;
+use io::sync::println;
+use text::{Searchable, Text};
+
+const IMAGE_BASE = 0x40000000;
+
+fn known_passes() -> Vec<(string, Graph -> Graph)> {
+    return [
+        ("fold", fold_graph_constants),
+        ("branches", propagate_branches),
+        ("jumps", bypass_jumps),
+        ("merge", merge_blocks),
+        ("divisions", reduce_graph_divisions),
+        ("loads", forward_graph_loads),
+        ("reuse", reuse_graph_values),
+        ("dead", remove_dead_values),
+        ("schedule", reorder),
+        ("offsets", fold_graph_offsets),
+        ("slots", promote_graph_slots),
+        ("stores", remove_dead_graph_stores),
+        ("coalesce", coalesce_params),
+        ("maps", vectorize_loops),
+        ("reductions", vectorize_reductions),
+        ("slp", vectorize_graph),
+    ];
+}
+
+fn find_pass(string wanted) -> Result<Graph -> Graph, string> {
+    for (name, pass) in known_passes() {
+        if name == wanted {
+            return Ok(pass);
+        }
+    }
+    raise "unknown pass " + wanted;
+}
+
+class Selection {
+    pub labels: Vec<string>,
+    pub passes: Vec<Graph -> Graph>,
+}
+
+// The library's own list catches a stale pass order in the Python driver.
+fn select_passes(string names) -> Result<Selection, string> {
+    let labels: Vec<string> = Vec::new();
+    let passes: Vec<Graph -> Graph> = Vec::new();
+    if names == "library" {
+        passes = scalar_graphs(false);
+        passes.push(reorder);
+        for i in 0..passes.len() {
+            labels.push("library" + i.show());
+        }
+    } else if names != "none" {
+        for name in names.split(",") {
+            labels.push(name);
+            passes.push(find_pass(name)?);
+        }
+    }
+    return Ok(new Selection(labels, passes));
+}
+
+// Repeat the allocator's main planning step on its own. The emitter makes
+// the same plan again, so this cost is part of `emit`, not added to it.
+fn plan(Native cpu, Graph g) -> Result<int, Error> {
+    let types = verify_graph(g)?;
+    let m = native_machine(cpu);
+    if !needs_scalar_graph(g, types) {
+        let simple = plan_for(new LocalAllocator(m), m, g)?;
+        return Ok(simple.regs.len());
+    }
+    let (t, packing) = match cpu {
+        Native::SystemV64 => (x86_floats(m), Packing::Sse2),
+        Native::Aapcs64 => (arm_floats(m), Packing::Neon),
+        Native::Lp64d => (rv_floats(m), Packing::Scalar),
+    };
+    let (legal, widths, _) = legalize_ranges(g, types, packing)?;
+    let sig = t.abi.classify(legal.blocks[0].params, legal.result)?;
+    let (plans, _, _, _, _) = plan_blocks(m, t, legal, widths, sig, true)?;
+    return Ok(plans.len());
+}
+
+/// The path a client takes, including the validation around every pass.
+fn build(
+    TargetSpec spec,
+    Vec<(string, Graph)> functions,
+    Vec<Graph -> Graph> passes,
+) -> Result<Vec<byte>, Error> {
+    let writer = match spec.open(true) {
+        Ok(out) => out,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (name, g) in functions {
+        let _ = writer.graph(name, transform_graph_many(g, passes)?)?;
+    }
+    return writer.finish();
+}
+
+fn install(TargetSpec spec, Vec<(string, Body)> bodies) -> Result<Vec<byte>, Error> {
+    let writer = match spec.open_compiled(true) {
+        Ok(out) => out,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (name, body) in bodies {
+        let _ = writer.define_compiled(name, body)?;
+    }
+    return writer.object.code.finish();
+}
+
+class Report {
+    pub lines: Vec<string>,
+    pub rounds: int,
+}
+
+impl Report {
+    pub fn add(string stage, int elapsed) {
+        self.lines.push(stage + " " + (elapsed / self.rounds).show());
+    }
+}
+
+// costs.py counts instructions between clock reads, so read the clock only
+// around a stage.
+fn stages(
+    TargetSpec spec,
+    Native cpu,
+    Vec<(string, Graph)> functions,
+    Vec<string> labels,
+    Vec<Graph -> Graph> passes,
+    int rounds,
+) -> Result<(Vec<byte>, Vec<string>), Error> {
+    let report = new Report(Vec::new(), rounds);
+    let current = functions;
+    let start = mono_nanos();
+    for _ in 0..rounds {
+        for (_, g) in current {
+            validate_graph(g)?;
+        }
+    }
+    report.add("verify", mono_nanos() - start);
+    for i in 0..passes.len() {
+        let pass = passes[i];
+        let result: Vec<(string, Graph)> = Vec::new();
+        start = mono_nanos();
+        for _ in 0..rounds {
+            result = Vec::with_capacity(current.len());
+            for (name, g) in current {
+                result.push((name, pass(g)));
+            }
+        }
+        report.add(labels[i], mono_nanos() - start);
+        current = result;
+    }
+    let check = 0;
+    start = mono_nanos();
+    for _ in 0..rounds {
+        for (_, g) in current {
+            check += plan(cpu, g)?;
+        }
+    }
+    report.add("plan", mono_nanos() - start);
+    let bodies: Vec<(string, Body)> = Vec::new();
+    start = mono_nanos();
+    for _ in 0..rounds {
+        bodies = Vec::with_capacity(current.len());
+        for (name, g) in current {
+            bodies.push((name, compile(spec, true, g)?));
+        }
+    }
+    report.add("emit", mono_nanos() - start);
+    let bytes: Vec<byte> = Vec::new();
+    start = mono_nanos();
+    for _ in 0..rounds {
+        bytes = install(spec, bodies)?;
+    }
+    report.add("link", mono_nanos() - start);
+
+    // Look up the optimized graphs of a complete build.
+    start = mono_nanos();
+    for _ in 0..rounds {
+        for (_, g) in current {
+            check += key(spec, true, "costs", g).len();
+        }
+    }
+    report.add("hash", mono_nanos() - start);
+    let memory = Memory::new(67108864);
+    let cold = Cache::new(memory.store(), "costs");
+    for (_, g) in current {
+        let _ = cold.compile(spec, true, g)?;
+    }
+    let warm = Cache::new(memory.store(), "costs");
+    let cached: Vec<(string, Body)> = Vec::new();
+    start = mono_nanos();
+    for _ in 0..rounds {
+        cached = Vec::with_capacity(current.len());
+        for (name, g) in current {
+            cached.push((name, warm.compile(spec, true, g)?));
+        }
+    }
+    report.add("lookup", mono_nanos() - start);
+    if check <= 0 || warm.misses != 0 || cold.write_failures != 0 || install(spec, cached)? != bytes {
+        raise Error::Unsupported("cached functions changed the object");
+    }
+    return Ok((bytes, report.lines));
+}
+
+fn image(
+    TargetSpec spec,
+    Vec<(string, Graph)> functions,
+    Vec<Graph -> Graph> passes,
+) -> Result<(Vec<byte>, int), Error> {
+    let m = match Module::for_target(spec, true) {
+        Ok(out) => out,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (name, g) in functions {
+        let _ = m.graph(name, transform_graph_many(g, passes)?)?;
+    }
+    let layout = m.plan(4096)?;
+    return Ok((layout.link(IMAGE_BASE, HashMap::new())?, layout.entry("run")?));
+}
+
+fn peak_kib() -> Result<int, string> {
+    for line in read_text("/proc/self/status").unwrap_or("").split("\n") {
+        if line.starts_with("VmHWM:") {
+            let value = line.slice(6, line.len()).unwrap_or("").trim();
+            return parse_int(value.split(" ")[0]);
+        }
+    }
+    raise "expected VmHWM from Linux /proc/self/status";
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 7 {
+        raise "expected TARGET CASE PASSES build|builds|image|stages ROUNDS OUTPUT";
+    }
+    let spec = TargetSpec::parse(argv[1])?;
+    let cpu = match spec.linux_abi() {
+        Some(native) => native,
+        None => {
+            raise "expected a Linux target";
+        },
+    };
+    let functions = match workload(argv[2]) {
+        Ok(jobs) => jobs,
+        Err(_) => {
+            raise "cannot construct workload " + argv[2];
+        },
+    };
+    let mode = argv[4];
+    let rounds = parse_int(argv[5])?;
+    if rounds < 1 {
+        raise "expected a positive number of rounds";
+    }
+    // Only "builds" accepts several lists, separated by semicolons.
+    let lists = argv[3].split(";");
+    let selection = select_passes(lists[0])?;
+    let labels = selection.labels;
+    let passes = selection.passes;
+    let bytes: Vec<byte> = Vec::new();
+    let lines: Vec<string> = Vec::new();
+    if mode == "image" {
+        let (code, entry) = match image(spec, functions, passes) {
+            Ok(result) => result,
+            Err(_) => {
+                raise "image failed";
+            },
+        };
+        bytes = code;
+        lines.push("entry " + entry.show());
+    } else if mode == "build" {
+        // Separate the memory of the inputs from the compilation itself.
+        let before = peak_kib()?;
+        let start = mono_nanos();
+        for _ in 0..rounds {
+            bytes = match build(spec, functions, passes) {
+                Ok(object) => object,
+                Err(_) => {
+                    raise "build failed";
+                },
+            };
+        }
+        lines.push("build " + ((mono_nanos() - start) / rounds).show());
+        let peak = peak_kib()?;
+        lines.push("rss " + peak.show());
+        lines.push("growth " + (peak - before).show());
+    } else if mode == "builds" {
+        for i in 0..lists.len() {
+            let choice = select_passes(lists[i])?;
+            // The first build may fill pools that later builds reuse.
+            let start = 0;
+            for _ in 0..2 {
+                start = mono_nanos();
+                bytes = match build(spec, functions, choice.passes) {
+                    Ok(object) => object,
+                    Err(_) => {
+                        raise "build failed";
+                    },
+                };
+            }
+            lines.push("list" + i.show() + " " + (mono_nanos() - start).show());
+        }
+    } else {
+        let (object, rows) = match stages(spec, cpu, functions, labels, passes, rounds) {
+            Ok(result) => result,
+            Err(_) => {
+                raise "stage failed";
+            },
+        };
+        bytes = object;
+        lines = rows;
+    }
+    if write_bytes(argv[6], bytes).is_err() {
+        raise "cannot write output";
+    }
+    for line in lines {
+        let _ = println(line);
+    }
+}

@@ -66,8 +66,11 @@ For other targets, use the cross-link and emulation checks described below.
 - Use `Load`, `LoadAt`, `Store` and `StoreAt` with an I64 address.
   F32 occupies four bytes and F64 occupies eight. A store returns the
   original value. Follow the [memory rules](memory.md#access-rules).
-- The caller supplies the floating-point environment. Tests use default
-  rounding to nearest, ties to even, gradual underflow and masked exceptions.
+- The caller supplies the floating-point environment. Generated code rounds in
+  the caller's mode and leaves it unchanged. [Random graphs](differential.md#mixed-types-traps-and-rounding)
+  cover nearest, toward zero, down and up on all three targets.
+  Other tests use rounding to nearest, ties to even. All of them assume
+  gradual underflow and masked exceptions.
   Arithmetic follows target NaN propagation rules. Loading, copying and
   storing preserve the bits of a valid input. Unused arithmetic may be
   removed, so do not depend on observing exception flags from dead results.
