@@ -15,7 +15,9 @@ use armature::ir::Node;
 use armature::ir::is_division;
 use armature::places::Places;
 use armature::places::check_rows;
-use armature::wide_div::expand_tracked as expand_divisions;
+use armature::wide_div::expand_watched as expand_divisions;
+use armature::wide_watches::WatchRows;
+use armature::wide_watches::Cursor;
 use armature::wide_div::needs_loop;
 use armature::graph::verify_graph;
 use armature::ir::Width;
@@ -382,6 +384,7 @@ fn edge(Block out, Edge e, Vec<int> lo, Vec<int> hi, Slots entry) -> Edge {
 shared class Origins {
     pub source: Vec<int>,
     pub row: Vec<int>,
+    pub watches: Option<Cursor>,
 }
 
 impl Origins {
@@ -447,6 +450,13 @@ fn expand_block_tracked(
         // belongs to the first load. An alias emits nothing.
         if let Some(keys) = origins {
             keys.finish(i - 1, out.nodes.len());
+            if let Some(cursor) = keys.watches {
+                let before = source.params.len() + i;
+                // The interior of a fused instruction has no stop boundary.
+                if before == lo.len() {
+                    cursor.resolve(before, params.len() + out.nodes.len(), lo, hi)?;
+                }
+            }
         }
         if i + source.params.len() < lo.len() {
             continue;
@@ -529,6 +539,12 @@ fn expand_block_tracked(
     }
     if let Some(keys) = origins {
         keys.finish(source.nodes.len() - 1, out.nodes.len());
+        if let Some(cursor) = keys.watches {
+            cursor.resolve(widths.len(), params.len() + out.nodes.len(), lo, hi)?;
+            if cursor.next != cursor.queries.len() {
+                raise Error::Unsupported("missing wide watch position");
+            }
+        }
     }
     let exit = match source.exit {
         Exit::Return(v) => {
@@ -571,13 +587,28 @@ fn expand_graph_tracked(
     Option<Policy> policy,
     Option<Places> places,
 ) -> Result<Graph, Error> {
+    return expand_graph_watched(g, types, policy, places, None);
+}
+
+fn expand_graph_watched(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<Policy> policy,
+    Option<Places> places,
+    Option<WatchRows> watches,
+) -> Result<Graph, Error> {
+    if let Some(trace) = watches {
+        if places.is_none() || trace.rows.len() != g.blocks.len() {
+            raise Error::Unsupported("wide watches require matching source rows");
+        }
+    }
     if let Some(map) = places {
         check_rows(g, map.rows)?;
     }
     let i = 0;
     for block in g.blocks {
         if needs_loop(block.nodes, types[i]) {
-            g = expand_divisions(g, types, places)?;
+            g = expand_divisions(g, types, places, watches)?;
             types = verify_graph(g)?;
             break;
         }
@@ -591,11 +622,22 @@ fn expand_graph_tracked(
             let index = blocks.len();
             if let Some(map) = places {
                 let row = map.rows[index];
-                let keys = new Origins(row, Vec::with_capacity(row.len()));
+                let queries: Option<Cursor> = None;
+                if let Some(trace) = watches {
+                    if trace.rows[index].len() > 0 {
+                        queries = Some(new Cursor(trace.rows[index], 0));
+                    }
+                }
+                let keys = new Origins(row, Vec::with_capacity(row.len()), queries);
                 blocks
                     .push(
                         expand_block_tracked(block, widths, policy, entry, index == 0, Some(keys))?,
                     );
+                if let Some(trace) = watches {
+                    if let Some(cursor) = queries {
+                        trace.rows[index] = cursor.queries;
+                    }
+                }
                 map.rows[index] = keys.row;
             } else {
                 blocks.push(expand_block(block, widths, policy, entry, index == 0)?);

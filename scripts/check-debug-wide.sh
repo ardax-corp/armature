@@ -21,9 +21,16 @@ for arch in "${targets[@]}"; do
     scripts/run-linux-fixture.sh "$arch" "$work/run" tests/debug_wide.c "$obj"
     if [[ $arch == x86_64 && ${CHECK_GDB:-0} == 1 ]]; then
         DEBUGINFOD_URLS= "${GDB:-gdb}" -nx -batch -ex 'break adjust' -ex run -ex bt \
+            -ex up -ex 'info locals' -ex continue -ex up -ex 'info locals' \
             "$work/run" >"$work/backtrace" 2>&1 || { cat "$work/backtrace" >&2; exit 1; }
         grep -E '^#1[[:space:]].*adjusted .*debug_wide[.]coil:4' "$work/backtrace"
         grep -E '^#2[[:space:]].*main ' "$work/backtrace"
+        # Distinct values on successive calls catch stale locations.
+        awk '$1 == "bias" && $2 == "=" {bias[++n] = $3}
+             END {exit !(n == 2 && bias[1] == 3 && bias[2] == 9)}' "$work/backtrace" || {
+            cat "$work/backtrace" >&2
+            exit 1
+        }
     fi
     echo "$arch mapped I128 division and C callback passed"
 done

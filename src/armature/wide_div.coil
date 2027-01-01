@@ -24,6 +24,8 @@ use armature::places::check_rows;
 use armature::passes::remap_node;
 use armature::ssa::Builder;
 use armature::ssa::localize;
+use armature::ssa::localize_values;
+use armature::wide_watches::WatchRows;
 
 fn as_graph(Function f) -> Graph {
     return new Graph([new Block(f.params, f.nodes, Exit::Return(f.output))], f.result);
@@ -221,11 +223,74 @@ impl DivisionPlaces {
 }
 
 fn expand_tracked(Graph g, Vec<Vec<Width>> types, Option<Places> places) -> Result<Graph, Error> {
+    return expand_watched(g, types, places, None);
+}
+
+// Record the boundary in the builder's current block, before localization
+// inserts its implicit live-ins. Only watched boundaries need a snapshot.
+fn collect(
+    Builder out,
+    Vec<(int, int)> queries,
+    int cursor,
+    Vec<int> ids,
+    Vec<int> last,
+    Vec<Vec<(int, int)>> rows,
+) -> Result<int, Error> {
+    if cursor >= queries.len() {
+        return Ok(cursor);
+    }
+    let (before, _) = queries[cursor];
+    if before > ids.len() {
+        return Ok(cursor);
+    }
+    if before < ids.len() {
+        raise Error::Unsupported("invalid or unordered division watch");
+    }
+    let blocks = out.finish(Width::Void).blocks;
+    let index = blocks.len() - 1;
+    let position = blocks[index].params.len() + blocks[index].nodes.len();
+    while rows.len() <= index {
+        rows.push(Vec::new());
+    }
+    while cursor < queries.len() {
+        let (at, value) = queries[cursor];
+        if at != before {
+            break;
+        }
+        if value < 0 || value >= before || last[value] < before || ids[value] < 0 {
+            raise Error::Unsupported("unavailable division watch");
+        }
+        rows[index].push((position, ids[value]));
+        cursor += 1;
+    }
+    return Ok(cursor);
+}
+
+fn expand_watched(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<Places> places,
+    Option<WatchRows> watches,
+) -> Result<Graph, Error> {
     if let Some(map) = places {
         check_rows(g, map.rows)?;
     }
-    let reachable = remove_unreachable_tracked(g, places);
+    // A watch refers to a particular block and value. Never silently
+    // retarget one after pruning an unreachable predecessor.
+    let pending: Vec<Vec<(int, int)>> = [];
+    let reachable = if let Some(input) = watches {
+        if input.rows.len() != g.blocks.len() {
+            raise Error::Unsupported("stale division watch rows");
+        }
+        pending = Vec::with_capacity(g.blocks.len());
+        remove_unreachable_tracked(g, None)
+    } else {
+        remove_unreachable_tracked(g, places)
+    };
     if reachable.blocks.len() != g.blocks.len() {
+        if watches.is_some() {
+            raise Error::Unsupported("division watches require reachable blocks");
+        }
         g = reachable;
         types = verify_graph(g)?;
     }
@@ -261,7 +326,11 @@ fn expand_tracked(Graph g, Vec<Vec<Width>> types, Option<Places> places) -> Resu
         let signed = false;
         let quotient = -1;
         let remainder = -1;
+        let cursor = 0;
         for node in block.nodes {
+            if let Some(input) = watches {
+                cursor = collect(out, input.rows[index], cursor, ids, last, pending)?;
+            }
             if last[ids.len()] < 0 {
                 ids.push(-1);
                 continue;
@@ -310,6 +379,12 @@ fn expand_tracked(Graph g, Vec<Vec<Width>> types, Option<Places> places) -> Resu
         if let Some(t) = trace {
             t.rows[loop_id - 1].push(t.input[index][block.nodes.len()]);
         }
+        if let Some(input) = watches {
+            cursor = collect(out, input.rows[index], cursor, ids, last, pending)?;
+            if cursor != input.rows[index].len() {
+                raise Error::Unsupported("invalid division watch position");
+            }
+        }
         out.end(remap_exit(block.exit, ids));
         total = loop_id;
         index = index + 1;
@@ -331,12 +406,22 @@ fn expand_tracked(Graph g, Vec<Vec<Width>> types, Option<Places> places) -> Resu
     }
     // Localization adds only parameters and edge arguments, neither of
     // which occupies a source position. All input blocks were reachable.
-    let result = localize(proc)?;
+    let result = if watches.is_some() {
+        while pending.len() < proc.blocks.len() {
+            pending.push(Vec::new());
+        }
+        localize_values(proc, pending)?
+    } else {
+        localize(proc)?
+    };
     if let Some(t) = trace {
         check_rows(result, t.rows)?;
         if let Some(map) = places {
             map.rows = t.rows;
         }
+    }
+    if let Some(input) = watches {
+        input.rows = pending;
     }
     return Ok(result);
 }

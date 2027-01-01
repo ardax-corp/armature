@@ -671,8 +671,8 @@ The same map can be compiled for several targets. The target must
 support the requested [I128 calling convention](calls.md#128-bit-integer-arguments).
 Windows x64 requires explicit ABI adaptation for wide arguments.
 
-The [division example](../examples/debug_wide.coil) supplies just three
-positions for a division, a call and the return. Instructions in the
+The [division example](../examples/debug_wide.coil) uses three source
+lines for a division, a call and the return expression. Instructions in the
 generated division loop point to the division. The continuation resumes
 at the call's position. If the division was inlined, its new blocks
 remain inside that inline frame. Instructions that assemble a return
@@ -681,13 +681,26 @@ load, map and store take the first load's position.
 
 Use `output.slot(block, id)` with IDs from the mapped graph, even when
 division splits that block. Compiler scratch slots are omitted.
-Explicit watch stops on graphs containing wide values require
-[manual legalization](targets.md#lowering-i128) first. Attach watches
-to the resulting scalar IDs. A source-only map needs no such step.
+
+Use `watched`, `statements` or `call_statements` with the original
+block and value IDs to inspect live scalars alongside wide operations.
+The division example passes `new Watch(0, "bias", Scalar::U64)`
+to a statement spanning just the call. Armature follows the parameter
+into the continuation block and locates its saved copy during the call.
+Argument padding and unpacking the returned pair fall outside that scope.
+
+A watch describes a scalar. To inspect a word of an I128, watch the ID
+returned by `block.push(Node::Word(pair, 1))` at a later use. A watch
+doesn't keep a value alive. Whole I128 and vector watches are unsupported.
+Choose a point with a surviving instruction or a block exit. An alias
+that emits no code and the interior of a fused operation have no separate
+breakpoint. Split statement ranges around division and calls. Remove
+unreachable blocks before mapping watches on graphs with division loops.
 
 Run `scripts/check-debug-wide.sh --cross` to link the example with its
 [C callback](../tests/debug_wide.c) on Linux x86-64, AArch64 and RV64.
-Set `CHECK_GDB=1` to verify the x86-64 backtrace at the callback.
+Set `CHECK_GDB=1` to verify the x86-64 backtrace and inspect the saved
+`bias` in the caller on two successive callbacks.
 
 ### Watch variables through inlining
 

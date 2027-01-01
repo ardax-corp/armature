@@ -1,5 +1,8 @@
 use armature::inline_debug::compile_with_pairs;
 use armature::inline_debug::watched;
+use armature::inline_debug::statements;
+use armature::inline_debug::Statement;
+use armature::dwarf::Location;
 use armature::inline_debug::Stop;
 use armature::inspect::Watch;
 use armature::dwarf::Scalar;
@@ -25,7 +28,7 @@ use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Width;
 use armature::targets::TargetSpec;
-use tests::assert;
+use tests::{assert, matches};
 
 fn source(Block b, Width result) -> Result<Mapped, string> {
     let positions: Vec<Source> = [];
@@ -197,13 +200,132 @@ test("custom mapped targets supply a pair rule for wide signatures") {
     assert!(out.rows(0).len() > 0);
 }
 
-test("a scalar watch on a wide graph cannot silently follow a stale local ID") {
+fn watch(int id, string name) -> Watch {
+    return new Watch(id, name, Scalar::I64);
+}
+
+fn position(Vec<Line> rows, int pc) -> int {
+    for row in rows {
+        if row.offset == pc {
+            return row.line;
+        }
+    }
+    return -1;
+}
+
+test("both wide parameter projections and a following scalar match the physical ABI") {
     let w = Width::I64;
     let b = Block::new([Width::I128, w]);
     let low = b.push(Node::Word(0, 0));
-    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, low, 1)));
-    let p = new Source("wide.coil", 5, 1);
-    let stop = new Stop(0, low + 1, [new Watch(1, "bias", Scalar::I64)]);
-    let input = watched(new Graph([b], w), [p, p, p], [stop])?;
-    assert!(compile_unwind(Native::SystemV64, input).is_err());
+    let high = b.push(Node::Word(0, 1));
+    let sum = b.push(Node::Apply(Binary::Add, low, 1));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, sum, high)));
+    let group: Vec<Watch> = [watch(low, "low"), watch(high, "high"), watch(1, "bias")];
+    let original = source(b, w)?;
+    let p = original.positions[0];
+    let input = watched(new Graph([b], w), p, [new Stop(0, sum, group)])?;
+
+    let plain = Block::new([w, w, w]);
+    let a = plain.push(Node::Apply(Binary::Add, 0, 2));
+    plain.exit = Exit::Return(plain.push(Node::Apply(Binary::Xor, a, 1)));
+    let physical: Vec<Watch> = [watch(0, "low"), watch(1, "high"), watch(2, "bias")];
+    let oracle = watched(new Graph([plain], w), [p[2], p[3], p[4]], [new Stop(0, a, physical)])?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let output = compile_unwind(cpu, input)?;
+        let expected = compile_unwind(cpu, oracle)?;
+        let scope = output.scopes(0)[0];
+        let vars = scope.variables;
+        let reference = expected.scopes(0)[0].variables;
+        assert!(position(output.rows(0), scope.start) == 12 && vars.len() == 3);
+        for i in 0..3 {
+            assert!(vars[i].name == reference[i].name && vars[i].location == reference[i].location);
+        }
+    }
+    assert!(input.stops[0].before == sum && input.stops[0].values[2].id == 1);
+
+    // The same numeric ID could be valid after splitting. Reject the original
+    // type mismatch before its I128 parameter becomes two scalar values.
+    let stale = input;
+    stale.stops[0].values[0].id = 0;
+    assert!(compile_unwind(Native::SystemV64, stale).is_err());
+}
+
+test("a statement covers both halves of a wide load and ends before the next operation") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let pair = b.push(Node::WideConst(19, 71));
+    let bias = b.push(Node::Word(pair, 1));
+    let loaded = b.push(Node::Load(Width::I128, 0));
+    let next = b.push(Node::Store(0, loaded));
+    let high = b.push(Node::Word(loaded, 1));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, high, bias)));
+    let stops: Vec<Statement> = [
+        new Statement(0, loaded, next, [watch(bias, "bias")]),
+        new Statement(0, next, next, [watch(bias, "bias")]),
+    ];
+    let original = source(b, w)?;
+    let input = statements(new Graph([b], w), original.positions[0], stops)?;
+    for arch in ["x86_64", "aarch64", "riscv64", "x86_64-windows"] {
+        let out = compile(TargetSpec::parse(arch)?, input)?;
+        let scopes = out.scopes(0);
+        assert!(scopes.len() == 2 && scopes[0].end == scopes[1].start);
+        for i in 0..2 {
+            assert!(position(out.rows(0), scopes[i].start) == 12 + i);
+            assert!(matches!(Location::Constant(71), scopes[i].variables[0].location));
+        }
+    }
+    assert!(input.stops[0].before == loaded && input.stops[0].until == next);
+}
+
+test("a post-division stop resolves a carried input and a projected quotient") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let x = b.push(Node::Load(Width::I128, 0));
+    let y = b.push(Node::Load(Width::I128, 1));
+    let q = b.push(Node::Apply(Binary::DivU, x, y));
+    let high = b.push(Node::Word(q, 1));
+    let result = b.push(Node::Apply(Binary::Add, high, 2));
+    b.exit = Exit::Return(result);
+    let stops: Vec<Stop> = [
+        new Stop(0, x, [watch(2, "bias")]),
+        new Stop(0, result, [watch(2, "bias"), watch(high, "high")]),
+    ];
+    let original = source(b, w)?;
+    let input = watched(new Graph([b], w), original.positions[0], stops)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let out = compile_unwind(cpu, input)?;
+        let scopes = out.scopes(0);
+        assert!(scopes.len() == 2 && scopes[0].end < scopes[1].start);
+        assert!(position(out.rows(0), scopes[0].start) == 10);
+        assert!(position(out.rows(0), scopes[1].start) == 14);
+        let vars = scopes[1].variables;
+        assert!(vars.len() == 2 && vars[0].location != vars[1].location);
+    }
+    assert!(input.stops[1].block == 0 && input.stops[1].before == result);
+}
+
+test("scalar watches after a vector map survive kernel fallback") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let x = b.push(Node::Load(Width::I32x4, 0));
+    let y = b.push(Node::Load(Width::I32x4, 1));
+    let sum = b.push(Node::Map(k, [x, y]));
+    let bits = b.push(Node::Reinterpret(Width::I128, sum));
+    let high = b.push(Node::Word(bits, 1));
+    let bias = b.push(Node::Const(w, 37));
+    let result = b.push(Node::Apply(Binary::Add, high, bias));
+    b.exit = Exit::Return(result);
+    let stop = new Stop(0, result, [watch(high, "high"), watch(bias, "bias")]);
+    let original = source(b, w)?;
+    let input = watched(new Graph([b], w), original.positions[0], [stop])?;
+    for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v"] {
+        let out = compile(TargetSpec::parse(arch)?, input)?;
+        let scope = out.scopes(0)[0];
+        assert!(position(out.rows(0), scope.start) == 16);
+        assert!(scope.variables[0].name == "high");
+        assert!(matches!(Location::Constant(37), scope.variables[1].location));
+        assert!(out.stack_slots().len() == 0);
+    }
 }

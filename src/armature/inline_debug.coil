@@ -32,7 +32,8 @@ use armature::inspect_target::Profile;
 use armature::inspect::checked_types;
 use armature::inspect::graph_profile;
 use armature::wide::has_wide;
-use armature::wide::expand_graph_tracked;
+use armature::wide::expand_graph_watched;
+use armature::wide_watches::WatchRows;
 use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::inspect_target::pair_rule;
@@ -788,6 +789,90 @@ fn wide_slots(Graph g, Graph lowered, Vec<Vec<int>> rows, Vec<StackSlot> slots) 
     return result;
 }
 
+fn wide_queries(Mapped source) -> WatchRows {
+    let rows: Vec<Vec<(int, int)>> = Vec::with_capacity(source.graph.blocks.len());
+    for _ in source.graph.blocks {
+        rows.push(Vec::new());
+    }
+    for stop in source.stops {
+        for value in stop.values {
+            rows[stop.block].push((stop.before, value.id));
+        }
+    }
+    return new WatchRows(rows);
+}
+
+// A source statement covers all the words generated for its operations.
+// A retained call is special: the save/restore trace describes just the
+// physical call, excluding any ABI argument padding and result projections.
+fn wide_stops(
+    Mapped source,
+    Graph g,
+    Vec<Vec<int>> origins,
+    WatchRows watches,
+) -> Result<Vec<Statement>, string> {
+    let result: Vec<Statement> = Vec::with_capacity(source.stops.len());
+    for i in 0..watches.rows.len() {
+        let row = watches.rows[i];
+        let j = 0;
+        while j < row.len() {
+            if result.len() >= source.stops.len() {
+                raise "extra wide watch";
+            }
+            let stop = source.stops[result.len()];
+            let (before, _) = row[j];
+            let group: Vec<Watch> = Vec::with_capacity(stop.values.len());
+            for v in stop.values {
+                if j >= row.len() {
+                    raise "incomplete wide watch group";
+                }
+                let (position, id) = row[j];
+                if position != before {
+                    raise "split wide watch group";
+                }
+                group.push(new Watch(id, v.name, v.kind));
+                j += 1;
+            }
+            let until = before;
+            let original = source.graph.blocks[stop.block];
+            let params = g.blocks[i].params.len();
+            let start = before - params;
+            let keys = origins[i];
+            if stop.until == stop.before {
+                let expected = (stop.block << 32) | (stop.before - original.params.len());
+                if start < 0 || start >= keys.len() || keys[start] != expected {
+                    raise "wide watch point has no surviving instruction";
+                }
+            } else {
+                let end = start;
+                let limit = (stop.block << 32) | (stop.until - original.params.len());
+                while end < keys.len() - 1 && keys[end] < limit {
+                    end += 1;
+                }
+                if end == start {
+                    raise "wide statement has no surviving instructions";
+                }
+                until = params + end;
+                if call_inputs(original.nodes[stop.before - original.params.len()]).is_some() {
+                    while before < until &&
+                          call_inputs(g.blocks[i].nodes[before - params]).is_none() {
+                        before += 1;
+                    }
+                    if before == until {
+                        raise "missing lowered call for wide statement";
+                    }
+                    until = before + 1;
+                }
+            }
+            result.push(new Statement(i, before, until, group));
+        }
+    }
+    if result.len() != source.stops.len() {
+        raise "missing wide watch";
+    }
+    return Ok(result);
+}
+
 fn compile_classified(
     Profile target,
     Mapped source,
@@ -802,15 +887,17 @@ fn compile_classified(
             continue;
         }
         check_layout(source)?;
+        let watches: Option<WatchRows> = None;
         if source.stops.len() > 0 {
-            raise "attach watch stops after wide legalization";
+            validate_stops(source.graph, source.stops, original, true)?;
+            watches = Some(wide_queries(source));
         }
         let abi: Option<Policy> = None;
         if let Some(rule) = pairs {
             abi = Some(new Policy(target.scalar.abi, rule));
         }
         let places = new Places(source_tokens(source));
-        let g = match expand_graph_tracked(source.graph, original, abi, Some(places)) {
+        let g = match expand_graph_watched(source.graph, original, abi, Some(places), watches) {
             Ok(lowered) => lowered,
             Err(Error::Unsupported(reason)) => {
                 raise reason;
@@ -822,7 +909,11 @@ fn compile_classified(
         let rows = places.rows;
         let positions = source_rows(source, rows)?;
         let spans = wide_spans(source.spans, rows, source.graph.blocks.len());
-        let mapped = new Mapped(g, positions, spans, []);
+        let stops = match watches {
+            Some(trace) => wide_stops(source, g, rows, trace)?,
+            None => Vec::new(),
+        };
+        let mapped = new Mapped(g, positions, spans, stops);
         return compile_physical(
             target,
             mapped,

@@ -1,0 +1,37 @@
+use armature::ir::Error;
+
+// Sparse observations, in source order. Every pair names a position
+// before an instruction and a live scalar value, including parameters.
+shared class WatchRows {
+    pub rows: Vec<Vec<(int, int)>>,
+}
+
+// Resolve each query directly against the word map used by the emitter.
+// Do not extend live ranges or retain a copy of that map for later use.
+shared class Cursor {
+    pub queries: Vec<(int, int)>,
+    pub next: int,
+}
+
+impl Cursor {
+    pub fn resolve(int before, int position, Vec<int> lo, Vec<int> hi) -> Result<unit, Error> {
+        while self.next < self.queries.len() {
+            let (at, id) = self.queries[self.next];
+            if at > before {
+                break;
+            }
+            if at != before ||
+               id < 0 ||
+               id >= before ||
+               id >= lo.len() ||
+               hi[id] >= 0 ||
+               lo[id] < 0 ||
+               lo[id] >= position {
+                raise Error::Unsupported("unavailable scalar watch during wide legalization");
+            }
+            self.queries[self.next] = (position, lo[id]);
+            self.next += 1;
+        }
+        return Ok(());
+    }
+}

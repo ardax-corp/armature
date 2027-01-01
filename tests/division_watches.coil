@@ -1,0 +1,83 @@
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::Places;
+use armature::wide_div::expand;
+use armature::wide_div::expand_watched;
+use armature::wide_watches::WatchRows;
+use tests::assert;
+
+test("division watches use the continuation live-ins and preserve duplicate observations") {
+    let w = Width::I128;
+    let b = Block::new([w, w, Width::I64]);
+    let quotient = b.push(Node::Apply(Binary::DivU, 0, 1));
+    let low = b.push(Node::Word(quotient, 0));
+    let sum = b.push(Node::Apply(Binary::Add, low, 2));
+    b.exit = Exit::Return(sum);
+    let g = new Graph([b], Width::I64);
+    let types = verify_graph(g)?;
+    let watches = new WatchRows(
+        [[(quotient, 2), (low, 2), (sum, 2), (sum, low), (sum, low), (sum + 1, sum)]],
+    );
+    let places = new Places([[10, 11, 12, 13]]);
+    let out = expand_watched(g, types, Some(places), Some(watches))?;
+    let plain = expand(g, types)?;
+    assert!(out.blocks.len() == 3 && watches.rows.len() == 3);
+    for i in 0..3 {
+        assert!(plain.blocks[i].params == out.blocks[i].params);
+        assert!(plain.blocks[i].nodes == out.blocks[i].nodes);
+    }
+    let expected: Vec<Vec<(int, int)>> = [[(3, 2)], [], [(3, 2), (4, 2), (4, 3), (4, 3), (5, 4)]];
+    assert!(watches.rows == expected);
+    let row: Vec<int> = [11, 12, 13];
+    assert!(places.rows[2] == row);
+}
+
+test("literal specialization and shared remainder shift later boundaries without a places table") {
+    let w = Width::I128;
+    let b = Block::new([w, Width::I64]);
+    let divisor = b.push(Node::WideConst(8, 0));
+    let q = b.push(Node::Apply(Binary::DivU, 0, divisor));
+    let r = b.push(Node::Apply(Binary::RemU, 0, divisor));
+    let total = b.push(Node::Apply(Binary::Add, q, r));
+    let low = b.push(Node::Word(total, 0));
+    let sum = b.push(Node::Apply(Binary::Add, low, 1));
+    b.exit = Exit::Return(sum);
+    let g = new Graph([b], Width::I64);
+    let watches = new WatchRows([[(q, 1), (sum, low), (sum + 1, sum)]]);
+    let out = expand_watched(g, verify_graph(g)?, None, Some(watches))?;
+    let end = out.blocks[0].params.len() + out.blocks[0].nodes.len();
+    let expected: Vec<Vec<(int, int)>> = [[(q, 1), (end - 1, end - 2), (end, end - 1)]];
+    assert!(end > sum + 1 && watches.rows == expected);
+}
+
+test("division watches reject stale or unavailable values without creating extra uses") {
+    let b = Block::new([Width::I64, Width::I64]);
+    let dead = b.push(Node::Const(Width::I64, 1));
+    let result = b.push(Node::Apply(Binary::Add, 0, 1));
+    b.exit = Exit::Return(result);
+    let g = new Graph([b], Width::I64);
+    let types = verify_graph(g)?;
+    let cases: Vec<Vec<(int, int)>> = [
+        [(result, dead)],
+        [(result, result)],
+        [(result, -1)],
+        [(result + 1, 0)],
+        [(result + 2, result)],
+        [(1, 0)],
+        [(result, 0), (dead, 0)],
+    ];
+    for row in cases {
+        let watches = new WatchRows([row]);
+        assert!(expand_watched(g, types, None, Some(watches)).is_err());
+        assert!(watches.rows.len() == 1 && watches.rows[0] == row);
+    }
+    assert!(expand_watched(g, types, None, Some(new WatchRows([]))).is_err());
+    g.blocks.push(b);
+    let watches = new WatchRows([[], [(result, 0)]]);
+    assert!(expand_watched(g, verify_graph(g)?, None, Some(watches)).is_err());
+}

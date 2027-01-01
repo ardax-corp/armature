@@ -2,16 +2,21 @@
 // adjusted(bias, x, y):
 //   quotient = x / y
 //   result = adjust(bias, quotient)
-//   return result
+//   return result + widen(bias)
 use armature::builtins::linux_target;
+use armature::dwarf::Scalar;
 use armature::elf::Module;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::call_statements;
 use armature::inline_debug::compile_unwind;
-use armature::inline_debug::mapped;
+use armature::inspect::Watch;
 use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
 use armature::ir::Node;
 use armature::ir::Width;
 use env::args;
@@ -28,12 +33,17 @@ fn main() {
     let b = Block::new([Width::I64, wide, wide]);
     let q = b.push(Node::Apply(Binary::DivU, 1, 2));
     let result = b.push(Node::Direct("adjust", [0, q], wide));
-    b.exit = Exit::Return(result);
+    let addend = b.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), 0));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, result, addend)));
     let positions: Vec<Source> = [];
-    for line in [3, 4, 5] {
+    for line in [3, 4, 5, 5, 5] {
         positions.push(new Source("examples/debug_wide.coil", line, 6));
     }
-    let input = mapped(new Graph([b], wide), positions)?;
+    // The scalar bias stays live through the callback. Use the original
+    // call and input IDs even though division will split this block.
+    let bias = new Watch(0, "bias", Scalar::U64);
+    let call = new Statement(0, result, result + 1, [bias]);
+    let input = call_statements(new Graph([b], wide), positions, [call])?;
     let frame = compile_unwind(cpu, input)?;
     let m = Module::unwind(cpu);
     let id = match m.define_framed("adjusted", frame.body) {
@@ -42,7 +52,7 @@ fn main() {
             raise "cannot define adjusted";
         },
     };
-    let bytes = m.finish_debug(frame.rows(id))?;
+    let bytes = m.finish_debug_locals(frame.rows(id), frame.scopes(id))?;
     if write_all(stdout(), bytes).is_err() {
         raise "write failed";
     }
