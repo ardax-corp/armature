@@ -812,7 +812,7 @@ Build `fields` as a `Vec<Field>` with `new Field("value", Scalar::I64, 0)`
 and `new Field("next", Scalar::Type(0), 8)`. Each `Scalar::Type(i)` refers
 to the zero-based entry in this compilation unit. Forward references
 let the list refer to itself. By-value containment must be acyclic. A cycle through pointers
-and arrays needs a named record or tagged type along the way.
+and arrays needs a named record, union or tagged type along the way.
 
 Supply the target ABI's size and byte offsets when cross-compiling.
 Records have positive size. List fields in byte order with unique names,
@@ -848,8 +848,8 @@ length is known only at runtime.
 The [debugger example](../examples/debug_types.coil) describes the C
 field `int cells[2][3]` inside a 56-byte `Grid`. The first eight bytes
 hold an I64 identifier. Two 12-byte rows follow, then eight bytes
-of smaller fields. The final 16 bytes hold two directions, four
-bytes of padding and a status code.
+of smaller fields. The final 16 bytes hold two directions, a four-byte
+union and a status code.
 
 | Index | Entry | Meaning |
 | --- | --- | --- |
@@ -861,6 +861,7 @@ bytes of padding and a status code.
 | 9 | `Type::Array(Scalar::Type(10), 2)` | Pair of directions at offset 40 |
 | 10 | `Direction` | [Signed 16-bit enum](#inspect-integer-enums) |
 | 11 | `Status` | Unsigned 64-bit enum at offset 48 |
+| 13 | `Sample` | [Untagged union](#inspect-untagged-unions) at offset 44 |
 
 Run `scripts/check-debug-types.sh --cross` to verify ELF and Mach-O
 objects and exercise GDB on x86-64 Linux. At the first breakpoint in
@@ -930,6 +931,46 @@ NUL and be unique within the enum. Several names can share a value.
 Constants must fit the base, even in [location lists](#track-a-moving-value).
 Values without a matching name remain valid. For cases that contain
 different payload fields, use [tagged variants](#inspect-tagged-variants).
+
+## Inspect untagged unions
+
+Use `Type::Union(name, size, fields)` when several views share the
+same storage and the debugger should expose all of them. For a stored
+discriminant that selects one view, use [tagged variants](#inspect-tagged-variants).
+
+In the [Grid example](../examples/debug_types.coil), entry 13 in
+`DebugInfo.types` describes the C union `Sample`. Import `Type`, `Field`
+and `Scalar` from `armature::dwarf`.
+
+```coil excerpt
+Type::Union(
+    "Sample",
+    4,
+    [
+        new Field("value", Scalar::F32, 0),
+        new Field("bits", Scalar::U32, 0),
+        new Field("low", Scalar::U16, 0),
+    ],
+)
+```
+
+Add `new Field("sample", Scalar::Type(13), 44)` to the enclosing
+record. The record gives the byte offset of the entire union. Every
+member starts at zero within that union. Supply the target size including
+padding so arrays use the correct stride. The size must be positive
+and cover every member. Give the union and each field a nonempty name
+without NUL bytes. Supply at least one field and keep field names unique.
+Pointer recursion is allowed. Every by-value path must be acyclic.
+
+Use a memory location for the union throughout its live range. For a
+pointer in a register, describe the pointer with `Type::Pointer` and
+dereference it in the debugger. Run `scripts/check-debug-types.sh --cross`
+for ELF and Mach-O verification and an x86-64 Linux GDB session. At
+the first stop, `p grid->sample.value` gives 3.125 and
+`p/x grid->sample.bits` gives 0x40480000. At the second stop the bits
+are 0x3f80002a and the first two bytes read as 42 on this little-endian
+target. The [Linux JIT example](../examples/jit_debug.coil) also shows
+a union containing a fixed array.
 
 ## Inspect tagged variants
 

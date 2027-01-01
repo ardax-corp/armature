@@ -403,7 +403,8 @@ For [inline arguments](modules.md#show-arguments-in-inline-frames),
 set `info.inline_parameters` using indices into `info.sites`. The
 indices stay fixed when the loader binds the code to a new address.
 Use `info.types` for [pointers and records](modules.md#inspect-pointers-and-records),
-[fixed arrays](modules.md#inspect-fixed-arrays) and [tagged variants](modules.md#inspect-tagged-variants). Type indices
+[fixed arrays](modules.md#inspect-fixed-arrays), [untagged unions](modules.md#inspect-untagged-unions)
+and [tagged variants](modules.md#inspect-tagged-variants). Type indices
 are local to this descriptor and stay the same when the image moves.
 
 For each physical function with a separate source name or private
@@ -459,8 +460,13 @@ Close the handle to unregister the debug image. Invalid scopes return
 
 In the [example](../examples/jit_debug.coil), a breakpoint at the first
 instruction of the local function shows the incoming argument, a constant
-and the saved return address. Their scope ends after the first instruction
-because the allocator may then reuse the argument register. Use
+and the saved return address. The second argument points to the live
+`armature_test_last` word. The example uses `load_debug_info` to show
+that memory as a union named `Last` with two fields at offset zero.
+In GDB use `ptype recent` to inspect its layout and `p recent.value`
+or `p recent.words` to see the same bytes as a signed 64-bit integer
+or two unsigned 32-bit words. The scope ends after the first instruction
+because the allocator may then reuse the argument registers. Use
 `info locals` in GDB and `stepi` to check the change. Run
 `scripts/check-jit-debug.sh` to exercise both mappings and their lifetimes.
 

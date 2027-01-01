@@ -86,3 +86,24 @@ test("128-bit fields require all sixteen bytes within the record") {
         assert!(encode(Scalar::Type(0), mem, [record]).is_ok() == (size == 24));
     }
 }
+
+test("a DWARF union requires memory even when it fits a single register") {
+    let bits = Type::Union(
+        "Bits",
+        8,
+        [new Field("raw", Scalar::U64, 0), new Field("real", Scalar::F64, 0)],
+    );
+    let kind = Scalar::Type(0);
+    let types: Vec<Type> = [bits, Type::Pointer(kind)];
+    let mem = Location::Relative(7, 16);
+    let reg = Location::Register(5);
+    assert!(encode(kind, mem, types).is_ok());
+    assert!(encode(Scalar::Type(1), reg, types).is_ok());
+    for invalid in [reg, Location::Constant(0), Location::Words([reg, reg])] {
+        assert!(encode(kind, invalid, types).is_err());
+        let ranges = Location::Ranges(
+            [new LocationRange(0, 4, mem), new LocationRange(4, 8, invalid)],
+        );
+        assert!(encode(kind, ranges, types).is_err());
+    }
+}

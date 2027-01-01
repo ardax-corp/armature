@@ -1,7 +1,9 @@
 // Run under GDB with scripts/check-jit-debug.sh. Only the outer function
 // is callable through Loaded, but both functions should have symbols.
 use armature::builtins::Native;
-use armature::dwarf::InlineSite;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Type;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
@@ -18,6 +20,7 @@ use armature::jit::LoadError;
 use armature::jit::Loaded;
 use armature::jit::host;
 use armature::jit::page_size;
+use armature::jit_debug::load_debug_info;
 use armature::jit_debug::load_debug_with_data;
 use collections::map::HashMap;
 use io::sync::println;
@@ -27,16 +30,16 @@ extern "jit_debug_host" {
     fn jit_test_checkpoint() -> int;
 }
 
-fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>, Vec<Scope>), Error> {
+fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
     let m = Module::unwind(cpu);
     let w = Width::I64;
     let outer = Function::new([w], w);
     let last = outer.push(Node::Address("armature_test_last"));
     let _ = outer.push(Node::Store(last, 0));
-    let value = outer.push(Node::Direct("armature_test_local", [0], w));
+    let value = outer.push(Node::Direct("armature_test_local", [0, last], w));
     outer.output = outer.push(Node::Apply(Binary::Add, value, 0));
     let entry_id = m.function("armature_test_entry", outer)?;
-    let inner = Function::new([w], w);
+    let inner = Function::new([w, w], w);
     let constant = inner.push(Node::Address("armature_test_one"));
     let one = inner.push(Node::Load(w, constant));
     inner.output = inner.push(Node::Apply(Binary::Add, 0, one));
@@ -57,22 +60,31 @@ fn build(Native cpu, int page) -> Result<(Plan, int, Vec<Line>, Vec<Scope>), Err
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
     // Point each entry at the statement that builds that function.
     let path = "examples/jit_debug.coil";
-    let rows: Vec<Line> = [new Line(entry_id, 0, path, 33, 5), new Line(local_id, 0, path, 39, 5)];
-    // At entry the argument and return address still occupy the ABI
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 36, 5), new Line(local_id, 0, path, 42, 5)];
+    // At entry the arguments and return address still occupy the ABI
     // locations. Restrict the description to the entry PC, before any
     // generated prologue can change them. These are DWARF register IDs.
-    let (step, input, saved) = match cpu {
-        Native::SystemV64 => (1, 5, Location::Relative(7, 0)), // RDI, [RSP]
-        Native::Aapcs64 => (4, 0, Location::Register(30)), // X0, LR
-        Native::Lp64d => (4, 10, Location::Register(1)), // A0, RA
+    let (step, input, address, saved) = match cpu {
+        Native::SystemV64 => (1, 5, 4, Location::Relative(7, 0)), // RDI, RSI, [RSP]
+        Native::Aapcs64 => (4, 0, 1, Location::Register(30)), // X0, X1, LR
+        Native::Lp64d => (4, 10, 11, Location::Register(1)), // A0, A1, RA
     };
+    let info = DebugInfo::new(rows);
+    // The second argument points to armature_test_last in this mapping.
+    // Both fields describe the same eight bytes of live storage.
+    let fields: Vec<Field> = [
+        new Field("value", Scalar::I64, 0),
+        new Field("words", Scalar::Type(1), 0),
+    ];
+    info.types = [Type::Union("Last", 8, fields), Type::Array(Scalar::U32, 2)];
     let locals: Vec<Variable> = [
+        new Variable("recent", Scalar::Type(0), Location::Relative(address, 0)),
         new Variable("incoming", Scalar::I64, Location::Register(input)),
         new Variable("saved_pc", Scalar::U64, saved),
         new Variable("offset_value", Scalar::I32, Location::Constant(-17)),
     ];
-    let scopes: Vec<Scope> = [new Scope(local_id, 0, step, locals)];
-    return Ok((plan, distance, rows, scopes));
+    info.scopes = [new Scope(local_id, 0, step, locals)];
+    return Ok((plan, distance, info));
 }
 
 // Keep both data addresses borrowed until the native checkpoint returns.
@@ -115,7 +127,7 @@ fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
 }
 
 fn main() {
-    let (plan, distance, rows, scopes) = match build(host()?, page_size()?) {
+    let (plan, distance, info) = match build(host()?, page_size()?) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);
@@ -124,8 +136,7 @@ fn main() {
     let imports: HashMap<string, int> = HashMap::new();
     let names: Vec<string> = ["armature_test_entry"];
     let data: Vec<string> = ["armature_test_one", "armature_test_last"];
-    let sites: Vec<InlineSite> = Vec::new();
-    let a = load_debug_with_data(plan, imports, names, data, Some((rows, scopes, sites)))?;
+    let a = load_debug_info(plan, imports, names, data, info)?;
     let b = load_debug_with_data(plan, imports, names, data, None)?;
     check(a, distance, 6)?;
     check(a, distance, 42)?;

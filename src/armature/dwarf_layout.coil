@@ -77,6 +77,8 @@ enum Type {
     Array(Scalar, int),
     // Source name, integer storage type and constants in declaration order.
     Enumeration(string, Scalar, Vec<Enumerator>),
+    // All members begin at offset zero. No tag selects an active field.
+    Union(string, int, Vec<Field>),
 }
 
 fn check_id(int id, int count) -> Result<(), string> {
@@ -131,6 +133,12 @@ fn resolve(Vec<Type> types) -> Result<Vec<(int, int)>, string> {
     let layouts: Vec<(int, int)> = Vec::with_capacity(types.len());
     for i in 0..types.len() {
         match types[i] {
+            Type::Union(_, size, _) => {
+                if size <= 0 {
+                    raise "invalid DWARF union size";
+                }
+                layouts.push((size, i));
+            },
             Type::Record(_, size, _) => {
                 if size <= 0 {
                     raise "invalid DWARF record name or size";
@@ -199,6 +207,9 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
         match types[id] {
             Type::Pointer(_) => {
                 return Ok((array_size(8, count)?, -1));
+            },
+            Type::Union(_, size, _) => {
+                return Ok((array_size(size, count)?, id));
             },
             Type::Record(_, size, _) => {
                 return Ok((array_size(size, count)?, id));
@@ -324,6 +335,7 @@ fn check_tagged(
 fn validate(Vec<Type> types) -> Result<(), string> {
     let layouts = resolve(types)?;
     let next: Vec<int> = Vec::with_capacity(types.len());
+    let branches: Vec<(int, int)> = Vec::new();
     let names: HashMap<string, int> = HashMap::new();
     for i in 0..types.len() {
         match types[i] {
@@ -345,6 +357,34 @@ fn validate(Vec<Type> types) -> Result<(), string> {
                 }
                 next.push(-1);
             },
+            Type::Union(name, size, fields) => {
+                if name == "" || name.contains("\0") || fields.len() == 0 {
+                    raise "invalid DWARF union name or empty field list";
+                }
+                let child = -1;
+                for field in fields {
+                    let key = field.name;
+                    if key == "" || key.contains("\0") || names.get_or(key, -1) == i {
+                        raise "invalid or duplicate DWARF field name";
+                    }
+                    let _ = names.insert(key, i);
+                    let (width, record) = lookup(field.kind, layouts)?;
+                    if field.offset != 0 || width > size {
+                        raise "invalid DWARF union member offset or size";
+                    }
+                    // Only full-size members can form by-value cycles.
+                    // Keep one edge inline and chain any additional edges.
+                    if width == size && record >= 0 {
+                        if child < 0 {
+                            child = record;
+                        } else {
+                            branches.push((record, child));
+                            child = types.len() + branches.len() - 1;
+                        }
+                    }
+                }
+                next.push(child);
+            },
             Type::Record(name, size, fields) => {
                 if name == "" || name.contains("\0") {
                     raise "invalid DWARF record name or size";
@@ -363,6 +403,10 @@ fn validate(Vec<Type> types) -> Result<(), string> {
         }
     }
 
+    if branches.len() > 0 {
+        return check_branches(next, branches);
+    }
+
     // Replace visited edges with a traversal marker. Reaching an older
     // traversal is safe. Reaching the current one means a cycle.
     for start in 0..next.len() {
@@ -375,6 +419,43 @@ fn validate(Vec<Type> types) -> Result<(), string> {
         }
         if next[id] == mark {
             raise "cyclic DWARF by-value record";
+        }
+    }
+    return Ok(());
+}
+
+// A union can contain several full-size aggregates. Visit every outgoing
+// edge before marking the parent complete. Keep the traversal iterative
+// even for very deep chains of records, arrays and unions.
+fn check_branches(Vec<int> next, Vec<(int, int)> branches) -> Result<(), string> {
+    let pending: Vec<(int, int)> = Vec::new();
+    for start in 0..next.len() {
+        if next[start] < 0 {
+            continue;
+        }
+        pending.push((start, next[start]));
+        next[start] = -2; // Active until the last child completes.
+        while let Some(work) = pending.pop() {
+            let (id, edge) = work;
+            if edge == -1 {
+                next[id] = -1;
+                continue;
+            }
+            let child = edge;
+            if edge >= next.len() {
+                let (target, rest) = branches[edge - next.len()];
+                pending.push((id, rest));
+                child = target;
+            } else {
+                pending.push((id, -1));
+            }
+            if next[child] == -2 {
+                raise "cyclic DWARF by-value record";
+            }
+            if next[child] >= 0 {
+                pending.push((child, next[child]));
+                next[child] = -2;
+            }
         }
     }
     return Ok(());

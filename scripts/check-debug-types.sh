@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check recursive types, tagged objects and nested fixed arrays of scalars and enums.
+# Check recursive types, unions, tagged objects and fixed arrays of scalars and enums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -20,13 +20,14 @@ for arch in "${targets[@]}"; do
     "$dwarf" --debug-info "$work/$arch.o" >"$work/$arch.meta"
     grep -q DW_TAG_pointer_type "$work/$arch.meta"
     grep -q DW_TAG_structure_type "$work/$arch.meta"
-    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 14 ]]
+    [[ $(grep -cw DW_TAG_union_type "$work/$arch.meta") == 1 ]]
+    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 18 ]]
     [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 4 ]]
     [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 4 ]]
     [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 4 ]]
     [[ $(grep -cw DW_TAG_enumeration_type "$work/$arch.meta") == 3 ]]
     [[ $(grep -cw DW_TAG_enumerator "$work/$arch.meta") == 6 ]]
-    for type in i8 u8 i16 u16 Direction Status Reverse Forward Ready Unknown Operation Debit Credit; do
+    for type in i8 u8 i16 u16 Direction Status Reverse Forward Ready Unknown Operation Debit Credit Sample sample bits low; do
         grep -Eq "DW_AT_name[[:space:]]+\(\"$type\"\)" "$work/$arch.meta"
     done
     for count in 2 3; do
@@ -42,21 +43,23 @@ done
 cc -O0 -g0 -x c - -x none "$work/x86_64.o" -o "$work/run" <<'C'
 struct Node { long value; struct Node *next; };
 struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
+union Sample { float value; unsigned bits; unsigned short low; };
 struct Grid {
     long id; int cells[2][3];
     signed char delta; unsigned char level;
     short bias; unsigned short limit; unsigned char flags[2];
-    short directions[2]; unsigned long status;
+    short directions[2]; union Sample sample; unsigned long status;
 };
 extern struct Node *identity(struct Node *, struct Choice *, struct Grid *);
 int main(void) {
     struct Node tail = {42, 0}, head = {-7, &tail};
     struct Choice choice = {.tag = 1, .debit = -11};
     struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}},
-                        -128, 255, -32768, 65535, {128, 254}, {-32768, 1}, ~0UL};
+                        -128, 255, -32768, 65535, {128, 254}, {-32768, 1}, {.value = 3.125f}, ~0UL};
     if (identity(&head, &choice, &grid) != &head) return 1;
     choice.tag = 2;
     choice.credit = 31;
+    grid.sample.bits = 0x3f80002a;
     return identity(&head, &choice, &grid) != &head;
 }
 C
@@ -81,6 +84,8 @@ output grid->directions[1]
 printf " "
 output grid->status
 printf "\n"
+printf "union sizes %d %d\n", (int)sizeof(grid->sample), (int)sizeof(grid->sample.low)
+printf "union value %.3f, bits %x\n", grid->sample.value, grid->sample.bits
 printf "first tag "
 output choice->tag
 printf "\n"
@@ -88,6 +93,7 @@ printf "first choice "
 output *choice
 printf "\n"
 continue
+printf "union bits %x, low %d\n", grid->sample.bits, (int)grid->sample.low
 printf "second tag "
 output choice->tag
 printf "\n"
@@ -106,6 +112,9 @@ GDB
     grep -Fxq "narrow values -128 255 -32768 65535 flags 128 254" "$work/log" &&
     grep -Fxq "enum sizes 2 8" "$work/log" &&
     grep -Fxq "enum names Reverse Forward Unknown" "$work/log" &&
+    grep -Fxq "union sizes 4 2" "$work/log" &&
+    grep -Fxq "union value 3.125, bits 40480000" "$work/log" &&
+    grep -Fxq "union bits 3f80002a, low 42" "$work/log" &&
     grep -Fxq "first tag Debit" "$work/log" &&
     grep -Fxq "second tag Credit" "$work/log" &&
     awk '/^first choice / && /debit = -11/ && !/credit/ { first = 1 }
@@ -118,3 +127,4 @@ echo "GDB displayed only the active payload after the discriminant changed"
 echo "GDB sized and indexed both rows of a fixed array inside a record"
 echo "GDB distinguished signed and unsigned byte and halfword fields"
 echo "GDB displayed signed and unsigned enumerators through array and record fields"
+echo "GDB read float, integer and halfword views of the same union storage"

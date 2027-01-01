@@ -678,6 +678,18 @@ impl TypeRefs {
                     uleb(info, count);
                     info.emit(0);
                 },
+                Type::Union(name, size, fields) => {
+                    info.emit(39);
+                    text(info, name);
+                    uleb(info, size);
+                    for field in fields {
+                        // Union members have no DW_AT_data_member_location.
+                        info.emit(40);
+                        text(info, field.name);
+                        self.reference(info, field.kind, current);
+                    }
+                    info.emit(0);
+                },
                 Type::Record(name, size, fields) => {
                     info.emit(18);
                     text(info, name);
@@ -753,6 +765,11 @@ fn local_types(
                     for field in item.fields {
                         refs[type_index(field.kind)] = 1;
                     }
+                }
+            },
+            Type::Union(_, _, fields) => {
+                for field in fields {
+                    refs[type_index(field.kind)] = 1;
                 }
             },
             Type::Record(_, _, fields) => {
@@ -1440,6 +1457,7 @@ fn write_info(
             }
         }
     }
+    let unions = false;
     let enums = false;
     let arrays = false;
     let tagged = false;
@@ -1450,9 +1468,22 @@ fn write_info(
             tagged = true;
         } else if let Type::Enumeration(_, _, _) = item {
             enums = true;
+        } else if let Type::Union(_, _, _) = item {
+            unions = true;
         }
-        if arrays && tagged && enums {
+        if arrays && tagged && enums && unions {
             break;
+        }
+    }
+    if unions {
+        let _ = abbrev.pop();
+        // DW_TAG_union_type (name, byte size) and member (name, type).
+        let union_type: Vec<byte> = [39, 0x17, 1, 3, 8, 0x0b, 0x0f, 0, 0];
+        let member: Vec<byte> = [40, 0x0d, 0, 3, 8, 0x49, 0x13, 0, 0, 0];
+        for entry in [union_type, member] {
+            for b in entry {
+                abbrev.push(b);
+            }
         }
     }
     if enums {

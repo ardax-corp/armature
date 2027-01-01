@@ -39,6 +39,13 @@ echo END locals\n
 if incoming != 42 || offset_value != -17 || saved_pc <= $a || saved_pc >= $local_a
     quit 1
 end
+if sizeof(recent) != 8 || (unsigned long)&recent != $last_a
+    quit 1
+end
+if recent.value != incoming || recent.words[0] != 42 || recent.words[1] != 0
+    quit 1
+end
+ptype recent
 stepi
 echo BEGIN past entry\n
 info locals
@@ -93,7 +100,8 @@ log = Path(sys.argv[1]).read_text()
 entry = re.findall(r"BEGIN locals\n(.*?)END locals\n", log, re.S)
 past = re.findall(r"BEGIN past entry\n(.*?)END past entry\n", log, re.S)
 assert len(entry) == len(past) == 1, log
-for name in ("incoming", "saved_pc", "offset_value"):
+assert "type = union Last {" in log, log
+for name in ("incoming", "saved_pc", "offset_value", "recent"):
     assert name + " = " in entry[0] and name + " = " not in past[0], log
 groups = re.findall(r"BEGIN symbols\n(.*?)END symbols\n", log, re.S)
 assert len(groups) == 3 and "exited normally" in log, log
