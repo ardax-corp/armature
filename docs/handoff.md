@@ -2048,6 +2048,14 @@ a pair or void. Add `ARM_FEATURE_PAIRS` for pair results and also
 [The pair cleanup fixture](../tests/pair_cleanup.cpp) exercises both
 return fields across an explicit release and checks the unwind path.
 
+`scripts/check-typed-owners.sh --cross` checks these rules on random
+programs with owned, borrowed and conditional handles, views, managed
+pairs, nested fallible functions, loops and failing checks. The
+[host](../tests/typed_owners.cpp) makes each of its calls fail in turn. It
+compares every acquisition and release with an interpreter of the same
+program and counts the handles left at the end. Set
+`ARMATURE_OWNER_SEEDS` to run more programs.
+
 A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
 to the system unwinder. This feature alone does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those

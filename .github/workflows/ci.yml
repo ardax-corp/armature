@@ -142,6 +142,7 @@ jobs:
           scripts/check-graph-runtime.sh indexed_access --cross
           scripts/check-graph-runtime.sh vector_compare --cross
           scripts/check-graph-runtime.sh vector_search --cross
+          scripts/check-graph-runtime.sh vector_counted --cross
           scripts/check-graph-runtime.sh select --cross
           scripts/check-graph-runtime.sh overflow --cross
           scripts/check-graph-runtime.sh leaf_pressure --cross

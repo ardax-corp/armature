@@ -292,7 +292,9 @@ fn check_update(
 fn checked_pass(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
     let before = g.blocks;
     let result = g.result;
-    let next = pass(g);
+    // A pass may rewrite its argument. Keep the caller's graph as it was.
+    let input = g;
+    let next = pass(input);
     check_update(before, result, next, Vec::new())?;
     return Ok(next);
 }

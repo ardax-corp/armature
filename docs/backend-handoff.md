@@ -95,7 +95,7 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, vectors by value, structs returned through a buffer, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
 
 The [limit checks](differential.md#representable-limits) cover branch reach
 and frame sizes just inside and outside each encodable range, with the
@@ -103,8 +103,6 @@ source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Add by-value vector signatures and structs returned through a buffer to
-  random graphs, or record why the dedicated tests are enough.
 - Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
   Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,
@@ -143,11 +141,10 @@ at the 1 MiB reach of `JAL`. Add a longer jump only when a client needs one.
 [Every exit of an owner](modules.md#check-every-exit-of-an-owner) is covered
 on the three Linux targets for objects and JIT images, as are the
 [atomic helpers](memory.md#atomic-word-operations) under contention.
+[Random programs](handoff.md#handle-cleanup-on-unwind-122) cover the typed
+C profile with retained owners, borrowed views and transfers. Its API takes
+no callback, so rejected input cannot call the host.
 Keep object layout, allocation and collector policy in the embedding runtime.
-
-**Audit.** Apply the same counting host to the [typed C profile](handoff.md)
-for borrowed views, retained owners and transfers. Check that rejected
-input invokes no user callback.
 
 **Gap.** The [live-word guarantee](calls.md#finding-live-values-during-a-call)
 covers live nonconstant I64 words at synchronous calls on the documented
@@ -201,15 +198,26 @@ for rebinding, overflow, executable permissions and frame coverage.
 
 ### 6. Extend SIMD and target feature selection
 
-**Extensions.** Build on [vector values and automatic packing](vectors.md)
-and [integer reductions](vector-reductions.md). Select one missed loop
-shape from a measured workload. Prove dependencies and memory bounds,
-then compare scalar and packed output for zero length, partial vectors,
+**Covered.** [Counted loops](counted-loops.md) with indices, bounds
+checks, narrow elements, several results, totals, minima and maxima.
+
+**Extensions.** These shapes still run scalar.
+
+- Loops that stop on data, such as a search or an overflow check per
+  element. The pass needs a promise from the client that every element
+  below the index limit is readable, because the packed loop reads ahead.
+- Totals wider than their elements, floating-point `Select`, and addresses
+  that move backwards or skip elements.
+- Shifts by one count in all lanes. SSE2 has such an instruction, but
+  kernels describe a count per lane.
+
+Select one missed loop shape from a measured workload. Prove dependencies
+and memory bounds, then compare scalar and packed output for zero length, partial vectors,
 unaligned data where legal, exact aliasing and both overlap directions.
 Test lane masks, NaNs, signed zeros and register pressure. Keep reduction
 order when required by scalar semantics. The suspended Coil adapter has
 [loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
-against plain graphs, including a single range test for a whole loop.
+against plain graphs, such as stopping before a failing element.
 
 [Optional scalar instructions](cpu-features.md) are available on the three
 Linux targets. macOS and Windows do not accept them yet. Give any further
@@ -299,8 +307,8 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
-| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross` |
+| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |

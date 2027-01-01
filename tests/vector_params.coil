@@ -410,3 +410,16 @@ test("the allocation checker follows both halves of vectors across calls") {
         }
     }
 }
+
+test("a graph that only traps can still name any vector result") {
+    let w = Width::I64;
+    for cpu in linux() {
+        for v in [Width::I32x4, Width::F64x2, Width::I8x16, Width::I128] {
+            let g = new Graph([new Block([w, w], Vec::new(), Exit::Trap(0, 1))], v);
+            for tables in [false, true] {
+                let m = open_target(cpu, tables)?;
+                assert!(m.graph("stop", g).is_ok());
+            }
+        }
+    }
+}

@@ -15,14 +15,15 @@ from elf_functions import functions
 import matrix_cases as m
 import rv64_isa
 import rv64_optional as optional
-from matrix_cases import (BITS, BOOL, CALLBACK, DATA, F32, FLOATS, I32, I128, SHARED,
+from matrix_cases import (BITS, BOOL, BUFFERS, CALLBACK, DATA, F32, F64, FLOATS, I32, I64, I128,
+                          RESULT, SHARED, SIZE, VOID,
                           edges_of, encode, generate, has_nan, inputs, interpret, joined, map_exit,
                           operand_ids, parted, reply,
                           reply_value, types_of)
 
 TOP, BASE, STOP = 0x80000, 0x100000, 0x200000
 MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
-FIELD = "field"
+FIELD, VECTOR = "field", "vector"
 VARIANTS = ("as written", "scalar passes", "all passes")
 
 
@@ -43,6 +44,7 @@ class Machine:
             self.saved_floats = []
             self.volatile = [*self.ints, x86.UC_X86_REG_RAX, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
             self.volatile_floats = [x86.UC_X86_REG_XMM0 + i for i in range(16)]
+            self.wide = self.floats
             self.sp, self.pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
             self.ret, self.pushed = b"\xc3", 8
         elif arch == "aarch64":
@@ -52,7 +54,9 @@ class Machine:
             self.ints, self.floats, self.results = regs[:8], vectors[:8], regs[:2]
             self.saved, self.saved_floats = regs[19:30], vectors[8:16]
             self.volatile = regs[:18]
-            self.volatile_floats = vectors[:8] + vectors[16:]
+            # A callee keeps only the low half of V8 to V15.
+            self.volatile_floats = [getattr(arm, f"UC_ARM64_REG_Q{i}") for i in range(32)]
+            self.wide = self.volatile_floats[:8]
             self.sp, self.pc = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
             self.ret, self.pushed = struct.pack("<I", 0xd65f03c0), 0
         else:
@@ -83,6 +87,7 @@ class Machine:
 
         A piece is a location, the type it holds there and its first bit. Packed
         struct words are I64. FIELD is an I32 whose upper half the ABI ignores.
+        VECTOR fills one 16-byte register.
         """
         ints = self.results if result else self.ints
         floats = self.floats[:2] if result else self.floats
@@ -125,9 +130,19 @@ class Machine:
             # LP64D passes unnamed floats like integers.
             free = 0 if riscv and 0 <= named <= i else len(floats) - taken
             words = (BITS[t] + 63) // 64
-            if t not in m.FIELDS:
+            if t in m.VECTORS and not riscv:
+                if free:
+                    out.append([(self.wide[taken], VECTOR, 0)])
+                    taken += 1
+                else:
+                    stack += stack & 8
+                    out.append(memory(2, I64))
+                continue
+            if t not in m.FIELDS or t in m.VECTORS:
+                # LP64D passes a vector like a 128-bit integer.
+                wide = t == I128 or t in m.VECTORS
                 if t not in FLOATS:
-                    out.append(integers(words, m.I64 if t == I128 else t, t == I128))
+                    out.append(integers(words, I64 if wide else t, wide))
                 elif free:
                     out.append([(floats[taken], t, 0)])
                     taken += 1
@@ -138,29 +153,48 @@ class Machine:
             in_floats = [f in FLOATS for f in kinds]
             at = 0, BITS[kinds[0]]
             if arm64 and not all(in_floats):
-                out.append(integers(words, m.I64))
+                out.append(integers(words, I64))
                 continue
             if riscv:
                 kinds = [FIELD if f == I32 else f for f in kinds]
             elif not arm64:
                 # Each eightbyte has one class. An integer field makes it INTEGER.
                 in_floats = [all(in_floats)] if words == 1 else in_floats
-                kinds, at = [m.I64] * words, range(0, 64 * words, 64)
+                kinds, at = [I64] * words, range(0, 64 * words, 64)
             if sum(in_floats) <= free and len(kinds) - sum(in_floats) <= len(ints) - used:
                 out.append(fieldwise(kinds, at))
             elif riscv:
-                out.append(integers(words, m.I64))
+                out.append(integers(words, I64))
             else:
                 # AAPCS64 stops using vector registers once a struct misses them.
                 taken = len(floats) if arm64 else taken
-                out.append(memory(words, m.I64))
+                out.append(memory(words, I64))
         self.vectors = taken
         return out, stack
+
+    def signature(self, types, result, named=-1):
+        """Place a large result's address, then the other arguments."""
+        if result not in BUFFERS:
+            return None, *self.places(types, named)
+        if self.arch == "aarch64":
+            where = None if self.fields(result) else arm.UC_ARM64_REG_X8
+            return where, *self.places(types, named)
+        (first, *rest), size = self.places([I64, *types], named)
+        return first[0][0], rest, size
+
+    def fields(self, t):
+        """Registers of a struct of three or four doubles, which AArch64 returns whole."""
+        kinds = m.FIELDS[t]
+        if self.arch == "aarch64" and set(kinds) == {F64}:
+            return [(self.floats[i], F64, 64 * i) for i in range(len(kinds))]
+        return None
 
     def extended(self, t, place, value, rng):
         """Fill unused high bits with what the ABI guarantees, or with noise."""
         if t == FIELD:
             return value | rng.getrandbits(32) << 32
+        if t == VECTOR:
+            return value
         if t == I32:
             if self.arch == "riscv64":
                 return m.unsigned(m.signed(value, 32), 64)
@@ -179,6 +213,8 @@ class Machine:
         """Read a value produced by compiled code, checking its extension."""
         if t == FIELD:
             return word & 0xffffffff
+        if t == VECTOR:
+            return word
         if t == I32 and self.arch == "riscv64" and word != m.unsigned(m.signed(word & 0xffffffff, 32), 64):
             raise ValueError("I32 is not sign extended")
         if self.boxed(t, place) and word >> 32 != 0xffffffff:
@@ -277,7 +313,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     def put(t, pieces, sp, value):
         value = joined(t, value)
         for place, kind, bit in pieces:
-            part = value >> bit & (1 << (32 if kind == FIELD else BITS[kind])) - 1
+            size = {FIELD: 32, VECTOR: 128}.get(kind) or BITS[kind]
+            part = value >> bit & (1 << size) - 1
             word = machine.extended(kind, place, part, rng)
             if isinstance(place, tuple):
                 cpu.mem_write(sp + place[1], word.to_bytes(8, "little"))
@@ -290,12 +327,19 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             if isinstance(place, tuple):
                 word = int.from_bytes(cpu.mem_read(sp + place[1], 8), "little")
             else:
-                word = cpu.reg_read(place) & (1 << 64) - 1
+                word = cpu.reg_read(place) & (1 << (128 if kind == VECTOR else 64)) - 1
             value |= machine.narrowed(kind, place, word) << bit
         return has_nan(t, parted(t, value))
 
-    types = case.blocks[0].params
-    places, size = machine.places(types)
+    large = case.result in BUFFERS
+    types, args = case.blocks[0].params[large:], args[large:]
+    buffer, places, size = machine.signature(types, case.result)
+    guard = rng.randbytes(64)
+    cpu.mem_write(RESULT, guard)
+    if machine.arch == "aarch64":
+        cpu.reg_write(arm.UC_ARM64_REG_X8, rng.getrandbits(64))
+    if buffer:
+        cpu.reg_write(buffer, RESULT)
     # The entry stack pointer leaves the caller's arguments above it.
     sp = TOP - 0x400 - ((size + 15) & ~15) - machine.pushed
     for t, where, value in zip(types, places, args):
@@ -324,7 +368,11 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             at = cpu.reg_read(machine.sp)
             if (at + machine.pushed) % 16:
                 raise ValueError("misaligned call")
-            where, _ = machine.places(params, named)
+            buffer, where, _ = machine.signature(params, result, named)
+            if buffer:
+                buffer = cpu.reg_read(buffer)
+                if buffer % 8:
+                    raise ValueError("misaligned result address")
             if wide and named >= 0 and not machine.vectors <= cpu.reg_read(x86.UC_X86_REG_AL) <= 8:
                 raise ValueError("AL does not count the vector registers")
             values = [(t, get(t, spots, at + machine.pushed)) for t, spots in zip(params, where)]
@@ -332,11 +380,25 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             events.append((index, values, shared, result, named))
             for reg in machine.volatile:
                 cpu.reg_write(reg, rng.getrandbits(64))
+            kept = {reg: cpu.reg_read(reg) for reg in machine.saved_floats}
             for reg in machine.volatile_floats:
-                cpu.reg_write(reg, rng.getrandbits(128 if wide else 64))
+                cpu.reg_write(reg, rng.getrandbits(64 if machine.arch == "riscv64" else 128))
+            for reg, value in kept.items() if machine.arch == "aarch64" else ():
+                quad = machine.volatile_floats[machine.saved_floats.index(reg) + 8]
+                cpu.reg_write(quad, value | rng.getrandbits(64) << 64)
             n, touched = reply(index, values, shared)
             cpu.mem_write(DATA + touched, bytes([shared[touched] ^ 0xff]))
-            if result != m.VOID:
+            if buffer:
+                value = joined(result, reply_value(n, result))
+                try:
+                    cpu.mem_write(buffer, value.to_bytes(SIZE[result], "little"))
+                except u.UcError:
+                    raise ValueError("invalid result address") from None
+                if wide:
+                    cpu.reg_write(x86.UC_X86_REG_RAX, buffer)
+            elif result in BUFFERS:
+                put(result, machine.fields(result), 0, reply_value(n, result))
+            elif result != VOID:
                 put(result, machine.places([result], result=True)[0][0], 0, reply_value(n, result))
         except ValueError as error:
             failures.append(str(error))
@@ -371,6 +433,15 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             raise ValueError(f"saved register {reg} changed")
     if trapped:
         outcome = ("trap", *(cpu.reg_read(r) for r in machine.ints[:2]))
+    elif large:
+        t, left = case.result, bytes(cpu.mem_read(RESULT, 64))
+        used = SIZE[t] if buffer else 0
+        if left[used:] != guard[used:]:
+            raise ValueError("wrote outside the result")
+        if wide and cpu.reg_read(x86.UC_X86_REG_RAX) != RESULT:
+            raise ValueError("RAX does not hold the result address")
+        outcome = "return", (has_nan(t, parted(t, int.from_bytes(left[:used], "little"))) if buffer
+                             else get(t, machine.fields(t), sp))
     else:
         t = case.result
         outcome = "return", get(t, machine.places([t], result=True)[0][0], sp)
@@ -460,6 +531,8 @@ def reductions(case):
         if b.exit[0] == "switch":
             for i in range(4, len(b.exit)):
                 yield edit(lambda c: setattr(c.blocks[index], "exit", b.exit[:i] + b.exit[i + 1:]))
+        if targets and "result" in b.roles:
+            yield edit(lambda c: setattr(c.blocks[index], "exit", ("return", b.roles["result"])))
         if targets and case.result in types:
             last = len(types) - 1 - types[::-1].index(case.result)
             yield edit(lambda c: setattr(c.blocks[index], "exit", ("return", last)))
@@ -468,7 +541,7 @@ def reductions(case):
         used = set().union(exit_refs(b.exit), *map(refs, b.nodes))
         for i in reversed(range(len(b.nodes))):
             old = len(b.params) + i
-            earlier = [v for v in range(old) if types[v] == types[old]]
+            earlier = [v for v in range(old) if types[v] == types[old] and v not in private(b)]
             for replace in (earlier[-1:] + earlier[:1] if old in used else [old]):
                 def remap(v):
                     return replace if v == old else v - (v > old)
@@ -493,6 +566,7 @@ def reductions(case):
             def forget(c):
                 target = c.blocks[index]
                 del target.params[i]
+                target.roles = {k: shift(v) for k, v in target.roles.items() if v != i}
                 target.nodes = [renamed(node, shift) for node in target.nodes]
                 target.exit = map_exit(target.exit, shift, lambda e: (e[0], [*map(shift, e[1])]))
                 for source in c.blocks:
@@ -500,6 +574,13 @@ def reductions(case):
                         e[0], e[1][:i] + e[1][i + 1:] if e[0] == index else e[1]))
 
             yield edit(forget)
+
+
+def private(b):
+    """Addresses that differ between targets and must not become plain values."""
+    return {b.roles.get("result"), *(
+        i for i, node in enumerate(b.nodes, len(b.params))
+        if node[0] == "slot" or node[0] == "call" and node[4] in BUFFERS)}
 
 
 def refs(node):
@@ -588,7 +669,7 @@ def probe_boxing(machine):
     returned.exit = ("return", 0)
     added = m.Block([F32])
     added.exit = ("return", added.push("float", "add", 0, 0))
-    called = m.Block([F32, m.I64])
+    called = m.Block([F32, I64])
     called.exit = ("return", called.push("call", 1, (0,), (F32,), F32, -1))
     args = [0x3f800000, CALLBACK]
     ret, fadd, jump = 0x00008067, 0x00a57553, 0x00050067  # fadd.s fa0, fa0, fa0 and jr a0
@@ -606,7 +687,7 @@ def probe(machine, directory):
     """Prove that the comparison notices damage and that reduction keeps it."""
     if machine.arch == "riscv64":
         probe_boxing(machine)
-    good = m.checked_join(m.I64, "s", "add", True)
+    good = m.checked_join(I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
         spoil = spoiled(change)
         symbols, errors = compile_cases(machine.target, [spoil(good)], directory)
@@ -618,12 +699,12 @@ def probe(machine, directory):
                 raise RuntimeError(f"{machine.arch} missed the {name} probe: {failures}")
 
     # Only the corrupted subtraction should survive among the other nodes.
-    b = m.Block([m.I64, m.I64])
+    b = m.Block([I64, I64])
     for i in range(12):
         b.push("apply", ("xor", "sub", "mul")[i % 3], i, i + 1)
     b.exit = ("return", 13)
     args = [0x123456789abcdef, 0x777777777777777]
-    case = m.Case([b], m.I64, [(args, bytes(SHARED), "nearest")])
+    case = m.Case([b], I64, [(args, bytes(SHARED), "nearest")])
     small = shrink(machine, case, 0, 0, "outcome", 0, directory, spoiled(PROBES["subtraction"][1]))
     if len(small.blocks[0].nodes) != 1:
         raise RuntimeError(f"{machine.arch} did not reduce the probe:\n{describe(small)}")
