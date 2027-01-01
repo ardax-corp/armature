@@ -24,7 +24,7 @@ check_wide() {
     for arch in "${targets[@]}"; do
         for mode in normal optimized; do
             flags=()
-            if [[ $fixture == wide_builder ]]; then flags+=(--defer queue_cleanup); fi
+            if [[ $fixture == wide_builder || $fixture == wide_rows ]]; then flags+=(--defer queue_cleanup); fi
             if [[ $mode == optimized ]]; then
                 flags+=(--optimize --unwind-tables --line-map "$work/lines")
             fi
@@ -49,6 +49,7 @@ check_wide() {
         mapfile -t ids < "$work/ids"
         objcopy --globalize-symbol=coil_native_len --globalize-symbol=coil_native_lane_index_wide \
             --globalize-symbol=coil_native_index --globalize-symbol=coil_native_host \
+            --globalize-symbol=coil_native_cow_index --globalize-symbol=coil_native_cow_field \
             --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_rc \
             --globalize-symbol=coil_native_lane_push_wide --globalize-symbol=coil_native_lane_store_wide \
             "${ids[@]/#/--globalize-symbol=}" "$work/program.o" "$work/exposed.o"
@@ -70,3 +71,4 @@ check_wide wide_lanes weight3 mix4 flag16
 check_wide wide_writes append3 replace3 append16 replace16 copy4 expand
 check_wide wide_alloc make3 make16 empty3
 check_wide wide_builder build3 build16 build_twice collect3
+check_wide wide_rows weight_at change_at flag_at mark_at change_field

@@ -913,6 +913,7 @@ fn verify_elements(
                     }
                     fields.clear();
                 } else if key == handler + "!lane_writing" ||
+                          key == handler + "!wide_writing" ||
                           key == handler + "!checked" ||
                           key == handler + "!lanes" ||
                           key == handler + "!wide_lanes" ||
@@ -924,6 +925,7 @@ fn verify_elements(
                     // caller's roots and our own retained values survive.
                     if key != handler + "!bail" {
                         let source = if key == handler + "!lane_writing" ||
+                                        key == handler + "!wide_writing" ||
                                         key == handler + "!checked" ||
                                         key == handler + "!lanes" ||
                                         key == handler + "!wide_lanes" {
@@ -958,14 +960,15 @@ fn verify_elements(
                         }
                     }
                     // The guard consumes the site constant immediately
-                    // after the checked word. This proves a scalar copy only,
-                    // without extending the lifetime of a borrowed row.
+                    // after the checked word. Its success edge neither calls
+                    // the runtime nor invalidates the borrowed row.
                     if key == handler + "!bail" &&
                        row >= 0 &&
                        j >= 2 &&
                        block.outputs[j - 2] == row &&
                        block.outputs[j - 1] == args[1] {
                         guarded_copy = j + 1;
+                        borrowed_row = row;
                     }
                     if key != handler + "!len" {
                         for id in live {

@@ -14,14 +14,17 @@
 bridge WEIGHT3, weight3
 bridge MIX4, mix4
 bridge FLAG16, flag16
+#elif defined(WEIGHT_AT)
+bridge WEIGHT_AT, weight_at
+bridge CHANGE_AT, change_at
+bridge FLAG_AT, flag_at
+bridge MARK_AT, mark_at
+bridge CHANGE_FIELD, change_field
 #elif defined(BUILD3)
 bridge BUILD3, build3
 bridge BUILD16, build16
 bridge BUILD_TWICE, build_twice
 bridge COLLECT3, collect3
-.globl queue_cleanup
-queue_cleanup:
-    ud2
 #elif defined(MAKE3)
 bridge MAKE3, make3
 bridge MAKE16, make16
@@ -35,6 +38,8 @@ bridge COPY4, copy4
 bridge EXPAND, expand
 #endif
 
+.globl queue_cleanup
+queue_cleanup:
 .globl panic
 panic:
     ud2

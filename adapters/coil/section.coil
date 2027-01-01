@@ -3964,6 +3964,8 @@ impl Reader {
         let site = self.temporary(block, Node::Const(w, trace.record(row)));
         block.nodes.push(Node::Direct(handler + "!checked", [context, reloaded, index, site], w));
         block.outputs.push(row);
+        // The post-detachment reload can fail before the row is rooted.
+        self.check_bail(block, handler, context, trace, row);
         self.expect(52)?;
         let token = self.value(Width::Bool)?;
         self.pad_word(row)?;
@@ -4052,7 +4054,7 @@ impl Reader {
             raise "inconsistent MIR lane builder width";
         }
         if more != 0 {
-            if more > 14 || detached >= 0 || payload >= 0 {
+            if more > 14 || payload >= 0 {
                 raise "unsupported MIR lane write shape";
             }
             let start = args.len() - 2;
@@ -7368,7 +7370,7 @@ impl Reader {
                         raise "incomplete MIR cell update";
                     }
                     self.expect(46)?;
-                    let _ = self.lane_write(
+                    let wide = self.lane_write(
                         entry,
                         block,
                         handler,
@@ -7387,7 +7389,8 @@ impl Reader {
                     destination_field = true;
                     products = true;
                     indexed = true;
-                    lane_stores = true;
+                    wide_stores = wide_stores || wide;
+                    lane_stores = lane_stores || !wide;
                     mutations += 1;
                     continue;
                 }
@@ -7710,7 +7713,7 @@ impl Reader {
                         consumed = i + 3;
                         if detached >= 0 {
                             self.expect(46)?;
-                            let _ = self.lane_write(
+                            let wide = self.lane_write(
                                 entry,
                                 block,
                                 handler,
@@ -7722,7 +7725,8 @@ impl Reader {
                                 -1,
                                 detached,
                             )?;
-                            lane_stores = true;
+                            wide_stores = wide_stores || wide;
+                            lane_stores = lane_stores || !wide;
                             detached = -1;
                             consumed = i + 4;
                         }
@@ -8111,6 +8115,14 @@ impl Reader {
                             dst,
                             width,
                         )?;
+                        // An outer index can fail even after its bounds check.
+                        // Never pass its placeholder to the inner length helper.
+                        if rows.fresh &&
+                           i + 1 < count &&
+                           self.at < self.data.len() &&
+                           self.data[self.at] as int == 45 {
+                            self.check_bail(block, handler, context, trace, dst);
+                        }
                         indexed = true;
                     }
                     continue;

@@ -5320,8 +5320,9 @@ Runtime helpers consume the scratch buffer during the call.
 An invalid index reports reason five before invoking the store helper.
 A helper failure must set the context panic flag. As with
 [wide reads](#read-wide-scalar-tuples-from-a-vector), all three shape
-masks must be zero. The wide write path excludes managed fields
-and detached rows. For a fresh vector, use a
+masks must be zero. Managed fields are unsupported. For a shared row
+use a [nested update](#update-a-wide-tuple-in-a-nested-vector).
+For a fresh vector, use a
 [wide tuple builder](#build-a-wide-tuple-vector-in-a-loop).
 
 ### Build a wide tuple vector in a loop
@@ -5823,6 +5824,41 @@ reports reason zero. Both queue the retained row for cleanup. Success
 releases it once. A direct `clear_option` uses the caller's row and has
 no temporary owner. Numeric option stores require two I64 words with a
 literal one discriminator for Some or two literal zeros for None.
+
+### Update a wide tuple in a nested vector
+
+Use the [nested vector fixture](../adapters/fixtures/wide_rows.coil)
+to read and update rows of three to sixteen scalar fields. Use a
+writable outer vector for direct updates. Keep the arguments alive
+through the call and check the context panic flag before using results.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_rows.coil -o target/wide_rows.ccoil
+scripts/archive-object.sh target/wide_rows.ccoil weight_at,change_at,flag_at,mark_at,change_field \
+    x86_64 target/wide-rows.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-wide-rows tests/wide_rows.c target/wide-rows.o
+```
+
+For example, `change_at(ctx, rows, 1, 0, -0.5)` writes
+`(1, true, -0.5)` to the first element of the second row. If both rows
+shared the same vector, `weight_at(ctx, rows, 0, 0)` still reads its
+original weight. The sixteen-field examples use `mark_at` and `flag_at`
+to write a row element and inspect its last boolean.
+
+A nested read checks the outer index and the runtime panic flag before
+using the borrowed row. A nested write calls `coil_native_cow_index` to
+detach a shared row. When updating a class field, `change_field` first
+calls `coil_native_cow_field` on the table, then reloads the field and
+indexes it again after detaching the row. The importer requires the
+same field and index throughout that sequence.
+
+The update retains the row across the column check and store, then
+releases it on success. A failing update queues one cleanup word, zero
+before the retain and the retained row afterwards. Copy this word
+before the hook returns and release a nonzero handle during cleanup.
+An explicit bounds check reports reason five. A runtime helper failure
+reports reason zero and leaves the runtime's trap details in the context.
 
 ### Return a string or row from a vector
 
