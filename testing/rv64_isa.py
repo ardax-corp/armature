@@ -14,6 +14,70 @@ from elf_functions import functions
 BASE = {"i", "m", "f", "d", "zicsr"}
 
 
+def codes(*groups):
+    """Expand (first, last) ranges and single numbers."""
+    return {n for g in groups for n in (range(g[0], g[1] + 1) if isinstance(g, tuple) else (g,))}
+
+
+# The six-bit operations of V 1.0 by operand form, indexed by funct3. Later
+# extensions such as Zvbb use the gaps. Forms with fixed fields are below.
+VECTOR = {
+    0: codes(0, 2, (4, 7), (9, 12), 14, 17, 19, (24, 29), (32, 35), 37, 39, (40, 49)),
+    3: codes(0, 3, (9, 12), 14, 15, 17, 24, 25, (28, 31), 32, 33, 37, (40, 47)),
+    4: codes(0, (2, 7), (9, 12), 14, 15, 17, 19, (24, 31), (32, 35), 37, 39, (40, 47)),
+    2: codes((0, 11), (32, 39), 41, 43, 45, 47, (48, 56), (58, 61), 63),
+    6: codes((8, 11), 14, 15, (32, 39), 41, 43, 45, 47, (48, 56), (58, 63)),
+    1: codes((0, 10), 24, 25, 27, 28, 32, 36, (40, 52), 54, 56, (60, 63)),
+    5: codes(0, 2, 4, 6, (8, 10), 14, 15, 24, 25, (27, 29), 31, 32, 33, 36, 39, (40, 48), 50, 52, 54, 56,
+             (60, 63)),
+}
+
+
+def vector(word):
+    """Whether an OP-V word is defined by V 1.0."""
+    f3, op, plain = bits(word, 14, 12), word >> 26, word >> 25 & 1
+    rs1, rs2 = bits(word, 19, 15), bits(word, 24, 20)
+    if f3 == 7:  # VSETVLI, VSETIVLI and VSETVL, without reserved VTYPE bits
+        return bits(word, 30, 28) == 0 if word >> 31 == 0 else \
+            bits(word, 29, 28) == 0 if word >> 30 == 3 else word >> 25 == 0x40
+    if f3 in (0, 3, 4):
+        if op == 16 or op == 18 and f3 != 3:
+            return not plain  # add and subtract with carry
+        if op == 23:
+            return not plain or rs2 == 0  # merge, or move with no second source
+        if op == 39 and f3 == 3:
+            # Whole register moves name aligned groups.
+            return plain and rs1 in (0, 1, 3, 7) and not (rs2 | bits(word, 11, 7)) & rs1
+    elif op == 16:  # moves between scalars and element zero, mask counts
+        if f3 in (5, 6):
+            return plain and rs2 == 0
+        return plain and rs1 == 0 or f3 == 2 and rs1 in (16, 17)
+    elif op == 18 and f3 in (1, 2):  # conversions, integer extensions
+        return rs1 in (codes((0, 3), (6, 12), (14, 23)) if f3 == 1 else codes((2, 7)))
+    elif op == 19 and f3 == 1:  # square root, estimates, classification
+        return rs1 in (0, 4, 5, 16)
+    elif op == 20 and f3 == 2:  # mask prefixes, VIOTA and VID
+        return rs1 in (1, 2, 3, 16) or rs1 == 17 and rs2 == 0
+    elif op == 23:  # VCOMPRESS, floating merge and move
+        return f3 == 2 and plain or f3 == 5 and (not plain or rs2 == 0)
+    elif f3 == 2 and 24 <= op < 32:
+        return plain  # mask logic
+    return op in VECTOR[f3]
+
+
+def vector_memory(word, store):
+    f3, rs2, fields, plain = bits(word, 14, 12), bits(word, 24, 20), word >> 29, word >> 25 & 1
+    if word >> 28 & 1:
+        return False  # elements wider than 64 bits
+    if bits(word, 27, 26):
+        return True  # strided and indexed
+    if rs2 == 8:  # whole registers
+        return plain and fields in (0, 1, 3, 7) and (not store or f3 == 0) and not bits(word, 11, 7) & fields
+    if rs2 == 11:  # masks
+        return plain and fields == 0 and f3 == 0
+    return rs2 == 0 or rs2 == 16 and not store
+
+
 def bits(word, high, low):
     return word >> low & (1 << high - low + 1) - 1
 
@@ -32,7 +96,7 @@ def extension(word):
     if major == 0x23:
         return "i" if f3 < 4 else None
     if major == 0x0f:
-        return "i" if f3 == 0 else None  # FENCE, but not FENCE.I
+        return "i" if word & 0xfffff == 0xf and word >> 28 in (0, 8) else None  # not FENCE.I
     if major == 0x13:
         if f3 not in (1, 5):
             return "i"
@@ -61,20 +125,22 @@ def extension(word):
         known = f3 in (2, 3) and f7 >> 2 in operations and (f7 >> 2 != 2 or rs2 == 0)
         return "a" if known else None
     if major in (0x07, 0x27):
-        return {2: "f", 3: "d", 0: "v", 5: "v", 6: "v", 7: "v"}.get(f3)
+        if f3 in (0, 5, 6, 7):
+            return "v" if vector_memory(word, major == 0x27) else None
+        return {2: "f", 3: "d"}.get(f3)
     if major == 0x57:
-        return "v"
+        return "v" if vector(word) else None
     scale = {0: "f", 1: "d"}.get(f7 & 3)
     if major in (0x43, 0x47, 0x4b, 0x4f):
-        return scale
+        return scale if f3 not in (5, 6) else None  # reserved rounding modes
     if major != 0x53 or not scale:
         return None
-    kind = f7 >> 2
-    known = (kind < 4 or kind == 4 and f3 < 3 or kind == 5 and f3 < 2
-             or kind == 8 and rs2 == 1 - (f7 & 3)  # between F32 and F64
-             or kind == 0x0b and rs2 == 0
+    kind, rounded = f7 >> 2, f3 not in (5, 6)
+    known = (kind < 4 and rounded or kind == 4 and f3 < 3 or kind == 5 and f3 < 2
+             or kind == 8 and rounded and rs2 == 1 - (f7 & 3)  # between F32 and F64
+             or kind == 0x0b and rounded and rs2 == 0
              or kind == 0x14 and f3 < 3
-             or kind in (0x18, 0x1a) and rs2 < 4
+             or kind in (0x18, 0x1a) and rounded and rs2 < 4
              or kind == 0x1c and rs2 == 0 and f3 < 2
              or kind == 0x1e and rs2 == 0 and f3 == 0)
     return ("d" if kind == 8 else scale) if known else None
@@ -111,6 +177,8 @@ def main():
     # The classifier has to notice each extension before silence means much.
     samples = {0x00000013: "i", 0x02b50533: "m", 0x00b57553: "f", 0x02b57553: "d", 0x0eb5352f: "a",
                0x160532af: "a", 0x20a5efb3: "zba", 0x08b5053b: "zba", 0x0d0572d7: "v", 0x02056407: "v",
+               0x262180d7: "v",  # VAND.VV
+               0x062180d7: None,  # VANDN.VV from Zvbb
                0x40b57533: None,  # ANDN from Zbb
                0x60051513: None,  # CLZ from Zbb
                0x0eb55533: None,  # CZERO.EQZ from Zicond
