@@ -3,6 +3,7 @@ use armature::Code;
 use armature::codeview_locals::primitive;
 use armature::codeview_locals::half;
 use armature::dwarf::Scalar;
+use armature::dwarf::Type;
 use armature::dwarf::Lane;
 use armature::dwarf::Parameters;
 use collections::map::HashMap;
@@ -42,15 +43,26 @@ shared class Types {
     procedures: HashMap<int, int>,
     inlinees: int,
     arrays: HashMap<int, int>,
+    pointers: HashMap<int, int>,
+    indices: Vec<int>,
 }
 
 impl Types {
     pub static fn new() -> Types {
-        return new Types(Code::reserve(0), HashMap::new(), HashMap::new(), 0, HashMap::new());
+        return new Types(
+            Code::reserve(0),
+            HashMap::new(),
+            HashMap::new(),
+            0,
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+        );
     }
 
     fn next_index() -> int {
-        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees + self.arrays.len();
+        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees + self.arrays.len() +
+               self.pointers.len();
     }
 
     // Use a 16-byte LF_ARRAY with a typed element, as in Clang CodeView.
@@ -74,9 +86,112 @@ impl Types {
         return index;
     }
 
+    fn pointer(int target) -> int {
+        let index = self.pointers.get_or(target, 0);
+        if index == 0 {
+            if self.data.offset() == 0 {
+                self.data.word(4);
+            }
+            index = self.next_index();
+            let _ = self.pointers.insert(target, index);
+            half(self.data, 10);
+            half(self.data, 0x1002); // LF_POINTER
+            self.data.word(target);
+            self.data.word(0x1000c); // Near64, eight bytes, no qualifiers.
+        }
+        return index;
+    }
+
+    // A CodeView record can refer only to earlier indices. Suspend the
+    // parent at its next argument while emitting a forward dependency.
+    // Zero means unseen, -1 active, and a positive index means emitted.
+    pub fn declare(Vec<Type> types) -> Result<(), string> {
+        self.indices = Vec::with_capacity(types.len());
+        for _ in 0..types.len() {
+            self.indices.push(0);
+        }
+        let pending: Vec<(int, int)> = Vec::new();
+        for root in 0..types.len() {
+            if self.indices[root] > 0 {
+                continue;
+            }
+            pending.push((root, 0));
+            while let Some(work) = pending.pop() {
+                let (id, start) = work;
+                self.indices[id] = -1;
+                let item = types[id];
+                let dependency = -1;
+                let cursor = start;
+                match item {
+                    Type::Pointer(inner) => {
+                        if start == 0 {
+                            dependency = self.dependency(inner)?;
+                            cursor = 1;
+                        }
+                    },
+                    Type::FunctionPointer(args, result, variadic) => {
+                        if args.len() > 16318 || (variadic && args.len() == 16318) {
+                            raise "CodeView argument list too long";
+                        }
+                        if cursor == 0 {
+                            if let Some(kind) = result {
+                                dependency = self.dependency(kind)?;
+                            }
+                            cursor = 1;
+                        }
+                        while dependency < 0 && cursor <= args.len() {
+                            dependency = self.dependency(args[cursor - 1])?;
+                            cursor += 1;
+                        }
+                    },
+                    default => {
+                        raise "unsupported CodeView type declaration";
+                    },
+                }
+                if dependency >= 0 {
+                    pending.push((id, cursor));
+                    pending.push((dependency, 0));
+                    continue;
+                }
+                let target = match item {
+                    Type::Pointer(inner) => self.resolve(inner)?,
+                    Type::FunctionPointer(args, result, variadic) => {
+                        self.add(new Signature(id, args, result, variadic), None)?
+                    },
+                    default => {
+                        raise "unsupported CodeView type declaration";
+                    },
+                };
+                self.indices[id] = self.pointer(target);
+            }
+        }
+        return Ok(());
+    }
+
+    fn dependency(Scalar kind) -> Result<int, string> {
+        if let Scalar::Type(id) = kind {
+            if id < 0 || id >= self.indices.len() {
+                raise "unknown CodeView type reference";
+            }
+            if self.indices[id] < 0 {
+                raise "cyclic CodeView pointer or callback signature";
+            }
+            if self.indices[id] == 0 {
+                return Ok(id);
+            }
+        }
+        return Ok(-1);
+    }
+
     pub fn resolve(Scalar kind) -> Result<int, string> {
         if let Scalar::Vector(lane) = kind {
             return Ok(self.array(element_type(lane)));
+        }
+        if let Scalar::Type(id) = kind {
+            if id < 0 || id >= self.indices.len() || self.indices[id] <= 0 {
+                raise "unknown CodeView type reference";
+            }
+            return Ok(self.indices[id]);
         }
         return primitive(kind);
     }
@@ -138,18 +253,19 @@ impl Types {
         if let Some(kind) = signature.result {
             result = self.resolve(kind)?;
         }
-        // Primitive codes fit in one ASCII byte. Reserve 1 for a vector
-        // followed by its element code and 0 for the variadic sentinel.
-        // Emit array types before the list that references them.
+        // Keep primitive keys at one ASCII byte each. Escape module
+        // indices as five seven-bit digits so every key is valid UTF-8
+        // and no pointer or array can collide with a primitive code.
         let codes: Vec<byte> = Vec::with_capacity(count);
         for kind in signature.args {
-            if let Scalar::Vector(lane) = kind {
-                let element = element_type(lane);
-                let _ = self.array(element);
-                codes.push(1);
-                codes.push(element as byte);
+            let index = self.resolve(kind)?;
+            if index < 0x80 {
+                codes.push(index as byte);
             } else {
-                codes.push(primitive(kind)? as byte);
+                codes.push(1);
+                for shift in 0..5 {
+                    codes.push(((index >> (7 * shift)) & 127) as byte);
+                }
             }
         }
         if signature.variadic {
@@ -175,8 +291,11 @@ impl Types {
             while i < codes.len() {
                 let code = codes[i] as int;
                 if code == 1 {
-                    i += 1;
-                    code = self.arrays.get_or(codes[i] as int, 0);
+                    code = 0;
+                    for shift in 0..5 {
+                        i += 1;
+                        code |= (codes[i] as int) << (7 * shift);
+                    }
                 }
                 self.data.word(code);
                 i += 1;

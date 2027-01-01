@@ -24,6 +24,8 @@ in registers, stack slots or constants. DWARF can describe
 [function pointers](docs/modules.md#inspect-function-pointers),
 [untagged unions](docs/modules.md#inspect-untagged-unions) and
 [tagged variants](docs/modules.md#inspect-tagged-variants) in memory.
+Windows x64 supports [data and function pointers](docs/modules.md#windows-x64-data-and-function-pointers)
+in CodeView and linked PDBs.
 For scalar functions and [control-flow graphs](docs/modules.md#inspect-branches-and-loops),
 [watch values by ID at selected lines](docs/modules.md#inspect-allocated-values)
 and let Armature find their locations. To keep locals visible while stepping

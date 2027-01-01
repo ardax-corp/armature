@@ -1,11 +1,14 @@
 use armature::codeview::Signature;
 use armature::codeview::Symbols;
+use armature::codeview::encode_info;
 use armature::codeview::encode_parameters;
 use armature::codeview::encode_signatures;
+use armature::dwarf::DebugInfo;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
+use armature::dwarf::Type;
 use armature::dwarf::Variable;
 use armature::object::Definition;
 use tests::assert;
@@ -98,7 +101,7 @@ test("CodeView accepts partial parameter locations in declaration order") {
     assert!(encode([sig], [new Parameters(2, [first, extra])]).is_err());
 }
 
-test("CodeView rejects duplicate, unordered, unmapped or nonprimitive signatures") {
+test("CodeView rejects duplicate, unordered, unmapped or unresolved signatures") {
     let a = new Signature(0, [], None, false);
     let c = new Signature(2, [], None, false);
     let invalid: Vec<Vec<Signature>> = [
@@ -155,4 +158,116 @@ test("CodeView keeps signed and unsigned narrow types distinct in procedure sign
     assert!(word(data, 20) == 0x72 && word(data, 24) == 0x73);
     assert!(word(data, 32) == 0x69 && word(data, 48) == 0x72);
     assert!(word(data, 40) == word(data, 56));
+}
+
+fn typed(Vec<Type> types, Vec<Signature> signatures) -> Result<Symbols, string> {
+    let info = DebugInfo::new(rows());
+    info.types = types;
+    return encode_info(functions(), info, signatures);
+}
+
+// Follow CodeView indices from the physical procedure down through each
+// callback. COFF type records must follow all their dependencies.
+fn dependency(Vec<byte> data, int parent, int child, int leaf) -> Result<int, string> {
+    assert!(child >= 0x1000 && child < parent);
+    let at = 4;
+    for _ in 0x1000..child {
+        at += (word(data, at) & 65535) + 2;
+    }
+    assert!(word(data, at) >> 16 == leaf);
+    return Ok(at);
+}
+
+fn pointee(Vec<byte> data, int parent, int pointer) -> Result<int, string> {
+    let at = dependency(data, parent, pointer, 0x1002)?;
+    assert!(word(data, at) == 0x1002000a && word(data, at + 8) == 0x1000c);
+    return Ok(word(data, at + 4));
+}
+
+test("CodeView interns nested callback pointers and procedures across source type IDs") {
+    let types: Vec<Type> = Vec::new();
+    let signatures: Vec<Signature> = Vec::new();
+    for (id, base) in [(0, 0), (2, 3)] {
+        let factory = Scalar::Type(base);
+        let callback = Scalar::Type(base + 1);
+        let context = Scalar::Type(base + 2);
+        types.push(Type::FunctionPointer([callback, context], Some(callback), false));
+        types.push(Type::FunctionPointer([context], None, true));
+        types.push(Type::Pointer(Scalar::U8));
+        signatures.push(new Signature(id, [factory], Some(callback), false));
+    }
+    let cv = typed(types, signatures)?;
+    let data = cv.types;
+    // Three pointers, three procedures and three distinct argument lists.
+    assert!(data.len() == 4 + 3 * 12 + 3 * 16 + 12 + 16 + 16);
+    let (first, _) = cv.sites[0];
+    let (last, _) = cv.sites[2];
+    let outer = word(cv.bytes, first - 4);
+    assert!(word(cv.bytes, last - 4) == outer);
+    let proc = dependency(data, 0x1009, outer, 0x1008)?;
+    let callback = word(data, proc + 4);
+    let args = word(data, proc + 12);
+    let list = dependency(data, outer, args, 0x1201)?;
+    assert!(word(data, list + 4) == 1);
+    let factory = word(data, list + 8);
+    let make = pointee(data, args, factory)?;
+    let maker = dependency(data, factory, make, 0x1008)?;
+    assert!(word(data, maker + 4) == callback);
+    let inputs = word(data, maker + 12);
+    let params = dependency(data, make, inputs, 0x1201)?;
+    assert!(word(data, params + 4) == 2 && word(data, params + 8) == callback);
+    let context = word(data, params + 12);
+    assert!(pointee(data, inputs, context)? == 0x69);
+    let target = pointee(data, inputs, callback)?;
+    let inner = dependency(data, callback, target, 0x1008)?;
+    assert!(word(data, inner + 4) == 3 && word(data, inner + 8) == 2 << 16);
+    let tail = dependency(data, target, word(data, inner + 12), 0x1201)?;
+    assert!(word(data, tail + 4) == 2 && word(data, tail + 8) == context);
+    assert!(word(data, tail + 12) == 0);
+}
+
+test("CodeView rejects unresolved, unsupported and cyclic callback dependencies") {
+    let root = Scalar::Type(0);
+    let child = Scalar::Type(1);
+    let sig = new Signature(0, [root], None, false);
+    for id in [-1, 1, 0x7fffffffffffffff] {
+        let bad = Scalar::Type(id);
+        assert!(typed([Type::Pointer(bad)], [sig]).is_err());
+        assert!(typed([Type::FunctionPointer([Scalar::F32, bad], None, true)], [sig]).is_err());
+        assert!(typed([Type::FunctionPointer([], Some(bad), false)], [sig]).is_err());
+    }
+    let callback = Type::FunctionPointer([child], None, false);
+    for bad in [
+        Type::Record("Header", 8, []),
+        Type::Array(Scalar::U32, 2),
+        Type::Pointer(root),
+        Type::FunctionPointer([], Some(root), false),
+        Type::FunctionPointer([Scalar::U32, child], None, true),
+    ] {
+        assert!(typed([callback, bad], [sig]).is_err());
+    }
+    assert!(typed([Type::Pointer(root)], [sig]).is_err());
+    let args: Vec<Scalar> = Vec::with_capacity(16318);
+    for _ in 0..16318 {
+        args.push(Scalar::I64);
+    }
+    assert!(typed([Type::FunctionPointer(args, None, false)], [sig]).is_ok());
+    assert!(typed([Type::FunctionPointer(args, None, true)], [sig]).is_err());
+}
+
+test("CodeView preserves full type indices in deep shared callback signatures") {
+    let types: Vec<Type> = Vec::new();
+    for i in 0..4096 {
+        let child = Scalar::Type(i + 1);
+        types.push(Type::FunctionPointer([child, child], Some(child), false));
+    }
+    types.push(Type::Pointer(Scalar::I64));
+    let sig = new Signature(0, [Scalar::Type(0)], None, false);
+    let cv = typed(types, [sig])?;
+    let data = cv.types;
+    // Each level needs one list, one procedure and one pointer. Truncating
+    // a nested pointer ID in an argument-list key would merge unrelated lists.
+    assert!(data.len() == 4 + 12 + 4096 * (16 + 16 + 12) + 12 + 16);
+    types[4096] = Type::Pointer(Scalar::Type(0));
+    assert!(typed(types, [sig]).is_err());
 }

@@ -234,8 +234,8 @@ fn encode_functions(
     if info.rows.len() == 0 {
         raise "empty source map";
     }
-    if info.metadata.is_some() || info.types.len() > 0 || info.subprograms.len() > 0 {
-        raise "unsupported CodeView compilation unit, type or subprogram metadata";
+    if info.metadata.is_some() || info.subprograms.len() > 0 {
+        raise "unsupported CodeView compilation unit or subprogram metadata";
     }
     let scopes = info.scopes;
     let parameters = info.parameters;
@@ -252,6 +252,9 @@ fn encode_functions(
     let group = 0;
     let signature = 0;
     let types = Types::new();
+    if info.types.len() > 0 {
+        types.declare(info.types)?;
+    }
     frames.declare_functions(out, types, files, inline_signatures)?;
     while i < rows.len() {
         let id = rows[i].id;

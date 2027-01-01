@@ -1,0 +1,57 @@
+// Win64 leaf that returns its first callback unchanged.
+//   selected = score
+//   return selected
+use armature::Code;
+use armature::coff::Module;
+use armature::codeview::Signature;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use io::stdout;
+use io::sync::write_all;
+
+fn object() -> Result<Vec<byte>, string> {
+    let m = Module::x86_64();
+    let code = Code::reserve(4);
+    code.word(0xc3c88948); // mov rax, rcx then ret
+    let id = match m.define("select_callback", code.finish()) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot define callback selector";
+        },
+    };
+    let path = "examples/windows_callbacks.coil";
+    let info = DebugInfo::new([new Line(id, 0, path, 2, 5), new Line(id, 3, path, 3, 5)]);
+    // Type indices belong to this source table. The writer assigns CodeView
+    // indices in dependency order, including the forward reference to sample.
+    let score = Scalar::Type(0);
+    let report = Scalar::Type(1);
+    let sample = Scalar::Type(2);
+    info.types = [
+        Type::FunctionPointer([sample, Scalar::F64], Some(Scalar::I64), false),
+        Type::FunctionPointer([Scalar::U32], None, true),
+        Type::Pointer(Scalar::U16),
+    ];
+    let signature = new Signature(id, [score, report, sample], Some(score), false);
+    // RCX, RDX, R8 and RAX in the shared source register numbering.
+    let args: Vec<Variable> = [
+        new Variable("score", score, Location::Register(2)),
+        new Variable("report", report, Location::Register(1)),
+        new Variable("sample", sample, Location::Register(8)),
+    ];
+    info.parameters = [new Parameters(id, args)];
+    let selected = new Variable("selected", score, Location::Register(0));
+    info.scopes = [new Scope(id, 3, 4, [selected])];
+    return m.finish_typed_debug_info(info, [signature]);
+}
+
+fn main() {
+    if write_all(stdout(), object()?).is_err() {
+        raise "cannot write Windows callback object";
+    }
+}

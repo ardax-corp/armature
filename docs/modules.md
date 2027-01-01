@@ -831,8 +831,9 @@ check that the complete record fits. Keep the same type indices through
 emission.
 
 Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
-`load_debug_info` for Linux JIT images. For CodeView, use primitive scalars or
-[vector watches](#windows-x64-vector-locations). Run `scripts/check-debug-types.sh --cross` to verify five
+`load_debug_info` for Linux JIT images. For CodeView, use primitive scalars,
+[vector watches](#windows-x64-vector-locations) or
+[Windows pointers](#windows-x64-data-and-function-pointers). Run `scripts/check-debug-types.sh --cross` to verify five
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
 
@@ -840,6 +841,8 @@ object targets with LLVM and inspect `head->next->value` and
 
 Use `Type::FunctionPointer(params, result, variadic)` in `DebugInfo.types`
 to describe a native callback in ELF, Mach-O or a Linux JIT image.
+The [Windows writer](#windows-x64-data-and-function-pointers) accepts
+the same descriptor for CodeView.
 The entry includes one pointer indirection. It occupies eight bytes on
 all current DWARF targets. A variable can hold the address in a register
 or memory, or move between them using [location lists](#track-a-moving-value).
@@ -2315,18 +2318,63 @@ writer keeps their existing untyped procedure records.
   variadic function. Armature appends the ellipsis automatically.
 - Supported types are `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`,
   `I128`, `U128`, `F32`, `F64`, `Bool` and `Vector(lane)` from `armature::dwarf::Scalar`.
+  With a type table, you can also pass [data and function pointers](#windows-x64-data-and-function-pointers).
   The CodeView argument record
   fits 16,318 entries including the ellipsis. These limits apply to
   debug metadata. The API leaves machine code and calling conventions
   unchanged.
 
-The writer emits `.debug$T` for signatures, vector types and inline function IDs.
+The writer emits `.debug$T` for signatures, pointer and vector types, and inline function IDs.
 Functions with the same argument types share a list. Matching results
 also share the procedure type. To inspect the linked records, run
 `llvm-pdbutil dump --types --symbols app.pdb` and follow the procedure's
 type index to `LF_PROCEDURE` and its parameter list to `LF_ARGLIST`.
 Low-level callers constructing `codeview::Symbols` directly must supply
 a final `types` byte vector. Use `[]` for an untyped object.
+
+### Windows x64 data and function pointers
+
+Set `DebugInfo.types` to a table of `Type::Pointer` and
+`Type::FunctionPointer` entries from `armature::dwarf`. Reference them
+by zero-based index with `Scalar::Type(i)`. The same table applies to
+locals, parameters, return types and inline frames. Use
+`finish_typed_debug_info` to include a physical function signature
+or `finish_debug_functions` for [inline signatures](#windows-x64-inline-frames)
+as well. Use `finish_debug_info` when only variable types are known.
+
+In [windows_callbacks.coil](../examples/windows_callbacks.coil),
+`select_callback` takes two callback pointers and a sample address.
+It returns the first callback unchanged.
+
+```coil excerpt
+let score = Scalar::Type(0);
+let report = Scalar::Type(1);
+let sample = Scalar::Type(2);
+info.types = [
+    Type::FunctionPointer([sample, Scalar::F64], Some(Scalar::I64), false),
+    Type::FunctionPointer([Scalar::U32], None, true),
+    Type::Pointer(Scalar::U16),
+];
+let signature = new Signature(id, [score, report, sample], Some(score), false);
+let bytes = m.finish_typed_debug_info(info, [signature])?;
+```
+
+The first callback takes a pointer to a U16 and a double. The second
+returns void and accepts a U32 followed by a variadic tail. A function
+pointer already includes the eight-byte pointer. A further
+`Type::Pointer(score)` describes a pointer to a slot holding that callback.
+
+Use a general register, relative memory location or a list of ranges
+for the pointer value. In the example, `score` enters in RCX and the
+local `selected` is in RAX at the return instruction. Pointer constants
+and split locations are unsupported. The Windows type table accepts
+forward references and nested pointers. Cycles, missing entries and
+other declarations such as records or unions are rejected.
+
+Run `scripts/check-windows-callbacks.sh` with `llvm-readobj`, `lld-link`
+and `llvm-pdbutil`. The test follows each `LF_POINTER` to the referenced
+type in the COFF object and again in the linked PDB. Equal pointer and
+procedure types share records even when their source indices differ.
 
 ### Windows x64 inline frames
 
@@ -2366,8 +2414,8 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   indices for `info.inline_parameters`. Both accept [register and memory
   ranges](#windows-x64-arguments-and-moving-locals). A lexical block
   matching an inline interval belongs to its innermost call.
-- Leave `info.metadata`, `info.subprograms` and `info.types` at their
-  defaults. The COFF writer rejects these DWARF-specific fields.
+- Leave `info.metadata` and `info.subprograms` at their defaults.
+  Use `info.types` for [pointers](#windows-x64-data-and-function-pointers).
   Each inline annotation record must fit in 61,440 bytes.
 
 To describe both the physical and inlined function types, use
