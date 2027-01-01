@@ -59,8 +59,9 @@ class Linked:
         self.data = path.read_bytes()
         self.symbols = {}
         for line in output(tool("LLVM_NM", "llvm-nm"), "--defined-only", path).splitlines():
-            address, _, name = line.split()
-            self.symbols[name.removeprefix(prefix)] = int(address, 16)
+            address, _, *name = line.split()
+            if name:  # newer LLVM also lists unnamed mapping symbols
+                self.symbols[name[0].removeprefix(prefix)] = int(address, 16)
         reader = {b"\x7fE": self.elf, b"MZ": self.pe}.get(self.data[:2], self.macho)
         self.ranges = list(reader())
 
