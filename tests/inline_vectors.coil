@@ -80,6 +80,9 @@ test("packed kernels and lane expansion preserve source rows and unwind tables")
         ] {
             let expected = Module::unwind(cpu);
             let _ = expected.graph("entry", g)?;
+            // A previous profile may have scalarized either kernel.
+            // The source graph must still describe both packed operations.
+            assert!(g.blocks[0].nodes.len() == 3);
             let framed = compile_unwind(cpu, input)?;
             assert!(input.graph.blocks[0].nodes.len() == 3);
             assert!(input.positions[0].len() == 4);

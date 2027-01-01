@@ -232,10 +232,13 @@ fn lower_ranges(
 }
 
 fn legalize_ranges(
-    Graph g,
+    Graph original,
     Vec<Vec<Width>> types,
     Packing packing,
 ) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
+    // Kernel expansion is target-specific. Write through a local value so
+    // compiling one profile cannot replace blocks in the caller's graph.
+    let g = original;
     // Block parameters carry every live value across edges. A floating
     // tail therefore need not reserve registers in an integer-only loop
     // body. Revisit earlier kernels only within a block where fallback
