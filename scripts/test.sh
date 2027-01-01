@@ -27,6 +27,7 @@ for arch in x86_64 aarch64 riscv64; do
     for example in typed blocks memory narrow callback module void traps floating records limbs vector; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
+    coil --fold-calls off --root src --root "$stdlib" testing/trap_sites.coil -- "$arch" > "target/$arch-sites.o"
     for case in reduction loop wide; do
         coil --fold-calls off --root src --root "$stdlib" examples/pressure.coil -- "$arch" "$case" > "target/$arch-$case.o"
     done
