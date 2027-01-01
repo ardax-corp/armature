@@ -176,21 +176,24 @@ fn function_plan(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>,
 // The extra words follow the shared spill slots. Save the original
 // registers before loading any incoming values into them.
 fn enter(Code code, Machine t, Vec<Width> params, Vec<int> regs, int frame, int kept) {
-    let total = save_frame(code, t, frame, kept);
+    let total = open_frame(code, t, frame, kept);
+    save_kept(code, t, frame, kept);
     load_params(code, t, params, regs, total);
 }
 
 // The scalar ABI importer also needs the total displacement for
-// incoming stack parameters. Keep the two prologues in sync.
-fn save_frame(Code code, Machine t, int frame, int kept) -> int {
+// incoming stack parameters. The frame has room for every saved register,
+// even on paths that do not save them.
+fn open_frame(Code code, Machine t, int frame, int kept) -> int {
     let total = t.abi.aligned(frame + kept * 8);
     adjust(code, t, total, true);
-    let i = 0;
-    while i < kept {
-        access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, true);
-        i = i + 1;
-    }
     return total;
+}
+
+fn save_kept(Code code, Machine t, int frame, int kept) {
+    for i in 0..kept {
+        access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, true);
+    }
 }
 
 // Copy the return or trap payload out before restoring these registers.
@@ -200,5 +203,10 @@ fn leave(Code code, Machine t, int frame, int kept) {
         access(code, t, t.abi.preserved[i], FIRST_SLOT + frame / 8 + i, false);
         i = i + 1;
     }
+    close_frame(code, t, frame, kept);
+}
+
+// Leave on a path that never saved the registers.
+fn close_frame(Code code, Machine t, int frame, int kept) {
     adjust(code, t, t.abi.aligned(frame + kept * 8), false);
 }

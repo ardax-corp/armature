@@ -1,0 +1,197 @@
+// Save preserved registers where the code that needs them begins. A path
+// that returns before that point then does not pay for them.
+use armature::flow::Flow;
+use armature::flow::successors;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::call_inputs;
+use armature::machine::Machine;
+use armature::registers::lowest;
+use armature::registers::occupied;
+use armature::splitting::edges;
+use armature::stack::FIRST_SLOT;
+
+/// A block and everything after it. No edge leaves the region or returns
+/// to its first block, so each path through it saves and restores once.
+class Region {
+    pub block: int,
+    pub inside: Vec<bool>,
+}
+
+/// Save at the start of one block instead of on entry. Its parameters
+/// arrive in the given homes, which no preserved register holds, and move
+/// to their own homes after the save.
+class LateSaves {
+    pub block: int,
+    pub inside: Vec<bool>,
+    pub arrivals: Vec<int>,
+}
+
+// Dominators tried before giving up.
+const ATTEMPTS = 8;
+
+fn leaves(Exit exit) -> bool {
+    return match exit {
+        Exit::Jump(_) => false,
+        Exit::Branch(_, _, _) => false,
+        Exit::Unset => false,
+        default => true,
+    };
+}
+
+/// Blocks with a call, where values need a preserved register or a slot.
+fn calling(Graph g) -> Vec<bool> {
+    let busy: Vec<bool> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        let found = false;
+        for node in b.nodes {
+            found = found || call_inputs(node).is_some();
+        }
+        busy.push(found);
+    }
+    return busy;
+}
+
+/// Whether a path might avoid the busy blocks. This costs little, so ask
+/// before analyzing the control flow.
+fn may_skip(Graph g, Vec<bool> busy) -> bool {
+    if g.blocks.len() < 3 || busy[0] {
+        return false;
+    }
+    for i in 0..busy.len() {
+        if !busy[i] && leaves(g.blocks[i].exit) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn closed(Graph g, Flow flow, int start) -> Option<Vec<bool>> {
+    let inside: Vec<bool> = Vec::with_capacity(g.blocks.len());
+    for i in 0..g.blocks.len() {
+        inside.push(flow.dominates(start, i));
+    }
+    let skipped = false;
+    for id in flow.order {
+        if !inside[id] {
+            skipped = skipped || leaves(g.blocks[id].exit);
+            continue;
+        }
+        let (a, b) = successors(g.blocks[id].exit);
+        if a == start || b == start || (a >= 0 && !inside[a]) || (b >= 0 && !inside[b]) {
+            return None;
+        }
+    }
+    if !skipped {
+        return None;
+    }
+    return Some(inside);
+}
+
+/// The latest block that every path to a busy block passes exactly once,
+/// if some other path leaves the function without it.
+fn find_region(Graph g, Flow flow, Vec<bool> busy) -> Option<Region> {
+    let start = -1;
+    for id in flow.order {
+        if !busy[id] {
+            continue;
+        }
+        let other = id;
+        if start < 0 {
+            start = id;
+        }
+        while start != other {
+            if flow.rank[start] > flow.rank[other] {
+                start = flow.parent[start];
+            } else {
+                other = flow.parent[other];
+            }
+        }
+    }
+    for _ in 0..ATTEMPTS {
+        if start <= 0 {
+            break;
+        }
+        if let Some(inside) = closed(g, flow, start) {
+            return Some(new Region(start, inside));
+        }
+        start = flow.parent[start];
+    }
+    return None;
+}
+
+/// The region that holds every call, for a plan that can choose freely
+/// which blocks use the preserved registers.
+fn call_region(Graph g, Flow flow) -> Option<Region> {
+    let busy = calling(g);
+    if may_skip(g, busy) {
+        return find_region(g, flow, busy);
+    }
+    return None;
+}
+
+fn reaches(Option<Region> region, int id) -> bool {
+    return match region {
+        Some(part) => part.inside[id],
+        None => true,
+    };
+}
+
+/// Find a register for each parameter that the region keeps in a preserved
+/// one. Prefer the register that already holds it in the block before.
+fn arrive(Machine m, Graph g, Region region, Vec<Vec<int>> rows, int kept) -> Option<LateSaves> {
+    let saved = 0;
+    for i in 0..kept {
+        saved |= 1 << m.abi.preserved[i];
+    }
+    for i in 0..rows.len() {
+        if !region.inside[i] && (occupied(rows[i]) & saved) != 0 {
+            return None;
+        }
+    }
+    let params = g.blocks[region.block].params.len();
+    let row = rows[region.block];
+    if row.len() == 0 {
+        // No integer value exists in the block.
+        return Some(new LateSaves(region.block, region.inside, row));
+    }
+    let homes: Vec<int> = Vec::with_capacity(params);
+    for id in 0..params {
+        homes.push(row[id]);
+    }
+    let free = m.abi.available & ~m.abi.reserved() & ~occupied(homes);
+    for i in 0..rows.len() {
+        if region.inside[i] || rows[i].len() == 0 {
+            continue;
+        }
+        for e in edges(g.blocks[i].exit) {
+            if e.target != region.block {
+                continue;
+            }
+            for id in 0..params {
+                let old = homes[id];
+                let from = rows[i][e.args[id]];
+                if old >= 0 &&
+                   old < FIRST_SLOT &&
+                   (saved & (1 << old)) != 0 &&
+                   from >= 0 &&
+                   from < FIRST_SLOT &&
+                   (free & (1 << from)) != 0 {
+                    homes[id] = from;
+                    free &= ~(1 << from);
+                }
+            }
+        }
+    }
+    for id in 0..params {
+        let old = homes[id];
+        if old >= 0 && old < FIRST_SLOT && (saved & (1 << old)) != 0 {
+            if free == 0 {
+                return None;
+            }
+            homes[id] = lowest(free);
+            free &= ~(1 << homes[id]);
+        }
+    }
+    return Some(new LateSaves(region.block, region.inside, homes));
+}

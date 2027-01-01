@@ -32,6 +32,7 @@ use armature::stack::FIRST_SLOT;
 use armature::stack::REMATERIALIZE;
 use armature::addressing::FOLDED;
 use armature::addressing::match_address;
+use late::{check_late, held};
 
 class Symbols {
     pub cells: Vec<int>,
@@ -679,6 +680,7 @@ fn check_with(
 }
 
 fn check_plan(Native t, Graph g, Placements p) -> Result<bool, string> {
+    check_late(t, g, p.regs, p.late)?;
     let i = 0;
     for block in g.blocks {
         if let Err(message) = check_with(
@@ -690,7 +692,7 @@ fn check_plan(Native t, Graph g, Placements p) -> Result<bool, string> {
             p.saves[i],
             p.regs,
             i == 0,
-            p.kept,
+            held(p.late, p.kept, i),
         ) {
             raise "block " + i.show() + " " + message;
         }
@@ -747,7 +749,7 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
                 let (regs, frame, saved, kept) = p;
                 check_with(t, b, false, regs, frame, saved, [], true, kept)?;
                 let live = saves_registers(saved);
-                let plan = new Placements([regs], [saved], [frame], frame, kept, live);
+                let plan = new Placements([regs], [saved], [frame], frame, kept, None, live);
                 check_splits(t, g, plan)?;
                 return Ok(true);
             }

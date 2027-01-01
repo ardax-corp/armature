@@ -1,0 +1,78 @@
+// Independent rules for registers that a function saves after its entry.
+use armature::builtins::Native;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::late_saves::LateSaves;
+use armature::stack::FIRST_SLOT;
+
+// Registers that can hold a value without a save, except scratch ones.
+fn unsaved(Native t) -> int {
+    return match t {
+        Native::SystemV64 => 0x3c7,
+        Native::Aapcs64 => 0xffff,
+        Native::Lp64d => 0x7003fc80,
+    };
+}
+
+fn targets(Exit exit) -> Vec<int> {
+    return match exit {
+        Exit::Jump(e) => [e.target],
+        Exit::Branch(_, yes, no) => [yes.target, no.target],
+        default => [],
+    };
+}
+
+/// The number of saved registers that a block may use.
+fn held(Option<LateSaves> late, int kept, int block) -> int {
+    if let Some(next) = late {
+        if !next.inside[block] {
+            return 0;
+        }
+    }
+    return kept;
+}
+
+/// Every path must save once before it uses a preserved register. The
+/// rows list the integer homes after the save.
+fn check_late(Native t, Graph g, Vec<Vec<int>> rows, Option<LateSaves> late) {
+    if let Some(next) = late {
+        if next.block == 0 || next.inside[0] || !next.inside[next.block] {
+            raise "late saves at the entry";
+        }
+        for i in 0..g.blocks.len() {
+            for to in targets(g.blocks[i].exit) {
+                if next.inside[i] && (!next.inside[to] || to == next.block) {
+                    raise "block " + i.show() + " leaves or repeats the late saves";
+                }
+                if !next.inside[i] && next.inside[to] && to != next.block {
+                    raise "block " + i.show() + " skips the late saves";
+                }
+            }
+        }
+        let row = rows[next.block];
+        if row.len() == 0 {
+            return;
+        }
+        let used: Vec<int> = [];
+        for id in 0..g.blocks[next.block].params.len() {
+            let from = next.arrivals[id];
+            let home = row[id];
+            if from < 0 && home < 0 {
+                continue;
+            }
+            if (from < 0) != (home < 0) {
+                raise "parameter " + id.show() + " is lost at the late saves";
+            }
+            if (from >= FIRST_SLOT && from != home) ||
+               (from < FIRST_SLOT && (unsaved(t) & (1 << from)) == 0) {
+                raise "parameter " + id.show() + " arrives in a wrong place";
+            }
+            for other in used {
+                if other == from {
+                    raise "two parameters arrive in one place";
+                }
+            }
+            used.push(from);
+        }
+    }
+}

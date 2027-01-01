@@ -1,6 +1,6 @@
 # What each graph pass costs and saves
 
-Run one command on Linux to compile eight independent workloads with
+Run one command on Linux to compile nine independent workloads with
 every graph pass turned on and off.
 
 ```sh
@@ -35,6 +35,7 @@ frontend would emit them, with the redundancy left in.
 | `large` | One function with several hundred blocks |
 | `pressure` | A loop that carries more values than there are registers |
 | `calls` | Twelve calls per iteration with twelve values live across them |
+| `recursion` | Two recursive calls behind an early return |
 | `locals` | Accumulators in a private stack record |
 
 A configuration is a list of passes. `none` runs no passes and `standard`
@@ -72,7 +73,8 @@ Valgrind 3.22.0. The commands were
 `scripts/bench-costs.sh --samples 9` and `scripts/bench-costs.sh --instructions`.
 The second table has newer rows for `tuples`, `pressure` and `calls`, taken
 after values that do not fit got [split live ranges](design.md#split-live-ranges).
-Those three take longer to compile than the first table shows.
+Those three take longer to compile than the first table shows. The
+`recursion` workload is newer than the first table.
 
 Compile time per module for x86-64 in microseconds.
 
@@ -98,6 +100,7 @@ Code bytes and executed instructions for the same three configurations.
 | large | 5,863 / 3,797 / 3,794 | 2,065 / 1,628 / 1,627 | 2,066 / 1,548 / 1,547 | 1,904 / 1,386 / 1,385 |
 | pressure | 1,038 / 1,035 / 942 | 1,047 / 1,046 / 1,005 | 594 / 571 / 548 | 695 / 672 / 631 |
 | calls | 490 / 484 / 451 | 676 / 674 / 663 | 641 / 639 / 628 | 973 / 971 / 960 |
+| recursion | 139 / 139 / 139 | 2,282 / 2,282 / 2,282 | 2,390 / 2,390 / 2,390 | 2,885 / 2,885 / 2,885 |
 | locals | 232 / 213 / 173 | 539 / 458 / 383 | 576 / 491 / 418 | 560 / 475 / 402 |
 
 The [limits file](../benchmarks/costs.txt) lists metadata, relocation,
