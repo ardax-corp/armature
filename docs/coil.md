@@ -2624,7 +2624,8 @@ only. Compile `chosen` with `choice`, `read_or` with `reading` and `flag_or`
 with `maybe_flag` in the same group. Coil emits a release on the second
 word. The importer can discard that operation when a direct call in the same block supplies
 the word and every producer return uses a literal zero or one. A typed
-import alone cannot establish that property.
+import alone cannot establish that property. With the Coil runtime, you
+can also [compile these providers separately](#import-a-numeric-option-with-a-checked-tag).
 
 Functions with borrowed handles can also [return two scalar fields](#return-two-scalars-from-a-borrowed-object).
 Managed reference returns use [separate contracts](#use-one-word-options-and-results).
@@ -4950,10 +4951,52 @@ corresponds to `--import-borrowed LABEL,active_words,i64+bool,ref`
 in the low-level emitter. Keep the Boolean width even though it
 occupies a full word in the pair.
 
-A declaration alone cannot prove that a returned word is safe to
-release. Keep [numeric option calls](#read-a-two-word-vector-element)
-that release a tag or transfer a retained pair in the same group as
-their producers. The importer rejects such transfers across objects.
+#### Import a numeric option with a checked tag
+
+When a caller releases the second result word of a numeric option,
+use `--import-option` with `--coil-unwind`. This asks the selector for
+both the declaration and the original provider body. The caller and
+provider must come from the same trusted archive and use the same
+target and runtime. For example, build the three scalar option readers
+and run the [host test](../tests/option_imports.c).
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/pairs.coil -o target/options.ccoil
+scripts/archive-object.sh target/options.ccoil choice,reading,maybe_flag \
+    x86_64 target/providers.o --coil-unwind provider_bail --unwind-tables
+scripts/archive-object.sh target/options.ccoil --closure chosen,read_or,flag_or \
+    x86_64 target/options.o --coil-unwind product_bail --import-option choice \
+    --import-option reading --import-option maybe_flag --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-options tests/option_imports.c \
+    target/providers.o target/options.o
+```
+
+The caller passes the runtime context first and calls `coil_native_rc`
+to release the tag once on success, including for None. A failed
+call unwinds before the release. The provider can return an integer,
+float or Boolean payload with an I64 tag. Every return must supply
+a literal zero or one as the tag or retain the second word of a
+[two-word vector read](#read-a-two-word-vector-element). A pair of
+arbitrary integers does not establish this property.
+
+The importer checks provider bodies as a separate group without
+external bindings. It compares each name, entry label and full MIR
+signature, including the distinction between integers and references.
+It checks the provider graphs again when building the caller, without
+emitting their code or adding their sites to the caller's panic table.
+Keep functions that transfer ownership of both result words in the same
+group as their producers.
+
+For in-process use, call `coil::section::import_option_group` with
+the arguments of `import_runtime_group` and a final
+`Some(new OptionBodies(section, entries))`. The section is a separate
+CNMIR group containing exactly the option providers in the order of
+their `BorrowedEntry` declarations. Exclude these entries from the
+ordinary borrowed imports. The low-level emitter accepts
+`--import-option LABEL,choice,i64+i64,i64,bool --option-bodies FILE`.
+Repeat `--import-option` per declaration and supply one body file for
+all of them. The archive wrapper handles this automatically.
 
 ### Append scalar values to vectors
 
@@ -5136,8 +5179,9 @@ runtime call. For `choice`, Coil emits a conservative retain for each
 word just before return. The importer preserves both calls and checks
 that the returned pair matches their order.
 
-Compile `choice_or` with `choice` in the same group, or select
-`--closure choice_or`. After a successful call, `choice_or` checks the
+Compile `choice_or` with `choice` in the same group using
+`--closure choice_or`, or [import the provider separately](#import-a-numeric-option-with-a-checked-tag)
+with `--import-option choice`. After a successful call, `choice_or` checks the
 presence tag and releases that word through `coil_native_rc`. This also
 happens for a zero tag. A failed call propagates the panic before any
 release or use of the placeholder result.

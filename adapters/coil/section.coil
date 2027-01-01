@@ -3426,6 +3426,17 @@ impl Reader {
         return Ok(fold);
     }
 
+    pub fn check_tag_provider(Binding item, HashMap<string, string> symbols) {
+        if symbols.get_or("#" + item.label.show(), "") != item.symbol ||
+           !self.tag_producers.contains(item.symbol) {
+            raise "unproven MIR option provider";
+        }
+    }
+
+    pub fn accept_tag_provider(string name) {
+        let _ = self.tag_producers.insert(name);
+    }
+
     // Compare after reading all calls so unused declarations are errors.
     pub fn verify_runtime_import(int label, Vec<byte> shape) {
         if let Some(prior) = self.contracts.get(label) {
@@ -9059,6 +9070,18 @@ fn declare_symbol(string symbol, Prototype sig, string handler, Signatures signa
     }
 }
 
+/// The provider section contains exactly the declared bodies in order.
+class OptionBodies {
+    pub section: Vec<byte>,
+    pub entries: Vec<BorrowedEntry>,
+}
+
+enum TagChecks {
+    Local,
+    Providers(Vec<Binding>, Vec<Vec<byte>>),
+    Imports(Vec<byte>, int),
+}
+
 /// Import in section order. No partial group escapes if a signature disagrees.
 fn decode_group(
     Vec<byte> section,
@@ -9075,6 +9098,7 @@ fn decode_group(
     DoubleResults doubles,
     PairEntries plan,
     Vec<Vec<byte>> shapes,
+    TagChecks tags,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -9622,6 +9646,39 @@ fn decode_group(
             let _ = symbols.insert(entry.key, origin.target);
         }
     }
+    if let TagChecks::Providers(expected, types) = tags {
+        for i in 0..names.len() {
+            reader.check_tag_provider(expected[i], symbols)?;
+            reader.verify_runtime_import(expected[i].label, types[i])?;
+        }
+    } else if let TagChecks::Imports(bodies, count) = tags {
+        let providers: Vec<string> = Vec::with_capacity(count);
+        for i in 0..count {
+            providers.push(options.bindings[i].symbol);
+        }
+        // Decode the original definitions with no imports and an independent
+        // trace. Only their checked tag property crosses into this group.
+        let _ = decode_group(
+            bodies,
+            providers,
+            Imports::new(),
+            Vec::new(),
+            Vec::new(),
+            new FactoryBindings(Vec::new(), Vec::new(), Vec::new()),
+            Retention::CoilRc,
+            Trace::new(false),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            DoubleResults::Unspecified,
+            PairEntries::new(""),
+            Vec::new(),
+            TagChecks::Providers(options.bindings, shapes),
+        )?;
+        for name in providers {
+            reader.accept_tag_provider(name);
+        }
+    }
     reader.verify_tags(symbols, plan)?;
     if plan.mixed.len() > 0 {
         let used: HashSet<string> = HashSet::new();
@@ -9746,6 +9803,7 @@ fn import_group(
         DoubleResults::Unspecified,
         PairEntries::new(""),
         Vec::new(),
+        TagChecks::Local,
     );
 }
 
@@ -9971,6 +10029,33 @@ fn import_runtime_group(
     Vec<RegionBinding> regions,
     Vec<BorrowedEntry> borrowed,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_option_group(
+        section,
+        names,
+        symbol,
+        queue,
+        slots,
+        plan,
+        calls,
+        regions,
+        borrowed,
+        None,
+    );
+}
+
+/// Check numeric option providers independently before permitting a release.
+fn import_option_group(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Option<CallOrigins> calls,
+    Vec<RegionBinding> regions,
+    Vec<BorrowedEntry> borrowed,
+    Option<OptionBodies> evidence,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     if plan.sources.len() != 0 {
         raise "invalid MIR pair plan";
     }
@@ -9991,11 +10076,29 @@ fn import_runtime_group(
     }
     let trace = Trace::new(true);
     trace.calls = calls;
-    let total = regions.len() + borrowed.len();
+    let tags = TagChecks::Local;
+    let entries = borrowed;
+    if let Some(proof) = evidence {
+        if proof.entries.len() == 0 || proof.section.len() == 0 {
+            raise "missing MIR option declarations or bodies";
+        }
+        tags = TagChecks::Imports(proof.section, proof.entries.len());
+        entries = Vec::with_capacity(proof.entries.len() + borrowed.len());
+        for item in proof.entries {
+            if item.results.len() != 2 || item.results[1] != Width::I64 {
+                raise "expected an I64 option tag";
+            }
+            entries.push(item);
+        }
+        for item in borrowed {
+            entries.push(item);
+        }
+    }
+    let total = regions.len() + entries.len();
     let bindings: Vec<Binding> = Vec::with_capacity(total);
     let shapes: Vec<Vec<byte>> = Vec::with_capacity(total);
     let seen: HashSet<string> = HashSet::new();
-    for item in borrowed {
+    for item in entries {
         let name = item.symbol;
         check_hook(names, name)?;
         if name == symbol ||
@@ -10069,6 +10172,7 @@ fn import_runtime_group(
         plan,
         bindings,
         shapes,
+        tags,
     )?;
     if let Some(origins) = calls {
         if origins.entries.contains(symbol) || origins.entries.contains(queue) {
@@ -10113,6 +10217,7 @@ fn retained_group(
         plan,
         Vec::new(),
         Vec::new(),
+        TagChecks::Local,
     );
 }
 
@@ -10126,6 +10231,7 @@ fn retained_bindings(
     PairEntries plan,
     Vec<Binding> bindings,
     Vec<Vec<byte>> shapes,
+    TagChecks tags,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
@@ -10149,6 +10255,7 @@ fn retained_bindings(
         DoubleResults::Unspecified,
         plan,
         shapes,
+        tags,
     )?;
     return Ok((graphs, trace.sites));
 }
@@ -10374,6 +10481,7 @@ fn import_word_group(
         doubles,
         PairEntries::new(""),
         Vec::new(),
+        TagChecks::Local,
     )?;
     return Ok((graphs, trace.sites));
 }

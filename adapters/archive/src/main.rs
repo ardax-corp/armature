@@ -98,7 +98,9 @@ fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
 
 // Only index names that the driver asks about. A capture is identified by
 // its constructor in MIR, independent of generated names and source offsets.
-fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, HashSet<u32>), String> {
+fn resolve(
+    bodies: &[NativeBody], requests: &[String], options: &mut HashMap<String, usize>,
+) -> Result<(Vec<String>, HashSet<u32>), String> {
     let mut wanted = HashMap::new();
     let mut specs = Vec::with_capacity(requests.len());
     for request in requests {
@@ -120,7 +122,7 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, H
     let mut labels = Vec::with_capacity(specs.len());
     let mut imports = HashSet::new();
     for (kind, value) in specs {
-        if matches!(kind, "region" | "borrowed") {
+        if matches!(kind, "region" | "borrowed" | "option") {
             let name = value.strip_prefix('@').ok_or("expected a runtime import name")?;
             let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
             let (label, descriptor) = if kind == "region" {
@@ -130,6 +132,12 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, H
             };
             if !imports.insert(label) {
                 return Err(format!("duplicate {kind} import {name:?}"));
+            }
+            if kind == "option" {
+                if body.mir.ret_hi_ty != Some(MirTy::I64) {
+                    return Err(format!("expected a second I64 tag word in {name:?}"));
+                }
+                options.insert(name.to_owned(), options.len());
             }
             labels.push(descriptor);
             continue;
@@ -349,6 +357,10 @@ fn run() -> Result<(), String> {
         }
         rest => (None, rest),
     };
+    let (option_file, args) = match args {
+        [flag, file, rest @ ..] if flag == "--option-bodies" => (Some(file), rest),
+        rest => (None, rest),
+    };
     let (path, selection, output) = match args {
         [path, names] => (path, names, None),
         [path, flag, names, file, requests @ ..]
@@ -358,6 +370,9 @@ fn run() -> Result<(), String> {
         }
         _ => return Err("expected ARCHIVE.ccoil and names, --list or --closure/--select NAMES FILE [BINDING...]".into()),
     };
+    if option_file.is_some() && output.is_none() {
+        return Err("--option-bodies requires --select or --closure".into());
+    }
     // Release the outer archive before decoding all MIR instructions.
     let (section, memory, scopes, debug, state) = {
         let program = coil_cli::try_load_archive(path).map_err(|why| match why {
@@ -378,7 +393,7 @@ fn run() -> Result<(), String> {
             program.constants, program.static_word_kinds, program.static_slots, program.externs));
         (program.native_mir, program.memory, scopes, map.map(|_| debug), state)
     };
-    let (bodies, ids) = archive::decode_executable(&section, memory)?;
+    let (mut bodies, ids) = archive::decode_executable(&section, memory)?;
     drop(section);
     let mut out = io::BufWriter::new(io::stdout().lock());
     if selection == "--list" {
@@ -387,7 +402,12 @@ fn run() -> Result<(), String> {
             writeln!(out, "{label}\t{}", body.name).map_err(|e| e.to_string())?;
         }
     } else {
-        let (labels, imports) = resolve(&bodies, output.map_or(&[][..], |(_, _, specs)| specs))?;
+        let mut options = HashMap::new();
+        let requests = output.map_or(&[][..], |(_, _, specs)| specs);
+        let (labels, imports) = resolve(&bodies, requests, &mut options)?;
+        if option_file.is_some() == options.is_empty() {
+            return Err("option imports and --option-bodies must be supplied together".into());
+        }
         let traverse = output.is_some_and(|(_, closure, _)| closure);
         let mut state = state;
         if let Some((_, _, true, startup, _, kinds, _, declarations)) = &mut state
@@ -405,7 +425,22 @@ fn run() -> Result<(), String> {
         } else {
             selection
         };
+        // The Coil reader checks every return before accepting a tag release.
+        // Move only the requested providers into the proof section, keeping
+        // their code and dependencies out of the caller's closure.
+        let mut providers = Vec::with_capacity(options.len());
+        if option_file.is_some() {
+            providers.extend(bodies.extract_if(.., |body| options.contains_key(&body.name)));
+            providers.sort_unstable_by_key(|body| options[&body.name]);
+        }
         let selected = select(bodies, selection, traverse.then_some(&imports))?;
+        if let Some(file) = option_file {
+            let proof = archive::encode(&providers, &ids, &scopes);
+            std::fs::File::create_new(file)
+                .and_then(|mut f| f.write_all(&proof))
+                .map_err(|e| e.to_string())?;
+        }
+        drop(providers);
         if let Some((file, prefix, dynamic, startup, pool, kinds, count, _)) = state {
             snapshot_map(file, prefix, &selected, &startup, &pool, &kinds, count, dynamic.then_some(&ids))?;
         }

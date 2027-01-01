@@ -27,7 +27,7 @@ output=$4
 shift 4
 # Stage next to the destination to publish with a single rename.
 tmp=$(mktemp -d -- "$(dirname -- "$output")/.armature.XXXXXXXX")
-trap 'rm -f -- "$tmp/bodies.cnmir" "$tmp/module.o" "$tmp/lines" "$tmp/statics"; rmdir -- "$tmp"' EXIT
+trap 'rm -f -- "$tmp/bodies.cnmir" "$tmp/options.cnmir" "$tmp/module.o" "$tmp/lines" "$tmp/statics"; rmdir -- "$tmp"' EXIT
 # Resolve symbolic labels in the same archive decode as dependency selection.
 # Only positional label arguments are replaced. Keep shell arguments intact.
 options=("$@")
@@ -36,6 +36,7 @@ positions=()
 source_map=()
 snapshot=()
 externs=()
+proof=()
 for ((i=0; i < $#; i++)); do
     case ${options[i]} in
         --snapshot-statics|--startup)
@@ -66,7 +67,13 @@ for ((i=0; i < $#; i++)); do
                 requests+=("$kind:$value")
             fi
             if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
-        --import-region|--import-borrowed)
+        --option-bodies)
+            echo "Use --import-option NAME to select option providers" >&2
+            exit 2 ;;
+        --import-region|--import-borrowed|--import-option)
+            if [[ ${options[i]} == --import-option ]]; then
+                proof=(--option-bodies "$tmp/options.cnmir")
+            fi
             positions+=("$((i+1))")
             requests+=("${options[i]#--import-}:@${options[i+1]:-}")
             ((i+=1)) ;;
@@ -97,7 +104,7 @@ for ((i=0; i < $#; i++)); do
     esac
 done
 if [[ ${snapshot[0]:-} != --startup-map ]]; then externs=(); fi
-reply=$("$selector" "${source_map[@]}" "${externs[@]}" "${snapshot[@]}" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
+reply=$("$selector" "${source_map[@]}" "${externs[@]}" "${snapshot[@]}" "${proof[@]}" "$archive" "$selection" "$names" "$tmp/bodies.cnmir" "${requests[@]}")
 mapfile -t lines <<< "$reply"
 if (( ${#lines[@]} != 1 + ${#positions[@]} )); then
     echo "Unexpected archive selector output. Rebuild with scripts/build-archive.sh" >&2
@@ -109,5 +116,5 @@ done
 if (( ${#source_map[@]} )); then
     options=("${options[@]:0:map_at}" "${source_map[@]}" "${options[@]:map_at+1}")
 fi
-"$emitter" "$arch" "${lines[0]}" "$tmp/bodies.cnmir" "${options[@]}" > "$tmp/module.o"
+"$emitter" "$arch" "${lines[0]}" "$tmp/bodies.cnmir" "${options[@]}" "${proof[@]}" > "$tmp/module.o"
 mv -T -- "$tmp/module.o" "$output"

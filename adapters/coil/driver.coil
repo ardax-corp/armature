@@ -13,7 +13,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_runtime_group, RegionBinding, BorrowedEntry, BorrowedParam};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_option_group, OptionBodies, RegionBinding, BorrowedEntry, BorrowedParam};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -128,7 +128,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         return Ok(());
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--import-borrowed LABEL,NAME,RESULT[+RESULT][,TYPE...]] [--defer SYMBOL [--import-region LABEL,NAME[,TYPE...]]]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--import-borrowed LABEL,NAME,RESULT[+RESULT][,TYPE...]] [--import-option LABEL,NAME,RESULT+i64[,TYPE...] --option-bodies SECTION] [--defer SYMBOL [--import-region LABEL,NAME[,TYPE...]]]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let spec = TargetSpec::parse(argv[1])?;
     let at = 4;
@@ -160,6 +160,8 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         at += 2;
     }
     let bindings: Vec<Binding> = Vec::new();
+    let proof_path = "";
+    let providers: Vec<BorrowedEntry> = Vec::new();
     let borrowed: Vec<BorrowedEntry> = Vec::new();
     let regions: Vec<RegionBinding> = Vec::new();
     let pairs: Vec<PairBinding> = Vec::new();
@@ -234,7 +236,18 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
                 raise "missing MIR cleanup symbol";
             }
             at += 2;
-        } else if argv[at] == "--import-borrowed" && unwind != "" && at + 1 < argv.len() {
+        } else if argv[at] == "--option-bodies" &&
+                  unwind != "" &&
+                  proof_path == "" &&
+                  at + 1 < argv.len() {
+            proof_path = argv[at + 1];
+            if proof_path == "" {
+                raise "missing MIR option section";
+            }
+            at += 2;
+        } else if (argv[at] == "--import-borrowed" || argv[at] == "--import-option") &&
+                  unwind != "" &&
+                  at + 1 < argv.len() {
             let parts = argv[at + 1].split(",");
             if parts.len() < 3 {
                 raise "expected borrowed label, symbol, result and parameters";
@@ -251,7 +264,12 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             for field in parts[2].split("+") {
                 results.push(width(field)?);
             }
-            borrowed.push(new BorrowedEntry(parse_int(parts[0])?, parts[1], results, params));
+            let item = new BorrowedEntry(parse_int(parts[0])?, parts[1], results, params);
+            if argv[at] == "--import-option" {
+                providers.push(item);
+            } else {
+                borrowed.push(item);
+            }
             at += 2;
         } else if argv[at] == "--import-region" && unwind != "" && at + 1 < argv.len() {
             let parts = argv[at + 1].split(",");
@@ -406,7 +424,20 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     let plan = PairEntries::new(mixed);
     let (graphs, sites) = if unwind != "" {
         locations = true;
-        import_runtime_group(
+        let evidence: Option<OptionBodies> = None;
+        if providers.len() > 0 || proof_path != "" {
+            if proof_path == "" || providers.len() == 0 {
+                raise "option imports require matching provider bodies";
+            }
+            let bodies = match read_bytes(proof_path) {
+                Ok(bytes) => bytes,
+                Err(_) => {
+                    raise "cannot read MIR option bodies";
+                },
+            };
+            evidence = Some(new OptionBodies(bodies, providers));
+        }
+        import_option_group(
             data,
             names,
             unwind,
@@ -416,6 +447,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             trace.calls,
             regions,
             borrowed,
+            evidence,
         )?
     } else if runtime {
         retained_group(data, names, Retention::CoilRc, handler, trace, slots, plan)?
