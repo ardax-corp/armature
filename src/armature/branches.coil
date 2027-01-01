@@ -301,11 +301,73 @@ fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<i
         }
         return;
     }
-    let sources: Vec<int> = Vec::with_capacity(edge.args.len());
-    for id in edge.args {
-        sources.push(regs[id]);
+    // Aligned edges often have many parameters but only one or two
+    // changed homes. Keep their indices locally until a third is found.
+    let first = -1;
+    let second = -1;
+    for i in 0..edge.args.len() {
+        let dst = homes[i];
+        let src = regs[edge.args[i]];
+        if dst < 0 || src < 0 || dst == src {
+            continue;
+        }
+        if first < 0 {
+            first = i;
+        } else if second < 0 {
+            second = i;
+        } else {
+            let sources: Vec<int> = Vec::with_capacity(edge.args.len());
+            for id in edge.args {
+                sources.push(regs[id]);
+            }
+            schedule(sink, target, homes, sources);
+            return;
+        }
     }
-    schedule(sink, target, homes, sources);
+    if second >= 0 {
+        two_moves(
+            sink,
+            target,
+            homes[first],
+            regs[edge.args[first]],
+            homes[second],
+            regs[edge.args[second]],
+        );
+    } else if first >= 0 {
+        let dst = homes[first];
+        let temp = if dst < FIRST_SLOT {
+            target.abi.pointer
+        } else {
+            target.abi.temporary
+        };
+        sink.move_value(target, dst, regs[edge.args[first]], temp);
+    }
+}
+
+// Preserve the general scheduler's order, scratch choice and forwarding
+// of a repeated spill load when both destinations are registers.
+fn two_moves<T: MoveSink>(T sink, Machine target, int dst0, int src0, int dst1, int src1) {
+    let scratch = target.abi.pointer;
+    let registers = dst0 < FIRST_SLOT && dst1 < FIRST_SLOT;
+    let temp = if registers {
+        scratch
+    } else {
+        target.abi.temporary
+    };
+    if dst0 == src1 {
+        if dst1 == src0 {
+            sink.move_value(target, scratch, src0, temp);
+            src0 = scratch;
+        }
+        sink.move_value(target, dst1, src1, temp);
+        sink.move_value(target, dst0, src0, temp);
+    } else {
+        sink.move_value(target, dst0, src0, temp);
+        if registers && src0 == src1 && src0 >= FIRST_SLOT {
+            src1 = dst0;
+        }
+        sink.move_value(target, dst1, src1, temp);
+    }
 }
 
 // Sources are disposable scratch. Homes may be shared by all predecessors.
@@ -325,17 +387,7 @@ fn schedule<T: MoveSink>(T sink, Machine target, Vec<int> homes, Vec<int> source
         return;
     }
     if count == 2 {
-        if homes[first] == sources[last] {
-            if homes[last] == sources[first] {
-                sink.move_value(target, scratch, sources[first], temp);
-                sources[first] = scratch;
-            }
-            sink.move_value(target, homes[last], sources[last], temp);
-            sink.move_value(target, homes[first], sources[first], temp);
-        } else {
-            sink.move_value(target, homes[first], sources[first], temp);
-            sink.move_value(target, homes[last], sources[last], temp);
-        }
+        two_moves(sink, target, homes[first], sources[first], homes[last], sources[last]);
         return;
     }
     let i = 0;

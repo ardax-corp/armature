@@ -199,6 +199,41 @@ matched byte for byte, including the scheduled layouts.
 | AArch64 | 5,246 | 4,840 |
 | RV64 | 5,271 | 4,862 |
 
+### Sparse block transfers
+
+An edge can forward many values while only one or two need to move.
+For single-word block arguments, the emitter records the indices of
+the first two changes, skipping unused destinations and values already
+in place. A third change sends the full edge to the general scheduler.
+This adds a scan of the prefix on dense edges while avoiding a temporary
+source vector on sparse ones. Paired values still expand both words
+before scheduling so aliases across the two halves stay visible.
+
+Two dependent moves run in the order that preserves both inputs.
+A swap uses the target's pointer scratch register to save one input,
+leaving the temporary register available for stack reloads. When two
+registers need the same spilled value, the second copies the first.
+The [move tests](../tests/sparse_moves.coil) compare the operation order
+and scratch registers with the general scheduler on all three CPUs.
+
+Compared with `3777e05`, verified x86-64 emission of the branching loop
+fell from 373,313 to 370,935 host instructions per function (0.64%).
+The emitted body remained 90 bytes. This is the emission stage of
+[the instruction benchmark](../README.md#instruction-counts-for-small-functions)
+with Coil 0.1.0, `--release --fold-calls off` and Callgrind 3.24.
+Counts subtract one iteration from 501 and divide by 500.
+
+The allocation probe above measured the following totals for direct
+compilation of the twenty graphs. The diamond chain saved 64 calls
+per target. No case increased its count. All 120 bodies matched byte
+for byte across the original and scheduled block orders.
+
+| Target | Allocator calls before | Allocator calls after |
+| --- | ---: | ---: |
+| x86-64 | 4,940 | 4,872 |
+| AArch64 | 4,841 | 4,775 |
+| RV64 | 4,863 | 4,794 |
+
 ### Selecting the scalar calling convention
 
 An integer-only graph can still need ABI-specific argument placement

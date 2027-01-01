@@ -518,6 +518,9 @@ come from the caller's stack. For mixed signatures, see the
 including RV64 overflow into spare integer registers. Internal edges copy directly to the live
 registers and spill slots selected for their destination. You can pass
 the same argument several times or permute arguments in a cycle.
+For single-word arguments, edges with at most two actual copies
+[skip the temporary source list](design.md#sparse-block-transfers).
+The number of unchanged parameters does not affect this shortcut.
 In leaf functions, pass loop-invariant values directly as edge arguments.
 The allocator can [keep integer registers consistent across loop blocks](design.md#register-assignments-across-loop-edges)
 even when their parameter positions differ. If the values spill, the

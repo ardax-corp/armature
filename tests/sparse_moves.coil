@@ -1,0 +1,87 @@
+use armature::branches::MoveSink;
+use armature::branches::schedule;
+use armature::branches::transfer;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::graph::Edge;
+use armature::machine::Machine;
+use armature::stack::FIRST_SLOT;
+use tests::assert;
+
+class Trace {
+    pub moves: Vec<(int, int, int)>,
+}
+
+impl MoveSink for Trace {
+    pub fn move_value(Trace sink, Machine m, int dst, int src, int scratch) {
+        sink.moves.push((dst, src, scratch));
+    }
+}
+
+// Gather sources by value ID independently of the transfer shortcut.
+// The general scheduler consumes its source vector in place.
+fn matches(Machine m, Vec<int> regs, Vec<int> ids, Vec<int> homes) -> bool {
+    let sources: Vec<int> = Vec::new();
+    for id in ids {
+        sources.push(regs[id]);
+    }
+    let expected = new Trace([]);
+    let actual = new Trace([]);
+    schedule(expected, m, homes, sources);
+    transfer(actual, m, new Edge(0, ids), regs, homes);
+    return actual.moves == expected.moves;
+}
+
+test("sparse edges preserve scheduler order and scratch selection across register and spill homes") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let r = m.abi.args;
+        let s = FIRST_SLOT;
+        let regs: Vec<int> = [r[0], s, r[1], s + 1, r[2], -1];
+        // An identity, a dead destination and a source hole surround two moves.
+        // Vary both remaining sources and destinations to cover zero or one
+        // move, swaps, dependency chains, holes and repeated spill loads.
+        for a in 0..4 {
+            for b in 0..4 {
+                if a == b {
+                    continue;
+                }
+                let homes: Vec<int> = [r[2], regs[a], -1, regs[b], r[3]];
+                for x in 0..regs.len() {
+                    for y in 0..regs.len() {
+                        assert!(matches(m, regs, [4, x, 0, y, 5], homes));
+                    }
+                }
+            }
+        }
+    }
+}
+
+test("a third changed home preserves earlier sparse moves during fallback") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let r = m.abi.args;
+        for third in [r[2], FIRST_SLOT] {
+            let regs: Vec<int> = [r[0], r[1], third, r[3]];
+            let homes: Vec<int> = [-1, r[0], r[3], r[1], -1, third];
+            assert!(matches(m, regs, [0, 1, 3, 2, 2, 0], homes));
+        }
+    }
+}
+
+test("a stack swap reserves the pointer for the cycle and the temporary for reloads") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let s = FIRST_SLOT;
+        let keep = m.abi.pointer;
+        let temp = m.abi.temporary;
+        let sink = new Trace([]);
+        transfer(sink, m, new Edge(0, [1, 0, 0]), [s, s + 1], [s, -1, s + 1]);
+        let expected: Vec<(int, int, int)> = [
+            (keep, s + 1, temp),
+            (s + 1, s, temp),
+            (s, keep, temp),
+        ];
+        assert!(sink.moves == expected);
+    }
+}
