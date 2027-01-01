@@ -471,6 +471,12 @@ fn node(Code out, Node v) {
             number(out, p);
             ids(out, args);
         },
+        Node::PackedCallAt(p, args, key, _) => {
+            out.emit(33);
+            number(out, p);
+            ids(out, args);
+            number(out, key);
+        },
         Node::PackedDirect(name, args, sig) => {
             out.emit(29);
             text(out, name);

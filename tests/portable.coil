@@ -164,3 +164,32 @@ test("snapshot transport preserves arbitrary operands, including unfinished grap
     assert!(g.blocks[1].exit == trap.exit && g.blocks[2].exit == Exit::Unset);
     assert!(freeze(new Graph([], w)).thaw().blocks.len() == 0);
 }
+
+test("packed calls preserve worker keys and redirect each thaw to a fresh log") {
+    let w = Width::I64;
+    let log = new CallLog([(7, 8)]);
+    let b = Block::new([w, w, w]);
+    let pair = b.push(Node::PackedCallAt(0, [2, 1], -54, log));
+    b.exit = Exit::Return(b.push(Node::Word(pair, 1)));
+    let snapshot = freeze(new Graph([b], w));
+    let t = spawn(worker, snapshot)?;
+    let result = join(t)?;
+    let body = result?;
+    let sites = body.indirect_sites();
+    assert!(sites.len() == 1);
+    let (key, offset) = sites[0];
+    assert!(key == -54 && offset >= 0 && offset < body.artifact().bytes.len());
+    for i in 0..2 {
+        let fresh = snapshot.isolated();
+        assert!(fresh.calls.sites.len() == 0);
+        if let Node::PackedCallAt(p, args, id, sink) = fresh.graph.blocks[0].nodes[0] {
+            assert!(p == 0 && args.len() == 2 && args[0] == 2 && args[1] == 1);
+            assert!(id == -54);
+            let _ = x86_graph(fresh.graph)?;
+            assert!(sink.sites.len() == 1 && sink.sites == fresh.calls.sites);
+        } else {
+            panic "lost packed call annotation";
+        }
+    }
+    assert!(log.sites.len() == 1 && log.sites[0] == (7, 8));
+}

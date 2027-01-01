@@ -1,6 +1,7 @@
 use armature::data::Pointer;
 use armature::targets::open_object;
 use armature::Artifact;
+use armature::CallLog;
 use armature::dwarf::Line;
 use armature::targets::open_target;
 use armature::targets::Isa;
@@ -249,6 +250,56 @@ test("vector call plans select the platform route and keep logical types") {
     }
 }
 
+test("vector callback logs identify the final caller instruction on every native route") {
+    let v = Width::F32x4;
+    let w = Width::I64;
+    for arch in [
+        "riscv64",
+        "riscv64+v",
+        "aarch64",
+        "x86_64",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let target = TargetSpec::parse(arch)?;
+        let writer = target.open_framed(true)?;
+        let calls = plan(writer, "unused", new Prototype([v, Width::F32], v))?;
+        let f = Function::new([w, w, Width::F32], w);
+        let x = f.push(Node::Load(v, 1));
+        let row = infer(f.params, f.nodes)?;
+        let log = new CallLog([]);
+        assert!(calls.invoke_at(f, row, 2, [x, 2], 1, log).is_err());
+        assert!(calls.invoke_at(f, row, 0, [2, x], 1, log).is_err());
+        assert!(f.nodes.len() == 1);
+        let y = calls.invoke_at(f, row, 0, [x, 2], -7, log)?;
+        let z = calls.invoke(f, infer(f.params, f.nodes)?, 0, [y, 2])?;
+        let result = calls.invoke_at(f, infer(f.params, f.nodes)?, 0, [z, 2], 0, log)?;
+        let _ = f.push(Node::Store(1, result));
+        f.output = 1;
+        assert!(log.sites.len() == 0);
+        let id = writer.object.code.function("caller", f)?;
+        assert!(log.sites.len() == 2);
+        let (first, start) = log.sites[0];
+        let (last, end) = log.sites[1];
+        assert!(first == -7 && last == 0 && start > 0 && start < end);
+        if let Some(lines) = writer.object.code.lines {
+            let named = lines.call_sites(id)?;
+            assert!(named.len() == 0);
+            let debug = lines
+                .finish_debug(
+                    [
+                        new Line(id, start, "callback.coil", 2, 4),
+                        new Line(id, end, "callback.coil", 4, 4),
+                    ],
+                )?;
+            assert!(debug.len() > 0);
+        } else {
+            assert!(false);
+        }
+    }
+}
+
 test("packed vector calls use the full operand budget before falling back") {
     let v = Width::I32x4;
     let w = Width::I64;
@@ -277,6 +328,9 @@ test("packed vector calls use the full operand budget before falling back") {
         let sink = Function::new(f.params, w);
         let _ = sink.push(Node::Load(v, 1));
         assert!(large.direct(sink, row, "bridge", args).is_err());
+        let log = new CallLog([]);
+        assert!(large.invoke_at(sink, row, 0, args, 7, log).is_err());
+        assert!(log.sites.len() == 0);
         assert!(sink.nodes.len() == 1);
         let bytes = writer.object.code.finish()?;
         assert!(bytes.len() > 0);

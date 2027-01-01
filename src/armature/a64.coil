@@ -582,6 +582,7 @@ fn emit_body(
         let is_call = false;
         match node {
             // Value vectors are legalized before register allocation.
+            Node::PackedCallAt(_, _, _, _) => {},
             Node::PackedCall(_, _) => {},
             Node::PackedDirect(_, _, _) => {},
             Node::Map(_, _) => {},

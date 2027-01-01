@@ -19,6 +19,13 @@ for arch in "${targets[@]}"; do
         run=(qemu-aarch64)
     fi
     "$work/emit" "$arch" >"$work/packed.o"
+    readelf --debug-dump=decodedline "$work/packed.o" >"$work/lines"
+    pc=$(awk '$1 == "packed.coil" && $2 == 42 {print $3}' "$work/lines")
+    [[ -n $pc ]]
+    if command -v llvm-objdump >/dev/null; then
+        llvm-objdump -d --no-show-raw-insn "$work/packed.o" >"$work/asm"
+        grep -Eq "^[[:space:]]*$(printf '%x' "$pc"):[[:space:]]+(callq?[[:space:]]+[*]|blr[[:space:]])" "$work/asm"
+    fi
     "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables \
         -fomit-frame-pointer -Wl,-z,text tests/packed_cleanup.cpp "$work/packed.o" -o "$work/run"
     "${run[@]}" "$work/run"

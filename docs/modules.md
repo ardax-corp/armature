@@ -1585,7 +1585,9 @@ targets.
 ### Protect a packed SIMD call
 
 On Linux x86-64 and AArch64, use `graph_cleanup_values` with
-`Node::PackedDirect` or `Node::PackedCall`. Keep each resource handle
+`Node::PackedDirect`, `Node::PackedCall` or `Node::PackedCallAt`.
+Use the last form to [record the callback location](calls.md#record-callback-locations)
+even when the owner is used only during unwinding. Keep each resource handle
 in an I64 local. Pass the call ID and that local's ID to `ReleaseValue`.
 For example, `new ReleaseValue(0, first, 1, "drop_owner")` releases local
 1 if call `first` in block 0 throws. The handle can be absent from the

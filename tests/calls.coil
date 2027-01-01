@@ -1,3 +1,4 @@
+use armature::cse::reuse_values;
 use armature::win64::Win64;
 use armature::CallLog;
 use armature::ir::Prototype;
@@ -244,4 +245,36 @@ test("named SIMD calls validate the prototype against physical words") {
     let _ = f.push(Node::PackedDirect("scale", [0, 0, 1], sig));
     let live = remove_unused(f);
     assert!(live.nodes.len() == 1 && verify(live).is_ok());
+}
+
+test("packed callback source locations survive optimization and preserve memory effects") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let log = new CallLog(Vec::new());
+    let _ = f.push(Node::Const(w, 42));
+    let before = f.push(Node::Load(w, 1));
+    let _ = f.push(Node::PackedCallAt(0, [before, before], 42, log));
+    let _ = f.push(Node::PackedCallAt(0, [before, before], 42, log));
+    f.output = f.push(Node::Load(w, 1));
+    let g = remove_unused(reuse_values(forward_loads(f)));
+    assert!(verify(g).is_ok() && g.nodes.len() == 4);
+    assert!(g.nodes[1] == Node::PackedCallAt(0, [2, 2], 42, log));
+    assert!(g.nodes[2] == g.nodes[1]);
+    assert!(g.nodes[3] == Node::Load(w, 1));
+    assert!(log.sites.len() == 0);
+    let bytes = generate(new SystemV(), g)?;
+    assert!(log.sites.len() == 2);
+    let (first, a) = log.sites[0];
+    let (last, b) = log.sites[1];
+    assert!(first == 42 && last == 42 && a < b);
+    let plain = g;
+    for i in 1..3 {
+        plain.nodes[i] = Node::PackedCall(0, [2, 2]);
+    }
+    assert!(generate(new SystemV(), plain)? == bytes);
+    plain.nodes[1] = Node::PackedCallAt(0, [2], 42, log);
+    assert!(verify(plain).is_err());
+    plain.nodes[1] = Node::PackedCallAt(-1, [2, 2], 42, log);
+    assert!(verify(plain).is_err());
+    assert!(log.sites.len() == 2);
 }

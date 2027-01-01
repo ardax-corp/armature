@@ -1,0 +1,125 @@
+use armature::CallLog;
+use armature::builtins::Native;
+use armature::compile_unit::compile;
+use armature::dwarf::Line;
+use armature::elf::Module as Elf;
+use armature::elf::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use tests::assert;
+
+fn caller(Option<CallLog> log) -> (Graph, Vec<ReleaseValue>) {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::F64]);
+    // Wide lowering changes the operand IDs before both callbacks.
+    let bits = b.push(Node::WideConst(12, 34));
+    let lo = b.push(Node::Word(bits, 0));
+    let hi = b.push(Node::Word(bits, 1));
+    let actions: Vec<ReleaseValue> = [];
+    for key in [71, -8] {
+        let inputs: Vec<int> = [2];
+        for _ in 0..8 {
+            inputs.push(lo);
+            inputs.push(hi);
+        }
+        let call = match log {
+            Some(sites) => b.push(Node::PackedCallAt(0, inputs, key, sites)),
+            None => b.push(Node::PackedCall(0, inputs)),
+        };
+        // First protect a private owner, then an existing input.
+        let owner = if key == 71 {
+            1
+        } else {
+            lo
+        };
+        actions.push(new ReleaseValue(0, call, owner, "drop"));
+        lo = b.push(Node::Word(call, 0));
+        hi = b.push(Node::Word(call, 1));
+    }
+    b.exit = Exit::Return(hi);
+    return (new Graph([b], w), actions);
+}
+
+fn read(Vec<byte> bytes, int at, int count) -> int {
+    let word = 0;
+    for i in 0..count {
+        word |= (bytes[at + i] as int) << (8 * i);
+    }
+    return word;
+}
+
+fn check(Vec<(int, int)> sites, Vec<byte> bytes, int base, bool arm) {
+    assert!(sites.len() == 2);
+    let (a, first) = sites[0];
+    let (b, last) = sites[1];
+    assert!(a == 71 && b == -8 && first > 0 && first < last);
+    for pc in [first, last] {
+        let at = base + pc;
+        if arm {
+            // BLR Xn
+            assert!((pc & 3) == 0 && (read(bytes, at, 4) & 0xfffffc1f) == 0xd63f0000);
+        } else {
+            // CALL r64 starts at its REX prefix, including for low registers.
+            assert!((read(bytes, at, 3) & 0xf8fffe) == 0xd0ff40);
+        }
+    }
+}
+
+test("packed callbacks retain exact instruction offsets in ELF and JIT cleanup bodies") {
+    for cpu in [Native::SystemV64, Native::Aapcs64] {
+        let arm = cpu == Native::Aapcs64;
+        let log = new CallLog([]);
+        let (g, actions) = caller(Some(log));
+        let m = Elf::unwind(cpu);
+        let id = m.graph_cleanup_values("invoke", g, actions)?;
+        let elf = m.finish();
+        // Section one is .text, and invoke is the only function.
+        let headers = read(elf, 40, 8);
+        let start = read(elf, headers + 64 + 24, 8);
+        check(log.sites, elf, start, arm)?;
+        let (_, pc) = log.sites[1];
+        let (pad, _) = m.call_sites(id)?[0];
+        assert!(pc < pad);
+        let _ = m.finish_debug([new Line(id, pc, "invoke.coil", 4, 1)])?;
+
+        let image = Image::unwind(cpu);
+        let _ = image.graph_cleanup_values("invoke", g, actions)?;
+        let p = image.debug_plan(4096)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        for name in ["drop", "__gcc_personality_v0", "_Unwind_Resume"] {
+            let _ = imports.insert(name, 0x200000000);
+        }
+        let bytes = p.link(4096, imports)?;
+        assert!(log.sites.len() == 4);
+        check([log.sites[2], log.sites[3]], bytes, p.entry("invoke")?, arm)?;
+    }
+}
+
+test("isolated packed callback logs leave the caller and emitted code unchanged") {
+    let log = new CallLog([(3, 4)]);
+    let (g, _) = caller(Some(log));
+    let (plain, _) = caller(None);
+    for (name, arm) in [
+        ("x86_64", false),
+        ("aarch64", true),
+        ("x86_64-macos", false),
+        ("aarch64-macos", true),
+        ("x86_64-windows", false),
+    ] {
+        let spec = TargetSpec::parse(name)?;
+        for tables in [false, true] {
+            let body = compile(spec, tables, g)?;
+            let other = compile(spec, tables, plain)?;
+            assert!(body.artifact().bytes == other.artifact().bytes);
+            assert!(other.indirect_sites().len() == 0);
+            check(body.indirect_sites(), body.artifact().bytes, 0, arm)?;
+        }
+    }
+    assert!(log.sites.len() == 1 && log.sites[0] == (3, 4));
+}

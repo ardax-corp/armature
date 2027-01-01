@@ -632,6 +632,7 @@ fn place(
                 // a fresh allocation, before releasing the right operand.
                 if !spill && result_reg >= 0 && end < last.len() {
                     dst = match node {
+                        Node::PackedCallAt(_, _, _, _) => -1,
                         Node::PackedCall(_, _) => -1,
                         Node::PackedDirect(_, _, _) => -1,
                         Node::Call(_, _, _) => -1,

@@ -143,6 +143,12 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
             remap_args(args, ids),
             proto,
         ),
+        Node::PackedCallAt(p, args, key, log) => Node::PackedCallAt(
+            ids[p],
+            remap_args(args, ids),
+            key,
+            log,
+        ),
         Node::PackedCall(p, args) => Node::PackedCall(ids[p], remap_args(args, ids)),
         Node::Reinterpret(w, v) => Node::Reinterpret(w, ids[v]),
         Node::Map(k, args) => Node::Map(k, remap_args(args, ids)),

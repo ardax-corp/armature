@@ -1,5 +1,6 @@
 // Fixed C vector callbacks. The ordinary typed caller passes three pointers:
 // callback, destination, and one 16-byte input cell per argument.
+use armature::CallLog;
 use armature::Code;
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::records::Sink;
@@ -339,7 +340,24 @@ impl CallPlan {
         Vec<int> args,
     ) -> Result<int, Error> {
         check_address(widths, widths.len(), pointer)?;
-        return self.append(sink, widths, pointer, "", args);
+        return self.append(sink, widths, pointer, "", args, None);
+    }
+
+    /// Record the final instruction offset of a function pointer call.
+    /// A shared adapter contains the indirect instruction in a different function.
+    pub fn invoke_at<T: Sink>(
+        T sink,
+        Vec<Width> widths,
+        int pointer,
+        Vec<int> args,
+        int key,
+        CallLog log,
+    ) -> Result<int, Error> {
+        check_address(widths, widths.len(), pointer)?;
+        if self.needs_adapter() {
+            raise Error::Unsupported("indirect call is inside a shared vector adapter");
+        }
+        return self.append(sink, widths, pointer, "", args, Some((key, log)));
     }
 
     pub fn direct<T: Sink>(
@@ -349,7 +367,7 @@ impl CallPlan {
         Vec<int> args,
     ) -> Result<int, Error> {
         check_symbol(name)?;
-        return self.append(sink, widths, -1, name, args);
+        return self.append(sink, widths, -1, name, args, None);
     }
 
     fn append<T: Sink>(
@@ -358,6 +376,7 @@ impl CallPlan {
         int pointer,
         string name,
         Vec<int> args,
+        Option<(int, CallLog)> origin,
     ) -> Result<int, Error> {
         let n = widths.len();
         if args.len() != self.signature.params.len() {
@@ -387,6 +406,9 @@ impl CallPlan {
                 }
                 let call = if pointer < 0 {
                     Node::PackedDirect(name, inputs, self.signature)
+                } else if let Some(site) = origin {
+                    let (key, log) = site;
+                    Node::PackedCallAt(pointer, inputs, key, log)
                 } else {
                     Node::PackedCall(pointer, inputs)
                 };
@@ -407,6 +429,9 @@ impl CallPlan {
                 }
                 let call = if pointer < 0 {
                     Node::Direct(name, inputs, Width::I128)
+                } else if let Some(site) = origin {
+                    let (key, log) = site;
+                    Node::IndirectAt(pointer, inputs, proto, key, log)
                 } else {
                     Node::Indirect(pointer, inputs, proto)
                 };

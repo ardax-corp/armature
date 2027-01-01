@@ -58,6 +58,7 @@ enum Instruction {
     // Nonzero Bool or I32, then two already computed scalar values.
     Select(int, int, int),
     VariadicAt(int, Vec<int>, Prototype, int, int),
+    PackedCallAt(int, Vec<int>, int),
 }
 
 fn freeze_node(Node v) -> Instruction {
@@ -124,6 +125,7 @@ fn freeze_node(Node v) -> Instruction {
         Node::Map(k, args) => Instruction::Map(k, args),
         Node::Reinterpret(w, id) => Instruction::Reinterpret(w, id),
         Node::PackedCall(p, args) => Instruction::PackedCall(p, args),
+        Node::PackedCallAt(p, args, key, _) => Instruction::PackedCallAt(p, args, key),
         Node::PackedDirect(name, args, sig) => Instruction::PackedDirect(name, args, sig),
     };
 }
@@ -185,6 +187,7 @@ fn thaw_node(Instruction v, CallLog log) -> Node {
         Instruction::Map(k, args) => Node::Map(k, args),
         Instruction::Reinterpret(w, id) => Node::Reinterpret(w, id),
         Instruction::PackedCall(p, args) => Node::PackedCall(p, args),
+        Instruction::PackedCallAt(p, args, key) => Node::PackedCallAt(p, args, key, log),
         Instruction::PackedDirect(name, args, sig) => Node::PackedDirect(name, args, sig),
     };
 }

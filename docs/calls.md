@@ -247,7 +247,14 @@ apply with or without a log. Compiling into a reusable body stores the
 locations in `body.indirect_sites()` and leaves the supplied log intact.
 Different keys produce distinct cache entries.
 
-Include both located variants in exhaustive matches over `Node`. Custom
+For a [vector callback](vectors.md#calling-a-c-function-pointer-with-vectors),
+use `CallPlan.invoke_at` to select the target ABI. When building physical
+SIMD operands yourself, use `Node::PackedCallAt(pointer, args, key, log)`.
+The key follows the same rules as for scalar calls. The
+[packed cleanup example](../examples/packed_cleanup.coil) uses a source
+line as the key and emits a DWARF row at the callback instruction.
+
+Include all three located variants in exhaustive matches over `Node`. Custom
 emitters can call `code.mark_call(log, key)` immediately before emitting
 the actual call. `code.artifact()` publishes pending positions once.
 If a branch needs another layout attempt, discard the first buffer

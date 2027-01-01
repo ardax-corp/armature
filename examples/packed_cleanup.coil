@@ -1,6 +1,8 @@
 // Two owners are live only for cleanup. The ninth vector and a double
 // are passed on the stack on both System V x86-64 and Linux AArch64.
+use armature::CallLog;
 use armature::builtins::Native;
+use armature::dwarf::Line;
 use armature::elf::Module;
 use armature::elf::ReleaseValue;
 use armature::graph::Block;
@@ -44,11 +46,12 @@ fn main() {
     // Forward both result words to the callback in its stack vector.
     inputs[16] = b.push(Node::Word(first, 0));
     inputs[17] = b.push(Node::Word(first, 1));
-    let second = b.push(Node::PackedCall(2, inputs));
+    let log = new CallLog(Vec::new());
+    let second = b.push(Node::PackedCallAt(2, inputs, 42, log));
     let low = b.push(Node::Word(second, 0));
     let high = b.push(Node::Word(second, 1));
     b.exit = Exit::Return(b.push(Node::Words(low, high)));
-    let _ = m.graph_cleanup_values(
+    let id = m.graph_cleanup_values(
         "packed_guard",
         new Graph([b], Width::I64Pair),
         [
@@ -58,7 +61,18 @@ fn main() {
             new ReleaseValue(0, second, 1, "drop_owner"),
         ],
     )?;
-    if write_all(stdout(), m.finish()).is_err() {
+    // The frontend uses source line numbers as its callback keys.
+    if log.sites.len() != 1 {
+        raise Error::BadBody;
+    }
+    let (line, offset) = log.sites[0];
+    let bytes = match m.finish_debug([new Line(id, offset, "packed.coil", line, 1)]) {
+        Ok(object) => object,
+        Err(reason) => {
+            raise Error::Unsupported(reason);
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
         raise Error::Unsupported("write failed");
     }
 }

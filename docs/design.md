@@ -2339,6 +2339,8 @@ signatures remain open optimization and ABI work.
 Use a [call plan](vectors.md#calling-a-c-function-pointer-with-vectors)
 to check the logical prototype before lowering. `Node::PackedCall` is
 the physical indirect call for targets with a vector result register.
+`Node::PackedCallAt` records the instruction offset after any pointer
+reload. Debug rows and unwind ranges therefore start at the same byte.
 `Node::PackedDirect` carries a symbol and the logical prototype alongside
 the same physical operands. The verifier checks the word count and scalar
 types. The object writer stages the logical prototype with the other

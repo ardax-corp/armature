@@ -450,6 +450,17 @@ fn main() {
   width table alongside an SSA builder to avoid rescanning long bodies.
   The caller is responsible for a valid function pointer with the exact
   declared ABI and signature.
+- To [record the callback location](calls.md#record-callback-locations),
+  import `armature::CallLog`, create `let log = new CallLog([]);` once
+  per function emission and use
+  `let y = scale.invoke_at(f, widths, 0, [x, 2], 42, log)?;`.
+  After emitting `apply_scale`, read `log.sites` for the frontend key
+  (42 here) and the byte offset of the indirect call from the start
+  of the function. This works on the packed and RV64 routes.
+  When `needs_adapter()` is true, the indirect instruction belongs to
+  the adapter. In that case `invoke_at` returns `Error::Unsupported`
+  before appending nodes. Use `invoke` and look up the named adapter
+  in `lines.call_sites(caller_id)?` to map the caller's instruction.
 - For a named function, replace the invocation in the example with
   `let y = scale.direct(f, widths, "scale4", [x, 2])?;`. The C symbol
   `scale4` must match `scale_fn`. It can be defined in this module or

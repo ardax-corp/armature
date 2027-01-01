@@ -320,6 +320,7 @@ fn slots_for(Option<Policy> policy, Vec<Width> params, bool indirect) -> Result<
 fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Node {
     return match node {
         Node::PackedDirect(name, _, proto) => Node::PackedDirect(name, args, proto),
+        Node::PackedCallAt(_, _, key, log) => Node::PackedCallAt(pointer, args, key, log),
         Node::PackedCall(_, _) => Node::PackedCall(pointer, args),
         Node::Variadic(
             _,

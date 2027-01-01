@@ -215,3 +215,30 @@ test("hits retain call and trap offsets without writing to the new frontend logs
     }
     assert!(c.hits == 7 && c.misses == 7);
 }
+
+test("packed call offsets survive cache hits and stay isolated from frontend logs") {
+    let memory = new Memory(HashMap::new(), "", false);
+    let c = Cache::new(store(memory), "packed");
+    let w = Width::I64;
+    for arch in ["x86_64", "aarch64", "x86_64-macos", "aarch64-macos", "x86_64-windows"] {
+        let spec = TargetSpec::parse(arch)?;
+        let sites: Vec<(int, int)> = Vec::new();
+        for step in 0..2 {
+            let log = new CallLog([(step, 0)]);
+            let b = Block::new([w, w, w]);
+            let pair = b.push(Node::PackedCallAt(0, [1, 2], -31, log));
+            b.exit = Exit::Return(b.push(Node::Word(pair, 0)));
+            let body = c.compile(spec, true, new Graph([b], w))?;
+            if step == 0 {
+                sites = body.indirect_sites();
+                assert!(sites.len() == 1);
+                let (key, pc) = sites[0];
+                assert!(key == -31 && pc >= 0 && pc < body.artifact().bytes.len());
+            } else {
+                assert!(sites == body.indirect_sites());
+            }
+            assert!(log.sites.len() == 1 && log.sites[0] == (step, 0));
+        }
+    }
+    assert!(c.hits == 5 && c.misses == 5);
+}

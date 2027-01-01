@@ -574,6 +574,8 @@ enum Node {
     Select(int, int, int),
     // Indirect variadic call with an optional source key requested by the producer.
     VariadicAt(int, Vec<int>, Prototype, int, int, CallLog),
+    // Physical vector operands followed by the source key and destination log.
+    PackedCallAt(int, Vec<int>, int, CallLog),
 }
 
 fn variadic_signature(Node node) -> Option<(Prototype, int)> {
@@ -616,6 +618,7 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
             _,
         ) => Some((p, args)),
         Node::PackedDirect(_, args, _) => Some((-1, args)),
+        Node::PackedCallAt(p, args, _, _) => Some((p, args)),
         Node::PackedCall(p, args) => Some((p, args)),
         Node::Indirect(p, args, _) => Some((p, args)),
         Node::IndirectAt(
@@ -713,6 +716,7 @@ fn operands(Node node) -> (int, int) {
         Node::Direct(_, _, _) => (-1, -1),
         Node::Vector(_, _) => (-1, -1),
         Node::Map(_, _) => (-1, -1),
+        Node::PackedCallAt(_, _, _, _) => (-1, -1),
         Node::PackedCall(_, _) => (-1, -1),
         Node::PackedDirect(_, _, _) => (-1, -1),
         Node::Reinterpret(_, v) => (v, -1),
@@ -825,6 +829,7 @@ fn result_value(Width result) -> Width {
 
 fn call_result(Node node) -> Width {
     return match node {
+        Node::PackedCallAt(_, _, _, _) => Width::I64Pair,
         Node::PackedCall(_, _) => Width::I64Pair,
         Node::PackedDirect(_, _, _) => Width::I64Pair,
         Node::Variadic(
@@ -858,6 +863,7 @@ fn call_result(Node node) -> Width {
 
 fn is_packed_call(Node node) -> bool {
     return match node {
+        Node::PackedCallAt(_, _, _, _) => true,
         Node::PackedCall(_, _) => true,
         Node::PackedDirect(_, _, _) => true,
         default => false,
@@ -1393,6 +1399,10 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 check_argument(widths, id, arg)?;
             }
             return call_value(widths, args, w);
+        },
+        Node::PackedCallAt(pointer, args, _, _) => {
+            check_address(widths, id, pointer)?;
+            return packed_width(widths, id, args, false, []);
         },
         Node::PackedCall(pointer, args) => {
             check_address(widths, id, pointer)?;

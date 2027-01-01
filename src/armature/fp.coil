@@ -860,6 +860,7 @@ fn marked_nodes(
                 _,
                 _,
             ) => true,
+            Node::PackedCallAt(_, _, _, _) => true,
             Node::PackedCall(_, _) => true,
             Node::PackedDirect(_, _, _) => true,
             Node::Call(_, _, _) => true,
@@ -1483,7 +1484,21 @@ fn mixed_call(
     Option<Markers> markers,
 ) -> Result<unit, Error> {
     if is_packed_call(node) {
-        return packed_call(code, m, t, widths, gp, regs, pointer, inputs, name, id, live, fp_live);
+        return packed_call(
+            code,
+            m,
+            t,
+            widths,
+            gp,
+            regs,
+            pointer,
+            inputs,
+            name,
+            node,
+            id,
+            live,
+            fp_live,
+        );
     }
     let result = call_result(node);
     let params: Vec<Width> = Vec::with_capacity(inputs.len());
@@ -1747,6 +1762,7 @@ fn packed_call(
     int pointer,
     Vec<int> inputs,
     string name,
+    Node node,
     int id,
     int live,
     int fp_live,
@@ -1893,6 +1909,9 @@ fn packed_call(
     if pointer < 0 {
         t.direct(code, m, name);
     } else {
+        if let Node::PackedCallAt(_, _, key, log) = node {
+            code.mark_call(log, key);
+        }
         m.call(code, fnptr);
     }
     if extra > 0 {

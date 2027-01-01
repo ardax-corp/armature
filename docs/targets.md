@@ -217,7 +217,7 @@ returns the complete prototype and fixed parameter count. Follow the
 [target variadic convention](calls.md#variadic-c-calls) even when all
 arguments are integers.
 
-For `Node::IndirectAt` and `Node::VariadicAt`, call
+For `Node::IndirectAt`, `Node::VariadicAt` and `Node::PackedCallAt`, call
 `code.mark_call(log, key)` after argument setup and immediately before
 the indirect call instruction. Publish only the final layout with
 `code.artifact()`. See [recording callback locations](calls.md#record-callback-locations)
