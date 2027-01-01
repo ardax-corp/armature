@@ -12,7 +12,9 @@ cleanup() {
     "$RUNNER" --stop || true
     rm -rf -- "$work"
 }
-export CC="x86_64-w64-mingw32-gcc -static" CXX="x86_64-w64-mingw32-g++-posix -static"
+# GCC judges %zu by the printf of older Windows versions.
+flags="-static -Wno-format"
+export CC="x86_64-w64-mingw32-gcc $flags" CXX="x86_64-w64-mingw32-g++-posix $flags"
 export RUNNER=scripts/run-wine.sh
 trap cleanup EXIT
 

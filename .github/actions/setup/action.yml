@@ -2,7 +2,7 @@ name: Set up Coil and the emulators
 description: Coil, the pinned standard library, Python packages and, unless turned off, cross compilers.
 inputs:
   cross:
-    description: Also install the QEMU emulators, cross compilers, LLVM tools and debuggers.
+    description: Also install the QEMU emulators, cross compilers, LLVM tools, debuggers and Valgrind.
     default: 'true'
 runs:
   using: composite
@@ -25,5 +25,5 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch \
+        sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch valgrind \
           g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
