@@ -1,0 +1,12 @@
+[package]
+name = "compare-cranelift"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Exact versions, so that recorded ratios change only with Armature.
+[dependencies]
+cranelift-codegen = "=0.139.1"
+cranelift-frontend = "=0.139.1"
+cranelift-module = "=0.139.1"
+cranelift-object = "=0.139.1"

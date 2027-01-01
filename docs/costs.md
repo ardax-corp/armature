@@ -1,7 +1,8 @@
 # What each graph pass costs and saves
 
-Run one command on Linux to compile nine independent workloads with
-every graph pass turned on and off.
+Run one command on Linux to compile fifteen independent workloads with
+every graph pass turned on and off. A second command
+[compares the results with Cranelift, GCC and Clang](#compare-with-other-compilers).
 
 ```sh
 python3 -m pip install unicorn==2.1.4 capstone==5.0.6
@@ -18,7 +19,7 @@ to change what it measures.
 | `--target riscv64` | Time compilation for another target. Programs are only timed for the build host |
 | `--samples 9` | Start more fresh processes per measurement. The default is 5 |
 | `--instructions` | Count host instructions with Callgrind instead of taking timings. Results barely vary with load on the host |
-| `--check` | Compare deterministic costs on all three Linux targets with the [recorded limits](../benchmarks/costs.txt) |
+| `--check` | Compare deterministic costs on all three Linux targets with the [recorded limits](../benchmarks/costs.txt), and on x86-64 hosts check the [ratios against other compilers](#recorded-ratios). The ratios need Valgrind |
 | `--record` | Replace the limits. Review the diff before committing it |
 
 ## What it measures
@@ -37,6 +38,15 @@ frontend would emit them, with the redundancy left in.
 | `calls` | Twelve calls per iteration with twelve values live across them |
 | `recursion` | Two recursive calls behind an early return |
 | `locals` | Accumulators in a private stack record |
+| `probe` | Lookups in an open-addressing hash table |
+| `interpreter` | A bytecode loop with eight registers and nine opcodes |
+| `sort` | Heap sort of signed words |
+| `parser` | Signed decimal numbers from bytes |
+| `matrix` | An F64 matrix product |
+| `search` | Every match of a short needle in a text |
+
+The first nine are kernels that each stress one part of the backend. The
+last six are small programs of a kind that clients compile.
 
 A configuration is a list of passes. `none` runs no passes and `standard`
 runs the [scalar pipeline](pipeline.md) with block scheduling. `-reuse`
@@ -77,7 +87,8 @@ not fit got [split live ranges](design.md#split-live-ranges), and after
 got cheaper. `tuples`, `pressure` and `calls` take longer to compile than
 the first table shows. The `recursion` workload is newer than that table.
 
-Compile time per module for x86-64 in microseconds.
+They cover the kernels. Compile time per module for x86-64 in
+microseconds.
 
 | Workload | none | standard | full |
 | --- | ---: | ---: | ---: |
@@ -152,6 +163,131 @@ other. The 15% came from the single offset at which each image was loaded.
 The report therefore runs every program at four offsets, 16 bytes apart,
 and each sample is their mean. Do not draw conclusions from the run time of
 one image, here or in another benchmark.
+
+## Compare with other compilers
+
+```sh
+scripts/bench-compare.sh
+```
+
+It compiles the same programs with Armature, Cranelift, GCC and Clang, and
+takes about 90 seconds after the first build. It needs an x86-64 Linux host
+with Rust, Valgrind, Clang, and GCC for x86-64, AArch64 and RV64. The other
+compilers' versions of each workload are in
+[C](../benchmarks/c) and in [Cranelift IR](../benchmarks/cranelift/src/workloads.rs).
+
+| Option | Effect |
+| --- | --- |
+| `--case NAME` | Compare one workload. Repeat the option for more |
+| `--samples 9` | Take more samples of each timing. The default is 5 |
+| `--no-times` | Leave out the timings and peak memory |
+| `--json FILE` | Also save every number |
+| `--check` | Fail if a ratio is more than 1% above the recorded one |
+| `--record` | Replace the [recorded ratios](../benchmarks/ratios.txt) |
+
+### How the comparison is made fair
+
+- Every output must return the reference result before it counts.
+- Instructions are counted in the same emulator for all compilers. Run time
+  is the mean of four [code placements](#code-placement-changes-run-time).
+- Cranelift 0.139.1 uses `opt_level=speed` without its verifier. The
+  compile cost starts at finished graphs or finished Cranelift IR and ends
+  at an object with unwind tables.
+- GCC and Clang use `-O2`. They keep each call and its ABI, also in tail
+  position and in recursive functions, and do not
+  vectorize loops or turn them into library calls, because the graphs do
+  neither. Hardening that Ubuntu turns on by default is off. It costs GCC
+  one more instruction per call on x86-64.
+- GCC for RV64 emits no compressed instructions, because Armature has none.
+- Code size includes constants and jump tables in read-only data.
+- Peak memory is split at the start of compilation. The first number
+  covers start-up and the input, the second what compilation adds.
+
+### Results
+
+Taken on 1 January 2027 from revision `e6458e7`, with the tools and the
+kind of host of the [baseline](#baseline) and Clang 18.1.3. Ratios are geometric
+means. Lower is better. `standard` and `full` are the configurations above.
+Later changes keep more values in registers around calls and lower several of
+these ratios. [ratios.txt](../benchmarks/ratios.txt) has the current ones.
+
+| | Against | Nine kernels | Six programs | All |
+| --- | --- | ---: | ---: | ---: |
+| Compile work, `standard` | Cranelift | 3.30 | 2.65 | 3.02 |
+| x86-64 executed, `standard` | GCC | 1.63 | 1.44 | 1.56 |
+| x86-64 executed, `full` | GCC | 1.51 | 1.41 | 1.47 |
+| x86-64 executed, Cranelift | GCC | 1.42 | 1.25 | 1.35 |
+| x86-64 code size, `standard` | GCC | 1.28 | 1.17 | 1.24 |
+| x86-64 run time, `standard` | Cranelift | 1.15 | 1.27 | 1.20 |
+| AArch64 executed, `standard` | GCC | 1.66 | 1.49 | 1.59 |
+| AArch64 code size, `standard` | GCC | 1.50 | 1.28 | 1.41 |
+| RV64 executed, `standard` | GCC | 1.72 | 1.39 | 1.58 |
+| RV64 code size, `standard` | GCC | 1.53 | 1.21 | 1.40 |
+
+Instructions executed on x86-64, and compile work in millions of host
+instructions.
+
+| Workload | standard | full | Cranelift | GCC | Clang | Compile, standard | Compile, Cranelift |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| arrays | 669 | 419 | 584 | 385 | 328 | 3.38 | 1.29 |
+| tuples | 421 | 418 | 329 | 225 | 239 | 3.59 | 0.96 |
+| tagged | 615 | 595 | 489 | 383 | 430 | 2.19 | 0.93 |
+| tiny | 840 | 840 | 839 | 477 | 455 | 18.12 | 7.46 |
+| large | 1,628 | 1,627 | 1,426 | 1,437 | 2,204 | 85.39 | 20.04 |
+| pressure | 1,046 | 1,005 | 1,205 | 751 | 1,142 | 12.10 | 4.03 |
+| calls | 674 | 663 | 691 | 541 | 546 | 6.58 | 1.87 |
+| recursion | 2,282 | 2,282 | 2,671 | 1,250 | 1,358 | 3.25 | 0.58 |
+| locals | 458 | 383 | 197 | 181 | 165 | 1.96 | 0.59 |
+| probe | 1,668 | 1,645 | 1,213 | 1,051 | 1,021 | 2.10 | 0.86 |
+| interpreter | 1,701 | 1,483 | 1,852 | 1,148 | 1,117 | 7.11 | 2.19 |
+| sort | 4,298 | 4,298 | 2,602 | 2,902 | 2,045 | 4.00 | 1.68 |
+| parser | 1,203 | 1,203 | 1,295 | 1,145 | 1,439 | 2.25 | 0.85 |
+| matrix | 2,607 | 2,607 | 2,008 | 1,421 | 1,799 | 2.42 | 0.96 |
+| search | 1,607 | 1,606 | 1,698 | 1,187 | 1,597 | 1.83 | 0.67 |
+
+Larger inputs are modules of 64, 512 and 4,096 functions with 25 to 37
+blocks each, and one function of about 5,000 blocks. Times are single builds on a
+shared host. Revision `8a86b26` is the one before live ranges were split.
+
+| Input | `8a86b26` ms | `e6458e7` ms | Cranelift ms | `e6458e7` MiB | Cranelift MiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 64 functions | 28 | 132 | 16 | 9.9 + 10.2 | 5.0 + 2.4 |
+| 512 functions | 209 | 990 | 114 | 18.9 + 11.3 | 10.9 + 3.2 |
+| 4,096 functions | 1,636 | 7,744 | 1,432 | 94.1 + 14.5 | 56.1 + 9.8 |
+| 5,000 blocks | 67 | 68 | 15 | 16.9 + 9.5 | 5.4 + 10.1 |
+
+What stands out:
+
+- Splitting live ranges had made modules of ordinary functions with a call
+  four to five times more expensive to compile. This revision still has the
+  problem. It is fixed since: the emitter skips the second plan where it
+  cannot save a memory access
+  ([issue #72](https://github.com/ardax-corp/armature/issues/72)). The 64
+  functions now take 1.9 times the compile work of Cranelift.
+- Memory for compilation barely grows with the module, but even the
+  smallest one adds about 9 MiB. Start-up takes another 8 MiB, twice as
+  much as in Cranelift's process.
+- `sort`, `matrix` and `probe` are the programs furthest behind. They compute
+  element addresses with separate multiplications.
+- `recursion` costs the most to compile next to Cranelift, 5.6 times as much,
+  although its output executes 15% fewer instructions.
+- `interpreter` beats Cranelift, although Armature lowers a switch to a
+  tree of comparisons and Cranelift to a jump table.
+
+### Recorded ratios
+
+[ratios.txt](../benchmarks/ratios.txt) holds the results of the other
+compilers and the geometric means over all fifteen workloads. Compile work
+for 64 functions and 5,000 blocks has a mean of its own. CI runs
+`bench-costs.sh --check`, which builds only Armature and refuses a mean
+more than 1% above the recorded one. Compilation runs the Coil runtime, so
+its limit is 5% while the toolkit differs from the recorded one.
+
+A [nightly workflow](../.github/workflows/compare.yml) runs the whole
+comparison with `--check` and keeps the tables in its summary. Run
+`scripts/bench-compare.sh --record` after an improvement, so that it cannot
+be lost again, or to accept a higher cost. Give the reason for a
+higher cost in the pull request.
 
 ## Limits
 
