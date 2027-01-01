@@ -863,6 +863,14 @@ fn emit_range(
             Node::Reinterpret(_, _) => {},
             Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
             // The scalar emitter handles all variadic calls.
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
             Node::Variadic(
                 _,
                 _,

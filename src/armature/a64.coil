@@ -597,6 +597,14 @@ fn emit_body(
                 shared_fp,
             ),
             // The scalar emitter handles all variadic calls.
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
             Node::Variadic(
                 _,
                 _,

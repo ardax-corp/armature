@@ -163,6 +163,14 @@ fn remap_node(Node node, Vec<int> ids) -> Node {
         },
         Node::Direct(name, args, w) => Node::Direct(name, remap_args(args, ids), w),
         Node::Indirect(p, args, proto) => Node::Indirect(ids[p], remap_args(args, ids), proto),
+        Node::VariadicAt(
+            p,
+            args,
+            proto,
+            fixed,
+            key,
+            log,
+        ) => Node::VariadicAt(ids[p], remap_args(args, ids), proto, fixed, key, log),
         Node::IndirectAt(
             p,
             args,

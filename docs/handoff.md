@@ -230,7 +230,8 @@ native bridge must catch the exception before returning to Coil. See the
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
 and after transferring an owner to a nested call. The nested function
 inspects a view returned by a generated helper and passes the resulting
-integer to a variadic function. If either call throws,
+integer to a variadic function. The test checks the same source line for
+a named call and a call through a function pointer. If either call throws,
 the unwinder releases the child and then its parent exactly once each.
 The view has no destructor. Add `--cross` on x86-64
 Linux to execute the same program under QEMU on AArch64, baseline RV64
@@ -1696,8 +1697,10 @@ The fields are function index, word index, line, column and file path.
 Lines and columns start at one. Use the zero-based function index and
 `-1` for its entry. For a call or trap, save the **absolute zero-based
 index in words** just before appending the `ARM_CALL`, `ARM_INDIRECT`,
-direct `ARM_VARIADIC`, `ARM_CHECKED` or `ARM_TRAP` tag. Indirect
-`ARM_VARIADIC` has no separate source row. The checked operation maps both the
+`ARM_VARIADIC`, `ARM_CHECKED` or `ARM_TRAP` tag. Named and indirect
+`ARM_VARIADIC` calls use the same key convention. A callback row points
+to the call instruction after argument setup, including in a function
+with unwind cleanup. The checked operation maps both the
 reporter call and the native trap to this location.
 Keep the runtime reason and site operands independent of this index.
 

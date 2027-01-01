@@ -808,6 +808,9 @@ impl Input {
         }
         let actual = new Prototype(params, sig.result);
         if pointer >= 0 {
+            if let Some(calls) = self.callbacks {
+                return Ok(actual.variadic_indirect_at(pointer, args, fixed, key, calls));
+            }
             return Ok(actual.variadic_indirect(pointer, args, fixed));
         }
         return Ok(actual.variadic_direct(self.direct_name(index, key, true)?, args, fixed));

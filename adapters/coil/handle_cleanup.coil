@@ -171,6 +171,17 @@ impl CleanupCalls {
                                 }
                                 Node::Variadic(target, name, args, proto, fixed)
                             },
+                            Node::VariadicAt(
+                                _,
+                                _,
+                                proto,
+                                fixed,
+                                site,
+                                log,
+                            ) => {
+                                start += 1;
+                                Node::VariadicAt(inputs[n], args, proto, fixed, site, log)
+                            },
                             Node::Indirect(_, _, proto) => {
                                 start += 1;
                                 Node::Indirect(inputs[n], args, proto)

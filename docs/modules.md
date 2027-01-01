@@ -1463,7 +1463,8 @@ obligations. A cleanup must never throw. The first-argument shorthand
 #### Stack arguments and indirect calls
 
 Use the same annotations for `Node::Direct`, `Node::Indirect`,
-`Node::IndirectAt` and `Node::Call`. For pointer calls, position zero
+`Node::IndirectAt`, `Node::Call`, `Node::Variadic` and `Node::VariadicAt`.
+For pointer calls, position zero
 is the first argument passed to the function. The function pointer
 itself does not count. For example, to protect the second argument of
 a callback with signature `double callback(double x, int64_t owner)`,
@@ -1502,8 +1503,8 @@ private eight-byte slot above the outgoing stack arguments before the
 call. This protects the original handles even if the callee overwrites
 its parameter slots. One additional slot holds the exception. Calls
 with the same stack argument size and ordered release symbols share
-a landing pad. `IndirectAt` still records the call instruction in its
-`CallLog`. `Module.call_sites` lists named calls only.
+a landing pad. `IndirectAt` and `VariadicAt` still record the call
+instruction in their `CallLog`. `Module.call_sites` lists named calls only.
 
 See [the complete graph example](../examples/graph_cleanup.coil) for
 mixed floating-point and integer parameters, stack owners, direct and

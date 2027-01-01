@@ -209,11 +209,19 @@ address scratch your stack encoder needs. The integer-only path uses
 eight-byte stack slots beginning at the caller's stack pointer. For
 shadow space or natural argument alignment use the scalar path below.
 
-When implementing a custom emitter, handle `Node::Indirect` alongside
-`Node::Call`. Both have the same pointer and argument operands.
-`armature::ir::call_inputs(node)` returns those IDs for either form and
-uses a pointer ID of −1 for `Node::Direct`. The verified width table
-already contains the result type for all three.
+Custom emitters can use `armature::ir::call_inputs(node)` for the
+pointer and argument IDs. A pointer of −1 denotes a named call.
+Use `call_result(node)` for the declared result, including `Width::Void`.
+For both `Node::Variadic` and `Node::VariadicAt`, `variadic_signature(node)`
+returns the complete prototype and fixed parameter count. Follow the
+[target variadic convention](calls.md#variadic-c-calls) even when all
+arguments are integers.
+
+For `Node::IndirectAt` and `Node::VariadicAt`, call
+`code.mark_call(log, key)` after argument setup and immediately before
+the indirect call instruction. Publish only the final layout with
+`code.artifact()`. See [recording callback locations](calls.md#record-callback-locations)
+for a complete example.
 
 ## Instruction callbacks
 

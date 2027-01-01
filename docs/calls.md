@@ -57,6 +57,8 @@ The prototype lists **all** actual parameter types. The last argument
 to `variadic_direct` counts the fixed parameters. To call a function
 pointer use `sig.variadic_indirect(pointer_id, args, fixed)`, where
 `pointer_id` names an I64 value. Both helpers build `Node::Variadic`.
+For a [callback with a source location](#record-callback-locations),
+use `sig.variadic_indirect_at(pointer_id, args, fixed, key, log)`.
 The raw fields are pointer ID, symbol, argument IDs, prototype and fixed
 count. A named call uses pointer ID `-1`. A pointer call uses an empty symbol.
 
@@ -216,7 +218,36 @@ fn main() {
 }
 ```
 
-Include the new variant in exhaustive matches over `Node`. Custom
+For a variadic callback such as `int64_t report(int tag, ...)`, give
+the prototype the complete promoted argument list. This example passes
+one unnamed double and records the call at source key 42.
+
+```coil
+use armature::CallLog;
+use armature::ir::{Function, Prototype, Width, generate};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, Width::I32, Width::F64], w);
+    let log = new CallLog(Vec::new());
+    let sig = new Prototype([Width::I32, Width::F64], w);
+    f.output = f.push(sig.variadic_indirect_at(0, [1, 2], 1, 42, log));
+    let bytes = generate(new SystemV(), f)?;
+    let (key, pc) = log.sites[0];
+    if key != 42 || pc >= bytes.len() {
+        panic "missing callback position";
+    }
+}
+```
+
+The helper builds `Node::VariadicAt(pointer, args, prototype, fixed, key, log)`.
+Use a nonnegative pointer ID. The same promotion rules and ABI placement
+apply with or without a log. Compiling into a reusable body stores the
+locations in `body.indirect_sites()` and leaves the supplied log intact.
+Different keys produce distinct cache entries.
+
+Include both located variants in exhaustive matches over `Node`. Custom
 emitters can call `code.mark_call(log, key)` immediately before emitting
 the actual call. `code.artifact()` publishes pending positions once.
 If a branch needs another layout attempt, discard the first buffer

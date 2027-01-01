@@ -4,7 +4,7 @@ import re
 import subprocess
 import sys
 
-from elf_functions import functions
+from elf_functions import check_callbacks, functions
 
 
 def readelf(option):
@@ -35,21 +35,6 @@ assert len(expected) == 6, expected
 rows = re.findall(r"typed\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
 actual = [(int(line), int(pc, 0)) for line, pc in rows]
 assert actual == sorted(expected.items(), key=lambda row: row[1]), (actual, expected)
-
-# Compare mixed-bank and integer-only callback rows to their actual
-# instruction encodings. Direct calls still use linker relocations.
-def check_callbacks(code, starts, pcs, sites):
-    for line, name in sites:
-        at = pcs[line] - starts[name]
-        assert 0 <= at < len(code[name])
-        insn = code[name][at:at + 4]
-        if machine == 62:  # REX + CALL r64
-            assert insn[0] in (0x40, 0x41) and insn[1] == 0xff and insn[2] & 0xf8 == 0xd0
-        elif machine == 183:  # BLR Xn
-            assert int.from_bytes(insn, "little") & 0xfffffc1f == 0xd63f0000
-        else:  # JALR ra, 0(rs1)
-            assert int.from_bytes(insn, "little") & 0xfff07fff == 0xe7
-
 
 for obj, reference, source, lines, callbacks in [
     (ffi_debug, ffi_plain, "ffi", [9, 10, 12, 13],
@@ -82,7 +67,7 @@ for obj, reference, source, lines, callbacks in [
     rows = re.findall(rf"{source}\.coil\s+(\d+)\s+(\S+)\s+x", readelf("-wL"))
     assert [int(line) for line, _ in rows] == lines, rows
     pcs = {int(line): int(pc, 0) for line, pc in rows}
-    check_callbacks(code, starts, pcs, callbacks)
+    check_callbacks(machine, code, starts, pcs, callbacks)
     if source == "division":
         start = pcs[15] - starts["checked_divide"]
         assert code["checked_divide"].startswith(bytes.fromhex(trap), start)

@@ -29,6 +29,7 @@ static int64_t group[] = {
 };
 static const char locations[] =
     "0\t44\t11\t1\tvarargs.coil\n"
+    "1\t82\t41\t1\tvarargs.coil\n"
     "2\t116\t21\t1\tvarargs.coil\n"
     "3\t125\t31\t1\tvarargs.coil\n";
 

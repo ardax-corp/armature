@@ -62,6 +62,14 @@ fn key(Node node) -> int {
         ) => -2,
         Node::Direct(_, _, _) => -2,
         Node::Indirect(_, _, _) => -2,
+        Node::VariadicAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => -2,
         Node::IndirectAt(
             _,
             _,

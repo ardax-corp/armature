@@ -21,10 +21,16 @@ int main(int argc, char **argv) {
         ARM_CALL, 2, 1, 0,
         ARM_RETURN, 6,
     };
+    assert(group[23] == ARM_VARIADIC && group[30] == ARM_VARIADIC);
+    const char *locations =
+        "0\t23\t11\t1\tvararg_unwind.coil\n"
+        "0\t30\t41\t1\tvararg_unwind.coil\n"
+        "0\t37\t31\t1\tvararg_unwind.coil\n";
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
-    coil_handle h = armature_compile_typed_v1(argv[1], "run_both,first_call,drop_ref", group,
-                                             sizeof(group) / sizeof(group[0]), atoi(argv[2]));
+    coil_handle h = armature_compile_typed_debug_v1(
+        argv[1], "run_both,first_call,drop_ref", group,
+        sizeof(group) / sizeof(group[0]), atoi(argv[2]), locations);
     assert(h);
     int64_t n = armature_size_v1(h);
     if (n <= 0) {

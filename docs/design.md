@@ -199,6 +199,29 @@ matched byte for byte, including the scheduled layouts.
 | AArch64 | 5,246 | 4,840 |
 | RV64 | 5,271 | 4,862 |
 
+### Selecting the scalar calling convention
+
+An integer-only graph can still need ABI-specific argument placement
+for a variadic call, even with an empty tail. The same dispatch scan
+recognizes private stack objects and calls that use hidden result
+buffers. `needs_scalar_nodes` now matches the node kind once and
+inspects the result width only for calls that can return a buffer.
+Recording a callback position does not change this decision.
+
+A focused Callgrind 3.24 test on x86-64 Linux measured 7,322 host
+instructions per scan with the implementation at `ee4370c` and 3,339
+with the combined match. This measures the scan alone. The input was
+32 consecutive `Node::Apply(Binary::Add, i, 0)` nodes for `i` from 0
+through 31, forcing a full traversal. Both versions used the same
+function-pointer loop and Coil build as above, with `--release` and
+`--fold-calls off`. Counts subtract the 10-iteration total from the
+1,010-iteration total and divide by 1,000.
+
+On the [branching loop](../benchmarks/stages.coil), verified emission
+went from 368,493 to 367,515 host instructions per function including
+the new callback support. This comparison used 100 extra iterations
+of stage 8. Both builds emitted the same 90 bytes of x86-64 code.
+
 ## Parallel compilation and reuse
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)

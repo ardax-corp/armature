@@ -30,6 +30,16 @@ fn isolate(Graph g) -> Isolated {
             ) = b.nodes[j] {
                 b.nodes[j] = Node::IndirectAt(pointer, args, sig, key, calls);
                 changed = true;
+            } else if let Node::VariadicAt(
+                pointer,
+                args,
+                sig,
+                fixed,
+                key,
+                _,
+            ) = b.nodes[j] {
+                b.nodes[j] = Node::VariadicAt(pointer, args, sig, fixed, key, calls);
+                changed = true;
             }
         }
         if let Exit::TrapAt(reason, site, key, _) = b.exit {

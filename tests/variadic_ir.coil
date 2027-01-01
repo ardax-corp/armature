@@ -1,3 +1,4 @@
+use armature::CallLog;
 use armature::Target;
 use armature::elf::Module;
 use armature::ir::Node;
@@ -5,6 +6,7 @@ use armature::ir::Prototype;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::ir::infer;
+use armature::ir::needs_scalar_nodes;
 use armature::ir::Function;
 use armature::ir::verify;
 use armature::passes::remove_unused;
@@ -21,7 +23,16 @@ use tests::{assert, matches};
 test("variadic verification checks the target, fixed count, promoted tail and prototype") {
     let w = Width::I64;
     let sig = new Prototype([w], w);
+    let log = new CallLog([]);
+    let empty: Vec<int> = [];
     for n in [
+        sig.variadic_indirect_at(-1, [0], 1, 7, log),
+        sig.variadic_indirect_at(1, [0], 1, 7, log),
+        sig.variadic_indirect_at(0, [0], -1, 7, log),
+        sig.variadic_indirect_at(0, [0], 2, 7, log),
+        sig.variadic_indirect_at(0, empty, 1, 7, log),
+        (new Prototype([Width::I32], w)).variadic_indirect_at(0, [0], 1, 7, log),
+        (new Prototype([w], Width::I128)).variadic_indirect_at(0, [0], 1, 7, log),
         Node::Variadic(-1, "", [0], sig, 1),
         Node::Variadic(0, "both", [0], sig, 1),
         Node::Variadic(-2, "", [0], sig, 1),
@@ -36,6 +47,7 @@ test("variadic verification checks the target, fixed count, promoted tail and pr
     }
     for v in [Width::Bool, Width::F32] {
         let proto = new Prototype([v], Width::Void);
+        assert!(infer([w, v], [proto.variadic_indirect_at(0, [1], 0, 7, log)]).is_err());
         assert!(infer([v], [Node::Variadic(-1, "f", [0], proto, 0)]).is_err());
         assert!(infer([v], [Node::Variadic(-1, "f", [0], proto, 1)]).is_ok());
     }
@@ -91,4 +103,86 @@ test("dead code removal keeps variadic effects and remaps the pointer and argume
     f.output = 0;
     let next = remove_unused(f);
     assert!(next.nodes.len() == 2 && verify(next).is_ok());
+}
+
+fn callback_graph(Option<CallLog> log) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, Width::F64]);
+    let sig = new Prototype([w, Width::F64], w);
+    // Both calls need their ABI setup, even with the first result discarded.
+    for key in [42, -7] {
+        let node = match log {
+            Some(sites) => sig.variadic_indirect_at(0, [1, 2], 1, key, sites),
+            None => sig.variadic_indirect(0, [1, 2], 1),
+        };
+        b.exit = Exit::Return(b.push(node));
+    }
+    return new Graph([b], w);
+}
+
+test("logging variadic callbacks preserves machine code and does not leak across compilations") {
+    let log = new CallLog([(1, 2)]);
+    let tracked = callback_graph(Some(log));
+    let plain = callback_graph(None);
+    for name in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(name)?;
+        for optimize in [false, true] {
+            let body = compile(spec, optimize, tracked)?;
+            let reference = compile(spec, optimize, plain)?;
+            assert!(body.artifact().bytes == reference.artifact().bytes);
+            assert!(reference.indirect_sites().len() == 0);
+            let sites = body.indirect_sites();
+            assert!(sites.len() == 2);
+            let (first, a) = sites[0];
+            let (second, b) = sites[1];
+            assert!(first == 42 && second == -7 && a < b && b < body.artifact().bytes.len());
+        }
+    }
+    assert!(log.sites.len() == 1 && log.sites[0] == (1, 2));
+}
+
+test("integer graph dispatch recognizes stack objects, variadics and hidden result buffers") {
+    let w = Width::I64;
+    let log = new CallLog([]);
+    let ordinary = new Prototype([w], w);
+    let integer: Vec<Node> = [
+        Node::Const(w, 1),
+        Node::Direct("plain", [0], w),
+        Node::IndirectAt(0, [0], ordinary, 3, log),
+    ];
+    assert!(!needs_scalar_nodes(integer));
+    for special in [
+        Node::StackSlot(8),
+        Node::AlignedSlot(8, 16),
+        ordinary.variadic_direct("named", [0], 1),
+        ordinary.variadic_indirect(0, [0], 1),
+        ordinary.variadic_indirect_at(0, [0], 1, 4, log),
+    ] {
+        assert!(needs_scalar_nodes([integer[0], special]));
+    }
+    for result in [
+        Width::IndirectResult,
+        Width::F64TripleResult,
+        Width::F64QuadResult,
+        Width::F32TripleResult,
+        Width::F32QuadResult,
+    ] {
+        let sig = new Prototype([w], result);
+        for call in [
+            Node::Call(0, [0], result),
+            Node::Direct("fill", [0], result),
+            Node::Indirect(0, [0], sig),
+            Node::IndirectAt(0, [0], sig, 5, log),
+        ] {
+            assert!(needs_scalar_nodes([integer[0], call]));
+        }
+    }
 }

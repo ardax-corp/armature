@@ -305,6 +305,14 @@ fn check_with(
             Node::Vector(_, _) => true,
             Node::Call(_, _, _) => true,
             Node::Indirect(_, _, _) => true,
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
             Node::IndirectAt(
                 _,
                 _,
@@ -492,6 +500,31 @@ fn check_with(
             Node::IndirectAt(
                 p,
                 inputs,
+                _,
+                _,
+                _,
+            ) => {
+                read(cells, regs, p)?;
+                check_call(
+                    t,
+                    regs,
+                    cells,
+                    p,
+                    inputs,
+                    args,
+                    scratch,
+                    call,
+                    saved,
+                    allowed,
+                    kept_mask,
+                    dst,
+                )?;
+                call = call + 1;
+            },
+            Node::VariadicAt(
+                p,
+                inputs,
+                _,
                 _,
                 _,
                 _,

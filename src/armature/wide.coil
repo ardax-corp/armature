@@ -335,6 +335,14 @@ fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Nod
             args,
             new Prototype(params, result_type(proto.result)),
         ),
+        Node::VariadicAt(
+            _,
+            _,
+            proto,
+            fixed,
+            key,
+            log,
+        ) => Node::VariadicAt(pointer, args, proto, fixed, key, log),
         Node::IndirectAt(
             _,
             _,

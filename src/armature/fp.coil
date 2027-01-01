@@ -851,6 +851,14 @@ fn marked_nodes(
                 _,
                 _,
             ) => true,
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
             Node::PackedCall(_, _) => true,
             Node::PackedDirect(_, _, _) => true,
             Node::Call(_, _, _) => true,
@@ -1482,6 +1490,14 @@ fn mixed_call(
         params.push(widths[v]);
     }
     let fixed = match node {
+        Node::VariadicAt(
+            _,
+            _,
+            _,
+            n,
+            _,
+            _,
+        ) => n,
         Node::Variadic(
             _,
             _,
@@ -1542,6 +1558,15 @@ fn mixed_call(
     }
     if pointer >= 0 {
         if let Node::IndirectAt(
+            _,
+            _,
+            _,
+            key,
+            log,
+        ) = node {
+            code.mark_call(log, key);
+        } else if let Node::VariadicAt(
+            _,
             _,
             _,
             _,

@@ -417,6 +417,21 @@ fn node(Code out, Node v) {
             prototype(out, sig);
             number(out, fixed);
         },
+        Node::VariadicAt(
+            p,
+            args,
+            sig,
+            fixed,
+            key,
+            _,
+        ) => {
+            out.emit(32);
+            number(out, p);
+            ids(out, args);
+            prototype(out, sig);
+            number(out, fixed);
+            number(out, key);
+        },
         Node::Direct(name, args, w) => {
             out.emit(23);
             text(out, name);

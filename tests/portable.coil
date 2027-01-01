@@ -37,10 +37,12 @@ test("a worker thaws, compiles and returns the original annotations and relocati
     let w = Width::I64;
     let calls = new CallLog([(4, 5)]);
     let traps = new TrapLog([(6, 7)]);
-    let entry = Block::new([w, w]);
+    let entry = Block::new([w, w, w]);
     let sig = new Prototype([w], w);
     let value = entry.push(Node::IndirectAt(0, [1], sig, -11, calls));
-    let result = entry.push(Node::Direct("adjust", [value], w));
+    let combined = entry
+        .push(Node::VariadicAt(2, [value, 1], new Prototype([w, w], w), 1, 67, calls));
+    let result = entry.push(Node::Direct("adjust", [combined], w));
     let failed = entry.push(Node::Apply(Binary::LtS, result, 1));
     entry.exit = Exit::Branch(failed, new Edge(2, [value, result]), new Edge(1, [result]));
     let success = Block::new([w]);
@@ -56,7 +58,7 @@ test("a worker thaws, compiles and returns the original annotations and relocati
     assert!(body.artifact().bytes == expected.artifact().bytes);
     assert!(body.artifact().relocations.len() == 1);
     assert!(body.artifact().relocations[0].symbol == "adjust");
-    assert!(body.indirect_sites().len() == 1 && body.trap_sites().len() == 1);
+    assert!(body.indirect_sites().len() == 2 && body.trap_sites().len() == 1);
     assert!(body.indirect_sites() == expected.indirect_sites());
     assert!(body.trap_sites() == expected.trap_sites());
     // A regular emitter writes into the restored graph. A later thaw must
@@ -66,7 +68,7 @@ test("a worker thaws, compiles and returns the original annotations and relocati
         assert!(fresh.traps.sites.len() == 0 && fresh.calls.sites.len() == 0);
         let g = fresh.graph;
         let _ = x86_graph(g)?;
-        assert!(fresh.traps.sites.len() == 1 && fresh.calls.sites.len() == 1);
+        assert!(fresh.traps.sites.len() == 1 && fresh.calls.sites.len() == 2);
         if let Node::IndirectAt(
             _,
             _,
@@ -74,9 +76,23 @@ test("a worker thaws, compiles and returns the original annotations and relocati
             key,
             sink,
         ) = g.blocks[0].nodes[0] {
-            assert!(key == -11 && sink.sites.len() == 1);
+            assert!(key == -11 && sink.sites.len() == 2);
         } else {
             panic "lost call annotation";
+        }
+        if let Node::VariadicAt(
+            p,
+            args,
+            _,
+            fixed,
+            key,
+            sink,
+        ) = g.blocks[0].nodes[1] {
+            assert!(p == 2 && args.len() == 2 && args[0] == value && args[1] == 1);
+            assert!(fixed == 1 && key == 67);
+            assert!(sink.sites == fresh.calls.sites);
+        } else {
+            panic "lost variadic call annotation";
         }
         if let Exit::TrapAt(_, _, key, sink) = g.blocks[2].exit {
             assert!(key == 99 && sink.sites.len() == 1);

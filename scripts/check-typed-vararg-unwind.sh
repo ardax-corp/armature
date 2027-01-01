@@ -19,6 +19,7 @@ for arch in "${targets[@]}"; do
     fi
     for flags in 2 3; do
         "$work/host" "$arch" "$flags" >"$work/function.o"
+        python3 -B testing/typed_vararg_lines.py "$arch" vararg_unwind "$work/function.o"
         "${compiler[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables \
             -fomit-frame-pointer -Wl,-z,text tests/typed_vararg_unwind.cpp "$work/function.o" -o "$work/run"
         "${run[@]}" "$work/run"

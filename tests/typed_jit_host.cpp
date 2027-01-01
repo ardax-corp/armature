@@ -18,39 +18,40 @@ static constexpr Word program[] = {
     0x41524d54, 1, 31, ARM_FEATURE_VARIADIC | ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES |
         ARM_FEATURE_CLEANUP | ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS,
     0, 3, 4, 5,
-    ARM_I64, 2, ARM_OWNER, ARM_I64,    // outer
-    ARM_I64, 2, ARM_OWNER, ARM_I64,    // inner
+    ARM_I64, 3, ARM_OWNER, ARM_I64, ARM_I64, // outer
+    ARM_I64, 3, ARM_OWNER, ARM_I64, ARM_I64, // inner
     ARM_BORROW, 1, ARM_BORROW,         // view
     ARM_OWNER, 2, ARM_BORROW, ARM_I64, // make_child
     ARM_I64, 2, ARM_BORROW, ARM_I64,   // inspect
     ARM_VOID, 1, ARM_OWNER,            // release
     ARM_I64, 1, ARM_I64,              // combine(input, ...)
     1, 5,
-    ARM_CONST, ARM_I64, 0, ARM_ADD, 1, 2, // removable without affecting the source keys
-    ARM_CALL, 3, 2, 0, 3,
-    ARM_CALL, 1, 2, 4, 3,
+    ARM_CONST, ARM_I64, 0, ARM_ADD, 1, 3, // removable without affecting the source keys
+    ARM_CALL, 3, 2, 0, 4,
+    ARM_CALL, 1, 3, 5, 4, 2,
     ARM_CALL, 5, 1, 0,
-    ARM_RETURN, 5,
+    ARM_RETURN, 6,
     // The view is borrowed, even on throw. Only inner owns the child.
     1, 4,
     ARM_CALL, 2, 1, 0,
-    ARM_CALL, 4, 2, 2, 1,
-    ARM_VARIADIC, -1, 6, 2, 1, 3,
+    ARM_CALL, 4, 2, 3, 1,
+    ARM_VARIADIC, -1, 6, 2, 1, 4,
     ARM_CALL, 5, 1, 0,
-    ARM_RETURN, 4,
+    ARM_RETURN, 5,
     1, 0, ARM_RETURN, 0,
 };
-static_assert(program[41] == ARM_CALL && program[46] == ARM_CALL && program[51] == ARM_CALL);
-static_assert(program[59] == ARM_CALL && program[63] == ARM_CALL && program[54] == 0);
-static_assert(program[68] == ARM_VARIADIC && program[74] == ARM_CALL);
+static_assert(program[43] == ARM_CALL && program[48] == ARM_CALL && program[54] == ARM_CALL);
+static_assert(program[62] == ARM_CALL && program[66] == ARM_CALL && program[57] == 0);
+static_assert(program[71] == ARM_VARIADIC && program[77] == ARM_CALL);
 
 extern "C" Word typed_count() { return sizeof(program) / sizeof(Word); }
-extern "C" const Word *typed_words(Word invalid) {
-    if (!invalid) return program;
-    static Word duplicate[sizeof(program) / sizeof(Word)];
-    std::memcpy(duplicate, program, sizeof(program));
-    duplicate[54] = 4; // release the child again after moving it into inner
-    return duplicate;
+extern "C" const Word *typed_words(Word mode) {
+    if (!mode) return program;
+    static Word variant[sizeof(program) / sizeof(Word)];
+    std::memcpy(variant, program, sizeof(program));
+    if (mode == 1) variant[57] = 5; // release the child again after moving it into inner
+    if (mode == 2) variant[72] = 2; // call through inner's pointer parameter
+    return variant;
 }
 
 struct Handle { Word value; };
@@ -109,7 +110,7 @@ extern "C" Word typed_resume() { return (intptr_t)_Unwind_Resume; }
 // Keep the catch boundary inside C++. Exceptions never cross the Coil
 // callback which borrows this entry from the live JIT mapping.
 extern "C" Word typed_run(Word address) noexcept {
-    using Entry = Word (*)(Word, Word);
+    using Entry = Word (*)(Word, Word, Word);
     const auto entry = (Entry)(intptr_t)address;
     for (int site : {0, 1, 2, 3, 0}) {
         throwing = site;
@@ -117,7 +118,7 @@ extern "C" Word typed_run(Word address) noexcept {
         const Word input = 0x100000001LL + site;
         parent = new Handle{37};
         try {
-            Word result = entry((intptr_t)parent, input);
+            Word result = entry((intptr_t)parent, input, typed_combine());
             assert(!site && result == ((37 + 2 * input) ^ input));
         } catch (const Failure &failure) {
             assert(site && failure.site == site && failure.value == input);

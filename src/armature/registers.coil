@@ -643,6 +643,14 @@ fn place(
                             _,
                             _,
                         ) => -1,
+                        Node::VariadicAt(
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                            _,
+                        ) => -1,
                         Node::Variadic(
                             _,
                             _,

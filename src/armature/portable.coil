@@ -57,6 +57,7 @@ enum Instruction {
     Variadic(int, string, Vec<int>, Prototype, int),
     // Nonzero Bool or I32, then two already computed scalar values.
     Select(int, int, int),
+    VariadicAt(int, Vec<int>, Prototype, int, int),
 }
 
 fn freeze_node(Node v) -> Instruction {
@@ -103,6 +104,14 @@ fn freeze_node(Node v) -> Instruction {
             sig,
             fixed,
         ) => Instruction::Variadic(p, name, args, sig, fixed),
+        Node::VariadicAt(
+            p,
+            args,
+            sig,
+            fixed,
+            key,
+            _,
+        ) => Instruction::VariadicAt(p, args, sig, fixed, key),
         Node::Direct(name, args, w) => Instruction::Direct(name, args, w),
         Node::Vector(k, args) => Instruction::Vector(k, args),
         Node::IndirectAt(
@@ -163,6 +172,13 @@ fn thaw_node(Instruction v, CallLog log) -> Node {
             sig,
             fixed,
         ) => Node::Variadic(p, name, args, sig, fixed),
+        Instruction::VariadicAt(
+            p,
+            args,
+            sig,
+            fixed,
+            key,
+        ) => Node::VariadicAt(p, args, sig, fixed, key, log),
         Instruction::Direct(name, args, w) => Node::Direct(name, args, w),
         Instruction::Vector(k, args) => Node::Vector(k, args),
         Instruction::IndirectAt(p, args, sig, key) => Node::IndirectAt(p, args, sig, key, log),

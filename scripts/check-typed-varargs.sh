@@ -27,17 +27,19 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
                 continue
             fi
             if [[ $flags == 3 ]]; then
-                readelf --debug-dump=decodedline "$obj" >"$work/lines"
-                for line in 11 21 31; do
-                    grep -Eq "$group[.]coil[[:space:]]+$line[[:space:]]" "$work/lines"
-                done
+                python3 -B testing/typed_vararg_lines.py "$arch" "$group" "$obj"
             fi
             case $arch in
                 x86_64) ;;
-                aarch64|riscv64) [[ ${1:-} == --cross ]] || continue ;;
+                aarch64|riscv64|riscv64+v) [[ ${1:-} == --cross ]] || continue ;;
                 *) continue ;;
             esac
-            scripts/run-linux-fixture.sh "$arch" "$work/run" "tests/typed_${group%s}_run.c" "$obj"
+            if [[ $arch == riscv64+v ]]; then
+                QEMU_CPU=rv64,v=true,vlen=128,vext_spec=v1.0 \
+                    scripts/run-linux-fixture.sh riscv64 "$work/run" "tests/typed_${group%s}_run.c" "$obj"
+            else
+                scripts/run-linux-fixture.sh "$arch" "$work/run" "tests/typed_${group%s}_run.c" "$obj"
+            fi
         done
     done
     echo "$arch typed variadic calls passed"

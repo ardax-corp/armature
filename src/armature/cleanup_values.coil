@@ -10,6 +10,7 @@ use armature::graph::Graph;
 use armature::ir::Error;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::Node;
+use armature::ir::variadic_signature;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::call_result;
@@ -140,13 +141,10 @@ fn plan_values(
                         }
                     }
                     let result = call_result(node);
-                    if let Node::Variadic(
-                        _,
-                        _,
-                        _,
-                        proto,
-                        fixed,
-                    ) = node {
+                    if let Some(variadic) = variadic_signature(node) {
+                        let (proto, fixed) = variadic;
+                        // Keep the call log on the original node. Only the
+                        // restored call can publish an instruction offset.
                         // Legalization verifies the allocator view as well.
                         // Additional owner uses are all I64 and never part
                         // of the fixed prefix or the emitted ABI arguments.

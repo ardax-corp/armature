@@ -325,6 +325,17 @@ impl Prototype {
     pub fn variadic_indirect(int pointer, Vec<int> args, int fixed) -> Node {
         return Node::Variadic(pointer, "", args, self, fixed);
     }
+
+    /// Record the final indirect call offset after branch relaxation.
+    pub fn variadic_indirect_at(
+        int pointer,
+        Vec<int> args,
+        int fixed,
+        int key,
+        CallLog log,
+    ) -> Node {
+        return Node::VariadicAt(pointer, args, self, fixed, key, log);
+    }
 }
 
 // Shared limit for native signatures, block transfers and calls.
@@ -561,6 +572,29 @@ enum Node {
     Variadic(int, string, Vec<int>, Prototype, int),
     // Nonzero Bool or I32, then two already computed scalar values.
     Select(int, int, int),
+    // Indirect variadic call with an optional source key requested by the producer.
+    VariadicAt(int, Vec<int>, Prototype, int, int, CallLog),
+}
+
+fn variadic_signature(Node node) -> Option<(Prototype, int)> {
+    return match node {
+        Node::Variadic(
+            _,
+            _,
+            _,
+            proto,
+            fixed,
+        ) => Some((proto, fixed)),
+        Node::VariadicAt(
+            _,
+            _,
+            proto,
+            fixed,
+            _,
+            _,
+        ) => Some((proto, fixed)),
+        default => None,
+    };
 }
 
 // A named call has no pointer operand to allocate.
@@ -570,6 +604,14 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
             p,
             _,
             args,
+            _,
+            _,
+        ) => Some((p, args)),
+        Node::VariadicAt(
+            p,
+            args,
+            _,
+            _,
             _,
             _,
         ) => Some((p, args)),
@@ -654,6 +696,14 @@ fn operands(Node node) -> (int, int) {
             _,
         ) => (-1, -1),
         Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => (-1, -1),
+        Node::VariadicAt(
+            _,
             _,
             _,
             _,
@@ -784,6 +834,14 @@ fn call_result(Node node) -> Width {
             proto,
             _,
         ) => proto.result,
+        Node::VariadicAt(
+            _,
+            _,
+            proto,
+            _,
+            _,
+            _,
+        ) => proto.result,
         Node::Direct(_, _, w) => w,
         Node::Call(_, _, w) => w,
         Node::Indirect(_, _, proto) => proto.result,
@@ -845,21 +903,41 @@ fn is_flag_word(Vec<Node> nodes, int params, int id) -> bool {
     };
 }
 
+// Most integer blocks contain none of these nodes. Dispatch on the tag
+// once per node without building optional slot or prototype records.
 fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
     for node in nodes {
-        if let Some(_) = local_slot(node) {
-            return true;
-        }
-        if let Node::Variadic(
-            _,
-            _,
-            _,
-            _,
-            _,
-        ) = node {
-            return true;
-        }
-        if indirect_call(node) {
+        let required = match node {
+            Node::StackSlot(_) => true,
+            Node::AlignedSlot(_, _) => true,
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => true,
+            Node::Call(_, _, result) => buffer_result(result),
+            Node::Direct(_, _, result) => buffer_result(result),
+            Node::Indirect(_, _, sig) => buffer_result(sig.result),
+            Node::IndirectAt(
+                _,
+                _,
+                sig,
+                _,
+                _,
+            ) => buffer_result(sig.result),
+            default => false,
+        };
+        if required {
             return true;
         }
     }
@@ -1292,6 +1370,19 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                 }
                 check_address(widths, id, pointer)?;
             }
+            check_variadic(proto.params, fixed)?;
+            check_variadic_result(proto.result)?;
+            return checked_arguments(widths, id, args, proto);
+        },
+        Node::VariadicAt(
+            pointer,
+            args,
+            proto,
+            fixed,
+            _,
+            _,
+        ) => {
+            check_address(widths, id, pointer)?;
             check_variadic(proto.params, fixed)?;
             check_variadic_result(proto.result)?;
             return checked_arguments(widths, id, args, proto);

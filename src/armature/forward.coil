@@ -55,6 +55,16 @@ fn forward_loads(Function f) -> Function {
             Node::Indirect(_, _, _) => {
                 address = -1;
             },
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {
+                address = -1;
+            },
             Node::IndirectAt(
                 _,
                 _,

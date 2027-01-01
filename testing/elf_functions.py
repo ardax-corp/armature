@@ -19,3 +19,18 @@ def functions(path, machine=243):
             start = struct.unpack_from("<Q", data, section + 24)[0] + int(fields[1], 16)
             symbols[fields[-1]] = data[start:start + int(fields[2])]
     return symbols
+
+
+# Compare mixed-bank and integer-only callback rows to their actual
+# instruction encodings. Direct calls still use linker relocations.
+def check_callbacks(machine, code, starts, pcs, sites):
+    for line, name in sites:
+        at = pcs[line] - starts[name]
+        assert 0 <= at < len(code[name])
+        insn = code[name][at:at + 4]
+        if machine == 62:  # REX + CALL r64
+            assert insn[0] in (0x40, 0x41) and insn[1] == 0xff and insn[2] & 0xf8 == 0xd0
+        elif machine == 183:  # BLR Xn
+            assert int.from_bytes(insn, "little") & 0xfffffc1f == 0xd63f0000
+        else:  # JALR ra, 0(rs1)
+            assert int.from_bytes(insn, "little") & 0xfff07fff == 0xe7

@@ -1,6 +1,7 @@
 // Fixed two-field C arguments, with one logical ID per pair. Plan the
 // complete signature once. The result ABI is handled by the emitter.
 use armature::ir::Node;
+use armature::ir::variadic_signature;
 use armature::ir::is_packed_call;
 use armature::ir::Prototype;
 use armature::ir::Width;
@@ -210,13 +211,7 @@ impl PairPlan {
 
     /// The caller has checked the logical arguments against the prototype.
     pub fn lower_call(Block b, Node node) -> Result<Node, PlanError> {
-        if let Node::Variadic(
-            _,
-            _,
-            _,
-            _,
-            _,
-        ) = node {
+        if variadic_signature(node).is_some() {
             raise PlanError::InvalidScalar(-1);
         }
         if is_packed_call(node) {

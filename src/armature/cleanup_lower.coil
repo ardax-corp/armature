@@ -6,7 +6,7 @@ use armature::cleanup_plan::scalar_name;
 use armature::flow::analyze_flow;
 use armature::flow::filled;
 use armature::graph::Graph;
-use armature::ir::Node;
+use armature::ir::variadic_signature;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::passes::remap_node;
@@ -93,20 +93,10 @@ fn restore_calls(
                 if name != actual || (ptr < 0) != (old_ptr < 0) || args.len() != old_args.len() {
                     raise Error::BadBody;
                 }
-                if let Node::Variadic(
-                    _,
-                    _,
-                    _,
-                    proto,
-                    fixed,
-                ) = old {
-                    if let Node::Variadic(
-                        _,
-                        _,
-                        _,
-                        current,
-                        prefix,
-                    ) = nodes[i] {
+                if let Some(variadic) = variadic_signature(old) {
+                    let (proto, fixed) = variadic;
+                    if let Some(lowered_call) = variadic_signature(nodes[i]) {
+                        let (current, prefix) = lowered_call;
                         if fixed != prefix ||
                            proto.params != current.params ||
                            proto.result != current.result {
@@ -135,7 +125,7 @@ fn restore_calls(
                     mapped.push((ids[owner], symbol));
                 }
                 plan.push((expected, name, mapped));
-                // Remapping the original node restores IndirectAt logs and
+                // Remapping the original node restores indirect call logs and
                 // prototypes and omits every allocator-only operand.
                 body.blocks[b].nodes[i] = remap_node(original.blocks[block].nodes[index], ids);
                 if plan.len() == entries.len() {

@@ -193,17 +193,20 @@ test("hits retain call and trap offsets without writing to the new frontend logs
         for step in 0..2 {
             let log = new CallLog([(step, 0)]);
             let trap = new TrapLog([]);
-            let b = Block::new([w, w]);
+            let b = Block::new([w, w, w]);
             let x = b.push(Node::IndirectAt(0, [1], sig, -91, log));
-            b.exit = Exit::TrapAt(x, 1, 42, trap);
+            let variadic = new Prototype([w, w], w);
+            let y = b.push(Node::VariadicAt(2, [x, 1], variadic, 1, 73, log));
+            b.exit = Exit::TrapAt(y, 1, 42, trap);
             let body = c.compile(spec, true, new Graph([b], w))?;
             if step == 0 {
                 calls = body.indirect_sites();
                 traps = body.trap_sites();
-                assert!(calls.len() == 1 && traps.len() == 1);
-                let (a, _) = calls[0];
-                let (bkey, _) = traps[0];
-                assert!(a == -91 && bkey == 42);
+                assert!(calls.len() == 2 && traps.len() == 1);
+                let (a, first) = calls[0];
+                let (bkey, second) = calls[1];
+                let (t, _) = traps[0];
+                assert!(a == -91 && bkey == 73 && first < second && t == 42);
             } else {
                 assert!(calls == body.indirect_sites() && traps == body.trap_sites());
             }

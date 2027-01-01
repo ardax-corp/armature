@@ -1,3 +1,4 @@
+use armature::CallLog;
 use armature::builtins::Native;
 use armature::cleanup_lower::restore_calls;
 use armature::cleanup_plan::ReleaseArg;
@@ -129,5 +130,38 @@ test("variadic cleanup restores the original prototype after synthetic owner use
             let (_, symbol) = calls[i];
             assert!(symbol == expected[i]);
         }
+    }
+}
+
+test("logged variadic cleanup keeps remapped callsites and omits private operands") {
+    let w = Width::I64;
+    let sig = new Prototype([w, Width::F64], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let b = Block::new([w, w, Width::F64]);
+        let log = new CallLog(Vec::new());
+        let wide = b.push(Node::WideConst(12, 34));
+        let low = b.push(Node::Word(wide, 0));
+        let a = b.push(sig.variadic_indirect_at(0, [low, 2], 1, 71, log));
+        let end = b.push(sig.variadic_indirect_at(0, [a, 2], 1, 82, log));
+        b.exit = Exit::Return(end);
+        // First owner is live only on unwind. The second already has an
+        // ordinary ABI use, so both allocator representations are covered.
+        let actions: Vec<ReleaseValue> = [
+            new ReleaseValue(0, a, 1, "drop"),
+            new ReleaseValue(0, end, a, "drop"),
+        ];
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_values("invoke", new Graph([b], w), actions)?;
+        assert!(log.sites.len() == 2);
+        let (first, pc) = log.sites[0];
+        let (second, next) = log.sites[1];
+        let (pad, _) = m.call_sites(id)?[0];
+        assert!(first == 71 && second == 82 && pc < next && next < pad);
+
+        b.nodes[2] = sig.variadic_indirect(0, [low, 2], 1);
+        b.nodes[3] = sig.variadic_indirect(0, [a, 2], 1);
+        let plain = Module::unwind(cpu);
+        let _ = plain.graph_cleanup_values("invoke", new Graph([b], w), actions)?;
+        assert!(plain.finish() == m.finish() && log.sites.len() == 2);
     }
 }
