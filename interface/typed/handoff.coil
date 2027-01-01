@@ -27,7 +27,9 @@ use armature::graph::remap_edge;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_pairs;
 use armature::pair_args::flat_pairs;
-use armature::targets::open_object;
+use armature::wasm::Module as Wasm;
+use armature::wasm_debug::Layout as WasmLayout;
+use armature::wasm_debug::attach;
 use armature::ir::result_value;
 use armature::ir::call_result;
 use armature::passes::remap_node;
@@ -1812,25 +1814,61 @@ impl Input {
 
     // Keep the wire decoder, ownership checks and optional scalar passes
     // common. A finished Wasm module needs no native image or frame ABI.
-    pub fn emit_wasm(bool optimize, bool memory) -> Result<Output, string> {
+    pub fn emit_wasm(
+        bool optimize,
+        bool memory,
+        Option<string> locations,
+    ) -> Result<Output, string> {
         let n = self.header(None, memory, false, None)?;
         self.definitions = n;
-        let writer = open_object("wasm32", false)?;
-        self.install_tables(writer.data)?;
+        let layout = WasmLayout::new();
+        let writer = new Session(
+            Wasm::with_layout(
+                if locations.is_some() {
+                    Some(layout)
+                } else {
+                    None
+                },
+            ),
+        );
+        self.install_tables(
+            fn (string name, Vec<byte> bytes, int align, bool writable) use (writer) => writer
+                .writer
+                .data(name, bytes, align, writable),
+        )?;
+        let orders: Vec<Vec<(string, int)>> = Vec::new();
         for i in 0..n {
-            let g = self.read_graph(i, true, optimize, false)?;
+            let g = self.read_graph(i, true, optimize, locations.is_some())?;
             let ready = prepare_with_slots(g, optimize, (self.features & 64) != 0)?;
-            if let Err(error) = writer.code.graph(self.function, ready) {
+            if let Some(trace) = self.trace {
+                if let Some(origins) = trace.calls {
+                    orders.push(resolve_symbols(ready, origins));
+                }
+            }
+            if let Err(error) = writer.writer.graph(self.function, ready) {
                 raise "cannot emit wasm32 function: " + error.show();
             }
         }
         if self.at != self.size {
             raise "trailing typed input";
         }
-        return match writer.code.finish() {
-            Ok(bytes) => Ok(Output::Object(bytes)),
-            Err(error) => Err("cannot link wasm32 module: " + error.show()),
+        let bytes = match writer.writer.finish() {
+            Ok(module) => module,
+            Err(error) => {
+                raise "cannot link wasm32 module: " + error.show();
+            },
         };
+        if let Some(source) = locations {
+            let rows = resolve_rows(
+                fn (int id) use (layout) => Ok(layout.symbols[id]),
+                orders,
+                source,
+                Vec::new(),
+                layout.extra,
+            )?;
+            return Ok(Output::Object(attach(bytes, layout, rows)?));
+        }
+        return Ok(Output::Object(bytes));
     }
 
     pub fn emit(
@@ -2295,13 +2333,10 @@ fn compile_output(
         None,
     );
     let output = if target == "wasm32" {
-        if destination != Destination::Object ||
-           cache.is_some() ||
-           locations.is_some() ||
-           (flags & 2) != 0 {
-            raise "wasm32 supports plain typed module output without caching, debug rows or unwind tables";
+        if destination != Destination::Object || cache.is_some() || (flags & 2) != 0 {
+            raise "wasm32 supports typed module output without caching or unwind tables";
         }
-        reader.emit_wasm((flags & 1) != 0, (flags & 4) != 0)
+        reader.emit_wasm((flags & 1) != 0, (flags & 4) != 0, locations)
     } else {
         let spec = TargetSpec::parse(target)?;
         let image: Option<Session<Image>> = None;

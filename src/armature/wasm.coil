@@ -1,6 +1,7 @@
 // Standalone wasm32 modules. A definition is staged until both verification
 // and encoding succeed. Function indices are assigned only at finish().
 use armature::Code;
+use armature::wasm_debug::Layout;
 use armature::vector_lower::lower_graph;
 use armature::vector_packed::Packing;
 use armature::wasm_simd::packed;
@@ -87,10 +88,15 @@ class Module {
     memory: bool,
     storage: Segment,
     offsets: HashMap<string, int>,
+    trace: Option<Layout>,
 }
 
 impl Module {
     pub static fn new() -> Module {
+        return Module::with_layout(None);
+    }
+
+    pub static fn with_layout(Option<Layout> trace) -> Module {
         return new Module(
             Signatures::new(),
             Vec::new(),
@@ -98,6 +104,7 @@ impl Module {
             false,
             Segment::new(Storage::Writable),
             HashMap::new(),
+            trace,
         );
     }
 
@@ -212,7 +219,7 @@ impl Module {
             g = lowered;
             types = verify_graph(g)?;
         }
-        let body = encode(g, types)?;
+        let body = encode(g, types, self.trace.is_some())?;
         for (_, fix) in body.calls {
             if let Fixup::Direct(target) = fix {
                 if self.offsets.contains(target) {
@@ -253,6 +260,7 @@ impl Module {
             for call in body.calls {
                 let (_, fixup) = call;
                 match fixup {
+                    Fixup::Location(_) => {},
                     Fixup::Direct(target) => {
                         if !self.bodies.contains(target) && !indices.contains(target) {
                             let _ = indices.insert(target, imports.len());
@@ -393,20 +401,36 @@ impl Module {
             }
             section(out, 9, elements);
         }
+        if let Some(layout) = self.trace {
+            layout.starts.clear();
+            layout.symbols.clear();
+            layout.extra.clear();
+        }
         let next_type = imports.len() + count;
         for name in self.names {
             let body = required(self.bodies.get(name))?;
             let bytes = body.code.finish();
             let linked = Code::reserve(bytes.len() + body.calls.len());
             let start = 0;
+            let symbols: Vec<(int, string)> = Vec::new();
+            let extra: Vec<(int, int)> = Vec::new();
             for call in body.calls {
                 let (offset, fixup) = call;
                 for i in start..offset {
                     linked.emit(bytes[i] as int);
                 }
                 match fixup {
-                    Fixup::Direct(target) => uleb(linked, required(indices.get(target))?),
+                    Fixup::Location(key) => extra.push((linked.offset() - body.entry, key)),
+                    Fixup::Direct(target) => {
+                        if self.trace.is_some() {
+                            symbols.push((linked.offset() - body.entry - 1, target));
+                        }
+                        uleb(linked, required(indices.get(target))?);
+                    },
                     Fixup::Address(target) => {
+                        if self.trace.is_some() {
+                            symbols.push((linked.offset() - body.entry - 1, target));
+                        }
                         if let Some(offset) = self.offsets.get(target) {
                             sleb(linked, base + offset);
                         } else {
@@ -424,8 +448,31 @@ impl Module {
                 linked.emit(bytes[i] as int);
             }
             blob(code, linked.finish());
+            if let Some(layout) = self.trace {
+                layout.starts.push(code.offset() - linked.offset() + body.entry);
+                layout.symbols.push(symbols);
+                layout.extra.push(extra);
+            }
         }
         section(out, 10, code);
+        if let Some(layout) = self.trace {
+            layout.code = out.offset() - code.offset();
+            let names = Code::reserve(64);
+            uleb(names, imports.len() + count);
+            for name in imports {
+                uleb(names, required(indices.get(name))?);
+                blob(names, to_bytes(name));
+            }
+            for name in self.names {
+                uleb(names, required(indices.get(name))?);
+                blob(names, to_bytes(name));
+            }
+            let custom = Code::reserve(64);
+            blob(custom, to_bytes("name"));
+            custom.emit(1);
+            blob(custom, names.finish());
+            section(out, 0, custom);
+        }
         // Zeroed storage consumes address space but no bytes in the file.
         let initialized = 0;
         for item in self.storage.items {

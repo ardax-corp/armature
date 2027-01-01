@@ -26,6 +26,7 @@ use armature::wasm_ops::convert;
 use armature::wasm_ops::unsigned;
 
 enum Fixup {
+    Location(int),
     Direct(string),
     Address(string),
     Indirect(Vec<Width>, Width),
@@ -36,6 +37,7 @@ class Body {
     pub calls: Vec<(int, Fixup)>,
     pub memory: bool,
     pub frame: int,
+    pub entry: int,
 }
 
 fn memory_op(Code c, int opcode) {
@@ -132,6 +134,7 @@ fn indirect(
     int pointer,
     Vec<int> args,
     Width result,
+    Option<int> site,
 ) -> Result<unit, Error> {
     let params: Vec<Width> = Vec::new();
     for arg in args {
@@ -139,6 +142,9 @@ fn indirect(
         params.push(types[arg]);
     }
     index32(c, base + pointer, 0);
+    if let Some(key) = site {
+        body.calls.push((c.offset(), Fixup::Location(key)));
+    }
     c.emit(0x11);
     body.calls.push((c.offset(), Fixup::Indirect(params, result)));
     c.emit(0); // table index
@@ -154,6 +160,7 @@ fn instruction(
     int dest,
     Vec<int> upper,
     int scratch,
+    bool debug,
 ) -> Result<unit, Error> {
     match node {
         Node::Vector(k, args) => {
@@ -204,7 +211,16 @@ fn instruction(
             body.calls.push((c.offset(), Fixup::Direct(name)));
             call_result(c, result)?;
         },
-        Node::Call(pointer, args, result) => indirect(c, body, base, types, pointer, args, result)?,
+        Node::Call(pointer, args, result) => indirect(
+            c,
+            body,
+            base,
+            types,
+            pointer,
+            args,
+            result,
+            None,
+        )?,
         Node::Indirect(pointer, args, proto) => indirect(
             c,
             body,
@@ -213,7 +229,20 @@ fn instruction(
             pointer,
             args,
             proto.result,
+            None,
         )?,
+        Node::IndirectAt(
+            pointer,
+            args,
+            proto,
+            key,
+            _,
+        ) => {
+            if !debug {
+                raise Error::Unsupported("wasm32 call sites require a source map");
+            }
+            indirect(c, body, base, types, pointer, args, proto.result, Some(key))?;
+        },
         Node::Load(w, p) => load(c, body, base + p, 0, w, None, Extension::Unsigned),
         Node::LoadAt(w, p, off) => load(c, body, base + p, off, w, None, Extension::Unsigned),
         Node::LoadNarrow(n, ext, w, p) => load(c, body, base + p, 0, w, Some(n), ext),
@@ -309,9 +338,9 @@ fn adjust_stack(Code c, int frame, bool enter) {
     c.emit(0);
 }
 
-fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
+fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
     let c = Code::reserve(64);
-    let body = new Body(Code::reserve(0), Vec::new(), false, 0);
+    let body = new Body(Code::reserve(0), Vec::new(), false, 0, 0);
     let vectors = 0;
     for block in g.blocks {
         for node in block.nodes {
@@ -386,6 +415,7 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
         uleb(c, vectors);
         c.emit(0x7b);
     }
+    body.entry = c.offset();
     adjust_stack(c, body.frame, true);
     for i in 0..params.len() {
         if params[i] == Width::Bool {
@@ -428,7 +458,7 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                 c.emit(0xad);
                 offset = offset + size;
             } else {
-                instruction(c, body, base, types[i], node, next, upper, scratch)?;
+                instruction(c, body, base, types[i], node, next, upper, scratch, debug)?;
             }
             if upper[next] >= 0 {
                 put(c, upper[next]);
@@ -446,6 +476,14 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                     }
                 }
                 c.emit(0x0f);
+                continue;
+            },
+            Exit::TrapAt(_, _, key, _) => {
+                if !debug {
+                    raise Error::Unsupported("wasm32 trap sites require a source map");
+                }
+                body.calls.push((c.offset(), Fixup::Location(key)));
+                c.emit(0);
                 continue;
             },
             Exit::Trap(_, _) => {

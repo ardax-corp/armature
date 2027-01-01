@@ -9,4 +9,5 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
 for flags in 0 1; do
     target/typed-wasm "$flags" | node tests/typed_wasm.mjs
     target/typed-wasm-host wasm32 "$flags" vectors | node tests/typed_vectors_wasm.mjs
+    target/typed-wasm-host wasm32 "$flags" debug | node tests/typed_debug_wasm.mjs
 done
