@@ -8072,9 +8072,9 @@ impl Reader {
                         );
                         comparison_drops += 1;
                     } else {
-                        // Only the second projection of a local pair call
-                        // can consume this transfer. Verify every return of
-                        // its definition once all group members are known.
+                        // Only the tag projection of a verified pair call
+                        // may be released here. Check every return once
+                        // local and imported providers are known.
                         if self.width(source)? != Width::I64 || !dropped_words.insert(source) {
                             raise "invalid MIR pair word release";
                         }
@@ -10897,25 +10897,14 @@ fn import_option_group_for(
     }
     let trace = Trace::new(true);
     trace.calls = calls;
-    let tags = TagChecks::Local;
-    let entries = borrowed;
-    if let Some(proof) = evidence {
-        if proof.entries.len() == 0 || proof.section.len() == 0 {
-            raise "missing MIR option declarations or bodies";
-        }
-        tags = TagChecks::Imports(proof.section, proof.entries.len());
-        entries = Vec::with_capacity(proof.entries.len() + borrowed.len());
-        for item in proof.entries {
-            if item.results.len() != 2 || item.results[1] != Width::I64 {
-                raise "expected an I64 option tag";
-            }
-            entries.push(item);
-        }
-        for item in borrowed {
-            entries.push(item);
-        }
-    }
-    let (bindings, words, shapes) = runtime_bindings(names, symbol, queue, regions, entries)?;
+    let (bindings, words, shapes, tags) = runtime_bindings(
+        names,
+        symbol,
+        queue,
+        regions,
+        borrowed,
+        evidence,
+    )?;
     let (graphs, sites) = retained_bindings(
         section,
         names,
@@ -10961,8 +10950,29 @@ fn runtime_bindings(
     string symbol,
     string queue,
     Vec<RegionBinding> regions,
-    Vec<BorrowedEntry> entries,
-) -> Result<(Vec<Binding>, Vec<WordBinding>, Vec<Vec<byte>>), string> {
+    Vec<BorrowedEntry> borrowed,
+    Option<OptionBodies> evidence,
+) -> Result<(Vec<Binding>, Vec<WordBinding>, Vec<Vec<byte>>, TagChecks), string> {
+    // Provider declarations form a prefix in the same order as their
+    // proof bodies. Only these entries may contribute verified tag facts.
+    let tags = TagChecks::Local;
+    let entries = borrowed;
+    if let Some(proof) = evidence {
+        if proof.entries.len() == 0 || proof.section.len() == 0 {
+            raise "missing MIR option declarations or bodies";
+        }
+        tags = TagChecks::Imports(proof.section, proof.entries.len());
+        entries = Vec::with_capacity(proof.entries.len() + borrowed.len());
+        for item in proof.entries {
+            if item.results.len() != 2 || item.results[1] != Width::I64 {
+                raise "expected an I64 option tag";
+            }
+            entries.push(item);
+        }
+        for item in borrowed {
+            entries.push(item);
+        }
+    }
     let total = regions.len() + entries.len();
     let bindings: Vec<Binding> = Vec::with_capacity(total);
     let shapes: Vec<Vec<byte>> = Vec::with_capacity(total);
@@ -11051,7 +11061,7 @@ fn runtime_bindings(
     for shape in word_shapes {
         shapes.push(shape);
     }
-    return Ok((bindings, words, shapes));
+    return Ok((bindings, words, shapes, tags));
 }
 
 /// Compile borrowed imports under the trapping Coil runtime ABI. Pass the
@@ -11066,7 +11076,42 @@ fn import_trapping_group(
     Vec<BorrowedEntry> borrowed,
     DoubleResults doubles,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    let (bindings, words, shapes) = runtime_bindings(names, handler, "", Vec::new(), borrowed)?;
+    return import_trapping_options(
+        section,
+        names,
+        handler,
+        trace,
+        slots,
+        plan,
+        borrowed,
+        None,
+        doubles,
+    );
+}
+
+/// Validate numeric option providers separately before allowing tag releases.
+fn import_trapping_options(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    Trace trace,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Vec<BorrowedEntry> borrowed,
+    Option<OptionBodies> evidence,
+    DoubleResults doubles,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    if plan.prefix != "" || plan.imports.len() > 0 || plan.exports.len() > 0 {
+        raise "mixed entries require MIR cleanup";
+    }
+    let (bindings, words, shapes, tags) = runtime_bindings(
+        names,
+        handler,
+        "",
+        Vec::new(),
+        borrowed,
+        evidence,
+    )?;
     return retained_bindings(
         section,
         names,
@@ -11078,7 +11123,7 @@ fn import_trapping_group(
         bindings,
         words,
         shapes,
-        TagChecks::Local,
+        tags,
         doubles,
     );
 }

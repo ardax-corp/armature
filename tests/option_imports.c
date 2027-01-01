@@ -18,6 +18,14 @@ word coil_native_lane_index(word *context, word *values, word index) {
     return lane[0];
 }
 
+#if TRAPPING
+#include "fixture_exit.h"
+
+word provider_trap(word reason, word site) {
+    finish(site || reason != (fail ? 0UL : 5UL) || *ctx != (fail ? 2UL : 0UL) ||
+           keeps || drops || reads != fail);
+}
+#else
 word provider_bail(word *context, word reason, word site) {
     if (context != ctx || site || frames || reason != (fail ? 0UL : 5UL) ||
         *ctx != (fail ? 2UL : 0UL)) __builtin_trap();
@@ -31,6 +39,7 @@ word product_bail(word *context, word reason, word site) {
     frames++;
     return 0;
 }
+#endif
 #else
 extern word chosen(word *, word, _Bool, word);
 extern double read_or(word *, double, _Bool, double);
@@ -81,13 +90,20 @@ int main(void) {
 #endif
     }
 #ifdef LANES
-    // A bounds panic and a helper failure both unwind before either
-    // retaining a placeholder result or releasing its second word.
+    // Neither a bounds error nor a failed helper may retain a placeholder
+    // result or release its second word. Each trap terminates the process.
+#if TRAPPING
+    fail = TRAPPING - 1;
+    keeps = reads = drops = 0;
+    (void)choice_or(ctx, lane, fail ? 0 : ~0UL);
+    return 6;
+#else
     for (fail = 0; fail < 2; fail++) {
         *ctx = keeps = reads = drops = frames = 0;
         if (choice_or(ctx, lane, fail ? 0 : ~0UL) || frames != 2 ||
             *ctx != 2 || keeps || drops || reads != fail) return 5;
     }
+#endif
 #endif
     return 0;
 }

@@ -22,18 +22,7 @@ word coil_native_index(word *ctx, word array, word index) {
 
 #ifdef TRAPPING
 extern word active_or(word *, const word *, word);
-// Exit from the handler before the trap instruction. Cross-tests have no libc.
-#if defined(__x86_64__)
-#include <stdlib.h>
-#define finish _Exit
-#else
-extern _Noreturn void finish(int);
-#if defined(__aarch64__)
-__asm__(".text\n.globl finish\nfinish:\nmov x8,#93\nsvc #0\n");
-#elif defined(__riscv)
-__asm__(".text\n.globl finish\nfinish:\nli a7,93\necall\n");
-#endif
-#endif
+#include "fixture_exit.h"
 
 word provider_trap(word reason, word site) {
     finish(TRAPPING != 1 || reason != 5 || site != bounds_site || *context || reads != 1);

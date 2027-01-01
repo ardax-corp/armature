@@ -58,10 +58,9 @@ def check(emitter, work):
     for bad in ("-1", "4294967295", "not-a-label", label + 2**32, label - 2**32):
         emit(f"invalid label {bad}", others + [f"{bad},element,i64,ref,i64"])
 
-    # The trapping runtime has no option proof or region cleanup protocol.
+    # The trapping runtime has no mixed-pair or region cleanup protocol.
     # Check the parser itself, before unused imports or missing bodies fail.
-    for option, declaration in (("--import-option", "1,choice,i64+i64,i64"),
-                                ("--import-mixed", "1,choice,i64+i64,i64"),
+    for option, declaration in (("--import-mixed", "1,choice,i64+i64,i64"),
                                 ("--import-region", "1,child$region,i64")):
         run = subprocess.run([emitter, "x86_64", "pick", work / "pick.cnmir", "--coil-rc",
                               "--import-borrowed", descriptors[0], option, declaration], capture_output=True)

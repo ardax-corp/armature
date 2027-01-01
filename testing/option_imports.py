@@ -3,6 +3,7 @@ from pathlib import Path
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 
 def replace(data, old, new):
@@ -21,13 +22,14 @@ def check(emitter, work):
     proof = ["--option-bodies", provider]
     plain = ["--import-borrowed", descriptor]
 
-    def emit(case, *flags, source=caller, valid=False):
-        args = [emitter, "x86_64", "chosen", source, "--coil-unwind", "product_bail", *flags]
-        run = subprocess.run(args, capture_output=True)
-        if valid:
-            assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, run.stderr)
-        else:
-            assert run.returncode > 0 and not run.stdout, (case, run.stderr)
+    def emit(case, *flags, source=caller, names="chosen", valid=False):
+        for mode in (("--coil-unwind", "product_bail"), ("--coil-rc",), ("report", "--coil-rc")):
+            args = [emitter, "x86_64", names, source, *mode, *flags]
+            run = subprocess.run(args, capture_output=True)
+            if valid:
+                assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, mode, run.stderr)
+            else:
+                assert run.returncode > 0 and not run.stdout, (case, mode, run.stderr)
 
     emit("original", *declaration, *proof, valid=True)
     emit("unverified pair", *plain)
@@ -48,6 +50,7 @@ def check(emitter, work):
         path.write_bytes(body)
         emit(case, *declaration, "--option-bodies", path)
 
+    reject_body("empty", b"")
     reject_body("truncated", data[:-1])
     reject_body("trailing bytes", data + b"\0")
     reject_body("wrong body", caller.read_bytes())
@@ -80,6 +83,45 @@ def check(emitter, work):
     source.write_bytes(replace(caller.read_bytes(), struct.pack("<BIIB", 53, 8, 4, 0),
                                struct.pack("<BIIB", 53, 8, 3, 0)))
     emit("payload release", *declaration, *proof, source=source)
+
+    # The complete proof must match the ordered declarations. Both providers
+    # below are valid on their own and release their tags through real callers.
+    with TemporaryDirectory(dir=work) as tmp:
+        bodies = Path(tmp) / "providers.cnmir"
+        consumers = Path(tmp) / "callers.cnmir"
+        names, first, second = subprocess.check_output([
+            "target/archive-build/debug/armature-select", "--option-bodies", bodies,
+            work / "pairs.ccoil", "--closure", "chosen,read_or", consumers,
+            "option:@choice", "option:@reading",
+        ], text=True).splitlines()
+        assert first == descriptor and second.split(",")[1] == "reading"
+        reading = ["--import-option", second]
+        both = ["--option-bodies", bodies]
+        emit("both providers", *declaration, *reading, *both, source=consumers, names=names, valid=True)
+        emit("reordered declarations", *reading, *declaration, *both, source=consumers, names=names)
+        emit("missing second body", *declaration, *reading, *proof, source=consumers, names=names)
+        emit("extra body", *declaration, *both)
+
+    # A lane read returns two arbitrary words. Removing the retains leaves
+    # the result signature intact but invalidates the caller's tag release.
+    with TemporaryDirectory(dir=work) as tmp:
+        bodies = Path(tmp) / "lane.cnmir"
+        consumer = Path(tmp) / "choice_or.cnmir"
+        names, lane = subprocess.check_output([
+            "target/archive-build/debug/armature-select", "--option-bodies", bodies,
+            work / "lanes.ccoil", "--closure", "choice_or", consumer, "option:@choice",
+        ], text=True).splitlines()
+        binding = ["--import-option", lane, "--option-bodies", bodies]
+        emit("retained lane", *binding, source=consumer, names=names, valid=True)
+        original = bodies.read_bytes()
+        read = struct.pack("<B5I3Q", 45, 2, 3, 0, 0, 1, 0, 0, 0)
+        payload = struct.pack("<BIIB", 52, 4, 2, 0)
+        tag = struct.pack("<BIIB", 52, 5, 3, 0)
+        full = struct.pack("<I", 3) + read + payload + tag
+        for case, remaining in (("no retains", b""), ("payload only", payload), ("tag only", tag)):
+            partial = struct.pack("<I", 2 if remaining else 1) + read + remaining
+            bodies.write_bytes(replace(original, full, partial))
+            emit(case, *binding, source=consumer, names=names)
 
 
 if __name__ == "__main__":

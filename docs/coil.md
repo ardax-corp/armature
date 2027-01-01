@@ -5020,7 +5020,7 @@ scripts/run-linux-fixture.sh x86_64 target/check-trapping -DTRAPPING=1 \
 The test checks successful scalar and pair calls before triggering an
 out-of-bounds read in the provider. Set `-DTRAPPING=2` to exercise the
 caller's check for a pending panic before it reads either result field.
-Region, mixed and checked option imports still require `--coil-unwind`.
+Region and mixed imports still require `--coil-unwind`.
 
 Use the ordinary entry for one or two scalar results. For three to
 sixteen results, name the [flattened entry](#return-three-to-sixteen-scalars-with-a-runtime-context)
@@ -5110,7 +5110,7 @@ and this object's trap sites.
 #### Import a numeric option with a checked tag
 
 When a caller releases the second result word of a numeric option,
-use `--import-option` with `--coil-unwind`. This asks the selector for
+use `--import-option` with `--coil-rc` or `--coil-unwind`. The selector supplies
 both the declaration and the original provider body. The caller and
 provider must come from the same trusted archive and use the same
 target and runtime. For example, build the three scalar option readers
@@ -5128,9 +5128,23 @@ scripts/run-linux-fixture.sh x86_64 target/check-options tests/option_imports.c 
     target/providers.o target/options.o
 ```
 
+For a trapping build, use the same archive and change the runtime mode
+on **both** objects. The optional trap reporter precedes `--coil-rc`,
+as in the [borrowed call example](#compile-borrowed-callees-separately).
+
+```bash
+scripts/archive-object.sh target/options.ccoil choice,reading,maybe_flag \
+    x86_64 target/providers-rc.o --coil-rc --unwind-tables
+scripts/archive-object.sh target/options.ccoil --closure chosen,read_or,flag_or \
+    x86_64 target/options-rc.o --coil-rc --import-option choice \
+    --import-option reading --import-option maybe_flag --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-options-rc tests/option_imports.c \
+    target/providers-rc.o target/options-rc.o
+```
+
 The caller passes the runtime context first and calls `coil_native_rc`
 to release the tag once on success, including for None. A failed
-call unwinds before the release. The provider can return an integer,
+call traps or unwinds before the release. The provider can return an integer,
 float or Boolean payload with an I64 tag. Every return must supply
 a literal zero or one as the tag or retain the second word of a
 [two-word vector read](#read-a-two-word-vector-element). A pair of
@@ -5143,10 +5157,16 @@ It checks the provider graphs again when building the caller, without
 emitting their code or adding their sites to the caller's panic table.
 For builders and comparisons, the importer also checks whether
 [both words can be transferred](#transfer-both-option-words-across-objects).
+Those consumers require `--coil-unwind` and `--defer`. Use `--coil-rc`
+for calls that only release the tag. Run `scripts/check-option-imports.sh --cross`
+to test both modes, including retained lane reads and failed lookups.
 
-For in-process use, call `coil::section::import_option_group` with
+For in-process unwinding, call `coil::section::import_option_group` with
 the arguments of `import_runtime_group` and a final
-`Some(new OptionBodies(section, entries))`. The section is a separate
+`Some(new OptionBodies(section, entries))`. For trapping calls, use
+`coil::section::import_trapping_options` with the arguments of
+`import_trapping_group`, inserting that same evidence immediately
+before the target double-result convention. The section is a separate
 CNMIR group containing exactly the option providers in the order of
 their `BorrowedEntry` declarations. Exclude these entries from the
 ordinary borrowed imports. The low-level emitter accepts
