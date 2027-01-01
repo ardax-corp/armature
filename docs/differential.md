@@ -81,9 +81,65 @@ The current generator uses integer parameters, a single shared memory word,
 and a fixed callback signature. Keep the dedicated narrow-memory, ABI and
 Coil adapter tests in `scripts/test.sh --cross` as additional coverage.
 
+## Mixed types, traps and rounding
+
+The harness above keeps one integer signature and one memory word. A second
+harness covers the operations and signatures it leaves out.
+
+```sh
+scripts/check-matrix.sh --seed 0 --count 200
+```
+
+CI runs this command. It first corrupts one program per kind of observable and
+requires a report. Fixed cases and random seeds follow. For a longer local
+run choose another seed and skip the fixed part.
+
+```sh
+scripts/check-matrix.sh --random-only --seed 200 --count 2000 --keep-going
+```
+
+The [generator and interpreter](../testing/matrix_cases.py) define every
+operation with exact Python integers and fractions. The [Coil driver](../testing/matrix.coil)
+only rebuilds the graph, so it shares no semantics with the interpreter.
+Each graph is compiled three times per target. The first is as written,
+the second runs the scalar passes, and the third adds vectorization,
+offset folding, dead store removal and instruction reordering.
+
+- Parameters, block arguments, calls and results mix I32, I64, I128, Bool,
+  F32 and F64. The [runner](../testing/matrix.py) assigns registers and stack
+  words from the three platform ABIs. It fills the unused upper bits of
+  narrow arguments with noise wherever the ABI leaves them undefined.
+- Callbacks take up to 14 arguments and return any type. They overwrite all
+  volatile registers and change one shared byte, so a load forwarded
+  across a call fails.
+- The fixed cases cross signed and unsigned add, subtract and multiply at
+  I32, I64 and I128 with a join or a trap on overflow. Each passes forty live
+  values to the join, more than any target has registers. The 49 input pairs
+  cover zero, one, −1 and both signed limits. Two more cases add a tiny
+  value to one, so each rounding mode gives its own result.
+- Random graphs add variable shifts, carry and borrow chains, division,
+  conversions, private slots with partial reads, critical edges, bounded
+  loops, switches, unreachable blocks and values that stay live throughout.
+  A third of them also inline a second random graph.
+- Every run selects one of four rounding modes. The runner sets it in the
+  control register before entry and requires the same mode afterwards.
+- The comparison covers callback arguments in order, 256 bytes of shared
+  memory, the result or trap site, saved registers and the stack pointer.
+
+Arithmetic may produce any NaN encoding. The interpreter accepts each of them
+in a result or argument and never stores one to compared memory.
+Both harnesses execute in Unicorn. Opt-in instruction sets, variadic calls,
+records and atomics stay with their own tests. Inlined bodies contain no slots
+because the inliner rejects them.
+
+A failure prints a reduced graph that still has the same kind of mismatch.
+Add a confirmed backend bug to `fixed()` in the generator or to the
+tests of the component that caused it.
+
 ## Symbolic allocation checks
 
-Every generated case also runs through the [allocation checker](../testing/symbolic.coil)
+Every case of the first harness and each integer-only graph of the second
+also run through the [allocation checker](../testing/symbolic.coil)
 before native execution. It uses each target's actual allocation routine
 and tracks which local ID occupies each register and frame slot. Two
 values with identical bits still have different IDs. Each emitted use

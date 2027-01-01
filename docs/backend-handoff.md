@@ -88,33 +88,29 @@ Each numbered item can be owned independently unless it names a dependency.
 
 ### 1. Establish a correctness baseline
 
-**Audit.** Start in [the differential harness](differential.md). Inventory
-what the generator, interpreter, symbolic checker and native fixtures each
-cover. Pick the first uncovered combination of a checked operation, a
-high-pressure join and a call. Build a small deterministic graph with both
-outcomes reachable. Check the returned value or trap site, memory effects
-and preserved live values with passes off and on. Run on all three Linux
-ISAs. If an emulator lacks the instruction, use a native or QEMU fixture
-and record that distinction. Keep the failing seed and minimized IR.
+**Covered.** [Two harnesses](differential.md) compare compiled graphs with
+Python interpreters on all three Linux ISAs, with passes off and on. Run
+both after any change to IR, passes, allocation or encoding.
 
-Then extend the matrix where evidence is missing.
+| Harness | Covers |
+| --- | --- |
+| `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization |
 
-- Exercise Bool normalization, I32/I64/I128 boundaries, carry and borrow
-  chains, variable shifts, signed division overflow, zero divisors,
-  checked arithmetic and explicit traps. Keep wrapping, checked and
-  trapping operations distinct. Use [typed semantics](typed.md) and
-  `limbs.coil` before proposing additional arbitrary-precision primitives.
-- Check [F32 and F64](floating.md) rounding, signed zero, NaNs, infinities,
-  saturating conversions and precision changes against runtime execution.
-  Test nondefault rounding modes, restore the caller's environment and
-  document assumptions before allowing reassociation or folding.
-- Stress critical edges, cycles in copies, many parameters, nested loops,
-  switches, unreachable blocks, aliasing stores and calls that invalidate
-  forwarded loads. Check frame and branch limits just inside and outside
-  representable ranges. Validate emitted instructions independently.
+**Audit.** Extend the matrix where evidence is missing.
+
+- Model the floating registers and two-word values in the [allocation checker](../testing/symbolic.coil).
+  It skips graphs that use them today.
+- Check frame and branch limits just inside and outside representable
+  ranges. Validate emitted instructions independently.
+- Add records, variadic calls and atomics to random graphs, or record why the
+  dedicated tests are enough.
+- Document assumptions before allowing floating-point reassociation, or folding
+  that would fix a rounding mode at compile time.
 - For every new operation cover verification, use enumeration, remapping,
   folding, legality of deletion, lowering, cache identity, source locations
-  and negative tests. Document the supported input surfaces.
+  and negative tests. Add it to the matrix generator and interpreter. Document
+  the supported input surfaces.
 
 ### 2. Finish ABI and cross-target coverage
 
@@ -294,6 +290,7 @@ export PATH="$PWD/.tools:$PATH"
 scripts/check-docs.sh
 scripts/test.sh --cross
 scripts/differential.sh --seed 0 --count 48
+scripts/check-matrix.sh --seed 0 --count 200
 scripts/check-encodings.sh
 ```
 

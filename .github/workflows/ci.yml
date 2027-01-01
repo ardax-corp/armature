@@ -152,6 +152,7 @@ jobs:
       - run: scripts/check-rvv.sh
       - run: scripts/check-encodings.sh
       - run: scripts/differential.sh --seed 0 --count 48
+      - run: scripts/check-matrix.sh --seed 0 --count 200
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
       - run: scripts/bench-fib.sh 2
