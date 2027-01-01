@@ -39,6 +39,17 @@ fn main() {
 }
 ```
 
+## Keep source positions
+
+Use `armature::graph_forward::forward_graph_loads_tracked` with the
+[tracked pipeline](pipeline.md#preserve-source-positions-through-optimization).
+A forwarded load loses its source key. The earlier load or store keeps
+its own key. When a parameter replaces the load, no new source position
+is needed. In the example above, passing rows `[[10, 11], [20, 21]]`
+to `armature::places::transform(g, rows, [forward_graph_loads_tracked])?`
+returns the optimized graph and `[[10, 11], [21]]`. Both exits retain
+their original keys.
+
 ## Safety and cost
 
 - The [memory access rules](memory.md#access-rules) apply. The base ID,

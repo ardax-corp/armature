@@ -33,6 +33,11 @@ fn main() {
 }
 ```
 
+For [source-mapped graphs](pipeline.md#preserve-source-positions-through-optimization),
+use `armature::coalesce_params::coalesce_params_tracked`. Parameters
+have no source entries, so shrinking the argument list leaves every
+operation and exit at its original source position.
+
 ## Guarantees and limits
 
 - The first occurrence keeps its position relative to the other retained

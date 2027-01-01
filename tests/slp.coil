@@ -1,3 +1,5 @@
+use armature::places::transform as track;
+use armature::slp::vectorize_graph_tracked;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -115,6 +117,38 @@ test("rewrite multiple snapshots and remap later addresses and block exits") {
     let b = new Block(f.params, f.nodes, Exit::Jump(new Edge(1, [result])));
     let done = new Block([w], Vec::new(), Exit::Return(0));
     let g = transform_graph(new Graph([b, done], w), vectorize_graph)?;
+    let keys: Vec<int> = [];
+    for i in 0..(f.nodes.len() + 1) {
+        keys.push(100 + i);
+    }
+    let rows: Vec<Vec<int>> = [keys, [-7]];
+    let (packed, origins) = track(
+        new Graph([b, done], w),
+        rows,
+        [vectorize_graph_tracked, vectorize_graph_tracked],
+    )?;
+    let expected: Vec<Vec<int>> = [[100, 108, 109, 117, 118], [-7]];
+    assert!(origins == expected && rows[0].len() == 19);
+    let actual = packed.blocks[0].nodes;
+    let reference = g.blocks[0].nodes;
+    assert!(actual.len() == reference.len());
+    for i in 0..actual.len() {
+        if let Node::Vector(a, args) = actual[i] {
+            if let Node::Vector(b, inputs) = reference[i] {
+                assert!(args == inputs && a.shape == b.shape && a.inputs == b.inputs);
+                assert!(a.steps == b.steps && a.output == b.output);
+            } else {
+                assert!(false);
+            }
+        } else {
+            assert!(actual[i] == reference[i]);
+        }
+    }
+    if let Exit::Jump(next) = packed.blocks[0].exit {
+        assert!(next.target == 1 && next.args.len() == 1 && next.args[0] == 6);
+    } else {
+        assert!(false);
+    }
     let first = g.blocks[0];
     assert!(first.nodes.len() == 4 && first.nodes[3] == Node::Load(w, 4));
     if let Node::Vector(_, args) = first.nodes[2] {

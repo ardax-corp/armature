@@ -1,5 +1,7 @@
 use tests::assert;
 use armature::graph_forward::forward_graph_loads;
+use armature::graph_forward::forward_graph_loads_tracked;
+use armature::places::transform;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -153,4 +155,36 @@ test("bounded eviction loses a hit without confusing adjacent fields") {
     let out = transform_graph(new Graph([b], w), forward_graph_loads)?;
     assert!(out.blocks[0].nodes.len() == 12);
     assert!(out.blocks[0].nodes[11] == Node::Apply(Binary::Sub, old, 11));
+}
+
+test("forwarded loads keep the source keys of surviving definitions and exits") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let first = entry.push(Node::LoadAt(w, 0, 8));
+    let alias = entry.push(Node::LoadAt(w, 0, 8));
+    let sum = entry.push(Node::Apply(Binary::Add, first, alias));
+    let saved = entry.push(Node::Store(1, sum));
+    let _ = entry.push(Node::Load(w, 1));
+    entry.exit = Exit::Jump(new Edge(1, [saved, 1]));
+    let end = Block::new([w, w]);
+    let value = end.push(Node::Load(w, 1));
+    end.exit = Exit::Return(value);
+    let g = new Graph([entry, end], w);
+    let rows: Vec<Vec<int>> = [[10, 11, -4, 13, 14, 15], [20, 21]];
+    let (out, keys) = transform(g, rows, [forward_graph_loads_tracked])?;
+    let expected: Vec<Vec<int>> = [[10, -4, 13, 15], [21]];
+    assert!(keys == expected);
+    assert!(rows[0].len() == 6 && rows[1].len() == 2);
+    let plain = transform_graph(g, forward_graph_loads)?;
+    for i in 0..2 {
+        assert!(out.blocks[i].nodes == plain.blocks[i].nodes);
+    }
+    if let Exit::Jump(edge) = out.blocks[0].exit {
+        assert!(edge.target == 1 && edge.args[0] == 4 && edge.args[1] == 1);
+    } else {
+        assert!(false);
+    }
+    assert!(out.blocks[1].exit == Exit::Return(0));
+    let (_, again) = transform(out, keys, [forward_graph_loads_tracked])?;
+    assert!(again == expected);
 }

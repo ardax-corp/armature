@@ -96,6 +96,23 @@ several instructions the same key. Eliminating a duplicate keeps the first
 definition's location. Merging blocks discards the connecting jump and
 keeps the final exit. Pruning and scheduling move whole rows with blocks.
 
+The following optional passes work with the same source map. Import
+each function from its module under `armature` and add it to the list
+you pass to `optimize` or `places::transform`.
+
+| Pass | Effect on source positions |
+| --- | --- |
+| [`offsets::fold_graph_offsets_tracked`](memory.md) | Each load or store keeps its position after folding the address. |
+| [`dead_stores::remove_dead_graph_stores_tracked`](dead-stores.md) | Overwritten stores lose their positions. |
+| [`graph_forward::forward_graph_loads_tracked`](graph-forward.md) | Forwarded loads lose their positions. |
+| [`coalesce_params::coalesce_params_tracked`](coalesce-params.md) | Merging repeated parameters leaves all positions intact. |
+| [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
+
+For stack fields, run `dead::remove_dead_values_tracked` after offset
+folding so unused address calculations do not hide private slots from
+dead-store elimination. The [combined example](../tests/places_pipeline.coil)
+shows this order and checks the resulting lines after code generation.
+
 Custom passes have type `fn(Graph, Option<Places>) -> Graph`. When given
 `Some(places)`, update `places.rows` alongside the graph. Treat keys as
 opaque and copy an existing key to each replacement. Use

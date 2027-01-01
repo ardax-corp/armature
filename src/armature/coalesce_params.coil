@@ -1,3 +1,4 @@
+use armature::places::Places;
 use armature::flow::filled;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -188,4 +189,9 @@ fn coalesce_params(Graph g) -> Graph {
         }
     }
     return g;
+}
+
+/// Parameters have no source entries. Only operand IDs and edge payloads change.
+fn coalesce_params_tracked(Graph g, Option<Places> _places) -> Graph {
+    return coalesce_params(g);
 }

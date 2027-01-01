@@ -18,6 +18,8 @@ use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
 use armature::passes::is_store;
 use armature::passes::remap_node;
+use armature::places::Places;
+use armature::places::rewrite_row;
 
 const WINDOW = 8;
 
@@ -174,6 +176,10 @@ fn candidates(Block b) -> bool {
 }
 
 fn rewrite(Block b) -> Option<Block> {
+    return rewrite_tracked(b, None, 0);
+}
+
+fn rewrite_tracked(Block b, Option<Places> places, int index) -> Option<Block> {
     if !candidates(b) {
         return None;
     }
@@ -232,6 +238,10 @@ fn rewrite(Block b) -> Option<Block> {
         }
         id += 1;
     }
+    if let Some(map) = places {
+        // A removed store aliases an earlier ID and contributes no new row entry.
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+    }
     out.exit = remap_exit(b.exit, ids);
     return Some(out);
 }
@@ -248,8 +258,13 @@ fn remove_dead_stores(Function f) -> Function {
 
 /// Use with graph::transform_graph. Keep the CFG and all block parameters.
 fn remove_dead_graph_stores(Graph g) -> Graph {
+    return remove_dead_graph_stores_tracked(g, None);
+}
+
+/// Preserve the source keys of surviving operations and block exits.
+fn remove_dead_graph_stores_tracked(Graph g, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(b) = rewrite(g.blocks[i]) {
+        if let Some(b) = rewrite_tracked(g.blocks[i], places, i) {
             g.blocks[i] = b;
         }
     }

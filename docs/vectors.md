@@ -630,6 +630,12 @@ before lowering to a target. It operates on verified IR and uses the
 same [target fallback rules](#inline-operations-in-functions-and-graphs)
 as handwritten kernels. It does not unroll loops.
 
+Use `armature::slp::vectorize_graph_tracked` in a
+[source-mapped pipeline](pipeline.md#preserve-source-positions-through-optimization).
+The fused kernel takes the first scalar load's source position. To step
+through each original lane separately, omit this pass. Surrounding
+operations and the block exit keep their own source positions.
+
 The pass looks for two 16-byte input regions and one 16-byte result.
 All three pointers must be available before the group. Each lane needs
 two loads and the same binary operation with the same operand order.

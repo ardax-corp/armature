@@ -1,4 +1,6 @@
 use tests::assert;
+use armature::places::transform as track;
+use armature::dead_stores::remove_dead_graph_stores_tracked;
 use armature::dead_stores::remove_dead_stores;
 use armature::dead_stores::remove_dead_graph_stores;
 use armature::graph::Block;
@@ -110,7 +112,17 @@ test("graph remapping keeps edge escapes and trap metadata intact") {
     let site = t.push(Node::Store(ptr, 2));
     let log = new TrapLog([]);
     t.exit = Exit::TrapAt(reason, site, 99, log);
-    let out = transform_graph(new Graph([b, t], w), remove_dead_graph_stores)?;
+    let g = new Graph([b, t], w);
+    let out = transform_graph(g, remove_dead_graph_stores)?;
+    let rows: Vec<Vec<int>> = [[9, 8, 7, 6, 5, 4, 3], [0, 1, -2, 3]];
+    let (tracked, keys) = track(g, rows, [remove_dead_graph_stores_tracked])?;
+    let expected_keys: Vec<Vec<int>> = [[9, 8, 6, 5, 4, 3], [0, -2, 3]];
+    assert!(keys == expected_keys);
+    for i in 0..2 {
+        assert!(tracked.blocks[i].nodes == out.blocks[i].nodes);
+        assert!(tracked.blocks[i].params == out.blocks[i].params);
+    }
+    assert!(rows[0].len() == 7 && rows[1].len() == 4);
     assert!(out.blocks[0].nodes.len() == 5 && out.blocks[1].nodes.len() == 2);
     if let Exit::Jump(e) = out.blocks[0].exit {
         let expected: Vec<int> = [0, y, 6];
@@ -174,4 +186,27 @@ test("long overwrite chains need no storage proportional to slot size") {
     let out = transform(f, remove_dead_stores)?;
     assert!(out.nodes.len() == 2 && out.output == 2);
     assert!(out.nodes[1] == Node::StoreAt(p, 1048568, 0));
+}
+
+test("tracked overwrite chains keep the last write and exit source keys") {
+    let w = Width::I64;
+    let start = Block::new([w]);
+    start.exit = Exit::Jump(new Edge(1, [0]));
+    let b = Block::new([w]);
+    let p = b.push(Node::StackSlot(8));
+    let a = b.push(Node::StoreNarrow(Narrow::Byte, p, 0));
+    let c = b.push(Node::StoreNarrow(Narrow::Byte, p, a));
+    let _ = b.push(Node::Store(p, c));
+    b.exit = Exit::Return(c);
+    let g = new Graph([start, b], w);
+    let rows: Vec<Vec<int>> = [[10], [11, 12, 13, 14, 15]];
+    let (result, keys) = track(
+        g,
+        rows,
+        [remove_dead_graph_stores_tracked, remove_dead_graph_stores_tracked],
+    )?;
+    let expected: Vec<Vec<int>> = [[10], [11, 14, 15]];
+    assert!(keys == expected);
+    assert!(result.blocks[1].nodes[1] == Node::Store(p, 0));
+    assert!(result.blocks[1].exit == Exit::Return(0));
 }

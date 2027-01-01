@@ -1,3 +1,4 @@
+use armature::places::Places;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Binary;
@@ -90,4 +91,10 @@ fn fold_graph_offsets(Graph g) -> Graph {
         blocks.push(new Block(b.params, fold_nodes(b.params.len(), b.nodes), b.exit));
     }
     return new Graph(blocks, g.result);
+}
+
+/// Each folded access replaces one node in place, keeping its own source
+/// key. A later dead-value pass can remove the unused address arithmetic.
+fn fold_graph_offsets_tracked(Graph g, Option<Places> _places) -> Graph {
+    return fold_graph_offsets(g);
 }

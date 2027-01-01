@@ -1,5 +1,7 @@
 // Optional straight-line vectorization for verified scalar IR. Each
 // candidate consumes exactly 8 or 16 nodes, all in one basic block.
+use armature::places::Places;
+use armature::places::rewrite_row;
 use armature::ir::Binary;
 use armature::ir::Function;
 use armature::ir::Kernel;
@@ -214,7 +216,7 @@ fn escapes(Vec<int> last, int start, int end) -> bool {
     return false;
 }
 
-fn rewrite(Block b) -> Option<Block> {
+fn rewrite_tracked(Block b, int index, Option<Places> places) -> Option<Block> {
     if b.nodes.len() < 8 {
         return None;
     }
@@ -239,7 +241,14 @@ fn rewrite(Block b) -> Option<Block> {
                             out.nodes.push(b.nodes[j]);
                         }
                     }
-                    let _ = out.push(remap_node(node, ids));
+                    let packed = out.push(remap_node(node, ids));
+                    if places.is_some() {
+                        // None of these values escapes. Map the whole group
+                        // to one result so its first load supplies the key.
+                        for old in (p + i)..end {
+                            ids[old] = packed;
+                        }
+                    }
                     i = end - p;
                     continue;
                 }
@@ -254,7 +263,14 @@ fn rewrite(Block b) -> Option<Block> {
         return None;
     }
     out.exit = remap_exit(b.exit, ids);
+    if let Some(map) = places {
+        map.rows[index] = rewrite_row(map.rows[index], ids, p, p, out.nodes.len());
+    }
     return Some(out);
+}
+
+fn rewrite(Block b) -> Option<Block> {
+    return rewrite_tracked(b, 0, None);
 }
 
 fn vectorize(Function f) -> Function {
@@ -267,8 +283,13 @@ fn vectorize(Function f) -> Function {
 }
 
 fn vectorize_graph(Graph g) -> Graph {
+    return vectorize_graph_tracked(g, None);
+}
+
+/// A fused snapshot inherits the position of its first scalar load.
+fn vectorize_graph_tracked(Graph g, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(b) = rewrite(g.blocks[i]) {
+        if let Some(b) = rewrite_tracked(g.blocks[i], i, places) {
             g.blocks[i] = b;
         }
     }

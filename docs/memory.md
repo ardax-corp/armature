@@ -443,6 +443,10 @@ fn main() {
 For graphs, use `transform_graph(g, fold_graph_offsets)?` with
 `armature::offsets::fold_graph_offsets`. Each block is optimized
 independently, preserving its exit and edge arguments.
+Use `armature::offsets::fold_graph_offsets_tracked` in a
+[source-mapped pipeline](pipeline.md#preserve-source-positions-through-optimization).
+The folded access keeps the load or store's location. A later dead-value
+pass can discard unused address arithmetic and its source positions.
 
 The optional `armature::forward::forward_loads` pass for straight-line
 functions reuses the most recent memory value when the base ID, byte offset

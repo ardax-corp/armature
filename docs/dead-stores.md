@@ -46,6 +46,20 @@ can eliminate the storage completely. Follow dead-store elimination with
 `passes::remove_unused` or `dead::remove_dead_values` to remove unused
 computations that produced discarded values.
 
+## Keeping source positions
+
+Use `armature::dead_stores::remove_dead_graph_stores_tracked` with
+[`places::transform` or `inline_debug::optimize`](pipeline.md#preserve-source-positions-through-optimization).
+A removed store loses its source key even if a later instruction uses
+its result. The result then refers to the original input. Surviving
+writes and the block exit retain their own keys.
+
+For example, suppose a block allocates a slot, writes it twice and
+returns the first write's value. With keys `[11, 12, 13, 14]`, deleting
+the first write yields `[11, 13, 14]`. To discard unused calculations
+in the same pipeline, follow this pass with
+`armature::dead::remove_dead_values_tracked`.
+
 ## Safety and cost
 
 - Only direct, constant-offset accesses to `StackSlot` or `AlignedSlot`

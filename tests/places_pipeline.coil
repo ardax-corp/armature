@@ -1,3 +1,9 @@
+use armature::coalesce_params::coalesce_params_tracked;
+use armature::offsets::fold_graph_offsets_tracked;
+use armature::dead::remove_dead_values_tracked;
+use armature::dead_stores::remove_dead_graph_stores_tracked;
+use armature::graph_forward::forward_graph_loads_tracked;
+use armature::slp::vectorize_graph_tracked;
 use armature::builtins::Native;
 use armature::elf::Module;
 use armature::graph::Graph;
@@ -135,4 +141,64 @@ test("tracked passes validate input and each result before the next pass") {
     let before = mapped(new Graph([caller], Width::I64), [p, p])?;
     let expanded = expand(before, "id", optimize(input, tracked_graphs(false))?)?;
     assert!(optimize(expanded, tracked_graphs(false)).is_err());
+}
+
+test("tracked memory passes and SIMD fusion keep exact source rows through unwind emission") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let slot = b.push(Node::StackSlot(16));
+    let delta = b.push(Node::Const(w, 8));
+    let field = b.push(Node::Apply(Binary::Add, slot, delta));
+    let _ = b.push(Node::Store(field, 1));
+    let _ = b.push(Node::Store(field, 2));
+    let value = b.push(Node::Load(w, field));
+    b.exit = Exit::Jump(new Edge(1, [0, 1, value, value]));
+    let tail = Block::new([w, w, w, w]);
+    for base in [1, 3] {
+        for off in [0, 8] {
+            let _ = tail.push(Node::LoadAt(w, base, off));
+        }
+    }
+    let lo = tail.push(Node::Apply(Binary::Add, 4, 6));
+    let hi = tail.push(Node::Apply(Binary::Add, 5, 7));
+    let _ = tail.push(Node::StoreAt(0, 0, lo));
+    let _ = tail.push(Node::StoreAt(0, 8, hi));
+    tail.exit = Exit::Return(2);
+    let g = new Graph([b, tail], w);
+    let positions: Vec<Source> = [];
+    for line in 1..17 {
+        positions.push(new Source("memory.coil", line, 2));
+    }
+    let input = mapped(g, positions)?;
+    let out = optimize(
+        input,
+        [
+            fold_graph_offsets_tracked,
+            remove_dead_values_tracked,
+            remove_dead_graph_stores_tracked,
+            forward_graph_loads_tracked,
+            coalesce_params_tracked,
+            vectorize_graph_tracked,
+        ],
+    )?;
+    let expected: Vec<Vec<int>> = [[1, 5, 7], [8, 16]];
+    assert!(out.graph.blocks[1].params.len() == 3);
+    for i in 0..2 {
+        assert!(out.positions[i].len() == expected[i].len());
+        for j in 0..expected[i].len() {
+            assert!(out.positions[i][j].line == expected[i][j]);
+        }
+    }
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let framed = compile_unwind(cpu, out)?;
+        let elf = Module::unwind(cpu);
+        let id = elf.define_framed("sum", framed.body)?;
+        let lines = framed.rows(id);
+        let found = false;
+        for row in lines {
+            found = found || row.line == 8;
+        }
+        assert!(found);
+        assert!(elf.finish_debug(lines).is_ok());
+    }
 }

@@ -10,6 +10,8 @@ use armature::ir::local_slot;
 use armature::ir::narrow_bytes;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
+use armature::places::Places;
+use armature::places::rewrite_row;
 use armature::passes::is_store;
 use armature::passes::remap_node;
 
@@ -235,6 +237,10 @@ fn has_load(Block b) -> bool {
 }
 
 fn rewrite(Block b, Vec<Fact> seed) -> Block {
+    return rewrite_tracked(b, seed, None, 0);
+}
+
+fn rewrite_tracked(Block b, Vec<Fact> seed, Option<Places> places, int index) -> Block {
     let widths = match infer(b.params, b.nodes) {
         Ok(types) => types,
         Err(_) => {
@@ -268,6 +274,10 @@ fn rewrite(Block b, Vec<Fact> seed) -> Block {
     if ids.len() == 0 {
         return b;
     }
+    if let Some(map) = places {
+        let params = b.params.len();
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+    }
     out.exit = remap_exit(b.exit, ids);
     return out;
 }
@@ -275,6 +285,11 @@ fn rewrite(Block b, Vec<Fact> seed) -> Block {
 /// Use with transform_graph. Only a store within the immediate predecessor
 /// can justify forwarding across an edge, including a loop backedge.
 fn forward_graph_loads(Graph g) -> Graph {
+    return forward_graph_loads_tracked(g, None);
+}
+
+/// Drop the places of forwarded loads, retaining each original definition and exit.
+fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
     let incoming = new Incoming(Vec::with_capacity(g.blocks.len()));
     let any = false;
     for b in g.blocks {
@@ -315,10 +330,10 @@ fn forward_graph_loads(Graph g) -> Graph {
         match incoming.rows[i] {
             Row::Skip => {},
             Row::Known(row) => {
-                g.blocks[i] = rewrite(g.blocks[i], row);
+                g.blocks[i] = rewrite_tracked(g.blocks[i], row, places, i);
             },
             Row::Unseen => {
-                g.blocks[i] = rewrite(g.blocks[i], Vec::new());
+                g.blocks[i] = rewrite_tracked(g.blocks[i], Vec::new(), places, i);
             },
         }
     }
