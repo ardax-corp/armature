@@ -3,6 +3,7 @@
 use armature::Code;
 pub use armature::dwarf_layout::{Field, Lane, Scalar, Type, Variant};
 use armature::dwarf_layout::two_words;
+use armature::dwarf_layout::integer_fits;
 use armature::dwarf_layout::validate as validate_layout;
 use armature::object::Definition;
 use armature::object::symbol_bytes;
@@ -519,6 +520,11 @@ fn type_index(Scalar kind) -> int {
         Scalar::Bool => 6,
         Scalar::I128 => 7,
         Scalar::U128 => 8,
+        // Share the same base DIE with vector lanes of the same type.
+        Scalar::I8 => lane_index(Lane::I8),
+        Scalar::U8 => lane_index(Lane::U8),
+        Scalar::I16 => lane_index(Lane::I16),
+        Scalar::U16 => lane_index(Lane::U16),
         Scalar::Vector(lane) => BASE_COUNT + lane_index(lane),
         Scalar::Type(id) => USER_TYPES + id,
     };
@@ -589,7 +595,10 @@ impl TypeRefs {
         info.emit(20);
         info.word(info.offset() + 4);
         self.member(info, tag, current);
-        let signed = tag.kind == Scalar::I32 || tag.kind == Scalar::I64;
+        let signed = tag.kind == Scalar::I8 ||
+                     tag.kind == Scalar::I16 ||
+                     tag.kind == Scalar::I32 ||
+                     tag.kind == Scalar::I64;
         for item in cases {
             let code = if signed {
                 21
@@ -944,12 +953,11 @@ fn validate_values(
 }
 
 fn validate_constant(Scalar kind, int n) -> Result<(), string> {
-    if two_words(kind) ||
-       kind == Scalar::F32 ||
-       kind == Scalar::F64 ||
-       (kind == Scalar::Bool && n != 0 && n != 1) ||
-       (kind == Scalar::U32 && (n < 0 || n > 0xffffffff)) ||
-       (kind == Scalar::I32 && (n < -2147483648 || n > 2147483647)) {
+    // check_type permits a constant type reference only for a pointer.
+    if let Scalar::Type(_) = kind {
+        return Ok(());
+    }
+    if !integer_fits(kind, n) {
         raise "invalid DWARF scalar constant";
     }
     return Ok(());

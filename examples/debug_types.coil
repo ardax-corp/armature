@@ -1,7 +1,11 @@
 // C source model for the debugger.
 // struct Node { long value; struct Node *next; };
 // struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
-// struct Grid { long id; int cells[2][3]; };
+// struct Grid {
+//     long id; int cells[2][3];
+//     signed char delta; unsigned char level;
+//     short bias; unsigned short limit; unsigned char flags[2];
+// };
 // struct Node *identity(struct Node *head, struct Choice *choice, struct Grid *grid) {
 //     struct Node snapshot = *head;
 //     return head;
@@ -49,7 +53,7 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     }
 
     let path = "examples/debug_types.coil";
-    let info = DebugInfo::new([new Line(0, 0, path, 7, 8)]);
+    let info = DebugInfo::new([new Line(0, 0, path, 11, 8)]);
     info.metadata = Some(new CompilationUnit(path, ".", "example compiler", 2));
     // Index 0 points forward to the record at 1. Its next field refers
     // back to index 0. Field offsets and the record size are in bytes.
@@ -64,6 +68,11 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     let grid_fields: Vec<Field> = [
         new Field("id", Scalar::I64, 0),
         new Field("cells", Scalar::Type(6), 8),
+        new Field("delta", Scalar::I8, 32),
+        new Field("level", Scalar::U8, 33),
+        new Field("bias", Scalar::I16, 34),
+        new Field("limit", Scalar::U16, 36),
+        new Field("flags", Scalar::Type(8), 38),
     ];
     info.types = [
         Type::Pointer(node),
@@ -71,9 +80,10 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         Type::Pointer(Scalar::Type(3)),
         Type::Tagged("Choice", 16, tag, [debit, credit]),
         Type::Pointer(Scalar::Type(5)),
-        Type::Record("Grid", 32, grid_fields),
+        Type::Record("Grid", 40, grid_fields),
         Type::Array(Scalar::Type(7), 2),
         Type::Array(Scalar::I32, 3),
+        Type::Array(Scalar::U8, 2),
     ];
     let head = new Variable("head", pointer, Location::Register(reg));
     let choice = new Variable("choice", Scalar::Type(2), Location::Register(second));

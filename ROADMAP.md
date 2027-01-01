@@ -451,6 +451,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [inline frames](docs/modules.md#show-arguments-in-inline-frames).
    [Pointer and record types](docs/modules.md#inspect-pointers-and-records)
    describe recursive objects in ELF, Mach-O and Linux JIT images.
+   [Byte and halfword types](docs/modules.md#inspect-byte-and-halfword-fields)
+   preserve signedness in DWARF fields, variant tags and constants.
+   DWARF and CodeView watches can expose low bytes of live integers.
    [Fixed arrays](docs/modules.md#inspect-fixed-arrays) preserve dimensions
    and element types for indexing in GDB.
    [Tagged variants](docs/modules.md#inspect-tagged-variants) select the

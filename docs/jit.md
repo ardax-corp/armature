@@ -513,7 +513,10 @@ the value of the read-only byte `inspect_factor` in GDB.
    `inspect_outer`. Run `info locals` there to see `snapshot = 1042`
    alongside the live integer and floating-point values. Check
    `p samples[0]` for the snapshot and `p samples[1]` for the original
-   seed of 42. Only physical
+   seed of 42. The `seed_byte` watch takes the low byte of the live
+   argument. The `low_byte` local reads the first byte of the saved
+   snapshot, which is 18 on little-endian targets. Use `p (int)minimum`
+   to check the signed 16-bit constant -32768. Only physical
    frames participate in system unwinding. Finish the stack walk before
    closing the loaded image.
 

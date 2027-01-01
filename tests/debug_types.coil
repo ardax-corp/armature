@@ -184,3 +184,42 @@ test("every live interval for a DWARF array needs addressable storage") {
     assert!(encode_jit_info(4096, 1, ["entry"], [16], [4], good).is_ok());
     assert!(valid([Type::Pointer(Scalar::Type(1)), array], first, reg));
 }
+
+test("narrow locals and SIMD elements share base types and preserve signedness") {
+    for (kind, lane, size, encoding) in [
+        (Scalar::I8, Lane::I8, 1, 5),
+        (Scalar::U8, Lane::U8, 1, 7),
+        (Scalar::I16, Lane::I16, 2, 5),
+        (Scalar::U16, Lane::U16, 2, 7),
+    ] {
+        let debug = mapped([], kind, Location::Register(0));
+        let vec = new Variable("v", Scalar::Vector(lane), Location::Relative(7, 0));
+        debug.scopes = [new Scope(0, 0, 4, [vec])];
+        let out = encode_jit_info(4096, 4, ["entry"], [16], [4], debug)?;
+        let base = reference(out.info, 11, 0x70)?;
+        let vector = reference(out.info, 6, 0x76)?;
+        assert!(read(out.info, vector + 1, 4) == base);
+        let end = base + 1;
+        while out.info[end] != 0 {
+            end += 1;
+        }
+        assert!(out.info[end + 1] as int == encoding && out.info[end + 2] as int == size);
+    }
+}
+
+test("narrow constants and location lists reject out of range values") {
+    for (kind, lo, hi) in [
+        (Scalar::I8, -128, 127),
+        (Scalar::U8, 0, 255),
+        (Scalar::I16, -32768, 32767),
+        (Scalar::U16, 0, 65535),
+    ] {
+        for n in [lo - 1, lo, hi, hi + 1] {
+            let expected = n >= lo && n <= hi;
+            let loc = Location::Constant(n);
+            assert!(valid([], kind, loc) == expected);
+            let ranges = Location::Ranges([new LocationRange(0, 4, loc)]);
+            assert!(valid([], kind, ranges) == expected);
+        }
+    }
+}

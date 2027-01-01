@@ -58,6 +58,12 @@ echo END physical caller\n
 frame 3
 info source
 info locals
+if (int)minimum != -32768 || (int)low_byte != 18 || (int)seed_byte != 42
+    quit 1
+end
+if sizeof(low_byte) != 1 || sizeof(minimum) != 2 || sizeof(seed_byte) != 1
+    quit 1
+end
 if sizeof(samples) != 16 || samples[0] != snapshot || samples[1] != seed
     quit 1
 end

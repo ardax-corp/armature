@@ -32,6 +32,10 @@ enum Scalar {
     I128,
     U128,
     Vector(Lane),
+    I8,
+    U8,
+    I16,
+    U16,
 }
 
 // A wide location can span two independent machine words.
@@ -76,6 +80,10 @@ fn check_id(int id, int count) -> Result<(), string> {
 fn scalar_bytes(Scalar kind) -> Result<int, string> {
     return match kind {
         Scalar::Bool => Ok(1),
+        Scalar::I8 => Ok(1),
+        Scalar::U8 => Ok(1),
+        Scalar::I16 => Ok(2),
+        Scalar::U16 => Ok(2),
         Scalar::I32 => Ok(4),
         Scalar::U32 => Ok(4),
         Scalar::F32 => Ok(4),
@@ -235,9 +243,13 @@ fn check_fields(
     return Ok(child);
 }
 
-fn tag_fits(Scalar kind, int value) -> bool {
+fn integer_fits(Scalar kind, int value) -> bool {
     return match kind {
         Scalar::Bool => value == 0 || value == 1,
+        Scalar::I8 => value >= -128 && value <= 127,
+        Scalar::U8 => value >= 0 && value <= 255,
+        Scalar::I16 => value >= -32768 && value <= 32767,
+        Scalar::U16 => value >= 0 && value <= 65535,
         Scalar::I32 => value >= -2147483648 && value <= 2147483647,
         Scalar::U32 => value >= 0 && value <= 0xffffffff,
         Scalar::I64 => true,
@@ -253,7 +265,7 @@ fn check_tagged(
     Vec<Variant> cases,
     Vec<(int, int)> layouts,
 ) -> Result<(), string> {
-    if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !tag_fits(tag.kind, 0) {
+    if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !integer_fits(tag.kind, 0) {
         raise "invalid DWARF discriminant or empty variant list";
     }
     let (width, _) = lookup(tag.kind, layouts)?;
@@ -264,7 +276,7 @@ fn check_tagged(
     let names: HashMap<string, int> = HashMap::new();
     for i in 0..cases.len() {
         let item = cases[i];
-        if !tag_fits(tag.kind, item.value) || !tags.insert(item.value) {
+        if !integer_fits(tag.kind, item.value) || !tags.insert(item.value) {
             raise "out-of-range or duplicate DWARF discriminant value";
         }
         // Cases share storage and may reuse field names, except the tag.

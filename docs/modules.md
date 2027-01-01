@@ -831,8 +831,8 @@ check that the complete record fits. Keep the same type indices through
 emission.
 
 Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
-`load_debug_info` for Linux JIT images. CodeView accepts primitive
-scalars only. Run `scripts/check-debug-types.sh --cross` to verify five
+`load_debug_info` for Linux JIT images. For CodeView, use primitive scalars or
+[vector watches](#windows-x64-vector-locations). Run `scripts/check-debug-types.sh --cross` to verify five
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
 
@@ -846,15 +846,17 @@ record padding. The total size in bytes must fit a positive signed
 length is known only at runtime.
 
 The [debugger example](../examples/debug_types.coil) describes the C
-field `int cells[2][3]` inside a 32-byte `Grid`. The first eight bytes
-hold an I64 identifier. The remaining 24 bytes hold two 12-byte rows.
+field `int cells[2][3]` inside a 40-byte `Grid`. The first eight bytes
+hold an I64 identifier. Two 12-byte rows follow, then eight bytes
+of smaller fields.
 
 | Index | Entry | Meaning |
 | --- | --- | --- |
 | 4 | `Type::Pointer(Scalar::Type(5))` | Pointer passed as the third argument |
-| 5 | `Type::Record("Grid", 32, grid_fields)` | The field `new Field("cells", Scalar::Type(6), 8)` follows the identifier |
+| 5 | `Type::Record("Grid", 40, grid_fields)` | The field `new Field("cells", Scalar::Type(6), 8)` follows the identifier |
 | 6 | `Type::Array(Scalar::Type(7), 2)` | Two rows |
 | 7 | `Type::Array(Scalar::I32, 3)` | Three signed integers per row |
+| 8 | `Type::Array(Scalar::U8, 2)` | Two independent bytes in the `flags` field at offset 38 |
 
 Run `scripts/check-debug-types.sh --cross` to verify ELF and Mach-O
 objects and exercise GDB on x86-64 Linux. At the first breakpoint in
@@ -868,6 +870,28 @@ each live range. A pointer to an array can live in a register. Each
 dimension has its own DWARF subrange with an explicit zero lower bound.
 Use `Scalar::Vector(lane)` for SIMD values, including as array elements.
 These type entries describe debugger views and leave the call ABI unchanged.
+
+## Inspect byte and halfword fields
+
+Describe one-byte integers with `Scalar::I8` or `Scalar::U8` and
+two-byte integers with `Scalar::I16` or `Scalar::U16`. The field offset
+is always in bytes. A debugger reads exactly the declared width, so
+adjacent fields can have independent signedness. For instance, the last
+eight bytes of the [Grid example](../examples/debug_types.coil) are
+
+| Field | Offset | Debug type | GDB value |
+| --- | ---: | --- | ---: |
+| `delta` | 32 | `Scalar::I8` | -128 |
+| `level` | 33 | `Scalar::U8` | 255 |
+| `bias` | 34 | `Scalar::I16` | -32768 |
+| `limit` | 36 | `Scalar::U16` | 65535 |
+| `flags` | 38 | `Scalar::Type(8)` | {128, 254} |
+
+Use `p (int)grid->flags[1]` to see 254 even when the debugger normally
+formats bytes as characters. For an explicit `Location::Constant`, supply
+the integer in its declared range. For example, use -1 for signed
+`I8` and 255 for unsigned `U8` to describe the same bits. The writer
+rejects out-of-range constants, including in DWARF location lists.
 
 ## Inspect tagged variants
 
@@ -892,7 +916,8 @@ order. They must fit inside the object and avoid one another and the tag.
 Cases can reuse names and storage across alternatives. Reserve the tag's
 name in every case.
 
-Use a `Bool`, `I32`, `U32`, `I64` or `U64` tag. Supply at least one
+Use a `Bool` or a signed or unsigned 8-, 16-, 32- or 64-bit integer tag.
+Supply at least one
 case and a distinct, representable value for each. Boolean values are
 0 and 1. For `U64`, pass the bit pattern as a Coil `int`, so `-1`
 represents the largest unsigned value. Only explicit tag values are
@@ -914,7 +939,12 @@ Run `scripts/check-inspect-values.sh` on Linux x86-64 with GDB. Add
    version of the function. Import `Watch` and `Point` from `armature::inspect`
    and `Scalar` from `armature::dwarf`.
 2. Create a watch such as `new Watch(0, "count", Scalar::U32)` for an I32
-   parameter. Signedness controls display. The width must match exactly.
+   parameter. Signedness controls display. For a byte or halfword watch,
+   select the low 8 or 16 bits of an I32 or I64 with `Scalar::I8`,
+   `Scalar::U8`, `Scalar::I16` or `Scalar::U16`. For example, watching the
+   I64 value 511 as I8 displays -1, and U8 displays 255. This works in
+   registers, spills and folded constants. Other scalar watches require
+   an exact width match.
    Give each watch a unique nonempty name within the point.
 3. Build `new Point(before, path, line, column, watches)` with at least one
    watch. Use the ID returned by `f.push` to stop **before** that operation.
@@ -940,7 +970,7 @@ Each point adds one target no-op and can prevent instruction fusion across
 that position. Break on the requested line. The reported locations apply
 only to the marker instruction, since the next instruction may reuse a
 register. Regular compilation emits no markers. All built-in profiles
-support I32, I64, Boolean, F32 and F64 watches. For instruction stepping,
+support integer watches from 8 through 64 bits, Boolean, F32 and F64. For instruction stepping,
 use [statement ranges](#step-through-a-statement). For vectors,
 aggregate results or arbitrary lifetimes use [explicit scopes](#inspect-local-variables).
 
@@ -1183,7 +1213,8 @@ all high bits. When either piece moves, start a new range describing
 both words. For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)
 the compiler constructs these descriptions for you.
 
-All formats accept `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
+All formats accept `Scalar::I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`,
+`U64`, `F32`, `F64` and `Bool`.
 Floating values require a register or memory location. Use **DWARF register
 numbers** even on Windows. For example, the first integer argument at
 function entry uses 5 for System V RDI, 2 for Windows RCX, 0 for AArch64
@@ -1198,8 +1229,11 @@ The [ELF and Mach-O example](../examples/debug_locals.coil) describes
 `incoming` and `increment` for the first instruction and `result` at
 the return. Run `scripts/check-debug-locals.sh` on Linux x86-64 with GDB.
 The [Windows example](../examples/windows_locals.coil) shows an argument
-in RDX, a local moving from RAX to the stack and nested scopes. Run
-`scripts/check-windows-locals.sh` to inspect the CodeView records.
+in RDX, a local moving from RAX to the stack and nested scopes.
+The `first`, `low_byte` and `low_word` variables all use
+`Location::Register(2)`. CodeView displays them in RCX, CL and CX
+according to their declared widths. Run `scripts/check-windows-locals.sh`
+to inspect the CodeView records and linked PDB.
 The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
 
 ## Inspect inline calls
@@ -2153,8 +2187,8 @@ writer keeps their existing untyped procedure records.
   Use `Vec::new()` for omitted parameter groups or scopes.
 - Pass `None` for a void result. Set the final flag to `true` for a
   variadic function. Armature appends the ellipsis automatically.
-- Supported types are `I32`, `U32`, `I64`, `U64`, `I128`, `U128`, `F32`,
-  `F64`, `Bool` and `Vector(lane)` from `armature::dwarf::Scalar`.
+- Supported types are `I8`, `U8`, `I16`, `U16`, `I32`, `U32`, `I64`, `U64`,
+  `I128`, `U128`, `F32`, `F64`, `Bool` and `Vector(lane)` from `armature::dwarf::Scalar`.
   The CodeView argument record
   fits 16,318 entries including the ellipsis. These limits apply to
   debug metadata. The API leaves machine code and calling conventions

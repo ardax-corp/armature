@@ -142,3 +142,17 @@ test("CodeView preserves signedness for wide arguments and results") {
     let wrong = new Signature(0, [Scalar::I128], None, false);
     assert!(encode([wrong], [known]).is_err());
 }
+
+test("CodeView keeps signed and unsigned narrow types distinct in procedure signatures") {
+    let args: Vec<Scalar> = [Scalar::I8, Scalar::U8, Scalar::I16, Scalar::U16];
+    let a = new Signature(0, args, Some(Scalar::U8), false);
+    let c = new Signature(2, args, Some(Scalar::I16), false);
+    let param = new Variable("count", Scalar::U16, Location::Register(9));
+    let cv = encode([a, c], [new Parameters(0, [param])])?;
+    let data = cv.types;
+    assert!(word(data, 8) == 4);
+    assert!(word(data, 12) == 0x68 && word(data, 16) == 0x69);
+    assert!(word(data, 20) == 0x72 && word(data, 24) == 0x73);
+    assert!(word(data, 32) == 0x69 && word(data, 48) == 0x72);
+    assert!(word(data, 40) == word(data, 56));
+}

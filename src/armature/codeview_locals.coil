@@ -9,6 +9,10 @@ use string::to_bytes;
 
 fn primitive(Scalar kind) -> Result<int, string> {
     let id = match kind {
+        Scalar::I8 => 0x68,
+        Scalar::U8 => 0x69,
+        Scalar::I16 => 0x72,
+        Scalar::U16 => 0x73,
         Scalar::I32 => 0x74,
         Scalar::U32 => 0x75,
         Scalar::I64 => 0x76,
@@ -48,11 +52,18 @@ fn register(Scalar kind, int reg) -> Result<int, string> {
     if reg < 0 || reg > 15 {
         raise "expected an AMD64 general-purpose register";
     }
-    if kind == Scalar::Bool {
+    if kind == Scalar::Bool || kind == Scalar::I8 || kind == Scalar::U8 {
         if reg >= 8 {
             return Ok(344 + reg - 8);
         }
         let ids = [1, 3, 2, 4, 324, 325, 326, 327];
+        return Ok(ids[reg]);
+    }
+    if kind == Scalar::I16 || kind == Scalar::U16 {
+        if reg >= 8 {
+            return Ok(352 + reg - 8);
+        }
+        let ids = [9, 11, 10, 12, 15, 16, 14, 13];
         return Ok(ids[reg]);
     }
     if kind == Scalar::I32 || kind == Scalar::U32 {
@@ -131,22 +142,24 @@ fn compact(Code out, Variable variable, int type_id) -> Result<unit, string> {
             // A numeric leaf below LF_NUMERIC carries the value itself.
             // Larger values and negatives include a signed or unsigned
             // leaf tag followed by the full bit pattern.
-            let leaf = match kind {
-                Scalar::I32 => 0x8003,
-                Scalar::U32 => 0x8004,
-                Scalar::I64 => 0x8009,
-                Scalar::U64 => 0x800a,
-                Scalar::Bool => 0,
+            let (leaf, size) = match kind {
+                Scalar::I8 => (0x8000, 1), // LF_CHAR
+                Scalar::I16 => (0x8001, 2), // LF_SHORT
+                Scalar::U16 => (0x8002, 2), // LF_USHORT
+                Scalar::I32 => (0x8003, 4),
+                Scalar::U32 => (0x8004, 4),
+                Scalar::I64 => (0x8009, 8),
+                Scalar::U64 => (0x800a, 8),
+                Scalar::Bool => (0, 0),
+                Scalar::U8 => (0, 0),
                 default => {
                     raise "unsupported CodeView constant";
                 },
             };
             let bytes = if value >= 0 && value < 0x8000 {
                 0
-            } else if kind == Scalar::I32 || kind == Scalar::U32 {
-                4
             } else {
-                8
+                size
             };
             header(out, 0x1107, 6 + bytes, name.len())?; // S_CONSTANT
             out.word(type_id);
@@ -154,9 +167,15 @@ fn compact(Code out, Variable variable, int type_id) -> Result<unit, string> {
                 half(out, value);
             } else {
                 half(out, leaf);
-                out.word(value);
-                if bytes == 8 {
-                    out.word(value >> 32);
+                if bytes == 1 {
+                    out.emit(value);
+                } else if bytes == 2 {
+                    half(out, value);
+                } else {
+                    out.word(value);
+                    if bytes == 8 {
+                        out.word(value >> 32);
+                    }
                 }
             }
         },

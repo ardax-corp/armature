@@ -20,10 +20,13 @@ for arch in "${targets[@]}"; do
     "$dwarf" --debug-info "$work/$arch.o" >"$work/$arch.meta"
     grep -q DW_TAG_pointer_type "$work/$arch.meta"
     grep -q DW_TAG_structure_type "$work/$arch.meta"
-    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 7 ]]
-    [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 2 ]]
-    [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 2 ]]
-    [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 2 ]]
+    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 12 ]]
+    [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 3 ]]
+    [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 3 ]]
+    [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 3 ]]
+    for type in i8 u8 i16 u16; do
+        grep -Eq "DW_AT_name[[:space:]]+\(\"$type\"\)" "$work/$arch.meta"
+    done
     for count in 2 3; do
         grep -Eq "DW_AT_count[[:space:]]+\((0x)?0*${count}\)" "$work/$arch.meta"
     done
@@ -37,12 +40,17 @@ done
 cc -O0 -g0 -x c - -x none "$work/x86_64.o" -o "$work/run" <<'C'
 struct Node { long value; struct Node *next; };
 struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
-struct Grid { long id; int cells[2][3]; };
+struct Grid {
+    long id; int cells[2][3];
+    signed char delta; unsigned char level;
+    short bias; unsigned short limit; unsigned char flags[2];
+};
 extern struct Node *identity(struct Node *, struct Choice *, struct Grid *);
 int main(void) {
     struct Node tail = {42, 0}, head = {-7, &tail};
     struct Choice choice = {.tag = 1, .debit = -11};
-    struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}}};
+    struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}},
+                        -128, 255, -32768, 65535, {128, 254}};
     if (identity(&head, &choice, &grid) != &head) return 1;
     choice.tag = 2;
     choice.credit = 31;
@@ -60,6 +68,8 @@ printf "head %ld, tail %ld, end %d\n", head->value, head->next->value, head->nex
 printf "snapshot %ld, tail %ld\n", snapshot.value, snapshot.next->value
 printf "grid size %d, cells %d, row %d\n", (int)sizeof(*grid), (int)sizeof(grid->cells), (int)sizeof(grid->cells[0])
 printf "grid %ld, cells %d %d %d\n", grid->id, grid->cells[0][2], grid->cells[1][0], grid->cells[1][2]
+printf "narrow sizes %d %d %d %d %d\n", (int)sizeof(grid->delta), (int)sizeof(grid->level), (int)sizeof(grid->bias), (int)sizeof(grid->limit), (int)sizeof(grid->flags)
+printf "narrow values %d %d %d %d flags %d %d\n", (int)grid->delta, (int)grid->level, (int)grid->bias, (int)grid->limit, (int)grid->flags[0], (int)grid->flags[1]
 printf "first choice "
 output *choice
 printf "\n"
@@ -73,8 +83,10 @@ GDB
     grep -Fxq "node size 16, pointer size 8" "$work/log" &&
     grep -Fxq "head -7, tail 42, end 1" "$work/log" &&
     grep -Fxq "snapshot -7, tail 42" "$work/log" &&
-    grep -Fxq "grid size 32, cells 24, row 12" "$work/log" &&
+    grep -Fxq "grid size 40, cells 24, row 12" "$work/log" &&
     grep -Fxq "grid 73, cells -7 -1000 30" "$work/log" &&
+    grep -Fxq "narrow sizes 1 1 2 2 2" "$work/log" &&
+    grep -Fxq "narrow values -128 255 -32768 65535 flags 128 254" "$work/log" &&
     awk '/^first choice / && /debit = -11/ && !/credit/ { first = 1 }
          /^second choice / && /credit = 31/ && !/debit/ { second = 1 }
          END { exit !(first && second) }' "$work/log" &&
@@ -83,3 +95,4 @@ GDB
 echo "GDB followed recursive pointers from both an argument and a memory-backed local"
 echo "GDB displayed only the active payload after the discriminant changed"
 echo "GDB sized and indexed both rows of a fixed array inside a record"
+echo "GDB distinguished signed and unsigned byte and halfword fields"

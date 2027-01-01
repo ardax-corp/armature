@@ -137,3 +137,24 @@ test("tagged layouts need valid names, bounded tags and addressable storage") {
     assert!(emit([Type::Record("Wrap", 16, [nested]), item], mem).is_ok());
     assert!(emit([Type::Record("Wrap", 15, [nested]), item], mem).is_err());
 }
+
+test("narrow discriminants enforce signedness and keep the full tag range") {
+    for (kind, lo, hi, signed) in [
+        (Scalar::I8, -128, 127, true),
+        (Scalar::U8, 0, 255, false),
+        (Scalar::I16, -32768, 32767, true),
+        (Scalar::U16, 0, 65535, false),
+    ] {
+        let cases: Vec<Variant> = [new Variant(lo, []), new Variant(hi, [])];
+        let item = Type::Tagged("T", 16, new Field("t", kind, 0), cases);
+        let out = emit([item], Location::Relative(7, 0))?;
+        let first = tag_member(out.info)? + 8;
+        if signed {
+            assert!(out.info[first] == 23);
+        } else {
+            assert!(out.info[first] == 24);
+        }
+        assert!(!valid(kind, [new Variant(lo - 1, [])]));
+        assert!(!valid(kind, [new Variant(hi + 1, [])]));
+    }
+}

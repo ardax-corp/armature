@@ -108,6 +108,14 @@ test("return-point watches identify both scalar register banks in target DWARF n
     for arch in profiles() {
         let spec = TargetSpec::parse(arch)?;
         for (width, kind) in [
+            (Width::I32, Scalar::I8),
+            (Width::I32, Scalar::U8),
+            (Width::I32, Scalar::I16),
+            (Width::I32, Scalar::U16),
+            (Width::I64, Scalar::I8),
+            (Width::I64, Scalar::U8),
+            (Width::I64, Scalar::I16),
+            (Width::I64, Scalar::U16),
             (Width::I32, Scalar::I32),
             (Width::I32, Scalar::U32),
             (Width::I64, Scalar::I64),
@@ -143,6 +151,55 @@ test("the same I32 constant has distinct signed and unsigned debugger values") {
     }
 }
 
+test("narrow watches interpret only the low bits of integer constants") {
+    let p = point(
+        1,
+        [
+            new Watch(0, "byte_signed", Scalar::I8),
+            new Watch(0, "byte_unsigned", Scalar::U8),
+            new Watch(0, "half_signed", Scalar::I16),
+            new Watch(0, "half_unsigned", Scalar::U16),
+        ],
+    );
+    for w in [Width::I32, Width::I64] {
+        for (n, expected) in [
+            (-1, [-1, 255, -1, 65535]),
+            (0x12348000, [0, 0, -32768, 32768]),
+            (0x12347f80, [-128, 128, 32640, 32640]),
+            (-65409, [127, 127, 127, 127]),
+        ] {
+            let f = Function::new(Vec::new(), w);
+            f.output = f.push(Node::Const(w, n));
+            let plan = compile(TargetSpec::parse("x86_64")?, f, [p])?;
+            let vars = plan.scopes(0)[0].variables;
+            for i in 0..4 {
+                assert!(vars[i].kind == p.values[i].kind);
+                assert!(vars[i].location == Location::Constant(expected[i]));
+            }
+            let _ = encode_jit_locals(
+                4096,
+                1,
+                ["f"],
+                [0],
+                [plan.artifact.bytes.len()],
+                plan.rows(0),
+                plan.scopes(0),
+            )?;
+        }
+    }
+}
+
+test("narrow integer watches reject boolean and floating carriers") {
+    let spec = TargetSpec::parse("x86_64")?;
+    for w in [Width::Bool, Width::F32, Width::F64] {
+        let f = Function::new([w], w);
+        f.output = 0;
+        for kind in [Scalar::I8, Scalar::U8, Scalar::I16, Scalar::U16] {
+            assert!(compile(spec, f, [point(1, [new Watch(0, "x", kind)])]).is_err());
+        }
+    }
+}
+
 test("simultaneously live computed values have distinct registers and spill slots") {
     let w = Width::I64;
     let f = Function::new([w], w);
@@ -158,6 +215,10 @@ test("simultaneously live computed values have distinct registers and spill slot
         sum = f.push(Node::Apply(Binary::Add, sum, watches[i].id));
     }
     f.output = sum;
+    let low: Vec<Watch> = Vec::new();
+    for v in watches {
+        low.push(new Watch(v.id, v.name, Scalar::U16));
+    }
     for arch in profiles() {
         let spec = TargetSpec::parse(arch)?;
         let sp = match spec.isa() {
@@ -185,6 +246,13 @@ test("simultaneously live computed values have distinct registers and spill slot
             }
         }
         assert!(offsets.len() > 0 && registers.len() > 0);
+        // Reading the low halfword needs no move or spill adjustment.
+        let narrow = compile(spec, f, [point(before, low)])?;
+        assert!(narrow.artifact.bytes == plan.artifact.bytes);
+        let halves = narrow.scopes(0)[0].variables;
+        for i in 0..vars.len() {
+            assert!(halves[i].kind == Scalar::U16 && halves[i].location == vars[i].location);
+        }
     }
 }
 
@@ -360,6 +428,10 @@ test("a stack variable uses the slot contents and excludes alignment padding") {
         } else {
             panic "expected stack-relative location";
         }
+        assert!(s.variable("byte", Scalar::I8, 12).is_ok());
+        assert!(s.variable("byte", Scalar::U8, 13).is_err());
+        assert!(s.variable("half", Scalar::I16, 11).is_ok());
+        assert!(s.variable("half", Scalar::U16, 12).is_err());
         assert!(s.variable("flag", Scalar::Bool, 12).is_ok());
         assert!(s.variable("flag", Scalar::Bool, 13).is_err());
         assert!(s.variable("field", Scalar::U64, 8).is_err());

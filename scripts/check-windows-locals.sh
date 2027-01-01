@@ -48,7 +48,8 @@ assert len(re.findall(r"ArgType: .*\(0x76\)", params[1])) == 5, obj
 # Procedure, three lexical blocks, three scalar ranges, six word ranges and lines.
 for kind in ("SECREL", "SECTION"):
     assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 14, obj
-expected = """S_GPROC32 S_LOCAL S_DEFRANGE_REGISTER S_BLOCK32 S_REGISTER S_REGREL32
+expected = """S_GPROC32 S_LOCAL S_DEFRANGE_REGISTER S_BLOCK32 S_REGISTER
+              S_REGISTER S_REGISTER S_CONSTANT S_CONSTANT S_REGREL32
               S_LOCAL S_DEFRANGE_REGISTER S_DEFRANGE_REGISTER_REL
               S_LOCAL S_DEFRANGE_SUBFIELD_REGISTER S_DEFRANGE_SUBFIELD_REGISTER
               S_BLOCK32 S_REGISTER
@@ -62,6 +63,11 @@ assert re.findall(r"LineNumberStart: (\d+)", obj) == ["2", "3", "4"], obj
 for name, location in (("first", "RCX"), ("fifth", "RSP"), ("subtotal", "RAX"),
                        ("adjustment", "Value: -7"), ("result", "RAX")):
     assert re.search(r"Kind: S_\w+[^}]*" + location + r"[^}]*Name: " + name + r"\b", obj), obj
+narrow = [("low_byte", "69", "CL"), ("low_word", "72", "CX"),
+          ("minimum", "68", "Value: -128"), ("maximum", "73", "Value: 65535")]
+for name, code, value in narrow:
+    assert re.search(r"Kind: S_\w+[^}]*Type: .*\(0x" + code + r"\)[^}]*\b" + value
+                     + r"\b[^}]*Name: " + name + r"\b", obj), obj
 assert "Offset: 0x28" in obj and "windows_locals.coil" in obj
 assert re.search(r"Kind: S_LOCAL[^}]*IsParameter[^}]*VarName: second", obj), obj
 assert obj.count("IsParameter") == 1 and "VarName: saved" in obj, obj
@@ -96,6 +102,10 @@ if (work / "pdb").exists():
     assert sig, pdb
     assert re.search(sig[1] + r" \| LF_ARGLIST .*(?:\n\s*0x0*76 .*){5}", pdb), pdb
     assert "register = RCX" in pdb and "register = RSP, offset = 40" in pdb, pdb
+    for name, code, value in narrow:
+        details = re.search(r"S_\w+ .*`" + name + r"`\n(.*)", pdb)
+        assert details and re.search(r"type = 0x0*" + code + r"\b", details[1]), pdb
+        assert re.search(r"\b" + value.replace("Value: ", "value = ") + r"\b", details[1]), pdb
     assert pdb.count("register = RAX") == 5 and "value = -7" in pdb, pdb
     assert re.search(r"S_LOCAL .*`second`\n.*flags = param", pdb), pdb
     assert re.search(r"S_LOCAL .*`saved`\n.*flags = none", pdb), pdb

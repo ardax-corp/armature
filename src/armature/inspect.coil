@@ -50,6 +50,8 @@ use armature::simplify::signed_value;
 use collections::map::HashMap;
 use text::Searchable;
 
+/// Byte and halfword watches select the low bits of an I32 or I64 value.
+/// Other scalar watches require the exact machine width.
 class Watch {
     pub id: int,
     pub name: string,
@@ -231,6 +233,11 @@ impl Inspection {
 
 fn storage(Scalar kind) -> Width {
     return match kind {
+        // The smallest integer carrier. Wider carriers use the same bank.
+        Scalar::I8 => Width::I32,
+        Scalar::U8 => Width::I32,
+        Scalar::I16 => Width::I32,
+        Scalar::U16 => Width::I32,
         Scalar::I32 => Width::I32,
         Scalar::U32 => Width::I32,
         Scalar::I64 => Width::I64,
@@ -358,6 +365,14 @@ fn validate(
     return Ok(bounds);
 }
 
+fn watch_matches(Scalar kind, Width w) -> bool {
+    if storage(kind) == w {
+        return true;
+    }
+    return w == Width::I64 &&
+           (kind == Scalar::I8 || kind == Scalar::U8 || kind == Scalar::I16 || kind == Scalar::U16);
+}
+
 fn check_watches(
     Vec<Watch> values,
     int before,
@@ -370,7 +385,7 @@ fn check_watches(
         if v.id < 0 || v.id >= before || last[v.id] < until {
             raise "watch must remain live through the inspection range";
         }
-        if storage(v.kind) != widths[v.id] {
+        if !watch_matches(v.kind, widths[v.id]) {
             raise "watch type does not match the value";
         }
         if v.name == "" || v.name.contains("\0") || names.get_or(v.name, -1) == before {
@@ -382,15 +397,22 @@ fn check_watches(
 }
 
 fn locate(Profile target, Block f, ScalarPlan plan, Watch v) -> Result<Location, string> {
-    if !floating(storage(v.kind)) && v.id >= f.params.len() {
+    let fp = floating(storage(v.kind));
+    if !fp && v.id >= f.params.len() {
         if let Node::Const(w, n) = f.nodes[v.id - f.params.len()] {
-            if v.kind == Scalar::U32 {
-                return Ok(Location::Constant(n & 0xffffffff));
-            }
-            return Ok(Location::Constant(signed_value(w, n)));
+            // Physical registers and little-endian spills already expose the
+            // low bytes. Constants have no storage, so narrow them explicitly.
+            let value = match v.kind {
+                Scalar::I8 => ((n & 0xff) ^ 0x80) - 0x80,
+                Scalar::U8 => n & 0xff,
+                Scalar::I16 => ((n & 0xffff) ^ 0x8000) - 0x8000,
+                Scalar::U16 => n & 0xffff,
+                Scalar::U32 => n & 0xffffffff,
+                default => signed_value(w, n),
+            };
+            return Ok(Location::Constant(value));
         }
     }
-    let fp = floating(storage(v.kind));
     let loc = if fp {
         plan.regs[v.id]
     } else {
