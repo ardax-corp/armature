@@ -6,6 +6,7 @@ Keep inline scopes intact and rebuild the body count for each test.
 """
 from pathlib import Path
 from elf_functions import functions as elf_functions
+from mixed_dot_checks import mixed_dot_checks
 import os
 import re
 import struct
@@ -2237,13 +2238,10 @@ def mapped_reductions():
         data = header + struct.pack("<I", 1) + body.replace(term, term[:5] + bytes([kind, 2]))
         reject(data, error, "singles_dot", *options)
 
-    # Replacing the second rounded float load with a converted integer
-    # load would require independently typed input descriptors.
-    right = bytes([4, 81]) + struct.pack("<BIIB", 2, 1, 29, 3)
-    assert body.count(right) == 1
-    other = bytes([4, 38]) + struct.pack("<BIIB", 2, 1, 29, 1)
-    data = header + struct.pack("<I", 1) + body.replace(right, other)
-    reject(data, "mixed MIR reduction element types", "singles_dot", *options)
+    mixed_dot_checks(fixture_bodies, reject)
+    check_mapped_fixture("mixed_dot", [
+        b"a[i]", b"b[i + offset]", b"", b"i + offset", b"i += 1"] * 2 + [
+        b"a[i]", b"b[i]", b"a[i] * (b[i] as int)", b"acc += a[i] * (b[i] as int)", b"i += 1"])
 
     check_mapped_fixture("dot", [
         b"a[i]", b"b[i]", b"i += 1",

@@ -1,0 +1,42 @@
+use io::sync::println;
+
+#[inline(never)]
+fn int_float_dot(Vec<int> a, Vec<float> b, int start, int offset) -> float {
+    let acc = 0.5;
+    let i = start;
+    while i < a.len() {
+        acc += (a[i] as float) * b[i + offset];
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn float_int_dot(Vec<float> a, Vec<int> b, int start, int offset) -> float {
+    let acc = 0.5;
+    let i = start;
+    while i < a.len() {
+        acc += a[i] * (b[i + offset] as float);
+        i += 1;
+    }
+    return acc;
+}
+
+#[inline(never)]
+fn truncated_dot(Vec<int> a, Vec<float> b, int start) -> int {
+    let acc = 7;
+    let i = start;
+    while i < a.len() {
+        acc += a[i] * (b[i] as int);
+        i += 1;
+    }
+    return acc;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3, 4];
+    let ys: Vec<float> = [1.0, 2.5, 3.5, 4.0];
+    println(int_float_dot(xs, ys, 1, 0).show())?;
+    println(truncated_dot(xs, ys, 1).show())?;
+    println(float_int_dot(ys, xs, 2, -1).show())?;
+}

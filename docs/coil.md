@@ -6385,7 +6385,9 @@ the expression remains absolute even when the start is nonzero.
 
 A term can use one or two vector loads, addition, subtraction,
 multiplication, division, signed I64 to F64 conversion, comparisons and
-integer bitwise operations. Both loads must have the same logical type.
+integer bitwise operations. The two inputs can have different element
+types when the expression converts them explicitly. Each vector must
+have a consistent type across reads, including at different offsets.
 The accumulator can have a different type, for example when counting
 matches between two floating-point vectors. Operations run in source
 order. A nonempty valid range can use a read-only word view, packed bytes
@@ -6645,9 +6647,48 @@ input without copying or narrowing the latter. The compiler emits four
 versions of the inner loop for a pair of inputs. This increases code
 size and keeps storage checks outside the loop.
 
-Declined, unsupported or short
-views use scalar reads from the original start. An integer overflow in
-the fast loop resumes at that element with the preceding sum intact.
+Declined, unsupported or short views use scalar reads from the original
+start. An integer overflow in the fast loop resumes at that element with
+the preceding sum intact.
+
+#### Mix integer and floating-point inputs
+
+The first two [mixed dot products](../adapters/fixtures/mixed_dot.coil)
+convert each integer to a double before multiplying. Both start with
+an accumulator of 0.5. They read `a[i]` and `b[i + offset]` from
+`start` up to but excluding `a.len()`.
+
+| Function | First input | Second input |
+| --- | --- | --- |
+| `int_float_dot(ctx, a, b, start, offset)` | `Vec<int>` | `Vec<float>` |
+| `float_int_dot(ctx, a, b, start, offset)` | `Vec<float>` | `Vec<int>` |
+
+For example, with `start = 3` and `offset = 2`, the first pair is
+`a[3]` and `b[5]`. Coil's range guard uses the checked scalar loop
+for negative offsets. Each input uses its own element stride. A byte view
+of the integer vector can be paired with a packed single-precision view
+of the floating-point vector. The generated code reads both directly,
+widens each operand and accumulates in source order.
+
+For an integer result, `truncated_dot(ctx, a, b, start)` starts at 7.
+It multiplies each integer in `a` by the signed integer conversion of
+the corresponding float in `b`. The multiply and add each check for
+overflow. On failure, the scalar continuation retries that pair with
+the preceding sum, preserving the panic location.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/mixed_dot.coil -o target/mixed_dot.ccoil
+scripts/archive-object.sh target/mixed_dot.ccoil int_float_dot,float_int_dot,truncated_dot \
+    x86_64 target/mixed_dot.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-mixed-dot tests/mixed_dot.c target/mixed_dot.o
+```
+
+The [C fixture](../tests/mixed_dot.c) checks both input orders, short
+or incompatible views and the panic site for a missing right element.
+This direct path applies to read-only reductions. Loops that also write
+a vector use the scalar continuation when the inputs have different
+element types.
 
 #### Preserve single-precision arithmetic
 

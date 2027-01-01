@@ -12,7 +12,7 @@ fn term(Vec<int> loads, Vec<int> values, Vec<Node> nodes) -> LaneTerm {
     for _ in values {
         widths.push(Width::I64);
     }
-    return new LaneTerm(Source::new(0), 1, loads, values, widths, nodes, []);
+    return new LaneTerm(Source::new(0), 1, None, loads, values, widths, nodes, []);
 }
 
 fn output(LaneTerm t) -> LaneStore {
@@ -72,4 +72,12 @@ test("a repeated read leaves room for a second source within the argument limit"
     assert!(combine_store(store, extra).is_none());
     second.element = 3;
     assert!(combine_store(store, second).is_none());
+}
+
+test("store fusion leaves mixed read layouts to the scalar continuation") {
+    let plain = term([1, 0, 2, 0], [], []);
+    let mixed = term([1, 0, 2, 0], [], []);
+    mixed.other = Some(Width::F64);
+    assert!(combine_store(output(plain), mixed).is_none());
+    assert!(combine_store(output(mixed), plain).is_none());
 }

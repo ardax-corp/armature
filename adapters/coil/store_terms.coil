@@ -9,6 +9,8 @@ use coil::mir::{Source, position};
 class LaneTerm {
     pub entry: Source,
     pub element: int,
+    // Only a differently typed second input needs an override.
+    pub other: Option<Width>,
     pub load: Vec<int>,
     pub values: Vec<int>,
     pub widths: Vec<Width>,
@@ -37,7 +39,7 @@ fn resolve_term(LaneTerm plan, int inputs) {
 }
 
 fn lane_plan(Source entry) -> LaneTerm {
-    return new LaneTerm(entry, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
+    return new LaneTerm(entry, 0, None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
 }
 
 // A resolved term uses index 0, first load 1, then its invariants,
@@ -104,7 +106,9 @@ fn append_term(LaneTerm joint, LaneTerm source) -> int {
 // input need no operand remapping or second evaluation.
 fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
     let saved = store.plan;
-    if saved.element != reduction.element {
+    // The store loop shares one storage policy for all sources and the
+    // destination. Decline mixed inputs before merging equal descriptors.
+    if saved.other.is_some() || reduction.other.is_some() || saved.element != reduction.element {
         return None;
     }
     if saved.load == reduction.load &&

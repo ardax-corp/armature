@@ -18,7 +18,7 @@ use coil::guard_proofs::aligned_safe;
 use coil::guards::reason_for;
 use coil::lane_bounds::bounded_term;
 use coil::lane_bounds::LANE_MAX;
-use coil::paired::paired_setup;
+use coil::paired::typed_pair_setup;
 use coil::paired::packed_shift;
 use coil::paired::supported;
 use coil::store_views::store_setup;
@@ -197,7 +197,7 @@ fn append_loop(
     let more = advance.push(Node::Apply(Binary::LtS, pos, 2));
     let next: Vec<int> = [cursor, pos, 2, 3];
     if paired {
-        let right = if storage[0] == storage[1] {
+        let right = if lane_stride(storage[0]) == lane_stride(storage[1]) {
             stride
         } else {
             advance.push(Node::Const(w, lane_stride(storage[1])))
@@ -207,6 +207,35 @@ fn append_loop(
     let again = new Edge(loop_id, with_inputs(next, first_splat, splats.len()));
     advance.exit = Exit::Branch(more, again, new Edge(1, [3, pos]));
     blocks.push(advance);
+}
+
+fn packed_lane(Width element) -> Lane {
+    return if element == Width::F64 {
+        Lane::Single
+    } else {
+        Lane::Byte
+    };
+}
+
+// Both borrowed inputs choose a view independently. The setup dispatches
+// on the left width first, then the right, with word storage first on each side.
+fn mapped_pair(
+    string handler,
+    int fold,
+    Width acc,
+    Width first,
+    Width second,
+    Vec<Width> splats,
+    Vec<Node> term,
+) -> Graph {
+    let blocks = typed_pair_setup(handler, acc, first, second, splats);
+    let right_lanes = [Lane::Word(second), packed_lane(second)];
+    for left in [Lane::Word(first), packed_lane(first)] {
+        for right in right_lanes {
+            append_loop(blocks, fold, acc, splats, term, [left, right], false);
+        }
+    }
+    return new Graph(blocks, Width::I128);
 }
 
 // Inputs: context, array, logical start, limit, offset, initial accumulator,
@@ -220,24 +249,13 @@ fn mapped(
     Vec<Node> term,
     bool paired,
 ) -> Graph {
+    if paired {
+        return mapped_pair(handler, fold, acc, element, element, splats, term);
+    }
     let w = Width::I64;
     let floating = element == Width::F64;
     let word = Lane::Word(element);
-    let packed = if floating {
-        Lane::Single
-    } else {
-        Lane::Byte
-    };
-    if paired {
-        let blocks = paired_setup(handler, acc, element, splats);
-        // Layouts follow the two decisions in paired_setup, left first.
-        for left in [word, packed] {
-            for right in [word, packed] {
-                append_loop(blocks, fold, acc, splats, term, [left, right], false);
-            }
-        }
-        return new Graph(blocks, Width::I128);
-    }
+    let packed = packed_lane(element);
     let params = with_types([w, w, w, w, w, acc, w], splats);
     let entry = Block::new(params);
     let more = entry.push(Node::Apply(Binary::LtS, 2, 3));

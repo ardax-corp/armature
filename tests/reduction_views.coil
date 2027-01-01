@@ -1,12 +1,14 @@
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Binary;
+use armature::ir::Conversion;
 use armature::ir::Extension;
 use armature::ir::FloatOp;
 use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
 use coil::mapped::mapped;
+use coil::mapped::mapped_pair;
 use coil::reduction::FOLD_COUNT;
 use coil::reduction::is_float;
 use coil::reduction::reduction;
@@ -80,5 +82,29 @@ test("mapped loops dispatch independently on the two storage layouts") {
         assert!(verify_graph(g).is_ok());
         let (bytes, singles) = packed_loads(g);
         assert!(singles == expected && bytes == 0);
+    }
+}
+
+test("mapped mixed pairs keep the input widths independent of order and accumulator") {
+    let w = Width::I64;
+    let f = Width::F64;
+    // The invariant is ID 2, between the first load and the second.
+    for (left, right, integer, floating) in [(w, f, 1, 3), (f, w, 3, 1)] {
+        let term: Vec<Node> = [
+            Node::Convert(Conversion::ToF64(Extension::Signed), integer),
+            Node::Float(FloatOp::Mul, 4, floating),
+            Node::Float(FloatOp::Add, 5, 2),
+        ];
+        let g = mapped_pair("test", 0, f, left, right, [f], term);
+        assert!(verify_graph(g).is_ok());
+        assert!(packed_loads(g) == (2, 2));
+        let term: Vec<Node> = [
+            Node::Convert(Conversion::SaturateI64(Extension::Signed), floating),
+            Node::Apply(Binary::Add, 4, integer),
+            Node::Apply(Binary::Mul, 5, 2),
+        ];
+        let g = mapped_pair("test", 0, w, left, right, [w], term);
+        assert!(verify_graph(g).is_ok());
+        assert!(packed_loads(g) == (2, 2));
     }
 }

@@ -34,6 +34,7 @@ use coil::store_terms::last_value;
 use coil::store_terms::combine_store;
 use armature::ir::MAX_ARGUMENTS;
 use coil::mapped::mapped;
+use coil::mapped::mapped_pair;
 use coil::mapped::store_map;
 use coil::reduction::ROUND_ACC;
 use coil::reduction::ROUND_INPUT;
@@ -2942,13 +2943,18 @@ impl Reader {
             plan.ids[0] = 0;
             return Ok(0);
         } else if tag == 2 && plan.load.len() < 4 {
-            // A comparison can consume F64 inputs and produce I64 counts.
-            // Both views in a pair still carry the same logical type.
-            if plan.element != 0 && plan.element != lane {
-                raise "mixed MIR reduction element types";
+            // A conversion can give the two loads different types. The
+            // same source cannot change type, even at a different offset.
+            let array = self.word()?;
+            if plan.element == 0 {
+                plan.element = lane;
+            } else if plan.element != lane {
+                if array == plan.load[0] {
+                    raise "conflicting MIR reduction element types";
+                }
+                plan.other = Some(width);
             }
-            plan.element = lane;
-            plan.load.push(self.word()?);
+            plan.load.push(array);
             plan.load.push(self.value(Width::I64)?);
             self.expect(lane)?;
             return Ok(plan.load.len() / 2);
@@ -3078,7 +3084,7 @@ impl Reader {
                     raise "expected borrowed MIR store input";
                 }
             }
-            if count == 1 && plan.element == lane {
+            if count == 1 && plan.element == lane && plan.other.is_none() {
                 let paired = plan.load.len() == 4 &&
                              (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
                 let inputs = 2 + plan.values.len();
@@ -3407,8 +3413,24 @@ impl Reader {
             } else {
                 Width::F64
             };
-            expansions
-                .push(mapped(handler, operation, acc, element, plan.widths, plan.nodes, paired));
+            if paired {
+                let other = plan.other.unwrap_or(element);
+                expansions
+                    .push(
+                        mapped_pair(
+                            handler,
+                            operation,
+                            acc,
+                            element,
+                            other,
+                            plan.widths,
+                            plan.nodes,
+                        ),
+                    );
+            } else {
+                expansions
+                    .push(mapped(handler, operation, acc, element, plan.widths, plan.nodes, false));
+            }
         }
         let stop = self.value(w)?;
         // The caller owns the scratch across the inlined loop.

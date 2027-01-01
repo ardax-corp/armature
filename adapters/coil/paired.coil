@@ -77,8 +77,19 @@ fn supported(Block b, int state, bool floating) -> (int, int) {
 // four-word view buffer, right, right offset, then invariant values.
 // Append a two-block loop for each accepted pair of storage widths.
 fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> Vec<Block> {
+    return typed_pair_setup(handler, acc, element, element, splats);
+}
+
+fn typed_pair_setup(
+    string handler,
+    Width acc,
+    Width left_element,
+    Width right_element,
+    Vec<Width> splats,
+) -> Vec<Block> {
     let w = Width::I64;
-    let floating = element == Width::F64;
+    let float_a = left_element == Width::F64;
+    let float_b = right_element == Width::F64;
     let n = splats.len();
     let params = signature([w, w, w, w, w, acc, w, w, w], splats);
     let entry = Block::new(params);
@@ -110,7 +121,7 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let left = Block::new(types);
     let read = left.push(Node::Const(w, 0));
     let state = left.push(Node::Direct(handler + "!view", [0, read, 4], w));
-    let (_, ok) = supported(left, state, floating);
+    let (_, ok) = supported(left, state, float_a);
     let next = new Edge(4, pass([state, 1, 2, 3, 4, 5, 6, 7, 8], n));
     left.exit = Exit::Branch(ok, next, fallback);
 
@@ -119,7 +130,7 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let slot = right.push(Node::Apply(Binary::Add, 4, stride));
     let read = right.push(Node::Const(w, 0));
     let state = right.push(Node::Direct(handler + "!view", [7, read, slot], w));
-    let (_, ok) = supported(right, state, floating);
+    let (_, ok) = supported(right, state, float_b);
     let ready = new Edge(5, pass([0, 1, 2, 3, 4, 5, 6, state, 8], n));
     right.exit = Exit::Branch(ok, ready, fallback);
 
@@ -129,12 +140,17 @@ fn paired_setup(string handler, Width acc, Width element, Vec<Width> splats) -> 
     let stride = check.push(Node::Const(w, 16));
     let slot = check.push(Node::Apply(Binary::Add, 4, stride));
     let three = check.push(Node::Const(w, 3));
-    let narrow = check.push(Node::Const(w, packed_shift(floating)));
+    let narrow_a = check.push(Node::Const(w, packed_shift(float_a)));
+    let narrow_b = if float_a == float_b {
+        narrow_a
+    } else {
+        check.push(Node::Const(w, packed_shift(float_b)))
+    };
     let plain = check.push(Node::Const(w, 1));
     let word_a = check.push(Node::Apply(Binary::Eq, 0, plain));
     let word_b = check.push(Node::Apply(Binary::Eq, 7, plain));
-    let shift_a = check.push(Node::Select(word_a, three, narrow));
-    let shift_b = check.push(Node::Select(word_b, three, narrow));
+    let shift_a = check.push(Node::Select(word_a, three, narrow_a));
+    let shift_b = check.push(Node::Select(word_b, three, narrow_b));
     let (x, fits_a) = cursor(check, 4, 5, shift_a);
     let (y, fits_b) = cursor(check, slot, 8, shift_b);
     let fits = check.push(Node::Apply(Binary::And, fits_a, fits_b));
