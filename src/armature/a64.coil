@@ -16,6 +16,7 @@ use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
+use armature::ir::floating;
 use armature::scalar_graph::bank_usage;
 use armature::convention::Variadic;
 use armature::convention::ArgumentStack;
@@ -288,7 +289,7 @@ fn indexed_memory(
     int off,
 ) {
     let store = value >= 0;
-    let fp = w == Width::F32 || w == Width::F64;
+    let fp = floating(w);
     let op = if store {
         store_op(bytes)
     } else {

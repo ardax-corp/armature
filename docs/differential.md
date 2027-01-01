@@ -114,6 +114,14 @@ offset folding, dead store removal and instruction reordering.
   operand of a single-precision instruction. Unicorn 2.1.4 neither writes nor
   checks the boxing, so the runner applies the ISA rule after each such
   instruction. F32 values in integer registers or on the stack have no such rule.
+- One profile adds seven C structs with two fields of equal size, covering every
+  combination except two I32 fields. They are parameters, results, block
+  arguments and call arguments. The driver lowers them with
+  `pair_args`, and the runner places their fields by its own reading of
+  the ABIs. Structs of 8 bytes are also loaded and stored whole.
+- A quarter of the calls are variadic, with a random number of named arguments.
+  The runner checks that AL covers the vector registers on x86-64 and that
+  RV64 passes unnamed floats in integer registers.
 - Callbacks take up to 14 arguments and return any type. They overwrite all
   volatile registers and change one shared byte, so a load forwarded
   across a call fails.
@@ -121,7 +129,8 @@ offset folding, dead store removal and instruction reordering.
   I32, I64 and I128 with a join or a trap on overflow. Each passes forty live
   values to the join, more than any target has registers. The 49 input pairs
   cover zero, one, −1 and both signed limits. Two more cases add a tiny
-  value to one, so each rounding mode gives its own result.
+  value to one, so each rounding mode gives its own result. The last three
+  load and store an 8-byte struct at an address with a scaled index.
 - Random graphs add variable shifts, carry and borrow chains, division,
   conversions, private slots with partial reads, critical edges, bounded
   loops, switches, unreachable blocks and values that stay live throughout.
@@ -133,9 +142,11 @@ offset folding, dead store removal and instruction reordering.
 
 Arithmetic may produce any NaN encoding. The interpreter accepts each of them
 in a result or argument and never stores one to compared memory.
-Both harnesses execute in Unicorn. Opt-in instruction sets, variadic calls,
-records and atomics stay with their own tests. Inlined bodies contain no slots
-because the inliner rejects them.
+Both harnesses execute in Unicorn. Opt-in instruction sets, vector signatures
+and structs returned through a buffer stay with their own tests. So do
+[atomics](memory.md#atomic-word-operations), because they are separate helper
+functions reached by ordinary calls. Inlined bodies contain no slots or
+structs. The inliner rejects slots and struct results.
 
 A failure prints a reduced graph that still has the same kind of mismatch.
 Add a confirmed backend bug to `fixed()` in the generator or to the
