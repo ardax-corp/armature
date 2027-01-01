@@ -1687,7 +1687,9 @@ fn transform_many(Function f, Vec<Function -> Function> passes) -> Result<Functi
 }
 
 fn checked_pass(Function f, Function -> Function pass) -> Result<Function, Error> {
-    let next = pass(f);
+    // A pass may rewrite its argument. Keep the caller's function.
+    let input = f;
+    let next = pass(input);
     if f.result != next.result || f.params != next.params {
         raise Error::ChangedSignature;
     }

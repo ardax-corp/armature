@@ -1,5 +1,8 @@
 use tests::{assert, matches};
 use armature::cache::Cache;
+use armature::cache::checksum;
+use armature::cache::restore;
+use armature::cache_codec::encode;
 use armature::cache_store::Store;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -19,12 +22,15 @@ shared class Memory {
     pub entries: HashMap<string, Vec<byte>>,
 }
 
-fn cache_for(Memory m) -> Cache {
-    let store = new Store(
+fn store_for(Memory m) -> Store {
+    return new Store(
         fn (string id) use (m) => m.entries.get(id),
         fn (string id, Vec<byte> record) use (m) => m.entries.insert(id, record),
     );
-    return Cache::new(store, "frontend");
+}
+
+fn cache_for(Memory m) -> Cache {
+    return Cache::new(store_for(m), "frontend");
 }
 
 // Vary the input without affecting the graph after folding and dead removal.
@@ -149,5 +155,43 @@ test("scalar publication and counters stop at the first install or transformatio
         assert!(matches!(Err(Error::MissingExit(0)), failure));
         assert!(next.misses == 2 && next.hits == 1 && memory.entries.len() == 3);
         assert!(writer.object.code.graph("invalid", leaf(1))? == 4);
+    }
+}
+
+// The stale keys are the golden ones of tests/cache_key.coil at revision 20.
+test("an intact record from revision 20 never replaces corrected code") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    let same = new Graph([b], Width::I64);
+    let jobs: Vec<(string, Graph)> = [("f", same)];
+    let spec = TargetSpec::parse("x86_64")?;
+    let clean = spec.open_compiled(false)?;
+    let _ = clean.object.code.graph("f", same)?;
+    let expected = clean.object.code.finish()?;
+    for raw in [true, false] {
+        let old = if raw {
+            "bea15c258468fa82771f187bfe0efd44ed7d5331d9144b7575b775f4b8c43733"
+        } else {
+            "b57a62b0736a0b1ba1dce26b55e9fb71e67b551978b95bb77d035a9d0f47ec41"
+        };
+        let memory = new Memory(HashMap::new());
+        let record = encode(cache_for(memory).compile(spec, false, leaf(1))?);
+        let check = checksum(old, record, record.len());
+        for c in check {
+            record.push(c);
+        }
+        assert!(restore(old, record).is_some());
+        let _ = memory.entries.insert(old, record);
+        for hits in 0..2 {
+            let cache = Cache::new(store_for(memory), "");
+            let m = spec.open_compiled(false)?;
+            let n = if raw {
+                cache.define_all(spec, false, 1, jobs, m.define_compiled)?
+            } else {
+                cache.define_scalar(spec, false, 1, jobs, false, true, m.define_compiled)?
+            };
+            assert!(n == 1 && cache.hits == hits && cache.misses == 1 - hits);
+            assert!(m.object.code.finish()? == expected);
+        }
     }
 }

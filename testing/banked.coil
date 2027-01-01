@@ -136,9 +136,6 @@ fn preserved(Native t) -> Vec<int> {
 /// Follow the built-in lowering up to the final register plans. None
 /// means that the lowered graph needs only the integer register file.
 fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
-    if buffer_result(g.result) {
-        raise Error::Unsupported("the allocation checker has no model of result buffers");
-    }
     let m = native_machine(t);
     let target = scalar(t, m);
     let types = verify_graph(g)?;
