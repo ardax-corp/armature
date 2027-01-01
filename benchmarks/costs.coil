@@ -50,6 +50,7 @@ use conv::parse_int;
 use env::args;
 use io::file::read_text;
 use io::file::write_bytes;
+use io::file::write_text;
 use io::sync::println;
 use text::{Searchable, Text};
 
@@ -331,7 +332,9 @@ fn main() {
         bytes = code;
         lines.push("entry " + entry.show());
     } else if mode == "build" {
-        // Separate the memory of the inputs from the compilation itself.
+        // Separate the memory of start-up and the inputs from the compilation
+        // itself. Linux forgets the earlier peak on this request.
+        let _ = write_text("/proc/self/clear_refs", "5");
         let before = peak_kib()?;
         let start = mono_nanos();
         for _ in 0..rounds {

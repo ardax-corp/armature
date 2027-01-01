@@ -1,0 +1,58 @@
+name: Compare
+# Armature against Cranelift, GCC and Clang, every night on main. Pull
+# requests check the recorded ratios in CI without building the others.
+on:
+  schedule:
+    - cron: '17 2 * * *'
+  pull_request:
+    paths:
+      - .github/workflows/compare.yml
+      - benchmarks/c/**
+      - benchmarks/compare.py
+      - benchmarks/cranelift/**
+      - benchmarks/ratios.*
+      - scripts/bench-compare.sh
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  compare:
+    # The recorded numbers are from GCC 13 and Clang 18, its default versions.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Callgrind and the cross compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends valgrind \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+          python3 -m pip install unicorn==2.1.4 capstone==5.0.6
+      - name: Compare and check the recorded ratios
+        run: |
+          mkdir -p target
+          status=0
+          scripts/bench-compare.sh --check --json target/compare.json >target/compare.md || status=$?
+          cat target/compare.md
+          cat target/compare.md >>"$GITHUB_STEP_SUMMARY"
+          exit $status
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compare
+          path: target/compare.json
+          if-no-files-found: ignore
+          retention-days: 90
