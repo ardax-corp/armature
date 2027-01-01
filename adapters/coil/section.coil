@@ -3825,7 +3825,8 @@ impl Reader {
             args.push(value);
             symbol = handler + "!replace";
         } else if tag == 58 {
-            args.push(self.value(Width::I64)?);
+            slot = self.value(Width::I64)?;
+            args.push(slot);
             symbol = handler + "!detach";
         } else if tag == 14 {
             if self.octet()? != 1 {
@@ -3927,6 +3928,33 @@ impl Reader {
         return Ok((size, object, slot));
     }
 
+    // Both retained stores and borrowed appends must use the post-COW
+    // vector. A failed reload must stop before either use of the row.
+    fn reload_cell(
+        Source block,
+        int context,
+        string handler,
+        Trace trace,
+        int object,
+        int slot,
+        int index,
+    ) -> Result<int, string> {
+        let w = Width::I64;
+        let reloaded = self.vector_field(block, handler, trace, object, slot)?;
+        self.expect(9)?;
+        let row = self.builder_handle()?;
+        self.pad_word(reloaded)?;
+        self.pad_word(index)?;
+        if self.octet()? > 1 {
+            raise "invalid MIR index flag";
+        }
+        let site = self.temporary(block, Node::Const(w, trace.record(row)));
+        block.nodes.push(Node::Direct(handler + "!checked", [context, reloaded, index, site], w));
+        block.outputs.push(row);
+        self.check_bail(block, handler, context, trace, row);
+        return Ok(row);
+    }
+
     // Detaching a row may change the storage of the outer vector.
     // Re-read the same field and index before taking the temporary owner.
     fn retain_cell(
@@ -3953,19 +3981,7 @@ impl Reader {
             self.safepoint(block, detached)?;
             size += 1;
         }
-        let reloaded = self.vector_field(block, handler, trace, object, slot)?;
-        self.expect(9)?;
-        let row = self.builder_handle()?;
-        self.pad_word(reloaded)?;
-        self.pad_word(index)?;
-        if self.octet()? > 1 {
-            raise "invalid MIR index flag";
-        }
-        let site = self.temporary(block, Node::Const(w, trace.record(row)));
-        block.nodes.push(Node::Direct(handler + "!checked", [context, reloaded, index, site], w));
-        block.outputs.push(row);
-        // The post-detachment reload can fail before the row is rooted.
-        self.check_bail(block, handler, context, trace, row);
+        let row = self.reload_cell(block, context, handler, trace, object, slot, index)?;
         self.expect(52)?;
         let token = self.value(Width::Bool)?;
         self.pad_word(row)?;
@@ -6320,6 +6336,7 @@ impl Reader {
             let reserved_at = -1;
             let initial_vector = -1;
             let detached = -1;
+            let append_row = -1;
             let lane_lo = -1;
             let lane_hi = -1;
             let forward_lo = -1;
@@ -6464,6 +6481,11 @@ impl Reader {
                     continue;
                 }
                 let tag = self.octet()?;
+                // Only scalar preparation may separate the row borrow
+                // from its one append. Never carry it over a call or edge.
+                if tag > 6 && tag != 47 {
+                    append_row = -1;
+                }
                 if split_words > 0 && tag > 5 {
                     if label != active_arm {
                         raise "inactive MIR split enum payload";
@@ -7544,7 +7566,12 @@ impl Reader {
                    !(scalar_return && tag == 53) {
                     raise "unsupported MIR lane builder effect " + tag.show();
                 }
-                if (tag == 46 || tag == 47) && scalar_return && !owned && !rows.fresh && pending < 0 {
+                if (tag == 46 || tag == 47) &&
+                   scalar_return &&
+                   !owned &&
+                   (!rows.fresh || append_row >= 0) &&
+                   pending < 0 {
+                    rows.fresh = false;
                     rows.clear();
                     let wide = self.lane_write(
                         entry,
@@ -7556,8 +7583,9 @@ impl Reader {
                         false,
                         -1,
                         -1,
-                        -1,
+                        append_row,
                     )?;
+                    append_row = -1;
                     if tag == 46 {
                         wide_stores = wide_stores || wide;
                         lane_stores = lane_stores || !wide;
@@ -7947,6 +7975,7 @@ impl Reader {
                         field_owner = object;
                         field_slot = slot;
                     }
+                    consumed = i + 1;
                     if tag != 13 &&
                        i + 1 < count &&
                        self.at < self.data.len() &&
@@ -7963,6 +7992,34 @@ impl Reader {
                     }
                     rows.fresh = false;
                     rows.clear();
+                    if tag == 58 && detached < 0 {
+                        if self.is_borrowed_argument(entry, object) {
+                            append_row = produced;
+                        } else if object == field_value &&
+                                  index == 0 &&
+                                  mutations == 1 &&
+                                  consumed + 2 < count &&
+                                  self.at + 13 < self.data.len() &&
+                                  self.data[self.at] as int == 11 &&
+                                  self.data[self.at + 13] as int == 9 {
+                            // The field was made unique and read from this
+                            // argument. CowIndex uses the SSA index in slot.
+                            append_row = self.reload_cell(
+                                block,
+                                context,
+                                handler,
+                                trace,
+                                field_owner,
+                                field_slot,
+                                slot,
+                            )?;
+                            consumed += 2;
+                            rows.remember(append_row);
+                            indexed = true;
+                            mutations += 1;
+                            continue;
+                        }
+                    }
                     // CowIndex returns the element now rooted in the array.
                     // Detaching one of its fields leaves that object live.
                     if tag == 58 || (tag == 14 && position(entry.inputs, object) < 0) {

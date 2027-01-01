@@ -14,6 +14,10 @@
 bridge WEIGHT3, weight3
 bridge MIX4, mix4
 bridge FLAG16, flag16
+#elif defined(APPEND_AT)
+bridge APPEND_AT, append_at
+bridge APPEND_FIELD, append_field
+bridge APPEND_PAIR_AT, append_pair_at
 #elif defined(WEIGHT_AT)
 bridge WEIGHT_AT, weight_at
 bridge CHANGE_AT, change_at

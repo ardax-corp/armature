@@ -51,6 +51,7 @@ check_wide() {
             --globalize-symbol=coil_native_index --globalize-symbol=coil_native_host \
             --globalize-symbol=coil_native_cow_index --globalize-symbol=coil_native_cow_field \
             --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_rc \
+            --globalize-symbol=coil_native_lane_push \
             --globalize-symbol=coil_native_lane_push_wide --globalize-symbol=coil_native_lane_store_wide \
             "${ids[@]/#/--globalize-symbol=}" "$work/program.o" "$work/exposed.o"
         objcopy "${ids[@]/#/--weaken-symbol=}" "$work/exposed.o" "$work/runtime.o"
@@ -72,3 +73,4 @@ check_wide wide_writes append3 replace3 append16 replace16 copy4 expand
 check_wide wide_alloc make3 make16 empty3
 check_wide wide_builder build3 build16 build_twice collect3
 check_wide wide_rows weight_at change_at flag_at mark_at change_field
+check_wide wide_append_rows append_at append_field append_pair_at

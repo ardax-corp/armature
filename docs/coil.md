@@ -5860,6 +5860,38 @@ before the hook returns and release a nonzero handle during cleanup.
 An explicit bounds check reports reason five. A runtime helper failure
 reports reason zero and leaves the runtime's trap details in the context.
 
+### Append a tuple to a nested vector
+
+Use a writable outer vector or a shared class with a vector field. The
+[append fixture](../adapters/fixtures/wide_append_rows.coil) starts with
+two references to one row so you can check that changing the second
+leaves the first intact.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_append_rows.coil -o target/wide_append_rows.ccoil
+scripts/archive-object.sh target/wide_append_rows.ccoil append_at,append_field,append_pair_at \
+    x86_64 target/wide-append.o --coil-unwind panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-wide-append tests/wide_append_rows.c target/wide-append.o
+```
+
+| Call | Effect |
+| --- | --- |
+| `append_at(ctx, rows, 1, -0.5)` | Append `(1, true, -0.5)` to the second row |
+| `append_field(ctx, table, 1, 7.25)` | Append `(1, true, 7.25)` to the second row of `table.rows` |
+| `append_pair_at(ctx, pairs, 1, -7)` | Append `(1, -7)` to the second row of pairs |
+
+Keep the parent alive and check the context panic flag after each call.
+The row stays rooted in the parent throughout one append. These functions
+need no temporary retain or deferred cleanup. The class path makes the
+field unique, detaches the row and reloads the same field and index.
+A failed detach or reload stops execution before the append.
+
+Use flat scalar tuples of two to sixteen words. The row can feed one
+append in the same block, with scalar preparation between the detach
+or reload and the append. Pass only the original parent across calls or
+branches and obtain the row again before another mutation.
+
 ### Return a string or row from a vector
 
 Use the [element readers](../adapters/fixtures/elements.coil) when the

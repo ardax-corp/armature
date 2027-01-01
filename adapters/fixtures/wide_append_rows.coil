@@ -1,0 +1,36 @@
+use io::sync::println;
+
+shared class Table {
+    pub rows: Vec<Vec<(int, bool, float)>>,
+}
+
+#[inline(never)]
+fn append_at(Vec<Vec<(int, bool, float)>> rows, int i, float weight) {
+    rows[i].push((i, true, weight));
+}
+
+#[inline(never)]
+fn append_field(Table table, int i, float weight) {
+    table.rows[i].push((i, true, weight));
+}
+
+#[inline(never)]
+fn append_pair_at(Vec<Vec<(int, int)>> rows, int i, int value) {
+    rows[i].push((i, value));
+}
+
+fn main() {
+    let shared: Vec<(int, bool, float)> = [(12, false, 1.5)];
+    let rows: Vec<Vec<(int, bool, float)>> = [shared, shared];
+    append_at(rows, 1, -0.5);
+    let table = new Table(rows);
+    append_field(table, 1, 7.25);
+    println(rows.show())?;
+    println(table.rows.show())?;
+    println(shared.show())?;
+    let pair: Vec<(int, int)> = [(3, 4)];
+    let pairs: Vec<Vec<(int, int)>> = [pair, pair];
+    append_pair_at(pairs, 1, -7);
+    println(pairs.show())?;
+    println(pair.show())?;
+}
