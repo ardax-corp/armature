@@ -45,12 +45,14 @@ params = re.search(r"ArgList \(" + args[1] + r"\) \{([^}]*)\}", obj)
 assert params and "LF_ARGLIST" in params[1] and "NumArgs: 5" in params[1], obj
 assert len(re.findall(r"ArgType: .*\(0x76\)", params[1])) == 5, obj
 
-# Procedure, three lexical blocks, three live ranges and lines.
+# Procedure, three lexical blocks, three scalar ranges, four word ranges and lines.
 for kind in ("SECREL", "SECTION"):
-    assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 8, obj
+    assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 12, obj
 expected = """S_GPROC32 S_LOCAL S_DEFRANGE_REGISTER S_BLOCK32 S_REGISTER S_REGREL32
               S_LOCAL S_DEFRANGE_REGISTER S_DEFRANGE_REGISTER_REL S_BLOCK32 S_REGISTER
-              S_CONSTANT S_END S_BLOCK32 S_REGISTER S_END S_END S_END""".split()
+              S_CONSTANT S_LOCAL S_DEFRANGE_SUBFIELD_REGISTER S_DEFRANGE_REGISTER_REL
+              S_END S_BLOCK32 S_REGISTER S_LOCAL S_DEFRANGE_REGISTER_REL
+              S_DEFRANGE_SUBFIELD_REGISTER S_END S_END S_END""".split()
 assert re.findall(r"Kind: (S_\w+)", obj) == expected, obj
 blocks = re.findall(r"Kind: S_BLOCK32[^}]*?CodeSize: (0x\w+)\s+CodeOffset: sum_fifth\+(0x\w+)", obj)
 assert [(int(offset, 16), int(size, 16)) for size, offset in blocks] == [(0, 23), (18, 4), (22, 1)], obj
@@ -62,7 +64,18 @@ assert "Offset: 0x28" in obj and "windows_locals.coil" in obj
 assert re.search(r"Kind: S_LOCAL[^}]*IsParameter[^}]*VarName: second", obj), obj
 assert obj.count("IsParameter") == 1 and "VarName: saved" in obj, obj
 ranges = re.findall(r"OffsetStart: sum_fifth\+(0x\w+)[^}]*Range: (0x\w+)", obj)
-assert [(int(at, 16), int(size, 16)) for at, size in ranges] == [(0, 23), (3, 5), (8, 10)], obj
+assert [(int(at, 16), int(size, 16)) for at, size in ranges] == [
+    (0, 23), (3, 5), (8, 10), (18, 4), (18, 4), (22, 1), (22, 1)
+], obj
+# Flip the locations between the two views. A field at offset zero
+# must still be marked as a piece, even when it resides in memory.
+wide = [("subtotal_fifth", "78"), ("saved_result", "79")]
+for name, code in wide:
+    assert re.search(r"Kind: S_LOCAL[^}]*Type: .*\(0x" + code + r"\)[^}]*VarName: " + name, obj), obj
+pieces = re.findall(r"Kind: S_DEFRANGE_SUBFIELD_REGISTER[^}]*Register: RAX[^}]*OffsetInParent: (\d+)", obj)
+assert pieces == ["0", "8"], obj
+spills = re.findall(r"BaseRegister: RSP[^}]*HasSpilledUDTMember: Yes\s+OffsetInParent: (\d+)\s+BasePointerOffset: (\d+)", obj)
+assert spills == [("8", "40"), ("0", "8")], obj
 assert "BaseRegister: RSP" in obj and "BasePointerOffset: 8" in obj, obj
 
 if (work / "pdb").exists():
@@ -74,7 +87,7 @@ if (work / "pdb").exists():
     assert sig, pdb
     assert re.search(sig[1] + r" \| LF_ARGLIST .*(?:\n\s*0x0*76 .*){5}", pdb), pdb
     assert "register = RCX" in pdb and "register = RSP, offset = 40" in pdb, pdb
-    assert pdb.count("register = RAX") == 3 and "value = -7" in pdb, pdb
+    assert pdb.count("register = RAX") == 5 and "value = -7" in pdb, pdb
     assert re.search(r"S_LOCAL .*`second`\n.*flags = param", pdb), pdb
     assert re.search(r"S_LOCAL .*`saved`\n.*flags = none", pdb), pdb
     # llvm-pdbutil reports decimal section offsets, including the entry's
@@ -82,6 +95,13 @@ if (work / "pdb").exists():
     regs = re.findall(r"S_DEFRANGE_REGISTER .*\n.*register = (\w+), .*range start = 0001:(\d+), length = (\d+)", pdb)
     assert [(reg, int(at), int(size)) for reg, at, size in regs] == [("RDX", 16, 23), ("RAX", 19, 5)], pdb
     assert re.search(r"S_DEFRANGE_REGISTER_REL .*\n.*register = RSP, offset = 8,.*\n.*range = \[0001:0*24,\+10\)", pdb), pdb
+    for name, code in wide:
+        assert re.search(r"S_LOCAL .*`" + name + r"`\n\s*type\s*=\s*0x0*" + code + r"\b", pdb), pdb
+    # Both pieces need the relocated address of their enclosing block.
+    pieces = re.findall(r"S_DEFRANGE_SUBFIELD_REGISTER .*\n.*register = RAX, .*offset in parent = (\d+)\n.*range = \[0001:(\d+),\+(\d+)\)", pdb)
+    assert [tuple(map(int, p)) for p in pieces] == [(0, 34, 4), (8, 38, 1)], pdb
+    spills = re.findall(r"S_DEFRANGE_REGISTER_REL .*\n.*register = RSP, offset = (\d+), offset in parent = (\d+), has spilled udt = true\n.*range = \[0001:(\d+),\+(\d+)\)", pdb)
+    assert [tuple(map(int, p)) for p in spills] == [(40, 8, 34, 4), (8, 0, 38, 1)], pdb
     # The linker fills parent/end symbol offsets. Follow them through the
     # two sibling scopes and check that every end belongs to its opener.
     records = re.findall(r"(?m)^\s*(\d+) \| (S_\w+).*(?=\n([^\n]*))", pdb)

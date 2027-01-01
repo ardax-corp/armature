@@ -64,6 +64,11 @@ fn object() -> Result<Vec<byte>, string> {
             new LocationRange(8, 18, Location::Relative(7, 8)),
         ],
     );
+    // Two 128-bit views of live values, each listed low word first.
+    // The subtotal is in RAX until subtraction. The saved argument
+    // remains in the home slot while RAX holds the final result.
+    let subtotal_fifth = Location::Words([Location::Register(0), Location::Relative(7, 40)]);
+    let saved_result = Location::Words([Location::Relative(7, 8), Location::Register(0)]);
     let scopes: Vec<Scope> = [
         new Scope(
             id,
@@ -82,9 +87,18 @@ fn object() -> Result<Vec<byte>, string> {
             [
                 new Variable("subtotal", w, Location::Register(0)),
                 new Variable("adjustment", w, Location::Constant(-7)),
+                new Variable("subtotal_fifth", Scalar::I128, subtotal_fifth),
             ],
         ),
-        new Scope(id, 22, 23, [new Variable("result", w, Location::Register(0))]),
+        new Scope(
+            id,
+            22,
+            23,
+            [
+                new Variable("result", w, Location::Register(0)),
+                new Variable("saved_result", Scalar::U128, saved_result),
+            ],
+        ),
     ];
     return m.finish_debug_signatures(rows, signatures, parameters, scopes);
 }

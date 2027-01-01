@@ -699,7 +699,9 @@ each word as the caller saves registers. Argument padding and unpacking
 the returned pair fall outside the call's scope.
 
 Use `Scalar::I128` for signed display and `Scalar::U128` for unsigned
-display. Both require an I128 value and a DWARF output. A watch doesn't
+display. Both require an I128 value. DWARF accepts constant pieces.
+[Windows CodeView](modules.md#windows-x64-wide-integer-locations)
+requires both words in registers or memory. A watch doesn't
 keep a value alive. If only the high word survives, watch the ID returned
 by `block.push(Node::Word(pair, 1))` at a later use.
 
@@ -719,8 +721,7 @@ only debugger display. For example, `Lane::U32` also matches an
 `I8`, `U8`, `I16`, `U16`, `I64`, `U64` and `F64`. Each vector occupies
 16 bytes. In GDB, `print lanes[0]` reads the first element in memory
 order. Both words must still be live. A fused kernel's intermediate steps
-have no independent locations. CodeView currently rejects vector and
-128-bit integer watches.
+have no independent locations. Vector watches require DWARF output.
 
 Choose a point with a surviving instruction or a block exit. An alias
 that emits no code and the interior of a fused operation have no separate

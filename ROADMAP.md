@@ -452,7 +452,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    after final spill placement and register saves.
    [Windows CodeView](docs/modules.md#windows-x64-arguments-and-moving-locals)
    records physical arguments and follows locals and arguments between
-   registers and memory. [Function signatures](docs/modules.md#windows-x64-function-signatures)
+   registers and memory. [I128 locations](docs/modules.md#windows-x64-wide-integer-locations)
+   describe both contiguous and split values in COFF and linked PDBs.
+   [Function signatures](docs/modules.md#windows-x64-function-signatures)
    describe scalar results and fixed or variadic argument lists in the
    linked PDB. [Inline frames](docs/modules.md#windows-x64-inline-frames)
    preserve nested call positions, arguments, overload signatures and

@@ -4,6 +4,7 @@ use armature::Code;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
 use armature::dwarf::Variable;
+use armature::dwarf_layout::two_words;
 use string::to_bytes;
 
 fn primitive(Scalar kind) -> Result<int, string> {
@@ -15,12 +16,8 @@ fn primitive(Scalar kind) -> Result<int, string> {
         Scalar::F32 => 0x40,
         Scalar::F64 => 0x41,
         Scalar::Bool => 0x30,
-        Scalar::I128 => {
-            raise "CodeView does not support 128-bit integers";
-        },
-        Scalar::U128 => {
-            raise "CodeView does not support 128-bit integers";
-        },
+        Scalar::I128 => 0x78, // T_INT16
+        Scalar::U128 => 0x79, // T_UINT16
         Scalar::Vector(_) => {
             raise "CodeView vector locations are unsupported";
         },
@@ -34,6 +31,9 @@ fn primitive(Scalar kind) -> Result<int, string> {
 // DWARF orders the first eight by RAX, RDX, RCX, RBX, RSI, RDI, RBP,
 // RSP. CodeView uses different permutations for each subregister width.
 fn register(Scalar kind, int reg) -> Result<int, string> {
+    if two_words(kind) {
+        raise "a single general register cannot hold a wide CodeView value";
+    }
     if kind == Scalar::F32 || kind == Scalar::F64 {
         if reg < 17 || reg > 32 {
             raise "expected an AMD64 XMM register";
@@ -104,7 +104,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let start = out.offset();
     match variable.location {
         Location::Words(_) => {
-            raise "CodeView does not support split locations";
+            raise "CodeView split locations require an enclosing scope";
         },
         Location::Ranges(_) => {
             raise "CodeView location lists require an enclosing scope";
@@ -136,7 +136,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
                 Scalar::U64 => 0x800a,
                 Scalar::Bool => 0,
                 default => {
-                    raise "unsupported CodeView floating constant";
+                    raise "unsupported CodeView constant";
                 },
             };
             let bytes = if value >= 0 && value < 0x8000 {
@@ -165,7 +165,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
 
 // The CodeView address range length reserves the top 0x1000 values.
 // Split longer spans without dropping bytes or introducing gaps.
-fn definition(
+fn piece(
     Code out,
     Vec<(int, int)> sites,
     int id,
@@ -173,6 +173,7 @@ fn definition(
     Location loc,
     int start,
     int end,
+    int parent_offset,
 ) -> Result<(), string> {
     let reg = 0;
     let offset = 0;
@@ -201,14 +202,31 @@ fn definition(
         if memory {
             half(out, 18);
             half(out, 0x1145); // S_DEFRANGE_REGISTER_REL
+        } else if parent_offset >= 0 {
+            half(out, 18);
+            half(out, 0x1143); // S_DEFRANGE_SUBFIELD_REGISTER
         } else {
             half(out, 14);
             half(out, 0x1141); // S_DEFRANGE_REGISTER
         }
         half(out, reg);
-        half(out, 0); // no flags or subfield offset
         if memory {
+            // fIsSubfield occupies bit zero. The upper 12 bits give
+            // the byte offset in the source value, independent of SP.
+            half(
+                out,
+                if parent_offset >= 0 {
+                    1 | (parent_offset << 4)
+                } else {
+                    0
+                },
+            );
             out.word(offset);
+        } else {
+            half(out, 0); // MayHaveNoName
+            if parent_offset >= 0 {
+                out.word(parent_offset);
+            }
         }
         sites.push((out.offset(), id));
         out.word(start); // SECREL
@@ -217,6 +235,29 @@ fn definition(
         start += size;
     }
     return Ok(());
+}
+
+// A split value has one S_LOCAL. Both pieces use the same function-relative
+// interval and receive independent relocation pairs, even at offset zero.
+fn definition(
+    Code out,
+    Vec<(int, int)> sites,
+    int id,
+    Scalar kind,
+    Location loc,
+    int start,
+    int end,
+) -> Result<(), string> {
+    if let Location::Words(words) = loc {
+        if !two_words(kind) || words.len() != 2 {
+            raise "CodeView split values require two words of a wide type";
+        }
+        for i in 0..2 {
+            piece(out, sites, id, Scalar::U64, words[i], start, end, i * 8)?;
+        }
+        return Ok(());
+    }
+    return piece(out, sites, id, kind, loc, start, end, -1);
 }
 
 // Keep the original compact records for single-location lexical locals.
@@ -233,6 +274,7 @@ fn emit_value(
     if !parameter {
         match variable.location {
             Location::Ranges(_) => {},
+            Location::Words(_) => {},
             default => {
                 return emit_local(out, variable);
             },

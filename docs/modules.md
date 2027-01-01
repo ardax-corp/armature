@@ -1137,7 +1137,7 @@ A value ID in a graph is insufficient to describe a register or a spill.
 | `Location::Register(reg)` | The value is in the named machine register. |
 | `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
-| `Location::Words([low, high])` | Two eight-byte pieces of a wide integer or vector in DWARF. |
+| `Location::Words([low, high])` | Two eight-byte pieces of a wide integer, or of a vector in DWARF. |
 | `Location::Ranges(entries)` | One entry per live interval. Windows accepts register and memory entries. |
 
 For DWARF `Scalar::I128`, `Scalar::U128` and `Scalar::Vector(lane)`,
@@ -2037,12 +2037,38 @@ Win64 home slot at `[RSP + 8]`. The debugger can find `saved` from byte
 most 61,440 bytes. The linker relocates each range when building the PDB.
 
 Parameters and range entries accept registers and register-relative
-memory. Integer and Boolean constants are supported as single-location
-lexical locals. Add a [function signature](#windows-x64-function-signatures)
+memory. Boolean and integer constants up to 64 bits are supported as
+single-location lexical locals. Add a [function signature](#windows-x64-function-signatures)
 to describe the return type and arguments whose locations are unknown.
 For expanded calls, use [inline frames](#windows-x64-inline-frames).
 Run `scripts/check-windows-locals.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil` to check both the object and linked PDB.
+
+### Windows x64 wide integer locations
+
+Use `Scalar::I128` or `Scalar::U128` to control signedness. Use
+`Location::Relative(7, offset)` for a contiguous 16-byte value at
+`RSP + offset`. For separate words, supply the least significant word
+first. In the [Windows example](../examples/windows_locals.coil), this
+view combines the subtotal in RAX and the fifth argument on the stack.
+
+```coil excerpt
+let words = Location::Words([Location::Register(0), Location::Relative(7, 40)]);
+let value = new Variable("subtotal_fifth", Scalar::I128, words);
+let scope = new Scope(id, 18, 22, [value]);
+```
+
+Use the same locations in `Parameters` or in each entry of
+`Location::Ranges`. When a word moves, start a new interval describing
+both words. Each word needs a 64-bit general register or a memory
+location. A constant piece, a missing word or a single general register
+for the entire value is rejected. The writer records both pieces under
+one local name and relocates their ranges independently when linking.
+
+For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)
+use the original I128 value ID. Armature follows register saves at a
+call. This works for internal I128 values. Passing I128 across the
+Windows ABI still requires [explicit adaptation](calls.md#128-bit-integer-arguments).
 
 ### Windows x64 function signatures
 
@@ -2071,8 +2097,8 @@ writer keeps their existing untyped procedure records.
   Use `Vec::new()` for omitted parameter groups or scopes.
 - Pass `None` for a void result. Set the final flag to `true` for a
   variadic function. Armature appends the ellipsis automatically.
-- Supported types are `I32`, `U32`, `I64`, `U64`, `F32`, `F64` and
-  `Bool` from `armature::dwarf::Scalar`. The CodeView argument record
+- Supported types are `I32`, `U32`, `I64`, `U64`, `I128`, `U128`, `F32`,
+  `F64` and `Bool` from `armature::dwarf::Scalar`. The CodeView argument record
   fits 16,318 entries including the ellipsis. These limits apply to
   debug metadata. The API leaves machine code and calling conventions
   unchanged.

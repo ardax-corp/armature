@@ -1,0 +1,77 @@
+use armature::coff::Module;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::call_statements;
+use armature::inline_debug::compile;
+use armature::inspect::Watch;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::{assert, matches};
+
+test("a Win64 I128 watch follows both saved words outside the call home area") {
+    // The wide value stays internal. Only pointers and a scalar result
+    // cross the Windows ABI boundary.
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let saved = b.push(Node::Load(Width::I128, 0));
+    let call = b.push(Node::Direct("overwrite", [0], w));
+    let store = b.push(Node::Store(1, saved));
+    b.exit = Exit::Return(call);
+    let positions: Vec<Source> = [];
+    for line in 1..5 {
+        positions.push(new Source("wide.coil", line, 1));
+    }
+    let value = new Watch(saved, "saved", Scalar::I128);
+    let stops: Vec<Statement> = [
+        new Statement(0, call, store, [value]),
+        new Statement(0, store, store, [value]),
+    ];
+    let input = call_statements(new Graph([b], w), positions, stops)?;
+    let out = compile(TargetSpec::parse("x86_64-windows")?, input)?;
+    let m = Module::x86_64();
+    let id = m.define_frame_artifact("preserve", out.artifact)?;
+    let (pc, symbol) = m.call_sites(id)?[0];
+    assert!(symbol == "overwrite");
+    let scopes = out.scopes(id);
+    assert!(scopes.len() >= 3);
+    let first = scopes[0].variables[0].location;
+    let next = scopes[0].start;
+    let suspended = false;
+    for scope in scopes {
+        assert!(scope.start == next && scope.end > next && scope.variables.len() == 1);
+        next = scope.end;
+        let v = scope.variables[0];
+        assert!(v.name == "saved" && v.kind == Scalar::I128);
+        if let Location::Words(words) = v.location {
+            assert!(words.len() == 2 && words[0] != words[1]);
+            if scope.start <= pc && pc < scope.end {
+                for word in words {
+                    if let Location::Relative(reg, offset) = word {
+                        assert!(reg == 7 && offset >= 32 && offset % 8 == 0);
+                    } else {
+                        raise "missing saved word in Win64 caller";
+                    }
+                }
+                suspended = true;
+            } else if scope.start == scopes[0].start {
+                for word in words {
+                    assert!(matches!(Location::Register(_), word));
+                }
+            }
+        } else {
+            raise "missing split watch";
+        }
+    }
+    assert!(suspended && scopes[scopes.len() - 1].variables[0].location == first);
+    let object = m.finish_debug_locals(out.rows(id), scopes)?;
+    // .debug$S follows .text, .xdata and .pdata. Procedure and line
+    // table each need a relocation pair, as do each block and its two pieces.
+    let debug = 20 + 3 * 40;
+    assert!(object[2] == 4 && object[debug + 32] as int == 2 * (2 + 3 * scopes.len()));
+}

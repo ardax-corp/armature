@@ -6,6 +6,7 @@ use armature::dwarf::LocationRange;
 use armature::dwarf::Scope;
 use armature::object::Definition;
 use armature::codeview_locals::emit_local;
+use armature::codeview_locals::emit_value;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
 use armature::dwarf::Lane;
@@ -105,7 +106,7 @@ test("CodeView rejects unsupported register classes and field overflow before wr
     assert!(out.offset() == 0);
 }
 
-test("CodeView rejects wide types and split locations before writing a local") {
+test("CodeView compact locals reject wide GPR values and split locations") {
     let out = Code::reserve(16);
     let reg = Location::Register(0);
     let words = Location::Words([reg, Location::Register(1)]);
@@ -201,4 +202,121 @@ test("CodeView rejects invalid live intervals and unrepresentable locations") {
     for ranges in invalid {
         assert!(ranged(20, Scalar::I64, ranges).is_err());
     }
+}
+
+test("CodeView uses native 128-bit integer types for contiguous memory and split parameters") {
+    for (kind, tag) in [(Scalar::I128, 0x78), (Scalar::U128, 0x79)] {
+        let compact = Code::reserve(16);
+        emit_local(compact, new Variable("x", kind, Location::Relative(6, -16)))?;
+        let local = compact.finish();
+        assert!(local.len() == 16 && read(local, 0, 4) == 0x1111000e);
+        assert!(read(local, 4, 4) == 0xfffffff0 && read(local, 8, 4) == tag);
+        assert!(read(local, 12, 4) == 334 + (0x78 << 16));
+
+        let pair = Location::Words([Location::Register(2), Location::Register(1)]);
+        let out = Code::reserve(52);
+        let sites: Vec<(int, int)> = [];
+        emit_value(out, sites, 3, new Variable("x", kind, pair), 5, 27, true)?;
+        let bytes = out.finish();
+        assert!(bytes.len() == 52 && read(bytes, 0, 4) == 0x113e000a);
+        assert!(read(bytes, 4, 4) == tag && read(bytes, 8, 4) == 0x780001);
+        assert!(sites.len() == 2);
+        for i in 0..2 {
+            let at = 12 + 20 * i;
+            assert!(read(bytes, at, 4) == 0x11430012); // S_DEFRANGE_SUBFIELD_REGISTER
+            assert!(read(bytes, at + 4, 4) == 330 + i); // RCX, RDX
+            assert!(read(bytes, at + 8, 4) == 8 * i);
+            assert!(sites[i] == (at + 12, 3));
+            assert!(read(bytes, at + 12, 4) == 5 && read(bytes, at + 16, 4) == 22 << 16);
+        }
+    }
+}
+
+test("CodeView distinguishes spilled pieces from a full wide stack location") {
+    let low = Location::Register(0);
+    let high = Location::Relative(7, -8);
+    let saved = Location::Relative(7, 24);
+    let cv = ranged(
+        40,
+        Scalar::U128,
+        [
+            new LocationRange(4, 10, Location::Words([low, high])),
+            new LocationRange(12, 32, Location::Words([saved, high])),
+            new LocationRange(32, 40, Location::Relative(7, 16)),
+        ],
+    )?;
+    // One S_LOCAL, then two pieces per split interval and a final whole value.
+    assert!(cv.sites.len() == 8);
+    let bytes = cv.bytes;
+    let (first, _) = cv.sites[2];
+    assert!(read(bytes, first - 24, 4) == 0x113e000a && read(bytes, first - 20, 4) == 0x79);
+    assert!(read(bytes, first - 12, 4) == 0x11430012);
+    assert!(read(bytes, first - 8, 4) == 328 && read(bytes, first - 4, 4) == 0);
+    assert!(read(bytes, first, 4) == 4 && read(bytes, first + 6, 2) == 6);
+    // Spilled-member bit and byte offset in the parent are independent
+    // of the signed displacement from RSP. Whole storage clears both.
+    for (index, flags, delta, start, length) in [
+        (3, 0x81, -8, 4, 6),
+        (4, 1, 24, 12, 20),
+        (5, 0x81, -8, 12, 20),
+        (6, 0, 16, 32, 8),
+    ] {
+        let (at, id) = cv.sites[index];
+        assert!(id == 1 && read(bytes, at - 12, 4) == 0x11450012);
+        assert!(read(bytes, at - 8, 2) == 335 && read(bytes, at - 6, 2) == flags);
+        assert!(read(bytes, at - 4, 4) == (delta & 0xffffffff));
+        assert!(read(bytes, at, 4) == start && read(bytes, at + 4, 4) == length << 16);
+    }
+}
+
+test("each CodeView word covers the entire long interval without gaps") {
+    let out = Code::reserve(92);
+    let sites: Vec<(int, int)> = [];
+    let words = Location::Words([Location::Register(8), Location::Relative(7, 32)]);
+    emit_value(out, sites, 4, new Variable("x", Scalar::I128, words), 9, 0xf010, false)?;
+    let bytes = out.finish();
+    assert!(bytes.len() == 92 && sites.len() == 4);
+    let next = [9, 9];
+    for (at, id) in sites {
+        let tag = read(bytes, at - 10, 2);
+        assert!(id == 4 && (tag == 0x1143 || tag == 0x1145));
+        let i = if tag == 0x1143 {
+            assert!(read(bytes, at - 4, 4) == 0);
+            0
+        } else {
+            assert!(read(bytes, at - 6, 2) == 0x81 && read(bytes, at - 4, 4) == 32);
+            1
+        };
+        let size = read(bytes, at + 6, 2);
+        assert!(read(bytes, at, 4) == next[i] && size > 0 && size <= 0xf000);
+        next[i] += size;
+    }
+    assert!(next[0] == 0xf010 && next[1] == 0xf010);
+}
+
+test("CodeView rejects partial, nested and unrepresentable wide locations") {
+    let reg = Location::Register(1);
+    let high = Location::Register(2);
+    let pair = Location::Words([reg, high]);
+    let list = Location::Ranges([new LocationRange(4, 8, reg)]);
+    for loc in [
+        reg,
+        Location::Constant(0),
+        Location::Words([]),
+        Location::Words([reg]),
+        Location::Words([reg, high, reg]),
+        Location::Words([reg, pair]),
+        Location::Words([list, high]),
+        Location::Words([reg, Location::Constant(7)]),
+        Location::Words([Location::Register(17), high]),
+        Location::Words([reg, Location::Relative(17, 0)]),
+        Location::Words([reg, Location::Relative(7, -2147483649)]),
+        Location::Words([Location::Relative(7, 2147483648), high]),
+    ] {
+        assert!(ranged(12, Scalar::I128, [new LocationRange(4, 8, loc)]).is_err());
+    }
+    let out = Code::reserve(16);
+    assert!(emit_local(out, new Variable("x", Scalar::U128, pair)).is_err());
+    assert!(out.offset() == 0);
+    assert!(ranged(12, Scalar::Vector(Lane::I32), [new LocationRange(4, 8, pair)]).is_err());
 }

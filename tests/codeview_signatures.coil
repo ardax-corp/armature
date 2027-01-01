@@ -126,3 +126,19 @@ test("CodeView argument record limit includes header and variadic sentinel") {
     args.push(Scalar::I32);
     assert!(encode([new Signature(0, args, None, false)], []).is_err());
 }
+
+test("CodeView preserves signedness for wide arguments and results") {
+    let args: Vec<Scalar> = [Scalar::I128, Scalar::U128];
+    let a = new Signature(0, args, Some(Scalar::I128), false);
+    let b = new Signature(2, args, Some(Scalar::U128), false);
+    let loc = Location::Words([Location::Register(1), Location::Relative(7, 40)]);
+    let known = new Parameters(0, [new Variable("input", Scalar::U128, loc)]);
+    let cv = encode([a, b], [known])?;
+    let data = cv.types;
+    assert!(data.len() == 52 && word(data, 8) == 2);
+    assert!(word(data, 12) == 0x78 && word(data, 16) == 0x79);
+    assert!(word(data, 24) == 0x78 && word(data, 40) == 0x79);
+    assert!(word(data, 32) == 0x1000 && word(data, 48) == 0x1000);
+    let wrong = new Signature(0, [Scalar::I128], None, false);
+    assert!(encode([wrong], [known]).is_err());
+}
