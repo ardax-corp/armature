@@ -5202,6 +5202,8 @@ context bail flag stops execution at that instruction with reason
 zero. Earlier writes remain visible. See [borrowed reference stores](#store-a-borrowed-reference)
 for vectors of shared objects.
 
+### Recompile the backend's emitters
+
 With the archive driver built on x86-64 Linux, run
 `scripts/check-self-emit.sh` to compile the driver itself and extract
 its byte and word emitters, offset query, constant emitters, register
@@ -5246,6 +5248,22 @@ It also checks the cleanup buffer after each possible failed append.
 Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
+
+The [RV64 check](../scripts/check-self-rv.sh) recompiles the driver's
+constant, stack, jump, branch and return emitters. It decodes generated
+constants, checks every aligned short branch distance, and interrupts
+recursive emission at each byte to verify the surviving prefix. The
+[generator](../tests/self_rvemit.c) then builds a callable function
+with an 8,208-byte probed frame. Depending on its first argument, it
+returns a 64-bit constant or reloads the second argument from a stack
+slot beyond the signed 12-bit addressing range.
+
+With `--cross`, the script runs both ordinary and optimized emitters on
+x86-64, AArch64 and RV64. It compares all six outputs byte for byte.
+It then links the bytes produced on RV64 into a fresh RV64 executable
+and [tests both paths](../tests/self_rvrun.c) under QEMU. The small
+runtime double supplies the driver's buffer operations. The generated
+function itself needs no runtime calls.
 
 ### Update a vector field in a loop
 

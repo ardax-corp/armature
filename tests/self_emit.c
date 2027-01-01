@@ -1,11 +1,6 @@
 // Exercise Armature's own emitter methods from the archive built for the
 // driver. Model only the runtime calls they require.
-typedef unsigned long word;
-#if defined(__clang__)
-#define METHOD(name) __asm__("armature::Code::" name)
-#else
-#define METHOD(name) __asm__("\"armature::Code::" name "\"")
-#endif
+#include "self_code.h"
 extern word offset(word *, word *) METHOD("offset");
 extern word emit(word *, word *, word) METHOD("emit");
 extern word put_word(word *, word *, word) METHOD("word");
@@ -19,12 +14,7 @@ extern _Bool patch_arm(word *, word *, word, word) METHOD("patch_arm");
 extern word x86_rr(word *, word *, word, word, word, _Bool) METHOD("x86_rr");
 extern word *finish_buffer(word *, word *);
 
-// Code has a three-word header followed by branch_destination, pending,
-// relocations and bytes. The runtime callback receives a field index.
-enum { HEADER_WORDS = 3, BYTES_SLOT = 3, BYTES_WORD = HEADER_WORDS + BYTES_SLOT };
-static word stores, cause, retains;
-static word context[1], original, bytes[64], length, unique, attempts;
-static word stop_at, panics, last, previous;
+static word retains;
 static word copy[64], shares;
 static word *shared = bytes;
 word *coil_native_cow(word *ctx, word *array, word exclusive) {
@@ -38,43 +28,8 @@ word coil_native_rc(word *ctx, word *array, word action) {
     ++retains;
     return 0;
 }
-word coil_native_len(word *array) {
-    if (array != bytes) __builtin_trap();
-    return length;
-}
-word coil_native_cow_field(word *ctx, word *object, word slot) {
-    if (ctx != context || slot != BYTES_SLOT || *ctx) __builtin_trap();
-    ++unique;
-    if (stop_at == 0) *ctx = 1;
-    else object[BYTES_WORD] = (word)bytes;
-    return (word)object;
-}
-word coil_native_array_push(word *ctx, word *array, word value) {
-    if (ctx != context || *ctx || array != bytes || length >= 64) __builtin_trap();
-    if (++attempts == stop_at) *ctx = 1;
-    else bytes[length++] = value;
-    return (word)array;
-}
-word coil_native_store_index(word *ctx, word *array, word index, word value) {
-    if (ctx != context || *ctx || array != bytes || index >= length) __builtin_trap();
-    ++stores;
-    array[index] = value;
-    return value;
-}
-word panic(word *ctx, word reason, word site) {
-    if (ctx != context || ((*ctx != 0) != (reason == 0))) __builtin_trap();
-    if (reason) {
-        cause = reason;
-        *ctx = 2;
-    }
-    ++panics;
-    previous = last;
-    last = site;
-    return 0;
-}
 
 int main(void) {
-    word code[] = {2, 0, 4 << 8, (word)-1, 0, 0, (word)&original};
     stop_at = 99;
     emit(context, code, 0x1ff);
     put_word(context, code, -0x76543211L);

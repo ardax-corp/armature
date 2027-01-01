@@ -210,6 +210,34 @@ test("short conditional displacement boundaries include the negative endpoint") 
     }
 }
 
+test("retargeting a conditional branch replaces only its displacement") {
+    for t in [Native::Aapcs64, Native::Lp64d] {
+        let target = native_machine(t);
+        for c in [
+            new Condition(Binary::LtS, true, 10, 11, false),
+            new Condition(Binary::Ne, true, 12, 0, true),
+        ] {
+            let code = Code::reserve(8);
+            let site = target.branch(code, c, false, false);
+            let original = code.read_word(site);
+            assert!(target.resolve(code, site, site - 4));
+            let backward = code.read_word(site);
+            assert!(backward != original);
+            assert!(!target.resolve(code, site, site + 2));
+            assert!(code.read_word(site) == backward);
+            assert!(target.resolve(code, site, site + 4));
+            let forward = if t == Native::Aapcs64 {
+                32
+            } else {
+                512
+            };
+            assert!(code.read_word(site) == (original | forward));
+            assert!(target.resolve(code, site, site));
+            assert!(code.read_word(site) == original);
+        }
+    }
+}
+
 test("comparison fusion cannot push an otherwise valid block past the frame limit") {
     let w = Width::I64;
     let entry = Block::new([w, w]);

@@ -1212,7 +1212,8 @@ fn resolve(Code code, int site, int dest) -> bool {
     if ((site | dest) & 3) != 0 || d < -1048576 || d >= 1048576 {
         return false;
     }
-    code.replace_word(site, code.read_word(site) | (((d >> 2) & 0x7ffff) << 5));
+    // B.cond and CBZ/CBNZ share the same imm19 field.
+    code.replace_word(site, (code.read_word(site) & 0xff00001f) | (((d >> 2) & 0x7ffff) << 5));
     return true;
 }
 

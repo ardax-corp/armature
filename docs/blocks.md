@@ -959,3 +959,8 @@ directly to the destination. Lowering can invert the condition so the
 next block is reached by fallthrough. It preserves the meaning of the
 true and false argument lists. AArch64 and RV64 retry with longer
 branches when a short displacement cannot reach its destination.
+For a short conditional branch on either target, `Machine.resolve`
+can retarget the same site after layout changes. It replaces the
+displacement while preserving the condition and registers. A misaligned
+or out-of-range destination returns `false` and leaves the instruction
+unchanged.

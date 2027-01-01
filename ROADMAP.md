@@ -537,7 +537,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    adapter that Coil's Rust driver can load without a circular build.
    Cover runtime calls, data, JIT loading, AOT packaging, debug info and
    unwind requirements. Run the existing Coil corpus and benchmarks with
-   an opt-in backend. Verify Armature can compile itself. Switch defaults
+   an opt-in backend. The [partial bootstrap](docs/coil.md#recompile-the-backends-emitters)
+   runs RV64 code produced by Armature's recompiled instruction emitters.
+   Verify Armature can compile the entire driver. Switch defaults
    only after correctness, platform coverage, compilation cost, generated
    memory use and execution performance are measured and accepted. Remove
    Cranelift once the bootstrap and release paths no longer depend on it.

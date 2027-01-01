@@ -1107,7 +1107,8 @@ fn resolve(Code code, int site, int dest) -> bool {
         return false;
     }
     let bits = ((d & 0x1000) << 19) | ((d & 0x7e0) << 20) | ((d & 0x1e) << 7) | ((d & 0x800) >> 4);
-    code.replace_word(site, code.read_word(site) | bits);
+    // Replace all B-immediate fields, including a previous displacement.
+    code.replace_word(site, (code.read_word(site) & 0x01fff07f) | bits);
     return true;
 }
 
