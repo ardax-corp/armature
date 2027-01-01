@@ -219,11 +219,12 @@ for eight workloads. Then consult the [design measurements](design.md),
 and [precision costs](precision.md).
 
 - Investigate loop homes, reuse of freed volatile registers, leaf saved
-  registers, next-use spilling and rematerialization. Include save/restore
-  cost and unwind bytes. Check allocation symbolically after changes.
-- Stop saving registers around a call for values that are only passed to
-  block parameters without a home. About 8% of the saves in the random
-  matrix graphs are of this kind.
+  registers and rematerialization. Include save/restore cost and unwind
+  bytes. Check allocation symbolically after changes.
+- [Split live ranges](design.md#split-live-ranges) where the emitter still
+  keeps the first plan: functions with value markers, straight-line
+  functions that return aggregates in floating registers, and vectors kept
+  as two words.
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.

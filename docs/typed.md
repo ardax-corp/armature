@@ -79,6 +79,9 @@ Both operands of a binary operation must have the same width.
 `Conversion::Truncate` keeps the low 32 bits of I64 or I128.
 `Conversion::SignExtend` and `Conversion::ZeroExtend` widen I32 to I64
 using the sign bit or zeros. Import `Conversion` from `armature::ir`.
+`Conversion::Spill` and `Conversion::Reload` return their input unchanged.
+The allocator inserts them to [move values](design.md#split-live-ranges)
+between registers and the stack.
 The IR defines the low 32 bits of an I32 result. RV64 additionally requires
 sign extension through bit 63 at the ABI boundary. Match the parameter and result
 widths in the calling language.
@@ -1081,6 +1084,13 @@ Built-in targets share a 96 KiB fixed frame budget across spills,
 callee saves and alignment padding. Outgoing arguments and caller saves
 use additional temporary space. To reduce a frame, consume intermediate
 values earlier or pass large buffers by address.
+
+If this plan leaves values on the stack or saves registers around calls,
+Armature also tries [splitting live ranges](design.md#split-live-ranges).
+A value can then move to a slot while nothing needs it and return to a
+register later. The cheaper plan wins. Code compiled with value markers
+keeps the first plan.
+
 Live stack parameters can also occupy spill slots. Run the following to inspect a function with 36 live sums.
 
 ```sh

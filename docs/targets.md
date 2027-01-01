@@ -434,6 +434,11 @@ The built-in targets pass Bool as a canonical I32 and can implement
 `Conversion::BoolToI32` as a register copy. Accept both types in branch
 conditions.
 
+`Conversion::Spill` and `Conversion::Reload` copy a whole register between
+any two homes. Pass them to `stack::relocate(code, machine, dst, src)`. The
+plan for a graph with [split live ranges](design.md#split-live-ranges) may
+start a parameter of block zero in a slot, so the prologue must store it.
+
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.

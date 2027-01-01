@@ -170,6 +170,11 @@ distinct locations, and restoring a saved register may not overwrite either
 half of a call result. Function entry and floating arguments passed in
 integer registers or on the stack are checked too.
 
+If the emitter prefers [split live ranges](design.md#split-live-ranges), both
+checkers examine that plan as well. A [separate comparison](../testing/splits.coil)
+undoes every move and requires the same instructions in the same order, and
+at most one store of each value per block.
+
 Two things are outside its model. Functions that return through a caller's
 buffer are not accepted. Registers used inside one instruction's own
 sequence are left to the execution tests.

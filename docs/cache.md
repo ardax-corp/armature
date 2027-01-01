@@ -125,6 +125,11 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 21 [splits live ranges](design.md#split-live-ranges)
+in functions that keep values on the stack. Upgrading from revision 20
+repopulates both raw and scalar entries on every target. The record format
+stays at 1.
+
 Code generation revision 20 breaks false dependencies in x86-64 scalar
 conversions and square roots and omits unnecessary REX prefixes. Upgrading
 from revision 19 repopulates both raw and scalar entries on every target.
