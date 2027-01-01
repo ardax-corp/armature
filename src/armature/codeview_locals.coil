@@ -78,6 +78,16 @@ fn header(Code out, int tag, int payload, int name_size) -> Result<unit, string>
     return Ok(());
 }
 
+fn finish_name(Code out, int start, Vec<byte> name) {
+    for b in name {
+        out.emit(b as int);
+    }
+    out.emit(0);
+    while ((out.offset() - start) & 3) != 0 {
+        out.emit(0);
+    }
+}
+
 fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let name = to_bytes(variable.name);
     let kind = variable.kind;
@@ -85,7 +95,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let start = out.offset();
     match variable.location {
         Location::Ranges(_) => {
-            raise "CodeView location lists are unsupported";
+            raise "CodeView location lists require an enclosing scope";
         },
         Location::Register(reg) => {
             let id = register(kind, reg)?;
@@ -137,12 +147,108 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
             }
         },
     }
-    for b in name {
-        out.emit(b as int);
+    finish_name(out, start, name);
+    return Ok(());
+}
+
+// The CodeView address range length reserves the top 0x1000 values.
+// Split longer spans without dropping bytes or introducing gaps.
+fn definition(
+    Code out,
+    Vec<(int, int)> sites,
+    int id,
+    Scalar kind,
+    Location loc,
+    int start,
+    int end,
+) -> Result<(), string> {
+    let reg = 0;
+    let offset = 0;
+    let memory = false;
+    match loc {
+        Location::Register(r) => {
+            reg = register(kind, r)?;
+        },
+        Location::Relative(r, displacement) => {
+            if displacement < -2147483648 || displacement > 2147483647 {
+                raise "CodeView register displacement out of range";
+            }
+            memory = true;
+            reg = register(Scalar::U64, r)?;
+            offset = displacement;
+        },
+        default => {
+            raise "CodeView definition ranges require a register or memory location";
+        },
     }
-    out.emit(0);
-    while ((out.offset() - start) & 3) != 0 {
-        out.emit(0);
+    while start < end {
+        let size = end - start;
+        if size > 0xf000 {
+            size = 0xf000;
+        }
+        if memory {
+            half(out, 18);
+            half(out, 0x1145); // S_DEFRANGE_REGISTER_REL
+        } else {
+            half(out, 14);
+            half(out, 0x1141); // S_DEFRANGE_REGISTER
+        }
+        half(out, reg);
+        half(out, 0); // no flags or subfield offset
+        if memory {
+            out.word(offset);
+        }
+        sites.push((out.offset(), id));
+        out.word(start); // SECREL
+        half(out, 0); // SECTION
+        half(out, size);
+        start += size;
     }
     return Ok(());
+}
+
+// Keep the original compact records for single-location lexical locals.
+// Formal parameters need S_LOCAL even when their location never changes.
+fn emit_value(
+    Code out,
+    Vec<(int, int)> sites,
+    int id,
+    Variable variable,
+    int lo,
+    int hi,
+    bool parameter,
+) -> Result<(), string> {
+    if !parameter {
+        match variable.location {
+            Location::Ranges(_) => {},
+            default => {
+                return emit_local(out, variable);
+            },
+        }
+    }
+    let name = to_bytes(variable.name);
+    let start = out.offset();
+    header(out, 0x113e, 6, name.len())?; // S_LOCAL
+    out.word(primitive(variable.kind)?);
+    half(out, if parameter {
+        1
+    } else {
+        0
+    }); // fIsParam
+    finish_name(out, start, name);
+    if let Location::Ranges(ranges) = variable.location {
+        if ranges.len() == 0 {
+            raise "empty CodeView location list";
+        }
+        let previous = lo;
+        for span in ranges {
+            if span.start < previous || span.start >= span.end || span.end > hi {
+                raise "invalid or unordered CodeView location range";
+            }
+            definition(out, sites, id, variable.kind, span.location, span.start, span.end)?;
+            previous = span.end;
+        }
+        return Ok(());
+    }
+    return definition(out, sites, id, variable.kind, variable.location, lo, hi);
 }

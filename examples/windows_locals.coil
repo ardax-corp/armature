@@ -1,11 +1,13 @@
 // Win64 leaf with register, stack and constant locations in CodeView.
-//   subtotal = first + fifth
+//   saved = first; subtotal = saved + fifth
 //   result = subtotal + adjustment
 //   return result
 use armature::Code;
 use armature::coff::Module;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
 use armature::dwarf::Variable;
@@ -23,12 +25,17 @@ fn object() -> Result<Vec<byte>, string> {
         raise "cannot define entry";
     }
 
-    let code = Code::reserve(13);
+    let code = Code::reserve(23);
     code.emit(0x48); // mov rax, rcx
     code.emit(0x89);
     code.emit(0xc8);
-    code.word(0x24440348); // add rax, [rsp + 40]
+    // Spill saved to the first Win64 home slot, then reuse RAX.
+    code.word(0x24448948); // mov [rsp + 8], rax
+    code.emit(8);
+    code.word(0x24448b48); // mov rax, [rsp + 40]
     code.emit(40);
+    code.word(0x24440348); // add rax, [rsp + 8]
+    code.emit(8);
     code.word(0x07e88348); // sub rax, 7
     code.emit(0xc3);
     let id = match m.define("sum_fifth", code.finish()) {
@@ -40,33 +47,42 @@ fn object() -> Result<Vec<byte>, string> {
     let path = "examples/windows_locals.coil";
     let rows: Vec<Line> = [
         new Line(id, 0, path, 2, 6),
-        new Line(id, 8, path, 3, 6),
-        new Line(id, 12, path, 4, 6),
+        new Line(id, 18, path, 3, 6),
+        new Line(id, 22, path, 4, 6),
     ];
     // The shared source API takes DWARF register numbers even for COFF.
     let w = Scalar::I64;
+    let second = new Variable("second", w, Location::Register(1));
+    let parameters: Vec<Parameters> = [new Parameters(id, [second])];
+    let saved = Location::Ranges(
+        [
+            new LocationRange(3, 8, Location::Register(0)),
+            new LocationRange(8, 18, Location::Relative(7, 8)),
+        ],
+    );
     let scopes: Vec<Scope> = [
         new Scope(
             id,
             0,
-            13,
+            23,
             [
                 new Variable("first", w, Location::Register(2)),
                 new Variable("fifth", w, Location::Relative(7, 40)),
+                new Variable("saved", w, saved),
             ],
         ),
         new Scope(
             id,
-            8,
-            12,
+            18,
+            22,
             [
                 new Variable("subtotal", w, Location::Register(0)),
                 new Variable("adjustment", w, Location::Constant(-7)),
             ],
         ),
-        new Scope(id, 12, 13, [new Variable("result", w, Location::Register(0))]),
+        new Scope(id, 22, 23, [new Variable("result", w, Location::Register(0))]),
     ];
-    return m.finish_debug_locals(rows, scopes);
+    return m.finish_debug_parameters(rows, parameters, scopes);
 }
 
 fn main() {

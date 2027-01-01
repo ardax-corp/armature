@@ -5,7 +5,9 @@ use armature::Code;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::enter_scope;
-use armature::codeview_locals::emit_local;
+use armature::dwarf::Parameters;
+use armature::dwarf::validate_values;
+use armature::codeview_locals::emit_value;
 use armature::dwarf::check_row;
 use armature::object::Definition;
 use collections::map::HashMap;
@@ -32,6 +34,7 @@ fn procedure(
     Vec<(int, int)> sites,
     int id,
     Definition f,
+    Option<Parameters> arguments,
     Vec<Scope> scopes,
     int index,
 ) -> Result<int, string> {
@@ -60,9 +63,16 @@ fn procedure(
     }
     out.emit(0);
     pad(out);
-    if index < scopes.len() && scopes[index].id == id {
-        let ends: Vec<int> = Vec::new();
+    if arguments.is_some() || (index < scopes.len() && scopes[index].id == id) {
         let names: HashMap<string, int> = HashMap::new();
+        if let Some(group) = arguments {
+            // Reserve a distinct index so a lexical block can shadow a parameter.
+            validate_values(group.values, names, scopes.len())?;
+            for value in group.values {
+                emit_value(out, sites, id, value, 0, f.body.len(), true)?;
+            }
+        }
+        let ends: Vec<int> = Vec::new();
         let previous = -1;
         while index < scopes.len() && scopes[index].id == id {
             let scope = scopes[index];
@@ -81,7 +91,7 @@ fn procedure(
             half(out, 0); // SECTION
             half(out, 0); // empty block name and padding
             for variable in scope.variables {
-                emit_local(out, variable)?;
+                emit_value(out, sites, id, variable, scope.start, scope.end, false)?;
             }
             index += 1;
         }
@@ -103,6 +113,15 @@ fn encode_locals(
     Vec<Line> rows,
     Vec<Scope> scopes,
 ) -> Result<Symbols, string> {
+    return encode_parameters(functions, rows, [], scopes);
+}
+
+fn encode_parameters(
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Parameters> parameters,
+    Vec<Scope> scopes,
+) -> Result<Symbols, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
@@ -117,13 +136,19 @@ fn encode_locals(
     let last = -1;
     let previous = -1;
     let index = 0;
+    let group = 0;
     while i < rows.len() {
         let id = rows[i].id;
         if id < 0 || id >= functions.len() {
             raise "invalid or unordered code location";
         }
         let f = functions[id];
-        index = procedure(out, sites, id, f, scopes, index)?;
+        let arguments: Option<Parameters> = None;
+        if group < parameters.len() && parameters[group].id == id {
+            arguments = Some(parameters[group]);
+            group += 1;
+        }
+        index = procedure(out, sites, id, f, arguments, scopes, index)?;
         out.word(0xf2); // DEBUG_S_LINES
         let size = out.offset();
         out.word(0);
@@ -175,6 +200,9 @@ fn encode_locals(
             }
         }
         out.replace_word(size, out.offset() - size - 4);
+    }
+    if group != parameters.len() {
+        raise "CodeView parameters must follow source row function order";
     }
     if index != scopes.len() {
         raise "CodeView scopes must follow source row function order";

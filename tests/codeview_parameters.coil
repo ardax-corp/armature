@@ -1,0 +1,89 @@
+use armature::coff::Module;
+use armature::codeview::encode_parameters;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::object::Definition;
+use tests::assert;
+
+test("physical CodeView arguments precede blocks and share the procedure's PC base") {
+    let f = new Definition("f", [], [0x66], [0x90, 0x90, 0xc3]);
+    let rows: Vec<Line> = [new Line(0, 0, "input", 1, 1)];
+    let x = new Variable("x", Scalar::I64, Location::Relative(7, 40));
+    let y = new Variable(
+        "y",
+        Scalar::I32,
+        Location::Ranges(
+            [
+                new LocationRange(0, 1, Location::Register(2)),
+                new LocationRange(2, 3, Location::Register(0)),
+            ],
+        ),
+    );
+    let group = new Parameters(0, [x, y]);
+    let scope = new Scope(0, 1, 2, [x]);
+    let cv = encode_parameters([f], rows, [group], [scope])?;
+    // Procedure, stack argument, two ranges of y, shadowing block and lines.
+    assert!(cv.sites.len() == 6);
+    let (stack, id) = cv.sites[1];
+    let (first, _) = cv.sites[2];
+    let (last, _) = cv.sites[3];
+    let data = cv.bytes;
+    assert!(id == 0 && data[stack] == 0 && data[stack + 6] == 3);
+    assert!(data[first] == 0 && data[first + 6] == 1);
+    assert!(data[last] == 2 && data[last + 6] == 1);
+    for (start, name) in [(stack - 24, 0x78), (first - 20, 0x79)] {
+        assert!(data[start + 2] == 0x3e && data[start + 3] == 0x11);
+        assert!(data[start + 8] == 1 && data[start + 9] == 0);
+        assert!(data[start + 10] as int == name);
+    }
+}
+
+test("COFF validates sparse argument groups and preserves legacy output on omission") {
+    let module = Module::x86_64();
+    for name in ["first", "middle", "last"] {
+        let body: Vec<byte> = [0xc3];
+        let _ = module.define(name, body)?;
+    }
+    let rows: Vec<Line> = [new Line(0, 0, "a", 1, 0), new Line(2, 0, "a", 2, 0)];
+    let empty: Vec<Scope> = [];
+    let none: Vec<Parameters> = [];
+    let plain = module.finish_debug(rows)?;
+    assert!(module.finish_debug_parameters(rows, none, empty)? == plain);
+    let v = new Variable("a", Scalar::F64, Location::Register(17));
+    let first = new Parameters(0, [v]);
+    let last = new Parameters(2, [v]);
+    let parameters: Vec<Parameters> = [last];
+    let valid = module.finish_debug_parameters(rows, parameters, empty)?;
+    let invalid: Vec<Vec<Parameters>> = [
+        [new Parameters(-1, [v])],
+        [new Parameters(1, [v])],
+        [new Parameters(3, [v])],
+        [new Parameters(0, [])],
+        [first, first],
+        [last, first],
+        [new Parameters(0, [v, v])],
+        [new Parameters(0, [new Variable("", Scalar::I64, Location::Register(0))])],
+        [new Parameters(0, [new Variable("n", Scalar::I64, Location::Constant(3))])],
+        [
+            new Parameters(
+                0,
+                [
+                    new Variable(
+                        "n",
+                        Scalar::I64,
+                        Location::Ranges([new LocationRange(0, 2, Location::Register(0))]),
+                    ),
+                ],
+            ),
+        ],
+    ];
+    for bad in invalid {
+        assert!(module.finish_debug_parameters(rows, bad, empty).is_err());
+    }
+    assert!(module.finish_debug_parameters(rows, parameters, empty)? == valid);
+}

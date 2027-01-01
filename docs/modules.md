@@ -783,7 +783,8 @@ or section offset is needed.
 - Use a register, memory location or constant in each interval. The type
   rules for single locations apply to each entry. Never nest lists.
 - ELF, Mach-O and Linux JIT images emit DWARF 4 `.debug_loc` only when
-  used. For Windows CodeView locals, split the scopes at each transition.
+  used. [Windows CodeView](#windows-x64-arguments-and-moving-locals)
+  supports ranges in registers and memory.
 
 The same cross-target check also verifies the list boundaries. GDB
 recovers the value at three stops on Linux x86-64.
@@ -1133,7 +1134,7 @@ A value ID in a graph is insufficient to describe a register or a spill.
 | `Location::Register(reg)` | The value is in the named machine register. |
 | `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
-| `Location::Ranges(entries)` | A DWARF location list with one entry per live interval. |
+| `Location::Ranges(entries)` | One entry per live interval. Windows accepts register and memory entries. |
 
 Use `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
 Floating values require a register or memory location. Use **DWARF register
@@ -1148,8 +1149,8 @@ exists on the selected target and holds the declared value.
 The [ELF and Mach-O example](../examples/debug_locals.coil) describes
 `incoming` and `increment` for the first instruction and `result` at
 the return. Run `scripts/check-debug-locals.sh` on Linux x86-64 with GDB.
-The [Windows example](../examples/windows_locals.coil) shows a fifth
-argument on the stack and nested scopes. Run
+The [Windows example](../examples/windows_locals.coil) shows an argument
+in RDX, a local moving from RAX to the stack and nested scopes. Run
 `scripts/check-windows-locals.sh` to inspect the CodeView records.
 The [JIT API](jit.md#inspect-jit-locals) accepts the same scopes.
 
@@ -1962,8 +1963,46 @@ are stored without checksums. Armature does not read the source files.
 Pass `/debug:full` and `/pdb:app.pdb` to `lld-link` when linking the
 application. Keep the matching PDB with the executable for source
 breakpoints and backtraces. The records cover function names and
-source positions. Add [local variables](#inspect-local-variables) with
-`finish_debug_locals`. Function types and inline scopes remain unsupported. See [the archive example](coil.md#debug-a-windows-archive).
+source positions. See [the archive example](coil.md#debug-a-windows-archive).
+
+### Windows x64 arguments and moving locals
+
+Use `finish_debug_locals(rows, scopes)?` for lexical variables alone.
+To also describe arguments, use the COFF module's
+`finish_debug_parameters(rows, parameters, scopes)?`. Import `Parameters`,
+`Variable`, `Location`, `LocationRange`, `Scope` and `Scalar` from
+`armature::dwarf`. The [Windows example](../examples/windows_locals.coil)
+uses the following machine locations.
+
+```coil
+let second = new Variable("second", Scalar::I64, Location::Register(1));
+let parameters: Vec<Parameters> = [new Parameters(id, [second])];
+let home = Location::Ranges([
+    new LocationRange(3, 8, Location::Register(0)),
+    new LocationRange(8, 18, Location::Relative(7, 8)),
+]);
+let saved = new Variable("saved", Scalar::I64, home);
+let scopes: Vec<Scope> = [new Scope(id, 0, 23, [saved])];
+let bytes = m.finish_debug_parameters(rows, parameters, scopes)?;
+```
+
+Here `id` is the function ID from the module. Supply one nonempty group
+per described function in ascending ID order. Each needs a source row.
+List known arguments in declaration order with unique names. A parameter
+appears at procedure scope with the CodeView parameter flag. A nested
+block may shadow it.
+
+Use [function-relative byte ranges](#track-a-moving-value) for values
+that move or become unavailable. The example saves RAX into the first
+Win64 home slot at `[RSP + 8]`. The debugger can find `saved` from byte
+3 through byte 17. Armature splits long intervals into records of at
+most 61,440 bytes. The linker relocates each range when building the PDB.
+
+Parameters and range entries accept registers and register-relative
+memory. Integer and Boolean constants are supported as single-location
+lexical locals. Function types and inline scopes remain unsupported.
+Run `scripts/check-windows-locals.sh` with `llvm-readobj`, `lld-link`
+and `llvm-pdbutil` to check both the object and linked PDB.
 
 ### Windows x64 stack walking
 

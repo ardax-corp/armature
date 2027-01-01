@@ -448,7 +448,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    including scalar fallback. Debug results expose
    [stack slot locations](docs/modules.md#locate-a-stack-variable)
    after final spill placement and register saves.
-   Extend inline records to CodeView.
+   [Windows CodeView](docs/modules.md#windows-x64-arguments-and-moving-locals)
+   records physical arguments and follows locals and arguments between
+   registers and memory. Extend inline records to CodeView.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets, including [relocated stubs](docs/modules.md#unwind-through-hand-written-code).
    JIT plans cover import tail jumps with a single frame record.

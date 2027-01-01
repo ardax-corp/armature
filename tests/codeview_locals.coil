@@ -1,4 +1,10 @@
 use armature::Code;
+use armature::codeview::Symbols;
+use armature::codeview::encode_locals;
+use armature::dwarf::Line;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Scope;
+use armature::object::Definition;
 use armature::codeview_locals::emit_local;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
@@ -103,4 +109,83 @@ test("CodeView rejects DWARF table references before writing a local") {
     let item = new Variable("ptr", Scalar::Type(0), Location::Register(0));
     assert!(emit_local(out, item).is_err());
     assert!(out.offset() == 0);
+}
+
+fn ranged(int end, Scalar kind, Vec<LocationRange> ranges) -> Result<Symbols, string> {
+    let first = new Definition("f", [], [0x66], [0xc3]);
+    let body: Vec<byte> = Vec::with_capacity(end + 1);
+    for _ in 0..end {
+        body.push(0x90);
+    }
+    body.push(0xc3);
+    let second = new Definition("g", [], [0x67], body);
+    let rows: Vec<Line> = [new Line(1, 0, "g.coil", 1, 1)];
+    let local = new Variable("x", kind, Location::Ranges(ranges));
+    return encode_locals([first, second], rows, [new Scope(1, 4, end, [local])]);
+}
+
+test("CodeView follows a local from XMM8 to a spill with a gap and function-relative fixups") {
+    let cv = ranged(
+        20,
+        Scalar::F64,
+        [
+            new LocationRange(4, 9, Location::Register(25)),
+            new LocationRange(12, 20, Location::Relative(6, -32)),
+        ],
+    )?;
+    // Procedure, block, two definition ranges, line table.
+    assert!(cv.sites.len() == 5);
+    let bytes = cv.bytes;
+    let (block, id) = cv.sites[1];
+    assert!(id == 1 && read(bytes, block, 4) == 4);
+    let local = block + 8;
+    assert!(read(bytes, local, 4) == 0x113e000a); // S_LOCAL
+    assert!(read(bytes, local + 4, 4) == 0x41 && read(bytes, local + 8, 4) == 0x780000);
+    let reg = local + 12;
+    assert!(read(bytes, reg, 4) == 0x1141000e); // S_DEFRANGE_REGISTER
+    assert!(read(bytes, reg + 4, 4) == 252);
+    assert!(cv.sites[2] == (reg + 8, 1));
+    assert!(read(bytes, reg + 8, 4) == 4 && read(bytes, reg + 12, 4) == 5 << 16);
+    let spill = reg + 16;
+    assert!(read(bytes, spill, 4) == 0x11450012); // S_DEFRANGE_REGISTER_REL
+    assert!(read(bytes, spill + 4, 4) == 334 && read(bytes, spill + 8, 4) == 0xffffffe0);
+    assert!(cv.sites[3] == (spill + 12, 1));
+    assert!(read(bytes, spill + 12, 4) == 12 && read(bytes, spill + 16, 4) == 8 << 16);
+    assert!(read(bytes, spill + 20, 4) == 0x00060002); // S_END
+}
+
+test("CodeView splits long live intervals at the maximum definition range length") {
+    let reg = Location::Register(2);
+    let exact = ranged(0xf009, Scalar::I32, [new LocationRange(9, 0xf009, reg)])?;
+    assert!(exact.sites.len() == 4);
+    let cv = ranged(0xf010, Scalar::I32, [new LocationRange(9, 0xf010, reg)])?;
+    assert!(cv.sites.len() == 5);
+    let (start, id) = cv.sites[2];
+    assert!(id == 1 && cv.sites[3] == (start + 16, 1));
+    assert!(read(cv.bytes, start - 4, 4) == 18 && read(cv.bytes, start + 12, 4) == 18);
+    assert!(read(cv.bytes, start, 4) == 9 && read(cv.bytes, start + 6, 2) == 0xf000);
+    assert!(read(cv.bytes, start + 16, 4) == 0xf009 && read(cv.bytes, start + 22, 2) == 7);
+}
+
+test("CodeView rejects invalid live intervals and unrepresentable locations") {
+    let reg = Location::Register(2);
+    let live = new LocationRange(8, 12, reg);
+    let invalid: Vec<Vec<LocationRange>> = [
+        [],
+        [new LocationRange(3, 8, reg)],
+        [new LocationRange(12, 21, reg)],
+        [new LocationRange(8, 8, reg)],
+        [new LocationRange(10, 8, reg)],
+        [live, new LocationRange(11, 14, reg)],
+        [live, new LocationRange(4, 8, reg)],
+        [new LocationRange(8, 12, Location::Register(17))],
+        [new LocationRange(8, 12, Location::Relative(17, 0))],
+        [new LocationRange(8, 12, Location::Relative(6, 2147483648))],
+        [new LocationRange(8, 12, Location::Relative(6, -2147483649))],
+        [new LocationRange(8, 12, Location::Ranges([live]))],
+        [new LocationRange(8, 12, Location::Constant(0))],
+    ];
+    for ranges in invalid {
+        assert!(ranged(20, Scalar::I64, ranges).is_err());
+    }
 }
