@@ -1,3 +1,7 @@
+use armature::wasm_binary::append;
+use armature::wasm_binary::blob;
+use armature::wasm_binary::section;
+use armature::wasm_object::relocatable;
 use collections::set::HashSet;
 use armature::wasm_runtime::adapter;
 use armature::wasm_runtime::start_body;
@@ -42,22 +46,6 @@ use armature::wide::has_wide;
 use armature::wide::expand_flat;
 use collections::map::HashMap;
 use string::to_bytes;
-
-fn append(Code out, Vec<byte> bytes) {
-    for b in bytes {
-        out.emit(b as int);
-    }
-}
-
-fn blob(Code out, Vec<byte> bytes) {
-    uleb(out, bytes.len());
-    append(out, bytes);
-}
-
-fn section(Code out, int id, Code payload) {
-    out.emit(id);
-    blob(out, payload.finish());
-}
 
 fn signature(Vec<Width> params, Width result) -> Result<Vec<byte>, Error> {
     let c = Code::reserve(4 + params.len());
@@ -105,6 +93,7 @@ class Module {
     trace: Option<Layout>,
     wasi: bool,
     threads: bool,
+    object: bool,
 }
 
 impl Module {
@@ -129,6 +118,7 @@ impl Module {
             trace,
             wasi,
             threads,
+            arch == "wasm32-object",
         );
     }
 
@@ -357,6 +347,7 @@ impl Module {
             for call in body.calls {
                 let (_, fixup) = call;
                 match fixup {
+                    Fixup::Global(_) => {},
                     Fixup::Location(_) => {},
                     Fixup::Cleanup(target) => {
                         if !self.bodies.contains(target) && !indices.contains(target) {
@@ -423,6 +414,27 @@ impl Module {
                 raise Error::Unsupported("wasi_thread_start requires (i32, i32) -> void");
             }
             let _ = types.insert(name, signature(params, proto.result)?);
+        }
+        // Check before adding the base or rounding to a page. A zeroed
+        // item can request virtual space up to the signed integer limit.
+        if self.storage.size > 0xffffffff {
+            raise Error::Unsupported("static storage exceeds wasm32 memory");
+        }
+        if self.object {
+            if self.trace.is_some() {
+                raise Error::Unsupported("source maps require a linked Wasm module");
+            }
+            return relocatable(
+                imports,
+                self.names,
+                types,
+                self.bodies,
+                self.storage,
+                indirect.finish(),
+                sites,
+                table,
+                stack,
+            );
         }
         // Zeroed storage consumes address space but no bytes in the file.
         let initialized = 0;
@@ -636,6 +648,7 @@ impl Module {
                 }
                 match fixup {
                     Fixup::Cleanup(target) => uleb(linked, required(indices.get(target))?),
+                    Fixup::Global(_) => {},
                     Fixup::Location(key) => extra.push((linked.offset() - body.entry, key)),
                     Fixup::Direct(target) => {
                         if self.trace.is_some() {

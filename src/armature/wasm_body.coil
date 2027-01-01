@@ -31,6 +31,7 @@ use armature::wasm_ops::unsigned;
 
 enum Fixup {
     Location(int),
+    Global(int),
     Direct(string),
     Cleanup(string),
     Address(string),
@@ -192,7 +193,7 @@ fn variadic(
             8
         };
         offset = (offset + align - 1) & -align;
-        stack_pointer(c);
+        stack_pointer(c, body);
         get(c, base + args[i]);
         c.emit(
             match w {
@@ -214,7 +215,7 @@ fn variadic(
     if offset == 0 {
         constant(c, Width::I32, 0);
     } else {
-        stack_pointer(c);
+        stack_pointer(c, body);
     }
     if pointer < 0 {
         c.emit(0x10);
@@ -409,18 +410,21 @@ fn slot_size(Node node) -> Result<int, Error> {
     return Ok((size + 15) & -16);
 }
 
-fn stack_pointer(Code c) {
+fn stack_pointer(Code c, Body body) {
     c.emit(0x23);
+    body.calls.push((c.offset(), Fixup::Global(0)));
     c.emit(0);
 }
 
-fn adjust_stack(Code c, int frame, bool enter) {
+fn adjust_stack(Code c, Body body, bool enter) {
+    let frame = body.frame;
     if frame == 0 {
         return;
     }
     if enter {
-        stack_pointer(c);
+        stack_pointer(c, body);
         c.emit(0x23);
+        body.calls.push((c.offset(), Fixup::Global(1)));
         c.emit(1); // per-instance stack floor
         c.emit(0x6b);
         constant(c, Width::I32, frame);
@@ -430,7 +434,7 @@ fn adjust_stack(Code c, int frame, bool enter) {
         c.emit(0x00);
         c.emit(0x0b);
     }
-    stack_pointer(c);
+    stack_pointer(c, body);
     constant(c, Width::I32, frame);
     c.emit(if enter {
         0x6b
@@ -438,6 +442,7 @@ fn adjust_stack(Code c, int frame, bool enter) {
         0x6a
     });
     c.emit(0x24);
+    body.calls.push((c.offset(), Fixup::Global(0)));
     c.emit(0);
 }
 
@@ -553,7 +558,7 @@ fn encode(
         c.emit(0x7b);
     }
     body.entry = c.offset();
-    adjust_stack(c, body.frame, true);
+    adjust_stack(c, body, true);
     for i in 0..params.len() {
         if params[i] == Width::Bool {
             get(c, i);
@@ -604,7 +609,7 @@ fn encode(
                 }
             }
             if size > 0 {
-                stack_pointer(c);
+                stack_pointer(c, body);
                 constant(c, Width::I32, offset);
                 c.emit(0x6a);
                 c.emit(0xad);
@@ -621,7 +626,7 @@ fn encode(
                 c.emit(0x0c);
                 c.emit(1); // skip the handler
                 c.emit(0x0b);
-                adjust_stack(c, body.frame, false);
+                adjust_stack(c, body, false);
                 for j in first..site {
                     get(c, base + actions[j].owner);
                     c.emit(0x10);
@@ -634,7 +639,7 @@ fn encode(
         }
         match block.exit {
             Exit::Return(v) => {
-                adjust_stack(c, body.frame, false);
+                adjust_stack(c, body, false);
                 if g.result != Width::Void {
                     get(c, base + v);
                     if upper[base + v] >= 0 {

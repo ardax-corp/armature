@@ -69,9 +69,13 @@ test("data, imported functions and definitions have a common symbol namespace") 
 }
 
 test("wasm32 rejects oversized storage before materializing any zeroed bytes") {
-    let m = Module::new();
-    let _ = m.zeroed("huge", 0x100000000, 16)?;
-    assert!(m.finish().is_err());
+    for target in ["wasm32", "wasm32-wasip1-threads", "wasm32-object"] {
+        for size in [0x100000000, 0x7fffffffffffffff] {
+            let m = Module::with_target(None, target);
+            let _ = m.zeroed("huge", size, 16)?;
+            assert!(m.finish().is_err());
+        }
+    }
 }
 
 test("wide parameters retain their logical type for named calls") {

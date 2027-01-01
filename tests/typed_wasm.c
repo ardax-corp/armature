@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define PAIR ARM_PAIR(ARM_I64, ARM_I64)
 #define COMPACT ARM_PAIR(ARM_I32, ARM_F32)
@@ -59,10 +60,21 @@ int main(int argc, char **argv) {
         ARM_CALL, 1, 1, 4, ARM_CALL, 2, 1, 2, ARM_RETURN, 5,
     };
     wide[3] |= ARM_FEATURE_I128;
-    coil_handle h = argc == 3
-        ? armature_compile_typed_v1("wasm32", "divide,accept,drop_ref", wide,
-                                     sizeof(wide) / sizeof(*wide), flags | 2)
-        : armature_compile_typed_v1("wasm32", names, group, count, flags);
+    coil_handle h;
+    if (argc == 2) {
+        h = armature_compile_typed_v1("wasm32", names, group, count, flags);
+    } else if (!strcmp(argv[2], "object")) {
+        int64_t increment[] = {
+            ARM_SCALAR_HEADER(1), ARM_I32, 1, ARM_I32,
+            1, 2, ARM_CONST, ARM_I32, 1, ARM_ADD, 0, 1, ARM_RETURN, 2,
+        };
+        h = armature_compile_typed_v1("wasm32-object", "increment", increment,
+                                      sizeof(increment) / sizeof(*increment), flags);
+    } else {
+        assert(!strcmp(argv[2], "wide"));
+        h = armature_compile_typed_v1("wasm32", "divide,accept,drop_ref", wide,
+                                      sizeof(wide) / sizeof(*wide), flags | 2);
+    }
     assert(h);
     int64_t n = armature_size_v1(h);
     if (n <= 0) {

@@ -3,6 +3,7 @@ use text::{Searchable, Text};
 
 fn is_wasm(string arch) -> bool {
     return arch == "wasm32" ||
+           arch == "wasm32-object" ||
            arch == "wasm32-unknown-unknown" ||
            arch == "wasm32-wasip1" ||
            arch == "wasm32-wasip1-threads";

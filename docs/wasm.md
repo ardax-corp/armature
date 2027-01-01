@@ -161,6 +161,32 @@ a trap offset from a Node stack trace.
   trap or an exception through an unprotected frame, as either can
   leave the stack pointer below its starting position.
 
+## Relocatable objects
+
+Use `open_object("wasm32-object", false)` or pass `"wasm32-object"`
+to the typed C entry point for WebAssembly linking metadata version 2.
+This output needs a linker. Direct calls and data references remain
+symbolic. The linker assigns the final table slots and addresses and
+supplies `__stack_pointer` and `__stack_low` for addressable frames.
+Data addresses exported by the linker are i32 globals. Armature code
+zero-extends them to I64. Pair and wide calls still use the Armature
+signatures above, so a C caller may need a wrapper.
+
+Run `scripts/check-wasm-object.sh` after building the library to link
+two independently compiled objects and execute the result. Set `WASM_LD`
+to a specific `wasm-ld` executable if needed. For example, to link
+the test objects after running that script
+
+```sh
+wasm-ld --no-entry --export-all --export-table --growable-table \
+  target/increment.wasm.o target/fixture.wasm.o -o target/linked.wasm
+node tests/wasm.mjs --linked <target/linked.wasm
+```
+
+Source maps currently require final module offsets. The object writer
+rejects debug output. Unlike standalone modules, zeroed object segments
+occupy space in the object file.
+
 ## Static data
 
 Use `open_object("wasm32", false)` to combine typed code with `data`,
@@ -196,7 +222,7 @@ scalar instructions. A module with packed instructions requires a SIMD
 engine. Use explicit buffers for vector parameters and results.
 
 The target still excludes native artifacts, arbitrary C record ABIs,
-unwind metadata and relocatable objects. Very large functions can hit
+native unwind metadata and object source maps. Very large functions can hit
 engine limits on locals or block nesting. The native `TargetSpec` and
 the suspended archive adapter retain their existing platform choices.
 The frontend remains responsible for supplying typed input, runtime

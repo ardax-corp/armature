@@ -1,3 +1,4 @@
+use env::args;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -145,7 +146,15 @@ fn build(ObjectWriter writer) -> Result<Vec<byte>, Error> {
 }
 
 fn main() {
-    let m = open_object("wasm32", false)?;
+    let argv = args().unwrap_or(Vec::new());
+    let m = open_object(
+        if argv.len() == 2 {
+            argv[1]
+        } else {
+            "wasm32"
+        },
+        false,
+    )?;
     match build(m) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {

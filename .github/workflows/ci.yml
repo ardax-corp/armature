@@ -195,6 +195,7 @@ jobs:
         with:
           node-version: 24
       - run: scripts/check-typed-wasm.sh
+      - run: scripts/check-wasm-object.sh
       - run: scripts/check-client.sh --cross
       - run: scripts/check-typed.sh --cross
       - run: scripts/check-closed-text.sh

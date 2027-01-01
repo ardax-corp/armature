@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const module = new WebAssembly.Module(readFileSync(0));
-assert.deepEqual(WebAssembly.Module.imports(module), [
+const linked = process.argv[2] === "--linked";
+assert.deepEqual(WebAssembly.Module.imports(module), linked ? [] : [
     { module: "env", name: "increment", kind: "function" },
 ]);
 const { exports: f } = new WebAssembly.Instance(module, { env: { increment: x => x + 1 } });
@@ -10,7 +11,9 @@ assert.equal(f.call(20), 41);
 assert.equal(f.invoke(f.pointer(), 21), 42);
 const callback = f.__indirect_function_table.grow(1, f.double);
 assert.equal(f.invoke(BigInt(callback), 6), 12);
-for (const ptr of [0n, 1n, f.pointer() + 0x100000000n]) {
+// wasm-ld can assign slot one to double. Grow a wrong-signature slot explicitly.
+const wrong = linked ? BigInt(f.__indirect_function_table.grow(1, f.outer)) : 1n;
+for (const ptr of [0n, wrong, f.pointer() + 0x100000000n]) {
     assert.throws(() => f.invoke(ptr, 1), WebAssembly.RuntimeError);
 }
 assert.equal(f.long(151), 1);
@@ -45,10 +48,10 @@ for (const x of values) {
     }
 }
 const view = new DataView(f.memory.buffer);
-assert.equal(f.getLinks(), f.links.value);
-assert.equal(f.bytes.value % 64n, 0n);
+assert.equal(f.getLinks(), BigInt(f.links.value));
+assert.equal(BigInt(f.bytes.value) % 64n, 0n);
 assert.equal(view.getUint8(Number(f.bytes.value) + 2), 17);
-assert.equal(view.getBigUint64(Number(f.links.value), true), f.bytes.value + 2n);
+assert.equal(view.getBigUint64(Number(f.links.value), true), BigInt(f.bytes.value) + 2n);
 assert.equal(f.invoke(view.getBigUint64(Number(f.links.value) + 8, true), 7), 14);
 assert.equal(view.getBigUint64(Number(f.pool.value) + 69992, true), 0n);
 assert.deepEqual(f.pair(42n, -1.5), [42n, -1.5]);
