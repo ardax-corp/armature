@@ -1,0 +1,94 @@
+// CodeView names are UTF-8, terminated by NUL and padded with LF_PADn.
+use armature::Code;
+use armature::codeview_locals::emit_numeric;
+use armature::codeview_locals::half;
+use armature::codeview_locals::numeric_leaf;
+use armature::codeview_locals::primitive;
+use armature::dwarf::Enumerator;
+use armature::dwarf::Scalar;
+use armature::dwarf_layout::enum_bytes;
+use armature::dwarf_layout::validate_enumerators;
+use collections::map::HashMap;
+
+fn name_record(Code out, string name) {
+    for i in 0..name.len() {
+        out.emit(name[i] as int);
+    }
+    out.emit(0);
+    let pad = (4 - (out.offset() & 3)) & 3;
+    while pad > 0 {
+        out.emit(0xf0 + pad);
+        pad -= 1;
+    }
+}
+
+// Emit the tail first so each LF_INDEX refers to an earlier record.
+// Return the index of LF_ENUM, immediately following the field lists.
+fn enumeration(
+    Code out,
+    int first,
+    string name,
+    Scalar base,
+    Vec<Enumerator> items,
+) -> Result<int, string> {
+    let _ = enum_bytes(base)?;
+    if items.len() > 65535 {
+        raise "too many CodeView enumerators";
+    }
+    let seen: HashMap<string, int> = HashMap::new();
+    validate_enumerators(name, base, items, seen, 0)?;
+    let length = (17 + name.len() + 3) & -4;
+    if length > 0xff00 {
+        raise "CodeView enum name too long";
+    }
+    if out.offset() == 0 {
+        out.word(4);
+    }
+    let index = first;
+    let end = items.len();
+    while end > 0 {
+        let start = end;
+        let size = if index == first {
+            4
+        } else {
+            12
+        };
+        while start > 0 {
+            let item = items[start - 1];
+            let (_, bytes) = numeric_leaf(base, item.value)?;
+            let next = (size + 7 + bytes + item.name.len() + 3) & -4;
+            if next > 0xff00 {
+                break;
+            }
+            size = next;
+            start -= 1;
+        }
+        if start == end {
+            raise "CodeView enumerator name too long";
+        }
+        half(out, size - 2);
+        half(out, 0x1203); // LF_FIELDLIST
+        for i in start..end {
+            let item = items[i];
+            half(out, 0x1502); // LF_ENUMERATE
+            half(out, 3); // public
+            let (leaf, bytes) = numeric_leaf(base, item.value)?;
+            emit_numeric(out, item.value, leaf, bytes);
+            name_record(out, item.name);
+        }
+        if index > first {
+            out.word(0x1404); // LF_INDEX and reserved halfword
+            out.word(index - 1);
+        }
+        index += 1;
+        end = start;
+    }
+    half(out, length - 2);
+    half(out, 0x1507); // LF_ENUM
+    half(out, items.len());
+    half(out, 0);
+    out.word(primitive(base)?);
+    out.word(index - 1);
+    name_record(out, name);
+    return Ok(index);
+}

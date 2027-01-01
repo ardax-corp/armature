@@ -111,6 +111,50 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     return compact(out, variable, primitive(variable.kind)?);
 }
 
+fn numeric_leaf(Scalar kind, int value) -> Result<(int, int), string> {
+    // A numeric leaf below LF_NUMERIC carries the value itself.
+    // Larger values and negatives include a signed or unsigned
+    // leaf tag followed by the full bit pattern.
+    let (leaf, size) = match kind {
+        Scalar::I8 => (0x8000, 1), // LF_CHAR
+        Scalar::I16 => (0x8001, 2), // LF_SHORT
+        Scalar::U16 => (0x8002, 2), // LF_USHORT
+        Scalar::I32 => (0x8003, 4),
+        Scalar::U32 => (0x8004, 4),
+        Scalar::I64 => (0x8009, 8),
+        Scalar::U64 => (0x800a, 8),
+        Scalar::Bool => (0, 0),
+        Scalar::U8 => (0, 0),
+        default => {
+            raise "unsupported CodeView constant";
+        },
+    };
+    let bytes = if value >= 0 && value < 0x8000 {
+        0
+    } else {
+        size
+    };
+    return Ok((leaf, bytes));
+}
+
+fn emit_numeric(Code out, int value, int leaf, int bytes) {
+    if bytes == 0 {
+        half(out, value);
+    } else {
+        half(out, leaf);
+        if bytes == 1 {
+            out.emit(value);
+        } else if bytes == 2 {
+            half(out, value);
+        } else {
+            out.word(value);
+            if bytes == 8 {
+                out.word(value >> 32);
+            }
+        }
+    }
+}
+
 fn compact(Code out, Variable variable, int type_id) -> Result<unit, string> {
     let name = to_bytes(variable.name);
     let kind = variable.kind;
@@ -139,45 +183,10 @@ fn compact(Code out, Variable variable, int type_id) -> Result<unit, string> {
             half(out, id);
         },
         Location::Constant(value) => {
-            // A numeric leaf below LF_NUMERIC carries the value itself.
-            // Larger values and negatives include a signed or unsigned
-            // leaf tag followed by the full bit pattern.
-            let (leaf, size) = match kind {
-                Scalar::I8 => (0x8000, 1), // LF_CHAR
-                Scalar::I16 => (0x8001, 2), // LF_SHORT
-                Scalar::U16 => (0x8002, 2), // LF_USHORT
-                Scalar::I32 => (0x8003, 4),
-                Scalar::U32 => (0x8004, 4),
-                Scalar::I64 => (0x8009, 8),
-                Scalar::U64 => (0x800a, 8),
-                Scalar::Bool => (0, 0),
-                Scalar::U8 => (0, 0),
-                default => {
-                    raise "unsupported CodeView constant";
-                },
-            };
-            let bytes = if value >= 0 && value < 0x8000 {
-                0
-            } else {
-                size
-            };
+            let (leaf, bytes) = numeric_leaf(kind, value)?;
             header(out, 0x1107, 6 + bytes, name.len())?; // S_CONSTANT
             out.word(type_id);
-            if bytes == 0 {
-                half(out, value);
-            } else {
-                half(out, leaf);
-                if bytes == 1 {
-                    out.emit(value);
-                } else if bytes == 2 {
-                    half(out, value);
-                } else {
-                    out.word(value);
-                    if bytes == 8 {
-                        out.word(value >> 32);
-                    }
-                }
-            }
+            emit_numeric(out, value, leaf, bytes);
         },
     }
     finish_name(out, start, name);

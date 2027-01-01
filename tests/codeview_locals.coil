@@ -3,6 +3,7 @@ use armature::codeview::Signature;
 use armature::codeview::Symbols;
 use armature::codeview::encode_info;
 use armature::dwarf::DebugInfo;
+use armature::dwarf::Enumerator;
 use armature::dwarf::Parameters;
 use armature::dwarf::Type;
 use armature::codeview::encode_locals;
@@ -395,5 +396,65 @@ test("CodeView keeps fixed array parameters and lexical locals in contiguous mem
         info.scopes = [];
         info.parameters = [new Parameters(0, [variable])];
         assert!(encode_info([f], info, [sig]).is_err());
+    }
+}
+
+test("CodeView preserves an enum type on parameters, register locals and signed constants") {
+    let f = new Definition("f", [], [0x66], [0x90, 0xc3]);
+    let info = DebugInfo::new([new Line(0, 0, "f.coil", 1, 1)]);
+    info.types = [Type::Enumeration("Status", Scalar::I8, [new Enumerator("Failed", -128)])];
+    let kind = Scalar::Type(0);
+    let sig = new Signature(0, [kind], Some(kind), false);
+    let arg = new Variable("a", kind, Location::Register(2));
+    info.parameters = [new Parameters(0, [arg])];
+    let result = new Variable("r", kind, Location::Register(0));
+    let failed = new Variable("k", kind, Location::Constant(-128));
+    info.scopes = [new Scope(0, 1, 2, [result, failed])];
+    let output = encode_info([f], info, [sig])?;
+    let data = output.bytes;
+    let (start, _) = output.sites[1];
+    let index = read(data, start - 16, 4);
+    assert!(index >= 0x1000 && read(data, start - 12, 2) == 1);
+    assert!(read(data, start - 6, 2) == 0x1141 && read(data, start - 4, 2) == 2); // CL
+    let (block, _) = output.sites[2];
+    let reg = block + 8;
+    assert!(read(data, reg, 4) == 0x1106000a && read(data, reg + 4, 4) == index);
+    assert!(read(data, reg + 8, 2) == 1); // AL
+    let constant = reg + 12;
+    assert!(read(data, constant + 2, 2) == 0x1107 && read(data, constant + 4, 4) == index);
+    assert!(read(data, constant + 8, 3) == 0x808000); // LF_CHAR, -128
+
+    for bad in [Location::Constant(-129), Location::Constant(128), Location::Register(17)] {
+        info.scopes = [new Scope(0, 1, 2, [new Variable("x", kind, bad)])];
+        assert!(encode_info([f], info, [sig]).is_err());
+    }
+}
+
+test("CodeView enum constants keep unsigned bounds and the full U64 bit pattern") {
+    let f = new Definition("f", [], [0x66], [0xc3]);
+    let info = DebugInfo::new([new Line(0, 0, "f.coil", 1, 1)]);
+    let kind = Scalar::Type(0);
+    for (base, value, leaf, width) in [
+        (Scalar::U16, 65535, 0x8002, 2),
+        (Scalar::U32, 0xffffffff, 0x8004, 4),
+        (Scalar::U64, -1, 0x800a, 8),
+    ] {
+        info.types = [Type::Enumeration("Mask", base, [new Enumerator("All", value)])];
+        let local = new Variable("x", kind, Location::Constant(value));
+        info.scopes = [new Scope(0, 0, 1, [local])];
+        let output = encode_info([f], info, [])?;
+        let (block, _) = output.sites[1];
+        let at = block + 8;
+        assert!(read(output.bytes, at + 2, 2) == 0x1107 && read(output.bytes, at + 4, 4) >= 0x1000);
+        assert!(
+            read(output.bytes, at + 8, 2) == leaf && read(output.bytes, at + 10, width) == value,
+        );
+        if width < 8 {
+            for bad in [-1, value + 1] {
+                let invalid = new Variable("x", kind, Location::Constant(bad));
+                info.scopes = [new Scope(0, 0, 1, [invalid])];
+                assert!(encode_info([f], info, []).is_err());
+            }
+        }
     }
 }

@@ -4,6 +4,7 @@ use armature::codeview::encode_functions;
 use armature::codeview::encode_info;
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
+use armature::dwarf::Enumerator;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
 use armature::dwarf::Lane;
@@ -456,5 +457,41 @@ test("CodeView inline fixed array arguments can move between memory locations on
             info.inline_parameters = [new Parameters(0, [new Variable("v", kind, bad)])];
             assert!(encode_functions(functions(), info, [], [sig]).is_err());
         }
+    }
+}
+
+test("CodeView inline enum arguments keep their type from a narrow register to a spill") {
+    let info = nested();
+    info.types = [Type::Enumeration("Color", Scalar::U16, [new Enumerator("White", 65535)])];
+    let kind = Scalar::Type(0);
+    let sig = new Signature(0, [kind], None, false);
+    let first = new LocationRange(2, 4, Location::Register(9));
+    let last = new LocationRange(5, 7, Location::Relative(7, 40));
+    let arg = new Variable("x", kind, Location::Ranges([first, last]));
+    info.inline_parameters = [new Parameters(0, [arg])];
+    let output = encode_functions(functions(), info, [], [sig])?;
+    let types = output.types;
+    let inlinee = record(types, inline_ids(output)[0], 0x1601)?;
+    let proc = record(types, read(types, inlinee + 8, 4), 0x1008)?;
+    let list = record(types, read(types, proc + 12, 4), 0x1201)?;
+    let index = read(types, list + 8, 4);
+    let enumeration = record(types, index, 0x1507)?;
+    assert!(read(types, enumeration + 8, 4) == 0x73); // unsigned short
+    let data = output.bytes;
+    let (reg, _) = output.sites[1];
+    let (mem, _) = output.sites[2];
+    assert!(read(data, reg - 16, 4) == index && read(data, reg - 12, 2) == 1);
+    assert!(read(data, reg - 6, 2) == 0x1141 && read(data, reg - 4, 2) == 353); // R9W
+    assert!(read(data, reg, 4) == 2 && read(data, reg + 6, 2) == 2);
+    assert!(read(data, mem - 10, 2) == 0x1145 && read(data, mem - 8, 4) == 335); // RSP
+    assert!(read(data, mem - 4, 4) == 40 && read(data, mem, 4) == 5);
+    assert!(read(data, mem + 6, 2) == 2);
+
+    let primitive = new Signature(0, [Scalar::U16], None, false);
+    assert!(encode_functions(functions(), info, [], [primitive]).is_err());
+    for bad in [Location::Register(17), Location::Constant(65536)] {
+        let spans = Location::Ranges([first, new LocationRange(5, 7, bad)]);
+        info.inline_parameters = [new Parameters(0, [new Variable("x", kind, spans)])];
+        assert!(encode_functions(functions(), info, [], [sig]).is_err());
     }
 }

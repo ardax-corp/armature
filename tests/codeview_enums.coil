@@ -1,0 +1,189 @@
+use armature::codeview::Signature;
+use armature::codeview_types::Types;
+use armature::dwarf::Enumerator;
+use armature::dwarf::Lane;
+use armature::dwarf::Scalar;
+use armature::dwarf::Type;
+use string::to_bytes;
+use tests::assert;
+use text::Text;
+
+fn read(Vec<byte> data, int at, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn record(Vec<byte> data, int id, int leaf) -> Result<int, string> {
+    assert!(id >= 0x1000 && read(data, 0, 4) == 4);
+    let at = 4;
+    for _ in 0x1000..id {
+        at += read(data, at, 2) + 2;
+    }
+    assert!(at % 4 == 0 && read(data, at + 2, 2) == leaf);
+    return Ok(at);
+}
+
+// Decode numeric leaves independently of the writer's choice of width.
+fn member(Vec<byte> data, int start, Enumerator item, Scalar base) -> Result<int, string> {
+    assert!(read(data, start, 2) == 0x1502); // LF_ENUMERATE
+    let leaf = read(data, start + 4, 2);
+    let value = leaf;
+    let at = start + 6;
+    if leaf >= 0x8000 {
+        let (width, signed) = match leaf {
+            0x8000 => (1, true),
+            0x8001 => (2, true),
+            0x8002 => (2, false),
+            0x8003 => (4, true),
+            0x8004 => (4, false),
+            0x8009 => (8, true),
+            0x800a => (8, false),
+            default => {
+                raise "invalid enumerator numeric leaf";
+            },
+        };
+        value = read(data, at, width);
+        if signed {
+            let shift = 64 - 8 * width;
+            value = (value << shift) >> shift;
+        }
+        if item.value < 0 {
+            assert!(signed == (base != Scalar::U64));
+        }
+        at += width;
+    }
+    assert!(value == item.value);
+    for b in to_bytes(item.name) {
+        assert!(data[at] == b);
+        at += 1;
+    }
+    assert!(data[at] == 0);
+    at += 1;
+    while at % 4 != 0 {
+        assert!((data[at] as int) == 0xf4 - at % 4);
+        at += 1;
+    }
+    return Ok(at);
+}
+
+test("CodeView enum results, arguments and arrays share a named type at every integer width") {
+    let max = 0x7fffffffffffffff;
+    for (base, primitive, bytes, low, high) in [
+        (Scalar::I8, 0x68, 1, -128, 127),
+        (Scalar::U8, 0x69, 1, 0, 255),
+        (Scalar::I16, 0x72, 2, -32768, 32767),
+        (Scalar::U16, 0x73, 2, 0, 65535),
+        (Scalar::I32, 0x74, 4, -2147483648, 2147483647),
+        (Scalar::U32, 0x75, 4, 0, 0xffffffff),
+        (Scalar::I64, 0x76, 8, -max - 1, max),
+        (Scalar::U64, 0x77, 8, 0, -1),
+    ] {
+        let items: Vec<Enumerator> = [
+            new Enumerator("Low", low),
+            new Enumerator("High", high),
+            new Enumerator("同値", high),
+        ];
+        let kind = Scalar::Type(1);
+        let types = Types::new();
+        types.declare([Type::Array(kind, 3), Type::Enumeration("Mode", base, items)])?;
+        let sig = new Signature(0, [kind, Scalar::Type(0)], Some(kind), false);
+        let proc = types.add(sig, None)?;
+        let data = types.finish();
+        let procedure = record(data, proc, 0x1008)?;
+        let id = read(data, procedure + 4, 4);
+        let args = record(data, read(data, procedure + 12, 4), 0x1201)?;
+        assert!(read(data, args + 8, 4) == id);
+        let array = record(data, read(data, args + 12, 4), 0x1503)?;
+        assert!(read(data, array + 4, 4) == id && read(data, array + 12, 2) == 3 * bytes);
+        let at = record(data, id, 0x1507)?; // LF_ENUM
+        assert!(read(data, at + 4, 2) == 3 && read(data, at + 8, 4) == primitive);
+        assert!(read(data, at + 16, 5) == 0x65646f4d); // Mode, NUL
+        let fields = read(data, at + 12, 4);
+        assert!(fields < id);
+        let list = record(data, fields, 0x1203)?;
+        let next = list + 4;
+        for item in items {
+            next = member(data, next, item, base)?;
+        }
+        assert!(next == list + read(data, list, 2) + 2);
+        if bytes < 8 {
+            for bad in [low - 1, high + 1] {
+                let invalid = Type::Enumeration("Mode", base, [new Enumerator("Bad", bad)]);
+                assert!(Types::new().declare([invalid]).is_err());
+            }
+        }
+    }
+}
+
+test("CodeView rejects invalid enum names, empty lists and repeated member names") {
+    let ready = new Enumerator("Ready", 1);
+    let long = "x".repeat(65536);
+    for bad in [
+        Type::Enumeration("", Scalar::I8, [ready]),
+        Type::Enumeration("Bad\0Name", Scalar::I8, [ready]),
+        Type::Enumeration(long, Scalar::I8, [ready]),
+        Type::Enumeration("Mode", Scalar::I8, []),
+        Type::Enumeration("Mode", Scalar::I8, [new Enumerator("", 0)]),
+        Type::Enumeration("Mode", Scalar::I8, [new Enumerator("Bad\0Name", 0)]),
+        Type::Enumeration("Mode", Scalar::I8, [new Enumerator(long, 0)]),
+        Type::Enumeration("Mode", Scalar::I8, [ready, new Enumerator("Ready", 2)]),
+    ] {
+        assert!(Types::new().declare([bad]).is_err());
+    }
+    let a = Type::Enumeration("Mode", Scalar::I8, [ready]);
+    let b = Type::Enumeration("State", Scalar::I8, [ready]);
+    let types = Types::new();
+    types.declare([a, b])?;
+    assert!(types.resolve(Scalar::Type(0))? != types.resolve(Scalar::Type(1))?);
+}
+
+test("CodeView enums require primitive integer storage up to 64 bits") {
+    for base in [
+        Scalar::Bool,
+        Scalar::F32,
+        Scalar::F64,
+        Scalar::I128,
+        Scalar::U128,
+        Scalar::Vector(Lane::U8),
+        Scalar::Type(0),
+        Scalar::Type(1),
+    ] {
+        let bad = Type::Enumeration("Mode", base, [new Enumerator("Zero", 0)]);
+        assert!(Types::new().declare([bad, Type::Pointer(Scalar::I8)]).is_err());
+    }
+}
+
+test("CodeView chains long enum field lists without reordering their members") {
+    // Each name fits individually, but two members exceed the record limit.
+    let items: Vec<Enumerator> = [
+        new Enumerator("x".repeat(33000), -1),
+        new Enumerator("y".repeat(33000), 0),
+        new Enumerator("z".repeat(33000), 1),
+    ];
+    let types = Types::new();
+    types.declare([Type::Enumeration("大型", Scalar::I8, items), Type::Pointer(Scalar::Type(0))])?;
+    let id = types.resolve(Scalar::Type(0))?;
+    let pointer = types.resolve(Scalar::Type(1))?;
+    let data = types.finish();
+    assert!(read(data, record(data, pointer, 0x1002)? + 4, 4) == id);
+    let at = record(data, id, 0x1507)?;
+    assert!(read(data, at + 4, 2) == 3);
+    assert!(read(data, at + 16, 7) == 0x8b9ee5a7a4e5); // 大型, NUL
+    let fields = read(data, at + 12, 4);
+    for i in 0..items.len() {
+        let list = record(data, fields, 0x1203)?;
+        let end = list + read(data, list, 2) + 2;
+        let next = member(data, list + 4, items[i], Scalar::I8)?;
+        if i == items.len() - 1 {
+            assert!(next == end);
+        } else {
+            assert!(next + 8 == end && read(data, next, 4) == 0x1404); // LF_INDEX
+            let tail = read(data, next + 4, 4);
+            assert!(tail < fields);
+            fields = tail;
+        }
+    }
+}

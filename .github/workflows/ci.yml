@@ -90,6 +90,7 @@ jobs:
           scripts/check-inspect-calls.sh --cross
           scripts/check-windows-debug.sh
           scripts/check-windows-callbacks.sh
+          scripts/check-windows-enums.sh
       - uses: actions/upload-artifact@v4
         with:
           name: win64-debug

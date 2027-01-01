@@ -289,9 +289,32 @@ fn integer_fits(Scalar kind, int value) -> bool {
     };
 }
 
+fn validate_enumerators(
+    string name,
+    Scalar base,
+    Vec<Enumerator> items,
+    HashMap<string, int> names,
+    int i,
+) -> Result<(), string> {
+    if name == "" || name.contains("\0") || items.len() == 0 {
+        raise "invalid enumeration name or empty enumerator list";
+    }
+    for item in items {
+        let key = item.name;
+        if key == "" || key.contains("\0") || names.get_or(key, -1) == i {
+            raise "invalid or duplicate enumerator name";
+        }
+        let _ = names.insert(key, i);
+        if !integer_fits(base, item.value) {
+            raise "out-of-range enumerator value";
+        }
+    }
+    return Ok(());
+}
+
 fn enum_bytes(Scalar kind) -> Result<int, string> {
     if kind == Scalar::Bool || !integer_fits(kind, 0) {
-        raise "invalid DWARF enumeration base type";
+        raise "invalid enumeration base type";
     }
     return scalar_bytes(kind);
 }
@@ -391,19 +414,7 @@ fn validate(Vec<Type> types) -> Result<(), string> {
                 next.push(child);
             },
             Type::Enumeration(name, base, items) => {
-                if name == "" || name.contains("\0") || items.len() == 0 {
-                    raise "invalid DWARF enumeration name or empty enumerator list";
-                }
-                for item in items {
-                    let key = item.name;
-                    if key == "" || key.contains("\0") || names.get_or(key, -1) == i {
-                        raise "invalid or duplicate DWARF enumerator name";
-                    }
-                    let _ = names.insert(key, i);
-                    if !integer_fits(base, item.value) {
-                        raise "out-of-range DWARF enumerator value";
-                    }
-                }
+                validate_enumerators(name, base, items, names, i)?;
                 next.push(-1);
             },
             Type::Union(name, size, fields) => {

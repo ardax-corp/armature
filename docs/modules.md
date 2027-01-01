@@ -948,7 +948,8 @@ rejects out-of-range constants, including in DWARF location lists.
 ## Inspect integer enums
 
 Use `Type::Enumeration(name, base, items)` in `DebugInfo.types` to give
-names to integer values in ELF, Mach-O and Linux JIT debug information.
+names to integer values in ELF, Mach-O, [Windows x64 CodeView](#windows-x64-integer-enums)
+and Linux JIT debug information.
 Each `Enumerator` pairs a source name with its integer value. Import
 `Enumerator`, `Scalar` and `Type` from `armature::dwarf`.
 
@@ -2334,8 +2335,8 @@ a final `types` byte vector. Use `[]` for an untyped object.
 
 ### Windows x64 data and function pointers
 
-Set `DebugInfo.types` to a table of `Type::Pointer`, `Type::Array` and
-`Type::FunctionPointer` entries from `armature::dwarf`. Reference them
+Set `DebugInfo.types` to a table of `Type::Pointer`, `Type::Array`,
+`Type::Enumeration` and `Type::FunctionPointer` entries from `armature::dwarf`. Reference them
 by zero-based index with `Scalar::Type(i)`. The same table applies to
 locals, parameters, return types and inline frames. Use
 `finish_typed_debug_info` to include a physical function signature
@@ -2401,6 +2402,42 @@ Run `scripts/check-windows-callbacks.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil`. The test follows each `LF_POINTER` to the referenced
 type in the COFF object and again in the linked PDB. Equal pointer and
 procedure types share records even when their source indices differ.
+
+### Windows x64 integer enums
+
+Use the [shared enum declaration](#inspect-integer-enums) for a function
+signature, parameter, local, array element or pointer target. The
+[Windows enum example](../examples/windows_enums.coil) describes a
+function that returns its argument unchanged.
+
+```coil excerpt
+let entries = [
+    new Enumerator("Reverse", -7),
+    new Enumerator("Neutral", 0),
+    new Enumerator("Forward", 1),
+    new Enumerator("Ahead", 1),
+];
+info.types = [Type::Enumeration("Direction", Scalar::I16, entries)];
+let direction = Scalar::Type(0);
+let signature = new Signature(id, [direction], Some(direction), false);
+let input = new Variable("input", direction, Location::Register(2));
+info.parameters = [new Parameters(id, [input])];
+```
+
+Use the same register numbers as for the underlying integer. With
+`I16`, register 2 selects CX and register 0 selects AX. Both symbols
+retain the `Direction` type. An enum can also live in memory or move
+between registers and memory across ranges. For a constant local use
+`Location::Constant(-7)`. The value must fit the underlying type.
+
+CodeView stores the enumerator count in 16 bits, allowing up to 65,535
+names. Armature splits long lists across linked field records while
+preserving declaration order. Each individual name and its associated
+data must fit a CodeView record of at most `0xff00` bytes.
+
+Run `scripts/check-windows-enums.sh` to inspect both the COFF object
+and linked PDB with LLVM. It checks the alias names, signed constant,
+signature and register widths.
 
 ### Windows x64 inline frames
 

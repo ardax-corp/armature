@@ -1,0 +1,57 @@
+// Win64 leaf with an enum parameter and return type.
+//   reverse = Direction.Reverse
+//   result = input
+//   return result
+use armature::Code;
+use armature::coff::Module;
+use armature::codeview::Signature;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Enumerator;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use io::stdout;
+use io::sync::write_all;
+
+fn object() -> Result<Vec<byte>, string> {
+    let m = Module::x86_64();
+    let code = Code::reserve(3);
+    code.emit(0x89);
+    code.emit(0xc8); // mov eax, ecx
+    code.emit(0xc3); // ret
+    let id = match m.define("keep_direction", code.finish()) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot define direction function";
+        },
+    };
+    let path = "examples/windows_enums.coil";
+    let info = DebugInfo::new([new Line(id, 0, path, 3, 5), new Line(id, 2, path, 4, 5)]);
+    // Both names for 1 remain visible in the debugger.
+    let entries: Vec<Enumerator> = [
+        new Enumerator("Reverse", -7),
+        new Enumerator("Neutral", 0),
+        new Enumerator("Forward", 1),
+        new Enumerator("Ahead", 1),
+    ];
+    info.types = [Type::Enumeration("Direction", Scalar::I16, entries)];
+    let direction = Scalar::Type(0);
+    let signature = new Signature(id, [direction], Some(direction), false);
+    // The enum's storage type selects CX and AX from the register numbers.
+    let input = new Variable("input", direction, Location::Register(2));
+    info.parameters = [new Parameters(id, [input])];
+    let reverse = new Variable("reverse", direction, Location::Constant(-7));
+    let result = new Variable("result", direction, Location::Register(0));
+    info.scopes = [new Scope(id, 0, 3, [reverse]), new Scope(id, 2, 3, [result])];
+    return m.finish_typed_debug_info(info, [signature]);
+}
+
+fn main() {
+    if write_all(stdout(), object()?).is_err() {
+        raise "cannot write Windows enum object";
+    }
+}

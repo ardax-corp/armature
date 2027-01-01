@@ -1,5 +1,8 @@
 // CodeView C13 TPI records for Windows x64 procedures.
 use armature::Code;
+use armature::codeview_enums::enumeration;
+use armature::dwarf_layout::integer_fits;
+use armature::dwarf_layout::tag_storage;
 use armature::codeview_locals::primitive;
 use armature::codeview_locals::half;
 use armature::dwarf::Scalar;
@@ -45,7 +48,8 @@ shared class Types {
     data: Code,
     lists: HashMap<string, int>,
     procedures: HashMap<int, int>,
-    inlinees: int,
+    extra_records: int,
+    declarations: Vec<Type>,
     vectors: HashMap<int, int>,
     arrays: HashMap<string, int>,
     array_bytes: Vec<int>,
@@ -60,6 +64,7 @@ impl Types {
             HashMap::new(),
             HashMap::new(),
             0,
+            Vec::new(),
             HashMap::new(),
             HashMap::new(),
             Vec::new(),
@@ -69,8 +74,8 @@ impl Types {
     }
 
     fn next_index() -> int {
-        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees + self.arrays.len() +
-               self.pointers.len() + self.vectors.len();
+        return 0x1000 + self.lists.len() + self.procedures.len() + self.extra_records +
+               self.arrays.len() + self.pointers.len() + self.vectors.len();
     }
 
     // Keep the common SIMD case allocation-free on lookup. A fixed
@@ -166,6 +171,7 @@ impl Types {
     // parent at its next argument while emitting a forward dependency.
     // Zero means unseen, -1 active, and a positive index means emitted.
     pub fn declare(Vec<Type> types) -> Result<(), string> {
+        self.declarations = types;
         self.indices = Vec::with_capacity(types.len());
         self.array_bytes = Vec::with_capacity(types.len());
         for _ in 0..types.len() {
@@ -185,6 +191,7 @@ impl Types {
                 let dependency = -1;
                 let cursor = start;
                 match item {
+                    Type::Enumeration(_, _, _) => {},
                     Type::Pointer(inner) => {
                         if start == 0 {
                             dependency = self.dependency(inner)?;
@@ -222,10 +229,17 @@ impl Types {
                     continue;
                 }
                 let index = match item {
+                    Type::Enumeration(name, base, items) => {
+                        let first = self.next_index();
+                        let last = enumeration(self.data, first, name, base, items)?;
+                        self.extra_records += last - first + 1;
+                        last
+                    },
                     Type::Pointer(inner) => self.pointer(self.resolve(inner)?),
                     Type::Array(inner, count) => {
                         let element = self.resolve(inner)?;
-                        let width = match inner {
+                        let storage = tag_storage(inner, types);
+                        let width = match storage {
                             Scalar::Type(child) => {
                                 let bytes = self.array_bytes[child];
                                 if bytes == 0 {
@@ -234,7 +248,7 @@ impl Types {
                                     bytes
                                 }
                             },
-                            default => scalar_bytes(inner)?,
+                            default => scalar_bytes(storage)?,
                         };
                         let bytes = match array_size(width, count) {
                             Ok(n) => n,
@@ -286,6 +300,21 @@ impl Types {
         return primitive(kind);
     }
 
+    // Preserve the nominal type index in the symbol. Only register
+    // selection and constant representation use the underlying integer.
+    pub fn storage_value(Variable value) -> Result<Variable, string> {
+        let kind = tag_storage(value.kind, self.declarations);
+        if kind == value.kind {
+            return Ok(value);
+        }
+        if let Location::Constant(n) = value.location {
+            if !integer_fits(kind, n) {
+                raise "out-of-range CodeView enum constant";
+            }
+        }
+        return Ok(new Variable(value.name, kind, value.location));
+    }
+
     // Source arrays and SIMD vectors may share a TPI record, but only
     // the latter have register and split-word location conventions.
     pub fn resolve_value(Variable value) -> Result<int, string> {
@@ -325,7 +354,7 @@ impl Types {
             self.data.word(4);
         }
         let index = self.next_index();
-        self.inlinees += 1;
+        self.extra_records += 1;
         half(self.data, length - 2);
         half(self.data, 0x1601); // LF_FUNC_ID
         self.data.word(0); // no parent scope
