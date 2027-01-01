@@ -3487,12 +3487,55 @@ the class is eligible. A host handling both trees and classes must
 dispatch kind 2 to `arm_region_enum`. The reference-count hook must
 recognize the immortal count. Check the panic word before using a result.
 
-The importer accepts a single block returning a fresh instance with up
-to 16 scalar fields. It verifies the allocation result against the
-archive's placement table. Missing, duplicate or unrelated IDs reject
-the import. Use `--defer` to enable region import even when this particular
-constructor needs no cleanup slots. For borrowed reference parameters,
-use an ordinary constructor with [host-managed cleanup](#release-counted-fields-in-a-region).
+The importer accepts a single block returning the last of one or more
+fresh instances, each with up to 16 fields. It verifies all allocation
+results against the archive's placement table. Missing, duplicate or
+unrelated IDs reject the import. Use `--defer` to enable region import
+even when this particular constructor needs no cleanup slots. For
+borrowed reference parameters, use an ordinary constructor with
+[host-managed cleanup](#release-counted-fields-in-a-region).
+
+#### Build nested class instances
+
+The [nested example](../adapters/fixtures/region_nested.coil) constructs
+two children and a parent. The parent's first and last fields refer to
+the same child. Both children are allocated inside the constructor, so
+select just the region constructor and its reader.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/region_nested.coil -o target/nested.ccoil
+scripts/archive-object.sh target/nested.ccoil 'hold_local$region,held_value' \
+    x86_64 target/nested.o --coil-unwind product_bail --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+target/armature-emit x86_64 --region-runtime >target/arena.o
+scripts/run-linux-fixture.sh x86_64 target/check-nested tests/region_nested.c \
+    target/nested.o target/arena.o
+```
+
+All three objects fit in 216 bytes. Reserve stable storage for the
+entire graph. The [host](../tests/region_nested.c) supplies
+`coil_native_region_alloc`, `coil_native_rc` and `product_bail`.
+Every successful allocation must return an immortal region object.
+If a class needs a destructor or the buffer fills, signal allocation
+failure and return zero. Falling back to a counted object here would
+leave its local owner without a cleanup slot on subsequent failure.
+
+Each allocation must be followed by its retain and ordered field
+initializers. A reference can name an earlier, fully initialized object.
+Copying a reference acquires another owner. Moving consumes the original
+owner. A copied local can also be released explicitly. The importer
+rejects forward references, reuse after a move or release, and leftover
+local owners other than the returned root.
+
+Check the context before reading the result. If allocation fails, the
+earlier objects remain complete and the failed allocation does not
+advance the cursor. The [three-level example](../tests/region_deep.c)
+exercises this by stopping just before the outer allocation. Its middle
+instance already holds five references to one child. The host can
+[drain the completed objects](#release-counted-fields-in-a-region)
+even with the panic word set. When every object is immortal, simply
+rewinding the buffer after all uses end is also sufficient.
 
 ### Use heap-backed tuples
 

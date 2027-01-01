@@ -296,6 +296,7 @@ enum CopyMode {
 
 enum FieldMode {
     Normal,
+    Region,
     Builder,
     TwoBuilders,
     Element,
@@ -5218,6 +5219,80 @@ impl Reader {
         return Ok((dst, children.len(), guarded));
     }
 
+    // A region clone can construct a whole object graph in one block.
+    // Owners are published only after initialization, so all reference
+    // edges point to earlier objects. A failed allocation leaves a prefix
+    // of complete, immortal objects for the host to drain.
+    fn region_objects(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Trace trace,
+        int remaining,
+    ) -> Result<int, string> {
+        // 0 is an available scalar, -1 a reserved or consumed ID,
+        // 1 a fresh owner and 2 an owner copied into at least one field.
+        let defs: HashMap<int, int> = HashMap::new();
+        for id in entry.inputs {
+            let _ = defs.insert(id, 0);
+        }
+        for id in block.outputs {
+            let _ = defs.insert(id, 0);
+        }
+        let objects: Vec<int> = Vec::new();
+        let children: Vec<int> = Vec::new();
+        let tag = 16;
+        while remaining > 0 {
+            if tag == 16 {
+                // Peek past the destination, allocation kind and type ID.
+                let start = self.at;
+                let _ = self.take(9)?;
+                let fields = self.word()?;
+                self.at = start;
+                if fields > 16 || fields + 2 > remaining {
+                    raise "invalid MIR region initializer count";
+                }
+                let dst = self.runtime_object(
+                    entry,
+                    block,
+                    handler,
+                    context,
+                    trace,
+                    fields + 2,
+                    FieldMode::Region,
+                    children,
+                    defs,
+                )?;
+                let _ = defs.insert(dst, 1);
+                objects.push(dst);
+                remaining -= fields + 2;
+            } else if tag == 53 {
+                let _ = self.local_def(defs, Width::Bool)?;
+                let value = self.word()?;
+                self.expect(0)?;
+                if defs.get_or(value, -1) != 2 {
+                    raise "invalid MIR region owner release";
+                }
+                let _ = defs.insert(value, -1);
+                self.runtime_count(block, handler, context, value, 1);
+                remaining -= 1;
+            } else {
+                raise "expected MIR region allocation or release";
+            }
+            if remaining > 0 {
+                tag = self.octet()?;
+            }
+        }
+        let root = objects[objects.len() - 1];
+        for id in objects {
+            if id != root && defs.get_or(id, -1) != -1 {
+                raise "unconsumed MIR region owner";
+            }
+        }
+        return Ok(root);
+    }
+
     // Format 35 instance constructors finish with Alloc, one retain and
     // an ordered store per slot. Only accept that complete suffix. No
     // fallible operations remain after the new owner has been acquired.
@@ -5240,15 +5315,18 @@ impl Reader {
             default => -1,
         };
         let unit_result = -1;
-        for id in entry.inputs {
-            let _ = defs.insert(id, 0);
-        }
-        for id in block.outputs {
-            let _ = defs.insert(id, 0);
+        let region = mode == FieldMode::Region;
+        if !region {
+            for id in entry.inputs {
+                let _ = defs.insert(id, 0);
+            }
+            for id in block.outputs {
+                let _ = defs.insert(id, 0);
+            }
         }
         let dst = self.heap_def(defs)?;
         let allocation = self.octet()?;
-        if allocation == 2 && !wrap_builder && children.len() == 0 {
+        if allocation == 2 && !region && !wrap_builder && children.len() == 0 {
             return self.runtime_enum(
                 entry,
                 block,
@@ -5278,7 +5356,7 @@ impl Reader {
             raise "expected single MIR builder reference field";
         }
         let child = 0;
-        if self.regions.active && (mode != FieldMode::Normal || children.len() > 0 || count > 16) {
+        if self.regions.active && !region {
             raise "unsupported MIR region instance layout";
         }
         if children.len() > 0 && count > 16 {
@@ -5351,7 +5429,17 @@ impl Reader {
                 let _ = self.temporary(block, Node::StoreAt(base, start + 8 * i, value));
                 continue;
             }
-            if children.len() > 0 && (tag == 13 || tag == 62) {
+            if region && (tag == 13 || tag == 62) {
+                if layout != 2 || defs.get_or(value, -1) < 1 {
+                    raise "invalid MIR region reference field";
+                }
+                if tag == 13 {
+                    self.runtime_count(block, handler, context, value, 0);
+                    let _ = defs.insert(value, 2);
+                } else {
+                    let _ = defs.insert(value, -1);
+                }
+            } else if children.len() > 0 && (tag == 13 || tag == 62) {
                 if child >= children.len() ||
                    value != children[child] ||
                    layout != 2 ||
@@ -5366,9 +5454,6 @@ impl Reader {
                     unit_result = result;
                 }
             } else if tag == 13 && !dual_builder {
-                if self.regions.active {
-                    raise "region instance needs scalar fields";
-                }
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
                     raise "invalid MIR object reference layout";
@@ -7925,25 +8010,32 @@ impl Reader {
                     if pending < 0 &&
                        self.at + 4 < self.data.len() &&
                        self.data[self.at + 4] as int != 0 {
-                        // Only the normal, single-block class suffix can
-                        // initialize a region object without child homes.
                         if self.regions.active && self.data[self.at + 4] as int == 3 {
                             if !single_region {
                                 raise "expected single-block MIR region instance";
                             }
                             region_instance = true;
+                            retained = self.region_objects(
+                                entry,
+                                block,
+                                handler,
+                                context,
+                                trace,
+                                count - i,
+                            )?;
+                        } else {
+                            retained = self.runtime_object(
+                                entry,
+                                block,
+                                handler,
+                                context,
+                                trace,
+                                count - i,
+                                FieldMode::Normal,
+                                Vec::new(),
+                                HashMap::new(),
+                            )?;
                         }
-                        retained = self.runtime_object(
-                            entry,
-                            block,
-                            handler,
-                            context,
-                            trace,
-                            count - i,
-                            FieldMode::Normal,
-                            Vec::new(),
-                            HashMap::new(),
-                        )?;
                         // This suffix initializes fresh storage or returns a
                         // frozen variant. It ends in a return and cannot
                         // invalidate a borrow of an existing input.

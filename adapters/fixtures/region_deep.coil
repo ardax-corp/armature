@@ -1,0 +1,40 @@
+use io::sync::println;
+
+shared class Seed {
+    pub value: int,
+}
+
+shared class Middle {
+    pub a: Seed,
+    pub b: Seed,
+    pub c: Seed,
+    pub d: Seed,
+    pub e: Seed,
+}
+
+shared class Outer {
+    pub m: Middle,
+}
+
+#[inline(never)]
+fn build(int n) -> Outer {
+    let a = new Seed(n);
+    let b = new Middle(a, a, a, a, a);
+    return new Outer(b);
+}
+
+#[inline(never)]
+fn visit(Outer r) -> int {
+    return r.m.e.value;
+}
+
+fn main() {
+    let n = 0;
+    for i in 0..10 {
+        #[memory(Arena)]
+        region {
+            n = n + visit(build(i));
+        }
+    }
+    let _ = println(n.show());
+}

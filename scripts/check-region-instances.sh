@@ -27,6 +27,7 @@ check_instances() {
         "$selection" "$work/$fixture.cnmir")
     [[ $names == "$selection" ]]
     if [[ $fixture == point ]]; then python3 -B testing/region_point.py "$emitter" "$work"; fi
+    if [[ $fixture == nested ]]; then python3 -B testing/region_nested.py "$emitter" "$work"; fi
     for arch in "${targets[@]}"; do
         for mode in normal optimized; do
             flags=()
@@ -46,3 +47,5 @@ check_instances() {
 check_instances construct instances sample,pair,record,optional_x
 check_instances region_point point 'point$region,point_value' --defer queue_cleanup
 check_instances region_held held hold,held_value
+check_instances region_nested nested 'hold_local$region,held_value' --defer queue_cleanup
+check_instances region_deep deep 'build$region,visit' --defer queue_cleanup
