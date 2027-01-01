@@ -215,7 +215,9 @@ The linked C fixture selects RV64IMFD with LP64D explicitly. F and D
 allow the compiler to use the double-float calling convention. These
 tests run in Unicorn and cannot assume optional extensions
 such as Zba. Inspect the linked ISA attributes with
-`readelf -A target/riscv64-linked`.
+`readelf -A target/riscv64-linked`. The
+[instruction check](differential.md#representable-limits) fails if an object
+contains an instruction outside the extensions it declares.
 
 Run `scripts/test.sh --cross` then `scripts/check-link.sh`. The suite
 checks ELF metadata, executes integer and memory examples, compares

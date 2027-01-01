@@ -1,0 +1,153 @@
+// Write objects whose relocation counts, addends and function counts sit on
+// either side of a format limit. object_limits.py links and reads them back.
+use armature::Artifact;
+use armature::RelocKind;
+use armature::Relocation;
+use armature::data::Pointer;
+use armature::dwarf::Line;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::Isa;
+use armature::targets::ObjectWriter;
+use armature::targets::TargetSpec;
+use conv::parse_int;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn zeros(int count) -> Vec<byte> {
+    let bytes: Vec<byte> = Vec::with_capacity(count);
+    for _ in 0..count {
+        bytes.push(0);
+    }
+    return bytes;
+}
+
+fn returning(Node node) -> Function {
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(node);
+    return f;
+}
+
+// Read-only, writable, zero-filled and function symbols, local and external.
+fn symbols(ObjectWriter m) -> Result<Vec<string>, Error> {
+    let _ = m.data("first_constant", zeros(3), 1, false)?;
+    let _ = m.data("constant", zeros(5), 8, false)?;
+    let _ = m.data("first_writable", zeros(1), 1, true)?;
+    let _ = m.data("writable", zeros(4), 4, true)?;
+    let _ = m.zeroed("first_zero", 1, 1)?;
+    let _ = m.zeroed("zero", 64, 32)?;
+    let _ = m.code.function("first_function", returning(Node::Const(Width::I64, 1)))?;
+    let _ = m.code.function("function", returning(Node::Const(Width::I64, 2)))?;
+    let names: Vec<string> = ["constant", "writable", "zero", "function", "outside"];
+    return Ok(names);
+}
+
+fn pointers(ObjectWriter m) -> Result<unit, Error> {
+    let names = symbols(m)?;
+    let fields: Vec<Pointer> = Vec::new();
+    for name in names {
+        for addend in [
+            0, 1, -1, 127, -128, 0x7fffffff, 0x80000000, -0x80000000, -0x80000001, 0xffffffff,
+            0x100000000, 0x7ffffffff000, -0x7ffffffff000,
+        ] {
+            fields.push(new Pointer(fields.len() * 8, name, addend));
+        }
+    }
+    let _ = m.data_with_pointers("links", zeros(fields.len() * 8), 8, fields)?;
+    // Keep every kind of symbol reachable from code as well.
+    for name in names {
+        let _ = m.code.function("get_" + name, returning(Node::Address(name)))?;
+    }
+    return Ok(());
+}
+
+// The same number of calls and pointer fields, alternating local and external.
+fn sites(ObjectWriter m, Isa isa, int count) -> Result<unit, Error> {
+    let _ = symbols(m)?;
+    let bytes: Vec<byte> = Vec::new();
+    let calls: Vec<Relocation> = Vec::with_capacity(count);
+    let fields: Vec<Pointer> = Vec::with_capacity(count);
+    for i in 0..count {
+        let name = if i % 2 == 0 {
+            "function"
+        } else {
+            "outside"
+        };
+        let (kind, addend) = match isa {
+            Isa::X86_64 => (RelocKind::X86Call32, -4),
+            Isa::Aarch64 => (RelocKind::ArmCall26, 0),
+            Isa::Riscv64 => (RelocKind::RvCallPair, 0),
+        };
+        let code: Vec<byte> = match isa {
+            Isa::X86_64 => [0xe8, 0, 0, 0, 0],
+            Isa::Aarch64 => [0, 0, 0, 0x94],
+            Isa::Riscv64 => [0x97, 0, 0, 0, 0xe7, 0x80, 0, 0],
+        };
+        let prefix = if isa == Isa::X86_64 {
+            1
+        } else {
+            0
+        };
+        calls.push(new Relocation(bytes.len() + prefix, kind, name, addend));
+        for b in code {
+            bytes.push(b);
+        }
+        fields.push(new Pointer(i * 8, name, i));
+    }
+    let _ = m.define_artifact("calls", new Artifact(bytes, calls))?;
+    let _ = m.data_with_pointers("links", zeros(count * 8), 8, fields)?;
+    return Ok(());
+}
+
+fn functions(ObjectWriter m, int count) -> Result<unit, Error> {
+    for i in 0..count {
+        let _ = m.code.function("f" + i.show(), returning(Node::Const(Width::I64, i)))?;
+    }
+    return Ok(());
+}
+
+fn emit(ObjectWriter m, Isa isa, string mode, int count) -> Result<Vec<byte>, Error> {
+    if mode == "pointers" {
+        pointers(m)?;
+    } else if mode == "sites" {
+        sites(m, isa, count)?;
+    } else {
+        functions(m, count)?;
+    }
+    return m.code.finish();
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 4 {
+        raise "expected target, mode and count";
+    }
+    let spec = TargetSpec::parse(argv[1])?;
+    let count = parse_int(argv[3])?;
+    let m = spec.open_object(argv[2] == "functions")?;
+    let bytes = match emit(m, spec.isa(), argv[2], count) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            raise "emission failed";
+        },
+    };
+    if argv[2] == "lines" {
+        // One row per function gives each its own line program.
+        let rows: Vec<Line> = Vec::with_capacity(count);
+        for i in 0..count {
+            rows.push(new Line(i, 0, "limits.coil", i + 1, 1));
+        }
+        bytes = match m.code.lines {
+            Some(writer) => (writer.finish_debug)(rows)?,
+            None => {
+                raise "target has no line writer";
+            },
+        };
+    }
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

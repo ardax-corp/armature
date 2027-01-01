@@ -154,6 +154,9 @@ jobs:
       - run: scripts/check-vector-abi.sh --cross
       - run: scripts/check-rvv.sh
       - run: scripts/check-encodings.sh
+      - run: scripts/check-branch-limits.sh
+      - run: scripts/check-frame-limits.sh --cross
+      - run: scripts/check-object-limits.sh
       - run: scripts/differential.sh --seed 0 --count 48
       - run: scripts/check-matrix.sh --seed 0 --count 200
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
