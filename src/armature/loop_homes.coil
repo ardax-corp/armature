@@ -180,8 +180,8 @@ fn align_region(
 
 // Saving across calls renames selected volatile registers everywhere,
 // including in call-free blocks. Reuse those vacated names for whole GP
-// spill slots in loop blocks. The caller excludes entry and call blocks,
-// so neither ABI imports nor call save masks can change. One slot always
+// spill slots in acyclic blocks and natural loops. Entry and call blocks
+// keep their ABI imports and call save masks unchanged. One slot always
 // maps to one distinct register. No frame or floating-point offset moves.
 //
 // Reuse the now-dead score table for both permutations. The work per
@@ -197,7 +197,7 @@ fn reclaim(
     Vec<int> scratch,
 ) {
     let h = loops.header[id];
-    if id == 0 || h < 0 || loops.irreducible[h] || row.len() == 0 {
+    if id == 0 || (h >= 0 && loops.irreducible[h]) || row.len() == 0 {
         return;
     }
     // GP spills may follow a variable-sized FP bank.
@@ -236,8 +236,9 @@ fn reclaim(
             row[i] = scratch[loc - base];
         }
     }
-    // Match the preceding loop block's edge without widening the set of
-    // registers touched. Never align a header to a cold incoming edge.
+    // Match adjacent blocks in the same region (including two blocks
+    // outside loops) without widening the register set. Never align a
+    // header to a cold incoming edge.
     if id == h || loops.header[id - 1] != h || previous.len() == 0 {
         return;
     }

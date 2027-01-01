@@ -435,8 +435,9 @@ a loop, the final plan can replace entire spill slots with preserved
 registers and compact the remaining slots. Multi-block leaf loops may
 also rename integer registers within a block to eliminate transfers.
 In functions with calls, moving live values to preserved registers can
-free volatile registers for integer spills in other loop blocks. This
-requires a non-entry block with no calls. The entry ABI, frame size
+free volatile registers for integer spills in other blocks. This applies
+to call-free blocks outside loops and in reducible loops, excluding
+the entry block. The entry ABI, frame size
 and call masks stay intact during this step. Treat initial
 parameter assignments as preferences. Allocate integer spill slots
 consecutively from `FIRST_SLOT`. Supply a mask for every call, including

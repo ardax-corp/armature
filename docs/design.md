@@ -1408,15 +1408,35 @@ Over eight iterations the total falls from 113 to 57 on x86-64 and
 96 to 40 on AArch64 and RV64. One iteration stays at 15, 12 and 12
 respectively.
 
-A function that makes calls can still spend most of its time in a
-loop without calls. The global rename frees some volatile registers.
-In a reducible loop, Armature can reuse each such register for an
-integer spill slot in a block with no calls. It skips the entry block
-and reserved registers. All values sharing a slot move together.
-Matching register assignments on adjacent loop blocks can also remove
-copies along the connecting edge. This reuses the register ranking
+After the global rename, a block without calls can often use the
+vacated volatile registers for integer spills. This works in acyclic
+code and reducible loops. For example, a sequence of hash table probes
+can keep temporary keys in registers even when the slow path calls a
+helper. The entry block, blocks containing calls and irreducible loops
+keep their existing assignments. Reserved registers stay unavailable.
+
+All values sharing a spill slot move together. Adjacent blocks in the
+same loop or both outside loops can also match register assignments to
+remove copies on the connecting edge. This reuses the register ranking
 table and leaves the frame size, save list and floating-point slots
-unchanged.
+unchanged. See [issue 46](https://github.com/ardax-corp/armature/issues/46)
+for the motivating workload.
+
+The [acyclic fixture](../testing/acyclic_homes.coil) takes a direct
+path or calls a helper twice before reaching a common block. That
+block processes two batches of 32 values. Compared with `52ecead`,
+the same graph produced the following static counts. Stack operands
+count explicit references through the stack pointer in the disassembly.
+
+| Linux target | Code bytes before → after | Stack operands before → after |
+| --- | ---: | ---: |
+| x86-64 | 2537 → 2441 | 226 → 206 |
+| AArch64 | 1732 → 1652 | 158 → 138 |
+| RV64 | 1868 → 1788 | 190 → 170 |
+
+Run `scripts/check-acyclic-homes.sh --cross` to verify register reuse
+and compare both paths against C with a callback that overwrites
+volatile integer registers.
 
 In a leaf graph with a spill and a backward edge, Armature checks whether
 a reachable loop uses spill slots. A slot can hold several values over

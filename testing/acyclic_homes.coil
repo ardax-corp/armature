@@ -1,0 +1,93 @@
+// The cold arm keeps the pointer, seed and bias live across two calls.
+// The join can reuse the displaced volatile registers for spill slots.
+use armature::branches::LocalAllocator;
+use armature::branches::placements;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::targets::open_target;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::stack::FIRST_SLOT;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn sample() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let rare = entry.push(Node::Apply(Binary::Ne, 3, zero));
+    entry.exit = Exit::Branch(rare, new Edge(1, [0, 1, 2]), new Edge(2, [0, 1, 2]));
+
+    let cold = Block::new([w, w, w]);
+    let first = cold.push(Node::Direct("clobber", [1], w));
+    let second = cold.push(Node::Direct("clobber", [first], w));
+    let changed = cold.push(Node::Apply(Binary::Xor, 1, second));
+    cold.exit = Exit::Jump(new Edge(2, [0, changed, 2]));
+
+    let join = Block::new([w, w, w]);
+    let total = 1;
+    // Keep 32 distinct dynamic words live, then reuse the same slots
+    // for a second batch. The final checksum observes every word.
+    for batch in 0..2 {
+        let terms: Vec<int> = Vec::new();
+        for i in 0..32 {
+            let item = join.push(Node::LoadAt(w, 0, (batch * 32 + i) * 8));
+            terms.push(join.push(Node::Apply(Binary::Xor, item, 2)));
+        }
+        for item in terms {
+            total = join.push(Node::Apply(Binary::Mul, total, 2));
+            total = join.push(Node::Apply(Binary::Add, total, item));
+        }
+    }
+    join.exit = Exit::Return(total);
+    return new Graph([entry, cold, join], w);
+}
+
+fn check_plan(Native cpu, Graph g) -> Result<unit, Error> {
+    let m = native_machine(cpu);
+    let initial = placements(new LocalAllocator(m), g)?;
+    let final = plan_for(new LocalAllocator(m), m, g)?;
+    let reclaimed = 0;
+    for i in 0..initial.regs[2].len() {
+        let loc = final.regs[2][i];
+        if initial.regs[2][i] >= FIRST_SLOT && loc >= 0 && loc < FIRST_SLOT {
+            reclaimed += 1;
+        }
+    }
+    if final.kept == 0 || reclaimed == 0 {
+        raise Error::Unsupported("no acyclic spill reclaimed");
+    }
+    return Ok(());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let arch = argv[1];
+    let cpu = if arch == "x86_64" {
+        Native::SystemV64
+    } else if arch == "aarch64" {
+        Native::Aapcs64
+    } else {
+        Native::Lp64d
+    };
+    let g = sample();
+    check_plan(cpu, g)?;
+    let m = match open_target(arch, false) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let _ = m.graph("checksum", g)?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        panic "cannot write object";
+    }
+}

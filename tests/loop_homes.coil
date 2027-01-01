@@ -323,3 +323,77 @@ test("reclamation keeps reused slots together and avoids custom scratch assignme
     reclaim(g, loops, 2, custom, previous, 7, 2, scratch);
     assert!(custom[0] == 1 && custom[1] == slot);
 }
+
+// Keep all parameters live across two calls. This pays for preserved
+// homes without relying on a loop to increase the save scores.
+fn acyclic_calls() -> Graph {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    let ids: Vec<int> = Vec::new();
+    let swapped: Vec<int> = Vec::new();
+    for i in 0..24 {
+        params.push(w);
+        ids.push(i);
+        swapped.push(i ^ 1);
+    }
+    let entry = Block::new(params);
+    entry.exit = Exit::Jump(new Edge(1, ids));
+    let before = Block::new(params);
+    before.exit = Exit::Jump(new Edge(2, swapped));
+    let middle = Block::new(params);
+    middle.exit = Exit::Jump(new Edge(3, ids));
+    let calls = Block::new(params);
+    let _ = calls.push(Node::Direct("tick", [], w));
+    let _ = calls.push(Node::Direct("tick", [], w));
+    let sum = 0;
+    for i in 1..24 {
+        sum = calls.push(Node::Apply(Binary::Add, sum, i));
+    }
+    calls.exit = Exit::Return(sum);
+    return new Graph([entry, before, middle, calls], w);
+}
+
+test("acyclic blocks reuse vacated registers while entry and call blocks retain spills") {
+    let g = acyclic_calls();
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let alloc = new LocalAllocator(m);
+        let old = placements(alloc, g)?;
+        let plan = plan_for(alloc, m, g)?;
+        assert!(plan.kept > 0 && plan.frame == old.frame && plan.sizes == old.sizes);
+        assert!(plan.saves[3].len() == 2);
+        for id in [0, 3] {
+            assert!(spills(old.regs[id]) > 0 && spills(plan.regs[id]) == spills(old.regs[id]));
+        }
+        for id in [1, 2] {
+            assert!(spills(plan.regs[id]) < spills(old.regs[id]));
+        }
+        assert!(plan.regs[1][0] == plan.regs[2][1] && plan.regs[1][1] == plan.regs[2][0]);
+        assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+test("a second entry into a loop prevents register reclamation throughout its component") {
+    let g = calling_loop(false);
+    let entry = g.blocks[0];
+    let flag = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    let ids: Vec<int> = Vec::new();
+    for i in 0..24 {
+        ids.push(i);
+    }
+    entry.exit = Exit::Branch(flag, new Edge(1, ids), new Edge(2, ids));
+    g.blocks[0] = entry;
+    let loops = layout(analyze_flow(g.blocks)?);
+    let cpu = Native::SystemV64;
+    let m = native_machine(cpu);
+    let alloc = new LocalAllocator(m);
+    let old = placements(alloc, g)?;
+    let plan = plan_for(alloc, m, g)?;
+    assert!(plan.kept > 0);
+    for id in [2, 3] {
+        let h = loops.header[id];
+        assert!(h >= 0 && loops.irreducible[h]);
+        assert!(spills(old.regs[id]) > 0 && spills(plan.regs[id]) == spills(old.regs[id]));
+    }
+    assert!(check_case(cpu, g).is_ok());
+}

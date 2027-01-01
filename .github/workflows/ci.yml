@@ -57,6 +57,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
       - run: scripts/check-identities.sh --cross
+      - run: scripts/check-acyclic-homes.sh --cross
       - run: scripts/check-fold-wide.sh
       - run: scripts/check-fold-unary.sh --cross
       - run: scripts/check-narrow-fields.sh --cross
