@@ -86,3 +86,38 @@ test("inlining a void definition keeps the store and returns unit zero") {
     assert!(resume.exit == Exit::Return(0));
     assert!(generate_graph(new SystemV(), g).is_ok());
 }
+
+// The body branches, so every caller value that is read after a call
+// crosses its blocks. Here only parameter 2 of the caller is.
+test("inlined blocks carry only values that are used later") {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w]);
+    let less = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(less, new Edge(1, [0]), new Edge(2, [1]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(yes.push(Node::Apply(Binary::Add, 0, 0)));
+    let no = Block::new([w]);
+    no.exit = Exit::Return(0);
+    let body = new Graph([entry, yes, no], w);
+    let b = Block::new([w, w, w, w]);
+    let first = b.push(Node::Direct("inner", [0, 1, 3], w));
+    // The body ignores its last argument and the last block its result.
+    let unused = b.push(Node::Apply(Binary::Mul, 0, first));
+    let second = b.push(Node::Direct("inner", [2, 2, unused], w));
+    let sum = b.push(Node::Apply(Binary::Add, 2, 2));
+    b.exit = Exit::Jump(new Edge(1, [sum, second]));
+    let last = Block::new([w, w]);
+    last.exit = Exit::Return(0);
+    let g = inline_calls(new Graph([b, last], w), "inner", body)?;
+    assert!(g.blocks.len() == 10 && g.blocks[0].params == b.params);
+    let params: Vec<int> = Vec::new();
+    for block in g.blocks {
+        params.push(block.params.len());
+        for node in block.nodes {
+            assert!(!matches!(Node::Apply(Binary::Mul, _, _), node));
+        }
+    }
+    let expected: Vec<int> = [4, 3, 1, 1, 1, 3, 1, 1, 1, 1];
+    assert!(params == expected);
+    assert!(generate_graph(new SystemV(), g).is_ok());
+}

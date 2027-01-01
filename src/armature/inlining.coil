@@ -1,13 +1,15 @@
 use armature::ir::buffer_result;
 
 // Expand selected named calls once. SSA localization carries the caller's
-// live values through branches and loops without copying dead arguments.
+// live values through branches and loops. Unless positions are recorded,
+// dead values are removed first so that no expanded block passes them on.
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::graph::validate_graph;
+use armature::dead::remove_dead_values;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -209,6 +211,12 @@ fn inline_values(
         }
         return inline_calls(live, name, callee);
     }
+    // Values nobody uses would cross every expanded block below.
+    // Recorded node positions describe the graphs as given, so keep those.
+    if calls.is_none() && values.is_none() {
+        caller = remove_dead_values(caller);
+        body = remove_dead_values(body);
+    }
     let returns = false;
     for block in body.blocks {
         if let Exit::Return(_) = block.exit {
@@ -275,6 +283,10 @@ fn inline_values(
         Some(map) => localize_values(procedure, map.result)?,
         None => localize(procedure)?,
     };
+    if calls.is_none() && values.is_none() {
+        // The body may ignore an argument, or the caller its result.
+        result = remove_dead_values(result);
+    }
     validate_graph(result)?;
     if let Some(map) = values {
         if let Some(trace) = pending {

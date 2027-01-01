@@ -587,7 +587,8 @@ or [void result](calls.md#calling-and-defining-void-functions) and no local
 stack slots. Inlining a void call preserves the effects and replaces its
 ID with an I64 zero. Inlining a local slot would change its
 lifetime. Values live across the call become extra block parameters where
-needed. The usual target limits on block parameters still apply.
+needed. Values that nothing uses are removed first, so the expanded blocks
+do not pass them on. The usual target limits on block parameters still apply.
 
 Each site duplicates the body. Prefer a shared definition for large or
 frequently repeated routines when code size matters. Keep the original
