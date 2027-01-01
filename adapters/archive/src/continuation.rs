@@ -1,6 +1,6 @@
-//! Extract a private scalar implementation following a prefix of direct calls.
+//! Extract a private scalar implementation after direct calls or borrowed reads.
 //! The host retains the original entry, all call sites and their ABI checks.
-use compiler::native_mir::{MirFunc, MirInst, NativeBody, Terminator, ValueId};
+use compiler::native_mir::{MirFunc, MirInst, MirTy, NativeBody, Terminator, ValueId};
 
 /// Leading direct calls and the scalar literals before or between them.
 /// The wrapper emits these in order. The slice ends at the last call, so
@@ -17,13 +17,22 @@ pub fn selected_prefix(f: &MirFunc) -> &[MirInst] {
     scan_prefix(f, true, false)
 }
 
-/// As [selected_prefix], also accepting checked scalar field reads from
-/// borrowed parameters. A field prefix never includes a call.
+/// As [selected_prefix], also accepting checked field, element and length
+/// reads from borrowed parameters. A read prefix never includes a call.
+/// Execute even unused reads because they can fail at the original site.
 pub fn projected_prefix(f: &MirFunc) -> &[MirInst] {
     scan_prefix(f, true, true)
 }
 
-fn scan_prefix(f: &MirFunc, compact: bool, fields: bool) -> &[MirInst] {
+fn borrowed_source(op: &MirInst) -> Option<ValueId> {
+    match op {
+        MirInst::ProductLoad { object, .. } => Some(*object),
+        MirInst::Index { array, .. } | MirInst::ArrayLen { array, .. } => Some(*array),
+        _ => None,
+    }
+}
+
+fn scan_prefix(f: &MirFunc, compact: bool, reads: bool) -> &[MirInst] {
     let Some(entry) = f.blocks.first() else { return &[] };
     if f.entry.index() != 0 { return &[]; }
     let mut end = 0;
@@ -31,7 +40,7 @@ fn scan_prefix(f: &MirFunc, compact: bool, fields: bool) -> &[MirInst] {
     for (i, op) in entry.insts.iter().enumerate() {
         match op {
             MirInst::Call { .. } if !reading => end = i + 1,
-            MirInst::ProductLoad { .. } if fields && (reading || end == 0) => {
+            _ if reads && (reading || end == 0) && borrowed_source(op).is_some() => {
                 reading = true;
                 end = i + 1;
             }
@@ -105,12 +114,12 @@ fn split(body: &NativeBody, prefix: &[MirInst], compact: bool) -> Result<(Native
     let f = &body.mir;
     let entry = f.blocks.first().ok_or("missing continuation entry")?;
     let direct = |op: &MirInst| matches!(op, MirInst::Call { .. });
-    let fields = matches!(prefix.last(), Some(MirInst::ProductLoad { .. }));
+    let reads = prefix.last().and_then(borrowed_source).is_some();
     if prefix.is_empty() {
         return Err("expected leading direct calls in block zero".into());
     }
     if prefix.len() == entry.insts.len() && matches!(entry.term, Some(Terminator::Return { .. })) {
-        return Err(if fields { "no work after field reads" } else { "no work after leading calls" }.into());
+        return Err(if reads { "no work after borrowed reads" } else { "no work after leading calls" }.into());
     }
     // Reject ineligible callers before copying their MIR.
     if f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
@@ -135,7 +144,7 @@ fn split(body: &NativeBody, prefix: &[MirInst], compact: bool) -> Result<(Native
     if !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some_and(|t| !scalar(t))
         || !f.ret_more_tys.iter().copied().all(scalar)
         || f.params.iter().any(|&v| !scalar(f.ty(v))
-            && !(fields && f.ty(v) == compiler::native_mir::MirTy::HeapRef))
+            && !(reads && f.ty(v) == MirTy::HeapRef))
         || f.blocks.iter().flat_map(|b| &b.insts).flat_map(MirInst::dests).any(|v| !scalar(f.ty(v)))
     {
         return Err("continuation requires scalar arguments, results and locals".into());
@@ -146,9 +155,16 @@ fn split(body: &NativeBody, prefix: &[MirInst], compact: bool) -> Result<(Native
         // These computations will no longer be visible to the ordinary
         // leaf verifier. Apply the same scalar and checked operation rules.
         for op in prefix {
-            if fields && let MirInst::ProductLoad { object, .. } = op {
-                if !f.params.contains(object) || f.ty(*object) != compiler::native_mir::MirTy::HeapRef {
-                    return Err("field read requires a borrowed product parameter".into());
+            if let Some(source) = borrowed_source(op) {
+                if !reads || !f.params.contains(&source) || f.ty(source) != MirTy::HeapRef {
+                    return Err("read requires a borrowed object parameter".into());
+                }
+                match op {
+                    MirInst::Index { index, .. } if f.ty(*index) != MirTy::I64 =>
+                        return Err("array index must be an integer".into()),
+                    MirInst::ArrayLen { dest, .. } if f.ty(*dest) != MirTy::I64 =>
+                        return Err("array length must be an integer".into()),
+                    _ => {}
                 }
                 continue;
             }
@@ -178,6 +194,11 @@ fn split(body: &NativeBody, prefix: &[MirInst], compact: bool) -> Result<(Native
         remaining -= 1;
         literal(op)
     });
+    // The host still sees the original hints. No loads survive in a
+    // scalar continuation, even when their destinations become parameters.
+    g.invariant_loads.clear();
+    g.byte_loads.clear();
+    g.prefetch_loads.clear();
     g.pure_calls.clear();
     g.steady_calls.clear();
     g.tail_targets.clear();
@@ -216,6 +237,44 @@ mod tests {
             target: Label(4), args: vec![], dest: ValueId(4), dest_hi: None, dest_more: vec![],
         });
         body.mir.types.push(MirTy::I64);
+        assert!(prepare_projected(&body).is_err());
+    }
+
+    #[test]
+    fn host_keeps_bounds_checks_even_for_unused_reads() {
+        let mut f = MirFunc::new("reads");
+        let v = ValueId;
+        f.params = vec![v(0), v(1)];
+        f.types = vec![MirTy::I64; 6];
+        f.types[0] = MirTy::HeapRef;
+        f.ret_ty = Some(MirTy::I64);
+        f.byte_loads.insert(v(4));
+        f.blocks[0].insts = vec![
+            MirInst::Index { dest: v(2), array: v(0), index: v(1), unchecked: false },
+            MirInst::ArrayLen { dest: v(3), array: v(0) },
+            MirInst::Index { dest: v(4), array: v(0), index: v(1), unchecked: true },
+            MirInst::Bin { dest: v(5), op: MirBinOp::Add, ty: MirTy::I64, lhs: v(3), rhs: v(4) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(v(5)), hi: None, more: vec![] });
+        let mut body = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        assert_eq!(projected_prefix(&body.mir), &body.mir.blocks[0].insts[..3]);
+        assert!(selected_prefix(&body.mir).is_empty());
+        let (tail, sites) = prepare_projected(&body).unwrap();
+        assert_eq!(tail.mir.params, [v(3), v(4)]);
+        assert_eq!(sites, [v(5)]);
+        assert!(tail.mir.byte_loads.is_empty());
+        assert!(body.mir.byte_loads.contains(&v(4)));
+        for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v"] {
+            let batch = crate::compile_projected_bodies(std::slice::from_ref(&body), &[0], arch, true).unwrap();
+            let selected = batch[0].as_ref().unwrap();
+            assert_eq!(selected.inputs.as_deref(), Some([v(3), v(4)].as_slice()));
+            assert_eq!(selected.leaf.sites, sites);
+        }
+        // The unused destination may still carry an ownership obligation.
+        body.mir.types[2] = MirTy::HeapRef;
+        assert!(prepare_projected(&body).is_err());
+        body.mir.types[2] = MirTy::I64;
+        body.mir.types[1] = MirTy::F64;
         assert!(prepare_projected(&body).is_err());
     }
 

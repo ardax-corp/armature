@@ -246,8 +246,9 @@ pub fn compile_selected_bodies(
 /// enum parameter. The host must implement [SelectedBody::enum_tag] with
 /// its ordinary checked tag operation and preserve the original trap site.
 /// For [SelectedBody::inputs] use [projected_prefix] instead of [selected_prefix].
-/// Keep every product field check and load in order in the wrapper. Only
-/// scalar results enter the private implementation.
+/// Keep all field, length and element checks and loads in order in the wrapper,
+/// using the original traps and storage conversions. Only scalar results
+/// enter the private implementation.
 pub fn compile_projected_bodies(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<SelectedBody, String>>, String> {

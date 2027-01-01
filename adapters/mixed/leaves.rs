@@ -68,11 +68,24 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             decline(Some(name), "loop polling", 1);
             continue;
         }
-        if prefix(&bodies[i].mir).is_empty() || ordinary_calls(plan, bodies, i) {
-            candidates.push(i);
-        } else {
-            decline(Some(name), "call requirements", 1);
+        let f = &bodies[i].mir;
+        if let Some(last) = prefix(f).last() {
+            if plan.may_gc.contains(&i) {
+                decline(Some(name), "prefix requires GC support", 1);
+                continue;
+            }
+            if plan.tail_sites.get(&i).is_some_and(|s| s.contains(&f.entry)) {
+                decline(Some(name), "entry tail transfer", 1);
+                continue;
+            }
+            // A projected prefix ends with either a call or a borrowed
+            // read. The provider rejects a mixture of the two.
+            if matches!(last, MirInst::Call { .. }) && !ordinary_calls(plan, bodies, i) {
+                decline(Some(name), "call requirements", 1);
+                continue;
+            }
         }
+        candidates.push(i);
     }
     if !automatic {
         for name in request.split(',').filter(|name| requested.remove(name)) {
@@ -114,13 +127,10 @@ fn leading_calls(f: &MirFunc) -> impl Iterator<Item = &MirInst> {
     prefix(f).iter().filter(|op| matches!(op, MirInst::Call { .. }))
 }
 
-// The wrapper keeps Coil's own calls and bail paths. Decline any site
-// that needs special ownership, tail transfer or collection machinery.
+// The wrapper keeps Coil's own calls and bail paths. Decline any callee
+// that needs special ownership or collection machinery.
 fn ordinary_calls(plan: &Plan, bodies: &[NativeBody], i: usize) -> bool {
     let f = &bodies[i].mir;
-    if plan.may_gc.contains(&i) || plan.tail_sites.get(&i).is_some_and(|s| s.contains(&f.entry)) {
-        return false;
-    }
     for inst in leading_calls(f) {
         let MirInst::Call { target, args, .. } = inst else { return false };
         let Some(&id) = plan.by_label.get(target) else { return false };
@@ -187,7 +197,7 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, selected: &armature_s
 }
 
 impl Lower<'_> {
-    // Keep every leading call or field read, even if the private body ignores its result.
+    // Keep every leading call or borrowed read, even if the private body ignores its result.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, selected: &armature_select::SelectedBody) -> Result<(), String> {
         let sites = &selected.leaf.sites;
         // The wrapper has no array views. Reuse its aligned scratch slot
@@ -207,10 +217,27 @@ impl Lower<'_> {
         if selected.inputs.is_some() {
             for inst in prefix(f) {
                 self.at(Some(f.op_loc(inst.dest())));
-                self.inst(f, inst)?;
+                match inst {
+                    // This straight-line prefix has no cached storage views.
+                    // Use Coil's nonallocating helpers for all array layouts,
+                    // preserving bounds failures at the original read site.
+                    MirInst::Index { dest, array, index, .. } => {
+                        let a = self.get(f, *array);
+                        let i = self.get(f, *index);
+                        let word = self.index_helper(a, i);
+                        self.set_word(f, *dest, word);
+                    }
+                    MirInst::ArrayLen { dest, array } => {
+                        let a = self.get(f, *array);
+                        let call = self.b.ins().call(self.len, &[a]);
+                        let len = self.b.inst_results(call)[0];
+                        self.set(f, *dest, len);
+                    }
+                    _ => self.inst(f, inst)?,
+                }
             }
-            // self.call has branched to bail on failure. Read only values
-            // that the private body uses, on the successful path.
+            // All failing paths have branched to bail. Only verified
+            // scalar inputs cross the private ABI on the successful path.
             args.clear();
             args.extend(inputs.iter().map(|&id| self.get(f, id)));
         }

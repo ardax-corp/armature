@@ -1,0 +1,61 @@
+use env::args;
+use conv::parse_int;
+use io::sync::println;
+
+// Pack the eight shuffle indices as in armature::vector_packed::word_order.
+#[inline(never)]
+fn read_order(Vec<int> order, int start, int shift) -> int {
+    let words = 0;
+    for i in 0..8 {
+        words |= (order[start + i] >> shift) << (4 * i);
+    }
+    return words;
+}
+
+#[inline(never)]
+fn read_remaining(Vec<int> values, int start) -> int {
+    return values.len() - start;
+}
+
+#[inline(never)]
+fn read_scale(Vec<float> scales, Vec<bool> flags, int index) -> float {
+    let scale = scales[index];
+    let active = flags[index];
+    return if active {
+        scale + 0.5
+    } else {
+        -scale
+    };
+}
+
+#[inline(never)]
+fn read_sum(Vec<int> values, int index, int x) -> int {
+    let doubled = x * 2;
+    let bias = values[index];
+    return doubled + bias;
+}
+
+// Loading another array requires the original managed reference handling.
+#[inline(never)]
+fn read_row(Vec<Vec<int>> rows, int index) -> int {
+    return rows[index].len() + 1;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 4 {
+        let index = parse_int(argv[2]).unwrap_or(0);
+        let x = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "order" {
+            let order: Vec<int> = [0, 2, 4, 6, 8, 10, 12, 14];
+            println(read_order(order, index, x).show())?;
+        } else if argv[1] == "sum" {
+            println(read_sum([1, 2], index, x).show())?;
+        } else {
+            let rows: Vec<Vec<int>> = [[7], [8, 9]];
+            let scale = read_scale([3.25, 1.75], [true, false], index);
+            let remaining = read_remaining([1, 2, 3], index);
+            println(scale.show() + "," + remaining.show() + "," + read_row(rows, index).show())?;
+        }
+    }
+}

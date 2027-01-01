@@ -399,10 +399,10 @@ original. The input body is unchanged.
 ## Read fields of a borrowed object
 
 Use `compile_projected_bodies` to compile the scalar work after a series
-of field reads. When `SelectedBody::inputs` is present, execute
+of field reads, array lengths or scalar array reads. When `SelectedBody::inputs` is present, execute
 `armature_select::projected_prefix(&body.mir)` once, in order, in the
 wrapper. This replaces the `selected_prefix` lookup for this API. A prefix
-can contain direct calls or field reads. The provider rejects a mixture.
+can contain direct calls or borrowed reads. The provider rejects a mixture.
 
 For field reads the host keeps the original object parameters. Use the
 ordinary checked loads with the original locations, including the host's
@@ -415,6 +415,21 @@ Run `scripts/check-mixed-fields.sh` or `scripts/check-mixed-fields.sh --aarch64`
 The [fixture](../adapters/fixtures/mixed_fields.coil) compares integer,
 Boolean and floating-point reads, an array field that must fall back,
 and overflow traces on both sides of the last load against stock Coil.
+
+### Read array elements and lengths
+
+For a borrowed array parameter keep each `Index` and `ArrayLen` in the
+wrapper, including unused reads. Use the runtime's checked indexing
+helper and decode the word as an integer, Boolean or floating-point
+value. The wrapper checks even an index marked unchecked. A length
+becomes one integer. No backing pointer crosses the private call.
+Reads from a nested array and stores still require the ordinary backend.
+
+Run `scripts/check-mixed-reads.sh` or `scripts/check-mixed-reads.sh --aarch64`.
+Set `ARMATURE_MIXED_COMPILER=target/mixed-build/ci-debug/coil` to test the
+[optimized compiler](mixed-build.md). The [array fixture](../adapters/fixtures/mixed_reads.coil)
+packs eight shuffle indices and checks the first and last out-of-bounds
+access. It also compares overflow before and after a read with stock Coil.
 
 ## Match an enum through its tag
 

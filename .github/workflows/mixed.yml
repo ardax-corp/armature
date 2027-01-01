@@ -70,9 +70,11 @@ jobs:
           scripts/check-mixed-stack.sh
           scripts/check-mixed-tags.sh
           scripts/check-mixed-fields.sh
+          scripts/check-mixed-reads.sh
           export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           scripts/check-mixed.sh --aarch64
           scripts/check-mixed-calls.sh --aarch64
           scripts/check-mixed-stack.sh --aarch64
           scripts/check-mixed-tags.sh --aarch64
           scripts/check-mixed-fields.sh --aarch64
+          scripts/check-mixed-reads.sh --aarch64
