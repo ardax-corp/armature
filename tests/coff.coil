@@ -109,9 +109,15 @@ test("Win64 classifies C records by padded size and bounds copy expansion") {
     assert!(matches!(Node::AlignedSlot(3, 16), f.nodes[0]));
 }
 
-test("COFF rejects virtual section sizes that would truncate to 32 bits") {
+test("COFF accepts the largest 32-bit section size and rejects one more byte") {
     let m = Module::x86_64();
-    let _ = m.zeroed("big", 1 << 32, 64)?;
+    let _ = m.zeroed("big", 0xffffffff, 64)?;
+    let bytes = m.finish()?;
+    // The second section header follows .text and ends the 20-byte file header.
+    for i in 0..4 {
+        assert!(bytes[20 + 40 + 16 + i] == 0xff as byte);
+    }
+    let _ = m.zeroed("more", 1, 1)?;
     assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
 }
 

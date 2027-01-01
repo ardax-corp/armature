@@ -293,9 +293,15 @@ test("Darwin terminal faults preserve the frame described by compact unwind") {
     }
 }
 
-test("Mach-O rejects oversized storage without allocating virtual bytes") {
+test("Mach-O accepts storage up to 32 bits of virtual bytes and rejects one more") {
     let m = Module::arm64();
-    let _ = m.zeroed("big", 1 << 32, 64)?;
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let _ = m.function("identity", f)?;
+    // RET occupies four bytes, so zero storage begins at offset 64.
+    let _ = m.zeroed("big", 0xffffffff - 64, 64)?;
+    assert!((m.finish()?).len() < 4096);
+    let _ = m.zeroed("more", 1, 1)?;
     assert!(matches!(Err(Error::Unsupported(_)), m.finish()));
 }
 
