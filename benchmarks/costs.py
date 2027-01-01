@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import platform
-from statistics import median, quantiles
+from statistics import fmean, median, quantiles
 import struct
 import subprocess
 import sys
@@ -26,6 +26,8 @@ from cost_reference import CASES, LIMIT, MASK, initial, signed
 from report import code_counts
 
 TARGETS = ("x86_64", "aarch64", "riscv64")
+# The same code can run 20% faster or slower after moving by 16 bytes.
+PLACEMENTS = range(1, 5)
 LIMITS = Path(__file__).with_name("costs.txt")
 BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
 
@@ -202,6 +204,10 @@ def inspect_all(targets, cases, configs, directory, counted):
     return rows, objects
 
 
+def native_mean(case, images, rounds, directory):
+    return fmean(native(case, path, entry, rounds, directory) for path, entry in images)
+
+
 def native(case, path, entry, rounds, directory):
     """Time one process on the build host and check its result."""
     reference, _, count = CASES[case]
@@ -251,12 +257,12 @@ def host_instructions(pool, arch, cases, configs, directory):
     return builds, stages
 
 
-def measure_times(arch, cases, configs, rows, samples, directory, runtime):
+def measure_times(arch, cases, configs, samples, directory, runtime):
     """Interleave configurations so drift on the host affects each alike."""
     times = {}
     for case in cases:
         labels = list(configs)
-        rounds, loops = {}, {}
+        rounds, loops, images = {}, {}, {}
         for label in labels:
             stem = directory / f"{arch}-{case}-{label}"
             # The unmeasured first run sets a round count of a few milliseconds.
@@ -264,8 +270,12 @@ def measure_times(arch, cases, configs, rows, samples, directory, runtime):
             rounds[label] = max(2, 6_000_000 // row["build"])
             times[case, label] = {"build": [], "growth": [], "rss": []}
             if runtime:
-                entry = rows[arch, case, label]["entry"]
-                loops[label] = max(2, int(4e6 // native(case, f"{stem}.img", entry, 2, directory)))
+                images[label] = []
+                for at in PLACEMENTS:
+                    path = Path(f"{stem}.{at}.img")
+                    row, _, _ = compile_case(arch, case, configs[label], "image", at, path)
+                    images[label].append((path, row["entry"]))
+                loops[label] = max(2, int(2e6 // native_mean(case, images[label], 2, directory)))
                 times[case, label]["run"] = []
         for i in range(samples):
             shift = i * len(labels) // samples
@@ -282,8 +292,7 @@ def measure_times(arch, cases, configs, rows, samples, directory, runtime):
                 out["growth"].append(row["growth"])
                 out["rss"].append(row["rss"])
                 if runtime:
-                    out["run"].append(native(case, f"{stem}.img", rows[arch, case, label]["entry"],
-                                             loops[label], directory))
+                    out["run"].append(native_mean(case, images[label], loops[label], directory))
                 if label in ("none", "standard", "full"):
                     row, _, _ = compile_case(arch, case, configs[label], "stages", rounds[label], path)
                     for name, value in row.items():
@@ -452,7 +461,7 @@ def main():
         if args.instructions:
             builds, stages = host_instructions(pool, arch, cases, configs, directory)
         else:
-            times = measure_times(arch, cases, configs, rows, args.samples, directory, arch == host)
+            times = measure_times(arch, cases, configs, args.samples, directory, arch == host)
     facts = environment()
     print("\n".join(f"{name}: {value}" for name, value in facts.items()))
     if times:
