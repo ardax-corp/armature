@@ -40,6 +40,13 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## WebAssembly output
+
+Pass `"wasm32"` to the ordinary or debug typed entry point to receive
+a complete WebAssembly module. See the [Wasm host contract](wasm.md)
+for imports, pair and I128 layouts, callbacks, memory and source maps.
+The native worker, cache and unwind options below apply to native targets.
+
 ## Compile several functions in parallel
 
 When compiling a group, add `ARM_TYPED_JOBS(n)` to the flags of

@@ -24,6 +24,39 @@ runtime or JavaScript glue. Run `scripts/check-wasm.sh` to validate and
 execute a larger [fixture](../testing/wasm.coil) against independent
 [Node assertions](../tests/wasm.mjs).
 
+## Compile through the typed C interface
+
+A frontend can pass the same [typed word stream](handoff.md) to
+`armature_compile_typed_v1("wasm32", symbols, words, count, flags)`.
+Use the usual size, copy and release functions. The copied bytes are
+the final module. See the [C producer](../tests/typed_wasm.c) and
+[JavaScript consumer](../tests/typed_wasm.mjs) for a complete example.
+
+Run the shared-library checks on Linux with
+
+```sh
+scripts/build-library.sh
+scripts/check-typed-wasm.sh
+```
+
+The same decoder checks version bits, types, ownership, conditional
+transfers and guards before emission. Set bit 0 for scalar optimization
+and pass `ARM_ALLOW_MEMORY` for the memory extension, including word
+tables. Compilation is serial regardless of the requested worker budget.
+The target rejects native unwind tables, cached output, images, bounded
+groups and closed native text. Use explicit failure returns or guard
+status for recoverable failures. A host exception cannot run Armature's
+native cleanup landing pads.
+
+For source locations, `armature_compile_typed_debug_v1` accepts the
+[usual rows](handoff.md#source-locations). It emits a Wasm `name` section
+and an inline version 3 map in `sourceMappingURL`. Generated positions
+are absolute module byte offsets on line zero. Entry rows point to the
+first instruction after the local declarations. Calls, table addresses
+and traps use their final positions after variable-length indices have
+been inserted. The [debug test](../tests/typed_debug_wasm.mjs) resolves
+a trap offset from a Node stack trace.
+
 ## Host contract
 
 - Every definition is exported by name. Direct calls can resolve forward
@@ -37,22 +70,56 @@ execute a larger [fixture](../testing/wasm.coil) against independent
   usual internal I64 zero. Floating-point operations use WebAssembly
   rounding and NaN rules. Saturating conversions require the standard
   non-trapping float-to-int instructions.
-- `Node::Address` resolves a function defined in this module. Its I64
+- I128 consumes two i64 arguments in low, high order. Results return
+  two i64 values in that same order. For JavaScript, pass signed BigInt
+  words and reinterpret the bits with `BigInt.asUintN` as needed.
+- The typed handoff flattens pairs of I64 or F64 fields into consecutive
+  parameters. Results use Wasm multi-value in field order. Compact pairs
+  of 32-bit fields travel as one i64 bit pattern with the first field
+  in the low word. Treat opaque handles as I64 tokens owned by the host.
+- `Node::Address` can resolve a function defined in this module. Its I64
   pointer is the definition ID plus one. Zero is null. `Call` and
   `Indirect` check the table index and Wasm signature at runtime.
   Bool and I32 share a physical signature. Table indices are local
-  to an instance and cannot refer to native host addresses.
-- Modules using loads, stores or slots export `memory`. Reserve that
+  to an instance and cannot refer to native host addresses. With indirect
+  calls, the host can register a compatible Wasm function via
+  `instance.exports.__indirect_function_table.grow(1, fn)`. Pass the
+  returned index as a BigInt. Leave the null and definition slots intact.
+- A variadic import takes the fixed parameters followed by one i32 byte
+  offset into linear memory, zero for an empty tail. Read promoted I32,
+  I64 and F64 values in order with natural 4- or 8-byte alignment.
+  The area starts on a 16-byte boundary and is valid only during the call.
+  A host shim must know the tail types from the fixed arguments or the
+  agreed protocol. See the [variadic test](../tests/typed_varargs_wasm.mjs).
+- Modules using data, loads, stores or slots export `memory`. Reserve that
   name in these modules. Pointers are I64 byte offsets. Effective
   addresses must fit wasm32 and the entire access must fit memory.
-  Memory starts at one 64 KiB page and the host can grow it.
-- With stack slots, memory starts at 17 pages. Page zero remains
+  Memory starts with at least one 64 KiB page and the host can grow it.
+- With slots or outgoing argument space, the module reserves at least
+  17 pages. Page zero remains
   available to the client. Pages 1 through 16 hold a downward-growing
   stack with 16-byte aligned slots. Frames larger than 1 MiB fail
   emission and runtime stack exhaustion traps. The reserved pages are
   visible to code with memory access. A trap or throwing import can
   bypass the normal return that restores the stack pointer. Discard
   the instance after such a failure.
+
+## Static data
+
+Use `open_object("wasm32", false)` to combine typed code with `data`,
+`data_with_pointers` and `zeroed`. Each item exports an immutable i64
+global containing its address, accessible as `exports.name.value`.
+`Node::Address` uses that same byte offset. The writer returns offsets
+relative to the data area, which begins after page zero and the optional
+stack. It resolves forward references at finish. Pointer initializers
+occupy eight bytes. Function pointers require a zero addend. Data
+addresses must fit wasm32. Zeroed storage consumes memory without
+adding its contents to the file.
+
+The host and the program share one writable memory. Constant data and
+typed word tables are read-only by convention. The writer cannot enforce
+per-item protection. The names `memory` and `__indirect_function_table`
+are reserved when the corresponding exports are present.
 
 ## Coverage and limits
 
@@ -65,10 +132,15 @@ graph blocks. Edge operands are read before any destination is written.
 A bare trap emits `unreachable`. To report its reason and site, call
 a host function before the trap.
 
-The target currently excludes I128, record and SIMD values, variadic
-calls, data symbols, logged calls and traps, native unwind and debug
-metadata, and relocatable objects. It uses one local per IR value,
-so very large functions may reach a host's local or nesting limits.
-The native `TargetSpec`, object writers, C handoff and archive driver
-retain their existing platform choices. A frontend migrating to this
-target must supply scalar IR and a host contract for runtime services.
+Vector kernels operate on 16-byte snapshots. Common arithmetic,
+comparisons, shuffles and sign masks use SIMD128. Kernels with per-lane
+shift counts, byte multiplication or unsigned I64 ordering fall back to
+scalar instructions. A module with packed instructions requires a SIMD
+engine. Use explicit buffers for vector parameters and results.
+
+The target still excludes native artifacts, arbitrary C record ABIs,
+unwind metadata and relocatable objects. Very large functions can hit
+engine limits on locals or block nesting. The native `TargetSpec` and
+the suspended archive adapter retain their existing platform choices.
+The frontend remains responsible for supplying typed input, runtime
+imports and a memory allocation policy.
