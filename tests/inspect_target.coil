@@ -1,4 +1,5 @@
 use armature::Code;
+use armature::features::Features;
 use armature::targets::TargetSpec;
 use armature::targets::PlatformAbi;
 use armature::inspect_target::profile;
@@ -62,7 +63,9 @@ test("inspection maps physical registers and emits a single NOP per ISA") {
             assert!(p.floating(i) == i + base);
         }
     }
-    assert!(profile(new TargetSpec(PlatformAbi::LinuxSystemV, true), false).is_err());
+    assert!(
+        profile(new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none()), false).is_err(),
+    );
 }
 
 test("inspection retains Apple natural stack layout and nonleaf frame record") {

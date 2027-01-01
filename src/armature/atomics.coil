@@ -3,6 +3,7 @@
 // alignment and uses atomic operations for all concurrent accesses.
 use armature::Code;
 use armature::elf::Module;
+use armature::features::Feature;
 use armature::targets::object_from_elf;
 use armature::targets::TargetSpec;
 use armature::targets::PlatformAbi;
@@ -158,6 +159,31 @@ fn aapcs(Operation op) -> Vec<byte> {
     return code.finish();
 }
 
+// Armv8.1 LSE. One acquire and release instruction replaces each loop and
+// returns the observed word, including when a comparison fails.
+fn aapcs_lse(Operation op) -> Vec<byte> {
+    let code = Code::reserve(12);
+    if op == Operation::CompareExchange {
+        code.word(0xc8e1fc02); // casal x1,x2,[x0]
+        code.word(0xaa0103e0); // mov x0,x1
+    } else {
+        if op == Operation::FetchAnd {
+            code.word(0xaa2103e1); // mvn x1,x1
+        }
+        code.word(
+            match op {
+                Operation::Exchange => 0xf8e18000, // swpal x1,x0,[x0]
+                Operation::FetchAnd => 0xf8e11000, // ldclral
+                Operation::FetchOr => 0xf8e13000, // ldsetal
+                Operation::FetchXor => 0xf8e12000, // ldeoral
+                default => 0xf8e10000, // ldaddal
+            },
+        );
+    }
+    code.word(0xd65f03c0); // ret
+    return code.finish();
+}
+
 fn lp64d_a(Operation op) -> Vec<byte> {
     let code = Code::reserve(24);
     if op == Operation::CompareExchange {
@@ -208,7 +234,11 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
         PlatformAbi::LinuxSystemV => system_v,
         PlatformAbi::MacX86_64 => system_v,
         PlatformAbi::WindowsX64 => win64,
-        PlatformAbi::LinuxAapcs64 => aapcs,
+        PlatformAbi::LinuxAapcs64 => if spec.features.has(Feature::Lse) {
+            aapcs_lse
+        } else {
+            aapcs
+        },
         PlatformAbi::AppleArm64 => aapcs,
         PlatformAbi::LinuxLp64d => lp64d_a,
     };

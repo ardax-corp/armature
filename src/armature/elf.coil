@@ -19,7 +19,8 @@ use armature::dwarf::Parameters;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::build_info;
 use armature::elf_unwind::with_profile;
-use armature::elf_unwind::rv_profile;
+use armature::elf_unwind::tuned_profile;
+use armature::builtins::tuned_elf;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::define_protected;
@@ -31,6 +32,8 @@ pub use armature::cleanup_values::ReleaseValue;
 use armature::builtins::Native;
 use armature::compiled::Body;
 use armature::compiled::Platform;
+use armature::compiled::linux_platform;
+use armature::features::Features;
 use armature::rv64::Rv64;
 use armature::Artifact;
 use armature::Relocation;
@@ -840,7 +843,7 @@ fn object_module(ElfTarget format) -> Result<Module, Error> {
     };
 }
 
-fn compiled_target(ElfTarget target) -> Option<(Native, bool)> {
+fn compiled_target(ElfTarget target) -> Option<Platform> {
     // Match metadata once when a custom target is attached. Its own
     // callbacks remain available even when precompiled bodies are unsupported.
     let pointer = absolute64(target.machine);
@@ -852,10 +855,10 @@ fn compiled_target(ElfTarget target) -> Option<(Native, bool)> {
             let (name, kind, bytes) = attributes;
             if name == ".riscv.attributes" && kind == 0x70000003 {
                 if bytes == Rv64::baseline().attributes() {
-                    return Some((Native::Lp64d, false));
+                    return Some(Platform::Linux(Native::Lp64d, false));
                 }
                 if bytes == Rv64::with_v().attributes() {
-                    return Some((Native::Lp64d, true));
+                    return Some(Platform::Linux(Native::Lp64d, true));
                 }
             }
         }
@@ -863,10 +866,10 @@ fn compiled_target(ElfTarget target) -> Option<(Native, bool)> {
     }
     if target.flags == 0 && target.attributes.is_none() {
         if target.machine == 62 && target.instruction_bytes == 1 {
-            return Some((Native::SystemV64, false));
+            return Some(Platform::Linux(Native::SystemV64, false));
         }
         if target.machine == 183 && target.instruction_bytes == 4 {
-            return Some((Native::Aapcs64, false));
+            return Some(Platform::Linux(Native::Aapcs64, false));
         }
     }
     return None;
@@ -880,7 +883,7 @@ class Module {
     frames: Option<Frames>,
     profile: Option<Profile>,
     debug: Option<(int, int)>,
-    compiled: Option<(Native, bool)>,
+    compiled: Option<Platform>,
 }
 
 impl Module {
@@ -888,7 +891,7 @@ impl Module {
         return Module::create_for(target, compiled_target(target));
     }
 
-    static fn create_for(ElfTarget target, Option<(Native, bool)> compiled) -> Module {
+    static fn create_for(ElfTarget target, Option<Platform> compiled) -> Module {
         let unit = Unit::new(
             target.instruction_bytes,
             target.machine,
@@ -901,24 +904,25 @@ impl Module {
 
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
     pub static fn unwind(Native cpu) -> Module {
-        let (target, frames, profile) = with_profile(cpu);
-        return Module::framed_target(cpu, false, target, frames, profile);
+        return Module::tuned_unwind(cpu, false, Features::none());
     }
 
     /// Pair the V instruction selector and ELF attributes with LP64D cleanup rules.
     pub static fn rvv_unwind() -> Module {
-        let (target, frames, profile) = rv_profile(Rv64::with_v());
-        return Module::framed_target(Native::Lp64d, true, target, frames, profile);
+        return Module::tuned_unwind(Native::Lp64d, true, Features::none());
     }
 
-    static fn framed_target(
-        Native cpu,
-        bool vector,
-        ElfTarget target,
-        Frames frames,
-        Profile profile,
-    ) -> Module {
-        let module = Module::create_for(target, Some((cpu, vector)));
+    /// Used by TargetSpec, which checks that the features fit the machine.
+    /// ELF metadata alone cannot tell most feature sets apart.
+    pub static fn tuned(Native cpu, bool vector, Features features) -> Module {
+        let platform = linux_platform(cpu, vector, features);
+        return Module::create_for(tuned_elf(cpu, vector, features), Some(platform));
+    }
+
+    /// The same with a frame pointer and DWARF unwind information.
+    pub static fn tuned_unwind(Native cpu, bool vector, Features features) -> Module {
+        let (target, frames, profile) = tuned_profile(cpu, vector, features);
+        let module = Module::create_for(target, Some(linux_platform(cpu, vector, features)));
         module.profile = Some(profile);
         module.frames = Some(frames);
         return module;
@@ -968,8 +972,7 @@ impl Module {
         if frames.sites.len() != 0 || frames.relocation <= 0 || frames.relocation > 0xffffffff {
             raise CompileError::BadMachine;
         }
-        if let Some(pair) = module.compiled {
-            let (cpu, _) = pair;
+        if let Some(Platform::Linux(cpu, _)) = module.compiled {
             let (_, expected, _) = with_profile(cpu);
             // A matching relocation alone does not guarantee the same
             // return-address register or initial CFA rules.
@@ -1067,13 +1070,12 @@ impl Module {
 
     /// Attach a compiled graph with matching ISA, ABI and unwind mode.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        let (cpu, vector) = match self.compiled {
-            Some(pair) => pair,
+        let platform = match self.compiled {
+            Some(value) => value,
             None => {
                 raise Error::Unsupported("incompatible ELF target for compiled body");
             },
         };
-        let platform = Platform::Linux(cpu, vector);
         if let Some(frames) = self.frames {
             self.frames = None;
             let result = body.install_dwarf(self.unit, frames, name, platform);

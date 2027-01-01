@@ -1,0 +1,135 @@
+// Optional scalar instructions, selected for the destination. Nothing here
+// reads the build host. The integer vector extension V has its own flag.
+use text::Searchable;
+
+enum Feature {
+    Zba,
+    Zbb,
+    Popcnt,
+    Lzcnt,
+    Bmi1,
+    Bmi2,
+    Lse,
+}
+
+// These bits reach cache records and the C runtime. Never renumber them.
+fn bit(Feature value) -> int {
+    return match value {
+        Feature::Zba => 1,
+        Feature::Zbb => 2,
+        Feature::Popcnt => 4,
+        Feature::Lzcnt => 8,
+        Feature::Bmi1 => 16,
+        Feature::Bmi2 => 32,
+        Feature::Lse => 64,
+    };
+}
+
+fn every() -> Vec<(Feature, string)> {
+    return [
+        (Feature::Zba, "zba"),
+        (Feature::Zbb, "zbb"),
+        (Feature::Popcnt, "popcnt"),
+        (Feature::Lzcnt, "lzcnt"),
+        (Feature::Bmi1, "bmi1"),
+        (Feature::Bmi2, "bmi2"),
+        (Feature::Lse, "lse"),
+    ];
+}
+
+/// A set of optional instructions. The empty set is the baseline profile.
+readonly class Features {
+    bits: int,
+}
+
+impl Features {
+    pub static fn none() -> Features {
+        return new Features(0);
+    }
+
+    pub static fn of(Vec<Feature> items) -> Features {
+        let bits = 0;
+        for item in items {
+            bits = bits | bit(item);
+        }
+        return new Features(bits);
+    }
+
+    /// Reject unknown bits, which a newer writer may have recorded.
+    pub static fn from_mask(int mask) -> Option<Features> {
+        let known = 0;
+        for (item, _) in every() {
+            known = known | bit(item);
+        }
+        if (mask & ~known) != 0 {
+            return None;
+        }
+        return Some(new Features(mask));
+    }
+
+    pub fn mask() -> int {
+        return self.bits;
+    }
+
+    pub fn is_empty() -> bool {
+        return self.bits == 0;
+    }
+
+    pub fn has(Feature item) -> bool {
+        return (self.bits & bit(item)) != 0;
+    }
+
+    pub fn with(Feature item) -> Features {
+        return new Features(self.bits | bit(item));
+    }
+
+    /// Whether code compiled for other can run where only self is available.
+    pub fn covers(Features other) -> bool {
+        return (other.bits & ~self.bits) == 0;
+    }
+
+    /// Members of self that are absent from other.
+    pub fn without(Features other) -> Features {
+        return new Features(self.bits & ~other.bits);
+    }
+
+    /// Lowercase names in a fixed order, such as "bmi1+bmi2".
+    pub fn names() -> string {
+        let out = "";
+        for (item, name) in every() {
+            if self.has(item) {
+                out = if out == "" {
+                    name
+                } else {
+                    out + "+" + name
+                };
+            }
+        }
+        return out;
+    }
+}
+
+/// Split "x86_64+bmi1+v" into its base name, known features and whether
+/// the V extension was requested. Reject unknown and repeated names.
+fn parse_target(string name) -> Result<(string, bool, Features), string> {
+    let parts = name.split("+");
+    let found = Features::none();
+    let vector = false;
+    for i in 1..parts.len() {
+        if parts[i] == "v" && !vector {
+            vector = true;
+            continue;
+        }
+        let known = false;
+        for (item, label) in every() {
+            if label == parts[i] && !found.has(item) {
+                found = found.with(item);
+                known = true;
+            }
+        }
+        if !known {
+            raise "unknown CPU feature";
+        }
+    }
+    return Ok((parts[0], vector, found));
+}

@@ -14,6 +14,8 @@ For RISC-V, choose `Module::new(Native::Lp64d)` for scalar code or
 process can check the ISA before execution. Raw artifacts and framed
 artifacts supplied by the host must match the selected profile.
 `define_compiled` checks the profile of a compiled body automatically.
+For [optional scalar instructions](cpu-features.md) also preserve
+`plan.required_features().mask()`, which `Features::from_mask` reads back.
 The [Linux JIT](jit.md#select-risc-v-vectors-on-linux) checks the plan
 against the current thread. Cross-compilation and linking need no probe.
 

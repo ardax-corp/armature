@@ -13,6 +13,14 @@ _start:
     call main
     li a7, 93
     ecall
+#elif defined(__x86_64__)
+    mov (%rsp), %rdi
+    lea 8(%rsp), %rsi
+    and $-16, %rsp
+    call main
+    mov %eax, %edi
+    mov $60, %eax
+    syscall
 #else
 #error Unsupported cross-test target
 #endif

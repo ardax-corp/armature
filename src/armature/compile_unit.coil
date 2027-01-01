@@ -1,10 +1,7 @@
 // Compile one graph in isolation. Assign its final name, symbol index and
 // position only when the destination module accepts the complete body.
 use armature::Artifact;
-use armature::Target;
-use armature::builtins::Native;
-use armature::builtins::elf_target;
-use armature::builtins::riscv64_elf;
+use armature::builtins::tuned_elf;
 use armature::builtins::x86_graph;
 use armature::cfi::Frames;
 use armature::compiled::Body;
@@ -16,11 +13,9 @@ use armature::darwin::arm_graph;
 use armature::cfi::Trace;
 use armature::Code;
 use armature::darwin_frames::graph_body as darwin_graph;
-use armature::elf_unwind::target as framed;
-use armature::elf_unwind::riscv64_target;
+use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
 use armature::ir::Error;
-use armature::rv64::Rv64;
 use armature::signatures::Signatures;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
@@ -34,17 +29,13 @@ fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
 
 // Workers can supply fresh sinks directly while reconstructing the graph.
 fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body, Error> {
-    if spec.riscv_v && spec.abi != PlatformAbi::LinuxLp64d {
-        raise Error::Unsupported("V requires a RISC-V target");
+    if let Err(reason) = spec.check() {
+        raise Error::Unsupported(reason);
     }
     let platform = spec.platform();
     if let Some(cpu) = spec.linux_abi() {
         if tables {
-            let (format, frames) = if spec.riscv_v {
-                riscv64_target(Rv64::with_v())
-            } else {
-                framed(cpu)
-            };
+            let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
             return emit(
                 platform,
                 format.graph,
@@ -53,11 +44,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
                 input,
             );
         }
-        let format = match cpu {
-            Native::SystemV64 => elf_target(Target::SystemV64),
-            Native::Aapcs64 => elf_target(Target::Aapcs64),
-            Native::Lp64d => riscv64_elf(new Rv64(spec.riscv_v)),
-        };
+        let format = tuned_elf(cpu, spec.riscv_v, spec.features);
         return emit(platform, format.graph, Unwind::Plain, None, input);
     }
     if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {

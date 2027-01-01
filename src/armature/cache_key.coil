@@ -125,6 +125,11 @@ fn binary_tag(Binary value) -> int {
         Binary::RemU => 24,
         Binary::MulHighS => 25,
         Binary::MulHighU => 26,
+        Binary::AndNot => 27,
+        Binary::MinS => 28,
+        Binary::MinU => 29,
+        Binary::MaxS => 30,
+        Binary::MaxU => 31,
     };
 }
 
@@ -563,11 +568,15 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
     out.emit(abi_tag(spec.abi));
-    out.emit(if spec.riscv_v {
-        1
-    } else {
-        0
-    });
+    // One byte for a baseline or V profile, as before the other features.
+    number(
+        out,
+        (spec.features.mask() << 1) | (if spec.riscv_v {
+            1
+        } else {
+            0
+        }),
+    );
     // Older compact-only Darwin bodies cannot supply JIT unwind rules.
     out.emit(
         if tables && (spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64) {

@@ -14,6 +14,7 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 from elf_functions import functions
 import matrix_cases as m
 import rv64_isa
+import rv64_optional as optional
 from matrix_cases import (BITS, BOOL, BUFFERS, CALLBACK, DATA, F32, F64, FLOATS, I32, I64, I128,
                           RESULT, SHARED, SIZE, VOID,
                           edges_of, encode, generate, has_nan, inputs, interpret, joined, map_exit,
@@ -29,8 +30,10 @@ VARIANTS = ("as written", "scalar passes", "all passes")
 class Machine:
     """Registers and argument rules, written from the three platform ABIs."""
 
-    def __init__(self, arch):
-        self.arch = arch
+    def __init__(self, target):
+        self.target = target
+        self.arch, *self.features = target.split("+")
+        arch = self.arch
         if arch == "x86_64":
             self.setup = u.UC_ARCH_X86, u.UC_MODE_64
             names = "RDI RSI RDX RCX R8 R9".split()
@@ -284,6 +287,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     """Run compiled code. Callbacks take their signatures from the expected calls."""
     rng = random.Random(seed)
     cpu = u.Uc(*machine.setup)
+    if machine.arch == "x86_64" and machine.features:
+        cpu.ctl_set_cpu_model(x86.UC_CPU_X86_HASWELL)
     cpu.mem_map(BASE, STOP - BASE + 0x1000)
     if len(code) > STOP - BASE:
         raise ValueError("code is too large for the test layout")
@@ -298,6 +303,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         cpu.reg_write(arm.UC_ARM64_REG_CPACR_EL1, 3 << 20)
     elif machine.arch == "riscv64":
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 1 << 13)
+        if machine.features:
+            optional.install(cpu, code, BASE)
     wide = machine.arch == "x86_64"
     control, value = machine.rounding(mode)
     cpu.reg_write(control, value)
@@ -441,12 +448,13 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     return outcome, bytes(cpu.mem_read(DATA, SHARED)), events
 
 
-def compile_cases(arch, cases, directory):
+def compile_cases(target, cases, directory):
     """Symbols per case index and messages for the ones that failed."""
+    arch = target.split("+")[0]
     path = Path(directory) / f"{arch}.txt"
     path.write_text("\n".join(map(encode, cases)) + "\n")
     try:
-        run = subprocess.run(["target/test-matrix", arch, path], capture_output=True, timeout=300)
+        run = subprocess.run(["target/test-matrix", target, path], capture_output=True, timeout=300)
     except subprocess.TimeoutExpired:
         return {}, {"c0_0": "compiler timeout"}
     if run.returncode:
@@ -456,7 +464,7 @@ def compile_cases(arch, cases, directory):
         # Separate the failing case from the rest of the batch.
         half = len(cases) // 2
         for start, part in ((0, cases[:half]), (half, cases[half:])):
-            good, bad = compile_cases(arch, part, directory)
+            good, bad = compile_cases(target, part, directory)
             for source, out in ((good, symbols), (bad, errors)):
                 for name, value in source.items():
                     i, kind = name[1:].split("_")
@@ -621,7 +629,7 @@ def shrink(machine, case, seed, run, label, kind, directory, spoil=lambda case: 
         found = None
         pending = (c for c in reductions(case) if valid(c, seed, run))
         while batch := list(islice(pending, 32)):
-            symbols, errors = compile_cases(machine.arch, [spoil(c) for c in batch], directory)
+            symbols, errors = compile_cases(machine.target, [spoil(c) for c in batch], directory)
             found = next((c for i, c in enumerate(batch) if fails(symbols, errors, i, c)), None)
             if found:
                 break
@@ -682,7 +690,7 @@ def probe(machine, directory):
     good = m.checked_join(I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
         spoil = spoiled(change)
-        symbols, errors = compile_cases(machine.arch, [spoil(good)], directory)
+        symbols, errors = compile_cases(machine.target, [spoil(good)], directory)
         assert not errors, errors
         for kind in range(len(VARIANTS)):
             failures = [check_code(machine, symbols[f"c0_{kind}"], good, 0, (run,))
@@ -716,7 +724,7 @@ def describe(case):
 
 
 def check_batch(machine, batch, directory, keep_going):
-    symbols, errors = compile_cases(machine.arch, [case for _, _, case, _ in batch], directory)
+    symbols, errors = compile_cases(machine.target, [case for _, _, case, _ in batch], directory)
     failed = 0
     for i, (title, seed, case, runs) in enumerate(batch):
         for kind, variant in enumerate(VARIANTS):
@@ -729,13 +737,19 @@ def check_batch(machine, batch, directory, keep_going):
                 continue
             failed += 1
             run, label, reason = failure
-            print(f"{machine.arch} {title} input {run}, {variant}, {label}: {reason}", flush=True)
+            print(f"{machine.target} {title} input {run}, {variant}, {label}: {reason}", flush=True)
             if keep_going:
                 continue
             print(describe(shrink(machine, case, seed, run, label, kind, directory)))
             raise SystemExit("Reduced case above. For a random case, repeat with"
-                             f" --arch {machine.arch} --random-only --seed {seed} --count 1.")
+                             f" --arch {machine.target} --random-only --seed {seed} --count 1.")
     return failed
+
+
+def target_name(text):
+    if text.split("+")[0] not in MACHINES:
+        raise argparse.ArgumentTypeError(f"unknown target {text}")
+    return text
 
 
 def main():
@@ -745,7 +759,8 @@ def main():
     parser.add_argument("--runs", type=int, default=4, help="inputs per case")
     parser.add_argument("--keep-going", action="store_true", help="list every failing seed")
     parser.add_argument("--random-only", action="store_true", help="skip probes and fixed cases")
-    parser.add_argument("--arch", choices=MACHINES, action="append")
+    parser.add_argument("--arch", type=target_name, action="append",
+                        help="a Linux target, optionally with CPU features such as riscv64+zbb")
     opts = parser.parse_args()
     seeds = range(opts.seed, opts.seed + opts.count)
     named = [] if opts.random_only else list(m.fixed())

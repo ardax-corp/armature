@@ -82,6 +82,19 @@ def bits(word, high, low):
     return word >> low & (1 << high - low + 1) - 1
 
 
+def zbb(word):
+    major, f3, f7, rs2 = word & 127, bits(word, 14, 12), word >> 25, bits(word, 24, 20)
+    if major == 0x13:
+        return (f7 == 0x30 and f3 == 1 and rs2 in (0, 1, 2, 4, 5)  # CLZ, CTZ, CPOP, SEXT.B, SEXT.H
+                or f3 == 5 and (f7 >> 1 == 0x18 or word >> 20 in (0x287, 0x6b8)))  # RORI, ORC.B, REV8
+    if major == 0x1b:
+        return f7 == 0x30 and (f3 == 1 and rs2 < 3 or f3 == 5)
+    if major == 0x33:
+        return (f7 == 0x20 and f3 in (4, 6, 7)  # XNOR, ORN, ANDN
+                or f7 == 5 and f3 > 3 or f7 == 0x30 and f3 in (1, 5))  # minimum, maximum, rotate
+    return major == 0x3b and (f7 == 0x30 and f3 in (1, 5) or (f7, f3, rs2) == (4, 4, 0))  # ROLW, RORW, ZEXT.H
+
+
 def extension(word):
     """Name the extension that defines a 32-bit instruction, or None."""
     major, f3, f7, rs2 = word & 127, bits(word, 14, 12), word >> 25, bits(word, 24, 20)
@@ -97,6 +110,8 @@ def extension(word):
         return "i" if f3 < 4 else None
     if major == 0x0f:
         return "i" if word & 0xfffff == 0xf and word >> 28 in (0, 8) else None  # not FENCE.I
+    if zbb(word):
+        return "zbb"
     if major == 0x13:
         if f3 not in (1, 5):
             return "i"
@@ -179,8 +194,12 @@ def main():
                0x160532af: "a", 0x20a5efb3: "zba", 0x08b5053b: "zba", 0x0d0572d7: "v", 0x02056407: "v",
                0x262180d7: "v",  # VAND.VV
                0x062180d7: None,  # VANDN.VV from Zvbb
-               0x40b57533: None,  # ANDN from Zbb
-               0x60051513: None,  # CLZ from Zbb
+               0x40b57533: "zbb",  # ANDN
+               0x60051513: "zbb",  # CLZ
+               0x0ab55533: "zbb",  # MINU
+               0x60b5053b: None,  # ROLW with a wrong funct3
+               0x28b51533: None,  # BSET from Zbs
+               0x0ab51533: None,  # CLMUL from Zbc
                0x0eb55533: None,  # CZERO.EQZ from Zicond
                0x04b57553: None,  # FADD.H from Zfh
                0x0000100f: None,  # FENCE.I

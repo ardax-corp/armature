@@ -35,6 +35,11 @@ use armature::calls::integer_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
+use armature::ir::is_extremum;
+use armature::x64_features::count as native_count;
+use armature::x64_features::shift as native_shift;
+use armature::x64_features::and_not;
+use armature::x64_features::extremum;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::machine::Condition;
@@ -47,6 +52,8 @@ use armature::flags::internal_step;
 use armature::passes::live_until;
 use armature::immediates::literal;
 use armature::ir::Conversion;
+use armature::features::Feature;
+use armature::features::Features;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
 use armature::ir::Extension;
@@ -87,84 +94,87 @@ impl Backend for SystemV {
         Function f,
         Vec<Width> widths,
     ) -> Result<Artifact, Error> {
-        let target = machine();
-        if has_wide(widths) {
-            if needs_loop(f.nodes, widths) {
-                return lower_banked(
-                    target,
-                    as_graph(f),
-                    [widths],
-                    float_target,
-                    emit_nodes,
-                    Some(PairRule::Consecutive),
-                    Packing::Sse2,
-                    false,
-                    Some(full_range),
-                );
-            }
-            f = expand_function_for(
-                f,
-                widths,
-                Some(new Policy(float_target(target).abi, PairRule::Consecutive)),
-            )?;
-            widths = verify(f)?;
+        return emit_function_for(machine(), f, widths);
+    }
+}
+
+fn emit_function_for(Machine target, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+    if has_wide(widths) {
+        if needs_loop(f.nodes, widths) {
+            return lower_banked(
+                target,
+                as_graph(f),
+                [widths],
+                float_target,
+                emit_nodes,
+                Some(PairRule::Consecutive),
+                Packing::Sse2,
+                false,
+                Some(full_range),
+            );
         }
-        let (fp, shared) = bank_usage(f.nodes, widths);
-        if let Some(lowered) = lower_function(f, Packing::Sse2, shared)? {
-            f = lowered;
-            widths = verify(f)?;
-            if !shared {
-                let (uses, overlaps) = bank_usage(f.nodes, widths);
-                fp = uses;
-                shared = overlaps;
-            }
-        }
-        if fp || buffer_result(f.result) || needs_scalar_nodes(f.nodes) {
-            let t = float_target(target);
-            if !shared {
-                t.integer = full_range;
-            }
-            return emit_float(target, t, f, widths);
-        }
-        let (regs, frame, saved, kept) = function_plan(target, f)?;
-        if let Some(better) = emit_split_function(
-            target,
+        f = expand_function_for(
             f,
             widths,
-            regs,
-            frame,
-            saved,
-            kept,
-            emit_nodes,
-        ) {
-            return Ok(better);
-        }
-        let code = Code::reserve(4 * f.nodes.len() + 4);
-        enter(code, target, f.params, regs, frame, kept);
-        emit_body(
-            code,
-            target,
-            f.nodes,
-            widths,
-            regs,
-            saved,
-            f.params.len(),
-            widths.len(),
-            -1,
-            f.output,
-            false,
-            14,
-        );
-        if f.result != Width::Void {
-            let src = reload(code, target, regs[f.output], 0);
-            if src != 0 {
-                code.x86_rr(0x8b, 0, src, f.result == Width::I64);
-            }
-        }
-        leave(code, target, frame, kept);
-        code.emit(0xc3);
-        return Ok(code.artifact());
+            Some(new Policy(float_target(target).abi, PairRule::Consecutive)),
+        )?;
+        widths = verify(f)?;
     }
+    let (fp, shared) = bank_usage(f.nodes, widths);
+    if let Some(lowered) = lower_function(f, Packing::Sse2, shared)? {
+        f = lowered;
+        widths = verify(f)?;
+        if !shared {
+            let (uses, overlaps) = bank_usage(f.nodes, widths);
+            fp = uses;
+            shared = overlaps;
+        }
+    }
+    if fp || buffer_result(f.result) || needs_scalar_nodes(f.nodes) {
+        let t = float_target(target);
+        if !shared {
+            t.integer = full_range;
+        }
+        return emit_float(target, t, f, widths);
+    }
+    let (regs, frame, saved, kept) = function_plan(target, f)?;
+    if let Some(better) = emit_split_function(
+        target,
+        f,
+        widths,
+        regs,
+        frame,
+        saved,
+        kept,
+        emit_nodes,
+    ) {
+        return Ok(better);
+    }
+    let code = Code::reserve(4 * f.nodes.len() + 4);
+    enter(code, target, f.params, regs, frame, kept);
+    emit_body(
+        code,
+        target,
+        f.nodes,
+        widths,
+        regs,
+        saved,
+        f.params.len(),
+        widths.len(),
+        -1,
+        f.output,
+        false,
+        14,
+    );
+    if f.result != Width::Void {
+        let src = reload(code, target, regs[f.output], 0);
+        if src != 0 {
+            code.x86_rr(0x8b, 0, src, f.result == Width::I64);
+        }
+    }
+    leave(code, target, frame, kept);
+    code.emit(0xc3);
+    return Ok(code.artifact());
 }
 
 // Shared addressing for loads, stores and LEA. An index of -1 means no index.
@@ -983,10 +993,13 @@ fn emit_body(
                     10,
                     emit_constant,
                 );
-                if used < 0 && (op == Unary::PopCount) {
-                    used = occupied(regs);
+                let wide = widths[value] == Width::I64;
+                if !native_count(code, target.features, op, wide, dst, src) {
+                    if used < 0 && (op == Unary::PopCount) {
+                        used = occupied(regs);
+                    }
+                    unary(code, op, wide, dst, src, used);
                 }
-                unary(code, op, widths[value] == Width::I64, dst, src, used);
             },
             Node::Convert(kind, value) => {
                 if moves_home(kind) {
@@ -1186,7 +1199,9 @@ fn emit_body(
                     } else {
                         read_input(code, target, nodes, params, b, regs[b], 11, emit_constant)
                     };
-                    shift(code, opcode, wide, dst, lhs, count, imm >= 0);
+                    if !native_shift(code, target.features, op, wide, dst, lhs, count, imm >= 0) {
+                        shift(code, opcode, wide, dst, lhs, count, imm >= 0);
+                    }
                 } else if imm >= 0 {
                     immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
@@ -1228,6 +1243,10 @@ fn emit_body(
                             let protected = used | (0xc0 & ~target.abi.available);
                             divide(code, op, wide, dst, lhs, rhs, protected, safe);
                         }
+                    } else if op == Binary::AndNot {
+                        and_not(code, target.features, wide, dst, lhs, rhs);
+                    } else if is_extremum(op) {
+                        extremum(code, op, wide, dst, lhs, rhs);
                     } else if compare {
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
@@ -1331,6 +1350,7 @@ fn machine() -> Machine {
         symbol_address,
         Some(indexed_memory),
         Some(overflow_branch),
+        Features::none(),
     );
 }
 
@@ -1519,7 +1539,7 @@ fn call_reg(Code code, int reg) {
 }
 
 fn fits(Binary op, int n) -> bool {
-    if is_division(op) || is_high_product(op) {
+    if is_division(op) || is_high_product(op) || op == Binary::AndNot || is_extremum(op) {
         return false;
     }
     if is_shift(op) {
@@ -1558,6 +1578,11 @@ fn operation_code(Binary op) -> int {
         Binary::RemU => -1,
         Binary::MulHighS => -1,
         Binary::MulHighU => -1,
+        Binary::AndNot => -1,
+        Binary::MinS => -1,
+        Binary::MinU => -1,
+        Binary::MaxS => -1,
+        Binary::MaxU => -1,
     };
 }
 

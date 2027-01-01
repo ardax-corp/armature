@@ -12,6 +12,10 @@ int64_t armature_jit_machine(void);
 /* One only for Linux RV64 LP64D with V present and enabled on this thread.
  * Query again on each execution thread. Does not change vector policy. */
 int64_t armature_jit_has_rvv(void);
+/* Optional scalar instructions this process can execute, as the bits of
+ * armature::features::Features: 1 Zba, 2 Zbb, 4 POPCNT, 8 LZCNT, 16 BMI1,
+ * 32 BMI2, 64 LSE atomics. Zero when unknown or unsupported. */
+int64_t armature_jit_features(void);
 /* Native page size or negative errno. */
 int64_t armature_jit_page(void);
 

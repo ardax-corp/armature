@@ -5,6 +5,7 @@ use armature::ir::operands;
 use armature::immediates::select;
 use armature::Code;
 use armature::ir::Binary;
+use armature::features::Features;
 
 // Fixed frame budget for the built-in encoders. Outgoing calls and incoming
 // stack parameters are separate and must remain addressable above this range.
@@ -67,6 +68,9 @@ class Machine {
     // base, index, shift, byte offset). See docs/targets.md for spill rules.
     pub indexed: Option<fn(Code, Machine, Width, int, bool, int, int, int, int, int, int) -> unit>,
     pub overflow: Option<fn(Code, Binary, bool, int, int, int, bool, bool) -> int>,
+    // Optional instructions the built-in encoders may use. Custom targets
+    // with their own encoders pass Features::none().
+    pub features: Features,
 }
 
 impl Inputs for Machine {

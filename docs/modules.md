@@ -47,6 +47,8 @@ for typed definitions.
 | `aarch64-macos` | Apple arm64 | Mach-O |
 | `x86_64-windows` | Windows x64 | COFF |
 
+Add [optional CPU features](cpu-features.md) to a Linux name, as in `x86_64+popcnt`.
+
 ```coil
 use armature::targets::{Emitter, open_target};
 use armature::ir::{Error, Function, Width};
@@ -80,10 +82,11 @@ You can also select a platform ABI directly. This example enables RISC-V V
 and requests unwind tables.
 
 ```coil
+use armature::features::Features;
 use armature::targets::{PlatformAbi, TargetSpec};
 
 fn main() {
-    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true);
+    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true, Features::none());
     let output = spec.open(true)?;
     let isa = spec.isa();
     let format = spec.format();
@@ -95,6 +98,8 @@ The `abi` field fixes the instruction set and object format. Choose
 `LinuxSystemV`, `LinuxAapcs64`, `LinuxLp64d`, `MacX86_64`, `AppleArm64` or
 `WindowsX64` from `PlatformAbi`. The second constructor argument sets
 `riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
+The third selects [optional scalar instructions](cpu-features.md) on Linux.
+`TargetSpec::baseline(abi)` selects neither.
 `linux_abi()` returns the optional `Native` value for Linux record layout
 helpers. Use `unaligned_integers()` to decide whether ordinary memory can
 use unaligned 8-, 16-, 32- and 64-bit integer accesses. It gives no

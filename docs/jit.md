@@ -200,6 +200,26 @@ the host set one counter to 100. The next generated call increments it
 to 101 while a second mapping still holds 1. The example also reads
 `tag` through a mapping that explicitly exports it.
 
+## Select optional scalar instructions
+
+`host_target()?` never selects [optional CPU features](cpu-features.md).
+`host_features()` lists the ones this process can execute, from CPUID
+on x86-64, hardware capabilities on AArch64 and `riscv_hwprobe` on RV64.
+Add each one you want before you submit definitions.
+
+```coil excerpt
+let spec = host_target()?;
+if host_features().has(Feature::Popcnt) {
+    spec = spec.with(Feature::Popcnt);
+}
+let module = Module::for_target(spec, true)?;
+```
+
+`load` checks the plan again and returns `LoadError::RequiresFeatures` with
+the missing set. On macOS and Windows the list is empty. A client that
+ships its own build of the native shim must include
+`armature_jit_features()`, which returns zero if it does no detection.
+
 ## Select RISC-V vectors on Linux
 
 `host()?` always selects the baseline ABI. To use V where available,

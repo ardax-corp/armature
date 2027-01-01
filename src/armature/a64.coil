@@ -36,6 +36,7 @@ use armature::calls::integer_call;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
+use armature::ir::is_extremum;
 use armature::machine::Condition;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
@@ -46,6 +47,8 @@ use armature::flags::internal_step;
 use armature::passes::live_until;
 use armature::immediates::literal;
 use armature::ir::Conversion;
+use armature::features::Feature;
+use armature::features::Features;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
 use armature::ir::Extension;
@@ -81,87 +84,90 @@ fn function_layout(Function f) -> Result<(Vec<int>, int, Vec<int>), Error> {
 
 impl Backend for Aapcs {
     pub fn emit_function(Aapcs backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-        let target = machine();
-        if has_wide(widths) {
-            if needs_loop(f.nodes, widths) {
-                return lower_banked(
-                    target,
-                    as_graph(f),
-                    [widths],
-                    float_target,
-                    emit_nodes,
-                    Some(PairRule::Even),
-                    Packing::Neon,
-                    false,
-                    Some(full_range),
-                );
-            }
-            f = expand_function_for(
-                f,
-                widths,
-                Some(new Policy(float_target(target).abi, PairRule::Even)),
-            )?;
-            widths = verify(f)?;
+        return emit_function_for(machine(), f, widths);
+    }
+}
+
+fn emit_function_for(Machine target, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+    if has_wide(widths) {
+        if needs_loop(f.nodes, widths) {
+            return lower_banked(
+                target,
+                as_graph(f),
+                [widths],
+                float_target,
+                emit_nodes,
+                Some(PairRule::Even),
+                Packing::Neon,
+                false,
+                Some(full_range),
+            );
         }
-        let (fp, shared) = bank_usage(f.nodes, widths);
-        if let Some(lowered) = lower_function(f, Packing::Neon, shared)? {
-            f = lowered;
-            widths = verify(f)?;
-            if !shared {
-                let (uses, overlaps) = bank_usage(f.nodes, widths);
-                fp = uses;
-                shared = overlaps;
-            }
-        }
-        if fp || buffer_result(f.result) || needs_scalar_nodes(f.nodes) {
-            let t = float_target(target);
-            if !shared {
-                t.integer = full_range;
-            }
-            return emit_float(target, t, f, widths);
-        }
-        let (regs, frame, saved, kept) = function_plan(target, f)?;
-        if let Some(better) = emit_split_function(
-            target,
+        f = expand_function_for(
             f,
             widths,
-            regs,
-            frame,
-            saved,
-            kept,
-            emit_nodes,
-        ) {
-            return Ok(better);
-        }
-        let code = Code::reserve(4 * f.nodes.len() + 8);
-        enter(code, target, f.params, regs, frame, kept);
-        emit_body(
-            code,
-            target,
-            f.nodes,
-            widths,
-            regs,
-            saved,
-            f.params.len(),
-            widths.len(),
-            -1,
-            f.output,
-            false,
-        );
-        if f.result != Width::Void {
-            let src = reload(code, target, regs[f.output], 0);
-            if src != 0 {
-                let mov = 0x2a0003e0;
-                if f.result == Width::I64 {
-                    mov = 0xaa0003e0;
-                }
-                code.word(mov | (src << 16));
-            }
-        }
-        leave(code, target, frame, kept);
-        code.word(0xd65f03c0);
-        return Ok(code.artifact());
+            Some(new Policy(float_target(target).abi, PairRule::Even)),
+        )?;
+        widths = verify(f)?;
     }
+    let (fp, shared) = bank_usage(f.nodes, widths);
+    if let Some(lowered) = lower_function(f, Packing::Neon, shared)? {
+        f = lowered;
+        widths = verify(f)?;
+        if !shared {
+            let (uses, overlaps) = bank_usage(f.nodes, widths);
+            fp = uses;
+            shared = overlaps;
+        }
+    }
+    if fp || buffer_result(f.result) || needs_scalar_nodes(f.nodes) {
+        let t = float_target(target);
+        if !shared {
+            t.integer = full_range;
+        }
+        return emit_float(target, t, f, widths);
+    }
+    let (regs, frame, saved, kept) = function_plan(target, f)?;
+    if let Some(better) = emit_split_function(
+        target,
+        f,
+        widths,
+        regs,
+        frame,
+        saved,
+        kept,
+        emit_nodes,
+    ) {
+        return Ok(better);
+    }
+    let code = Code::reserve(4 * f.nodes.len() + 8);
+    enter(code, target, f.params, regs, frame, kept);
+    emit_body(
+        code,
+        target,
+        f.nodes,
+        widths,
+        regs,
+        saved,
+        f.params.len(),
+        widths.len(),
+        -1,
+        f.output,
+        false,
+    );
+    if f.result != Width::Void {
+        let src = reload(code, target, regs[f.output], 0);
+        if src != 0 {
+            let mov = 0x2a0003e0;
+            if f.result == Width::I64 {
+                mov = 0xaa0003e0;
+            }
+            code.word(mov | (src << 16));
+        }
+    }
+    leave(code, target, frame, kept);
+    code.word(0xd65f03c0);
+    return Ok(code.artifact());
 }
 
 // The selector has already checked the magnitude and shift. Comparing
@@ -882,6 +888,10 @@ fn emit_body(
                         };
                         code.word(widen | src | dst);
                         code.word(0xd360fc00 | (dst << 5) | dst);
+                    } else if is_extremum(op) {
+                        // CMP, then keep lhs when it is the answer.
+                        code.word(0x6b00001f | src);
+                        code.word(opcode | src | dst);
                     } else if opcode < 16 {
                         code.word(0x6b00001f | src);
                     } else {
@@ -975,6 +985,7 @@ fn machine() -> Machine {
         symbol_address,
         Some(indexed_memory),
         Some(overflow_branch),
+        Features::none(),
     );
 }
 
@@ -1154,6 +1165,11 @@ fn operation_code(Binary op) -> int {
         Binary::RemS => 0x1ac00c00,
         Binary::DivU => 0x1ac00800,
         Binary::RemU => 0x1ac00800,
+        Binary::AndNot => 0x0a200000, // BIC
+        Binary::MinS => 0x1a80b000, // CSEL with LT
+        Binary::MinU => 0x1a803000, // CSEL with LO
+        Binary::MaxS => 0x1a80c000, // CSEL with GT
+        Binary::MaxU => 0x1a808000, // CSEL with HI
     };
 }
 
