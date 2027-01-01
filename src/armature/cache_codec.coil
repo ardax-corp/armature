@@ -15,7 +15,6 @@ use armature::ir::Width;
 use armature::ir::Prototype;
 use armature::ir::MAX_ARGUMENTS;
 use armature::ir::check_signature;
-use armature::ir::is_vector;
 use armature::signatures::Signatures;
 use string::from_bytes;
 use text::Searchable;
@@ -289,20 +288,7 @@ impl Reader {
             params.push(read_width(self.number(1)?)?);
         }
         let result = read_width(self.number(1)?)?;
-        if named && is_vector(result) {
-            // A packed direct call passes each vector as two I64 halves.
-            let slots = count;
-            for w in params {
-                if is_vector(w) {
-                    slots += 1;
-                } else if w != Width::F32 && w != Width::F64 {
-                    return None;
-                }
-            }
-            if slots > MAX_ARGUMENTS {
-                return None;
-            }
-        } else if check_signature(params, result).is_err() {
+        if check_signature(params, result).is_err() {
             return None;
         }
         if variadic &&

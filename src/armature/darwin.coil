@@ -21,6 +21,7 @@ use armature::graph::generate_graph_artifact;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
 use armature::convention::Variadic;
+use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::wide::has_wide;
 use armature::wide_args::PairRule;
@@ -133,6 +134,7 @@ fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
 fn scalar_target(Machine m) -> FloatTarget {
     let target = float_target(m);
     target.abi.variadic = Variadic::Apple;
+    target.abi.vectors = VectorRule::Unsupported;
     target.abi.stack = ArgumentStack::Natural(stack_argument);
     return target;
 }

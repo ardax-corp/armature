@@ -22,6 +22,7 @@ use armature::scalar_graph::bank_usage;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::convention::Variadic;
+use armature::convention::VectorRule;
 use armature::fp::FloatTarget;
 use armature::fp::emit_float;
 use armature::stack::REMATERIALIZE;
@@ -1716,6 +1717,7 @@ fn float_target(Machine m) -> FloatTarget {
         ArgumentStack::Words,
         None,
         Variadic::SysV(vector_count),
+        VectorRule::Registers,
     );
     return new FloatTarget(
         abi,

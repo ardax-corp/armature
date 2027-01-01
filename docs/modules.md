@@ -1825,7 +1825,9 @@ callee's arguments. The caller retains it on success.
 The two words of a vector describe one ABI argument. Neither
 `ReleaseArg` nor `OnUnwind` can select a word at a packed call.
 You can still use them at scalar calls in a graph that also calls SIMD
-routines.
+routines. All three action types reject an
+[ordinary call with a vector](vectors.md#vectors-in-ordinary-signatures)
+argument or result. Use one of the packed nodes for a protected call.
 
 The [packed example](../examples/packed_cleanup.coil) passes nine vectors
 and a double, then forwards the result to a function pointer. Its C++

@@ -5,6 +5,7 @@ pub use armature::x64::frame_change as checked_frame;
 use armature::Artifact;
 use armature::Code;
 use armature::convention::Variadic;
+use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::convention::Buffer;
 use armature::convention::MixedReturn;
@@ -64,6 +65,7 @@ fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
     t.abi.variadic = Variadic::Windows;
+    t.abi.vectors = VectorRule::Unsupported;
     t.abi.stack = ArgumentStack::Positional;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;

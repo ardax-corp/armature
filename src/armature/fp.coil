@@ -13,7 +13,8 @@ use armature::ir::variable_inputs;
 use armature::flow::filled;
 use armature::ir::local_slot;
 use armature::ir::Width;
-use armature::ir::two_fields;
+use armature::ir::is_vector;
+use armature::ir::split_words;
 use armature::ir::mixed64;
 use armature::ir::record_width;
 use armature::ir::returns_record_call;
@@ -142,7 +143,9 @@ fn bank(
     let incoming: Vec<int> = Vec::new();
     let i = 0;
     for arg in args {
-        if floating(widths[i]) != fp {
+        // A vector arrives in the FP file. Its low word has no fixed
+        // register in the integer file but still needs a home there.
+        if (floating(widths[i]) || is_vector(widths[i])) != fp {
             if incoming.len() == i {
                 incoming.push(-1);
             }
@@ -304,7 +307,7 @@ fn plan_live(
                     aligned_bytes = wide;
                 }
             }
-            if two_fields(widths[index]) {
+            if split_words(widths[index]) {
                 integer_last.push(last[index]);
             } else if floating(widths[index]) {
                 integer_last.push(other);
@@ -608,6 +611,53 @@ fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int of
     }
 }
 
+// Split an incoming vector between the two banks. The high word may stay
+// in the argument register because the low word leaves it first.
+fn import_vector(Code code, Machine m, FloatTarget t, Location arg, int low, int high, int base) {
+    if let Location::Float(reg) = arg {
+        bits_to_integer(code, m, t, low, reg);
+        high_word(code, t, high, reg);
+    } else if let Location::Stack(off) = arg {
+        let word = if low >= FIRST_SLOT {
+            m.abi.pointer
+        } else {
+            low
+        };
+        argument_access(code, m, t, Width::I64, word, base + off, false);
+        move_integer(code, m, low, word);
+        let dst = if high >= FIRST_SLOT {
+            t.left
+        } else {
+            high
+        };
+        t.memory(code, true, dst, t.sp, base + off + 8, false);
+        write(code, t, true, high, dst);
+    }
+}
+
+// Conventions without this operation pass vectors as integer words.
+fn high_word(Code code, FloatTarget t, int loc, int vector) {
+    if let Some(high) = t.vector_high {
+        let dst = if loc >= FIRST_SLOT {
+            t.left
+        } else {
+            loc
+        };
+        high(code, dst, vector, false);
+        write(code, t, true, loc, dst);
+    }
+}
+
+// The register already holds the high word in its low half. Read the low
+// word through the reserved pointer register if it was spilled.
+fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
+    if let Some(high) = t.vector_high {
+        t.copy(code, true, t.left, reg);
+        bits_to_float(code, m, t, reg, low);
+        high(code, reg, t.left, true);
+    }
+}
+
 // Optional target notification at the first instruction after all saves.
 // The first preserved register is stored 'distance' bytes below the
 // caller's pre-call SP. Subsequent words have increasing addresses.
@@ -649,6 +699,11 @@ fn scalar_entry(
         let wide = widths[id] == Width::F64;
         id = id + 1;
         if loc < 0 {
+            continue;
+        }
+        if is_vector(widths[id - 1]) {
+            // No live integer argument occupies the home of the low word.
+            import_vector(code, m, t, arg, gp[id - 1], loc, total + m.abi.entry_bytes);
             continue;
         }
         let dst = if loc >= FIRST_SLOT {
@@ -878,6 +933,7 @@ fn marked_nodes(
             Node::Word(_, _) => true,
             Node::CompareFloat(_, _, _) => true,
             Node::Convert(_, v) => floating(widths[v]),
+            Node::Reinterpret(_, _) => true,
             default => false,
         };
         if !floating(widths[id]) && !cross {
@@ -965,6 +1021,14 @@ fn marked_nodes(
                 // Capture the second input first, before reusing a dying GP slot.
                 bits_to_float(code, m, t, regs[id], gp[high]);
                 move_integer(code, m, gp[id], gp[low]);
+            }
+            id = id + 1;
+            continue;
+        }
+        if let Node::Reinterpret(_, pair) = node {
+            if regs[id] >= 0 {
+                write(code, t, true, regs[id], read(code, t, true, regs[pair], t.left));
+                move_integer(code, m, gp[id], gp[pair]);
             }
             id = id + 1;
             continue;
@@ -1267,6 +1331,10 @@ fn scalar_result(
         let second = t.abi.second_float_result;
         write(code, t, true, second, read(code, t, true, regs[output], second));
         bits_to_float(code, m, t, t.abi.float_result, gp[output]);
+    } else if is_vector(w) {
+        let result = t.abi.float_result;
+        write(code, t, true, result, read(code, t, true, regs[output], result));
+        join_vector(code, m, t, result, gp[output]);
     } else if !floating(w) {
         let dst = m.abi.result;
         let src = reload(code, m, gp[output], dst);
@@ -1288,7 +1356,7 @@ fn scalar_result(
 
 fn needs_integer(Vec<Width> widths) -> bool {
     for w in widths {
-        if two_fields(w) || !floating(w) {
+        if split_words(w) || !floating(w) {
             return true;
         }
     }
@@ -1338,6 +1406,7 @@ fn arrange_mixed(
     let floats: Vec<int> = Vec::new();
     let doubles = 0;
     let fallback = false;
+    let vectors = false;
     let i = 0;
     for arg in sig.args {
         let v = inputs[i];
@@ -1350,7 +1419,12 @@ fn arrange_mixed(
             Location::Void => {},
             Location::IntegerPair(_, _) => {}, // Results only.
             Location::Stack(off) => {
-                if floating(w) {
+                if is_vector(w) {
+                    let low = reload(code, m, source(gp[v], words), m.abi.temporary);
+                    argument_access(code, m, t, Width::I64, low, off, true);
+                    let high = read(code, t, true, source(regs[v], words), t.left);
+                    t.memory(code, true, high, t.sp, off + 8, true);
+                } else if floating(w) {
                     let wide = w == Width::F64;
                     let src = read(code, t, wide, source(regs[v], words), t.left);
                     t.memory(code, wide, src, t.sp, off, true);
@@ -1368,7 +1442,8 @@ fn arrange_mixed(
                 }
             },
             Location::Float(r) => {
-                if w == Width::F64 {
+                vectors = vectors || is_vector(w);
+                if w != Width::F32 {
                     doubles = doubles | (1 << r);
                 }
                 // Positional ABIs leave holes in the FP destination list.
@@ -1385,6 +1460,23 @@ fn arrange_mixed(
     if pointer >= 0 {
         dsts.push(m.abi.pointer);
         ints.push(source(gp[pointer], words));
+    }
+    if vectors {
+        // Read the low words before any integer argument replaces one. No
+        // such convention passes a float in an integer register.
+        move_floats(code, m, t, floats, doubles);
+        i = 0;
+        for arg in sig.args {
+            let v = inputs[i];
+            if let Location::Float(r) = arg {
+                if is_vector(widths[v]) {
+                    join_vector(code, m, t, r, source(gp[v], words));
+                }
+            }
+            i = i + 1;
+        }
+        parallel(code, m, dsts, ints, m.abi.temporary);
+        return;
     }
     parallel(code, m, dsts, ints, m.abi.temporary);
     // LP64D overflow floats can overwrite integer sources. Delay these
@@ -1647,10 +1739,17 @@ fn mixed_call(
             }
         },
         Location::Float(r) => {
-            if record_width(widths[id]) && regs[id] >= 0 {
-                t.record_result(code, widths[id], true);
+            if is_vector(widths[id]) {
+                if regs[id] >= 0 {
+                    bits_to_integer(code, m, t, source(gp[id], words), r);
+                    high_word(code, t, source(regs[id], words), r);
+                }
+            } else {
+                if record_width(widths[id]) && regs[id] >= 0 {
+                    t.record_result(code, widths[id], true);
+                }
+                write(code, t, widths[id] != Width::F32, source(regs[id], words), r);
             }
-            write(code, t, widths[id] != Width::F32, source(regs[id], words), r);
         },
         Location::Integer(r) => {
             let dst = source(gp[id], words);

@@ -200,9 +200,10 @@ uses v1–v29, reserving v0 for masks and v30–v31 for lane permutations.
 `vsll.vv`, `vsrl.vv` and `vsra.vv` with counts masked by the hardware.
 Excessive register pressure selects the scalar fallback.
 
-To pass fixed 16-byte C vectors by value, use
-[`as_i128`](vectors.md#calling-a-kernel-with-i128-values) with either
-CPU profile. LP64D passes each input as a pair of integer words and
+To pass fixed 16-byte C vectors by value, use the vector width in an
+[ordinary signature](vectors.md#vectors-in-ordinary-signatures) with
+either CPU profile. To wrap a single kernel, use
+[`as_i128`](vectors.md#calling-a-kernel-with-i128-values). LP64D passes each input as a pair of integer words and
 returns the result in a0 and a1. This keeps scalable vector registers
 out of the signature. Callers must treat vector registers, VL and VTYPE
 as volatile.

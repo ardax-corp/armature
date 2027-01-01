@@ -2558,8 +2558,37 @@ The [map lowering](../src/armature/vector_values.coil) uses three paths.
   A kernel that returns an input directly needs no private slots.
 
 This is a portable starting point. Keeping vectors directly in native
-registers across separate maps and classifying arbitrary mixed vector
-signatures remain open optimization and ABI work.
+registers across separate maps remains open optimization work.
+
+### Vector widths in a physical signature
+
+`Convention.vectors` tells legalization how a vector
+[argument or result](vectors.md#vectors-in-ordinary-signatures) crosses a
+call. A new convention can start with `VectorRule::Unsupported`, which
+returns an error for any such signature.
+
+- `VectorRule::Words` expands a vector into the same two I64 values as
+  I128. The normal argument planner pads and splits them. No vector width
+  remains after legalization.
+- `VectorRule::Registers` keeps the vector width in the entry parameters,
+  the call prototype and the result, so `Convention.classify` assigns one
+  FP register or one 16-byte stack slot. Inside the body a vector is
+  still two I64 values. Two `Node::Word` nodes split each incoming
+  vector or call result, and `Node::Reinterpret` of a `Node::Words` pair
+  rebuilds one in front of a call, a return or an edge to the entry block.
+
+A whole vector therefore only lives next to a call boundary. It uses the
+home of an `I64Pair`: the low word in an integer register and the high
+word in a floating register, each with its own spill slot. The prologue
+can leave the high word in the argument register. The low word has no
+fixed integer register, so the allocator picks a free one that no live
+argument occupies. A register target must also provide the `vector_high`
+hook described below.
+
+An outgoing call stores stack arguments first. If a vector goes to a
+register, the emitter then moves all FP arguments, inserts the low words
+while the integer sources are intact and shuffles the integer arguments
+last. Calls without vectors keep the original order.
 
 ### Vector calls with a shared SIMD register bank
 

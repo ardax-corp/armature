@@ -120,12 +120,12 @@ promotions. Compare field values, alignment and preserved registers.
 Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
-**Gap.** [Vector kernels and callbacks](vectors.md) already have by-value
-paths. Extend ordinary call signature classification to cover vector values.
-First write down the per-ABI mapping, including Windows private copies and
-RV64 LP64D conventions. Reuse existing call plans where possible. Require
-C round trips, register overflow, a live vector across a call and matching
-unwind records before advertising a new signature.
+**Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
+on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
+guide lists both mappings. Extend `VectorRule` with private copies for
+Windows, enable register vectors with natural stack packing for Apple
+Arm64, and run the same C fixture natively. Unwind cleanup still needs a
+packed call node to protect a call that takes or returns a vector.
 
 **Audit.** Keep ELF, Mach-O and COFF relocation tests for local, external,
 read-only and writable symbols, multiple functions, addends and overflow.

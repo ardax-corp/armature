@@ -12,6 +12,7 @@ use armature::records::Mixed32;
 use armature::records::MixedOrder;
 use armature::ir::Width;
 use armature::ir::floating;
+use armature::ir::is_vector;
 use armature::records::F32Pair;
 use armature::Artifact;
 use armature::rv64::machine as rv_machine;
@@ -150,7 +151,7 @@ fn f32_pair_argument(Native target, Vec<Width> prefix) -> F32Pair {
     }
     let used = 0;
     for w in prefix {
-        if floating(w) {
+        if floating(w) || (is_vector(w) && target != Native::Lp64d) {
             used = used + 1;
         }
     }
@@ -174,7 +175,7 @@ fn mixed_argument(Native target, Vec<Width> prefix, MixedOrder order) -> Mixed32
         for w in prefix {
             if floating(w) {
                 fp = fp + 1;
-            } else if w == Width::I128 {
+            } else if w == Width::I128 || is_vector(w) {
                 gp = gp + 2;
             } else {
                 gp = gp + 1;
