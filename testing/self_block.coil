@@ -1,5 +1,6 @@
 // Stable archive entries even when the driver inlines every call.
 use armature::Code;
+use armature::flow::filled;
 use armature::graph::Block;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -10,8 +11,9 @@ use armature::ir::two_fields;
 use armature::ir::record_width;
 use armature::ir::floating;
 use armature::ir::signature_only;
-use armature::ir::width_bytes;
+use armature::ir::is_vector;
 use armature::ir::result_value;
+use armature::passes::remap_args;
 use io::sync::println;
 
 #[inline(never)]
@@ -59,14 +61,46 @@ fn test_signature_only(Width w) -> bool {
     return signature_only(w);
 }
 
+// Structural comparisons call the runtime, which the test makes fail at
+// each of them in turn. The result matches armature::ir::width_bytes.
 #[inline(never)]
 fn test_width_bytes(Width w) -> int {
-    return width_bytes(w);
+    if w == Width::Void {
+        return 0;
+    }
+    if buffer_result(w) {
+        return 8;
+    }
+    if two_fields(w) || w == Width::I128 || is_vector(w) {
+        return 16;
+    }
+    if w == Width::Bool {
+        return 1;
+    }
+    return if w == Width::I64 || w == Width::F64 || record_width(w) {
+        8
+    } else {
+        4
+    };
 }
 
 #[inline(never)]
 fn test_result_value(Width w) -> Width {
     return result_value(w);
+}
+
+class Table {
+    pub slots: Vec<int>,
+}
+
+// Fill a vector of known capacity and move it into a fresh object.
+#[inline(never)]
+fn new_table() -> Table {
+    let slots: Vec<int> = Vec::with_capacity(64);
+    while slots.len() < 64 {
+        slots.push(-1);
+    }
+    return new Table(slots);
 }
 
 fn main() {
@@ -85,4 +119,6 @@ fn main() {
     let block = Block::new([Width::I64]);
     println(insert(block, Node::Const(Width::I64, 42)).show())?;
     println(block.nodes.len().show())?;
+    println(new_table().slots.len().show())?;
+    println(remap_args([1, 0], filled(2, 7)).len().show())?;
 }

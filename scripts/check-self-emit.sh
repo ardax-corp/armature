@@ -43,8 +43,8 @@ python3 -B testing/prepend.py "$work/prepend.cnmir" "$work/prepend-own.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     string::formatting::begin "$work/reserve.cnmir" >/dev/null
 python3 -B testing/reserve.py "$work/reserve.cnmir"
-target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
-    armature::flow::filled,armature::cse::scratch "$work/fill.cnmir" >/dev/null
+target/archive-build/debug/armature-select "$work/block.ccoil" --closure \
+    armature::flow::filled,new_table "$work/fill.cnmir" >/dev/null
 python3 -B testing/scalar_builder.py "$work/fill.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     armature::graph::Block::new "$work/new.cnmir" >/dev/null
@@ -83,7 +83,7 @@ for arch in "${targets[@]}"; do
             value) names=armature::simplify::value ;;
             reserve) names='Vec::with_capacity$scalar,Vec::with_capacity$ptr,Vec::with_capacity$bytes,Vec::new$scalar,Vec::new$ptr,Vec::new$bytes,string::formatting::begin' ;;
             flow) names=armature::simplify::Flow::send ;;
-            fill) names=armature::flow::filled,armature::passes::remap_args,armature::cse::scratch ;;
+            fill) names=armature::flow::filled,armature::passes::remap_args,new_table; archive=$work/block.ccoil ;;
         esac
         for mode in normal optimized; do
             flags=()
