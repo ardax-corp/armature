@@ -491,7 +491,7 @@ require a reverse scan to find values needed after the choice. Both
 edges pass the selected callback first, followed by the live values.
 This keeps handle validation separate from scalar bit selection.
 
-The typed and format 35 paths share the [power loop](../adapters/coil/power_loop.coil).
+The typed and format 35 paths share the [power loop](../interface/typed/power_loop.coil).
 Format 35 inserts the loop before assigning block-local IDs, so the usual
 guard pass checks its products. The typed path already has local IDs.
 It carries later uses alongside the factor, remaining exponent and
@@ -597,7 +597,7 @@ is unchanged. These measurements describe code size only.
 
 ### Opaque handle verification
 
-The optional [verifier](../adapters/coil/handles.coil) runs on logical
+The optional [verifier](../interface/typed/handles.coil) runs on logical
 IDs before pair expansion and optimization. It tracks one role per local
 value in the current block, and retains only parameter and edge roles
 for join checks. The cost is linear in values, operand uses and edge
@@ -840,7 +840,7 @@ same fixture can be linked against guest libgcc. With a matching
 target GCC sysroot, run the following after building the library.
 
 ```sh
-cc -std=c11 -O2 -Itarget -Iadapters tests/typed_host.c -Ltarget -larmature \
+cc -std=c11 -O2 -Itarget -Iinterface tests/typed_host.c -Ltarget -larmature \
     -Wl,-rpath,'$ORIGIN' -o target/typed-host
 for arch in aarch64 riscv64; do
     target/typed-host "$arch" 3 cleanup >"target/$arch-cleanup.o"
@@ -1255,6 +1255,19 @@ block parameters, span the entire signed width. Evidence comes from literal
 masks, right shifts, bit counts, comparisons, narrow loads and conversions.
 The query leaves arithmetic placeholders opaque until lowering assigns
 their final meaning.
+
+A checked operation that reads another arithmetic result, selection or
+conversion needs more than its producer. For such blocks
+`typed::guard_ranges` makes one forward pass and keeps an interval per
+value. A result whose overflow check must pass is clipped to its width.
+An unchecked result counts only when it cannot wrap. An index that passed
+its bounds check lies below the largest length. Values that enter the
+block are unknown, so nothing is carried around a loop.
+
+For `((x & 255) * 77 + (y & 255) * 150 + (z & 255) * 29) >> 8` with a
+check on every operation, both additions now need no check either. Raw
+code went from 96 to 64 bytes on x86-64 and AArch64 and from 112 to 64 on
+RV64. Compiling it took about half as long, because fewer blocks follow.
 
 Before creating a failure edge, the adapter tests the worst possible
 operands. For a product it checks the corners of the input rectangle
@@ -2328,7 +2341,7 @@ A follow-up with 3,000 compilations per sample measured `series` at
 ## Redundant copies and reloads
 
 For [#21](https://github.com/ardax-corp/armature/issues/21), run
-`scripts/check-adapter.sh` and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
+`scripts/check-adapter.sh` (now [suspended](../adapters/README.md)) and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
 from the same checkout, then `python3 -B benchmarks/copies.py`. The audit
 checks its counters against small instruction sequences before scanning
 19 benchmarks in both orders and 12 Coil adapter functions per target.

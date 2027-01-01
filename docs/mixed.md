@@ -1,5 +1,8 @@
 # Compile selected functions inside a Coil package
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 This experiment builds a separate Linux compiler. It exercises Armature
 inside Coil's native package build, including calls from ordinary Coil
 code. The installed compiler and the source checkout stay unchanged.
@@ -21,7 +24,7 @@ in the compiler's internal APIs may require rebasing the patch.
 ```sh
 export COIL_LANG=../coil-lang COIL_STDLIB=../coil-stdlib/src
 export COIL_LANG_REF=bffb8ce98d235a91210067cbe02b9cdc3b42670c
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 scripts/build-mixed.sh
 scripts/check-mixed.sh
 ```
@@ -36,7 +39,7 @@ installed and returns the expected sum. Try the package manually
 with these commands.
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES='*' \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_LEAVES='*' \
   target/mixed-build/debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed.coil -o target/mixed-demo
@@ -66,9 +69,8 @@ recover the number of bodies considered in that package attempt.
 A whole-package skip prints a single reason. Named selection continues
 to report individual refusals.
 
-The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
-runs these checks for changes to the integration and can be started
-manually for backend changes.
+The [Coil adapter workflow](../.github/workflows/adapter.yml)
+runs these checks when started manually.
 
 ## Cross-compile the example
 
@@ -291,7 +293,7 @@ both calls in order. Armature compiles the final checked division.
 After [building the mixed compiler](#run-the-example), try the fixture.
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=chain_calls \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_LEAVES=chain_calls \
   target/mixed-build/debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed_calls.coil -o target/mixed-calls-demo
@@ -485,7 +487,7 @@ the return mode and can be combined with `COIL_ARMATURE_LEAVES`.
 For example, after building the mixed compiler, try
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_BLOCKS=1 \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_BLOCKS=1 \
   target/mixed-build/debug/coil package --no-build-cache --fold-calls off \
     --auto-par off --root "$COIL_STDLIB" adapters/fixtures/mixed_branches.coil \
     -o target/branch-demo
@@ -565,7 +567,7 @@ or running the generated code.
 
 ```sh
 scripts/prepare-archive.sh
-LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+LIBRARY_PATH="$PWD/target/adapter" LD_LIBRARY_PATH="$PWD/target/adapter" \
   cargo run --manifest-path target/archive-driver/Cargo.toml \
     --target-dir target/archive-build --features leaves --example coverage \
     -- target/driver.ccoil x86_64
@@ -600,7 +602,7 @@ Set `ARMATURE_MIXED_COMPILER` to use another build of the mixed compiler.
 To repeat just the comparison, run
 `scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross`.
 To run the full build in GitHub Actions, manually start the
-[Mixed Coil packages workflow](../.github/workflows/mixed.yml) and enable
+[Coil adapter workflow](../.github/workflows/adapter.yml) and enable
 the **bootstrap** input.
 
 Keep one package build per log. The check requires an installed Armature
@@ -742,7 +744,7 @@ run the following commands. The cross check requires Clang, LLD and
 QEMU user mode. Omit `--cross` for just the native test.
 
 ```sh
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 scripts/check-leaf-abi.sh --cross
 ```
 
@@ -776,7 +778,7 @@ above. The archive preparation script reads the checkout's working tree.
 
 ```sh
 scripts/prepare-archive.sh
-LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+LIBRARY_PATH="$PWD/target/adapter" LD_LIBRARY_PATH="$PWD/target/adapter" \
   cargo run --manifest-path target/archive-driver/Cargo.toml \
     --target-dir target/archive-build --no-default-features \
     --features leaves --example leaf-batch

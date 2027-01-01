@@ -1,4 +1,4 @@
-// The public functions below are imported from the Coil fixture. Every
+// The public functions below come from testing/emit_atomics.coil. Every
 // operation goes through its generated call to the target runtime object.
 extern long compare_word(long p, long expected, long desired);
 extern long increment_word(long p, long delta);

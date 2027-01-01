@@ -4,7 +4,7 @@ use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::local_range::signed_bounds;
-use coil::power_proofs::products_fit;
+use typed::power_proofs::products_fit;
 
 // Return whether the sign and product guards are needed, plus an optional
 // small exponent for straight-line lowering. No caller may discard the

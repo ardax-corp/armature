@@ -19,6 +19,6 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/body.mir" "$tmp/body.o"; rmdir "$tmp"' EXIT
 coil dissect --fold-calls off --root "$stdlib" --fn "$name" "$source_file" > "$tmp/body.mir"
-coil --allow-read --root "$root/src" --root "$root/adapters" --root "$stdlib" \
+coil --allow-read --root "$root/src" --root "$root/interface" --root "$root/adapters" --root "$stdlib" \
     "$root/adapters/import.coil" -- "$arch" "$name" "$tmp/body.mir" "${@:5}" > "$tmp/body.o"
 mv -T -- "$tmp/body.o" "$output"

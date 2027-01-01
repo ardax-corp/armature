@@ -376,9 +376,7 @@ original exception and checks the owner values and release order.
    Release callbacks must follow the C signature `void release(int64_t)`
    and must never throw. Each landing pad calls its releases in order,
    then resumes the original exception. Keep the image live throughout.
-   Keep catch clauses and panic recovery in the host. For Coil exports,
-   [bind a checked wrapper](handoff.md#catch-a-coil-panic-in-a-native-host)
-   to start unwinding once the export returns.
+   Keep catch clauses and panic recovery in the host.
 
 Run `scripts/check-jit-cleanup.sh` with a C++17 compiler and libgcc.
 On an x86-64 Linux host add `--cross` to run the same graph under QEMU

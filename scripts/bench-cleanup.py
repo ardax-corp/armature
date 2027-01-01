@@ -41,7 +41,7 @@ def main():
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         work = Path(tmp)
         host = work / "producer"
-        subprocess.run(["cc", "-std=c11", *flags, "-I" + str(lib), "-Iadapters",
+        subprocess.run(["cc", "-std=c11", *flags, "-I" + str(lib), "-Iinterface",
                         "tests/typed_guard_cleanup.c", "-L" + str(lib), "-larmature",
                         "-Wl,-rpath," + str(lib), "-o", host], check=True)
         for mode, bits in modes.items():

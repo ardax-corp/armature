@@ -7,7 +7,7 @@ use armature::pc_map::PcMap;
 use armature::jit::LoadError;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug_lines;
-use coil::handoff::compile_typed_image;
+use typed::handoff::compile_typed_image;
 use collections::map::HashMap;
 use io::sync::println;
 use env::args;

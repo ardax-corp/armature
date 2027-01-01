@@ -521,7 +521,7 @@ fn finish(f: &MirFunc, plan: Template) -> Option<Guard> {
 // Internal predicate only. Never emit a trapping power while holding a row.
 const CHECK_NEGATIVE: i64 = -1;
 
-// Wire tags from adapters/typed.h. A comparison yields an I32 suitable
+// Wire tags from interface/typed.h. A comparison yields an I32 suitable
 // for a branch. Bitwise operations also combine two such comparisons.
 const CONST: i64 = 1;
 const I64: i64 = 3;

@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Run after build-library.sh with a matching compiler checkout.
+# Run after build-adapter-library.sh with a matching compiler checkout.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/self-projections.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-export LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}"
-export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LIBRARY_PATH="$PWD/target/adapter${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 scripts/prepare-archive.sh
 cargo build --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
     --features leaves --example coverage
 archive=${ARMATURE_DRIVER_ARCHIVE:-"$work/driver.ccoil"}
 if [[ -z ${ARMATURE_DRIVER_ARCHIVE:-} ]]; then
-    "${COIL:-coil}" compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+    "${COIL:-coil}" compile --root src --root interface --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
         --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$archive"
 fi
 names=(armature::ir::is_vector armature::ir::floating armature::ir::is_shift

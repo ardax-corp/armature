@@ -43,7 +43,7 @@ done
 if [[ -n ${ARMATURE_DRIVER_ARCHIVE:-} ]]; then
     ln -s "$(realpath "$ARMATURE_DRIVER_ARCHIVE")" "$work/driver.ccoil"
 else
-    "${COIL:-coil}" compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+    "${COIL:-coil}" compile --root src --root interface --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
         --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$work/driver.ccoil"
 fi
 # Run the same self-compilation twice. The second pass executes only

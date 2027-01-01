@@ -9,7 +9,7 @@ use common::tag::{
 };
 use crate::typed::{CALL, CONST, DEMOTE, PROMOTE, TO_BOOL, ZEXT};
 
-// Additional wire opcodes from adapters/typed.h.
+// Additional wire opcodes from interface/typed.h.
 const TRUNC: i64 = 68;
 const SEXT: i64 = 69;
 const SHL: i64 = 36;

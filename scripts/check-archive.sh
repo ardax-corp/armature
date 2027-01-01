@@ -7,7 +7,7 @@ stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 work=$(mktemp -d target/archive-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 driver=scripts/archive-object.sh
-coil --root adapters --root src --root "$stdlib" --fold-calls off \
+coil --root interface --root adapters --root src --root "$stdlib" --fold-calls off \
     testing/capture_slots.coil -- "$(uname -m)" > "$work/slots.o"
 cc -shared "$work/slots.o" -o "$work/slots.so"
 python3 testing/capture_slots.py "$work/slots.so"
