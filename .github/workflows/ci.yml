@@ -35,6 +35,7 @@ jobs:
           scripts/check-precision.sh --cross
           scripts/check-link.sh
           scripts/check-custom-rela.sh
+          scripts/check-static-link.sh --cross
           scripts/check-atomic-exchange.sh --cross
           scripts/check-atomics.sh
           scripts/check-switches.sh --cross

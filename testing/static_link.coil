@@ -1,0 +1,30 @@
+// Calls memcpy and takes its address. A static glibc picks its version of
+// memcpy at startup, so the linker must learn the type of it from the library.
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let w = Width::I64;
+    let called = Function::new([w, w, w], w);
+    called.output = called.push(Node::Direct("memcpy", [0, 1, 2], w));
+    let _ = m.function("copy_called", called)?;
+    let named = Function::new(Vec::new(), w);
+    named.output = named.push(Node::Address("memcpy"));
+    let _ = m.function("copy_named", named)?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}
