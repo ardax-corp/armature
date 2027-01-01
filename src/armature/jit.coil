@@ -117,6 +117,13 @@ impl Loaded {
         return Ok(());
     }
 
+    // Undo a partial load but report why it failed. No caller has this
+    // handle yet, so its drop retries any step that fails here.
+    fn abandon(LoadError cause) -> LoadError {
+        let _ = self.close();
+        return cause;
+    }
+
     /// The callback supplies the C signature. Its address is borrowed
     /// only for this invocation. Do not let it escape the callback.
     pub fn with_entry<T>(string name, fn(int) -> T call_host) -> Result<T, LoadError> {
@@ -168,7 +175,10 @@ impl Loaded {
             // run again once its frame information has been retired.
             self.retired = true;
             if let Some(remove) = self.observer {
+                // A callback that reaches this handle gets Busy.
+                self.active += 1;
                 let status = remove(self.token);
+                self.active -= 1;
                 if status != 0 {
                     raise LoadError::Unobserve(-status);
                 }
@@ -220,8 +230,7 @@ impl Loaded {
         let token = match install(loaded.base) {
             Ok(value) => value,
             Err(error) => {
-                loaded.close()?;
-                raise error;
+                raise loaded.abandon(error);
             },
         };
         loaded.token = token;
@@ -286,17 +295,14 @@ impl Loaded {
         }
         let loaded = new Loaded(base, plan.size, entries, rvv, 0, 0, false, 0, None);
         if let Err(error) = link_into(plan, base, imports, base, plan.size) {
-            loaded.close()?;
-            raise LoadError::Link(error);
+            raise loaded.abandon(LoadError::Link(error));
         }
         let status = armature_jit_publish(base, plan.readonly, plan.writable, plan.size);
         if status != 0 {
-            loaded.close()?;
-            raise LoadError::Publish(-status);
+            raise loaded.abandon(LoadError::Publish(-status));
         }
         if let Err(error) = loaded.register_table(plan.frame_offset()) {
-            loaded.close()?;
-            raise error;
+            raise loaded.abandon(error);
         }
         return Ok(loaded);
     }

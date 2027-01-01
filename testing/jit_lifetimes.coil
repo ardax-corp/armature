@@ -286,20 +286,26 @@ fn check_close_faults(
 }
 
 // The last alias releases an image that was never closed, and retries
-// nothing that already succeeded.
+// only the step that failed.
+fn forget(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
+    let code = loaded(plan, imports)?;
+    let alias = code;
+    check(run(alias, 1)? == 4 && counts(2, 2, 2), "image not loaded");
+    return Ok(());
+}
+
+fn forget_failed(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
+    let code = loaded(plan, imports)?;
+    fault_arm(DEREGISTER, 1);
+    check(code.close().is_err() && counts(2, 2, 1), "close ignored a failure");
+    return Ok(());
+}
+
 fn check_drop(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
     let released = fault_attempts(RELEASE);
-    {
-        let code = loaded(plan, imports)?;
-        let aliases = [code, code];
-        check(run(aliases[1], 1)? == 4 && counts(2, 2, 2), "image not loaded");
-    }
+    forget(plan, imports)?;
     check(counts(1, 1, 1), "dropping the last handle kept the image");
-    {
-        let code = loaded(plan, imports)?;
-        fault_arm(DEREGISTER, 1);
-        check(code.close().is_err() && counts(2, 2, 1), "close ignored a failure");
-    }
+    forget_failed(plan, imports)?;
     check(counts(1, 1, 1), "dropping a retired handle kept the image");
     check(fault_attempts(RELEASE) == released + 2, "unexpected number of releases");
     return Ok(());
