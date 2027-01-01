@@ -1,0 +1,444 @@
+// Write compute shaders to a directory. An object with a native function
+// for each graph serves as their scalar reference in tests/spirv_run.c.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::spirv::ComputeShader;
+use armature::spirv::Input;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use env::args;
+use io::file::write_bytes;
+use io::stdout;
+use io::sync::write_all;
+use string::to_bytes;
+
+// Each invocation of the generated kernels owns 64 words of the buffer.
+const ROW = 512;
+
+// The invocation ID, then the buffer address, element count and seed.
+fn kernel_inputs() -> Vec<Input> {
+    return [Input::GlobalId(0), Input::Push, Input::Push, Input::Push];
+}
+
+fn kernel_params() -> Vec<Width> {
+    return [Width::I32, Width::I64, Width::I32, Width::I64];
+}
+
+fn finish(Block b) {
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+}
+
+fn element(Block b, int base, int index, int bytes) -> int {
+    let wide = b.push(Node::Convert(Conversion::ZeroExtend, index));
+    let size = b.push(Node::Const(Width::I64, bytes));
+    let offset = b.push(Node::Apply(Binary::Mul, wide, size));
+    return b.push(Node::Apply(Binary::Add, base, offset));
+}
+
+/// if (id < count) ((uint32_t *)buffer)[id] = id * 3 + (uint32_t)seed;
+fn fill() -> Graph {
+    let entry = Block::new(kernel_params());
+    let inside = entry.push(Node::Apply(Binary::LtU, 0, 2));
+    entry.exit = Exit::Branch(inside, new Edge(1, [0, 1, 3]), new Edge(2, Vec::new()));
+    let body = Block::new([Width::I32, Width::I64, Width::I64]);
+    let p = element(body, 1, 0, 4);
+    let three = body.push(Node::Const(Width::I32, 3));
+    let scaled = body.push(Node::Apply(Binary::Mul, 0, three));
+    let base = body.push(Node::Convert(Conversion::Truncate, 2));
+    let value = body.push(Node::Apply(Binary::Add, scaled, base));
+    let _ = body.push(Node::Store(p, value));
+    body.exit = Exit::Jump(new Edge(2, Vec::new()));
+    let end = Block::new(Vec::new());
+    finish(end);
+    return new Graph([entry, body, end], Width::Void);
+}
+
+/// ((uint32_t *)buffer)[x + 8 * y + 32 * z] = x | y << 8 | z << 16;
+fn grid() -> Graph {
+    let w = Width::I32;
+    let b = Block::new([w, w, w, Width::I64]);
+    let shift = fn (int value, int count) use (mut b) => b.push(
+        Node::Apply(Binary::Shl, value, b.push(Node::Const(Width::I32, count))),
+    );
+    let row = b.push(Node::Apply(Binary::Or, 0, shift(1, 3)));
+    let index = b.push(Node::Apply(Binary::Or, row, shift(2, 5)));
+    let low = b.push(Node::Apply(Binary::Or, 0, shift(1, 8)));
+    let value = b.push(Node::Apply(Binary::Or, low, shift(2, 16)));
+    let _ = b.push(Node::Store(element(b, 3, index, 4), value));
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+// Every integer operation on the first two words of the row, at both widths.
+fn integers() -> Graph {
+    let b = Block::new(kernel_params());
+    let row = element(b, 1, 0, ROW);
+    let x = b.push(Node::Load(Width::I64, row));
+    let y = b.push(Node::LoadAt(Width::I64, row, 8));
+    let low_x = b.push(Node::Load(Width::I32, row));
+    let low_y = b.push(Node::Convert(Conversion::Truncate, y));
+    let slot = 2;
+    for op in [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Eq,
+        Binary::Ne,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+        Binary::RotL,
+        Binary::RotR,
+        Binary::DivS,
+        Binary::DivU,
+        Binary::RemS,
+        Binary::RemU,
+    ] {
+        let wide = b.push(Node::Apply(op, x, y));
+        let narrow = b.push(Node::Apply(op, low_x, low_y));
+        let _ = b.push(Node::StoreAt(row, slot * 8, wide));
+        let _ = b.push(Node::StoreAt(row, slot * 8 + 200, narrow));
+        slot += 1;
+    }
+    let p = b.push(Node::Convert(Conversion::ToBool, low_x));
+    let q = b.push(Node::Convert(Conversion::ToBool, y));
+    let bits = b.push(Node::Const(Width::I32, 0));
+    let flags = [
+        b.push(Node::Unary(Unary::Not, p)),
+        b.push(Node::Apply(Binary::And, p, q)),
+        b.push(Node::Apply(Binary::Or, p, q)),
+        b.push(Node::Apply(Binary::Xor, p, q)),
+        b.push(Node::Select(p, q, b.push(Node::Const(Width::Bool, 1)))),
+        b.push(Node::Select(q, b.push(Node::Const(Width::Bool, 0)), p)),
+    ];
+    let one = b.push(Node::Const(Width::I32, 1));
+    let words: Vec<int> = [
+        b.push(Node::Apply(Binary::Eq, p, q)),
+        b.push(Node::Apply(Binary::Ne, p, q)),
+    ];
+    for flag in flags {
+        words.push(b.push(Node::Convert(Conversion::BoolToI32, flag)));
+    }
+    for word in words {
+        let up = b.push(Node::Apply(Binary::Shl, bits, one));
+        bits = b.push(Node::Apply(Binary::Or, up, word));
+    }
+    let signed = b.push(Node::Convert(Conversion::SignExtend, low_x));
+    let chosen = b.push(Node::Select(low_y, signed, x));
+    // Slots 52 to 54 follow both result tables.
+    let _ = b.push(Node::StoreAt(row, 416, bits));
+    let _ = b.push(Node::StoreAt(row, 424, signed));
+    let _ = b.push(Node::StoreAt(row, 432, chosen));
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+shared class Random {
+    state: int,
+}
+
+impl Random {
+    pub fn below(int n) -> int {
+        self.state = (self.state * 1103515245 + 12345) & 0x7fffffff;
+        return (self.state >> 12) % n;
+    }
+}
+
+// Row address, steps left, hash, a 32-bit word and a flag.
+fn state() -> Vec<Width> {
+    return [Width::I64, Width::I64, Width::I64, Width::I32, Width::Bool];
+}
+
+// Mix the block number into the state and store the hash, so that the
+// buffer shows which blocks ran and in which order.
+fn step(Block b, int salt) -> Vec<int> {
+    let one = b.push(Node::Const(Width::I64, 1));
+    let fuel = b.push(Node::Apply(Binary::Sub, 1, one));
+    let prime = b.push(Node::Const(Width::I64, 0x100000001b3));
+    let word = b.push(Node::Convert(Conversion::ZeroExtend, 3));
+    let mixed = b.push(Node::Apply(Binary::Xor, 2, word));
+    let salted = b.push(Node::Apply(Binary::Add, mixed, b.push(Node::Const(Width::I64, salt + 1))));
+    let product = b.push(Node::Apply(Binary::Mul, salted, prime));
+    let hash = b.push(Node::Apply(Binary::RotR, product, b.push(Node::Const(Width::I64, 23))));
+    let _ = b.push(Node::StoreAt(0, (salt % 64) * 8, hash));
+    let low = b.push(Node::Convert(Conversion::Truncate, hash));
+    let flag = b.push(
+        Node::Convert(
+            Conversion::ToBool,
+            b.push(Node::Apply(Binary::And, low, b.push(Node::Const(Width::I32, 4)))),
+        ),
+    );
+    return [0, fuel, hash, low, b.push(Node::Apply(Binary::Xor, 4, flag))];
+}
+
+// Follow one bit of the hash. A back edge also needs steps left.
+fn choice(Block b, Vec<int> now, Random random, bool back) -> int {
+    if !back && random.below(3) == 0 {
+        return now[4];
+    }
+    let mask = b.push(Node::Const(Width::I32, 1 << (8 + random.below(16))));
+    let bit = b.push(Node::Apply(Binary::And, now[3], mask));
+    if !back {
+        return bit;
+    }
+    let zero = b.push(Node::Const(Width::I64, 0));
+    let more = b.push(Node::Apply(Binary::GtS, now[1], zero));
+    return b.push(Node::Select(bit, more, b.push(Node::Const(Width::I32, 0))));
+}
+
+fn start() -> Block {
+    let b = Block::new(kernel_params());
+    let row = element(b, 1, 0, ROW);
+    let fuel = b.push(Node::Const(Width::I64, 60));
+    let first = b.push(Node::Load(Width::I64, row));
+    let hash = b.push(Node::Apply(Binary::Xor, first, 3));
+    let flag = b.push(Node::Const(Width::Bool, 1));
+    b.exit = Exit::Jump(new Edge(1, [row, fuel, hash, 2, flag]));
+    return b;
+}
+
+// Any forward edge, and back edges that end once the steps run out.
+fn arbitrary(Random random) -> Graph {
+    let n = 4 + random.below(8);
+    let blocks: Vec<Block> = [start()];
+    while blocks.len() < n {
+        let i = blocks.len();
+        let b = Block::new(state());
+        let now = step(b, i);
+        let ahead = fn () use (random, i, n, now) => new Edge(
+            i + 1 + random.below(min(3, n - 1 - i)),
+            now,
+        );
+        let kind = random.below(20);
+        if i == n - 1 || kind == 0 {
+            finish(b);
+        } else if kind < 5 {
+            b.exit = Exit::Jump(ahead());
+        } else if kind < 10 {
+            let c = choice(b, now, random, true);
+            b.exit = Exit::Branch(c, new Edge(1 + random.below(i), now), ahead());
+        } else {
+            let c = choice(b, now, random, false);
+            b.exit = Exit::Branch(c, ahead(), ahead());
+        }
+        blocks.push(b);
+    }
+    return new Graph(blocks, Width::Void);
+}
+
+fn min(int a, int b) -> int {
+    return if a < b {
+        a
+    } else {
+        b
+    };
+}
+
+// Nested branches and loops with breaks, continues and early returns.
+shared class Program {
+    blocks: Vec<Block>,
+    random: Random,
+}
+
+impl Program {
+    fn reserve() -> int {
+        self.blocks.push(Block::new(state()));
+        return self.blocks.len() - 1;
+    }
+
+    fn jump(int from, int to) {
+        let b = self.blocks[from];
+        let now = step(b, from);
+        b.exit = Exit::Jump(new Edge(to, now));
+        self.blocks[from] = b;
+    }
+
+    fn fork(int from, int yes, int no, bool back) {
+        let b = self.blocks[from];
+        let now = step(b, from);
+        let c = choice(b, now, self.random, back);
+        b.exit = Exit::Branch(c, new Edge(yes, now), new Edge(no, now));
+        self.blocks[from] = b;
+    }
+
+    // Write statements from `at` and return the block that follows them.
+    // repeat and leave belong to the innermost loop, or are -1.
+    fn statements(int at, int depth, int repeat, int leave) -> int {
+        for _ in 0..1 + self.random.below(3) {
+            let next = self.reserve();
+            let kind = self.random.below(6);
+            if kind < 2 && depth > 0 {
+                let yes = self.reserve();
+                let no = if kind == 0 {
+                    next
+                } else {
+                    self.reserve()
+                };
+                self.fork(at, yes, no, false);
+                self.jump(self.statements(yes, depth - 1, repeat, leave), next);
+                if kind == 1 {
+                    self.jump(self.statements(no, depth - 1, repeat, leave), next);
+                }
+            } else if kind < 4 && depth > 0 {
+                let head = self.reserve();
+                let body = self.reserve();
+                self.jump(at, head);
+                self.fork(head, body, next, true);
+                self.jump(self.statements(body, depth - 1, head, next), head);
+            } else if kind == 4 {
+                let stop = if repeat < 0 {
+                    self.reserve()
+                } else if self.random.below(2) == 0 {
+                    repeat
+                } else {
+                    leave
+                };
+                self.fork(at, stop, next, true);
+                if repeat < 0 {
+                    let b = self.blocks[stop];
+                    let _ = step(b, stop);
+                    finish(b);
+                    self.blocks[stop] = b;
+                }
+            } else {
+                self.jump(at, next);
+            }
+            at = next;
+        }
+        return at;
+    }
+
+    pub fn build() -> Graph {
+        let first = self.reserve();
+        let last = self.statements(first, 4, -1, -1);
+        let b = self.blocks[last];
+        let _ = step(b, last);
+        finish(b);
+        self.blocks[last] = b;
+        return new Graph(self.blocks, Width::Void);
+    }
+}
+
+fn structured(Random random) -> Graph {
+    return new Program([start()], random).build();
+}
+
+// Never returns, so it is only validated.
+fn endless() -> Graph {
+    let b = Block::new(state());
+    b.exit = Exit::Jump(new Edge(1, step(b, 1)));
+    return new Graph([start(), b], Width::Void);
+}
+
+// Deep enough to matter. spirv-val takes 13 s at the limit of 1023.
+fn deep() -> Graph {
+    let blocks: Vec<Block> = [start()];
+    for i in 0..200 {
+        let b = Block::new(state());
+        let now: Vec<int> = [0, 1, 2, 3, 4];
+        let c = choice(b, now, new Random(i), true);
+        b.exit = Exit::Branch(c, new Edge(2 * i + 2, now), new Edge(2 * i + 3, now));
+        blocks.push(b);
+        let out = Block::new(state());
+        finish(out);
+        blocks.push(out);
+    }
+    let last = Block::new(state());
+    finish(last);
+    blocks.push(last);
+    return new Graph(blocks, Width::Void);
+}
+
+shared class Output {
+    dir: string,
+    reference: Emitter,
+    pub names: string,
+}
+
+impl Output {
+    pub fn write(string name, ComputeShader shader, Graph g) -> Result<unit, Error> {
+        let bytes = generate_graph(shader, g)?;
+        if write_bytes(self.dir + "/" + name + ".spv", bytes).is_err() {
+            raise Error::Unsupported("write failed");
+        }
+        return Ok(());
+    }
+
+    /// Also add the native reference and list the name for the host.
+    pub fn add(string name, ComputeShader shader, Graph g) -> Result<unit, Error> {
+        self.write(name, shader, g)?;
+        let _ = self.reference.graph(name, g)?;
+        self.names = self.names + name + "\n";
+        return Ok(());
+    }
+
+    pub fn kernel(string name, Graph g) -> Result<unit, Error> {
+        return self.add(name, new ComputeShader((8, 1, 1), kernel_inputs()), g);
+    }
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target("x86_64", false) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let out = new Output(argv[1], m, "");
+    out.kernel("fill", fill())?;
+    out.kernel("integers", integers())?;
+    let axes: Vec<Input> = [
+        Input::GlobalId(0),
+        Input::GlobalId(1),
+        Input::GlobalId(2),
+        Input::Push,
+    ];
+    out.add("grid", new ComputeShader((4, 2, 1), axes), grid())?;
+    let kernel = new ComputeShader((8, 1, 1), kernel_inputs());
+    out.write("endless", kernel, endless())?;
+    out.write("deep", kernel, deep())?;
+    for seed in 0..150 {
+        out.kernel("structured_" + seed.show(), structured(new Random(seed)))?;
+    }
+    let accepted = 0;
+    for seed in 0..1000 {
+        match out.kernel("arbitrary_" + seed.show(), arbitrary(new Random(seed))) {
+            Ok(_) => {
+                accepted += 1;
+            },
+            Err(Error::Unsupported(_)) => {},
+            Err(e) => {
+                raise e;
+            },
+        }
+    }
+    // Enough of both, so that neither acceptance nor rejection is vacuous.
+    if accepted < 200 || accepted > 800 {
+        raise Error::Unsupported("the random graphs no longer cover both outcomes");
+    }
+    if write_bytes(argv[1] + "/reference.o", m.finish()?).is_err() ||
+       write_all(stdout(), to_bytes(out.names)).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

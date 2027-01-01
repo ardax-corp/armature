@@ -1935,10 +1935,10 @@ shader-specific interface. Reject unsupported graphs and indirect calls
 explicitly. Require device support for each optional width and buffer
 addressing mode, and carry the alignment of memory accesses.
 
-The first useful test would fill a buffer through a device address, validate
-the module with `spirv-val`, run it through coil-vulkan on lavapipe and
-compare every word against a CPU reference. Shader syntax and annotations
-belong to the language frontend. No shader support is available yet.
+The [first experiment](spirv.md) does this for integers. It fills a buffer
+through a device address, validates the module with `spirv-val`, runs it on
+lavapipe from a small C host and compares every word against a CPU
+reference. Shader syntax and annotations belong to the language frontend.
 
 ## Return register measurements
 
