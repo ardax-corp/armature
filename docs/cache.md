@@ -126,9 +126,17 @@ Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
 Code generation revision 22 [splits live ranges](design.md#split-live-ranges)
-in functions that keep values on the stack. Upgrading from an older revision
+in functions that keep values on the stack. Upgrading from revision 21
 repopulates both raw and scalar entries on every target. The record format
 stays at 1.
+
+Code generation revision 21 fixes two kinds of wrong code. On x86-64 and
+AArch64, packed vector operations could overwrite live F32 and F64 values
+when the graph also had an integer-only block. On those targets and RV64
+with Zba, an 8-byte struct with a floating field used the wrong register
+file at a base plus index address. Upgrading repopulates both raw and
+scalar entries on every target. Rebuild previously linked objects that contain either pattern. The
+record format stays at 1.
 
 Code generation revision 20 breaks false dependencies in x86-64 scalar
 conversions and square roots and omits unnecessary REX prefixes. Upgrading

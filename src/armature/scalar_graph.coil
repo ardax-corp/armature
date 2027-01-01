@@ -155,7 +155,8 @@ fn lower_banked(
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
 ) -> Result<Artifact, Error> {
     let (wide, fp) = width_banks(types);
-    if wide {
+    // A graph that only traps can name a vector result without making one.
+    if wide || is_vector(g.result) {
         let policy: Option<Policy> = None;
         if let Some(rule) = pairs {
             policy = Some(new Policy(make_float(target).abi, rule));
@@ -291,7 +292,7 @@ fn legalize_classified(
 ) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
     let wide = false;
     for row in types {
-        if has_wide(row) {
+        if has_wide(row) || is_vector(g.result) {
             let policy: Option<Policy> = None;
             if let Some(rule) = pairs {
                 policy = Some(new Policy(t.abi, rule));
@@ -447,7 +448,11 @@ fn block_target(
     if let Some(full) = unshared {
         let (_, shared) = bank_usage(nodes, widths);
         if !shared {
-            t.integer = full;
+            // Assigning to a parameter also changes the caller's target,
+            // which would hand every volatile register to later blocks.
+            let alone = t;
+            alone.integer = full;
+            return alone;
         }
     }
     return t;
