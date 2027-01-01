@@ -78,6 +78,24 @@ def victim():
     return killed
 
 
+def damage(data, rng):
+    """Flip one bit or cut the entry short, possibly to nothing."""
+    if not data:
+        return False
+    if rng.randrange(2):
+        data[rng.randrange(len(data))] ^= 1 << rng.randrange(8)
+    else:
+        del data[rng.randrange(len(data)):]
+    return True
+
+
+# An entry can be cut to nothing and then drawn again before a build replaces it.
+for seed in range(8):
+    assert not damage(bytearray(), random.Random(seed))
+    sample = bytearray(b"x")
+    assert damage(sample, random.Random(seed)) and sample != b"x"
+
+
 def evictor():
     rng, removed, damaged = random.Random(7), 0, 0
     while time.monotonic() < deadline:
@@ -89,10 +107,8 @@ def evictor():
                 data = bytearray(path.read_bytes())
             except FileNotFoundError:
                 continue
-            if rng.randrange(2):
-                data[rng.randrange(len(data))] ^= 1 << rng.randrange(8)
-            else:
-                del data[rng.randrange(len(data)):]
+            if not damage(data, rng):
+                continue
             part = work / "damaged"
             part.write_bytes(data)
             os.replace(part, path)
