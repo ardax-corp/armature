@@ -1,0 +1,29 @@
+use io::sync::println;
+
+#[inline(never)]
+fn make3(int x, bool flag, float weight) -> Vec<(int, bool, float)> {
+    return [(x, flag, weight), (x, false, -0.5)];
+}
+
+#[inline(never)]
+fn make16(
+    int x,
+    bool flag,
+    float weight,
+) -> Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, float)> {
+    return [
+        (x, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, flag, weight),
+        (14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, x, true, -0.5),
+    ];
+}
+
+#[inline(never)]
+fn empty3() -> Vec<(int, bool, float)> {
+    return [];
+}
+
+fn main() {
+    println(make3(12, true, 1.5).show())?;
+    println(make16(-23, false, 0.125).show())?;
+    println(empty3().show())?;
+}

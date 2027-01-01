@@ -5612,31 +5612,47 @@ impl Reader {
         return Ok(dst);
     }
 
-    // The allocator copies a flat sequence of words, including the
-    // high word of each pair. The length here counts words, not rows.
+    // Format 35 encodes the number of fields beyond the first two.
+    // The allocator takes a flat word count and, for wide lanes, the
+    // full row width. Builders still require the pair append protocol.
     fn runtime_lanes(
         Source block,
         string handler,
         int context,
         Trace trace,
+        bool terminal,
     ) -> Result<int, string> {
         let dst = self.word()?;
         if dst >= self.count || self.data[self.types + dst] as int != 3 {
             raise "expected MIR lanes result";
         }
         self.expect(9)?;
-        if self.word()? != 0 || self.word()? != 0 || self.octet()? != 0 {
+        if self.word()? != 0 || self.word()? != 0 {
+            raise "unsupported MIR lane allocation shape";
+        }
+        let columns = 2 + self.octet()?;
+        if columns > 16 || (!terminal && columns != 2) {
             raise "unsupported MIR lane allocation shape";
         }
         let count = self.word()?;
-        if count % 2 != 0 ||
+        if count % columns != 0 ||
            count > BUILTIN_FRAME_LIMIT / 8 ||
            count > (self.data.len() - self.at) / 4 {
             raise "invalid MIR lane word count";
         }
-        let zero = self.temporary(block, Node::Const(Width::I64, 0));
+        let extra = self.temporary(
+            block,
+            Node::Const(
+                Width::I64,
+                if columns == 2 {
+                    0
+                } else {
+                    columns
+                },
+            ),
+        );
         let words = if count == 0 {
-            zero
+            self.temporary(block, Node::Const(Width::I64, 0))
         } else {
             self.temporary(block, Node::StackSlot(count * 8))
         };
@@ -5644,21 +5660,31 @@ impl Reader {
         for i in 0..count {
             let value = self.word()?;
             let width = self.width(value)?;
-            if i < 2 {
+            if i < columns {
                 widths.push(width);
-            } else if widths[i % 2] != width {
+            } else if widths[i % columns] != width {
                 raise "mixed MIR lane elements";
             }
             let raw = self.scalar_word(block, value, width);
             let _ = self.temporary(block, Node::StoreAt(words, i * 8, raw));
         }
         self.pad_word(0)?;
-        let kind = self.temporary(block, Node::Const(Width::I64, 8));
+        let kind = self.temporary(
+            block,
+            Node::Const(
+                Width::I64,
+                if columns == 2 {
+                    8
+                } else {
+                    9
+                },
+            ),
+        );
         let length = self.temporary(block, Node::Const(Width::I64, count));
         block
             .nodes
             .push(
-                Node::Direct(handler + "!alloc", [context, kind, words, length, zero], Width::I64),
+                Node::Direct(handler + "!alloc", [context, kind, words, length, extra], Width::I64),
             );
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
@@ -7140,7 +7166,7 @@ impl Reader {
                      elements.len() == 0)) &&
                    self.at + 4 < self.data.len() &&
                    self.data[self.at + 4] as int == 9 {
-                    let id = self.runtime_lanes(block, handler, context, trace)?;
+                    let id = self.runtime_lanes(block, handler, context, trace, false)?;
                     self.expect(52)?;
                     let token = self.value(Width::Bool)?;
                     let _ = self.home_words.insert(token);
@@ -8153,7 +8179,7 @@ impl Reader {
                        i + 2 == count &&
                        self.at + 4 < self.data.len() &&
                        self.data[self.at + 4] as int == 9 {
-                        pending = self.runtime_lanes(block, handler, context, trace)?;
+                        pending = self.runtime_lanes(block, handler, context, trace, true)?;
                         checked_helpers = true;
                         continue;
                     }

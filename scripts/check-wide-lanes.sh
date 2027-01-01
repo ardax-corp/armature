@@ -47,6 +47,7 @@ check_wide() {
         python3 testing/runtime_symbols.py "$work/program.o" "$@" > "$work/ids"
         mapfile -t ids < "$work/ids"
         objcopy --globalize-symbol=coil_native_len --globalize-symbol=coil_native_lane_index_wide \
+            --globalize-symbol=coil_native_alloc --globalize-symbol=coil_native_rc \
             --globalize-symbol=coil_native_lane_push_wide --globalize-symbol=coil_native_lane_store_wide \
             "${ids[@]/#/--globalize-symbol=}" "$work/program.o" "$work/exposed.o"
         objcopy "${ids[@]/#/--weaken-symbol=}" "$work/exposed.o" "$work/runtime.o"
@@ -65,3 +66,4 @@ check_wide() {
 
 check_wide wide_lanes weight3 mix4 flag16
 check_wide wide_writes append3 replace3 append16 replace16 copy4 expand
+check_wide wide_alloc make3 make16 empty3

@@ -1061,7 +1061,8 @@ def lane_writes(header, bodies):
     assert data.count(alloc) == 1
     for mask, more, count, error in [
         (1 << 63, 0, 4, "unsupported MIR lane allocation shape"),
-        (0, 1, 4, "unsupported MIR lane allocation shape"),
+        (0, 1, 4, "invalid MIR lane word count"),
+        (0, 15, 4, "unsupported MIR lane allocation shape"),
         (0, 0, 3, "invalid MIR lane word count"),
         (0, 0, 12290, "invalid MIR lane word count"),
     ]:

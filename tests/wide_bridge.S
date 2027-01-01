@@ -14,6 +14,10 @@
 bridge WEIGHT3, weight3
 bridge MIX4, mix4
 bridge FLAG16, flag16
+#elif defined(MAKE3)
+bridge MAKE3, make3
+bridge MAKE16, make16
+bridge EMPTY3, empty3
 #else
 bridge APPEND3, append3
 bridge REPLACE3, replace3

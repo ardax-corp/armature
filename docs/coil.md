@@ -5256,6 +5256,34 @@ Reads can also use a freshly borrowed row.
 The borrowed tuple mutators require zero shape masks. Managed fields
 are unsupported.
 
+### Return a vector of wide scalar tuples
+
+A function can return a vector literal with three to sixteen scalar
+fields per element. The [allocation fixture](../adapters/fixtures/wide_alloc.coil)
+returns two triples, two sixteen-field tuples or an empty vector of triples.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_alloc.coil -o target/wide_alloc.ccoil
+scripts/archive-object.sh target/wide_alloc.ccoil make3,make16,empty3 \
+    x86_64 target/wide-alloc.o --coil-unwind panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-alloc tests/wide_alloc.c target/wide-alloc.o
+```
+
+Pass a live context before the Coil arguments. For example,
+`make3(ctx, 12, true, 1.5)` returns a handle to
+`[(12, true, 1.5), (12, false, -0.5)]`. Check the panic flag first.
+On success the caller owns one reference and must release it once.
+On allocation failure the adapter skips the retain.
+
+Armature accepts an `alloc.lanes` literal with zero reference mask,
+a final retain and a return. Each column must have one scalar type
+across all rows. The stack holds the full literal, up to 12,288 words.
+`coil_native_alloc(ctx, 9, words, count, width)` copies the rows in order.
+The count is the total number of words, so two triples use count six
+and width three. An empty literal passes a null pointer and count zero
+while preserving the width.
+
 ### Append and replace wide scalar tuples
 
 Use a writable vector parameter with three to sixteen scalar words per

@@ -225,6 +225,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    operator live through comparison selection and nested lookups.
    [Two-word vector constructors and updates](docs/coil.md#construct-and-update-two-word-vectors)
    support scalar pair literals, borrowed appends and checked stores.
+   [Wide tuple vector literals](docs/coil.md#return-a-vector-of-wide-scalar-tuples)
+   check column types and transfer one owner, including for empty vectors.
    [Wide tuple reads](docs/coil.md#read-wide-scalar-tuples-from-a-vector)
    and [borrowed writes](docs/coil.md#append-and-replace-wide-scalar-tuples)
    share one stack buffer for flat elements of three to sixteen scalar words.
