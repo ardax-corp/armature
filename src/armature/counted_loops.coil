@@ -1,0 +1,1340 @@
+// Vectorize counted loops in any of the shapes a frontend usually emits.
+// A guard proves how many iterations pass every exit test, then a packed
+// loop runs whole groups of them. The original loop stays as it was and
+// finishes the rest, so it still takes each early exit and trap itself.
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::lanes;
+use armature::ir::operands;
+use armature::ir::fixed_inputs;
+use armature::ir::variable_inputs;
+use armature::ir::signature_only;
+use armature::ir::two_fields;
+use armature::ir::width_bytes;
+use armature::lane_steps::Lanes;
+use armature::lane_steps::Source;
+use armature::lane_steps::repeated_bits;
+use armature::loop_trace::Trace;
+use armature::loop_trace::VARIES;
+use armature::loop_trace::cycle;
+use armature::loop_trace::flatten;
+use armature::loop_trace::predecessor_counts;
+use armature::passes::remap_node;
+use armature::places::Places;
+use armature::vector_lower::fallback;
+use armature::vector_packed::Packing;
+
+// Fewer iterations do not repay the setup of a packed loop.
+const SHORTEST = 8;
+
+/// One exit test that depends on the iteration. `limit` is -1 for zero.
+class Bound {
+    pub moving: int,
+    pub limit: int,
+    pub op: Binary,
+}
+
+/// How to join two partial totals. A choice keeps the smaller or larger
+/// operand with the loop's own comparison.
+enum Join {
+    Apply(Binary),
+    // Comparison, accumulator on its left, accumulator kept when true.
+    Choose(Binary, bool, bool),
+}
+
+/// One stored element, or one accumulator parameter and its update.
+class Output {
+    pub id: int,
+    pub param: int,
+    pub join: Join,
+    pub kernel: Kernel,
+    pub sources: Vec<Source>,
+}
+
+class Overlap {
+    pub from: int,
+    pub to: int,
+    pub extra: int,
+    pub low: int,
+    pub high: int,
+}
+
+class Plan {
+    pub outputs: Vec<Output>,
+    pub bounds: Vec<Bound>,
+    // Conditions that never change, whether they must hold, and whether
+    // only the lowest bit counts.
+    pub fixed: Vec<(int, bool, bool)>,
+    // I32 values that must not wrap while they are extended.
+    pub widened: Vec<(int, bool)>,
+    pub overlaps: Vec<Overlap>,
+    pub group: int,
+}
+
+fn opposite(Binary op) -> Binary {
+    return match op {
+        Binary::Eq => Binary::Ne,
+        Binary::Ne => Binary::Eq,
+        Binary::LtS => Binary::GeS,
+        Binary::LtU => Binary::GeU,
+        Binary::LeS => Binary::GtS,
+        Binary::LeU => Binary::GtU,
+        Binary::GtS => Binary::LeS,
+        Binary::GtU => Binary::LeU,
+        Binary::GeS => Binary::LtS,
+        default => Binary::LtU,
+    };
+}
+
+fn swapped(Binary op) -> Binary {
+    return match op {
+        Binary::LtS => Binary::GtS,
+        Binary::LtU => Binary::GtU,
+        Binary::LeS => Binary::GeS,
+        Binary::LeU => Binary::GeU,
+        Binary::GtS => Binary::LtS,
+        Binary::GtU => Binary::LtU,
+        Binary::GeS => Binary::LeS,
+        Binary::GeU => Binary::LeU,
+        default => op,
+    };
+}
+
+fn signed_order(Binary op) -> bool {
+    return match op {
+        Binary::LtS => true,
+        Binary::LeS => true,
+        Binary::GtS => true,
+        Binary::GeS => true,
+        default => false,
+    };
+}
+
+// Whether the moving operand stays below the limit.
+fn below(Binary op) -> bool {
+    return match op {
+        Binary::LtS => true,
+        Binary::LtU => true,
+        Binary::LeS => true,
+        Binary::LeU => true,
+        default => false,
+    };
+}
+
+fn is_flag(Trace t, int id) -> bool {
+    if t.widths[id] == Width::Bool {
+        return true;
+    }
+    return match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(op, a, b) => is_comparison(op) ||
+                                 ((op == Binary::And || op == Binary::Or) &&
+                                  is_flag(t, a) &&
+                                  is_flag(t, b)),
+        Node::Convert(Conversion::BoolToI32, _) => true,
+        default => false,
+    };
+}
+
+// Split the condition for staying in the loop into tests that must all
+// hold. Return false for a test on loaded data or an unknown progression.
+fn split_test(Trace t, Plan p, int cond, bool expected) -> bool {
+    if t.fixed(cond) {
+        p.fixed.push((cond, expected, false));
+        return true;
+    }
+    let step = t.strides[cond];
+    if step != VARIES {
+        // A counter used as the condition itself.
+        if expected {
+            p.bounds.push(new Bound(cond, -1, Binary::Ne));
+        }
+        return expected;
+    }
+    match t.node(cond) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(op, a, b) => {
+            if is_comparison(op) {
+                if (op == Binary::Ne || op == Binary::Eq) &&
+                   t.literal(b) == Some(0) &&
+                   is_flag(t, a) {
+                    return split_test(t, p, a, (op == Binary::Ne) == expected);
+                }
+                if !expected {
+                    op = opposite(op);
+                }
+                if t.fixed(a) {
+                    let other = a;
+                    a = b;
+                    b = other;
+                    op = swapped(op);
+                }
+                if !t.fixed(b) ||
+                   t.strides[a] == VARIES ||
+                   op == Binary::Eq ||
+                   (t.widths[a] != Width::I64 && t.widths[a] != Width::I32) {
+                    return false;
+                }
+                for old in p.bounds {
+                    if old.moving == a && old.limit == b && old.op == op {
+                        return true;
+                    }
+                }
+                p.bounds.push(new Bound(a, b, op));
+                return true;
+            }
+            if (op == Binary::And && expected) || (op == Binary::Or && !expected) {
+                return split_part(t, p, a, expected) && split_part(t, p, b, expected);
+            }
+            return false;
+        },
+        Node::Convert(how, a) => {
+            return match how {
+                Conversion::BoolToI32 => split_test(t, p, a, expected),
+                Conversion::ToBool => is_flag(t, a) && split_test(t, p, a, expected),
+                default => false,
+            };
+        },
+        default => {
+            return false;
+        },
+    }
+}
+
+// One side of an AND that must hold or an OR that must not. The other side
+// is zero or one, so only the lowest bit of an unchanging side matters.
+fn split_part(Trace t, Plan p, int cond, bool expected) -> bool {
+    if t.fixed(cond) {
+        p.fixed.push((cond, expected, expected));
+        return true;
+    }
+    return is_flag(t, cond) && split_test(t, p, cond, expected);
+}
+
+// Operations that can run a different number of times, or not at all.
+fn repeatable(Node node) -> bool {
+    return match node {
+        Node::Const(_, _) => true,
+        Node::WideConst(_, _) => true,
+        Node::Join(_, _) => true,
+        Node::Address(_) => true,
+        Node::Apply(_, _, _) => true,
+        Node::Float(_, _, _) => true,
+        Node::CompareFloat(_, _, _) => true,
+        Node::Words(_, _) => true,
+        Node::Word(_, _) => true,
+        Node::Convert(_, _) => true,
+        Node::Unary(_, _) => true,
+        Node::Select(_, _, _) => true,
+        Node::Reinterpret(_, _) => true,
+        Node::Load(_, _) => true,
+        Node::LoadAt(_, _, _) => true,
+        Node::LoadNarrow(_, _, _, _) => true,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        default => false,
+    };
+}
+
+fn mark(Trace t, int id, Vec<bool> seen) {
+    if id < 0 || seen[id] {
+        return;
+    }
+    seen[id] = true;
+    if let Some(node) = t.node(id) {
+        let (a, b, c) = fixed_inputs(node);
+        mark(t, a, seen);
+        mark(t, b, seen);
+        mark(t, c, seen);
+    }
+}
+
+fn unmarked(Trace t) -> Vec<bool> {
+    let seen: Vec<bool> = Vec::with_capacity(t.count());
+    while seen.len() < t.count() {
+        seen.push(false);
+    }
+    return seen;
+}
+
+fn uses(Trace t, int id, int param) -> bool {
+    let seen = unmarked(t);
+    mark(t, id, seen);
+    return seen[param];
+}
+
+// The running total may pass through several steps of one operation and
+// through choices between an updated and an unchanged total.
+fn accumulates(Trace t, int param, int id, Binary op) -> bool {
+    if id == param {
+        return true;
+    }
+    return match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(kind, a, b) => {
+            if kind == Binary::Sub && op == Binary::Add {
+                !uses(t, b, param) && accumulates(t, param, a, op)
+            } else if kind != op {
+                false
+            } else if uses(t, b, param) {
+                !uses(t, a, param) && accumulates(t, param, b, op)
+            } else {
+                accumulates(t, param, a, op)
+            }
+        },
+        Node::Select(c, a, b) => !uses(t, c, param) &&
+                                 accumulates(t, param, a, op) &&
+                                 accumulates(t, param, b, op),
+        default => false,
+    };
+}
+
+// Keeping the smaller or larger value gives the same result in any order.
+fn choice(Trace t, int param, int id) -> Option<Join> {
+    if let Some(Node::Select(c, yes, no)) = t.node(id) {
+        let other = if yes == param {
+            no
+        } else {
+            yes
+        };
+        if (yes != param && no != param) || uses(t, other, param) {
+            return None;
+        }
+        if let Some(Node::Apply(op, a, b)) = t.node(c) {
+            if is_comparison(op) &&
+               op != Binary::Eq &&
+               op != Binary::Ne &&
+               ((a == param && b == other) || (b == param && a == other)) {
+                return Some(Join::Choose(op, a == param, yes == param));
+            }
+        }
+    }
+    return None;
+}
+
+fn total_join(Trace t, int param) -> Option<Join> {
+    let update = t.next[param];
+    if update == param {
+        return None;
+    }
+    if let Some(join) = choice(t, param, update) {
+        return Some(join);
+    }
+    for op in [Binary::Add, Binary::Mul, Binary::Xor, Binary::And, Binary::Or] {
+        if accumulates(t, param, update, op) {
+            return Some(Join::Apply(op));
+        }
+    }
+    return None;
+}
+
+fn build_output(Trace t, int id, int param, Join join, int groups) -> Option<Output> {
+    let value = id;
+    let element = t.widths[id];
+    let bytes = width_bytes(element);
+    if param < 0 {
+        let (address, _, size) = t.access(id) ?? (0, 0, 0);
+        value = t.stored(id);
+        element = t.widths[value];
+        bytes = size;
+        if t.strides[address] != size {
+            return None;
+        }
+    }
+    let known = match element {
+        Width::I32 => true,
+        Width::I64 => true,
+        Width::F32 => param < 0,
+        Width::F64 => param < 0,
+        default => false,
+    };
+    if !known {
+        return None;
+    }
+    if let Some(builder) = Lanes::open(t, element, bytes, param) {
+        if let Some(kernel) = builder.result(value, groups) {
+            return Some(new Output(id, param, join, kernel, builder.sources));
+        }
+    }
+    return None;
+}
+
+// Compare the order of a load or earlier store with a later access in the
+// packed loop against the order in the scalar loop. Each pair is unsafe
+// for one range of distances between the two addresses.
+fn add_overlap(Trace t, Plan p, int from, int to, int low, int high) -> bool {
+    let (a, x, _) = t.access(from) ?? (0, 0, 0);
+    let (b, y, _) = t.access(to) ?? (0, 0, 0);
+    if let Some(n) = t.distance(a, b) {
+        let distance = n + y - x;
+        return distance < low || distance > high;
+    }
+    for old in p.overlaps {
+        if old.from == a && old.to == b && old.extra == y - x && old.low == low && old.high == high {
+            return true;
+        }
+    }
+    p.overlaps.push(new Overlap(a, b, y - x, low, high));
+    return true;
+}
+
+fn check_overlaps(Trace t, Plan p, int bytes) -> bool {
+    for i in 0..p.outputs.len() {
+        // The loads of one result all run before its store.
+        let seen = unmarked(t);
+        let out = p.outputs[i];
+        mark(
+            t,
+            if out.param < 0 {
+                t.stored(out.id)
+            } else {
+                out.id
+            },
+            seen,
+        );
+        for load in 0..seen.len() {
+            if !seen[load] || t.access(load).is_none() {
+                continue;
+            }
+            for j in 0..p.outputs.len() {
+                let store = p.outputs[j].id;
+                if p.outputs[j].param >= 0 {
+                    continue;
+                }
+                let safe = if i <= j {
+                    let low = if load < store {
+                        1
+                    } else {
+                        1 - bytes
+                    };
+                    add_overlap(t, p, load, store, low, 15)
+                } else {
+                    let high = if load < store {
+                        bytes - 1
+                    } else {
+                        -1
+                    };
+                    add_overlap(t, p, load, store, -15, high)
+                };
+                if !safe {
+                    return false;
+                }
+            }
+        }
+        if out.param < 0 {
+            for j in (i + 1)..p.outputs.len() {
+                if p.outputs[j].param < 0 && !add_overlap(t, p, out.id, p.outputs[j].id, 1, 15) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+fn bounded_by(Plan p, Trace t, int id, bool signed) -> bool {
+    for b in p.bounds {
+        if b.moving == id &&
+           b.op != Binary::Ne &&
+           signed_order(b.op) == signed &&
+           below(b.op) == (t.strides[id] > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn find_plan(Trace t) -> Option<Plan> {
+    let n = t.arity();
+    let p = new Plan(Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), 0);
+    for test in t.tests {
+        if !split_test(t, p, test.cond, test.expected) {
+            return None;
+        }
+    }
+    if p.bounds.len() == 0 {
+        return None;
+    }
+    let stores: Vec<int> = Vec::new();
+    for id in n..t.count() {
+        if t.stored(id) >= 0 {
+            stores.push(id);
+        } else if !repeatable(t.body.nodes[id - n]) {
+            return None;
+        }
+    }
+    let totals: Vec<(int, Join)> = Vec::new();
+    for i in 0..n {
+        if two_fields(t.widths[i]) || signature_only(t.widths[i]) {
+            return None;
+        }
+        if t.strides[i] == VARIES {
+            if let Some(join) = total_join(t, i) {
+                totals.push((i, join));
+            } else {
+                return None;
+            }
+        }
+    }
+    if stores.len() + totals.len() == 0 {
+        return None;
+    }
+    // Totals read before the first store come first. The others follow the
+    // last store, where they see the same elements as the scalar loop.
+    let early: Vec<Output> = Vec::new();
+    let late: Vec<Output> = Vec::new();
+    let single = stores.len() == 0 && totals.len() == 1;
+    for (param, join) in totals {
+        let update = t.next[param];
+        let found = build_output(t, update, param, join, 1);
+        if let Some(out) = found {
+            // Take up to eight elements per iteration to hide the time to
+            // reload the total, if that fits every packed register file.
+            let groups = if single {
+                8 / lanes(out.kernel.shape)
+            } else {
+                1
+            };
+            while groups > 1 {
+                if let Some(more) = build_output(t, update, param, join, groups) {
+                    if more.kernel.steps.len() + more.kernel.inputs <= 14 {
+                        out = more;
+                        p.group = groups * lanes(more.kernel.shape);
+                        break;
+                    }
+                }
+                groups /= 2;
+            }
+            if stores.len() == 0 || update < stores[0] {
+                early.push(out);
+            } else {
+                late.push(out);
+            }
+        } else {
+            return None;
+        }
+    }
+    p.outputs = early;
+    for id in stores {
+        if let Some(out) = build_output(t, id, -1, Join::Apply(Binary::Add), 1) {
+            p.outputs.push(out);
+        } else {
+            return None;
+        }
+    }
+    for out in late {
+        p.outputs.push(out);
+    }
+    let count = lanes(p.outputs[0].kernel.shape);
+    for out in p.outputs {
+        if lanes(out.kernel.shape) != count {
+            return None;
+        }
+    }
+    if p.group == 0 {
+        p.group = count;
+    }
+    if !check_overlaps(t, p, 16 / count) {
+        return None;
+    }
+    // Every address and test in use must keep its stride after widening.
+    let seen = unmarked(t);
+    for b in p.bounds {
+        mark(t, b.moving, seen);
+    }
+    for id in n..t.count() {
+        if let Some(access) = t.access(id) {
+            let (address, _, _) = access;
+            if t.strides[address] != VARIES {
+                mark(t, address, seen);
+            }
+        }
+    }
+    for id in n..t.count() {
+        if seen[id] {
+            if let Some(extension) = t.widened(id) {
+                let (value, signed) = extension;
+                if !bounded_by(p, t, value, signed) {
+                    p.widened.push((value, signed));
+                }
+            }
+        }
+    }
+    return Some(p);
+}
+
+/// Copies loop operations into a new block as the block needs them. Values
+/// are those of the iteration that the block's parameters describe.
+shared class Copy {
+    pub trace: Trace,
+    pub block: Block,
+    pub ids: Vec<int>,
+    pub keys: Vec<int>,
+    pub row: Vec<int>,
+    pub place: int,
+}
+
+impl Copy {
+    pub static fn open(Trace t, Vec<int> keys, int place, Vec<Width> params) -> Copy {
+        let ids: Vec<int> = Vec::with_capacity(t.count());
+        while ids.len() < t.count() {
+            ids.push(-1);
+        }
+        return new Copy(t, Block::new(params), ids, keys, Vec::new(), place);
+    }
+
+    pub fn push(Node node) -> int {
+        self.row.push(self.place);
+        return self.block.push(node);
+    }
+
+    pub fn number(int n) -> int {
+        return self.literal(Width::I64, n);
+    }
+
+    pub fn literal(Width w, int n) -> int {
+        let p = self.block.params.len();
+        for i in 0..self.block.nodes.len() {
+            if let Node::Const(other, m) = self.block.nodes[i] {
+                if m == n && other == w {
+                    return p + i;
+                }
+            }
+        }
+        return self.push(Node::Const(w, n));
+    }
+
+    pub fn apply(Binary op, int a, int b) -> int {
+        return self.push(Node::Apply(op, a, b));
+    }
+
+    pub fn value(int id) -> int {
+        if self.ids[id] >= 0 {
+            return self.ids[id];
+        }
+        let n = self.trace.arity();
+        let node = self.trace.body.nodes[id - n];
+        if let Node::Const(w, x) = node {
+            self.ids[id] = self.literal(w, x);
+            return self.ids[id];
+        }
+        let (a, b, c) = fixed_inputs(node);
+        for operand in [a, b, c] {
+            if operand >= 0 {
+                let _ = self.value(operand);
+            }
+        }
+        self.row.push(self.keys[id - n]);
+        self.ids[id] = self.block.push(remap_node(node, self.ids));
+        return self.ids[id];
+    }
+
+    pub fn address(int id, int extra) -> int {
+        let p = self.value(id);
+        return if extra == 0 {
+            p
+        } else {
+            let distance = self.number(extra);
+            self.apply(Binary::Add, p, distance)
+        };
+    }
+
+    pub fn finish(Exit exit) {
+        self.block.exit = exit;
+        self.row.push(self.place);
+    }
+}
+
+fn widen(Copy c, int id, bool signed) -> int {
+    let v = c.value(id);
+    if c.trace.widths[id] != Width::I32 {
+        return v;
+    }
+    return c.push(
+        Node::Convert(
+            if signed {
+                Conversion::SignExtend
+            } else {
+                Conversion::ZeroExtend
+            },
+            v,
+        ),
+    );
+}
+
+fn divide(Copy c, int distance, int step) -> int {
+    for i in 0..30 {
+        if step == 1 << i {
+            return if i == 0 {
+                distance
+            } else {
+                let amount = c.number(i);
+                c.apply(Binary::ShrU, distance, amount)
+            };
+        }
+    }
+    let divisor = c.number(step);
+    return c.apply(Binary::DivU, distance, divisor);
+}
+
+// The largest or smallest value of the operand, which an unlimited
+// progression would reach before it wraps.
+fn extreme(Width w, bool signed, bool up) -> int {
+    if w == Width::I32 {
+        if signed {
+            return if up {
+                0x7fffffff
+            } else {
+                -0x80000000
+            };
+        }
+        return if up {
+            0xffffffff
+        } else {
+            0
+        };
+    }
+    if signed {
+        return if up {
+            0x7fffffffffffffff
+        } else {
+            1 << 63
+        };
+    }
+    return if up {
+        -1
+    } else {
+        0
+    };
+}
+
+// Iterations until a moving value reaches the end of its type.
+fn room(Copy c, int id, bool signed) -> int {
+    let step = c.trace.strides[id];
+    let now = widen(c, id, signed);
+    let end = c.number(extreme(c.trace.widths[id], signed, step > 0));
+    return if step > 0 {
+        divide(c, c.apply(Binary::Sub, end, now), step)
+    } else {
+        divide(c, c.apply(Binary::Sub, now, end), -step)
+    };
+}
+
+// A number of iterations, starting with this one, that all pass the test.
+// It can be one less than the exact count.
+fn passes(Copy c, Bound b) -> int {
+    let w = c.trace.widths[b.moving];
+    let step = c.trace.strides[b.moving];
+    if b.op == Binary::Ne {
+        let now = c.value(b.moving);
+        let end = if b.limit < 0 {
+            c.literal(w, 0)
+        } else {
+            c.value(b.limit)
+        };
+        let distance = if step > 0 {
+            c.apply(Binary::Sub, end, now)
+        } else if b.limit < 0 || c.trace.literal(b.limit) == Some(0) {
+            now
+        } else {
+            c.apply(Binary::Sub, now, end)
+        };
+        if w == Width::I32 {
+            distance = c.push(Node::Convert(Conversion::ZeroExtend, distance));
+        }
+        return divide(
+            c,
+            distance,
+            if step > 0 {
+                step
+            } else {
+                -step
+            },
+        );
+    }
+    let signed = signed_order(b.op);
+    let now = widen(c, b.moving, signed);
+    let end = widen(c, b.limit, signed);
+    let inside = c.apply(b.op, now, end);
+    let count = if below(b.op) != (step > 0) {
+        room(c, b.moving, signed)
+    } else if step > 0 {
+        divide(c, c.apply(Binary::Sub, end, now), step)
+    } else {
+        divide(c, c.apply(Binary::Sub, now, end), -step)
+    };
+    let none = c.number(0);
+    return c.push(Node::Select(inside, count, none));
+}
+
+// The loop may already count its remaining iterations down to zero.
+fn own_counter(Trace t, Plan p) -> int {
+    if p.bounds.len() == 1 && p.fixed.len() == 0 && p.widened.len() == 0 {
+        let b = p.bounds[0];
+        if b.op == Binary::Ne &&
+           b.moving < t.arity() &&
+           t.strides[b.moving] == -1 &&
+           t.widths[b.moving] == Width::I64 &&
+           (b.limit < 0 || t.literal(b.limit) == Some(0)) {
+            return b.moving;
+        }
+    }
+    return -1;
+}
+
+fn least(Copy c, int a, int b) -> int {
+    if a < 0 || a == b {
+        return b;
+    }
+    let less = c.apply(Binary::LtU, a, b);
+    return c.push(Node::Select(less, a, b));
+}
+
+// Return the iteration count and whether the packed loop may start.
+fn guard(Copy c, Plan p, int counter) -> (int, int) {
+    let count = -1;
+    if counter >= 0 {
+        count = c.value(counter);
+    } else {
+        for b in p.bounds {
+            count = least(c, count, passes(c, b));
+        }
+        for (id, signed) in p.widened {
+            count = least(c, count, room(c, id, signed));
+        }
+    }
+    let enough = c.number(
+        if p.group < SHORTEST {
+            SHORTEST
+        } else {
+            p.group
+        },
+    );
+    let ok = c.apply(Binary::GeU, count, enough);
+    for (cond, expected, low_bit) in p.fixed {
+        let v = c.value(cond);
+        if c.trace.widths[cond] == Width::Bool {
+            v = c.push(Node::Convert(Conversion::BoolToI32, v));
+        }
+        if low_bit {
+            let one = c.literal(Width::I32, 1);
+            v = c.apply(Binary::And, v, one);
+        }
+        let zero = c.literal(Width::I32, 0);
+        let op = if expected {
+            Binary::Ne
+        } else {
+            Binary::Eq
+        };
+        ok = c.apply(Binary::And, ok, c.apply(op, v, zero));
+    }
+    for o in p.overlaps {
+        let distance = c.apply(Binary::Sub, c.value(o.to), c.value(o.from));
+        if o.extra != o.low {
+            let shift = c.number(o.extra - o.low);
+            distance = c.apply(Binary::Add, distance, shift);
+        }
+        let limit = c.number(o.high - o.low + 1);
+        ok = c.apply(Binary::And, ok, c.apply(Binary::GeU, distance, limit));
+    }
+    return (count, ok);
+}
+
+// Write a value to all lanes of a slot.
+fn spread(Copy c, int slot, int id, int bytes) {
+    let v = c.value(id);
+    let w = c.trace.widths[id];
+    if w == Width::F32 || w == Width::F64 {
+        let size = width_bytes(w);
+        for i in 0..(16 / size) {
+            let _ = c.push(Node::StoreAt(slot, i * size, v));
+        }
+        return;
+    }
+    if bytes < 8 {
+        if w == Width::I32 {
+            v = c.push(Node::Convert(Conversion::ZeroExtend, v));
+        }
+        if bytes < 4 {
+            let mask = c.number(
+                if bytes == 1 {
+                    255
+                } else {
+                    65535
+                },
+            );
+            v = c.apply(Binary::And, v, mask);
+        }
+        if bytes == 4 {
+            let half = c.number(32);
+            v = c.apply(Binary::Or, v, c.apply(Binary::Shl, v, half));
+        } else {
+            let ones = c.number(repeated_bits(1, bytes));
+            v = c.apply(Binary::Mul, v, ones);
+        }
+    }
+    let _ = c.push(Node::Store(slot, v));
+    let _ = c.push(Node::StoreAt(slot, 8, v));
+}
+
+fn store_bits(Copy c, int slot, int low, int high) {
+    let _ = c.push(Node::Store(slot, low));
+    let _ = c.push(Node::StoreAt(slot, 8, high));
+}
+
+// The first lane continues the scalar total. Other lanes start with a
+// value that leaves the operation unchanged. Repeating the total does not
+// change a bitwise AND or OR, a minimum or a maximum.
+fn start_total(Copy c, int slot, Output out) {
+    let w = c.trace.widths[out.param];
+    let unit = match out.join {
+        Join::Apply(op) => match op {
+            Binary::Add => 0,
+            Binary::Xor => 0,
+            Binary::Mul => 1,
+            default => -1,
+        },
+        default => -1,
+    };
+    if unit < 0 {
+        spread(c, slot, out.param, width_bytes(w));
+        return;
+    }
+    let v = c.value(out.param);
+    let rest = unit;
+    if w == Width::I32 {
+        v = c.push(Node::Convert(Conversion::ZeroExtend, v));
+        rest = unit | (unit << 32);
+        if unit != 0 {
+            let neighbor = c.number(unit << 32);
+            v = c.apply(Binary::Or, v, neighbor);
+        }
+    }
+    let high = c.number(rest);
+    store_bits(c, slot, v, high);
+}
+
+fn finish_total(Copy c, int slot, Output out) -> int {
+    let w = c.trace.widths[out.param];
+    let total = c.push(Node::Load(w, slot));
+    let size = width_bytes(w);
+    for i in 1..(16 / size) {
+        let v = c.push(Node::LoadAt(w, slot, i * size));
+        total = match out.join {
+            Join::Apply(op) => c.apply(op, total, v),
+            Join::Choose(op, left, keep) => {
+                let test = if left {
+                    c.apply(op, total, v)
+                } else {
+                    c.apply(op, v, total)
+                };
+                c.push(
+                    if keep {
+                        Node::Select(test, total, v)
+                    } else {
+                        Node::Select(test, v, total)
+                    },
+                )
+            },
+        };
+    }
+    return total;
+}
+
+// Lane constants shared by all results. The flag marks a loop value.
+fn shared_lanes(Plan p) -> Vec<(bool, int, int)> {
+    let pool: Vec<(bool, int, int)> = Vec::new();
+    for out in p.outputs {
+        let bytes = 16 / lanes(out.kernel.shape);
+        for s in out.sources {
+            let wanted = match s {
+                Source::Repeated(id) => (true, id, bytes),
+                Source::Literal(bits) => (false, bits, bytes),
+                default => (false, 0, 0),
+            };
+            let (_, _, size) = wanted;
+            if size != 0 && lane_index(pool, wanted) < 0 {
+                pool.push(wanted);
+            }
+        }
+    }
+    return pool;
+}
+
+fn lane_index(Vec<(bool, int, int)> pool, (bool, int, int) wanted) -> int {
+    for i in 0..pool.len() {
+        if pool[i] == wanted {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// Only whole words stay in registers while the packed loop runs. Other
+// values wait in memory, which leaves every vector register to the kernel.
+fn in_register(Width w) -> bool {
+    return match w {
+        Width::I32 => true,
+        Width::I64 => true,
+        Width::Bool => true,
+        default => false,
+    };
+}
+
+fn moved(Edge e, int from, int to) -> Edge {
+    return if e.target == from {
+        new Edge(to, e.args)
+    } else {
+        e
+    };
+}
+
+fn retarget(Exit exit, int from, int to) -> Exit {
+    return match exit {
+        Exit::Jump(e) => Exit::Jump(moved(e, from, to)),
+        Exit::Branch(c, yes, no) => Exit::Branch(c, moved(yes, from, to), moved(no, from, to)),
+        default => exit,
+    };
+}
+
+fn rewrite(Graph g, Trace t, Plan p, Option<Places> places) -> Graph {
+    let n = t.arity();
+    let head = t.blocks[0];
+    let keys: Vec<int> = Vec::with_capacity(t.origins.len());
+    let place = 0;
+    if let Some(map) = places {
+        for (block, index) in t.origins {
+            keys.push(map.rows[block][index]);
+        }
+        let row = map.rows[t.tests[0].source];
+        place = row[row.len() - 1];
+        if t.tests[0].cond >= n {
+            place = keys[t.tests[0].cond - n];
+        }
+    } else {
+        while keys.len() < t.origins.len() {
+            keys.push(0);
+        }
+    }
+    let tail = g.blocks.len();
+    let counter = own_counter(t, p);
+    let pool = shared_lanes(p);
+
+    // Guard. Both successors take the header parameters.
+    let params = t.body.params;
+    let args: Vec<int> = Vec::with_capacity(n + 1);
+    let first = Copy::open(t, keys, place, params);
+    for i in 0..n {
+        first.ids[i] = i;
+        args.push(i);
+    }
+    let (count, ok) = guard(first, p, counter);
+    let enter = args;
+    if counter < 0 {
+        enter.push(count);
+    }
+    first.finish(Exit::Branch(ok, new Edge(tail + 1, enter), new Edge(tail, args)));
+
+    // Setup. Fill the lane constants, totals and values that must wait.
+    let setup = Copy::open(
+        t,
+        keys,
+        place,
+        if counter < 0 {
+            let with_count = params;
+            with_count.push(Width::I64);
+            with_count
+        } else {
+            params
+        },
+    );
+    for i in 0..n {
+        setup.ids[i] = i;
+    }
+    let state: Vec<Width> = Vec::new();
+    let initial: Vec<int> = Vec::new();
+    // Position of each header parameter in the packed loop, or -1.
+    let position: Vec<int> = Vec::with_capacity(n);
+    let waiting: Vec<int> = Vec::new();
+    for i in 0..n {
+        if t.strides[i] != VARIES && in_register(t.widths[i]) {
+            position.push(state.len());
+            state.push(t.widths[i]);
+            initial.push(i);
+        } else {
+            position.push(-1);
+            if t.strides[i] != VARIES && lane_index(pool, (true, i, width_bytes(t.widths[i]))) < 0 {
+                waiting.push(i);
+            }
+        }
+    }
+    let remaining = -1;
+    if counter < 0 {
+        remaining = state.len();
+        state.push(Width::I64);
+        initial.push(n);
+    } else {
+        remaining = position[counter];
+    }
+    let constants = state.len();
+    for (repeats, value, bytes) in pool {
+        let slot = setup.push(Node::AlignedSlot(16, 16));
+        if repeats {
+            spread(setup, slot, value, bytes);
+        } else {
+            let bits = setup.number(value);
+            store_bits(setup, slot, bits, bits);
+        }
+        state.push(Width::I64);
+        initial.push(slot);
+    }
+    let totals = state.len();
+    for out in p.outputs {
+        if out.param >= 0 {
+            let slot = setup.push(Node::AlignedSlot(16, 16));
+            start_total(setup, slot, out);
+            state.push(Width::I64);
+            initial.push(slot);
+        }
+    }
+    let saved = state.len();
+    if waiting.len() > 0 {
+        let slot = setup.push(Node::AlignedSlot(16 * waiting.len(), 16));
+        for i in 0..waiting.len() {
+            let _ = setup.push(Node::StoreAt(slot, 16 * i, waiting[i]));
+        }
+        state.push(Width::I64);
+        initial.push(slot);
+    }
+    setup.finish(Exit::Jump(new Edge(tail + 2, initial)));
+
+    // Packed loop.
+    let packed = Copy::open(t, keys, place, state);
+    for i in 0..n {
+        packed.ids[i] = position[i];
+    }
+    let slot = totals;
+    for out in p.outputs {
+        let inputs: Vec<int> = Vec::with_capacity(out.sources.len() + 1);
+        let bytes = 16 / lanes(out.kernel.shape);
+        if out.param >= 0 {
+            inputs.push(slot);
+        } else {
+            let (address, offset, _) = t.access(out.id) ?? (0, 0, 0);
+            inputs.push(packed.address(address, offset));
+        }
+        for s in out.sources {
+            inputs
+                .push(
+                    match s {
+                        Source::Element(load, ahead) => {
+                            let (address, offset, _) = t.access(load) ?? (0, 0, 0);
+                            packed.address(address, offset + 16 * ahead)
+                        },
+                        Source::Repeated(id) => constants + lane_index(pool, (true, id, bytes)),
+                        Source::Literal(bits) => constants + lane_index(pool, (false, bits, bytes)),
+                        Source::Total => slot,
+                    },
+                );
+        }
+        if out.param >= 0 {
+            slot += 1;
+        }
+        packed.place = keys[out.id - n];
+        let _ = packed.push(Node::Vector(out.kernel, inputs));
+        packed.place = place;
+    }
+    let next: Vec<int> = Vec::with_capacity(state.len());
+    for i in 0..state.len() {
+        next.push(i);
+    }
+    for i in 0..n {
+        let step = t.strides[i];
+        if position[i] < 0 || step == 0 {
+            continue;
+        }
+        packed.place = keys[t.next[i] - n];
+        let amount = packed.literal(t.widths[i], step * p.group);
+        next[position[i]] = packed.apply(Binary::Add, position[i], amount);
+        packed.place = place;
+    }
+    let group = packed.number(p.group);
+    if counter < 0 {
+        next[remaining] = packed.apply(Binary::Sub, remaining, group);
+    }
+    let more = packed.apply(Binary::GeU, next[remaining], group);
+
+    // Continue the scalar loop with the next element.
+    let last = Copy::open(t, keys, place, state);
+    let results: Vec<int> = Vec::with_capacity(n);
+    for i in 0..n {
+        results.push(position[i]);
+    }
+    for i in 0..waiting.len() {
+        results[waiting[i]] = last.push(Node::LoadAt(t.widths[waiting[i]], saved, 16 * i));
+    }
+    for i in 0..n {
+        if results[i] < 0 && t.strides[i] != VARIES {
+            let lane = lane_index(pool, (true, i, width_bytes(t.widths[i])));
+            results[i] = last.push(Node::Load(t.widths[i], constants + lane));
+        }
+    }
+    slot = totals;
+    for out in p.outputs {
+        if out.param >= 0 {
+            last.place = keys[out.id - n];
+            results[out.param] = finish_total(last, slot, out);
+            last.place = place;
+            slot += 1;
+        }
+    }
+    let exits: Edge = if last.block.nodes.len() == 0 {
+        let direct: Vec<int> = Vec::with_capacity(n);
+        for i in 0..n {
+            direct.push(next[results[i]]);
+        }
+        new Edge(tail, direct)
+    } else {
+        new Edge(tail + 3, next)
+    };
+    packed.finish(Exit::Branch(more, new Edge(tail + 2, next), exits));
+    last.finish(Exit::Jump(new Edge(tail, results)));
+
+    let original = g.blocks[head];
+    g.blocks[head] = first.block;
+    g.blocks.push(original);
+    g.blocks.push(setup.block);
+    g.blocks.push(packed.block);
+    let latch = if t.blocks.len() == 1 {
+        tail
+    } else {
+        t.blocks[t.blocks.len() - 1]
+    };
+    g.blocks[latch].exit = retarget(g.blocks[latch].exit, head, tail);
+    if exits.target != tail {
+        g.blocks.push(last.block);
+    }
+    if let Some(map) = places {
+        map.rows.push(map.rows[head]);
+        map.rows[head] = first.row;
+        map.rows.push(setup.row);
+        map.rows.push(packed.row);
+        if exits.target != tail {
+            map.rows.push(last.row);
+        }
+    }
+    return g;
+}
+
+fn holds_kernel(Block b) -> bool {
+    for node in b.nodes {
+        if let Node::Vector(_, _) = node {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn repeats(Graph g, int id) -> bool {
+    let (x, y) = successors(g.blocks[id].exit);
+    return (x == id || y == id) && holds_kernel(g.blocks[id]);
+}
+
+// Recognize the scalar remainder of an earlier vectorization and leave it
+// alone. Its guard enters a packed loop, directly or after a setup block,
+// or else the remainder. A rotated remainder follows a copy of its test,
+// which only the guard and the end of the packed loop can reach.
+fn is_remainder(Graph g, Vec<int> counts, int head) -> bool {
+    for b in g.blocks {
+        let (x, y) = successors(b.exit);
+        if y < 0 {
+            continue;
+        }
+        for pair in [(x, y), (y, x)] {
+            let (fast, slow) = pair;
+            let (after, other) = successors(g.blocks[slow].exit);
+            if slow == head || (counts[slow] == 2 && (after == head || other == head)) {
+                let (next, _) = successors(g.blocks[fast].exit);
+                if repeats(g, fast) || (next >= 0 && repeats(g, next)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/// The default policy. Every kernel must fit the SSE2 and NEON registers,
+/// so that neither target expands it back to scalar operations. SSE2 also
+/// needs a long sequence to order two I64 lanes, which saves no time.
+fn worthwhile(Kernel k) -> bool {
+    if k.shape == Shape::I64x2 {
+        for s in k.steps {
+            if let Step::Apply(op, _, _) = s {
+                if is_comparison(op) && op != Binary::Eq && op != Binary::Ne {
+                    return false;
+                }
+            }
+        }
+    }
+    return !fallback(k, Packing::Sse2, false) && !fallback(k, Packing::Neon, false);
+}
+
+/// Optional pass for transform_graph on verified graphs.
+fn vectorize_counted_loops(Graph g) -> Graph {
+    return vectorize_counted_loops_if_tracked(g, worthwhile, None);
+}
+
+/// Let callers apply a target-specific cost policy after proving legality.
+/// A loop changes only if the policy accepts every kernel in it.
+fn vectorize_counted_loops_if(Graph g, Kernel -> bool select) -> Graph {
+    return vectorize_counted_loops_if_tracked(g, select, None);
+}
+
+fn vectorize_counted_loops_tracked(Graph g, Option<Places> places) -> Graph {
+    return vectorize_counted_loops_if_tracked(g, worthwhile, places);
+}
+
+fn vectorize_counted_loops_if_tracked(
+    Graph g,
+    Kernel -> bool select,
+    Option<Places> places,
+) -> Graph {
+    // Loops rewritten below must not hide another loop that follows them.
+    let input = g;
+    let counts = predecessor_counts(g);
+    for head in 0..counts.len() {
+        if counts[head] == 0 || (head > 0 && counts[head] == 1) {
+            continue;
+        }
+        let path = cycle(g, counts, head);
+        if path.len() == 0 {
+            continue;
+        }
+        if let Some(t) = flatten(g, path) {
+            if let Some(p) = find_plan(t) {
+                let accepted = true;
+                for out in p.outputs {
+                    accepted = accepted && select(out.kernel);
+                }
+                if accepted && !is_remainder(input, counts, head) {
+                    g = rewrite(g, t, p, places);
+                }
+            }
+        }
+    }
+    return g;
+}
