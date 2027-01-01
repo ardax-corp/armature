@@ -297,6 +297,39 @@ offset within that function, and the last source row at or before that
 offset in the same function. The row is optional even when the function
 is known. Alignment gaps, import stubs and data return `None`.
 
+### Recover inlined calls
+
+When a stack walk skips helpers that were inlined, build the map with
+the same [inline sites](modules.md#inspect-inline-calls) and rows used
+for debug registration. Do this before closing the image. Save each
+frame's image-relative call offset while walking the stack.
+
+```coil
+let map = PcMap::with_sites(plan, info.rows, info.sites)?;
+let chain = map.inline_chain(image_offset);
+```
+
+`inline_chain` returns a `Vec<InlineSite>` in backtrace order, innermost
+first. Use `lookup` for the physical symbol and executing source row.
+For each site, display its callee name at the current source position,
+then switch to the site's file, line and column for the next caller.
+Finish with the physical symbol. An empty chain means there are no
+inlined frames at that byte. Check `lookup` to distinguish an ordinary
+function from a gap outside the generated code.
+
+For example, the [stack walk](../examples/jit_inspect.coil) captures
+two generated return addresses. After unloading the image, the first
+resolves to `forward_probe` inside `inspect_inner`. The second resolves
+to `inspect_outer`. Run `scripts/check-jit-inspect.sh` on Linux to
+compare the frames and source locations with GDB.
+
+Sites use half-open byte ranges. List enclosing calls before nested
+calls that begin at the same byte, including calls with identical
+bounds. Each physical function with sites needs a source row. The map
+stores one parent link per site and indexes changes to the active
+chain. Lookup takes a binary search followed by one step per reported
+call. Maps without sites skip this index.
+
 ## Release owners during native unwinding
 
 On Linux, start with `armature::image::Module::unwind(host()?)`. The

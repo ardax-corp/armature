@@ -7,12 +7,27 @@ struct Trace {
     int64_t input;
 };
 
+// The Coil caller reads offsets on this thread after releasing the image.
+// Keep no absolute code addresses past invoke_walk.
+static _Thread_local int64_t sites[2];
+
+int64_t walk_site(int64_t frame) {
+    return frame == 0 || frame == 1 ? sites[frame] : -1;
+}
+
 static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *data) {
     struct Trace *trace = data;
     uintptr_t region = _Unwind_GetRegionStart(ctx);
     // Ignore the probe itself, then require three consecutive frames.
     if (!trace->frames && region != trace->expected[0]) return _URC_NO_REASON;
     if (region != trace->expected[trace->frames]) return _URC_END_OF_STACK;
+    if (trace->frames < 2) {
+        // These are ordinary return addresses. Select the last byte of
+        // the call, including when the next instruction starts a new row.
+        uintptr_t ip = _Unwind_GetIP(ctx);
+        if (ip <= region) return _URC_END_OF_STACK;
+        sites[trace->frames] = (int64_t)(ip - region - 1);
+    }
     return ++trace->frames == 3 ? _URC_END_OF_STACK : _URC_NO_REASON;
 }
 

@@ -1,20 +1,65 @@
 // Keep function ranges and rows without retaining code, data or linker tables.
 use armature::dwarf::Line;
+use armature::dwarf::InlineSite;
+use armature::dwarf::enter_range;
 use armature::dwarf::check_position;
 use armature::image::Plan;
 use armature::macho::CPU_ARM64;
 use text::Searchable;
+
+// A change selects the innermost active site from its image offset
+// until the next change. Parent links share the enclosing stack.
+class InlineIndex {
+    sites: Vec<InlineSite>,
+    parents: Vec<int>,
+    changes: Vec<(int, int)>,
+}
+
+impl InlineIndex {
+    pub fn chain(int pc) -> Vec<InlineSite> {
+        let result: Vec<InlineSite> = Vec::new();
+        let lo = 0;
+        let hi = self.changes.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let (at, _) = self.changes[mid];
+            if at <= pc {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo > 0 {
+            let (_, index) = self.changes[lo - 1];
+            while index >= 0 {
+                result.push(self.sites[index]);
+                index = self.parents[index];
+            }
+        }
+        return result;
+    }
+}
 
 class PcMap {
     names: Vec<string>,
     starts: Vec<int>,
     sizes: Vec<int>,
     rows: Vec<Line>,
+    inlined: Option<InlineIndex>,
 }
 
 impl PcMap {
     /// Validate once using the same order and instruction boundaries as DWARF.
     pub static fn build(Plan plan, Vec<Line> rows) -> Result<PcMap, string> {
+        return PcMap::with_sites(plan, rows, Vec::new());
+    }
+
+    /// Accept the same nested call ranges used by DWARF and CodeView.
+    pub static fn with_sites(
+        Plan plan,
+        Vec<Line> rows,
+        Vec<InlineSite> sites,
+    ) -> Result<PcMap, string> {
         let (names, starts, sizes) = match plan.function_ranges() {
             Some(ranges) => ranges,
             None => {
@@ -40,7 +85,74 @@ impl PcMap {
             last = row.id;
             offset = row.offset;
         }
-        return Ok(new PcMap(names, starts, sizes, rows));
+        if sites.len() == 0 {
+            return Ok(new PcMap(names, starts, sizes, rows, None));
+        }
+        let parents: Vec<int> = Vec::with_capacity(sites.len());
+        let changes: Vec<(int, int)> = Vec::new();
+        let ends: Vec<int> = Vec::new();
+        let row = 0;
+        let active = -1;
+        let previous = -1;
+        let id = -1;
+        for i in 0..sites.len() {
+            let site = sites[i];
+            if site.id < 0 || site.id < id {
+                raise "invalid inline function order";
+            }
+            if site.name == "" ||
+               site.name.contains("\0") ||
+               site.path == "" ||
+               site.path.contains("\0") ||
+               site.line < 1 ||
+               site.line > 0xffffffff ||
+               site.column < 0 ||
+               site.column > 0xffffffff {
+                raise "invalid inline call site";
+            }
+            if site.id != id {
+                while row < rows.len() && rows[row].id < site.id {
+                    row += 1;
+                }
+                if row == rows.len() || rows[row].id != site.id {
+                    raise "inline function needs a source row";
+                }
+                ends.clear();
+                previous = -1;
+                id = site.id;
+            }
+            let _ = enter_range(site.start, site.end, previous, sizes[id], stride, ends, false)?;
+            parents.push(active);
+            active = i;
+            previous = site.start;
+            // Only the final change at a shared boundary is observable.
+            let next = if i + 1 < sites.len() && sites[i + 1].id == id {
+                sites[i + 1].start
+            } else {
+                sizes[id] + 1
+            };
+            if site.start < next {
+                changes.push((starts[id] + site.start, i));
+            }
+            while active >= 0 && sites[active].end <= next {
+                let end = sites[active].end;
+                active = parents[active];
+                if end < next && (active < 0 || sites[active].end != end) {
+                    changes.push((starts[id] + end, active));
+                }
+            }
+        }
+        let index = new InlineIndex(sites, parents, changes);
+        return Ok(new PcMap(names, starts, sizes, rows, Some(index)));
+    }
+
+    /// Inlined calls at this image offset, from innermost to outermost.
+    /// Each site names the callee and gives the caller's source position.
+    pub fn inline_chain(int pc) -> Vec<InlineSite> {
+        if let Some(index) = self.inlined {
+            return index.chain(pc);
+        }
+        return Vec::new();
     }
 
     /// Look up an image-relative byte offset. Exclude gaps, stubs and data.

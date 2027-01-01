@@ -515,7 +515,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and synchronizes instruction caches. Repeated loads exercise separate
    imports and data. Optional libgcc registration enables stack walks
    through generated frames. [GDB registration](docs/jit.md#show-function-names-in-gdb)
-   tracks functions and source lines for each live mapping. Protected
+   tracks functions and source lines for each live mapping.
+   [PC maps](docs/jit.md#recover-inlined-calls) resolve saved stack frames
+   and inlined calls after the image is unloaded. Protected
    calls support [native exception cleanup](docs/jit.md#release-owners-during-native-unwinding).
    [JIT locals](docs/jit.md#inspect-jit-locals) use the same scopes as objects.
    The [Windows x64 loader](docs/jit.md#windows-x64) publishes protected

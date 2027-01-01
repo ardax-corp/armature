@@ -1,5 +1,3 @@
-// scripts/check-jit-inspect.sh stops in a native probe called by two
-// nested JIT functions, then walks the registered frames using libgcc.
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::Subprogram;
@@ -36,11 +34,13 @@ use armature::jit::LoadError;
 use armature::jit::host;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug_info;
+use armature::pc_map::PcMap;
 use collections::map::HashMap;
 use io::sync::println;
 
 extern "jit_unwind_host" {
     fn probe_address() -> int;
+    fn walk_site(int frame) -> int;
     fn invoke_walk(int entry, int distance, int x) -> int;
 }
 
@@ -128,6 +128,8 @@ fn checked<T>(Result<T, string> result) -> Result<T, LoadError> {
     };
 }
 
+// scripts/check-jit-inspect.sh stops in a native probe called by two
+// nested JIT functions, then walks the registered frames using libgcc.
 fn main() {
     let cpu = host()?;
     let m = Module::unwind(cpu);
@@ -173,7 +175,9 @@ fn main() {
     }
     let _ = linked(m.data("inspect_factor", [42 as byte], 1, false))?;
     let plan = linked(m.debug_plan(page_size()?))?;
-    let distance = linked(plan.entry("inspect_inner"))? - linked(plan.entry("inspect_outer"))?;
+    let inner_start = linked(plan.entry("inspect_inner"))?;
+    let outer_start = linked(plan.entry("inspect_outer"))?;
+    let distance = inner_start - outer_start;
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("probe", probe_address());
     // Describe the generated graph with C99 expressions in GDB and
@@ -210,6 +214,7 @@ fn main() {
         info.inline_parameters.push(new Parameters(i, [input]));
     }
     info.subprograms.push(new Subprogram(second, "apply_factor", false));
+    let map = checked(PcMap::with_sites(plan, info.rows, info.sites))?;
     let image = load_debug_info(plan, imports, ["inspect_outer"], ["inspect_factor"], info)?;
     let result = image
         .with_entry(
@@ -221,6 +226,33 @@ fn main() {
     // saved snapshot and the integer and floating sums of 43 through 74.
     if result != 43 + 2 * 42 + 1042 + 2 * 1872 {
         panic "incorrect result or missing JIT unwind frames";
+    }
+    // Reconstruct GDB's three generated frames from two physical PCs.
+    // walk_site returns a call offset relative to each physical function.
+    let probe_pc = inner_start + walk_site(0);
+    let caller_pc = outer_start + walk_site(1);
+    let chain = map.inline_chain(probe_pc);
+    if chain.len() != 1 ||
+       chain[0].name != "forward_probe" ||
+       chain[0].path != "examples/jit_inspect.coil" ||
+       chain[0].line != 111 ||
+       chain[0].column != 5 ||
+       map.inline_chain(caller_pc).len() != 0 {
+        panic "incorrect inline caller after unloading the image";
+    }
+    for (pc, name, line) in [(probe_pc, "inspect_inner", 96), (caller_pc, "inspect_outer", 71)] {
+        if let Some(location) = map.lookup(pc) {
+            let (symbol, _, source) = location;
+            if let Some(row) = source {
+                if symbol == name &&
+                   row.path == "examples/jit_inspect.coil" &&
+                   row.line == line &&
+                   row.column == 5 {
+                    continue;
+                }
+            }
+        }
+        panic "incorrect call location in " + name;
     }
     let _ = println("JIT inspection and native stack walk passed");
 }

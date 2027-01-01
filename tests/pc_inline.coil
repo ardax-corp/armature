@@ -1,0 +1,122 @@
+use armature::Artifact;
+use armature::builtins::Native;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Line;
+use armature::image::Module;
+use armature::pc_map::PcMap;
+use tests::assert;
+
+// Fixed lengths let the same table describe all three instruction sets.
+// The plan is only used for offsets and is never published or executed.
+fn body() -> Artifact {
+    let bytes: Vec<byte> = Vec::new();
+    for i in 0..36 {
+        bytes.push(0);
+    }
+    return new Artifact(bytes, Vec::new());
+}
+
+fn site(int start, int end, string name) -> InlineSite {
+    return new InlineSite(0, start, end, name, "caller.coil", 10 + start, 0);
+}
+
+test("PC map reconstructs nested inline calls at byte and function boundaries") {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = Module::new(cpu);
+        for name in ["first", "middle", "last"] {
+            let _ = m.define_artifact(name, body())?;
+        }
+        let plan = m.debug_plan(4096)?;
+        let first = plan.entry("first")?;
+        let last = plan.entry("last")?;
+        let rows: Vec<Line> = [new Line(0, 0, "a.coil", 1, 1), new Line(2, 0, "b.coil", 2, 1)];
+        let sites: Vec<InlineSite> = [
+            site(4, 28, "outer"),
+            site(4, 16, "wrapper"),
+            site(4, 16, "same_bounds"),
+            site(8, 12, "leaf"),
+            site(16, 20, "sibling"),
+            site(24, 28, "tail"),
+            site(32, 36, "separate"),
+            new InlineSite(2, 0, 4, "other", "last.coil", 5, 7),
+        ];
+        let map = PcMap::with_sites(plan, rows, sites)?;
+        let plain = PcMap::build(plan, rows)?;
+        // Each group represents four bytes, including unaligned return sites.
+        let expected: Vec<Vec<int>> = [
+            [],
+            [2, 1, 0],
+            [3, 2, 1, 0],
+            [2, 1, 0],
+            [4, 0],
+            [0],
+            [5, 0],
+            [],
+            [6],
+        ];
+        for offset in 0..36 {
+            let chain = map.inline_chain(first + offset);
+            let ids = expected[offset / 4];
+            assert!(chain.len() == ids.len());
+            for i in 0..ids.len() {
+                let want = sites[ids[i]];
+                let got = chain[i];
+                assert!(got.id == want.id && got.start == want.start && got.end == want.end);
+                assert!(got.name == want.name && got.path == want.path);
+                assert!(got.line == want.line && got.column == want.column);
+            }
+            assert!(plain.inline_chain(first + offset).len() == 0);
+        }
+        for pc in (first + 36)..last {
+            assert!(map.inline_chain(pc).len() == 0);
+        }
+        for pc in last..(last + 4) {
+            let chain = map.inline_chain(pc);
+            assert!(chain.len() == 1 && chain[0].id == 2 && chain[0].name == "other");
+            assert!(chain[0].path == "last.coil" && chain[0].line == 5 && chain[0].column == 7);
+        }
+        for pc in [-1, last + 4, plan.readonly, plan.size, 0x7fffffffffffffff] {
+            assert!(map.inline_chain(pc).len() == 0);
+        }
+    }
+}
+
+test("PC map rejects invalid inline ranges, missing rows and malformed call sites") {
+    let m = Module::new(Native::Aapcs64);
+    let _ = m.define_artifact("first", body())?;
+    let _ = m.define_artifact("second", body())?;
+    let plan = m.debug_plan(4096)?;
+    let row = new Line(0, 0, "a", 5, 1);
+    let rows: Vec<Line> = [row, new Line(1, 0, "b", 6, 1)];
+    let outer = site(4, 20, "outer");
+    let inner = site(8, 16, "inner");
+    let next = new InlineSite(1, 0, 4, "callee", "a", 1, 0);
+    assert!(PcMap::with_sites(plan, rows, [outer, inner, next]).is_ok());
+    assert!(PcMap::with_sites(plan, [row], [next]).is_err());
+    let invalid: Vec<Vec<InlineSite>> = [
+        [site(-4, 4, "negative")],
+        [site(4, 4, "empty")],
+        [site(8, 4, "backward")],
+        [site(32, 40, "long")],
+        [site(1, 8, "start")],
+        [site(0, 7, "end")],
+        [outer, site(16, 24, "cross")],
+        [outer, inner, site(12, 20, "cross_inner")],
+        [inner, outer],
+        [site(4, 12, "short"), outer],
+        [next, outer],
+        [new InlineSite(-1, 0, 4, "bad", "a", 1, 1)],
+        [new InlineSite(2, 0, 4, "bad", "a", 1, 1)],
+    ];
+    for sites in invalid {
+        assert!(PcMap::with_sites(plan, rows, sites).is_err());
+    }
+    for bad in ["", "a\0b"] {
+        assert!(PcMap::with_sites(plan, rows, [new InlineSite(0, 0, 4, bad, "a", 1, 1)]).is_err());
+        assert!(PcMap::with_sites(plan, rows, [new InlineSite(0, 0, 4, "f", bad, 1, 1)]).is_err());
+    }
+    for (line, column) in [(0, 0), (1, -1), (0x100000000, 0), (1, 0x100000000)] {
+        let bad = new InlineSite(0, 0, 4, "f", "a", line, column);
+        assert!(PcMap::with_sites(plan, rows, [bad]).is_err());
+    }
+}
