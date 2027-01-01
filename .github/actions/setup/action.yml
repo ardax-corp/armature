@@ -1,0 +1,29 @@
+name: Set up Coil and the emulators
+description: Coil, the pinned standard library, Python packages and, unless turned off, cross compilers.
+inputs:
+  cross:
+    description: Also install the QEMU emulators, cross compilers, LLVM tools, debuggers and Valgrind.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+    - uses: actions/checkout@v4
+      with:
+        repository: ardax-corp/coil-stdlib
+        ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+        # Coil excludes .deps from project test and doc-example discovery.
+        path: .tools/.deps/stdlib
+    - shell: bash
+      run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - shell: bash
+      run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
+    - if: inputs.cross == 'true'
+      shell: bash
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch valgrind \
+          g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross

@@ -220,6 +220,11 @@ into C tests. Emulated execution checks all three targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
+Name parts to run less: `format`, `guide` (the examples of the guide),
+`units` and `objects`. `units:1/2` is the first of two shares, also for `guide`. For example
+`scripts/test.sh --cross objects`. To run several other checks at a time, write one
+command per line to `scripts/run-checks.py`.
+
 For macOS cross-linking from Linux, run `scripts/check-macho.sh` with
 Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-64).
 
