@@ -25,7 +25,7 @@ if (process.argv[2] === 'wasm32-wasip1') {
 } else {
     let calls = 0;
     const instance = new WebAssembly.Instance(module, {
-        env: { coil_wasi_args_sizes_get: () => ++calls },
+        env: { "wasi_snapshot_preview1.args_sizes_get": () => ++calls },
     });
     instance.exports._start();
     assert.equal(calls, 1);

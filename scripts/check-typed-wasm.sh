@@ -28,7 +28,7 @@ for flags in 0 1; do
             node -e 'new WebAssembly.Module(require("node:fs").readFileSync(0))' ||
             { echo "Invalid wasm32 output for $group with flags $flags" >&2; exit 1; }
     done
-    target/wasm-threads "$flags" | node tests/typed_threads.mjs
+    target/wasm-threads "$flags" | node tests/typed_unadapted.mjs
     target/typed-wasm "$flags" | node tests/typed_wasm.mjs
     target/typed-wasm "$flags" wide | node tests/typed_unwind_wasm.mjs wide
     target/typed-wasm-host wasm32 "$flags" vectors | node tests/typed_vectors_wasm.mjs
@@ -36,7 +36,6 @@ for flags in 0 1; do
     target/typed-wasm-host wasm32 "$flags" fallible | node tests/typed_handles_wasm.mjs
     target/typed-wasm-varargs wasm32 "$flags" | node tests/typed_varargs_wasm.mjs
     target/typed-wasm-tables wasm32 "$flags" | node tests/typed_tables_wasm.mjs
-    target/typed-wasi wasm32-wasip1 "$flags" prelude | node tests/typed_wasi.mjs wasm32-wasip1 prelude
     for arch in wasm32-wasip1 wasm32-unknown-unknown; do
         target/typed-wasi "$arch" "$flags" | node tests/typed_wasi.mjs "$arch"
     done

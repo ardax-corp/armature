@@ -91,19 +91,18 @@ test("wide parameters retain their logical type for named calls") {
     assert!(m.finish().is_ok());
 }
 
-test("WASI adapters are private, repeatable and only linked for used symbols") {
+test("WASI thread imports are checked on use and local definitions take precedence") {
     let m = Module::with_target(None, "wasm32-wasip1-threads");
     let w = Width::I64;
     let empty = m.finish()?;
-    let _ = m.declare("coil_wasm_spawn", [w], w)?;
+    let _ = m.declare("wasi.thread-spawn", [w], w)?;
     assert!(m.finish()? == empty);
     let f = Function::new([w], w);
-    f.output = f.push(Node::Direct("coil_wasm_spawn", [0], w));
+    f.output = f.push(Node::Direct("wasi.thread-spawn", [0], w));
     let _ = m.function("spawn", f)?;
-    let bytes = m.finish()?;
-    assert!(bytes == m.finish()?);
+    assert!(m.finish().is_err());
     f.output = 0;
     f.nodes.clear();
-    assert!(m.function("coil_wasm_spawn", f)? == 1);
-    assert!(m.finish()? != bytes);
+    assert!(m.function("wasi.thread-spawn", f)? == 1);
+    assert!(m.finish().is_ok());
 }

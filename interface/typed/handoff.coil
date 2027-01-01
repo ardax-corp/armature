@@ -1,3 +1,4 @@
+use armature::wasm_adapter::Adapter as WasmAdapter;
 use armature::wasm_target::is_wasm;
 use armature::wasm::BodyCache;
 use armature::wasm_body::Body as WasmBody;
@@ -1843,6 +1844,7 @@ impl Input {
     // Keep the wire decoder, ownership checks and optional scalar passes
     // common. A finished Wasm module needs no native image or frame ABI.
     pub fn emit_wasm(
+        Option<WasmAdapter> adapter,
         string arch,
         bool unwind,
         Option<TypedCache> cache,
@@ -1902,7 +1904,12 @@ impl Input {
         if self.at != self.size {
             raise "trailing typed input";
         }
-        let bytes = match writer.writer.finish() {
+        let linked = if let Some(runtime) = adapter {
+            writer.writer.finish_with(runtime)
+        } else {
+            writer.writer.finish()
+        };
+        let bytes = match linked {
             Ok(module) => module,
             Err(error) => {
                 raise "cannot link wasm32 module: " + error.show();
@@ -2342,6 +2349,35 @@ fn compile_typed_image_cached(
     };
 }
 
+fn compile_wasm_with(
+    WasmAdapter adapter,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    Option<TypedCache> cache,
+) -> Result<Vec<byte>, string> {
+    if !is_wasm(target) {
+        raise "expected a WebAssembly target";
+    }
+    return match compile_with(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Destination::Object,
+        cache,
+        Some(adapter),
+    )? {
+        Output::Object(bytes) => Ok(bytes),
+        default => Err("expected WebAssembly output"),
+    };
+}
+
 fn compile_output(
     string target,
     string symbols,
@@ -2351,6 +2387,20 @@ fn compile_output(
     Option<string> locations,
     Destination destination,
     Option<TypedCache> cache,
+) -> Result<Output, string> {
+    return compile_with(target, symbols, input, count, flags, locations, destination, cache, None);
+}
+
+fn compile_with(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    Destination destination,
+    Option<TypedCache> cache,
+    Option<WasmAdapter> adapter,
 ) -> Result<Output, string> {
     if (flags & ~0xff0007) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
@@ -2388,6 +2438,7 @@ fn compile_output(
         }
         reader
             .emit_wasm(
+                adapter,
                 target,
                 (flags & 2) != 0,
                 cache,

@@ -85,6 +85,9 @@ to compile the functions of an object or a JIT image in parallel, and
 [reuse typed functions](docs/handoff.md#reuse-typed-functions) across
 compilations through a bounded in-memory cache or the host's own storage.
 
+The [optional Coil Wasm adapter](adapters/coil_wasm/README.md) supplies
+Coil runtime conventions for typed WebAssembly clients.
+
 An earlier importer for Coil's own compiler output is in [adapters](adapters/README.md).
 Its support is suspended. It is not built or tested in CI.
 

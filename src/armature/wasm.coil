@@ -1,13 +1,11 @@
-use armature::wasm_target::runtime_wasi;
-use armature::wasm_runtime::RESIZE;
+use armature::wasm_adapter::Adapter;
+use armature::ir::Prototype;
 use armature::wasm_binary::append;
 use armature::wasm_binary::blob;
 use armature::wasm_binary::section;
 use armature::wasm_object::relocatable;
 use collections::set::HashSet;
-use armature::wasm_runtime::adapter;
 use armature::wasm_runtime::start_body;
-use armature::wasm_runtime::SPAWN;
 use armature::wasm_cleanup::protected_body;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_values::sites_for;
@@ -287,13 +285,12 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
+        return self.link(self.names.len(), HashMap::new(), None);
+    }
+
+    pub fn finish_with(Adapter adapter) -> Result<Vec<byte>, Error> {
         let visible = self.names.len();
         let aliases: HashMap<string, string> = HashMap::new();
-        let web = self.arch == "wasm32-unknown-emscripten";
-        let threads = self.arch == "wasm32-wasip1-threads";
-        if !web && !threads && self.arch != "wasm32-wasip1" {
-            return self.link(visible, aliases);
-        }
         let used: HashSet<string> = HashSet::new();
         for name in self.names {
             let body = required(self.bodies.get(name))?;
@@ -308,37 +305,32 @@ impl Module {
             if !used.contains(name) || self.bodies.contains(name) {
                 continue;
             }
-            if let Some(pair) = runtime_wasi(name, proto)? {
-                let (physical, body) = pair;
-                let symbol = "," + name;
-                if self.signatures.variadic(name) || self.signatures.contains(symbol) {
+            if let Some(helper) = adapter.resolve(self.arch, name, proto)? {
+                if self.signatures.variadic(name) {
                     raise Error::SignatureMismatch(name);
                 }
-                let _ = linked.declare(symbol, physical.params, physical.result)?;
-                let _ = aliases.insert(symbol, name);
-                linked.names.push(name);
-                let _ = linked.bodies.insert(name, body);
-            } else if let Some(body) = adapter(name, proto, threads, web)? {
-                if self.signatures.variadic(name) {
-                    raise Error::Unsupported("variadic runtime helper");
-                }
-                if name == "coil_wasm_spawn" {
-                    if self.bodies.contains(SPAWN) {
+                if let Some(dep) = helper.dependency {
+                    if self.bodies.contains(dep.symbol) ||
+                       dep.symbol == name ||
+                       (dep.symbol != dep.external && self.signatures.contains(dep.symbol)) {
                         raise Error::DuplicateSymbol;
                     }
-                    let _ = linked.declare(SPAWN, [Width::I32], Width::I32)?;
-                }
-                if web && name == "coil_wasm_grow" {
-                    let _ = linked.declare(RESIZE, [Width::I32], Width::I32)?;
+                    let _ = linked.declare(dep.symbol, dep.prototype.params, dep.prototype.result)?;
+                    let _ = aliases.insert(dep.symbol, dep.external);
                 }
                 linked.names.push(name);
-                let _ = linked.bodies.insert(name, body);
+                let _ = linked.bodies.insert(name, helper.body);
+                linked.memory = linked.memory || helper.body.memory;
             }
         }
-        return linked.link(visible, aliases);
+        return linked.link(visible, aliases, Some(adapter));
     }
 
-    fn link(int visible, HashMap<string, string> aliases) -> Result<Vec<byte>, Error> {
+    fn link(
+        int visible,
+        HashMap<string, string> aliases,
+        Option<Adapter> adapter,
+    ) -> Result<Vec<byte>, Error> {
         let web = self.arch == "wasm32-unknown-emscripten";
         let threads = self.arch == "wasm32-wasip1-threads";
         let wasi = threads || self.arch == "wasm32-wasip1";
@@ -407,13 +399,15 @@ impl Module {
                 params.push(Width::I32);
             }
             if indices.contains(name) {
-                let binding = if threads && name == SPAWN {
-                    if params.len() != 1 || params[0] != Width::I32 || proto.result != Width::I32 {
-                        raise Error::Unsupported("invalid WASI thread-spawn signature");
-                    }
-                    ("wasi", "thread-spawn")
+                let binding = if let Some(runtime) = adapter {
+                    runtime
+                        .bind(
+                            self.arch,
+                            aliases.get(name) ?? name,
+                            new Prototype(params, proto.result),
+                        )?
                 } else {
-                    host_import(wasi || web, aliases.get(name) ?? name, params, proto.result)?
+                    host_import(wasi, threads, name, params, proto.result)?
                 };
                 let _ = bindings.insert(name, binding);
             }

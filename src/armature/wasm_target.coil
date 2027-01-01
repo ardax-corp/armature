@@ -1,11 +1,4 @@
-use armature::Code;
-use armature::ir::Prototype;
-use armature::wasm_body::Body;
-use armature::wasm_body::Fixup;
-use armature::wasm_ops::constant;
-use armature::wasm_ops::get;
-use armature::ir::Error;
-use armature::ir::Width;
+use armature::ir::{Error, Width};
 use text::{Searchable, Text};
 
 fn is_wasm(string arch) -> bool {
@@ -93,14 +86,22 @@ fn preview1(string field) -> Result<(int, int), Error> {
 
 fn host_import(
     bool wasi,
+    bool threads,
     string name,
     Vec<Width> params,
     Width result,
 ) -> Result<(string, string), Error> {
-    if !wasi || !name.starts_with("coil_wasi_") {
+    if threads && name == "wasi.thread-spawn" {
+        if params.len() != 1 || params[0] != Width::I32 || result != Width::I32 {
+            raise Error::Unsupported("invalid WASI thread-spawn signature");
+        }
+        return Ok(("wasi", "thread-spawn"));
+    }
+    let prefix = "wasi_snapshot_preview1.";
+    if !wasi || !name.starts_with(prefix) {
         return Ok(("env", name));
     }
-    let field = name.slice(10, name.len()).unwrap_or("");
+    let field = name.slice(prefix.len(), name.len()).unwrap_or("");
     let (arity, wide) = preview1(field)?;
     let expected = if field == "proc_exit" {
         Width::Void
@@ -121,44 +122,4 @@ fn host_import(
         }
     }
     return Ok(("wasi_snapshot_preview1", field));
-}
-
-// Coil's prelude declares WASI functions with int arguments and an int
-// result. Adapt that ABI only when the entire prototype uses I64. Already
-// lowered producers still pass the exact Preview 1 types to host_import.
-fn runtime_wasi(string name, Prototype proto) -> Result<Option<(Prototype, Body)>, Error> {
-    if !name.starts_with("coil_wasi_") || proto.result != Width::I64 {
-        return Ok(None);
-    }
-    let field = name.slice(10, name.len()).unwrap_or("");
-    let (arity, wide) = preview1(field)?;
-    if arity != proto.params.len() {
-        raise Error::Unsupported("invalid Coil WASI arity");
-    }
-    let c = Code::reserve(32);
-    c.emit(0);
-    let params: Vec<Width> = Vec::new();
-    for i in 0..arity {
-        if proto.params[i] != Width::I64 {
-            raise Error::Unsupported("expected Coil int for WASI argument");
-        }
-        get(c, i);
-        if (wide & (1 << i)) != 0 {
-            params.push(Width::I64);
-        } else {
-            c.emit(0xa7); // i32.wrap_i64
-            params.push(Width::I32);
-        }
-    }
-    c.emit(0x10);
-    let calls: Vec<(int, Fixup)> = [(c.offset(), Fixup::Direct("," + name))];
-    let result = Width::I32;
-    if field == "proc_exit" {
-        result = Width::Void;
-        constant(c, Width::I64, 0);
-    } else {
-        c.emit(0xac); // i64.extend_i32_s
-    }
-    c.emit(11);
-    return Ok(Some((new Prototype(params, result), new Body(c, calls, false, 0, 1))));
 }

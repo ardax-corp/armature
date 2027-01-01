@@ -48,6 +48,7 @@ a complete WebAssembly module. See the [Wasm host contract](wasm.md)
 for imports, pair and I128 layouts, callbacks, memory and source maps.
 For [linker input](wasm.md#relocatable-objects), select `"wasm32-object"`
 or `"wasm32-unknown-emscripten"` with the ordinary or cached entry point.
+For Coil prelude calls, use the [optional runtime adapter](../adapters/coil_wasm/README.md).
 Wasm uses the same cache API and compiles serially. Native unwind tables are unavailable.
 
 ## Compile several functions in parallel
