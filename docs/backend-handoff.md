@@ -95,16 +95,14 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Check frame and branch limits just inside and outside representable
-  ranges. Validate emitted instructions independently.
-- Add records, variadic calls and atomics to random graphs, or record why the
-  dedicated tests are enough.
-- Document assumptions before allowing floating-point reassociation, or folding
-  that would fix a rounding mode at compile time.
+- Add by-value vector signatures and structs returned through a buffer to
+  random graphs, or record why the dedicated tests are enough.
+- Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
+  Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,
   folding, legality of deletion, lowering, cache identity, source locations
   and negative tests. Add it to the matrix generator and interpreter. Document

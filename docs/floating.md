@@ -75,6 +75,24 @@ For other targets, use the cross-link and emulation checks described below.
   storing preserve the bits of a valid input. Unused arithmetic may be
   removed, so do not depend on observing exception flags from dead results.
 
+### What a pass may change
+
+The rounding mode is unknown at compile time and the input may be any bit
+pattern. The existing passes stay within these limits, and a new one must too.
+
+- Folding is safe for sign changes and bit casts of constants because they
+  do not round. Fold arithmetic, a square root, a demotion or an integer
+  conversion only if its result is exact in every rounding mode. An exact
+  sum of zero does not qualify, because its sign depends on the mode.
+- Do not reassociate, distribute or contract operations. Vectorize
+  independent lanes only. A floating-point reduction needs its original order.
+- Do not replace `x + 0.0` or `x * 1.0` with `x`, or `x - x` with zero, unless
+  NaNs and signed zeros are excluded. `x == x` is false for a NaN.
+
+Relaxing a rule needs an explicit request in the IR, per node or function.
+Include that request in the [cache key](cache.md) and teach it to the matrix
+interpreter before any pass uses it.
+
 The verifier rejects implicit precision changes and integer operations on floats.
 Use [mixed scalar calls](calls.md#mixed-scalar-calls) to call C functions
 by symbol or pointer. For loops and conditionals, carry floats as
