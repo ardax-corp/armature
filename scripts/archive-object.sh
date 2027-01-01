@@ -68,14 +68,16 @@ for ((i=0; i < $#; i++)); do
             fi
             if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
         --option-bodies)
-            echo "Use --import-option NAME to select option providers" >&2
+            echo "Use --import-option NAME or --import-mixed NAME to select option providers" >&2
             exit 2 ;;
-        --import-region|--import-borrowed|--import-option)
-            if [[ ${options[i]} == --import-option ]]; then
+        --import-region|--import-borrowed|--import-option|--import-mixed)
+            kind=${options[i]#--import-}
+            if [[ $kind == option || $kind == mixed ]]; then
+                kind=option
                 proof=(--option-bodies "$tmp/options.cnmir")
             fi
             positions+=("$((i+1))")
-            requests+=("${options[i]#--import-}:@${options[i+1]:-}")
+            requests+=("$kind:@${options[i+1]:-}")
             ((i+=1)) ;;
         --import-factory)
             positions+=("$((i+1))")
@@ -94,7 +96,7 @@ for ((i=0; i < $#; i++)); do
                 exit 1
             fi
             ((i+=1)) ;;
-        --jobs|--retain-return|--coil-unwind|--defer|--mixed-pairs) ((i+=1)) ;;
+        --jobs|--retain-return|--coil-unwind|--defer|--mixed-pairs|--export-mixed) ((i+=1)) ;;
         --coil-static) ((i+=2)) ;;
         --extern)
             externs+=(--bound-extern "${options[i+1]:-}")

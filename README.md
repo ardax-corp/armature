@@ -51,6 +51,11 @@ For several functions or separate compilation, the optional
 selects optimized bodies from a trusted `.ccoil` file by name. Use
 [`--jobs` and `--cache-dir`](docs/coil.md#reuse-archive-functions-and-compile-in-parallel)
 to compile independent functions concurrently and reuse them across builds.
+On Linux, compile [borrowed calls](docs/coil.md#compile-borrowed-callees-separately),
+[region constructors](docs/coil.md#compile-a-region-child-separately)
+and [numeric option providers](docs/coil.md#transfer-both-option-words-across-objects)
+into separate objects. For options that can return either raw or retained
+words, use [mixed imports](docs/coil.md#compile-a-mixed-option-provider-separately).
 The [Linux shared library](docs/coil.md#compile-in-process-on-linux)
 accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)

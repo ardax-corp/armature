@@ -3434,12 +3434,12 @@ impl Reader {
     }
 
     // A checked tag alone does not establish ownership of the payload.
-    // Only export a complete, uniform result from a leaf. A mixed producer
-    // needs a private mask argument that the public pair ABI cannot carry.
+    // Only a leaf can prove a complete result independently. A mixed
+    // producer also needs the private entry that writes the ownership mask.
     pub fn option_mode(string name) -> int {
         if let Some(edges) = self.pair_producers.get(name) {
             let mode = self.pair_modes.get_or(name, -1);
-            if edges.len() == 0 && mode != (PAIR_RAW | PAIR_KEPT) {
+            if edges.len() == 0 {
                 return mode;
             }
         }
@@ -9702,11 +9702,44 @@ fn decode_group(
             Vec::new(),
             TagChecks::Providers(evidence),
         )?;
+        let requested: HashSet<string> = HashSet::new();
+        for name in plan.imports {
+            if !requested.insert(name) {
+                raise "duplicate MIR mixed import";
+            }
+        }
+        let matched = 0;
         for i in 0..count {
-            reader.accept_tag_provider(providers[i], evidence.modes[i]);
+            let name = providers[i];
+            let mode = evidence.modes[i];
+            if requested.contains(name) {
+                if mode != (PAIR_RAW | PAIR_KEPT) {
+                    raise "expected mixed MIR option provider";
+                }
+                matched += 1;
+            } else if mode == (PAIR_RAW | PAIR_KEPT) {
+                // A public pair has no mask, so only its tag is proven.
+                mode = -1;
+            }
+            reader.accept_tag_provider(name, mode);
+        }
+        if matched != plan.imports.len() {
+            raise "missing MIR mixed provider";
+        }
+    }
+    // A standalone export has no consuming builder to discover it.
+    // Verify its own return paths before creating the private entry.
+    for name in plan.exports {
+        if reader.option_mode(name) != (PAIR_RAW | PAIR_KEPT) || !plan.mixed.insert(name) {
+            raise "invalid or duplicate MIR mixed export";
         }
     }
     reader.verify_tags(symbols, plan)?;
+    for name in plan.imports {
+        if !plan.mixed.contains(name) {
+            raise "unused MIR mixed import";
+        }
+    }
     if plan.mixed.len() > 0 {
         let used: HashSet<string> = HashSet::new();
         for entry in symbols {
@@ -9718,6 +9751,11 @@ fn decode_group(
         if let Some(calls) = trace.calls {
             for entry in calls.entries {
                 let _ = used.insert(entry.key);
+            }
+        }
+        for name in plan.imports {
+            if used.contains(plan.prefix + name) {
+                raise "conflicting MIR imported pair implementation";
             }
         }
         for name in names {
@@ -10091,6 +10129,19 @@ fn import_option_group(
        (plan.prefix != "" &&
         (queue == "" || plan.prefix.contains("\0") || plan.prefix.starts_with("!pair_"))) {
         raise "invalid MIR pair plan";
+    }
+    if plan.prefix == "" && (plan.imports.len() > 0 || plan.exports.len() > 0) {
+        raise "mixed entries require a MIR pair prefix";
+    }
+    if plan.imports.len() > 0 && evidence.is_none() {
+        raise "missing MIR mixed provider bodies";
+    }
+    for name in plan.imports {
+        let target = plan.prefix + name;
+        check_hook(names, target)?;
+        if target == symbol || target == queue {
+            raise "conflicting MIR imported pair hook";
+        }
     }
     check_hook(names, symbol)?;
     let mode = Retention::CoilRc;

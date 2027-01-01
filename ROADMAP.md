@@ -384,6 +384,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    static accesses from Coil archives. Linux runtime groups also preserve
    source positions through [mixed pair calls](docs/coil.md#mix-raw-and-retained-option-results)
    and map each generated implementation to the original body.
+   [Separate mixed providers](docs/coil.md#compile-a-mixed-option-provider-separately)
+   preserve source locations at the cross-object call and unwind ranges
+   for both the public and private entries.
    [Typed hosts](docs/handoff.md#source-locations) can map entries, direct
    calls, indirect callbacks and native traps across all built-in profiles.
    [Local scopes](docs/modules.md#inspect-local-variables) support explicit

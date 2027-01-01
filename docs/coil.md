@@ -5364,9 +5364,9 @@ The same Coil API works for tag releases and two-word transfers.
 A provider must meet the return rules above and have a single ownership
 convention across all paths. Literal None, Some(0) and Some(1) work
 with either convention. A tag that is safe to release alone does not
-prove that the payload can be transferred. Keep producers that mix raw
-and retained words [in the same object](#mix-raw-and-retained-option-results)
-as their consumers. The public pair result has no ownership flag.
+prove that the payload can be transferred. For producers that mix raw
+and retained words, use the [private entry](#compile-a-mixed-option-provider-separately)
+to pass the ownership flag across objects.
 
 Run `scripts/check-option-transfers.sh --cross` to exercise the split
 objects with the [lane host](../tests/lanes.c), including failed reads,
@@ -5376,8 +5376,9 @@ checked arithmetic overflow, append failures and equality comparisons.
 
 Use `--mixed-pairs PREFIX` with `--coil-unwind` and `--defer` when a
 function returns a scalar on one path and a retained pair on another.
-Include the entire producer chain in the same object. The importer
-still verifies each return, each forwarder and each consuming operation.
+Compile the entire producer chain together or
+[compile the leaf separately](#compile-a-mixed-option-provider-separately).
+The importer verifies each return, each forwarder and each consuming operation.
 Choose a prefix that is unique across your linked objects.
 
 ```bash
@@ -5452,6 +5453,52 @@ The last column counts both wrappers together in either build.
 | x86_64 | 5704 | 4127 | 78 |
 | aarch64 | 5140 | 3868 | 88 |
 | riscv64 | 5476 | 4188 | 104 |
+
+#### Compile a mixed option provider separately
+
+Use `--export-mixed NAME` to emit a provider's public wrapper and
+its private implementation even when the consuming functions are in
+another object. In the caller, use `--import-mixed NAME` with the same
+`--mixed-pairs` prefix. This example uses the
+[lane archive](#read-a-two-word-vector-element) on Linux.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil mixed_choice x86_64 target/provider.o \
+    --coil-unwind panic --defer queue_cleanup --mixed-pairs private_ \
+    --export-mixed mixed_choice --debug-lines --unwind-tables
+scripts/archive-object.sh target/lanes.ccoil --closure gather_mixed,matches_mixed \
+    x86_64 target/caller.o --coil-unwind panic --defer queue_cleanup \
+    --mixed-pairs private_ --import-mixed mixed_choice --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-mixed tests/mixed_pairs.c \
+    target/provider.o target/caller.o
+```
+
+Both objects must use the same trusted archive revision, target and
+runtime. Reserve the prefixed names across all objects. The caller
+keeps `forward_mixed` local. Its private implementation calls
+`private_mixed_choice` with the extra mask address. If the provider
+omits the export or uses a different prefix, the linker cannot resolve
+that symbol. Calling the public wrapper would discard the mask.
+
+Use these flags for a leaf that returns a retained lane on one path
+and a raw integer on another. Repeat each flag for additional leaves.
+The importer checks the original provider MIR and requires a consumer
+that uses the mask, such as a vector append or equality comparison.
+For a provider with a uniform ownership convention, use
+[`--import-option`](#transfer-both-option-words-across-objects).
+
+For in-process use, create a fresh `PairEntries::new("private_")` for
+each object. Push `"mixed_choice"` into the provider plan's `exports`
+and the caller plan's `imports`. Use `import_option_group` with
+`None` for the provider and the matching
+[`OptionBodies`](#import-a-numeric-option-with-a-checked-tag) for the
+caller. Emit the extra definitions listed in each plan as described
+above. The low-level caller takes
+`--import-mixed LABEL,mixed_choice,i64+i64,ref,i64 --option-bodies FILE`.
+The archive driver supplies the label, types and body file automatically.
+
+Run `scripts/check-mixed-imports.sh --cross` to check the split calls,
+public wrappers, failure cleanup, debug locations and unwind ranges.
 
 ### Compare a numeric option returned by a call
 

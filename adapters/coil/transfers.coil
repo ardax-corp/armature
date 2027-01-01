@@ -24,11 +24,21 @@ shared class PairEntries {
     // Original MIR body index for each appended implementation.
     pub sources: Vec<int>,
     pub mixed: HashSet<string>,
+    // Public names whose mask-carrying implementations cross object boundaries.
+    pub imports: Vec<string>,
+    pub exports: Vec<string>,
 }
 
 impl PairEntries {
     pub static fn new(string prefix) -> PairEntries {
-        return new PairEntries(prefix, Vec::new(), Vec::new(), HashSet::new());
+        return new PairEntries(
+            prefix,
+            Vec::new(),
+            Vec::new(),
+            HashSet::new(),
+            Vec::new(),
+            Vec::new(),
+        );
     }
 }
 
@@ -161,6 +171,9 @@ fn transfer_entries(
     // Keep per-call debug aliases until the last optimization pass.
     // Redirect their final relocation targets along with the ABI change.
     let routes: HashMap<string, string> = HashMap::new();
+    for name in plan.imports {
+        let _ = routes.insert(name, plan.prefix + name);
+    }
     for name in names {
         if plan.mixed.contains(name) {
             let _ = routes.insert(name, plan.prefix + name);
