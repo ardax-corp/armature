@@ -7,6 +7,9 @@ to raw machine code or linkable ELF64, Mach-O and COFF objects
 with one or more C-callable functions. A Linux x86-64 host can emit all listed objects without
 a cross-assembler, target SDK or linker.
 
+See the [backend handoff](docs/backend-handoff.md) for design goals, remaining
+work, research issues and verification steps for contributors.
+
 | Target | First two integer arguments | Integer result | Object |
 | --- | --- | --- | --- |
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
