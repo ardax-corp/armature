@@ -10,16 +10,27 @@ IR passes before emission.
 
 ## Target names
 
-`wasm32-unknown-unknown` selects the same freestanding output as `wasm32`.
-Use `wasm32-wasip1` for WASI Preview 1. This profile always exports
+| Compiler target | Artifact | Host or linker |
+| --- | --- | --- |
+| `wasm32`, `wasm32-unknown-unknown` | Freestanding module | Wasm engine with application imports |
+| `wasm32-wasip1` | Command or reactor module | WASI Preview 1 |
+| [`wasm32-wasip1-threads`](#wasi-threads) | Shared-memory module | WASI threads host |
+| [`wasm32-object`](#relocatable-objects) | Relocatable object | `wasm-ld` |
+| [`wasm32-unknown-emscripten`](#emscripten) | Relocatable object with runtime helpers | `emcc` |
+
+The `wasm32-wasip1` profile always exports
 memory, checks the signatures of defined `_start` and `_initialize`
 functions and resolves Coil's `coil_wasi_*` imports against
-`wasi_snapshot_preview1`. For example, `coil_wasi_args_sizes_get` must
-take two I32 offsets and return an I32 errno. Other imports use `env`.
+`wasi_snapshot_preview1`. A producer can supply the Preview 1 signature
+directly or use Coil's all-I64 runtime declarations. For example,
+`coil_wasi_args_sizes_get` takes two I32 offsets and returns an I32
+errno on the host. For Coil, a private adapter wraps each offset to
+32 bits and sign-extends the result to I64. It preserves 64-bit time
+and file arguments. Other imports use `env`.
 The producer supplies the command or reactor entry point. Armature
 does not embed a runtime or grant host capabilities.
 
-Both WASI profiles lower calls to `coil_wasm_pages`, `coil_wasm_grow`,
+Both WASI profiles lower calls to `coil_wasm_sp`, `coil_wasm_pages`, `coil_wasm_grow`,
 `coil_wasm_copy`, `coil_wasm_fill` and `coil_wasm_trap` to Wasm instructions
 using Coil's I64 signatures. Only referenced helpers are linked. A
 definition from the producer takes precedence.
@@ -186,6 +197,21 @@ node tests/wasm.mjs --linked <target/linked.wasm
 Source maps currently require final module offsets. The object writer
 rejects debug output. Unlike standalone modules, zeroed object segments
 occupy space in the object file.
+
+## Emscripten
+
+`wasm32-unknown-emscripten` emits a relocatable object for `emcc`.
+Link your entry point, runtime and C libraries in the same invocation.
+The object preserves Coil's `coil_wasi_*` symbol names for C shims
+and adapts Coil's all-I64 declarations to their Preview 1 signatures. It supplies private memory and
+stack helpers. `coil_wasm_grow` calls `emscripten_resize_heap` so the
+loader refreshes its JavaScript heap views. Enable `-sALLOW_MEMORY_GROWTH=1`
+when using this helper. The runtime can reserve more pages than requested.
+
+With the SDK on PATH, run `scripts/check-wasm-web.sh` after building the
+library. The [example](../tests/typed_web.c) links a C shim and exercises
+the generated loader in Node. The frontend or SDK remains responsible
+for JavaScript and HTML packaging, the browser frame loop and pthreads.
 
 ## Static data
 

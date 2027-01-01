@@ -47,7 +47,7 @@ Pass `"wasm32"`, `"wasm32-unknown-unknown"`, `"wasm32-wasip1"` or
 a complete WebAssembly module. See the [Wasm host contract](wasm.md)
 for imports, pair and I128 layouts, callbacks, memory and source maps.
 For [linker input](wasm.md#relocatable-objects), select `"wasm32-object"`
-with the ordinary or cached entry point.
+or `"wasm32-unknown-emscripten"` with the ordinary or cached entry point.
 Wasm uses the same cache API and compiles serially. Native unwind tables are unavailable.
 
 ## Compile several functions in parallel

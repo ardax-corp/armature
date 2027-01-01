@@ -1,3 +1,5 @@
+use armature::wasm_target::runtime_wasi;
+use armature::wasm_runtime::RESIZE;
 use armature::wasm_binary::append;
 use armature::wasm_binary::blob;
 use armature::wasm_binary::section;
@@ -91,9 +93,7 @@ class Module {
     storage: Segment,
     offsets: HashMap<string, int>,
     trace: Option<Layout>,
-    wasi: bool,
-    threads: bool,
-    object: bool,
+    arch: string,
 }
 
 impl Module {
@@ -116,9 +116,7 @@ impl Module {
             Segment::new(Storage::Writable),
             HashMap::new(),
             trace,
-            wasi,
-            threads,
-            arch == "wasm32-object",
+            arch,
         );
     }
 
@@ -290,8 +288,11 @@ impl Module {
 
     pub fn finish() -> Result<Vec<byte>, Error> {
         let visible = self.names.len();
-        if !self.wasi {
-            return self.link(visible);
+        let aliases: HashMap<string, string> = HashMap::new();
+        let web = self.arch == "wasm32-unknown-emscripten";
+        let threads = self.arch == "wasm32-wasip1-threads";
+        if !web && !threads && self.arch != "wasm32-wasip1" {
+            return self.link(visible, aliases);
         }
         let used: HashSet<string> = HashSet::new();
         for name in self.names {
@@ -307,7 +308,17 @@ impl Module {
             if !used.contains(name) || self.bodies.contains(name) {
                 continue;
             }
-            if let Some(body) = adapter(name, proto, self.threads)? {
+            if let Some(pair) = runtime_wasi(name, proto)? {
+                let (physical, body) = pair;
+                let symbol = "," + name;
+                if self.signatures.variadic(name) || self.signatures.contains(symbol) {
+                    raise Error::SignatureMismatch(name);
+                }
+                let _ = linked.declare(symbol, physical.params, physical.result)?;
+                let _ = aliases.insert(symbol, name);
+                linked.names.push(name);
+                let _ = linked.bodies.insert(name, body);
+            } else if let Some(body) = adapter(name, proto, threads, web)? {
                 if self.signatures.variadic(name) {
                     raise Error::Unsupported("variadic runtime helper");
                 }
@@ -317,14 +328,20 @@ impl Module {
                     }
                     let _ = linked.declare(SPAWN, [Width::I32], Width::I32)?;
                 }
+                if web && name == "coil_wasm_grow" {
+                    let _ = linked.declare(RESIZE, [Width::I32], Width::I32)?;
+                }
                 linked.names.push(name);
                 let _ = linked.bodies.insert(name, body);
             }
         }
-        return linked.link(visible);
+        return linked.link(visible, aliases);
     }
 
-    fn link(int visible) -> Result<Vec<byte>, Error> {
+    fn link(int visible, HashMap<string, string> aliases) -> Result<Vec<byte>, Error> {
+        let web = self.arch == "wasm32-unknown-emscripten";
+        let threads = self.arch == "wasm32-wasip1-threads";
+        let wasi = threads || self.arch == "wasm32-wasip1";
         let out = Code::reserve(128);
         out.word(0x6d736100);
         out.word(1);
@@ -347,7 +364,9 @@ impl Module {
             for call in body.calls {
                 let (_, fixup) = call;
                 match fixup {
-                    Fixup::Global(_) => {},
+                    Fixup::Global(_) => {
+                        stack = true;
+                    },
                     Fixup::Location(_) => {},
                     Fixup::Cleanup(target) => {
                         if !self.bodies.contains(target) && !indices.contains(target) {
@@ -388,23 +407,23 @@ impl Module {
                 params.push(Width::I32);
             }
             if indices.contains(name) {
-                let binding = if self.threads && name == SPAWN {
+                let binding = if threads && name == SPAWN {
                     if params.len() != 1 || params[0] != Width::I32 || proto.result != Width::I32 {
                         raise Error::Unsupported("invalid WASI thread-spawn signature");
                     }
                     ("wasi", "thread-spawn")
                 } else {
-                    host_import(self.wasi, name, params, proto.result)?
+                    host_import(wasi || web, aliases.get(name) ?? name, params, proto.result)?
                 };
                 let _ = bindings.insert(name, binding);
             }
-            if self.wasi &&
+            if wasi &&
                self.bodies.contains(name) &&
                (name == "_start" || name == "_initialize") &&
                (params.len() != 0 || proto.result != Width::Void) {
                 raise Error::Unsupported("WASI entry point must be () -> void");
             }
-            if self.threads &&
+            if threads &&
                self.bodies.contains(name) &&
                name == "wasi_thread_start" &&
                (params.len() != 2 ||
@@ -420,13 +439,15 @@ impl Module {
         if self.storage.size > 0xffffffff {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
-        if self.object {
+        if web || self.arch == "wasm32-object" {
             if self.trace.is_some() {
                 raise Error::Unsupported("source maps require a linked Wasm module");
             }
             return relocatable(
                 imports,
+                aliases,
                 self.names,
+                visible,
                 types,
                 self.bodies,
                 self.storage,
@@ -443,13 +464,13 @@ impl Module {
                 initialized += 1;
             }
         }
-        let pages = if stack && !self.threads {
+        let pages = if stack && !threads {
             1 + STACK_PAGES
         } else {
             1
         };
         let base = pages * 65536;
-        let guard = if self.threads && initialized > 0 {
+        let guard = if threads && initialized > 0 {
             (base + self.storage.size + 3) & -4
         } else {
             0
@@ -463,7 +484,7 @@ impl Module {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
         let minimum = (end + 65535) >> 16;
-        let start = self.threads && (stack || guard > 0);
+        let start = threads && (stack || guard > 0);
         let count = self.names.len();
         let definitions = if start {
             count + 1
@@ -478,7 +499,7 @@ impl Module {
         uleb(signatures, imports.len() + definitions + sites);
         uleb(
             hosts,
-            imports.len() + if self.threads {
+            imports.len() + if threads {
                 1
             } else {
                 0
@@ -502,7 +523,7 @@ impl Module {
             hosts.emit(0);
             uleb(hosts, required(indices.get(name))?);
         }
-        if self.threads {
+        if threads {
             blob(hosts, to_bytes("env"));
             blob(hosts, to_bytes("memory"));
             hosts.emit(2);
@@ -529,7 +550,7 @@ impl Module {
             uleb(functions, imports.len() + count + sites);
         }
         section(out, 1, signatures);
-        if self.threads || imports.len() > 0 {
+        if threads || imports.len() > 0 {
             section(out, 2, hosts);
         }
         section(out, 3, functions);
@@ -541,7 +562,7 @@ impl Module {
             uleb(refs, count + 1);
             section(out, 4, refs);
         }
-        if self.memory && !self.threads {
+        if self.memory && !threads {
             let mem = Code::reserve(5);
             mem.emit(1);
             mem.emit(0);
@@ -570,7 +591,7 @@ impl Module {
                 globals.emit(0x7f);
                 globals
                     .emit(
-                        if self.threads {
+                        if threads {
                             1
                         } else {
                             0
@@ -713,7 +734,7 @@ impl Module {
                 if item.bytes.len() == 0 {
                     continue;
                 }
-                if self.threads {
+                if threads {
                     data.emit(1); // passive until the first instance starts
                 } else {
                     data.emit(0);

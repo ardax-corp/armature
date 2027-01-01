@@ -18,7 +18,7 @@ for group in vararg_unwind guard_cleanup threads; do
 done
 # Compile the other existing typed producer groups and validate every
 # resulting module. The cases below also instantiate and run the code.
-groups=(plain managed_stack managed_pairs widths checked acquire fallible-plain
+groups=(plain managed_stack managed_pairs widths checked cleanup cleanup-plain acquire fallible-plain
         handles handles-raw division slots moves memory compact args ffi
         division-plain wide wideabi slots-plain switch moves-plain memory-plain
         compact-plain args-plain pairs ffi-plain select scalars)
@@ -36,6 +36,7 @@ for flags in 0 1; do
     target/typed-wasm-host wasm32 "$flags" fallible | node tests/typed_handles_wasm.mjs
     target/typed-wasm-varargs wasm32 "$flags" | node tests/typed_varargs_wasm.mjs
     target/typed-wasm-tables wasm32 "$flags" | node tests/typed_tables_wasm.mjs
+    target/typed-wasi wasm32-wasip1 "$flags" prelude | node tests/typed_wasi.mjs wasm32-wasip1 prelude
     for arch in wasm32-wasip1 wasm32-unknown-unknown; do
         target/typed-wasi "$arch" "$flags" | node tests/typed_wasi.mjs "$arch"
     done

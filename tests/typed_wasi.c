@@ -14,7 +14,7 @@ static int64_t group[] = {
 };
 
 int main(int argc, char **argv) {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
     int flags = atoi(argv[2]);
@@ -23,8 +23,26 @@ int main(int argc, char **argv) {
                                                 group, n, flags);
     assert(bad && !armature_size_v1(bad) && *armature_error_v1(bad));
     assert(coil_handle_release(bad));
-    coil_handle h = armature_compile_typed_v1(argv[1], "_start,coil_wasi_args_sizes_get",
-                                              group, n, flags);
+    // Match the all-int declarations in Coil's runtime. The adapter must
+    // preserve clock precision, wrap offsets and sign extend errno.
+    int64_t prelude[] = {
+        ARM_FFI_HEADER(3, 3),
+        ARM_VOID, 0,
+        ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        ARM_I64, 2, ARM_I64, ARM_I64,
+        ARM_I64, 3, ARM_I64, ARM_I64, ARM_I64,
+        ARM_I64, 1, ARM_I64,
+        1, 3, ARM_CONST, ARM_I64, 64, ARM_CONST, ARM_I64, 68,
+        ARM_CALL, 3, 2, 0, 1, ARM_RETURN_VOID,
+        1, 1, ARM_CALL, 4, 3, 0, 1, 2, ARM_RETURN, 3,
+        1, 1, ARM_CALL, 5, 1, 0, ARM_RETURN, 1,
+    };
+    coil_handle h = argc == 3
+        ? armature_compile_typed_v1(argv[1], "_start,coil_wasi_args_sizes_get", group, n, flags)
+        : armature_compile_typed_v1(argv[1],
+            "_start,clock,exit,coil_wasi_args_sizes_get,coil_wasi_clock_time_get,coil_wasi_proc_exit",
+            prelude, sizeof(prelude) / sizeof(*prelude), flags);
     assert(h);
     int64_t size = armature_size_v1(h);
     if (size <= 0) {

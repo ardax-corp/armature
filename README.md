@@ -9,6 +9,7 @@ a cross-assembler, target SDK or linker.
 The typed API also emits [WebAssembly modules](docs/wasm.md) for
 freestanding hosts, WASI Preview 1 and WASI threads
 with `open_target("wasm32", false)` or the [typed C interface](docs/handoff.md#webassembly-output).
+Use `wasm32-object` or `wasm32-unknown-emscripten` to link with external C code.
 
 A compiler written in another language can send [typed functions from C](docs/handoff.md)
 to an in-process library and receive objects, raw code or loadable images.

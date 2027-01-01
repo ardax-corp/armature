@@ -22,6 +22,7 @@ test("target registration is local and duplicate names cannot change a writer") 
         "wasm32-wasip1",
         "wasm32-wasip1-threads",
         "wasm32-object",
+        "wasm32-unknown-emscripten",
     ] {
         assert!(targets.open(target, false).is_ok());
         assert!(targets.open(target, true).is_err());

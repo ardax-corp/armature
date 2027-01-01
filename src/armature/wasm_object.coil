@@ -76,7 +76,9 @@ fn required<T>(Option<T> item) -> Result<T, Error> {
 
 fn relocatable(
     Vec<string> imports,
+    HashMap<string, string> aliases,
     Vec<string> definitions,
+    int visible,
     HashMap<string, Vec<byte>> types,
     HashMap<string, Body> bodies,
     Segment storage,
@@ -120,19 +122,31 @@ fn relocatable(
         let _ = ids.insert(symbol, index);
         append(signatures, required(types.get(symbol))?);
         symbols.emit(0);
-        symbols.emit(if imported {
-            16
-        } else {
-            0
-        });
+        symbols
+            .emit(
+                if imported {
+                    16
+                } else if index >= imports.len() + visible {
+                    2 // Private runtime adapter, local to this object.
+                } else {
+                    0
+                },
+            );
         uleb(symbols, index);
         if imported {
             name(hosts, "env");
-            name(hosts, symbol);
+            name(hosts, aliases.get(symbol) ?? symbol);
             hosts.emit(0);
             uleb(hosts, index);
         } else {
-            name(symbols, symbol);
+            name(
+                symbols,
+                if index >= imports.len() + visible {
+                    "," + symbol
+                } else {
+                    symbol
+                },
+            );
             uleb(decls, index);
         }
     }

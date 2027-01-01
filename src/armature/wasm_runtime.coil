@@ -15,12 +15,64 @@ use armature::wasm_ops::index32;
 
 const SPAWN = "coil_wasi_thread_spawn";
 
-fn adapter(string name, Prototype proto, bool threads) -> Result<Option<Body>, Error> {
+const RESIZE = "emscripten_resize_heap";
+
+// Emscripten owns the JS heap views. A raw memory.grow would leave
+// those views detached. Ask its runtime to resize and return the old
+// page count, or -1 on failure. The requested byte count must fit i32.
+fn web_grow(Code c, Vec<(int, Fixup)> calls) {
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0xad); // old pages
+    get(c, 0);
+    c.emit(0x50);
+    c.emit(0x45); // nonzero request
+    c.emit(4);
+    c.emit(0x40);
+    get(c, 0);
+    constant(c, Width::I64, 65535);
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0xad);
+    c.emit(0x7d);
+    c.emit(0x56); // unsigned pages > remaining
+    c.emit(4);
+    c.emit(0x40);
+    constant(c, Width::I64, -1);
+    c.emit(0x0f);
+    c.emit(11);
+    get(c, 0);
+    c.emit(0xa7);
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0x6a);
+    constant(c, Width::I32, 16);
+    c.emit(0x74);
+    c.emit(0x10);
+    calls.push((c.offset(), Fixup::Direct(RESIZE)));
+    c.emit(0x45);
+    c.emit(4);
+    c.emit(0x40);
+    constant(c, Width::I64, -1);
+    c.emit(0x0f);
+    c.emit(11);
+    c.emit(11);
+}
+
+fn adapter(string name, Prototype proto, bool threads, bool web) -> Result<Option<Body>, Error> {
     let c = Code::reserve(32);
     c.emit(0); // no locals
     let calls: Vec<(int, Fixup)> = Vec::new();
     let arity = 0;
-    if name == "coil_wasm_pages" {
+    if name == "coil_wasm_sp" {
+        c.emit(0x23);
+        calls.push((c.offset(), Fixup::Global(0)));
+        c.emit(0);
+        c.emit(0xad);
+    } else if web && name == "coil_wasm_grow" {
+        arity = 1;
+        web_grow(c, calls);
+    } else if name == "coil_wasm_pages" {
         c.emit(0x3f);
         c.emit(0);
         c.emit(0xad);
