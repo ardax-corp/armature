@@ -58,6 +58,7 @@ them to break as Coil and Armature change.
 coil test --root testing --root interface --root adapters --root src \
     --root "$COIL_STDLIB" adapters/tests
 scripts/check-adapter.sh
+python3 adapters/tests/cross.py target
 scripts/check-sections.sh
 ```
 
