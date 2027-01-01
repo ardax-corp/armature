@@ -188,6 +188,8 @@ fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
 // can collide with this temporary, which is eliminated before emission.
 const MANAGED_PAIRS = 4194304;
 
+const BORROW_RESULTS = 2147483648;
+
 const BORROW_PAIRS = 1073741824;
 
 const PAIR_TRANSFERS = 8388608;
@@ -399,8 +401,11 @@ impl Input {
         let b = self.word()?;
         let tag = 0;
         let borrowed = a == BORROW || b == BORROW;
-        if borrowed && (!parameter || (self.features & BORROW_PAIRS) == 0) {
-            raise "borrowed pair fields require ARM_FEATURE_BORROW_PAIRS and a function parameter";
+        if borrowed && (self.features & BORROW_PAIRS) == 0 {
+            raise "borrowed pair fields require ARM_FEATURE_BORROW_PAIRS";
+        }
+        if borrowed && !parameter && (self.features & BORROW_RESULTS) == 0 {
+            raise "borrowed pair results require ARM_FEATURE_BORROW_RESULTS";
         }
         if a == OWNER || b == OWNER || borrowed {
             if !allow_managed {
@@ -556,8 +561,12 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~2147483647) != 0 {
+        if (features & ~4294967295) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & BORROW_RESULTS) != 0 &&
+           (minor < 33 || (features & LOCAL_PROJECTIONS) == 0 || (features & BORROW_PAIRS) == 0) {
+            raise "borrowed pair results require typed version 1.33, ARM_FEATURE_LOCAL_PROJECTIONS and ARM_FEATURE_BORROW_PAIRS";
         }
         if (features & LOCAL_PROJECTIONS) != 0 && (minor < 30 || (features & 8192) == 0) {
             raise "local projections require typed version 1.30 and ARM_FEATURE_PROJECTIONS";
@@ -652,6 +661,7 @@ impl Input {
             }
             let h = Handles::new();
             h.local_projections = (features & LOCAL_PROJECTIONS) != 0;
+            h.borrow_results = (features & BORROW_RESULTS) != 0;
             h.borrow_pairs = (features & BORROW_PAIRS) != 0;
             h.pair_transfers = (features & PAIR_TRANSFERS) != 0;
             self.handles = Some(h);

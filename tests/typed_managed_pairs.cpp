@@ -13,6 +13,7 @@ struct Reversed { double value; H owner; };
 
 extern "C" H managed_oo(H);
 extern "C" H managed_oi(H);
+extern "C" H managed_ob(H);
 extern "C" H managed_io(H);
 extern "C" double managed_of(H);
 extern "C" double managed_fo(H, Reversed (*)(H));
@@ -38,6 +39,7 @@ static void acquire(H source) {
 }
 
 extern "C" Words acquire_oo(H h) { acquire(h); return {first, second}; }
+extern "C" Words acquire_ob(H h) { acquire(h); return {first, h}; }
 extern "C" Words acquire_oi(H h) { acquire(h); return {first, integer}; }
 extern "C" Words acquire_io(H h) { acquire(h); return {integer, first}; }
 extern "C" Number acquire_of(H h) { acquire(h); return {first, number}; }
@@ -167,6 +169,7 @@ static void borrowed(Failure mode, bool owns) {
 int main() {
     check(managed_oo, integer, true);
     check(managed_oi, integer, false);
+    check(managed_ob, integer, false);
     check(managed_io, integer, false);
     check(managed_of, number, false);
     check(+[](H h) { return managed_fo(h, acquire_fo); }, number, false);

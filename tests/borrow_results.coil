@@ -1,0 +1,198 @@
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::handles::{Handles, OWNER, BORROW, ON_SUCCESS, TRY_OWNER};
+use tests::assert;
+
+// The low two mask bits mark owners, the next two mark borrows.
+const VIEW_VALUE = 104;
+
+const VIEW_OWNER = 106;
+
+const VALUE_VIEW = 108;
+
+const OWNER_VIEW = 109;
+
+const TWO_VIEWS = 112;
+
+fn enabled() -> Handles {
+    let h = Handles::new();
+    h.pair_transfers = true;
+    h.borrow_pairs = true;
+    h.local_projections = true;
+    h.borrow_results = true;
+    return h;
+}
+
+fn entry(Vec<int> params, int result) -> Result<Handles, string> {
+    let h = enabled();
+    h.pending = params;
+    h.signature(result, false, false)?;
+    h.begin(0, 0);
+    return Ok(h);
+}
+
+fn call(Handles h, Vec<int> params, int result, Node node) -> Result<Vec<int>, string> {
+    h.callee = h.results.len();
+    h.pending = params;
+    h.signature(result, false, true)?;
+    h.instruction(node)?;
+    return h.unwind_owners(node);
+}
+
+fn unpack(Handles h, int id) -> Result<unit, string> {
+    h.instruction(Node::Word(id, 0))?;
+    return h.instruction(Node::Word(id, 1));
+}
+
+test("borrowed pair results require an unambiguous borrowed root and valid field masks") {
+    for tag in [VIEW_VALUE, VALUE_VIEW, VIEW_OWNER, OWNER_VIEW, TWO_VIEWS] {
+        for imported in [false, true] {
+            for missing in 0..4 {
+                let h = enabled();
+                h.borrow_results = missing != 0;
+                h.borrow_pairs = missing != 1;
+                h.local_projections = missing != 2;
+                h.pair_transfers = missing != 3;
+                h.pending = [BORROW];
+                assert!(h.signature(tag, false, imported).is_err());
+            }
+            let k = enabled();
+            k.pending = [BORROW, 0];
+            k.signature(tag, false, imported)?;
+        }
+        assert!(entry([], tag).is_err());
+        assert!(entry([0], tag).is_err());
+        assert!(entry([OWNER], tag).is_err());
+        assert!(entry([BORROW, BORROW], tag).is_err());
+        assert!(entry([BORROW, OWNER], tag).is_err());
+        assert!(entry([BORROW, TWO_VIEWS], tag).is_err());
+    }
+    for tag in [100, 105, 107, 110, 111, 113, 114, 115, 116] {
+        assert!(entry([BORROW], tag).is_err());
+    }
+}
+
+test("caller-backed pair results can be projected again and returned across an edge") {
+    let h = entry([BORROW], TWO_VIEWS)?;
+    let pair = Node::Direct("split", [0], Width::I64Pair);
+    assert!((call(h, [BORROW], TWO_VIEWS, pair)?).len() == 0);
+    unpack(h, 1)?;
+    let nested = Node::Direct("nested", [3], Width::I64Pair);
+    let _ = call(h, [BORROW], VALUE_VIEW, nested)?;
+    unpack(h, 4)?;
+    h.finish(0, 0, Exit::Jump(new Edge(1, [2, 6])))?;
+    h.pending = [BORROW, BORROW];
+    h.begin(0, 1);
+    h.instruction(Node::Words(1, 0))?;
+    h.finish(0, 1, Exit::Return(2))?;
+    h.verify()?;
+}
+
+test("nested views in either result field expire with the original local owner") {
+    for id in [5, 6] {
+        let h = entry([OWNER], 0)?;
+        let parent: Vec<int> = [0];
+        let pair = Node::Direct("split", [0], Width::I64Pair);
+        assert!(call(h, [BORROW], VIEW_VALUE, pair)? == parent);
+        unpack(h, 1)?;
+        let nested = Node::Direct("nested", [2, 3], Width::I64Pair);
+        assert!(call(h, [BORROW, 0], TWO_VIEWS, nested)? == parent);
+        unpack(h, 4)?;
+        let observe = Node::Direct("observe", [5, 6], Width::I64);
+        assert!(call(h, [BORROW, BORROW], 0, observe)? == parent);
+        let drop = Node::Direct("drop", [0], Width::Void);
+        assert!((call(h, [OWNER], 0, drop)?).len() == 0);
+        let stale = Node::Direct("observe", [id], Width::I64);
+        assert!(call(h, [BORROW], 0, stale).is_err());
+    }
+}
+
+test("an owned sibling is acquired only on success and can move while the root stays live") {
+    for tag in [VIEW_OWNER, OWNER_VIEW] {
+        let h = entry([OWNER], OWNER)?;
+        let root: Vec<int> = [0];
+        let pair = Node::Direct("create", [0], Width::I64Pair);
+        assert!(call(h, [BORROW], tag, pair)? == root);
+        assert!(!h.permits_guard_cleanup(-1));
+        unpack(h, 1)?;
+        let (child, view) = if tag == VIEW_OWNER {
+            (3, 2)
+        } else {
+            (2, 3)
+        };
+        let both: Vec<int> = [child, 0];
+        assert!(h.guard_owners() == both);
+        let inspect = Node::Direct("inspect", [view, child], Width::I64);
+        assert!(call(h, [BORROW, BORROW], 0, inspect)? == both);
+        let transfer = Node::Direct("take", [child, view], Width::Void);
+        assert!(call(h, [OWNER, BORROW], 0, transfer)? == root);
+        h.finish(0, 0, Exit::Return(0))?;
+    }
+}
+
+test("a returned borrow must belong to the caller even when paired with an owner") {
+    for tag in [VIEW_OWNER, OWNER_VIEW] {
+        for source in 0..3 {
+            let h = entry([BORROW], tag)?;
+            let retain = Node::Direct("retain", [0], Width::I64);
+            let _ = call(h, [BORROW], OWNER, retain)?;
+            let child = Node::Direct("project", [1], Width::I64);
+            let _ = call(h, [BORROW], BORROW, child)?;
+            // ID 0 is the caller's borrow. Neither the new owner (1)
+            // nor its local projection (2) supplies an escaping view.
+            if tag == VIEW_OWNER {
+                h.instruction(Node::Words(source, 1))?;
+            } else {
+                h.instruction(Node::Words(1, source))?;
+            }
+            assert!(h.finish(0, 0, Exit::Return(3)).is_ok() == (source == 0));
+        }
+    }
+}
+
+test("a result view rooted in a local owner cannot leave the block or move with its root") {
+    for edge in [false, true] {
+        let h = entry([OWNER], 0)?;
+        let pair = Node::Direct("view", [0], Width::I64Pair);
+        let _ = call(h, [BORROW], VALUE_VIEW, pair)?;
+        unpack(h, 1)?;
+        if edge {
+            assert!(h.finish(0, 0, Exit::Jump(new Edge(1, [0, 3]))).is_err());
+        } else {
+            let conflict = Node::Direct("move", [0, 3], Width::Void);
+            assert!(call(h, [OWNER, BORROW], 0, conflict).is_err());
+        }
+    }
+}
+
+test("a caller-backed result after a local projection does not inherit the previous root") {
+    let h = entry([BORROW], VIEW_VALUE)?;
+    let retain = Node::Direct("retain", [0], Width::I64);
+    let _ = call(h, [BORROW], OWNER, retain)?;
+    let local = Node::Direct("view", [1], Width::I64Pair);
+    let _ = call(h, [BORROW], VIEW_VALUE, local)?;
+    unpack(h, 2)?;
+    let global = Node::Direct("view", [0], Width::I64Pair);
+    let _ = call(h, [BORROW], VIEW_VALUE, global)?;
+    unpack(h, 5)?;
+    let _ = call(h, [OWNER], 0, Node::Direct("drop", [1], Width::Void))?;
+    h.instruction(Node::Words(6, 4))?;
+    h.finish(0, 0, Exit::Return(9))?;
+}
+
+test("lending a conditional owner to a pair projection keeps it intact on failure") {
+    let h = enabled();
+    h.pending = [ON_SUCCESS];
+    h.signature(TRY_OWNER, true, false)?;
+    h.begin(0, 0);
+    let pair = Node::Direct("inspect", [0], Width::I64Pair);
+    assert!((call(h, [BORROW], VIEW_OWNER, pair)?).len() == 0);
+    unpack(h, 1)?;
+    let only_child: Vec<int> = [3];
+    assert!(h.guard_owners() == only_child);
+    let take = Node::Direct("take", [2, 3], Width::Void);
+    assert!((call(h, [BORROW, OWNER], 0, take)?).len() == 0);
+    h.failure(0)?;
+}

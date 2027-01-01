@@ -15,6 +15,8 @@ extern "jit_runtime_host" {
     fn history_words() -> int;
     fn projected_program() -> ptr;
     fn projected_words() -> int;
+    fn paired_program() -> ptr;
+    fn paired_words() -> int;
     fn history_import(int index) -> int;
     fn check_history(int address) -> int;
 }
@@ -146,29 +148,41 @@ fn main() {
         let _ = imports.insert(symbols[i], history_import(i - 1));
     }
     let exports: Vec<string> = ["update"];
-    // Exercise borrowed helper results with the same lifetime, drop and
-    // heap checks as the original program, including parallel lowering.
-    for flags in [0, 3] {
-        for budget in [0, 2 << 16] {
-            let projected = match compile_typed_image(
-                target,
-                "update,view,retain,length,last,append,release",
-                projected_program(),
-                projected_words(),
-                flags | budget,
-                None,
-                page,
-            ) {
-                Ok(value) => value,
-                Err(message) => {
-                    panic message;
-                },
-            };
-            let code = load(projected.plan, imports, exports)?;
-            if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
-                panic "projected history check failed";
+    // Check scalar and paired borrowed results against the same runtime
+    // lifetime, drop and heap invariants, including parallel lowering.
+    for paired in [false, true] {
+        let program = if paired {
+            paired_program()
+        } else {
+            projected_program()
+        };
+        let words = if paired {
+            paired_words()
+        } else {
+            projected_words()
+        };
+        for flags in [0, 3] {
+            for budget in [0, 2 << 16] {
+                let projected = match compile_typed_image(
+                    target,
+                    "update,view,retain,length,last,append,release",
+                    program,
+                    words,
+                    flags | budget,
+                    None,
+                    page,
+                ) {
+                    Ok(value) => value,
+                    Err(message) => {
+                        panic message;
+                    },
+                };
+                let code = load(projected.plan, imports, exports)?;
+                if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
+                    panic "projected history check failed";
+                }
+                code.close()?;
             }
-            code.close()?;
         }
     }
     // Reject invalid destinations before producing or loading any code.

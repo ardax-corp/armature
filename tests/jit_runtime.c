@@ -60,6 +60,38 @@ static int64_t projected[] = {
 void *projected_program(void) { return projected; }
 int64_t projected_words(void) { return sizeof(projected) / sizeof(*projected); }
 
+// Return the view together with length + delta. The caller uses both
+// fields after extraction, keeping the root until it has retained a copy.
+static int64_t paired[] = {
+    ARM_BORROW_RESULT_HEADER(2, 5),
+    ARM_OWNER, 2, ARM_BORROW, ARM_I64, // update
+    ARM_PAIR(ARM_BORROW, ARM_I64), 2, ARM_BORROW, ARM_I64, // view
+    ARM_OWNER, 1, ARM_BORROW,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_VOID, 2, ARM_BORROW, ARM_I64,
+    ARM_VOID, 1, ARM_OWNER,
+    1, 9,
+    ARM_CALL, 2, 1, 0,             // 2: temporary owner
+    ARM_CALL, 1, 2, 2, 1,          // 3: view and increment
+    ARM_FIELD, 3, 0,               // 4: borrow rooted in 2
+    ARM_FIELD, 3, 1,               // 5: length + delta
+    ARM_CALL, 4, 1, 4,             // 6: last element
+    ARM_ADD, 6, 5,
+    ARM_CALL, 5, 2, 4, 7,
+    ARM_CALL, 2, 1, 4,             // 9: independently retained result
+    ARM_CALL, 6, 1, 2,
+    ARM_RETURN, 9,
+    1, 3,
+    ARM_CALL, 3, 1, 0,             // 2: length
+    ARM_ADD, 2, 1,
+    ARM_MAKE_PAIR, 0, 3,
+    ARM_RETURN, 4,
+};
+
+void *paired_program(void) { return paired; }
+int64_t paired_words(void) { return sizeof(paired) / sizeof(*paired); }
+
 static void release(coil_handle handle) {
     assert(coil_handle_release(handle));
 }

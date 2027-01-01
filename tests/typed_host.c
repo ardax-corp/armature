@@ -1197,11 +1197,11 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     // ID 0 is the input owner, 1 the imported pair, 2 and 3 its fields.
     // Keep the scalar projection live through the observer and both drops.
     #define ACQUIRE(index) ARM_CALL, index, 1, 0, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1
-    #define DROP(id) ARM_CALL, 17, 1, id
+    #define DROP(id) ARM_CALL, 18, 1, id
     #define MIXED(index, owner, value) 1, 6, ACQUIRE(index), \
-        ARM_CALL, 16, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
+        ARM_CALL, 17, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
     int64_t input[] = {
-        ARM_BORROW_PAIR_HEADER(11, 9), 17,
+        ARM_BORROW_RESULT_HEADER(12, 10), 18,
         ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER,
         ARM_F64, 1, ARM_OWNER, ARM_F64, 2, ARM_OWNER, ARM_I64,
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 2, ARM_OWNER, ARM_PAIR(ARM_OWNER, ARM_OWNER),
@@ -1210,6 +1210,7 @@ static coil_handle managed_pairs(const char *arch, int flags) {
         ARM_I64, 2, ARM_PAIR(ARM_BORROW, ARM_OWNER), ARM_I64,
         ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_I64),
         ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
+        ARM_I64, 1, ARM_OWNER, // managed_ob
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_BORROW,
         ARM_PAIR(ARM_OWNER, ARM_I64), 1, ARM_BORROW,
         ARM_PAIR(ARM_I64, ARM_OWNER), 1, ARM_BORROW,
@@ -1219,30 +1220,34 @@ static coil_handle managed_pairs(const char *arch, int flags) {
         ARM_VOID, 1, ARM_OWNER,
         ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_I64),
         ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
-        1, 7, ACQUIRE(11), ARM_CALL, 16, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
-        MIXED(12, 2, 3), MIXED(13, 3, 2), MIXED(14, 2, 3),
+        ARM_PAIR(ARM_OWNER, ARM_BORROW), 1, ARM_BORROW,
+        1, 7, ACQUIRE(12), ARM_CALL, 17, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
+        MIXED(13, 2, 3), MIXED(14, 3, 2), MIXED(15, 2, 3),
         // One extra input for the callback. The F64 field is ID 3.
-        1, 6, ARM_INDIRECT, 1, 15, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
-        ARM_CALL, 16, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
+        1, 6, ARM_INDIRECT, 1, 16, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+        ARM_CALL, 17, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
         // Outer retains only ID 0 while the inner frame owns the pair.
         // After the call it owns all three until the explicit drop.
         1, 9, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1, ARM_MAKE_PAIR, 2, 3, ARM_CALL, 6, 1, 4,
-        ARM_FIELD, 5, 0, ARM_FIELD, 5, 1, ARM_CALL, 16, 2, 6, 7, DROP(0),
+        ARM_FIELD, 5, 0, ARM_FIELD, 5, 1, ARM_CALL, 17, 2, 6, 7, DROP(0),
         ARM_MAKE_PAIR, 6, 7, ARM_RETURN, 10,
         // Inner inspects and returns both owners in reverse order.
-        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_CALL, 16, 2, 1, 2,
+        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_CALL, 17, 2, 1, 2,
         ARM_MAKE_PAIR, 2, 1, ARM_RETURN, 4,
         // Two mixed parameters must be split in signature order.
         1, 8, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1,
-        ARM_CALL, 16, 2, 2, 5, ARM_FADD, 3, 4, DROP(5), ARM_MAKE_PAIR, 7, 2, ARM_RETURN, 9,
+        ARM_CALL, 17, 2, 2, 5, ARM_FADD, 3, 4, DROP(5), ARM_MAKE_PAIR, 7, 2, ARM_RETURN, 9,
         // The outer frame keeps its one owner through both calls.
         1, 5, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 2, 1,
         ARM_CALL, 9, 1, 4, DROP(3), ARM_RETURN, 5,
         1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 1, 2,
-        ARM_CALL, 18, 1, 3, ARM_RETURN, 4,
+        ARM_CALL, 19, 1, 3, ARM_RETURN, 4,
         // Swap the two borrowed fields before entering the C observer.
         1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 2, 1,
-        ARM_CALL, 19, 1, 3, ARM_RETURN, 4,
+        ARM_CALL, 20, 1, 3, ARM_RETURN, 4,
+        // The borrowed field (3) is live through inspect, but neither
+        // normal return nor exception cleanup should release it.
+        1, 6, ACQUIRE(21), ARM_CALL, 17, 2, 2, 3, DROP(2), DROP(0), ARM_RETURN, 4,
     };
     #undef MIXED
     #undef DROP
@@ -1258,9 +1263,9 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     return armature_compile_typed_v1(arch,
         "managed_oo,managed_oi,managed_io,managed_of,managed_fo,"
         "transfer_outer,transfer_inner,transfer_mixed,"
-        "borrow_outer,borrow_inner,borrow_swap,"
+        "borrow_outer,borrow_inner,borrow_swap,managed_ob,"
         "acquire_oo,acquire_oi,acquire_io,acquire_of,callback_type,inspect_pair,drop_managed,"
-        "observe_number,observe_both",
+        "observe_number,observe_both,acquire_ob",
         input, count, flags);
 }
 
@@ -1445,6 +1450,63 @@ static void invalid_borrow_pairs(void) {
     #undef BI
 }
 
+static void borrowed_pair_results(void) {
+    #define BI ARM_PAIR(ARM_BORROW, ARM_I64)
+    // A generated wrapper can re-pack a caller-backed view from an import.
+    int64_t relay[] = {
+        ARM_BORROW_RESULT_HEADER(1, 1),
+        BI, 2, ARM_BORROW, ARM_I64,
+        BI, 2, ARM_BORROW, ARM_I64,
+        1, 4, ARM_CALL, 1, 2, 0, 1, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+              ARM_MAKE_PAIR, 3, 4, ARM_RETURN, 5,
+    };
+    const char *symbols = "relay,view";
+    coil_handle h = armature_compile_typed_v1("x86_64", symbols, relay, COUNT(relay), 1);
+    assert(h && armature_size_v1(h) > 0 && coil_handle_release(h));
+    relay[2] = 32;
+    reject(symbols, relay, COUNT(relay), "borrowed pair");
+    relay[2] = 33;
+    const int64_t required[] = {
+        ARM_FEATURE_BORROW_RESULTS, ARM_FEATURE_BORROW_PAIRS, ARM_FEATURE_LOCAL_PROJECTIONS,
+    };
+    for (int i = 0; i < COUNT(required); ++i) {
+        relay[3] &= ~required[i];
+        reject(symbols, relay, COUNT(relay), "borrowed pair");
+        relay[3] |= required[i];
+    }
+    relay[11] = ARM_OWNER;
+    reject(symbols, relay, COUNT(relay), "borrowed first argument");
+    relay[11] = ARM_BORROW;
+    relay[18] = ARM_BORROW; // The imported projection would have two possible roots.
+    reject(symbols, relay, COUNT(relay), "after the first");
+
+    // Only the sibling is an owner. Returning it leaves the borrowed
+    // second field tied to the first argument, even across an indirect call.
+    int64_t mixed[] = {
+        ARM_BORROW_RESULT_HEADER(1, 1),
+        ARM_OWNER, 2, ARM_BORROW, ARM_I64,
+        ARM_PAIR(ARM_OWNER, ARM_BORROW), 1, ARM_BORROW,
+        1, 3, ARM_INDIRECT, 1, 1, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+              ARM_RETURN, 3,
+    };
+    h = armature_compile_typed_v1("x86_64", "take,callback", mixed, COUNT(mixed), 0);
+    assert(h && armature_size_v1(h) > 0 && coil_handle_release(h));
+    mixed[COUNT(mixed) - 1] = 4;
+    reject("take,callback", mixed, COUNT(mixed), "ownership mismatch at return");
+
+    // A view projected from a temporary cannot use the lifetime of the
+    // unrelated borrowed entry parameter, even after releasing the owner.
+    int64_t escape[] = {
+        ARM_BORROW_RESULT_HEADER(1, 3),
+        BI, 1, ARM_BORROW, ARM_OWNER, 0, BI, 1, ARM_BORROW, ARM_VOID, 1, ARM_OWNER,
+        1, 6, ARM_CALL, 1, 0, ARM_CALL, 2, 1, 1,
+              ARM_FIELD, 2, 0, ARM_FIELD, 2, 1, ARM_CALL, 3, 1, 1,
+              ARM_MAKE_PAIR, 3, 4, ARM_RETURN, 6,
+    };
+    reject("escape,make,view,drop", escape, COUNT(escape), "caller-backed");
+    #undef BI
+}
+
 static void cleanup_contract(void) {
     const char *symbols = "invoke,callback,drop_ref";
     // The indirect callback borrows nothing. The caller must still
@@ -1599,6 +1661,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_managed_pairs();
     invalid_pair_transfers();
     invalid_borrow_pairs();
+    borrowed_pair_results();
     cleanup_contract();
     invalid_select();
     invalid_variadic_reporter();
@@ -1674,7 +1737,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = INT64_C(2147483648);
+    tiny[3] = INT64_C(4294967296);
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;

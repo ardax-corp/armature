@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.32 profile to compile a group of
+Use this experimental version 1.33 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127),
@@ -13,6 +13,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [managed pair transfers](#managed-pair-transfers-124),
 [borrowed pair parameters](#borrowed-pair-parameters-132),
+[borrowed pair results](#borrowed-pair-results-133),
 [cleanup on failed checks](#cleanup-on-failed-checks-125),
 [returning check failures](#returning-check-failures-128),
 [fallible calls](#fallible-handle-calls-19),
@@ -222,7 +223,10 @@ one usable. The test checks the destructor count, live handles and heap
 usage after collection with optimization and unwind tables independently
 enabled and disabled. A second version passes a temporary owner through
 two calls to a [borrowed helper](#local-projections-130) and checks the
-same resource counts with serial and two-worker compilation.
+same resource counts with serial and two-worker compilation. A third
+version returns a [borrowed pair result](#borrowed-pair-results-133)
+containing the history view and an integer. It retains the view before
+releasing the temporary owner.
 
 For throwing hooks, use the [cleanup extension](#handle-cleanup-on-unwind-122)
 and flag 2. Bind the release hook and both native unwinder imports. A
@@ -2063,7 +2067,8 @@ owners still held by the caller, in descending local ID order.
 With the 1.23 header, only import results accept owned fields. Use the
 [1.24 extension](#managed-pair-transfers-124) for generated results or
 by-value parameters. [Version 1.32](#borrowed-pair-parameters-132) adds
-borrowed parameter fields. Conditional fields and
+borrowed parameter fields and [version 1.33](#borrowed-pair-results-133)
+adds borrowed result fields. Conditional fields and
 nested records are unsupported. Run `scripts/check-typed-unwind.sh --cross`
 after building the library to exercise all five layouts on Linux.
 
@@ -2139,7 +2144,8 @@ For a custom header, use minor 32 or later and add
 [transfer features](#managed-pair-transfers-124), including
 `ARM_FEATURE_PAIR_ARGS`. A borrowed field uses the same ABI as
 `ARM_I64`. Its sibling can be `ARM_I64`, `ARM_F64`, `ARM_OWNER` or
-another `ARM_BORROW`. Pair results still exclude borrows.
+another `ARM_BORROW`. Returning a borrowed field requires
+[version 1.33](#borrowed-pair-results-133).
 
 For example, compile this group with symbols `read_twice,observe`.
 The generated function lends the same owner twice to the imported
@@ -2176,6 +2182,54 @@ borrowed and release or transfer the second exactly once. Pass the
 fields separately as `ARM_BORROW` and `ARM_OWNER` across block edges.
 An imported function must keep its use of the borrowed field within
 the call. To keep a reference longer, acquire an independent owner.
+
+## Borrowed pair results (1.33)
+
+Use `ARM_BORROW_RESULT_HEADER(defs, imports)` to return a view alongside
+an integer, double, independent owner or second view. A custom header
+needs minor 33 or later and `ARM_FEATURE_BORROW_RESULTS` (2147483648)
+plus all features required by [borrowed parameters](#borrowed-pair-parameters-132)
+and [local projections](#local-projections-130). Store the feature mask
+in an `int64_t`.
+
+A generated function, import or indirect call returning a borrowed field
+must take `ARM_BORROW` first and only non-handle arguments after it.
+Both views, if present, must derive from the first argument. Native
+implementations must uphold this lifetime contract. A borrowed field
+has the ABI of an `int64_t` and carries no release obligation.
+
+For example, compile with symbols `peek_and_keep,child_node,retain_node`.
+The first field lets the caller inspect a child while its parent is live.
+The second field keeps that child alive independently.
+
+```c
+int64_t words[] = {
+    ARM_BORROW_RESULT_HEADER(1, 2),
+    ARM_PAIR(ARM_BORROW, ARM_OWNER), 1, ARM_BORROW,
+    ARM_BORROW, 1, ARM_BORROW,
+    ARM_OWNER, 1, ARM_BORROW,
+    1, 3,
+    ARM_CALL, 1, 1, 0,
+    ARM_CALL, 2, 1, 1,
+    ARM_MAKE_PAIR, 1, 2,
+    ARM_RETURN, 3
+};
+
+struct child_refs { int64_t view, kept; };
+extern struct child_refs peek_and_keep(int64_t parent);
+```
+
+In generated callers, extract both fields immediately with `ARM_FIELD`
+in order 0, 1. Release or transfer an owned field exactly once. A view
+of a local owner stays in the current block and expires when that owner
+moves or is released. This holds through nested calls, even if a sibling
+owner refers to the same object. A call cannot both borrow and move the
+source. Only views backed by the caller's borrowed input can be returned.
+
+After `scripts/build-library.sh`, run `scripts/check-typed-projection.sh --cross`
+for the [parent and child example](../tests/typed_projection.c) and
+`scripts/check-typed-unwind.sh --cross` for exception cleanup. Run
+`scripts/check-jit-runtime.sh` to exercise the history example with Coil.
 
 ## Cleanup on failed checks (1.25)
 

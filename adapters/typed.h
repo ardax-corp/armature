@@ -216,6 +216,16 @@ enum arm_shape {
                        ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_MANAGED_PAIRS | \
                        ARM_FEATURE_PAIR_TRANSFERS | ARM_FEATURE_BORROW_PAIRS), 0, (defs), (imports)
 
+/* v1.33: borrowed result fields are projections of the first argument.
+ * Remaining arguments must be scalar. Extract both fields immediately. */
+#define ARM_FEATURE_BORROW_RESULTS 2147483648LL
+#define ARM_BORROW_RESULT_HEADER(defs, imports) \
+    0x41524d54, 1, 33, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_MANAGED_PAIRS | \
+                       ARM_FEATURE_PAIR_TRANSFERS | ARM_FEATURE_BORROW_PAIRS | \
+                       ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS | \
+                       ARM_FEATURE_BORROW_RESULTS), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
