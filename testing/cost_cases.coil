@@ -12,10 +12,13 @@ use armature::ir::Conversion;
 use armature::ir::Error;
 use armature::ir::Extension;
 use armature::ir::FloatOp;
+use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ssa::Builder;
 use armature::ssa::localize;
+use armature::switches::Case;
+use armature::switches::lower;
 
 fn c(Builder b, int n) -> int {
     return b.push(Node::Const(Width::I64, n));
@@ -27,6 +30,28 @@ fn op(Builder b, Binary o, int x, int y) -> int {
 
 fn field(Builder b, int base, int offset) -> int {
     return b.push(Node::Load(Width::I64, op(b, Binary::Add, base, c(b, offset))));
+}
+
+// The address of an I64 or F64 element.
+fn element(Builder b, int base, int index) -> int {
+    return op(b, Binary::Add, base, op(b, Binary::Mul, index, c(b, 8)));
+}
+
+fn word(Builder b, int base, int index) -> int {
+    return b.push(Node::Load(Width::I64, element(b, base, index)));
+}
+
+fn byte(Builder b, int address) -> int {
+    return b.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I64, address));
+}
+
+fn next(Builder b, int i) -> int {
+    return op(b, Binary::Add, i, c(b, 1));
+}
+
+// Mix one value into a running result.
+fn mixed(Builder b, int sum, int value) -> int {
+    return op(b, Binary::Add, op(b, Binary::Mul, sum, c(b, 31)), value);
 }
 
 fn jump(int target, Vec<int> args) -> Exit {
@@ -240,19 +265,17 @@ fn tiny() -> Result<Vec<(string, Graph)>, Error> {
     return Ok(functions);
 }
 
-const DIAMONDS = 160;
-
 // One graph of four blocks per diamond. Every eighth condition is constant.
-fn large() -> Result<Vec<(string, Graph)>, Error> {
+fn large(int diamonds) -> Result<Vec<(string, Graph)>, Error> {
     let w = Width::I64;
     let b = Builder::new([w, w]);
     b.end(jump(1, [1, field(b, 0, 0), field(b, 0, 8)]));
-    let end = 2 + DIAMONDS * 4;
+    let end = 2 + diamonds * 4;
     let i = b.begin([w, w, w]);
     b.end(branch(op(b, Binary::GtS, i, c(b, 0)), 2, end));
     let x = i + 1;
     let y = i + 2;
-    for k in 0..DIAMONDS {
+    for k in 0..diamonds {
         let here = 2 + k * 4;
         // The first diamond uses the loop's parameters directly.
         let _ = b.begin(Vec::new());
@@ -272,7 +295,7 @@ fn large() -> Result<Vec<(string, Graph)>, Error> {
         x = b.begin([w, w]);
         y = x + 1;
         // The block after the join starts the next diamond or the latch.
-        if k + 1 < DIAMONDS {
+        if k + 1 < diamonds {
             b.end(jump(here + 4, Vec::new()));
         } else {
             b.end(jump(1, [op(b, Binary::Sub, i, c(b, 1)), x, y]));
@@ -386,6 +409,374 @@ fn locals() -> Result<Vec<(string, Graph)>, Error> {
     return Ok(module);
 }
 
+// Look up I64 keys in an open-addressing table of 128 (key, value) pairs.
+fn probe() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let f = Builder::new([w, w]); // table, key
+    // The multiplier is 0x9e3779b97f4a7c15.
+    let hash = op(f, Binary::Mul, 1, c(f, -7046029254386353131));
+    f.end(jump(1, [op(f, Binary::ShrU, hash, c(f, 57))]));
+    let slot = f.begin([w]);
+    let entry = op(f, Binary::Add, 0, op(f, Binary::Mul, slot, c(f, 16)));
+    let found = field(f, entry, 0);
+    f.end(branch(op(f, Binary::Eq, found, 1), 2, 3));
+    let _ = f.begin(Vec::new());
+    f.end(Exit::Return(field(f, entry, 8)));
+    let _ = f.begin(Vec::new());
+    f.end(branch(op(f, Binary::Eq, found, c(f, 0)), 4, 5));
+    let _ = f.begin(Vec::new());
+    f.end(Exit::Return(c(f, 0)));
+    let _ = f.begin(Vec::new());
+    f.end(jump(1, [op(f, Binary::And, next(f, slot), c(f, 127))]));
+
+    let b = Builder::new([w, w]);
+    b.end(jump(1, [c(b, 0), c(b, 0)]));
+    let i = b.begin([w, w]);
+    b.end(branch(op(b, Binary::LtS, i, 1), 2, 3));
+    let _ = b.begin(Vec::new());
+    let key = word(b, op(b, Binary::Add, 0, c(b, 2048)), i);
+    let value = b.push(Node::Direct("find", [0, key], w));
+    let sum = mixed(b, i + 1, value);
+    b.end(jump(1, [next(b, i), sum]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(i + 1));
+    let module: Vec<(string, Graph)> = [
+        ("find", localize(f.finish(w))?),
+        ("run", localize(b.finish(w))?),
+    ];
+    return Ok(module);
+}
+
+// The address of the register named by one byte of an instruction.
+fn register(Block b, int at) -> int {
+    let w = Width::I64;
+    let address = b.push(Node::Apply(Binary::Add, 2, b.push(Node::Const(w, at))));
+    let index = b.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, address));
+    let scaled = b.push(Node::Apply(Binary::Mul, index, b.push(Node::Const(w, 8))));
+    return b.push(Node::Apply(Binary::Add, 1, scaled));
+}
+
+fn immediate(Block b) -> int {
+    let w = Width::I64;
+    let address = b.push(Node::Apply(Binary::Add, 2, b.push(Node::Const(w, 3))));
+    return b.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, address));
+}
+
+// Bytecode with eight registers in a private record. Instructions are an
+// opcode and three operand bytes.
+fn interpreter() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let registers = entry.push(Node::StackSlot(64));
+    let _ = entry.push(Node::Store(registers, 1));
+    for j in 1..8 {
+        let from = entry.push(Node::Const(w, 1024 + j * 8));
+        let value = entry.push(Node::Load(w, entry.push(Node::Apply(Binary::Add, 0, from))));
+        let to = entry.push(Node::Const(w, j * 8));
+        let _ = entry.push(Node::Store(entry.push(Node::Apply(Binary::Add, registers, to)), value));
+    }
+    entry.exit = jump(1, [0, registers, 0]);
+    // Every other block takes the data, the registers and the next instruction.
+    let state: Vec<Width> = [w, w, w];
+    let dispatch = Block::new(state);
+    let opcode = dispatch.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 2));
+    let halt = Block::new(state);
+    halt.exit = Exit::Return(halt.push(Node::Load(w, register(halt, 1))));
+    let blocks: Vec<Block> = [entry, dispatch, halt];
+    let cases: Vec<Case> = Vec::new();
+    for code in 1..9 {
+        let b = Block::new(state);
+        let target = register(b, 1);
+        let step = 4;
+        if code == 7 {
+            let value = b.push(Node::Load(w, target));
+            let zero = b.push(Node::Const(w, 0));
+            let taken = b.push(Node::Apply(Binary::Ne, value, zero));
+            let four = b.push(Node::Const(w, 4));
+            let skip = b.push(Node::Apply(Binary::Add, 2, four));
+            let distance = b.push(Node::Apply(Binary::Mul, immediate(b), four));
+            let back = b.push(Node::Apply(Binary::Add, 2, distance));
+            b.exit = Exit::Branch(taken, new Edge(1, [0, 1, back]), new Edge(1, [0, 1, skip]));
+        } else {
+            let x = b.push(Node::Load(w, register(b, 2)));
+            let value = if code <= 4 {
+                let y = b.push(Node::Load(w, register(b, 3)));
+                let o = [Binary::Add, Binary::Sub, Binary::Mul, Binary::Xor][code - 1];
+                b.push(Node::Apply(o, x, y))
+            } else if code == 5 {
+                b.push(Node::Apply(Binary::ShrU, x, immediate(b)))
+            } else if code == 6 {
+                b.push(Node::Apply(Binary::Add, x, immediate(b)))
+            } else {
+                // Load one of 64 words of data.
+                let index = b.push(Node::Apply(Binary::And, x, b.push(Node::Const(w, 63))));
+                let offset = b.push(Node::Apply(Binary::Mul, index, b.push(Node::Const(w, 8))));
+                let base = b.push(Node::Apply(Binary::Add, 0, b.push(Node::Const(w, 1024))));
+                b.push(Node::Load(w, b.push(Node::Apply(Binary::Add, base, offset))))
+            };
+            let _ = b.push(Node::Store(target, value));
+            let after = b.push(Node::Apply(Binary::Add, 2, b.push(Node::Const(w, step))));
+            b.exit = jump(1, [0, 1, after]);
+        }
+        cases.push(new Case(code, new Edge(blocks.len(), [0, 1, 2])));
+        blocks.push(b);
+    }
+    return match lower(new Graph(blocks, w), 1, opcode, cases, new Edge(2, [0, 1, 2])) {
+        Ok(graph) => {
+            let module: Vec<(string, Graph)> = [("run", graph)];
+            Ok(module)
+        },
+        Err(_) => Err(Error::Unsupported("invalid interpreter switch")),
+    };
+}
+
+// Copy signed words, then sort the copy with a heap.
+fn sort() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let f = Builder::new([w, w, w]); // array, root, length
+    let x = word(f, 0, 1);
+    f.end(jump(1, [1]));
+    let root = f.begin([w]);
+    let child = next(f, op(f, Binary::Mul, root, c(f, 2)));
+    f.end(branch(op(f, Binary::LtS, child, 2), 2, 6));
+    let _ = f.begin(Vec::new());
+    let other = next(f, child);
+    let inside = op(f, Binary::LtS, other, 2);
+    f.end(Exit::Branch(inside, new Edge(3, Vec::new()), new Edge(4, [child])));
+    let _ = f.begin(Vec::new());
+    let larger = op(f, Binary::GtS, word(f, 0, other), word(f, 0, child));
+    f.end(Exit::Branch(larger, new Edge(4, [other]), new Edge(4, [child])));
+    let best = f.begin([w]);
+    f.end(branch(op(f, Binary::GeS, x, word(f, 0, best)), 6, 5));
+    let _ = f.begin(Vec::new());
+    let _ = f.push(Node::Store(element(f, 0, root), word(f, 0, best)));
+    f.end(jump(1, [best]));
+    let _ = f.begin(Vec::new());
+    let _ = f.push(Node::Store(element(f, 0, root), x));
+    f.end(Exit::Return(root));
+
+    let b = Builder::new([w, w]);
+    let a = op(b, Binary::Add, 0, c(b, 2048));
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([w]);
+    b.end(branch(op(b, Binary::LtS, i, 1), 2, 3));
+    let _ = b.begin(Vec::new());
+    let _ = b.push(Node::Store(element(b, a, i), word(b, 0, i)));
+    b.end(jump(1, [next(b, i)]));
+    let _ = b.begin(Vec::new());
+    b.end(jump(4, [op(b, Binary::ShrU, 1, c(b, 1))]));
+    let k = b.begin([w]);
+    b.end(branch(op(b, Binary::GtS, k, c(b, 0)), 5, 6));
+    let _ = b.begin(Vec::new());
+    let parent = op(b, Binary::Sub, k, c(b, 1));
+    let _ = b.push(Node::Direct("sift", [a, parent, 1], w));
+    b.end(jump(4, [parent]));
+    let _ = b.begin(Vec::new());
+    b.end(jump(7, [op(b, Binary::Sub, 1, c(b, 1))]));
+    let end = b.begin([w]);
+    b.end(branch(op(b, Binary::GtS, end, c(b, 0)), 8, 9));
+    let _ = b.begin(Vec::new());
+    let top = b.push(Node::Load(w, a));
+    let _ = b.push(Node::Store(a, word(b, a, end)));
+    let _ = b.push(Node::Store(element(b, a, end), top));
+    let _ = b.push(Node::Direct("sift", [a, c(b, 0), end], w));
+    b.end(jump(7, [op(b, Binary::Sub, end, c(b, 1))]));
+    let _ = b.begin(Vec::new());
+    b.end(jump(10, [c(b, 0), c(b, 0)]));
+    let j = b.begin([w, w]);
+    b.end(branch(op(b, Binary::LtS, j, 1), 11, 12));
+    let _ = b.begin(Vec::new());
+    let sum = mixed(b, j + 1, word(b, a, j));
+    b.end(jump(10, [next(b, j), sum]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(j + 1));
+    let module: Vec<(string, Graph)> = [
+        ("sift", localize(f.finish(w))?),
+        ("run", localize(b.finish(w))?),
+    ];
+    return Ok(module);
+}
+
+// Signed decimal numbers between arbitrary separators.
+fn parser() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    let end = op(b, Binary::Add, 0, 1);
+    b.end(jump(1, [0, c(b, 0)]));
+    let at = b.begin([w, w]);
+    b.end(branch(op(b, Binary::LtU, at, end), 2, 12));
+    let _ = b.begin(Vec::new());
+    let first = byte(b, at);
+    b.end(branch(op(b, Binary::Eq, first, c(b, 45)), 3, 4));
+    let _ = b.begin(Vec::new());
+    b.end(jump(6, [next(b, at), c(b, 0), c(b, 1)]));
+    let _ = b.begin(Vec::new());
+    let digit = op(b, Binary::LeU, op(b, Binary::Sub, first, c(b, 48)), c(b, 9));
+    let zero = c(b, 0);
+    b.end(Exit::Branch(digit, new Edge(6, [at, zero, zero]), new Edge(5, Vec::new())));
+    let _ = b.begin(Vec::new());
+    b.end(jump(1, [next(b, at), at + 1]));
+    let p = b.begin([w, w, w]); // position, value, negative
+    b.end(branch(op(b, Binary::LtU, p, end), 7, 9));
+    let _ = b.begin(Vec::new());
+    let d = op(b, Binary::Sub, byte(b, p), c(b, 48));
+    b.end(branch(op(b, Binary::LeU, d, c(b, 9)), 8, 9));
+    let _ = b.begin(Vec::new());
+    let value = op(b, Binary::Add, op(b, Binary::Mul, p + 1, c(b, 10)), d);
+    b.end(jump(6, [next(b, p), value, p + 2]));
+    let _ = b.begin(Vec::new());
+    let negative = op(b, Binary::Ne, p + 2, c(b, 0));
+    b.end(Exit::Branch(negative, new Edge(10, Vec::new()), new Edge(11, [p + 1])));
+    let _ = b.begin(Vec::new());
+    b.end(jump(11, [op(b, Binary::Sub, c(b, 0), p + 1)]));
+    let number = b.begin([w]);
+    let sum = op(b, Binary::Xor, op(b, Binary::Mul, at + 1, c(b, 31)), number);
+    b.end(jump(1, [p, sum]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(at + 1));
+    let module: Vec<(string, Graph)> = [("run", localize(b.finish(w))?)];
+    return Ok(module);
+}
+
+// Square F64 matrices of `count` rows at bytes 0 and 1152, product at 2304.
+fn matrix() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let d = Width::F64;
+    let b = Builder::new([w, w]);
+    let right = op(b, Binary::Add, 0, c(b, 1152));
+    let out = op(b, Binary::Add, 0, c(b, 2304));
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([w]);
+    b.end(branch(op(b, Binary::LtS, i, 1), 2, 9));
+    let _ = b.begin(Vec::new());
+    b.end(jump(3, [c(b, 0)]));
+    let j = b.begin([w]);
+    b.end(branch(op(b, Binary::LtS, j, 1), 4, 8));
+    let _ = b.begin(Vec::new());
+    b.end(jump(5, [c(b, 0), b.push(Node::Const(d, 0))]));
+    let k = b.begin([w, d]);
+    b.end(branch(op(b, Binary::LtS, k, 1), 6, 7));
+    let _ = b.begin(Vec::new());
+    let left = op(b, Binary::Add, op(b, Binary::Mul, i, 1), k);
+    let x = b.push(Node::Load(d, element(b, 0, left)));
+    let below = op(b, Binary::Add, op(b, Binary::Mul, k, 1), j);
+    let y = b.push(Node::Load(d, element(b, right, below)));
+    let sum = b.push(Node::Float(FloatOp::Add, k + 1, b.push(Node::Float(FloatOp::Mul, x, y))));
+    b.end(jump(5, [next(b, k), sum]));
+    let _ = b.begin(Vec::new());
+    let cell = op(b, Binary::Add, op(b, Binary::Mul, i, 1), j);
+    let _ = b.push(Node::Store(element(b, out, cell), k + 1));
+    b.end(jump(3, [next(b, j)]));
+    let _ = b.begin(Vec::new());
+    b.end(jump(1, [next(b, i)]));
+    let _ = b.begin(Vec::new());
+    let total = op(b, Binary::Mul, 1, 1);
+    b.end(jump(10, [c(b, 0), c(b, 0)]));
+    let m = b.begin([w, w]);
+    b.end(branch(op(b, Binary::LtS, m, total), 11, 12));
+    let _ = b.begin(Vec::new());
+    let hash = mixed(b, m + 1, word(b, out, m));
+    b.end(jump(10, [next(b, m), hash]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(m + 1));
+    let module: Vec<(string, Graph)> = [("run", localize(b.finish(w))?)];
+    return Ok(module);
+}
+
+// Compare a short needle at byte 3840 with every position of the text.
+fn search() -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let b = Builder::new([w, w]);
+    let needle = op(b, Binary::Add, 0, c(b, 3840));
+    let size = field(b, 0, 4088);
+    b.end(jump(1, [c(b, 0), c(b, 0)]));
+    let i = b.begin([w, w]);
+    b.end(branch(op(b, Binary::LeS, op(b, Binary::Add, i, size), 1), 2, 9));
+    let _ = b.begin(Vec::new());
+    b.end(jump(3, [c(b, 0)]));
+    let j = b.begin([w]);
+    b.end(branch(op(b, Binary::LtS, j, size), 4, 6));
+    let _ = b.begin(Vec::new());
+    let have = byte(b, op(b, Binary::Add, op(b, Binary::Add, 0, i), j));
+    let want = byte(b, op(b, Binary::Add, needle, j));
+    b.end(branch(op(b, Binary::Eq, have, want), 5, 6));
+    let _ = b.begin(Vec::new());
+    b.end(jump(3, [next(b, j)]));
+    let _ = b.begin(Vec::new());
+    let whole = op(b, Binary::Eq, j, size);
+    b.end(Exit::Branch(whole, new Edge(7, Vec::new()), new Edge(8, [i + 1])));
+    let _ = b.begin(Vec::new());
+    b.end(jump(8, [mixed(b, i + 1, i)]));
+    let sum = b.begin([w]);
+    b.end(jump(1, [next(b, i), sum]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(i + 1));
+    let module: Vec<(string, Graph)> = [("run", localize(b.finish(w))?)];
+    return Ok(module);
+}
+
+/// Several control-flow joins with a live-through parameter and a call to
+/// `combine`. The number of joins varies with the seed.
+fn joins(int seed, bool slots) -> Graph {
+    let w = Width::I64;
+    let blocks: Vec<Block> = Vec::new();
+    for i in 0..(8 + seed % 5) {
+        let n = blocks.len();
+        let head = Block::new([w, w]);
+        let test = head.push(Node::Apply(Binary::LtU, 0, 1));
+        head.exit = Exit::Branch(test, new Edge(n + 1, [0, 1]), new Edge(n + 2, [1, 0]));
+        blocks.push(head);
+        for op in [Binary::Xor, Binary::Add] {
+            let arm = Block::new([w, w]);
+            let k = arm.push(Node::Const(w, seed + i + 3));
+            let product = arm.push(Node::Apply(Binary::Mul, 0, k));
+            if slots {
+                let p = arm.push(Node::StackSlot(8));
+                let _ = arm.push(Node::Store(p, product));
+                product = arm.push(Node::Load(w, p));
+            }
+            let next = arm.push(Node::Apply(op, product, 1));
+            arm.exit = Exit::Jump(new Edge(n + 3, [next, 1]));
+            blocks.push(arm);
+        }
+    }
+    let end = Block::new([w, w]);
+    let answer = end.push(Node::Direct("combine", [0, 1], w));
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Add, answer, 1)));
+    blocks.push(end);
+    return new Graph(blocks, w);
+}
+
+const SAMPLED = 8;
+
+// A module of `size` functions. `run` calls a few of them, spread evenly, so
+// that the cost of `run` itself does not grow with the module.
+fn many(int size) -> Result<Vec<(string, Graph)>, Error> {
+    let w = Width::I64;
+    let combine = Block::new([w, w]);
+    combine.exit = Exit::Return(combine.push(Node::Apply(Binary::Add, 0, 1)));
+    let functions: Vec<(string, Graph)> = [("combine", new Graph([combine], w))];
+    for seed in 0..size {
+        functions.push(("function" + seed.show(), joins(seed, false)));
+    }
+    let b = Builder::new([w, w]);
+    let y = field(b, 0, 8);
+    b.end(jump(1, [1, field(b, 0, 0)]));
+    let i = b.begin([w, w]);
+    b.end(branch(op(b, Binary::GtS, i, c(b, 0)), 2, 3));
+    let _ = b.begin(Vec::new());
+    let x = i + 1;
+    for k in 0..SAMPLED {
+        let name = "function" + (k * size / SAMPLED).show();
+        x = b.push(Node::Direct(name, [x, y], w));
+    }
+    b.end(jump(1, [op(b, Binary::Sub, i, c(b, 1)), x]));
+    let _ = b.begin(Vec::new());
+    b.end(Exit::Return(i + 1));
+    functions.push(("run", localize(b.finish(w))?));
+    return Ok(functions);
+}
+
 fn workload(string name) -> Result<Vec<(string, Graph)>, Error> {
     if name == "arrays" {
         return arrays();
@@ -400,7 +791,7 @@ fn workload(string name) -> Result<Vec<(string, Graph)>, Error> {
         return tiny();
     }
     if name == "large" {
-        return large();
+        return large(160);
     }
     if name == "pressure" {
         return pressure();
@@ -410,6 +801,33 @@ fn workload(string name) -> Result<Vec<(string, Graph)>, Error> {
     }
     if name == "locals" {
         return locals();
+    }
+    if name == "probe" {
+        return probe();
+    }
+    if name == "interpreter" {
+        return interpreter();
+    }
+    if name == "sort" {
+        return sort();
+    }
+    if name == "parser" {
+        return parser();
+    }
+    if name == "matrix" {
+        return matrix();
+    }
+    if name == "search" {
+        return search();
+    }
+    // Only for compile time and memory.
+    if name == "blocks5000" {
+        return large(1250);
+    }
+    for size in [64, 512, 4096] {
+        if name == "functions" + size.show() {
+            return many(size);
+        }
     }
     raise Error::Unsupported("unknown cost workload");
 }

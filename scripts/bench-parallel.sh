@@ -42,7 +42,7 @@ if not args.no_build:
     coil = os.environ.get("COIL", "coil")
     print(subprocess.check_output([coil, "targets"], text=True).splitlines()[0], flush=True)
     subprocess.run([coil, "package", "--release", "--auto-par", "off", "--fold-calls", "off",
-                    "--allow-read", "--allow-write", "--root", "src", "--root",
+                    "--allow-read", "--allow-write", "--root", "src", "--root", "testing", "--root",
                     os.environ.get("COIL_STDLIB", "../coil-stdlib/src"),
                     "benchmarks/parallel.coil", "-o", binary], check=True)
 
