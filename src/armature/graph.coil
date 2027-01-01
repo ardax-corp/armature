@@ -234,27 +234,67 @@ fn transform_graph(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
 /// A verified output is already a valid input to the next pass.
 fn transform_graph_many(Graph g, Vec<Graph -> Graph> passes) -> Result<Graph, Error> {
     let widths = validation_row(g)?;
-    let params = g.blocks[0].params;
     let result = g.result;
     let current = g;
     for pass in passes {
+        let before = current.blocks;
         current = pass(current);
-        check_blocks(current, widths)?;
-        if current.result != result || current.blocks[0].params != params {
-            raise Error::ChangedSignature;
-        }
+        check_update(before, result, current, widths)?;
     }
     return Ok(current);
 }
 
-fn checked_pass(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
-    // A pass may rewrite its argument. Keep the caller's graph as it was,
-    // also to compare signatures below.
-    let input = g;
-    let next = pass(input);
-    validate_graph(next)?;
-    if next.result != g.result || next.blocks[0].params != g.blocks[0].params {
+// An edge was checked against the parameters of the block it names.
+fn kept_edge(Vec<Block> before, Vec<Block> blocks, int target) -> bool {
+    return target < blocks.len() &&
+           target < before.len() &&
+           (blocks[target] == before[target] || blocks[target].params == before[target].params);
+}
+
+fn kept_exit(Vec<Block> before, Vec<Block> blocks, Exit exit) -> bool {
+    return match exit {
+        Exit::Jump(e) => kept_edge(before, blocks, e.target),
+        Exit::Branch(_, yes, no) => kept_edge(before, blocks, yes.target) &&
+                                    kept_edge(before, blocks, no.target),
+        default => true,
+    };
+}
+
+/// Validate what a pass returned for a verified graph. The caller holds
+/// that graph's blocks across the pass, so any write copies the block it
+/// changes first. A block that is still the same object was checked already
+/// and stays valid while its edges lead to the same parameters.
+fn check_update(
+    Vec<Block> before,
+    Width result,
+    Graph g,
+    Vec<Width> widths,
+) -> Result<unit, Error> {
+    // Block has no Eq instance, so == compares identity.
+    let blocks = g.blocks;
+    if g.result == result && blocks == before {
+        return Ok(());
+    }
+    if g.result != result || blocks.len() == 0 || blocks[0].params != before[0].params {
+        check_blocks(g, widths)?;
         raise Error::ChangedSignature;
     }
+    for i in 0..blocks.len() {
+        let b = blocks[i];
+        if i >= before.len() || b != before[i] || !kept_exit(before, blocks, b.exit) {
+            fill_widths(widths, b.params, b.nodes)?;
+            verify_exit(g, i, widths, b.exit)?;
+        }
+    }
+    return Ok(());
+}
+
+fn checked_pass(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
+    let before = g.blocks;
+    let result = g.result;
+    // A pass may rewrite its argument. Keep the caller's graph as it was.
+    let input = g;
+    let next = pass(input);
+    check_update(before, result, next, Vec::new())?;
     return Ok(next);
 }

@@ -8,6 +8,7 @@ use armature::ir::Extension;
 use armature::ir::Narrow;
 use armature::ir::Width;
 use armature::ir::infer;
+use armature::ir::is_comparison;
 use armature::ir::local_slot;
 use armature::ir::narrow_bytes;
 use armature::ir::variable_inputs;
@@ -40,11 +41,11 @@ fn narrow_span(Narrow n, Extension ext) -> int {
     };
 }
 
-fn inside_slot(Block b, int p, int off, int size) -> bool {
-    if p < b.params.len() || off < 0 {
+fn inside_slot(Vec<Node> nodes, int params, int p, int off, int size) -> bool {
+    if p < params || off < 0 {
         return false;
     }
-    if let Some(slot) = local_slot(b.nodes[p - b.params.len()]) {
+    if let Some(slot) = local_slot(nodes[p - params]) {
         let (bytes, _) = slot;
         return off + size <= bytes;
     }
@@ -66,8 +67,8 @@ impl Window {
         }
     }
 
-    fn write(Block b, int p, int off, int size) {
-        let local = inside_slot(b, p, off, size);
+    fn write(Vec<Node> nodes, int params, int p, int off, int size) {
+        let local = inside_slot(nodes, params, p, off, size);
         let keep = 0;
         for i in 0..self.facts.len() {
             let f = self.facts[i];
@@ -81,7 +82,7 @@ impl Window {
             let disjoint = if p == f.base {
                 off + size <= f.off || f.off + bytes <= off
             } else {
-                local && inside_slot(b, f.base, f.off, bytes)
+                local && inside_slot(nodes, params, f.base, f.off, bytes)
             };
             if disjoint {
                 if i != keep {
@@ -109,18 +110,18 @@ impl Window {
         return -1;
     }
 
-    pub fn visit(Block b, int id, Node node, Width w, bool reuse) -> int {
+    pub fn visit(Vec<Node> nodes, int params, int id, Node node, Width w, bool reuse) -> int {
         match node {
             Node::Store(p, v) => {
-                self.write(b, p, 0, width_bytes(w));
+                self.write(nodes, params, p, 0, width_bytes(w));
                 self.remember(new Fact(p, 0, w, width_bytes(w), id, v));
             },
             Node::StoreAt(p, off, v) => {
-                self.write(b, p, off, width_bytes(w));
+                self.write(nodes, params, p, off, width_bytes(w));
                 self.remember(new Fact(p, off, w, width_bytes(w), id, v));
             },
-            Node::StoreNarrow(n, p, _) => self.write(b, p, 0, narrow_bytes(n)),
-            Node::StoreNarrowAt(n, p, off, _) => self.write(b, p, off, narrow_bytes(n)),
+            Node::StoreNarrow(n, p, _) => self.write(nodes, params, p, 0, narrow_bytes(n)),
+            Node::StoreNarrowAt(n, p, off, _) => self.write(nodes, params, p, off, narrow_bytes(n)),
             Node::Load(t, p) => {
                 return self.load(id, p, 0, t, width_bytes(t), reuse);
             },
@@ -245,34 +246,77 @@ fn is_load(Node node) -> bool {
     };
 }
 
+// Loads encode their widths. Only a full store needs the width of its
+// source, so avoid a type table where the source itself can tell.
+fn known_width(Block b, int id) -> Option<Width> {
+    for _ in 0..8 {
+        if id < b.params.len() {
+            return Some(b.params[id]);
+        }
+        match b.nodes[id - b.params.len()] {
+            Node::Const(w, _) => {
+                return Some(w);
+            },
+            Node::Load(w, _) => {
+                return Some(w);
+            },
+            Node::LoadAt(w, _, _) => {
+                return Some(w);
+            },
+            Node::Apply(op, a, _) => {
+                if is_comparison(op) {
+                    return Some(Width::I32);
+                }
+                id = a;
+            },
+            Node::Float(_, a, _) => {
+                id = a;
+            },
+            Node::Select(_, a, _) => {
+                id = a;
+            },
+            default => {
+                return None;
+            },
+        }
+    }
+    return None;
+}
+
+class Types {
+    pub row: Vec<Width>,
+}
+
+impl Types {
+    // The stored width, or Void for any other node.
+    pub fn stored(Block b, Node node) -> Width {
+        let value = match node {
+            Node::Store(_, v) => v,
+            Node::StoreAt(_, _, v) => v,
+            default => {
+                return Width::Void;
+            },
+        };
+        if self.row.len() == 0 {
+            if let Some(w) = known_width(b, value) {
+                return w;
+            }
+            // Passes only see verified blocks.
+            self.row = infer(b.params, b.nodes).unwrap_or(Vec::new());
+        }
+        return self.row[value];
+    }
+}
+
 fn outgoing(Block b) -> Vec<Fact> {
-    // Loads encode their widths. Infer only if a full store needs the
-    // width of its source, avoiding a type vector for read-only blocks.
-    let widths: Vec<Width> = Vec::new();
+    let types = new Types(Vec::new());
     let window = new Window(Vec::new(), 0);
     for i in 0..b.nodes.len() {
         let id = b.params.len() + i;
         let node = b.nodes[i];
-        let store = match node {
-            Node::Store(_, _) => true,
-            Node::StoreAt(_, _, _) => true,
-            default => false,
-        };
-        if store && widths.len() == 0 {
-            widths = match infer(b.params, b.nodes) {
-                Ok(types) => types,
-                Err(_) => {
-                    return Vec::new();
-                },
-            };
-        }
-        if store || window.facts.len() > 0 || is_load(node) {
-            let w = if store {
-                widths[id]
-            } else {
-                Width::Void
-            };
-            let _ = window.visit(b, id, node, w, false);
+        let w = types.stored(b, node);
+        if w != Width::Void || window.facts.len() > 0 || is_load(node) {
+            let _ = window.visit(b.nodes, b.params.len(), id, node, w, false);
         }
     }
     return window.facts;
@@ -309,68 +353,56 @@ fn has_load(Block b) -> bool {
 }
 
 fn rewrite(Block b, Vec<Fact> seed) -> Block {
-    return rewrite_tracked(b, seed, None, 0);
+    return rewrite_tracked(b, seed, None, 0) ?? b;
 }
 
-fn rewrite_tracked(Block b, Vec<Fact> seed, Option<Places> places, int index) -> Block {
-    let widths = match infer(b.params, b.nodes) {
-        Ok(types) => types,
-        Err(_) => {
-            return b;
-        },
-    };
-    return rewrite_verified(b, seed, places, index, widths);
-}
-
-fn rewrite_verified(
-    Block b,
-    Vec<Fact> seed,
-    Option<Places> places,
-    int index,
-    Vec<Width> widths,
-) -> Block {
+fn rewrite_tracked(Block b, Vec<Fact> seed, Option<Places> places, int index) -> Option<Block> {
+    let types = new Types(Vec::new());
     let window = new Window(seed, 0);
+    let params = b.params.len();
     let ids: Vec<int> = Vec::new();
-    let out = Block::new(b.params);
+    // Never build on top of b here. The caller would have to copy an
+    // unchanged block first, and its validation would have to run again.
+    let nodes: Vec<Node> = Vec::new();
     for i in 0..b.nodes.len() {
-        let id = b.params.len() + i;
+        let id = params + i;
         let node = b.nodes[i];
+        let w = types.stored(b, node);
         // After the first hit, keep the window in output numbering.
         // This also canonicalizes pointers obtained by repeated loads.
         if ids.len() > 0 {
             let mapped = remap_node(node, ids);
-            let next = out.params.len() + out.nodes.len();
-            let hit = window.visit(out, next, mapped, widths[id], true);
+            let next = params + nodes.len();
+            let hit = window.visit(nodes, params, next, mapped, w, true);
             if hit >= 0 {
                 ids.push(hit);
             } else {
-                ids.push(out.push(mapped));
+                ids.push(next);
+                nodes.push(mapped);
             }
             continue;
         }
-        let value = window.visit(b, id, node, widths[id], true);
+        let value = window.visit(b.nodes, params, id, node, w, true);
         if value >= 0 {
             // Delay allocating and rebuilding until the first hit.
-            ids = Vec::with_capacity(widths.len());
+            ids = Vec::with_capacity(params + b.nodes.len());
             while ids.len() < id {
                 ids.push(ids.len());
             }
-            out.nodes = Vec::with_capacity(b.nodes.len() - 1);
+            nodes = Vec::with_capacity(b.nodes.len() - 1);
             for j in 0..i {
-                out.nodes.push(b.nodes[j]);
+                nodes.push(b.nodes[j]);
             }
             ids.push(value);
         }
     }
     if ids.len() == 0 {
-        return b;
+        return None;
     }
     if let Some(map) = places {
-        let params = b.params.len();
-        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, nodes.len());
     }
-    out.exit = remap_exit(b.exit, ids);
-    return out;
+    return Some(new Block(b.params, nodes, remap_exit(b.exit, ids)));
 }
 
 /// Use with transform_graph. Only a load or store in the immediate predecessor
@@ -389,7 +421,9 @@ fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
     }
     if first >= g.blocks.len() {
         if g.blocks.len() > 0 && has_local_candidate(g.blocks[0]) {
-            g.blocks[0] = rewrite_tracked(g.blocks[0], Vec::new(), places, 0);
+            if let Some(next) = rewrite_tracked(g.blocks[0], Vec::new(), places, 0) {
+                g.blocks[0] = next;
+            }
         }
         return g;
     }
@@ -430,21 +464,22 @@ fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
     }
     // Process entry only after inspecting all original outgoing IDs.
     if has_local_candidate(g.blocks[0]) {
-        g.blocks[0] = rewrite_tracked(g.blocks[0], Vec::new(), places, 0);
+        if let Some(next) = rewrite_tracked(g.blocks[0], Vec::new(), places, 0) {
+            g.blocks[0] = next;
+        }
     }
     for i in first..g.blocks.len() {
-        match incoming.rows[i] {
-            Row::Skip => {},
-            Row::Known(row) => {
-                if row.len() > 0 || has_local_candidate(g.blocks[i]) {
-                    g.blocks[i] = rewrite_tracked(g.blocks[i], row, places, i);
-                }
-            },
-            Row::Unseen => {
-                if has_local_candidate(g.blocks[i]) {
-                    g.blocks[i] = rewrite_tracked(g.blocks[i], Vec::new(), places, i);
-                }
-            },
+        if let Row::Skip = incoming.rows[i] {
+            continue;
+        }
+        let row: Vec<Fact> = match incoming.rows[i] {
+            Row::Known(facts) => facts,
+            default => Vec::new(),
+        };
+        if row.len() > 0 || has_local_candidate(g.blocks[i]) {
+            if let Some(next) = rewrite_tracked(g.blocks[i], row, places, i) {
+                g.blocks[i] = next;
+            }
         }
     }
     return g;
