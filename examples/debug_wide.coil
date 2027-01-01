@@ -1,9 +1,15 @@
-// Source model for the exported function, using unsigned 128-bit operands.
+// Source models for the exported functions.
 // adjusted(bias, x, y):
 //   quotient = x / y
 //   result = adjust(bias, quotient)
 //   return result + widen(bias) + quotient
+// preserve(source, output):
+//   lanes = load_i32x4(source)
+//   status = overwrite(source)
+//   store_i32x4(output, lanes)
+//   return status
 use armature::builtins::linux_target;
+use armature::dwarf::Lane;
 use armature::dwarf::Scalar;
 use armature::elf::Module;
 use armature::graph::Block;
@@ -54,7 +60,37 @@ fn main() {
             raise "cannot define adjusted";
         },
     };
-    let bytes = m.finish_debug_locals(frame.rows(id), frame.scopes(id))?;
+    let rows = frame.rows(id);
+    let scopes = frame.scopes(id);
+
+    // Keep the loaded vector available after its source memory changes.
+    let word = Width::I64;
+    let copy = Block::new([word, word]);
+    let loaded = copy.push(Node::Load(Width::I32x4, 0));
+    let status = copy.push(Node::Direct("overwrite", [0], word));
+    let _ = copy.push(Node::Store(1, loaded));
+    copy.exit = Exit::Return(status);
+    let lines: Vec<Source> = [];
+    for line in 7..11 {
+        lines.push(new Source("examples/debug_wide.coil", line, 6));
+    }
+    let lanes = new Watch(loaded, "lanes", Scalar::Vector(Lane::I32));
+    let callback = new Statement(0, status, status + 1, [lanes]);
+    let mapped = call_statements(new Graph([copy], word), lines, [callback])?;
+    let saved = compile_unwind(cpu, mapped)?;
+    let symbol = match m.define_framed("preserve", saved.body) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define preserve";
+        },
+    };
+    for row in saved.rows(symbol) {
+        rows.push(row);
+    }
+    for scope in saved.scopes(symbol) {
+        scopes.push(scope);
+    }
+    let bytes = m.finish_debug_locals(rows, scopes)?;
     if write_all(stdout(), bytes).is_err() {
         raise "write failed";
     }

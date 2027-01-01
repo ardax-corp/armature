@@ -32,6 +32,11 @@ are invalid. A kernel has one shape throughout.
 | `Shape::F32x4` | 4 | `float` |
 | `Shape::F64x2` | 2 | `double` |
 
+For [DWARF watches](blocks.md#debug-wide-integers-and-first-class-vectors),
+choose the lane type independently of the C storage spelling. For
+example, `Scalar::Vector(Lane::I16)` displays eight signed lanes and
+`Scalar::Vector(Lane::U16)` displays the same bits as unsigned values.
+
 For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`,
 `Xor`, [comparisons](#comparisons-and-lane-masks) or [per-lane shifts](#per-lane-integer-shifts). Arithmetic wraps
 independently in each lane. For example,

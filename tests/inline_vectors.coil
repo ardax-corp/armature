@@ -1,6 +1,13 @@
 use armature::builtins::Native;
 use armature::builtins::linux_elf;
 use armature::dwarf::Line;
+use armature::dwarf::Lane;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::inline_debug::Stop;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use armature::ir::Binary;
 use armature::elf::Module;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -143,5 +150,107 @@ test("RISC-V kernel policy selects packed code independently of the host") {
         for i in 0..rows.len() {
             assert!(rows[i].line == i + 10);
         }
+    }
+}
+
+fn positions(Block b) -> Vec<Source> {
+    let rows: Vec<Source> = [];
+    for i in 0..(b.nodes.len() + 1) {
+        rows.push(new Source("vector.coil", i + 1, 1));
+    }
+    return rows;
+}
+
+test("lane type and word order survive a constant vector reinterpretation") {
+    for (width, lane) in [
+        (Width::I8x16, Lane::I8),
+        (Width::I8x16, Lane::U8),
+        (Width::I16x8, Lane::I16),
+        (Width::I16x8, Lane::U16),
+        (Width::I32x4, Lane::I32),
+        (Width::I32x4, Lane::U32),
+        (Width::I64x2, Lane::I64),
+        (Width::I64x2, Lane::U64),
+        (Width::F32x4, Lane::F32),
+        (Width::F64x2, Lane::F64),
+    ] {
+        let b = Block::new([Width::I64]);
+        let bits = b.push(Node::WideConst(17, -23));
+        let vector = b.push(Node::Reinterpret(width, bits));
+        let store = b.push(Node::Store(0, vector));
+        b.exit = Exit::Return(0);
+        let kind = Scalar::Vector(lane);
+        let stop = new Stop(0, store, [new Watch(vector, "lanes", kind)]);
+        let g = new Graph([b], Width::I64);
+        let input = watched(g, positions(b), [stop])?;
+        let out = compile_unwind(Native::SystemV64, input)?;
+        let m = Module::unwind(Native::SystemV64);
+        let id = m.define_framed("store_vector", out.body)?;
+        let scopes = out.scopes(id);
+        assert!(scopes.len() == 1 && scopes[0].variables.len() == 1);
+        let v = scopes[0].variables[0];
+        assert!(v.name == "lanes" && v.kind == kind);
+        assert!(v.location == Location::Words([Location::Constant(17), Location::Constant(-23)]));
+        assert!(m.finish_debug_locals(out.rows(id), scopes).is_ok());
+    }
+}
+
+test("a materialized map watch matches both word projections after packed and scalar lowering") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = Kernel::new(Shape::F64x2, 1);
+    k.output = k.push(Step::Float(FloatOp::Add, 0, 0));
+    let x = b.push(Node::Load(Width::F64x2, 0));
+    let sum = b.push(Node::Map(k, [x]));
+    let bits = b.push(Node::Reinterpret(Width::I128, sum));
+    let low = b.push(Node::Word(bits, 0));
+    let high = b.push(Node::Word(bits, 1));
+    let store = b.push(Node::Store(1, sum));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, low, high)));
+    let kind = Scalar::Vector(Lane::F64);
+    let group: Vec<Watch> = [
+        new Watch(low, "low", Scalar::U64),
+        new Watch(sum, "sum", kind),
+        new Watch(high, "high", Scalar::U64),
+    ];
+    let input = watched(new Graph([b], w), positions(b), [new Stop(0, store, group)])?;
+    for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v"] {
+        let out = compile(TargetSpec::parse(arch)?, input)?;
+        let scope = out.scopes(0)[0];
+        let vars = scope.variables;
+        assert!(vars.len() == 3 && vars[1].name == "sum" && vars[1].kind == kind);
+        assert!(vars[0].location != vars[2].location);
+        assert!(vars[1].location == Location::Words([vars[0].location, vars[2].location]));
+        let found = false;
+        for row in out.rows(0) {
+            if row.offset == scope.start {
+                assert!(row.line == 6);
+                found = true;
+            }
+        }
+        assert!(found && out.stack_slots().len() == 0);
+    }
+    assert!(input.stops[0].values[1].id == sum && input.stops[0].before == store);
+}
+
+test("a vector watch requires the correct lane shape and a surviving boundary") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = Kernel::new(Shape::I32x4, 1);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 0));
+    let x = b.push(Node::Load(Width::I32x4, 0));
+    let y = b.push(Node::Map(k, [x]));
+    let store = b.push(Node::Store(1, y));
+    b.exit = Exit::Return(1);
+    let g = new Graph([b], w);
+    for kind in [Scalar::Vector(Lane::U16), Scalar::Vector(Lane::F32), Scalar::I128] {
+        let stop = new Stop(0, store, [new Watch(y, "bad", kind)]);
+        assert!(watched(g, positions(b), [stop]).is_err());
+    }
+    // Fusing the consecutive load, map and store removes both interior stops.
+    for (at, value) in [(y, x), (store, y)] {
+        let stop = new Stop(0, at, [new Watch(value, "lanes", Scalar::Vector(Lane::I32))]);
+        let input = watched(g, positions(b), [stop])?;
+        assert!(compile_unwind(Native::SystemV64, input).is_err());
     }
 }

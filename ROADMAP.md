@@ -415,8 +415,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    locations from scalar allocation across [branches and loops](docs/modules.md#inspect-branches-and-loops).
    [Statement ranges](docs/modules.md#step-through-a-statement) keep live
    scalar watches visible through operations with stable locations.
-   [DWARF I128 watches](docs/blocks.md#debug-wide-integers-and-first-class-vectors)
-   follow both words through division loops and call saves.
+   [DWARF watches for I128 and vectors](docs/blocks.md#debug-wide-integers-and-first-class-vectors)
+   follow both words through lowering and call saves. Vector watches
+   preserve the lane type and memory order for all six shapes.
    [Call statements](docs/modules.md#step-over-a-call) follow values between
    registers and temporary save slots. GDB can inspect suspended
    [ELF callers](docs/modules.md#inspect-a-suspended-caller) and

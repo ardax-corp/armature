@@ -3,7 +3,21 @@ use collections::map::HashMap;
 use collections::set::HashSet;
 use text::Searchable;
 
-/// Scalar value as presented by the debugger. Integer signedness belongs
+/// Element interpretation for a fixed 16-byte vector, in memory order.
+enum Lane {
+    I8,
+    U8,
+    I16,
+    U16,
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+}
+
+/// Value as presented by the debugger. Integer signedness belongs
 /// to the caller's source language, independently of the storage width.
 enum Scalar {
     I32,
@@ -17,6 +31,17 @@ enum Scalar {
     Type(int),
     I128,
     U128,
+    Vector(Lane),
+}
+
+// A wide location can span two independent machine words.
+fn two_words(Scalar kind) -> bool {
+    return match kind {
+        Scalar::I128 => true,
+        Scalar::U128 => true,
+        Scalar::Vector(_) => true,
+        default => false,
+    };
 }
 
 /// Byte layout supplied by the frontend for the destination ABI.
@@ -66,6 +91,7 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
         Scalar::F64 => Ok((8, -1)),
         Scalar::I128 => Ok((16, -1)),
         Scalar::U128 => Ok((16, -1)),
+        Scalar::Vector(_) => Ok((16, -1)),
     };
 }
 

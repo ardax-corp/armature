@@ -8,6 +8,7 @@ use armature::object::Definition;
 use armature::codeview_locals::emit_local;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
+use armature::dwarf::Lane;
 use armature::dwarf::Variable;
 use tests::assert;
 use text::Text;
@@ -108,7 +109,7 @@ test("CodeView rejects wide types and split locations before writing a local") {
     let out = Code::reserve(16);
     let reg = Location::Register(0);
     let words = Location::Words([reg, Location::Register(1)]);
-    for kind in [Scalar::I128, Scalar::U128] {
+    for kind in [Scalar::I128, Scalar::U128, Scalar::Vector(Lane::F64)] {
         assert!(emit_local(out, new Variable("x", kind, reg)).is_err());
     }
     assert!(emit_local(out, new Variable("x", Scalar::I64, words)).is_err());

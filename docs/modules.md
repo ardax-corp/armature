@@ -1137,13 +1137,13 @@ A value ID in a graph is insufficient to describe a register or a spill.
 | `Location::Register(reg)` | The value is in the named machine register. |
 | `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
-| `Location::Words([low, high])` | Two eight-byte pieces of an I128 or U128 in DWARF. |
+| `Location::Words([low, high])` | Two eight-byte pieces of a wide integer or vector in DWARF. |
 | `Location::Ranges(entries)` | One entry per live interval. Windows accepts register and memory entries. |
 
-For a DWARF `Scalar::I128` or `Scalar::U128`, use `Relative` for 16
-consecutive bytes in memory or `Words` for separate locations. Each
-word can be a register, a memory location or a constant holding the raw
-64 bits. For example, `Location::Words([Location::Register(0),
+For DWARF `Scalar::I128`, `Scalar::U128` and `Scalar::Vector(lane)`,
+use `Relative` for 16 consecutive bytes in memory or `Words` for separate
+locations. Each word can be a register, a memory location or a constant
+holding the raw 64 bits. For example, `Location::Words([Location::Register(0),
 Location::Constant(-1)])` takes the low word from register zero and sets
 all high bits. When either piece moves, start a new range describing
 both words. For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)

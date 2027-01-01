@@ -684,8 +684,8 @@ division splits that block. Compiler scratch slots are omitted.
 
 Use `watched`, `statements` or `call_statements` with the original
 block and value IDs to inspect live values alongside wide operations.
-For example, the division example watches both the parameter and the
-unsigned quotient while the caller is suspended.
+The division example watches the parameter and the unsigned quotient
+while the caller is suspended.
 
 ```coil excerpt
 let bias = new Watch(0, "bias", Scalar::U64);
@@ -701,8 +701,26 @@ the returned pair fall outside the call's scope.
 Use `Scalar::I128` for signed display and `Scalar::U128` for unsigned
 display. Both require an I128 value and a DWARF output. A watch doesn't
 keep a value alive. If only the high word survives, watch the ID returned
-by `block.push(Node::Word(pair, 1))` at a later use. CodeView and whole
-vector watches don't support this two-word representation.
+by `block.push(Node::Word(pair, 1))` at a later use.
+
+For a first-class vector, import `Lane` from `armature::dwarf`. Pass
+the ID of the vector itself, such as a load or a materialized map result.
+The second function in the example saves four signed 32-bit lanes across
+a callback that overwrites the input buffer.
+
+```coil excerpt
+let lanes = new Watch(loaded, "lanes", Scalar::Vector(Lane::I32));
+let callback = new Statement(0, status, status + 1, [lanes]);
+```
+
+Use the lane type matching the graph value. Integer signedness affects
+only debugger display. For example, `Lane::U32` also matches an
+`I32x4`, while `Lane::F32` requires an `F32x4`. The other choices are
+`I8`, `U8`, `I16`, `U16`, `I64`, `U64` and `F64`. Each vector occupies
+16 bytes. In GDB, `print lanes[0]` reads the first element in memory
+order. Both words must still be live. A fused kernel's intermediate steps
+have no independent locations. CodeView currently rejects vector and
+128-bit integer watches.
 
 Choose a point with a surviving instruction or a block exit. An alias
 that emits no code and the interior of a fused operation have no separate
@@ -710,9 +728,10 @@ breakpoint. Split statement ranges around division and calls. Remove
 unreachable blocks before mapping watches on graphs with division loops.
 
 Run `scripts/check-debug-wide.sh --cross` to link the example with its
-[C callback](../tests/debug_wide.c) on Linux x86-64, AArch64 and RV64.
+[C callbacks](../tests/debug_wide.c) on Linux x86-64, AArch64 and RV64.
 Set `CHECK_GDB=1` to verify the x86-64 backtrace and inspect the saved
-`bias` and full `quotient` in the caller on two successive callbacks.
+`bias` and full `quotient` on two successive callbacks. This also checks
+each lane of the saved vector in the `preserve` frame.
 
 ### Watch variables through inlining
 

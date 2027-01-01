@@ -1,0 +1,116 @@
+use armature::dwarf::{DebugInfo, Field, Lane, Line, Location, LocationRange, Parameters, Scalar, Sections, Type, Variable, encode_jit_info};
+use tests::assert;
+
+fn encode(Vec<Variable> values, Vec<Type> types) -> Result<Sections, string> {
+    let debug = DebugInfo::new([new Line(0, 0, "vectors", 1, 0)]);
+    debug.parameters = [new Parameters(0, values)];
+    debug.types = types;
+    return encode_jit_info(4096, 4, ["entry"], [16], [12], debug);
+}
+
+fn read(Vec<byte> bytes, int start, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (bytes[start + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+// Follow a parameter or record member with a one-character name.
+fn reference(Vec<byte> info, int code, int name) -> Result<int, string> {
+    for i in 0..(info.len() - 6) {
+        if read(info, i, 3) == (code | (name << 8)) {
+            return Ok(read(info, i + 3, 4));
+        }
+    }
+    raise "missing vector reference";
+}
+
+fn check_vector(Sections out, int offset, int encoding, int size) {
+    let info = out.info;
+    assert!(offset > 0 && offset + 8 <= info.len());
+    let array = info[offset];
+    let range = info[offset + 5];
+    let declared = false;
+    let counted = false;
+    for i in 0..(out.abbrev.len() - 9) {
+        // DW_TAG_array_type, children, DW_AT_type (ref4), DW_AT_GNU_vector
+        // (flag_present). No bytes follow the reference for the flag.
+        if out.abbrev[i] == array && read(out.abbrev, i + 1, 8) == 0x0019428713490101 {
+            declared = out.abbrev[i + 9] == 0;
+        }
+    }
+    for i in 0..(out.abbrev.len() - 6) {
+        // DW_TAG_subrange_type, no children, DW_AT_count (data1).
+        if out.abbrev[i] == range && read(out.abbrev, i + 1, 6) == 0x0b370021 {
+            counted = true;
+        }
+    }
+    assert!(declared && counted && info[offset + 7] == 0);
+    assert!((info[offset + 6] as int) * size == 16);
+    let lane = read(info, offset + 1, 4);
+    assert!(lane > 0 && lane < info.len() && info[lane] == 5);
+    let end = lane + 1;
+    while end < info.len() && info[end] != 0 {
+        end += 1;
+    }
+    assert!(
+        end + 2 < info.len() && info[end + 1] as int == encoding && info[end + 2] as int == size,
+    );
+}
+
+test("every DWARF vector shape references its lane type and fills sixteen bytes") {
+    let pair = Location::Words([Location::Register(1), Location::Relative(7, 8)]);
+    for (lane, encoding, size) in [
+        (Lane::I8, 5, 1),
+        (Lane::U8, 7, 1),
+        (Lane::I16, 5, 2),
+        (Lane::U16, 7, 2),
+        (Lane::I32, 5, 4),
+        (Lane::U32, 7, 4),
+        (Lane::I64, 5, 8),
+        (Lane::U64, 7, 8),
+        (Lane::F32, 4, 4),
+        (Lane::F64, 4, 8),
+    ] {
+        let p = new Variable("p", Scalar::Vector(lane), pair);
+        let out = encode([p], [])?;
+        check_vector(out, reference(out.info, 11, 0x70)?, encoding, size)?;
+    }
+}
+
+test("record fields and pointers share vector types without aliasing other arrays") {
+    let signed = Scalar::Vector(Lane::I16);
+    let unsigned = Scalar::Vector(Lane::U16);
+    let fields: Vec<Field> = [new Field("v", signed, 0), new Field("w", unsigned, 16)];
+    let record = Type::Record("Pair", 32, fields);
+    let p = new Variable("p", Scalar::Type(0), Location::Register(1));
+    let r = new Variable("r", Scalar::Type(1), Location::Relative(7, 16));
+    let out = encode([p, r], [Type::Pointer(signed), record])?;
+    let ptr = reference(out.info, 11, 0x70)?;
+    let rec = reference(out.info, 11, 0x72)?;
+    assert!(out.info[ptr] == 17 && out.info[rec] == 18);
+    let v = reference(out.info, 19, 0x76)?;
+    let w = reference(out.info, 19, 0x77)?;
+    assert!(v != w && read(out.info, ptr + 1, 4) == v);
+    check_vector(out, v, 5, 2)?;
+    check_vector(out, w, 7, 2)?;
+    let short = Type::Record("Short", 31, fields);
+    assert!(encode([p, r], [Type::Pointer(signed), short]).is_err());
+}
+
+test("a vector location requires two complete words or contiguous storage in every interval") {
+    let kind = Scalar::Vector(Lane::F64);
+    let reg = Location::Register(1);
+    let mem = Location::Relative(7, 16);
+    let pair = Location::Words([reg, Location::Constant(0)]);
+    let first = new LocationRange(0, 4, pair);
+    for loc in [mem, pair, reg, Location::Constant(0), Location::Words([reg])] {
+        let valid = loc == mem || loc == pair;
+        let ranges = Location::Ranges([first, new LocationRange(4, 12, loc)]);
+        for home in [loc, ranges] {
+            let p = new Variable("p", kind, home);
+            assert!(encode([p], []).is_ok() == valid);
+        }
+    }
+}

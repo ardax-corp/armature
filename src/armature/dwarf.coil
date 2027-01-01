@@ -1,7 +1,8 @@
 // DWARF 4 for little-endian ELF64 and Mach-O. Input offsets are final machine-code
 // positions, independent of the source language or optimization passes.
 use armature::Code;
-pub use armature::dwarf_layout::{Field, Scalar, Type, Variant};
+pub use armature::dwarf_layout::{Field, Lane, Scalar, Type, Variant};
+use armature::dwarf_layout::two_words;
 use armature::dwarf_layout::validate as validate_layout;
 use armature::object::Definition;
 use armature::object::symbol_bytes;
@@ -33,7 +34,7 @@ enum Location {
     Relative(int, int),
     Constant(int),
     Ranges(Vec<LocationRange>),
-    // Two 64-bit locations in low-to-high address order for I128 or U128.
+    // Two 64-bit locations in low-to-high address order for wide integers or vectors.
     Words(Vec<Location>),
 }
 
@@ -486,6 +487,27 @@ fn encode_jit_info(
     return write_info(None, stride, Vec::new(), Some(image), debug);
 }
 
+// Base types and their vector counterparts occupy parallel ranges.
+// Frontend-defined IDs follow both ranges, including unused slots.
+const BASE_COUNT = 13;
+
+const USER_TYPES = 26;
+
+fn lane_index(Lane lane) -> int {
+    return match lane {
+        Lane::I32 => 0,
+        Lane::U32 => 1,
+        Lane::I64 => 2,
+        Lane::U64 => 3,
+        Lane::F32 => 4,
+        Lane::F64 => 5,
+        Lane::I8 => 9,
+        Lane::U8 => 10,
+        Lane::I16 => 11,
+        Lane::U16 => 12,
+    };
+}
+
 fn type_index(Scalar kind) -> int {
     return match kind {
         Scalar::I32 => 0,
@@ -497,7 +519,8 @@ fn type_index(Scalar kind) -> int {
         Scalar::Bool => 6,
         Scalar::I128 => 7,
         Scalar::U128 => 8,
-        Scalar::Type(id) => 9 + id,
+        Scalar::Vector(lane) => BASE_COUNT + lane_index(lane),
+        Scalar::Type(id) => USER_TYPES + id,
     };
 }
 
@@ -594,7 +617,7 @@ impl TypeRefs {
 
     pub fn write(Code info, Vec<Type> types) -> Vec<int> {
         for i in 0..types.len() {
-            let current = 9 + i;
+            let current = USER_TYPES + i;
             self.offsets[current] = info.offset();
             match types[i] {
                 Type::Pointer(kind) => {
@@ -639,8 +662,9 @@ fn local_types(
     if types.len() > 0 {
         validate_layout(types)?;
     }
-    let refs: Vec<int> = [0, 0, 0, 0, 0, 0, 0, 0, 0];
-    for _ in 0..types.len() {
+    let count = USER_TYPES + types.len();
+    let refs: Vec<int> = Vec::with_capacity(count);
+    for _ in 0..count {
         refs.push(0);
     }
     for scope in scopes {
@@ -678,16 +702,28 @@ fn local_types(
             },
         }
     }
-    let names = ["i32", "u32", "i64", "u64", "f32", "f64", "bool", "i128", "u128"];
-    let encodings = [5, 7, 5, 7, 4, 4, 2, 5, 7];
-    let sizes = [4, 4, 8, 8, 4, 8, 1, 16, 16];
+    let names = [
+        "i32", "u32", "i64", "u64", "f32", "f64", "bool", "i128", "u128", "i8", "u8", "i16", "u16",
+    ];
+    let encodings = [5, 7, 5, 7, 4, 4, 2, 5, 7, 5, 7, 5, 7];
+    let sizes = [4, 4, 8, 8, 4, 8, 1, 16, 16, 1, 1, 2, 2];
     for i in 0..names.len() {
-        if refs[i] != 0 {
+        if refs[i] != 0 || refs[BASE_COUNT + i] != 0 {
             refs[i] = info.offset();
             info.emit(5);
             text(info, names[i]);
             info.emit(encodings[i]);
             info.emit(sizes[i]);
+        }
+    }
+    for i in 0..BASE_COUNT {
+        if refs[BASE_COUNT + i] != 0 {
+            refs[BASE_COUNT + i] = info.offset();
+            info.emit(32);
+            info.word(refs[i]);
+            info.emit(33);
+            info.emit(16 / sizes[i]);
+            info.emit(0);
         }
     }
     if types.len() == 0 {
@@ -737,7 +773,7 @@ fn word_location(Code out, Location loc) -> Result<(), string> {
 // .debug_loc has a two-byte length. Even two maximal bregx pieces fit
 // in 32 bytes, so patch the low byte after emitting the expression.
 fn expression(Code out, Scalar kind, Location loc, bool listed) -> Result<(), string> {
-    let wide = kind == Scalar::I128 || kind == Scalar::U128;
+    let wide = two_words(kind);
     if !listed {
         if let Location::Constant(n) = loc {
             validate_constant(kind, n)?;
@@ -754,7 +790,7 @@ fn expression(Code out, Scalar kind, Location loc, bool listed) -> Result<(), st
     match loc {
         Location::Words(words) => {
             if !wide || words.len() != 2 {
-                raise "DWARF word pair requires a 128-bit integer and two locations";
+                raise "DWARF word pair requires a wide value and two locations";
             }
             for word in words {
                 word_location(out, word)?;
@@ -768,7 +804,7 @@ fn expression(Code out, Scalar kind, Location loc, bool listed) -> Result<(), st
         },
         default => {
             if wide {
-                raise "DWARF 128-bit integer requires memory or two words";
+                raise "DWARF wide value requires memory or two words";
             }
             word_location(out, loc)?;
         },
@@ -897,8 +933,7 @@ fn validate_values(
 }
 
 fn validate_constant(Scalar kind, int n) -> Result<(), string> {
-    if kind == Scalar::I128 ||
-       kind == Scalar::U128 ||
+    if two_words(kind) ||
        kind == Scalar::F32 ||
        kind == Scalar::F64 ||
        (kind == Scalar::Bool && n != 0 && n != 1) ||
@@ -1406,6 +1441,21 @@ fn write_info(
     let refs: Vec<int> = Vec::new();
     if scopes.len() > 0 || parameters.len() > 0 || inline_groups.len() > 0 || debug.types.len() > 0 {
         refs = local_types(info, scopes, parameters, inline_groups, debug.types)?;
+        for index in BASE_COUNT..USER_TYPES {
+            if refs[index] != 0 {
+                // Array of typed lanes with DW_AT_GNU_vector (0x2107),
+                // and a subrange with DW_AT_count in one byte.
+                let _ = abbrev.pop();
+                let array: Vec<byte> = [32, 1, 1, 0x49, 0x13, 0x87, 0x42, 0x19, 0, 0];
+                let range: Vec<byte> = [33, 0x21, 0, 0x37, 0x0b, 0, 0, 0];
+                for record in [array, range] {
+                    for b in record {
+                        abbrev.push(b);
+                    }
+                }
+                break;
+            }
+        }
     }
     let origins: HashMap<string, int> = HashMap::new();
     let locations = new Locations(Code::reserve(0), ir, stride, 0);

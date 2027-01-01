@@ -21,6 +21,9 @@ fn primitive(Scalar kind) -> Result<int, string> {
         Scalar::U128 => {
             raise "CodeView does not support 128-bit integers";
         },
+        Scalar::Vector(_) => {
+            raise "CodeView vector locations are unsupported";
+        },
         Scalar::Type(_) => {
             raise "CodeView requires primitive scalar types";
         },

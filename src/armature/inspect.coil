@@ -12,6 +12,7 @@ use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::Variable;
 use armature::dwarf::Scalar;
+use armature::dwarf::Lane;
 use armature::dwarf::Location;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -236,6 +237,18 @@ fn storage(Scalar kind) -> Width {
         Scalar::U64 => Width::I64,
         Scalar::I128 => Width::I128,
         Scalar::U128 => Width::I128,
+        Scalar::Vector(lane) => match lane {
+            Lane::I8 => Width::I8x16,
+            Lane::U8 => Width::I8x16,
+            Lane::I16 => Width::I16x8,
+            Lane::U16 => Width::I16x8,
+            Lane::I32 => Width::I32x4,
+            Lane::U32 => Width::I32x4,
+            Lane::I64 => Width::I64x2,
+            Lane::U64 => Width::I64x2,
+            Lane::F32 => Width::F32x4,
+            Lane::F64 => Width::F64x2,
+        },
         Scalar::F32 => Width::F32,
         Scalar::F64 => Width::F64,
         Scalar::Bool => Width::Bool,

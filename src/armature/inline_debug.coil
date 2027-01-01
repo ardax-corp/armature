@@ -6,6 +6,7 @@ use armature::places::transform as transform_places;
 use armature::dwarf::Scope;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
+use armature::dwarf_layout::two_words;
 use armature::dwarf::Variable;
 use armature::builtins::Native;
 use armature::elf_unwind::Framed;
@@ -803,10 +804,6 @@ fn wide_queries(Mapped source) -> WatchRows {
         }
     }
     return new WatchRows(rows);
-}
-
-fn two_words(Scalar kind) -> bool {
-    return kind == Scalar::I128 || kind == Scalar::U128;
 }
 
 // Restore the logical variables after the allocator has located each
