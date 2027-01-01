@@ -58,7 +58,7 @@ jobs:
       - name: Install AArch64 and RISC-V emulators and cross compilers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb \
+          sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch \
             g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
       - run: scripts/check-identities.sh --cross
       - run: scripts/check-acyclic-homes.sh --cross
@@ -105,8 +105,11 @@ jobs:
         run: |
           scripts/check-jit-debug.sh
           scripts/check-jit-inspect.sh
+          scripts/check-value-trace.sh --cross
       - run: scripts/check-jit-cleanup.sh --cross
       - run: scripts/check-jit-unwind.sh
+      - run: scripts/check-jit-lifetimes.sh
+      - run: scripts/check-owner-paths.sh --cross
       - run: scripts/check-typed-jit.sh --cross
       - run: scripts/check-jit-runtime.sh
       - run: scripts/check-coil-panic.sh --cross
