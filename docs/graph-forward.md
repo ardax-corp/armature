@@ -44,14 +44,35 @@ fn main() {
 
 For example, suppose one branch reads a field and another updates it.
 Pass the current field value and the base pointer to the join in the
-same order on both paths. With a pointer in parameter zero and the
-replacement in parameter one, use these two exits.
+same order on both paths. Here the entry block receives the base pointer,
+a replacement value and a flag that selects the read path.
 
 ```coil
-let old = read.push(Node::LoadAt(Width::I64, 0, 8));
-read.exit = Exit::Jump(new Edge(3, [old, 0]));
-let updated = write.push(Node::StoreAt(0, 8, 1));
-write.exit = Exit::Jump(new Edge(3, [updated, 0]));
+use tests::assert;
+use armature::graph::{Block, Edge, Exit, Graph, transform_graph};
+use armature::graph_forward::forward_graph_loads;
+use armature::ir::{Node, Width};
+
+fn main() {
+    let w = Width::I64;
+    let entry = Block::new([w, w, Width::Bool]);
+    entry.exit = Exit::Branch(2, new Edge(1, [0]), new Edge(2, [0, 1]));
+    let read = Block::new([w]);
+    let old = read.push(Node::LoadAt(w, 0, 8));
+    read.exit = Exit::Jump(new Edge(3, [old, 0]));
+    let write = Block::new([w, w]);
+    let updated = write.push(Node::StoreAt(0, 8, 1));
+    write.exit = Exit::Jump(new Edge(3, [updated, 0]));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(end.push(Node::LoadAt(w, 1, 8)));
+    let g = new Graph([entry, read, write, end], w);
+    let out = match transform_graph(g, forward_graph_loads) {
+        Ok(result) => result,
+        Err(_) => { raise "invalid graph"; },
+    };
+    assert!(out.blocks[3].nodes.len() == 0);
+    assert!(out.blocks[3].exit == Exit::Return(0));
+}
 ```
 
 Block 3 can reuse parameter zero for `Node::LoadAt(Width::I64, 1, 8)`.
