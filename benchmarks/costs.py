@@ -1,0 +1,470 @@
+"""Measure what each graph pass costs to run and what it saves in generated code.
+
+Every configuration must return the result computed by cost_reference.py
+before any measurement counts. Sizes, stack traffic, executed instructions
+and allocator calls are deterministic for one toolkit. Timings and peak
+memory vary, so the report prints quartiles over fresh processes.
+"""
+import argparse
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import platform
+from statistics import median, quantiles
+import struct
+import subprocess
+import sys
+import tempfile
+
+import capstone
+import unicorn as u
+from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
+
+sys.path.insert(0, str(Path(__file__).parent))
+from cost_reference import CASES, LIMIT, MASK, initial, signed
+from report import code_counts
+
+TARGETS = ("x86_64", "aarch64", "riscv64")
+LIMITS = Path(__file__).with_name("costs.txt")
+BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
+
+STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "loads", "reuse", "dead", "schedule")
+# Loop vectorization first needs the loop's original shape. Offset folding
+# exposes private fields to slot promotion and dead-store elimination.
+FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "divisions",
+        "loads", "reuse", "stores", "coalesce", "slp", "dead", "schedule")
+OPTIONAL = tuple(name for name in FULL if name not in STANDARD)
+COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
+           "stack_depth", "instructions", "allocations", "allocated_bytes")
+# The runtime written in Coil also allocates, and the toolkit can move.
+HEADROOM = {"allocations": 1.05, "allocated_bytes": 1.05}
+
+
+def configurations():
+    """Map a label to its pass list. Extra passes keep their order in FULL."""
+    result = {"none": (), "standard": STANDARD}
+    for name in STANDARD:
+        result["-" + name] = tuple(p for p in STANDARD if p != name)
+    for name in OPTIONAL:
+        # Slots and dead stores see nothing behind unfolded addresses.
+        extra = {name, "offsets"} if name in ("slots", "stores") else {name}
+        result["+" + name] = tuple(p for p in FULL if p in STANDARD or p in extra)
+    result["full"] = FULL
+    return result
+
+
+def compile_case(arch, case, passes, mode, rounds, path, binary=BUILDER):
+    run = subprocess.run([binary, arch, case, ",".join(passes) or "none", mode, str(rounds), path],
+                         capture_output=True, text=True)
+    if run.returncode:
+        raise SystemExit(f"{arch} {case} {mode}: {run.stdout}{run.stderr}")
+    rows = {name: int(value) for name, value in map(str.split, run.stdout.splitlines())}
+    return rows, path.read_bytes(), run.stderr
+
+
+def sections(data):
+    """Split the object size by section type and return each function's code."""
+    if data[:6] != b"\x7fELF\x02\x01":
+        raise ValueError("expected a little-endian ELF64 object")
+    table, = struct.unpack_from("<Q", data, 40)
+    stride, count, names = struct.unpack_from("<HHH", data, 58)
+    rows = [struct.unpack_from("<IIQQQQIIQQ", data, table + i * stride) for i in range(count)]
+    strings = rows[names][4]
+    sizes = {"object": len(data), "text": 0, "unwind": 0, "relocations": 0}
+    text, symbols = b"", b""
+    for row in rows:
+        name = data[strings + row[0]:].split(b"\0", 1)[0].decode()
+        start, size = row[4:6]
+        if name == ".text":
+            text = data[start:start + size]
+            sizes["text"] = size
+        elif name == ".eh_frame":
+            sizes["unwind"] = size
+        elif row[1] == 4:
+            sizes["relocations"] += size
+        elif row[1] == 2:
+            symbols = data[start:start + size]
+    # Padding between functions need not decode as instructions.
+    bodies = [text[start:start + size] for _, info, _, index, start, size in
+              struct.iter_unpack("<IBBHQQ", symbols) if info & 15 == 2 and index]
+    return sizes, bodies
+
+
+BASE, DATA, TOP, STACK = 0x40000000, 0x50000000, 0x60000000, 65536
+STOP = TOP + 4096
+
+
+def execute(arch, image, entry, case):
+    """Run the image in an emulator and count its instructions and stack accesses."""
+    reference, count, _ = CASES[case]
+    if arch == "x86_64":
+        cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
+        args, result = (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI), x86.UC_X86_REG_RAX
+        sp, pc, link = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP, None
+    elif arch == "aarch64":
+        cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
+        args, result = (arm.UC_ARM64_REG_X0, arm.UC_ARM64_REG_X1), arm.UC_ARM64_REG_X0
+        sp, pc, link = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC, arm.UC_ARM64_REG_LR
+    else:
+        cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
+        cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)  # Enable F and D.
+        args, result = (rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1), rv.UC_RISCV_REG_A0
+        sp, pc, link = rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC, rv.UC_RISCV_REG_RA
+    data = initial(case)
+    cpu.mem_map(BASE, (len(image) + 4095) & -4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
+    cpu.mem_write(BASE, image)
+    cpu.mem_map(DATA, LIMIT, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_write(DATA, bytes(data))
+    cpu.mem_map(TOP - STACK, STACK, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_map(STOP, 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
+    cpu.reg_write(args[0], DATA)
+    cpu.reg_write(args[1], count)
+    if link is None:
+        cpu.mem_write(TOP - 8, struct.pack("<Q", STOP))
+        cpu.reg_write(sp, TOP - 8)
+    else:
+        cpu.reg_write(link, STOP)
+        cpu.reg_write(sp, TOP)
+    accesses, instructions, lowest = 0, 0, TOP
+
+    def touch(_cpu, _kind, address, _size, _value, _data):
+        nonlocal accesses, lowest
+        accesses += 1
+        lowest = min(lowest, address)
+
+    def step(_cpu, _address, _size, _data):
+        nonlocal instructions
+        instructions += 1
+
+    cpu.hook_add(u.UC_HOOK_MEM_READ | u.UC_HOOK_MEM_WRITE, touch, begin=TOP - STACK, end=TOP - 1)
+    cpu.hook_add(u.UC_HOOK_CODE, step)
+    try:
+        cpu.emu_start(BASE + entry, STOP, count=10_000_000)
+    except u.UcError as error:
+        raise RuntimeError(f"{arch} {case}: {error} at {cpu.reg_read(pc):#x}") from None
+    if cpu.reg_read(pc) != STOP or cpu.reg_read(sp) != TOP:
+        raise SystemExit(f"{arch} {case}: did not return with a balanced stack")
+    expected = reference(data, count)
+    if cpu.reg_read(result) & MASK != expected or cpu.mem_read(DATA, LIMIT) != data:
+        raise SystemExit(f"{arch} {case}: wrong result {cpu.reg_read(result) & MASK:#x}, "
+                         f"expected {expected:#x}")
+    return {"stack_accesses": accesses, "stack_depth": TOP - lowest, "instructions": instructions}
+
+
+def allocations(arch, case, passes, path, code):
+    def total(rounds):
+        _, body, log = compile_case(arch, case, passes, "build", rounds, path, COUNTER)
+        if body != code:
+            raise SystemExit(f"{arch} {case}: allocation probe changed the object")
+        lines = log.splitlines()
+        return [int(line.removeprefix(f"allocation {kind} "))
+                for line, kind in zip(lines, ("calls", "bytes"), strict=True)]
+
+    # Subtract startup, construction of the inputs and file output.
+    first, last = total(2), total(6)
+    calls, size = ((b - a) / 4 for a, b in zip(first, last))
+    return {"allocations": round(calls), "allocated_bytes": round(size)}
+
+
+def inspect(arch, case, label, passes, directory, count):
+    """Collect every deterministic measurement for one configuration."""
+    stem = f"{arch}-{case}-{label}"
+    _, code, _ = compile_case(arch, case, passes, "build", 1, directory / f"{stem}.o")
+    row, bodies = sections(code)
+    row["stack_sites"] = sum(code_counts(arch, body)[1] for body in bodies)
+    layout, image, _ = compile_case(arch, case, passes, "image", 1, directory / f"{stem}.img")
+    row.update(execute(arch, image, layout["entry"], case))
+    if count:
+        row.update(allocations(arch, case, passes, directory / f"{stem}.count", code))
+    row["entry"] = layout["entry"]
+    return row, code
+
+
+def inspect_all(targets, cases, configs, directory, counted):
+    rows, objects = {}, {}
+    # Emulator hooks run in Python, so threads would take turns.
+    with ProcessPoolExecutor(os.cpu_count()) as pool:
+        jobs = {(arch, case, label): pool.submit(inspect, arch, case, label, passes, directory,
+                                                 label in counted)
+                for arch in targets for case in cases for label, passes in configs.items()}
+        try:
+            for key, job in jobs.items():
+                rows[key], objects[key] = job.result()
+        except BaseException:
+            pool.shutdown(cancel_futures=True)
+            raise
+    for arch in targets:
+        for case in cases:
+            _, code, _ = compile_case(arch, case, ("library",), "build", 1, directory / "library.o")
+            if code != objects[arch, case, "standard"]:
+                raise SystemExit("STANDARD differs from pipeline::scalar_graphs(false) and reorder")
+    return rows, objects
+
+
+def native(case, path, entry, rounds, directory):
+    """Time one process on the build host and check its result."""
+    reference, _, count = CASES[case]
+    data = initial(case)
+    buffer = directory / "data"
+    buffer.write_bytes(data)
+    out = subprocess.check_output([RUNNER, path, str(entry), buffer, str(count), str(rounds)], text=True)
+    result, elapsed = out.split()
+    if int(result) != signed(reference(data, count)) or buffer.read_bytes() != data:
+        raise SystemExit(f"{case}: wrong native result")
+    return float(elapsed)
+
+
+def callgrind(arch, case, lists, mode, rounds, directory):
+    """Count host instructions between each pair of clock reads in one process."""
+    profiles = directory / f"{case}-{mode}"
+    profiles.mkdir()
+    command = ["valgrind", "--quiet", "--tool=callgrind", "--dump-before=clock_gettime*",
+               f"--callgrind-out-file={profiles / 'part'}", BUILDER, arch, case, lists, mode,
+               str(rounds), directory / f"{case}-{mode}.o"]
+    names = [line.split()[0] for line in subprocess.check_output(command, text=True).splitlines()]
+    counts = []
+    for i in range(1, len(list(profiles.iterdir()))):
+        text = (profiles / f"part.{i}").read_text()
+        counts.append(int(text.split("\nsummary: ", 1)[1].split("\n", 1)[0]))
+    return names, counts
+
+
+def host_instructions(pool, arch, cases, configs, directory):
+    """Count host instructions per build and per stage. Load on the host has no effect."""
+    lists = ";".join(",".join(passes) or "none" for passes in configs.values())
+    jobs = {(case, mode): pool.submit(callgrind, arch, case, passes, mode, 2, directory)
+            for case in cases for mode, passes in (("builds", lists), ("stages", ",".join(FULL)))}
+    builds, stages = {}, {}
+    for (case, mode), job in jobs.items():
+        names, counts = job.result()
+        if mode == "stages":
+            # Every second part starts at the clock read before a stage.
+            if len(counts) != 2 * len(names):
+                raise SystemExit(f"{case}: expected two clock reads per stage")
+            stages.update({(case, name): n // 2 for name, n in zip(names, counts[1::2])})
+        else:
+            # A warm-up build and a measured one each start with a clock read.
+            if len(counts) != 3 * len(configs):
+                raise SystemExit(f"{case}: expected three clock reads per build")
+            builds.update({(case, label): n for label, n in zip(configs, counts[2::3], strict=True)})
+    return builds, stages
+
+
+def measure_times(arch, cases, configs, rows, samples, directory, runtime):
+    """Interleave configurations so drift on the host affects each alike."""
+    times = {}
+    for case in cases:
+        labels = list(configs)
+        rounds, loops = {}, {}
+        for label in labels:
+            stem = directory / f"{arch}-{case}-{label}"
+            # The unmeasured first run sets a round count of a few milliseconds.
+            row, _, _ = compile_case(arch, case, configs[label], "build", 1, Path(f"{stem}.time"))
+            rounds[label] = max(2, 6_000_000 // row["build"])
+            times[case, label] = {"build": [], "growth": [], "rss": []}
+            if runtime:
+                entry = rows[arch, case, label]["entry"]
+                loops[label] = max(2, int(4e6 // native(case, f"{stem}.img", entry, 2, directory)))
+                times[case, label]["run"] = []
+        for i in range(samples):
+            shift = i * len(labels) // samples
+            for label in labels[shift:] + labels[:shift]:
+                out = times[case, label]
+                stem = directory / f"{arch}-{case}-{label}"
+                path = Path(f"{stem}.time")
+                row, code, _ = compile_case(arch, case, configs[label], "build", rounds[label], path)
+                if code != Path(f"{stem}.o").read_bytes():
+                    raise SystemExit(f"{arch} {case} {label}: output changed between samples")
+                out["build"].append(row["build"])
+                # One build per process, so leftovers of earlier rounds do not count.
+                row, _, _ = compile_case(arch, case, configs[label], "build", 1, path)
+                out["growth"].append(row["growth"])
+                out["rss"].append(row["rss"])
+                if runtime:
+                    out["run"].append(native(case, f"{stem}.img", rows[arch, case, label]["entry"],
+                                             loops[label], directory))
+                if label in ("none", "standard", "full"):
+                    row, _, _ = compile_case(arch, case, configs[label], "stages", rounds[label], path)
+                    for name, value in row.items():
+                        out.setdefault("stage " + name, []).append(value)
+    return times
+
+
+def spread(values, scale=1.0):
+    if len(values) < 2:
+        return f"{values[0] / scale:.1f}"
+    low, _, high = quantiles(values, n=4, method="inclusive")
+    return f"{median(values) / scale:.1f} [{low / scale:.1f}–{high / scale:.1f}]"
+
+
+def change(value, base):
+    return f"{(value / base - 1) * 100:+.1f}%" if base else ("0" if not value else "new")
+
+
+def table(title, header, body):
+    print(f"\n{title}\n")
+    print("| " + " | ".join(header) + " |")
+    print("| --- |" + " ---: |" * (len(header) - 1))
+    for row in body:
+        print("| " + " | ".join(map(str, row)) + " |")
+
+
+def print_programs(arch, cases, configs, rows, times, builds):
+    for case in cases:
+        base = rows[arch, case, "standard"]
+        body = []
+        for label in configs:
+            row = rows[arch, case, label]
+            line = [label]
+            if times:
+                sample = times[case, label]
+                line.append(spread(sample["build"], 1000))
+                # Compare medians. The quartiles show how far to trust them.
+                line.append(change(median(sample["build"]), median(times[case, "standard"]["build"])))
+            if builds:
+                line.append(change(builds[case, label], builds[case, "standard"]))
+            line += [row["text"], row["object"] - row["text"], row["stack_accesses"],
+                     row["stack_depth"], row["instructions"],
+                     change(row["instructions"], base["instructions"])]
+            if times and "run" in times[case, label]:
+                line.append(spread(times[case, label]["run"]))
+            body.append(line)
+        header = ["passes"] + (["build µs", "Δ build"] if times else [])
+        header += ["Δ build instructions"] if builds else []
+        header += ["text", "other bytes", "stack accesses", "stack depth", "executed", "Δ executed"]
+        if times and "run" in times[case, "standard"]:
+            header.append("run ns")
+        table(f"{arch} {case}", header, body)
+
+
+def print_stages(cases, times, stages):
+    names = ("verify", *FULL, "plan", "emit", "link", "hash", "lookup")
+    if times:
+        table("Stage medians with every pass enabled, µs per module. `plan` repeats work inside "
+              "`emit`. `lookup` includes `hash`.", ["stage", *cases],
+              [[name, *(spread(times[case, "full"]["stage " + name], 1000) for case in cases)]
+               for name in names])
+        table("Memory per process, KiB. Growth excludes startup and input construction.",
+              ["passes", *cases],
+              [[f"{label} {kind}", *(round(median(times[case, label][kind])) for case in cases)]
+               for label in ("none", "standard", "full") for kind in ("rss", "growth")])
+    if stages:
+        table("Host instructions per stage and module with every pass enabled", ["stage", *cases],
+              [[name, *(f"{stages[case, name]:,}" for case in cases)] for name in names])
+
+
+def output(*command):
+    try:
+        return subprocess.check_output(command, text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
+def environment():
+    cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                if line.startswith("model name")), platform.machine())
+    coil = os.environ.get("COIL", "coil")
+    return dict(armature=output("git", "rev-parse", "HEAD"),
+                dirty=bool(output("git", "status", "--porcelain")),
+                coil=output(coil, "targets").splitlines()[0], cpu=cpu, cpus=os.cpu_count(),
+                kernel=platform.release(), cc=output("cc", "--version").splitlines()[0],
+                python=platform.python_version(), unicorn=u.__version__, capstone=capstone.__version__)
+
+
+def record(rows):
+    lines = ["# Generated by scripts/bench-costs.sh --record. Lower is better in every column.",
+             "# target case passes " + " ".join(COLUMNS)]
+    lines += [" ".join(map(str, (*key, *(row[name] for name in COLUMNS)))) for key, row in rows.items()]
+    LIMITS.write_text("\n".join(lines) + "\n")
+
+
+def regressions(rows):
+    limits = {}
+    for line in LIMITS.read_text().splitlines():
+        if not line.startswith("#"):
+            arch, case, label, *values = line.split()
+            limits[arch, case, label] = dict(zip(COLUMNS, map(int, values), strict=True))
+    if rows.keys() != limits.keys():
+        return [f"measured and recorded configurations differ: {sorted(rows.keys() ^ limits.keys())}"]
+    failures = []
+    for key, row in rows.items():
+        for name in COLUMNS:
+            limit = limits[key][name]
+            if row[name] > limit * HEADROOM.get(name, 1):
+                failures.append(f"{' '.join(key)}: {name} increased from {limit} to {row[name]}")
+    return failures
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="scripts/bench-costs.sh", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--target", choices=TARGETS,
+                        help="time compilation for this target. Programs are timed on a matching host")
+    parser.add_argument("--case", choices=CASES, action="append", help="default: all eight workloads")
+    parser.add_argument("--samples", type=int, default=5, help="fresh processes per measurement")
+    parser.add_argument("--instructions", action="store_true",
+                        help="count host instructions with Callgrind instead of taking timings")
+    parser.add_argument("--json", type=Path, help="also save every sample and the environment")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true",
+                      help="validate all targets and compare deterministic costs with costs.txt")
+    mode.add_argument("--record", action="store_true", help="replace costs.txt with the current costs")
+    args = parser.parse_args()
+    if args.samples < 1:
+        parser.error("samples must be positive")
+    if (args.check or args.record) and (args.case or args.target or args.instructions or args.json):
+        parser.error("--check and --record always cover every target and workload, without timings")
+    configs = configurations()
+    cases = args.case or list(CASES)
+    limited = ("none", "standard", "full")
+    with tempfile.TemporaryDirectory(dir="target") as tmp, \
+            ThreadPoolExecutor(os.cpu_count()) as pool:
+        directory = Path(tmp)
+        if args.check or args.record:
+            rows, _ = inspect_all(TARGETS, cases, configs, directory, limited)
+            kept = {key: row for key, row in rows.items() if key[2] in limited}
+            if args.record:
+                record(kept)
+            failures = regressions(kept)
+            if failures:
+                raise SystemExit("\n".join(failures))
+            # A limit one below the measurement must fail.
+            key = next(iter(kept))
+            worse = {**kept, key: {**kept[key], "stack_accesses": kept[key]["stack_accesses"] + 1}}
+            if len(regressions(worse)) != 1:
+                raise SystemExit("the limits missed an extra stack access")
+            print(f"{len(rows)} programs returned the reference result on {len(TARGETS)} targets. "
+                  f"{len(kept)} sets of size, stack and allocation limits passed.")
+            return
+        host = platform.machine()
+        arch = args.target or host
+        if arch not in TARGETS:
+            parser.error(f"unsupported host {host}, choose a --target")
+        rows, _ = inspect_all([arch], cases, configs, directory, limited)
+        times = builds = stages = None
+        if args.instructions:
+            builds, stages = host_instructions(pool, arch, cases, configs, directory)
+        else:
+            times = measure_times(arch, cases, configs, rows, args.samples, directory, arch == host)
+    facts = environment()
+    print("\n".join(f"{name}: {value}" for name, value in facts.items()))
+    if times:
+        print(f"Medians of {args.samples} fresh processes with [first–third quartile].")
+    print_stages(cases, times, stages)
+    print_programs(arch, cases, configs, rows, times, builds)
+    table("Allocator calls and requested bytes per module build", ["passes", *cases],
+          [[label, *(f"{rows[arch, case, label]['allocations']} / "
+                     f"{rows[arch, case, label]['allocated_bytes']:,}" for case in cases)]
+           for label in limited])
+    if args.json:
+        def named(values):
+            return {" ".join(key): value for key, value in (values or {}).items()}
+        args.json.write_text(json.dumps(dict(
+            environment=facts, target=arch, samples=args.samples, passes=configs, programs=named(rows),
+            times_ns=named(times), host_instructions=named(builds), stage_instructions=named(stages)),
+            indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()

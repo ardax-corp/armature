@@ -68,7 +68,7 @@ def allocation_calls(arch, case, rounds, path, code):
             raise ValueError(f"{arch} {case}: allocation probe failed: {run.stderr}")
         if path.read_bytes() != code:
             raise ValueError(f"{arch} {case}: allocation probe changed generated code")
-        return int(run.stderr.removeprefix("allocation calls "))
+        return int(run.stderr.splitlines()[0].removeprefix("allocation calls "))
 
     # Subtract fixed startup, graph construction, warmup and file IO.
     extra = max(10, rounds)
