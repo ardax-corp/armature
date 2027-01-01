@@ -18,22 +18,38 @@ use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
 use armature::targets::TargetSpec;
-use coil::startup::StaticPlan;
-use coil::startup::read_plan;
-use coil::startup::emit_startup;
-use coil::objects::finish_object;
-use coil::objects::debug_with_origins;
-use coil::objects::resolve_symbols;
-use coil::objects::resolve_body;
-use coil::sites::CallOrigins;
-use coil::sites::Trace;
+use coil::startup::{StaticPlan, read_plan, emit_startup};
+use typed::objects::finish_object;
+use typed::objects::debug_with_sites;
+use typed::objects::resolve_symbols;
+use typed::objects::resolve_body;
+use typed::sites::CallOrigins;
+use typed::sites::Trace;
 use collections::map::HashMap;
 use text::Searchable;
-use coil::optimize::prepare;
+use typed::optimize::prepare;
 use env::args;
-use io::file::read_bytes;
+use io::file::{read_bytes, read_text};
+use armature::targets::LineWriter;
 use io::sync::write_all;
 use io::stdout;
+
+// Generated implementations follow the original definitions. Reuse
+// their input locations, but emit rows with distinct object function IDs.
+fn debug_with_origins(
+    LineWriter module,
+    Vec<Vec<(string, int)>> orders,
+    string path,
+    Vec<int> sources,
+) -> Result<Vec<byte>, string> {
+    let source = match read_text(path) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot read archive source map";
+        },
+    };
+    return debug_with_sites(module, orders, source, sources, Vec::new());
+}
 
 fn width(string tag) -> Result<Width, string> {
     if tag == "i64" {

@@ -57,7 +57,7 @@ for arch in "${targets[@]}"; do
     for source in linux_jit linux_frames; do
         "$cc" -std=c11 "${flags[@]}" -c "runtime/$source.c" -o "$work/$source.o"
     done
-    "${compiler[@]}" -std=c++17 "${flags[@]}" -I"$work" -Iruntime -Iadapters "${defines[@]}" tests/jit_cleanup_image.cpp \
+    "${compiler[@]}" -std=c++17 "${flags[@]}" -I"$work" -Iruntime -Iinterface "${defines[@]}" tests/jit_cleanup_image.cpp \
         "$source_file" "$work/linux_jit.o" "$work/linux_frames.o" -o "$work/throw"
     "${run[@]}" "$work/throw" "${images[@]}"
     echo "$arch Linux $mode JIT cleanup and resume passed (${variants[*]})"

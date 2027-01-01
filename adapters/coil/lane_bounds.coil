@@ -2,7 +2,7 @@
 // operations are safe for the entire loop. The caller must guard the
 // logical index and each I64 invariant against this inclusive bound.
 use armature::ir::{Binary, Conversion, Extension, Node, Width};
-use coil::guard_proofs::safe_arithmetic;
+use typed::guard_proofs::safe_arithmetic;
 use num::{min, max};
 
 // A sum of four such inputs fits in 31 bits. Its square and small

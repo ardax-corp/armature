@@ -11,15 +11,15 @@ use armature::switches::lower_many;
 use armature::small_moves::expand_small_moves;
 use armature::copy::Access;
 use armature::copy::move_bytes;
-use coil::expand::inline_calls;
-use coil::handles::Handles;
-use coil::handles::BORROW;
-use coil::handles::OWNER;
-use coil::handles::PAIR_BASE;
-use coil::handle_cleanup::CleanupCalls;
+use armature::inlining::inline_recorded;
+use typed::handles::Handles;
+use typed::handles::BORROW;
+use typed::handles::OWNER;
+use typed::handles::PAIR_BASE;
+use typed::handle_cleanup::CleanupCalls;
 use armature::ir::call_inputs;
 use armature::elf::ReleaseValue;
-use coil::guards::{GuardKind, GuardSite, guarded_checks};
+use typed::guards::{GuardKind, GuardSite, guarded_checks};
 use armature::graph::TrapLog;
 use armature::graph::exit_inputs;
 use armature::graph::remap_exit;
@@ -30,16 +30,16 @@ use armature::ir::result_value;
 use armature::ir::call_result;
 use armature::passes::remap_node;
 use armature::CallLog;
-use coil::sites::Trace;
-use coil::sites::CallOrigins;
-use coil::objects::resolve_symbols;
-use coil::objects::resolve_body;
+use typed::sites::Trace;
+use typed::sites::CallOrigins;
+use typed::objects::resolve_symbols;
+use typed::objects::resolve_body;
 use armature::parallel::define_all;
 use armature::parallel::define_scalar;
 use armature::compiled::Body;
 use armature::cache::Cache;
 use armature::cache_store::Store;
-use coil::objects::debug_with_sites;
+use typed::objects::debug_with_sites;
 use collections::map::HashMap;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -82,11 +82,11 @@ use armature::targets::Session;
 use armature::image::Module as Image;
 use armature::image::Plan;
 use armature::dwarf::Line;
-use coil::objects::resolve_rows;
+use typed::objects::resolve_rows;
 use armature::targets::PlatformAbi;
 use armature::wide::has_wide;
-use coil::objects::finish_object;
-use coil::optimize::prepare_with_slots;
+use typed::objects::finish_object;
+use typed::optimize::prepare_with_slots;
 use collections::set::HashSet;
 use text::Searchable;
 
@@ -224,7 +224,8 @@ fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string>
             },
         };
     }
-    return match inline_calls(g, MOVE_SYMBOL, move_bytes(mode)) {
+    // Unwind cleanup can still refer to values that are unused here.
+    return match inline_recorded(g, MOVE_SYMBOL, move_bytes(mode), None) {
         Ok(expanded) => Ok(expanded),
         Err(_) => Err("cannot inline typed byte move"),
     };

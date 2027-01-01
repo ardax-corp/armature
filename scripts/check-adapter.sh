@@ -14,7 +14,7 @@ for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$flags" >> "target/coil-$engine.txt"
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$picks" >> "target/coil-$engine.txt"
 done
-coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
+coil package --release --fold-calls off --allow-read --root src --root interface --root adapters --root "$stdlib" \
     adapters/import.coil -o target/test-import
 coil package --release --fold-calls off --root "$stdlib" "$fixture" -o target/coil-reference
 functions=(choose series unpack split_words divide modulo left_shift product power sum difference negate right_shift)
@@ -123,11 +123,11 @@ target/math-test
 # Exercise the public wrapper and its optional runtime dependency too.
 scripts/coil-object.sh "$fixture" divide x86_64 target/divide-handler.o report
 readelf -r target/divide-handler.o | grep ' report '
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${objects[@]}" -o target/adapter
-target/adapter > target/armature.txt
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${objects[@]}" -o target/check-import
+target/check-import > target/armature.txt
 diff -u target/coil-native.txt target/armature.txt
 diff -u target/coil-wasm.txt target/armature.txt
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${optimized[@]}" -o target/optimized/adapter
-target/optimized/adapter > target/optimized/armature.txt
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${optimized[@]}" -o target/optimized/check-import
+target/optimized/check-import > target/optimized/armature.txt
 diff -u target/armature.txt target/optimized/armature.txt
 echo "Coil native, Coil wasm and Armature agree on $(wc -l < target/armature.txt) results"

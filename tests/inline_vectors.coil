@@ -29,7 +29,7 @@ use armature::vector::Shape;
 use armature::vector::Step;
 use armature::vector::scalarize;
 use armature::vector_lower::expand_graph;
-use tests::assert;
+use tests::{assert, matches};
 
 // The first kernel needs more than the shared scratch pair. Keeping a
 // floating argument live forces just that kernel to expand on SSE2/NEON.
@@ -252,5 +252,43 @@ test("a vector watch requires the correct lane shape and a surviving boundary") 
         let stop = new Stop(0, at, [new Watch(value, "lanes", Scalar::Vector(Lane::I32))]);
         let input = watched(g, positions(b), [stop])?;
         assert!(compile_unwind(Native::SystemV64, input).is_err());
+    }
+}
+
+test("a vector parameter and call result can be watched in either bank") {
+    let v = Width::F32x4;
+    let b = Block::new([Width::I64, v, Width::F64]);
+    let store = b.push(Node::Store(0, 1));
+    let moved = b.push(Node::Direct("rotate", [1, 2], v));
+    let last = b.push(Node::Store(0, moved));
+    b.exit = Exit::Return(1);
+    let kind = Scalar::Vector(Lane::F32);
+    let stops: Vec<Stop> = [
+        new Stop(0, store, [new Watch(1, "input", kind)]),
+        new Stop(0, last, [new Watch(1, "input", kind), new Watch(moved, "moved", kind)]),
+    ];
+    let g = new Graph([b], v);
+    let input = watched(g, positions(b), stops)?;
+    for (arch, cpu) in [
+        ("x86_64", Native::SystemV64),
+        ("aarch64", Native::Aapcs64),
+        ("riscv64", Native::Lp64d),
+    ] {
+        let out = compile(TargetSpec::parse(arch)?, input)?;
+        let scopes = out.scopes(0);
+        assert!(scopes.len() == 2 && scopes[1].variables.len() == 2);
+        assert!(scopes[1].variables[0].location != scopes[1].variables[1].location);
+        for scope in scopes {
+            for item in scope.variables {
+                assert!(matches!(Location::Words(_), item.location));
+            }
+        }
+        // Framed code with watches still matches a plain framed body's calls.
+        let framed = compile_unwind(cpu, input)?;
+        let m = Module::unwind(cpu);
+        let id = m.define_framed("entry", framed.body)?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 1);
+        assert!(m.finish_debug_locals(framed.rows(id), framed.scopes(id)).is_ok());
     }
 }

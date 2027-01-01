@@ -2,7 +2,7 @@
 use compiler::native_mir::{MirFunc, MirInst, MirTy, ValueId};
 use crate::typed::{CONST, STORE, ZEXT};
 
-// adapters/typed.h
+// interface/typed.h
 const I32: i64 = 2;
 const I64: i64 = 3;
 const OR: i64 = 26;

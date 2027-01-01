@@ -78,8 +78,8 @@ private test data and have no compatibility guarantee.
   to remove a move in the new sequence.
 
 The current generator uses integer parameters, a single shared memory word,
-and a fixed callback signature. Keep the dedicated narrow-memory, ABI and
-Coil adapter tests in `scripts/test.sh --cross` as additional coverage.
+and a fixed callback signature. Keep the dedicated narrow-memory and ABI
+tests in `scripts/test.sh --cross` as additional coverage.
 
 ## Mixed types, traps and rounding
 

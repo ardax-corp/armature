@@ -28,6 +28,17 @@ for arch in x86_64 aarch64 riscv64+a x86_64-macos aarch64-macos x86_64-windows; 
     fi
     scripts/run-linux-fixture.sh "${arch%+a}" "$work/run" "${flags[@]}" tests/atomic_exchange.c "$obj"
     scripts/run-linux-fixture.sh "${arch%+a}" "$work/run" "${flags[@]}" tests/atomic_bits.c "$bits"
+    # The guest needs a C library and threads for real contention.
+    "$work/emit" "$arch" all >"$work/$arch-all.o"
+    compiler=(cc)
+    run=()
+    if [[ $arch != x86_64 ]]; then
+        compiler=("${arch%+a}-linux-gnu-gcc" -static)
+        run=("qemu-${arch%+a}")
+    fi
+    "${compiler[@]}" -std=c11 -D_GNU_SOURCE -O2 -Wall -Wextra -Werror -pthread \
+        tests/atomic_contention.c "$work/$arch-all.o" -o "$work/contention"
+    "${run[@]}" "$work/contention"
     echo "$arch exchange and bitwise atomics passed"
 done
 if [[ ${1:-} == --cross ]]; then

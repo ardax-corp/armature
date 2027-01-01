@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d target/typed-varargs.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 for group in varargs managed_varargs; do
-    cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters "tests/typed_$group.c" \
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface "tests/typed_$group.c" \
         -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/$group"
 done
 

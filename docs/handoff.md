@@ -33,6 +33,8 @@ through ordinary imports. Handle cleanup on exceptions is
 [opt-in](#handle-cleanup-on-unwind-122).
 Hosts can supply
 [source locations](#source-locations) for entries, calls and traps.
+The interface is its own package. It needs `src/`, `interface/` and the
+standard library, and no language adapter.
 For Coil source or archives, the [direct scalar producer](coil.md#send-coil-scalars-directly-to-the-typed-interface)
 also supports [managed vector reads](coil.md#read-managed-elements-directly). The [format 35 bridge](coil.md#compile-in-process-on-linux)
 covers additional operations. Coil's default compiler
@@ -69,7 +71,7 @@ matching Coil compiler and standard library. Keep assertions enabled.
 
 ```sh
 scripts/build-library.sh
-cc -std=c11 -O2 -Itarget -Iadapters benchmarks/typed_jobs.c -Ltarget -larmature \
+cc -std=c11 -O2 -Itarget -Iinterface benchmarks/typed_jobs.c -Ltarget -larmature \
     -Wl,-rpath,'$ORIGIN' -o target/typed-jobs
 target/typed-jobs
 ```
@@ -153,14 +155,14 @@ entries. Measure with your own edits and graph sizes.
 
 ### Coil hosts
 
-Use `coil::handoff::TypedCache::new(store)` with a
+Use `typed::handoff::TypedCache::new(store)` with a
 [caller-owned store](cache.md). For example, supply
 `armature::cache_memory::Memory::new(8388608).store()` for in-process
 reuse or `armature::cache_files::files(directory)` for a **trusted**
 private directory with read and write permissions.
 
-Pass the resulting cache first to `coil::handoff::compile_typed_cached`
-or `coil::handoff::compile_typed_image_cached`, then use the ordinary
+Pass the resulting cache first to `typed::handoff::compile_typed_cached`
+or `typed::handoff::compile_typed_image_cached`, then use the ordinary
 arguments in their original order. Observe `cache.hits`, `cache.misses`
 and `cache.write_failures`. An object writer and an image builder
 can share entries for the same ABI. The [JIT fixture](../testing/jit_runtime.coil)
@@ -174,9 +176,9 @@ A later input or finalization error may leave valid earlier entries cached.
 
 ## Compile a typed image
 
-A Coil host can send the same [typed words](../adapters/typed.h) to
-`coil::handoff::compile_typed_image` and load the result in memory.
-Use the `src`, `adapters` and standard library roots. The
+A Coil host can send the same [typed words](../interface/typed.h) to
+`typed::handoff::compile_typed_image` and load the result in memory.
+Use the `src`, `interface` and standard library roots. The
 [managed host](../testing/jit_runtime.coil) and its
 [build script](../scripts/check-jit-runtime.sh) show the complete setup.
 
@@ -280,7 +282,7 @@ to the typed signatures.
   permissions before calling a function. Keep the region mapped while
   any code or pointer into it remains in use.
 
-Coil hosts can call `coil::handoff::compile_typed_text` with the same
+Coil hosts can call `typed::handoff::compile_typed_text` with the same
 arguments. On success the result contains the code bytes and the vector
 of entry offsets in definition order. Both vectors belong to the caller.
 
@@ -291,7 +293,7 @@ for a stack bound on each entry into a [closed code region](#copy-position-indep
 The layout, copy and execution rules above apply. Select plain code (0) or
 optimization (1) and add `ARM_ALLOW_MEMORY` for trusted memory operations.
 This path accepts Linux targets and compiles definitions serially without
-unwind tables. Coil callers can use `coil::handoff::compile_typed_group`
+unwind tables. Coil callers can use `typed::handoff::compile_typed_group`
 to receive code, entry offsets and stack bounds in definition order.
 
 All calls must be direct and stay inside the group. Imports, address
@@ -315,7 +317,7 @@ to the same callee contribute once to the peak. The compiler inserts no
 runtime stack check. The host must ensure sufficient space at every entry.
 
 For a complete Linux example, run these commands from the repository root
-after [setting up the toolkit](coil.md#compile-in-process-on-linux).
+after [setting up the toolkit](../README.md#run-locally).
 
 ```sh
 scripts/build-library.sh
@@ -371,7 +373,7 @@ See [the C fixture](../tests/typed_text.c) for a full example.
 
 ## Build a host
 
-On x86-64 Linux, follow the [toolkit setup](coil.md#compile-in-process-on-linux)
+On x86-64 Linux, follow the [toolkit setup](../README.md#run-locally)
 and run `scripts/build-library.sh`. Save this example as `target/sub.c`.
 It produces a target object defining `float difference(float, float)`.
 
@@ -412,13 +414,13 @@ int main(void) {
 ```
 
 ```sh
-cc -std=c11 -Itarget -Iadapters target/sub.c -Ltarget -larmature \
+cc -std=c11 -Itarget -Iinterface target/sub.c -Ltarget -larmature \
     -Wl,-rpath,'$ORIGIN' -o target/sub
 target/sub >target/sub.o
 readelf -hWs target/sub.o
 ```
 
-The first argument selects the [target and ABI](coil.md#cross-compile-a-coil-object).
+The first argument selects the [target and ABI](#compile-a-typed-image).
 The second is a comma-separated UTF-8 string of distinct nonempty symbols
 in definition order followed by any imports and then any [table names](#read-only-word-tables-134).
 Supply a readable, aligned array of host `int64_t`
@@ -429,16 +431,34 @@ host interface. It uses host byte order even during cross-compilation.
 
 Flag bit 0 requests the optional optimization pipeline. Bit 1 requests
 unwind tables. Bit 2 permits the [memory extension](#scalar-memory-16).
-All other bits are reserved. The [C handle and diagnostic
-rules](coil.md#call-the-library-from-c) also apply here. On a malformed
+All other bits are reserved. See [handles and errors](#handles-and-errors)
+for result ownership. On a malformed
 group the result contains a diagnostic and no partial object.
 The word position counts the words consumed when the error was detected.
 Control-flow checks run after reading all blocks, so use the reported
 source block and destination argument to locate a failing edge.
 
+### Handles and errors
+
+`scripts/build-library.sh` produces `target/libarmature.so` and the
+generated `target/armature.h`. String arguments are NUL-terminated UTF-8.
+Every entry point in this guide follows these rules.
+
+- A zero handle indicates an embedding failure. Inspect `coil_last_error()`
+  and `coil_runtime_panicked(rt)`. Stop using a panicked runtime.
+- An ordinary compilation error returns a live handle with size zero
+  and a diagnostic. Copy the diagnostic before the next string result
+  on the thread. Ordinary errors leave the runtime usable.
+- A successful result has positive size. Copying returns that size or
+  zero for a null or short buffer. A failed copy writes nothing and
+  can be retried. The destination must be writable for at least the
+  requested object size.
+- Release every nonzero handle exactly once, including error results.
+  Multiple handles can coexist. Each keeps its own result alive.
+
 ## Encode a group
 
-All tags are defined in [typed.h](../adapters/typed.h). Every integer,
+All tags are defined in [typed.h](../interface/typed.h). Every integer,
 count, tag and value ID occupies one word. Concatenate these records
 without padding. The base format below describes groups without imports.
 
@@ -1276,7 +1296,8 @@ Live owners require [cleanup on failed checks](#cleanup-on-failed-checks-125).
 
 Emit the checked operation even when your producer knows an input is
 small. The adapter uses [local integer ranges](design.md#local-integer-ranges)
-before splitting blocks, including with flags 0. For example, given
+before splitting blocks, including with flags 0. They follow chains of
+checked and ordinary arithmetic within a block. For example, given
 I64 parameter 0, these instructions return its low byte. The index is
 always in range, so no trap or failure call is generated.
 
@@ -2031,35 +2052,6 @@ A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume
 to the system unwinder. This feature alone does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).
-
-## Catch a Coil panic in a native host
-
-A Coil export can return zero both on success and after catching a panic.
-Include the program’s generated C header before
-[`coil_panic.hpp`](../adapters/coil_panic.hpp) in a Linux C++17 host.
-For example, bind the address below to a JIT import or call it inside an
-`extern "C"` wrapper with the symbol your object imports.
-
-```cpp
-auto checked_read = armature::coil::checked<panic_read>;
-```
-
-1. Use `ARM_CLEANUP_HEADER` and flags 2 or 3. Prepend a plain `ARM_I64`
-   runtime pointer to the original import arguments. Pass the live runtime
-   already attached to this thread. The wrapper does no attachment.
-2. Supply a nonthrowing release hook that can release handles while a panic
-   is pending. The wrapper checks `coil_runtime_panicked` before and after
-   the export, including void calls. A pending panic prevents another call.
-3. Catch `armature::coil::runtime_panic` around the generated entry point
-   in native code, before returning to Coil. Inspect the runtime through
-   `error.runtime`. Only call `coil_runtime_clear_panic(error.runtime)` once
-   cleanup is complete and you intend to resume. Writes are not rolled back.
-   Handle nonpanic ABI errors separately. A null runtime throws
-   `std::invalid_argument`.
-
-See the [shared host](../tests/jit_panic.cpp) and [Coil exports](../testing/panic_values.coil).
-Run `scripts/check-jit-panic.sh` for JIT bindings or build the shared library
-with `scripts/build-library.sh` and run `scripts/check-aot-panic.sh` for objects.
 
 ## Managed pair results (1.23)
 

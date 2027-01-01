@@ -1,4 +1,4 @@
-// Invoke the same cross-compiled Coil callers on Linux, macOS and Windows.
+// Invoke the same cross-compiled callers on Linux, macOS and Windows.
 #include <atomic>
 #include <cassert>
 #include <cstdint>

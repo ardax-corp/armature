@@ -1,4 +1,7 @@
 use leaf_cases::{mixed, optimize};
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::ir::Extension;
 use armature::ssa::scheduled_graph;
 use armature::ssa::number_graph;
 use armature::ssa::analyze;
@@ -27,7 +30,6 @@ use armature::x64::SystemV;
 use armature::a64::Aapcs;
 use armature::x64::emit_nodes as x64_nodes;
 use armature::a64::emit_nodes as a64_nodes;
-use coil::mir::import_mir;
 use conv::parse_int;
 use clock::mono_nanos;
 use env::args;
@@ -36,8 +38,7 @@ use io::file::write_bytes;
 use io::sync::println;
 use text::{Searchable, Text};
 
-// Fixed wrapping graph for comparisons with the original imported series.
-// The separate checked case follows the current Coil adapter.
+// acc = acc * 3 + i for i below the second parameter, with wrapping arithmetic.
 fn series() -> Graph {
     let w = Width::I64;
     let entry = Block::new([w, w]);
@@ -58,6 +59,44 @@ fn series() -> Graph {
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
     return new Graph([entry, head, body, done], w);
+}
+
+// The same loop with an overflow check after each operation. Every check
+// shares one cold block, which receives the site of the failed operation.
+fn checked_series() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let three = entry.push(Node::Const(w, 3));
+    let one = entry.push(Node::Const(w, 1));
+    entry.exit = Exit::Jump(new Edge(1, [zero, 0, 1, three, one]));
+
+    let head = Block::new([w, w, w, w, w]);
+    let more = head.push(Node::Apply(Binary::LtS, 0, 2));
+    head.exit = Exit::Branch(more, new Edge(2, [2, 3, 4, 0, 1]), new Edge(3, [1]));
+
+    // Limit, three, one, index, accumulator.
+    let types: Vec<Width> = [w, w, w, w, w];
+    let product = Block::new(types);
+    guarded(product, Arithmetic::Mul, 4, 1, 8, 5, [0, 1, 2, 3, 5]);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let failed = Block::new([w]);
+    let reason = failed.push(Node::Const(w, 1));
+    failed.exit = Exit::Trap(reason, 0);
+    let sum = Block::new(types);
+    guarded(sum, Arithmetic::Add, 4, 3, 10, 6, [0, 1, 2, 3, 5]);
+    let step = Block::new(types);
+    guarded(step, Arithmetic::Add, 3, 2, 12, 7, [0, 1, 2, 4, 5]);
+    let back = Block::new(types);
+    back.exit = Exit::Jump(new Edge(1, [4, 3, 0, 1, 2]));
+    return new Graph([entry, head, product, done, failed, sum, step, back], w);
+}
+
+fn guarded(Block b, Arithmetic kind, int x, int y, int site, int next, Vec<int> live) {
+    let (_, failed) = checked_arithmetic(b, Width::I64, Extension::Signed, kind, x, y);
+    let id = b.push(Node::Const(Width::I64, site));
+    b.exit = Exit::Branch(failed, new Edge(4, [id]), new Edge(next, live));
 }
 
 fn diamonds() -> Graph {
@@ -381,8 +420,8 @@ fn probe(Native t, Graph g, int rounds) -> Result<Vec<byte>, Error> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 6 && (argv.len() != 7 || argv[6] != "--allocations") {
-        raise "expected ARCH CASE ROUNDS MIR_FILE OUTPUT";
+    if argv.len() != 5 && (argv.len() != 6 || argv[5] != "--allocations") {
+        raise "expected ARCH CASE ROUNDS OUTPUT";
     }
     let t = linux_target(argv[1])?;
     let rounds = parse_int(argv[3])?;
@@ -429,20 +468,20 @@ fn main() {
     } else if argv[2] == "series" {
         series()
     } else if argv[2] == "checked" {
-        import_mir(read_text(argv[4]).unwrap_or(""), "series")?
+        checked_series()
     } else {
         raise "unknown case";
     };
     // The allocation probe subtracts a one-round process with the same
     // input and output. Keep all other phases out of its measured loop.
-    if argv.len() == 7 {
+    if argv.len() == 6 {
         let expected = match probe(t, g, rounds) {
             Ok(bytes) => bytes,
             Err(_) => {
                 raise "allocation probe compilation or replay failed";
             },
         };
-        if write_bytes(argv[5], expected).is_err() {
+        if write_bytes(argv[4], expected).is_err() {
             raise "cannot save machine code";
         }
         return;
@@ -458,7 +497,7 @@ fn main() {
             let _ = println(line);
         }
     }
-    if write_bytes(argv[5], bytes).is_err() || write_bytes(argv[5] + ".ordered", ordered).is_err() {
+    if write_bytes(argv[4], bytes).is_err() || write_bytes(argv[4] + ".ordered", ordered).is_err() {
         raise "cannot save machine code";
     }
 }

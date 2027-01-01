@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# After build-library.sh. Link plain machine-code bytes with an independent C caller.
+# After build-adapter-library.sh. Link plain machine-code bytes with an independent C caller.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/leaf-abi.XXXXXXXX)
@@ -11,11 +11,8 @@ case ${1:-} in
     *) echo "usage: $0 [--cross]" >&2; exit 2 ;;
 esac
 export PATH="$PWD/.tools:$PATH"
-export LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}"
-export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_text.c \
-    -Ltarget -larmature -o "$work/text"
-"$work/text"
+export LIBRARY_PATH="$PWD/target/adapter${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 scripts/prepare-archive.sh
 cargo build --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
     --features leaves --example leaf-abi

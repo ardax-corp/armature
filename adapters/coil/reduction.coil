@@ -12,7 +12,7 @@ use armature::ir::Node;
 use armature::ir::Narrow;
 use armature::ir::Extension;
 use armature::ir::Width;
-use coil::guards::guard;
+use typed::guards::guard;
 use armature::vector::{Kernel, Shape, Step};
 
 // Internal expansion slots. Format 35 uses the same opcodes for

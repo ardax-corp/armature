@@ -1,6 +1,6 @@
 // Expand ipow before localization. Only required multiplications execute,
 // so the ordinary overflow guards can check both products at the MIR site.
-use coil::power_loop::power_loop;
+use typed::power_loop::power_loop;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -8,7 +8,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::passes::remap_node;
-use coil::guards::{finish, failure, OWNER_SNAPSHOT};
+use typed::guards::{finish, failure, OWNER_SNAPSHOT};
 
 class Powers {
     pub blocks: Vec<Block>,

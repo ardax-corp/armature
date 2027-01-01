@@ -47,7 +47,7 @@ int main(int argc, char **argv) {
     rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, ""),
              "no recorded source lines");
     rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, "bad"),
-             "invalid archive source map");
+             "invalid source map");
     rejected(armature_compile_debug_v1("x86_64", names, data, size, "", 3, "9\t-1\t1\t1\tfake.coil\n"),
              "invalid source map body");
     // Warm up all four flag combinations. The only live handle at

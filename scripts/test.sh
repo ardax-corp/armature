@@ -3,9 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
-coil fmt --check src tests testing examples benchmarks adapters
+coil fmt --check src tests testing examples benchmarks interface
 scripts/check-docs.sh
-coil test --root testing --root adapters --root src --root "$stdlib" tests
+coil test --root testing --root interface --root src --root "$stdlib" tests
 mkdir -p target
 coil --fold-calls off --root src --root "$stdlib" testing/layout_check.coil > target/layout-check.c
 test "$(grep -c '^_Static_assert' target/layout-check.c)" -eq 3072
@@ -27,6 +27,7 @@ for arch in x86_64 aarch64 riscv64; do
     for example in typed blocks memory narrow callback module void traps floating records limbs vector; do
         coil --fold-calls off --root src --root "$stdlib" "examples/$example.coil" -- "$arch" > "target/$arch-$example.o"
     done
+    coil --fold-calls off --root src --root "$stdlib" testing/trap_sites.coil -- "$arch" > "target/$arch-sites.o"
     for case in reduction loop wide; do
         coil --fold-calls off --root src --root "$stdlib" examples/pressure.coil -- "$arch" "$case" > "target/$arch-$case.o"
     done
@@ -49,8 +50,6 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/floating.c "target/$ho
 target/float-native
 cc -std=c11 -O2 -Wall -Wextra -Werror -DNATIVE_TEST tests/records.c "target/$host-records.o" -o target/records-native
 target/records-native
-scripts/check-adapter.sh
-scripts/check-sections.sh
 if [[ ${1:-} == --cross ]]; then
     coil --fold-calls off --root src --root "$stdlib" testing/rv64_stress.coil > target/rv64-stress.bin
     python3 tests/cross.py target

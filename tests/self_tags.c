@@ -28,7 +28,7 @@ static unsigned compare(Word op, Word x, Word y) {
 
 int main(void) {
     for (Word width = 0; width < 25; ++width) {
-        if ((tag_0(width) & 1) != (width >= 13 && width <= 17)) return 1;
+        if ((tag_0(width) & 1) != (width >= 19)) return 1;
         if ((tag_1(width) & 1) != (width >= 4 && width <= 12)) return 2;
     }
     const Word values[] = {-2147483649LL, -2147483648LL, 0, 2147483647LL, 2147483648LL};

@@ -1,6 +1,6 @@
 use arith::INT_MAX;
 use armature::ir::Width;
-use coil::guard_proofs::product_fits;
+use typed::guard_proofs::product_fits;
 
 /// Do all powers of bases in [lo, hi] with exponents in [0, max_exponent]
 /// fit the signed result width, including every intermediate product?

@@ -3,10 +3,8 @@ use coil::transfers::PairEntries;
 // Check owning functions before SSA localization. Each managed argument
 // transfers a separate owner, even when two arguments hold the same word.
 use armature::ir::{Binary, Conversion, Node, Width, fixed_inputs};
-use coil::guards::OWNER_SNAPSHOT;
-use coil::guards::reason_for;
-use coil::mir::Source;
-use coil::mir::position;
+use typed::guards::{OWNER_SNAPSHOT, width_reason};
+use coil::mir::{Source, position};
 use collections::map::HashMap;
 use collections::set::HashSet;
 use text::Searchable;
@@ -552,7 +550,7 @@ fn verify_elements(
             }
             // Even the loop increment can carry an overflow guard.
             if let Node::Apply(op, _, _) = block.nodes[j] {
-                if reason_for(op, None) >= 0 {
+                if width_reason(op, None, Width::I64) >= 0 {
                     let snapshot: Vec<int> = Vec::with_capacity(homes);
                     for id in live {
                         snapshot.push(id);
