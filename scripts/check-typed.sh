@@ -11,6 +11,7 @@ scripts/check-typed-cache.sh
 scripts/check-typed-varargs.sh "$@"
 scripts/check-typed-status.sh "$@"
 scripts/check-typed-projection.sh "$@"
+scripts/check-typed-vararg-unwind.sh "$@"
 scripts/check-typed-unwind.sh "$@"
 scripts/check-guard-cleanup.sh "$@"
 scripts/check-pair-guard.sh "$@"

@@ -1,9 +1,10 @@
 # Typed input from C
 
-Use this experimental version 1.30 profile to compile a group of
+Use this experimental version 1.31 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
-[variadic C calls](#variadic-c-calls-127), branches,
+[variadic C calls](#variadic-c-calls-127),
+[variadic calls with live owners](#variadic-calls-with-live-owners-131), branches,
 [scalar selection](#scalar-selection-126),
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
@@ -228,7 +229,8 @@ native bridge must catch the exception before returning to Coil. See the
 [typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
 and after transferring an owner to a nested call. The nested function
-inspects a view returned by a generated helper. If inspection throws,
+inspects a view returned by a generated helper and passes the resulting
+integer to a variadic function. If either call throws,
 the unwinder releases the child and then its parent exactly once each.
 The view has no destructor. Add `--cross` on x86-64
 Linux to execute the same program under QEMU on AArch64, baseline RV64
@@ -709,8 +711,8 @@ Use `ARM_PROMOTE` for unnamed F32 and `ARM_BOOL_I32` for unnamed Bool.
 Extend narrow integers to I32 with the appropriate signedness. Only I32,
 I64 and F64 are accepted in the tail. Fixed parameters and results also
 accept Bool and F32. Void results follow the ordinary call rule. There is
-no aggregate, vector, I128 or `va_arg` support in this record. Groups
-requiring `ARM_FEATURE_HANDLES` cannot use the variadic extension.
+no aggregate, vector, I128 or `va_arg` support in this record. To keep handles live during a call, use
+[version 1.31](#variadic-calls-with-live-owners-131).
 
 The [target C ABI](calls.md#variadic-c-calls) determines placement.
 Linux and macOS x86-64 set AL to the vector register count. Windows x64
@@ -719,6 +721,46 @@ Linux AArch64 uses normal scalar placement. Apple Silicon puts the tail
 in eight-byte stack slots. Linux RV64 LP64D passes unnamed doubles through
 integer registers or stack slots. The producer remains responsible for
 the linked declaration, format string and pointer validity.
+
+## Variadic calls with live owners (1.31)
+
+Use `ARM_MANAGED_VARIADIC_HEADER(definitions, imports)` to combine
+`ARM_FEATURE_HANDLES` and `ARM_FEATURE_VARIADIC` in a group. Custom
+headers require minor 31 or later and the scalar and FFI bits.
+There are no extra header words. Older readers reject this combination.
+
+Read the scalar you want through an ordinary borrowing hook first.
+For example, `log_size` takes an owned object and an I32 tag. It calls
+`size_of_object` to obtain an I64, calls `log_number(int tag, ...)` with
+that I64, releases the object and returns the logger's I32 result.
+
+```c
+const char *symbols = "log_size,size_of_object,log_number,drop_object";
+int64_t words[] = {
+    ARM_MANAGED_VARIADIC_HEADER(1, 3),
+    ARM_I32, 2, ARM_OWNER, ARM_I32,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_I32, 1, ARM_I32,
+    ARM_VOID, 1, ARM_OWNER,
+    1, 3,
+    ARM_CALL, 1, 1, 0,
+    ARM_VARIADIC, -1, 2, 2, 1, 2,
+    ARM_CALL, 3, 1, 0,
+    ARM_RETURN, 3
+};
+```
+
+A variadic call never acquires, borrows or consumes a handle. Its
+function pointer, fixed arguments, unnamed arguments and result must
+follow the [scalar variadic rules](#variadic-c-calls-127). An opaque
+handle is invalid in all these positions even when its representation
+fits in an I64. Use `ARM_CALL` or `ARM_INDIRECT` for a handle transfer.
+
+For throwing hooks on Linux, add [unwind cleanup](#handle-cleanup-on-unwind-122)
+and enable unwind tables. Both named and indirect variadic calls release
+live owners on exceptional exit. The [throwing example](../tests/typed_vararg_unwind.c)
+shows the extended header. Run `scripts/check-typed-varargs.sh --cross`
+and `scripts/check-typed-vararg-unwind.sh --cross` after building the library.
 
 ## Two-field results (1.3)
 

@@ -43,7 +43,46 @@ static void reject(int64_t *words, int64_t n, const char *expected) {
     assert(coil_handle_release(h));
 }
 
+struct mutation { int index; int64_t value; const char *message; };
+
+static void reject_mutations(int64_t *words, int64_t n, const struct mutation *cases, int64_t count) {
+    for (int64_t i = 0; i < count; ++i) {
+        int index = cases[i].index;
+        int64_t original = words[index];
+        words[index] = cases[i].value;
+        reject(words, n, cases[i].message);
+        words[index] = original;
+    }
+}
+
+static void invalid_managed(void) {
+    // All operands lower to I64. Width checks alone cannot distinguish a
+    // borrowed handle from the pointer or either scalar argument.
+    int64_t words[] = {
+        ARM_MANAGED_VARIADIC_HEADER(1, 1),
+        ARM_I64, 2, ARM_I64, ARM_BORROW,
+        ARM_I64, 1, ARM_I64,
+        1, 1, ARM_VARIADIC, -1, 1, 2, 0, 0, ARM_RETURN, 2,
+    };
+    assert(words[16] == ARM_VARIADIC && words[10] == ARM_BORROW);
+    const struct mutation cases[] = {
+        {2, 30, "ARM_FEATURE_HANDLES"},
+        {17, 1, "variadic"},          // indirect target
+        {20, 1, "variadic"},          // fixed operand
+        {21, 1, "variadic"},          // unnamed operand
+        {13, ARM_BORROW, "variadic"}, // declared fixed parameter
+        {11, ARM_OWNER, "variadic"},  // declared result
+        {10, ARM_OWNER, "unreleased owner"},
+    };
+    reject_mutations(words, COUNT(words), cases, COUNT(cases));
+    // A matching role on both sides must not bypass the scalar-only rule.
+    words[13] = ARM_BORROW;
+    words[20] = 1;
+    reject(words, COUNT(words), "variadic");
+}
+
 static void invalid(void) {
+    invalid_managed();
     int64_t sample[] = {
         ARM_VARIADIC_HEADER(1, 1),
         ARM_I64, 4, ARM_I64, ARM_I32, ARM_BOOL, ARM_F32,
@@ -51,7 +90,7 @@ static void invalid(void) {
         1, 1, ARM_VARIADIC, -1, 1, 2, 1, 0, ARM_RETURN, 4,
     };
     assert(sample[18] == ARM_VARIADIC);
-    const struct { int index; int64_t value; const char *message; } cases[] = {
+    const struct mutation cases[] = {
         {2, 26, "typed version 1.27"},
         {3, sample[3] & ~ARM_FEATURE_FFI, "typed version 1.27"},
         {3, sample[3] & ~ARM_FEATURE_VARIADIC, "ARM_FEATURE_VARIADIC"},
@@ -64,13 +103,7 @@ static void invalid(void) {
         {23, 4, "variadic argument"}, {23, -1, "variadic argument"},
         {23, 2, "promote variadic"}, {23, 3, "promote variadic"},
     };
-    for (int64_t i = 0; i < COUNT(cases); ++i) {
-        int index = cases[i].index;
-        int64_t original = sample[index];
-        sample[index] = cases[i].value;
-        reject(sample, COUNT(sample), cases[i].message);
-        sample[index] = original;
-    }
+    reject_mutations(sample, COUNT(sample), cases, COUNT(cases));
     reject(sample, 21, "truncated");
     reject(sample, 23, "invalid count");
     sample[3] |= ARM_FEATURE_I128;

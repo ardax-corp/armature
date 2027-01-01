@@ -204,6 +204,11 @@ enum arm_shape {
     0x41524d54, 1, 30, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                        ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS), 0, (defs), (imports)
 
+/* v1.31: scalar variadic calls in groups with handle ownership checks. */
+#define ARM_MANAGED_VARIADIC_HEADER(defs, imports) \
+    0x41524d54, 1, 31, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_VARIADIC), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

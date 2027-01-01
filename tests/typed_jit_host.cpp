@@ -1,6 +1,7 @@
 #include "typed.h"
 #include <cassert>
 #include <cstdint>
+#include <cstdarg>
 #include <cstring>
 #include <exception>
 #include <initializer_list>
@@ -14,15 +15,16 @@ using Word = std::int64_t;
 // Outer owns the parent throughout. It lends it to make_child, then
 // transfers the new child unconditionally to the generated inner function.
 static constexpr Word program[] = {
-    0x41524d54, 1, 30, ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES |
+    0x41524d54, 1, 31, ARM_FEATURE_VARIADIC | ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES |
         ARM_FEATURE_CLEANUP | ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS,
-    0, 3, 3, 5,
+    0, 3, 4, 5,
     ARM_I64, 2, ARM_OWNER, ARM_I64,    // outer
     ARM_I64, 2, ARM_OWNER, ARM_I64,    // inner
     ARM_BORROW, 1, ARM_BORROW,         // view
     ARM_OWNER, 2, ARM_BORROW, ARM_I64, // make_child
     ARM_I64, 2, ARM_BORROW, ARM_I64,   // inspect
     ARM_VOID, 1, ARM_OWNER,            // release
+    ARM_I64, 1, ARM_I64,              // combine(input, ...)
     1, 5,
     ARM_CONST, ARM_I64, 0, ARM_ADD, 1, 2, // removable without affecting the source keys
     ARM_CALL, 3, 2, 0, 3,
@@ -30,22 +32,24 @@ static constexpr Word program[] = {
     ARM_CALL, 5, 1, 0,
     ARM_RETURN, 5,
     // The view is borrowed, even on throw. Only inner owns the child.
-    1, 3,
+    1, 4,
     ARM_CALL, 2, 1, 0,
     ARM_CALL, 4, 2, 2, 1,
+    ARM_VARIADIC, -1, 6, 2, 1, 3,
     ARM_CALL, 5, 1, 0,
-    ARM_RETURN, 3,
+    ARM_RETURN, 4,
     1, 0, ARM_RETURN, 0,
 };
-static_assert(program[38] == ARM_CALL && program[43] == ARM_CALL && program[48] == ARM_CALL);
-static_assert(program[56] == ARM_CALL && program[60] == ARM_CALL && program[65] == ARM_CALL && program[51] == 0);
+static_assert(program[41] == ARM_CALL && program[46] == ARM_CALL && program[51] == ARM_CALL);
+static_assert(program[59] == ARM_CALL && program[63] == ARM_CALL && program[54] == 0);
+static_assert(program[68] == ARM_VARIADIC && program[74] == ARM_CALL);
 
 extern "C" Word typed_count() { return sizeof(program) / sizeof(Word); }
 extern "C" const Word *typed_words(Word invalid) {
     if (!invalid) return program;
     static Word duplicate[sizeof(program) / sizeof(Word)];
     std::memcpy(duplicate, program, sizeof(program));
-    duplicate[51] = 4; // release the child again after moving it into inner
+    duplicate[54] = 4; // release the child again after moving it into inner
     return duplicate;
 }
 
@@ -69,14 +73,26 @@ static Word inspect(Word owner, Word input) {
     return child->value + input;
 }
 
+static Word combine(Word input, ...) {
+    assert(child && calls == 2 && !drops);
+    va_list args;
+    va_start(args, input);
+    Word value = va_arg(args, Word);
+    va_end(args);
+    assert(value == child->value + input);
+    ++calls;
+    if (throwing == 3) throw Failure{3, input};
+    return value ^ input;
+}
+
 static void release(Word owner) noexcept {
     assert(std::uncaught_exceptions() == (throwing ? 1 : 0));
     if (child) {
-        assert(!drops && calls == 2 && owner == (intptr_t)child);
+        assert(!drops && calls == (throwing == 2 ? 2 : 3) && owner == (intptr_t)child);
         delete child;
         child = nullptr;
     } else {
-        assert(parent && owner == (intptr_t)parent && drops == calls - 1);
+        assert(parent && owner == (intptr_t)parent && drops == (throwing == 1 ? 0 : 1));
         delete parent;
         parent = nullptr;
     }
@@ -85,6 +101,7 @@ static void release(Word owner) noexcept {
 
 extern "C" Word typed_make() { return (intptr_t)make_child; }
 extern "C" Word typed_inspect() { return (intptr_t)inspect; }
+extern "C" Word typed_combine() { return (intptr_t)combine; }
 extern "C" Word typed_release() { return (intptr_t)release; }
 extern "C" Word typed_personality() { return (intptr_t)__gcc_personality_v0; }
 extern "C" Word typed_resume() { return (intptr_t)_Unwind_Resume; }
@@ -94,20 +111,20 @@ extern "C" Word typed_resume() { return (intptr_t)_Unwind_Resume; }
 extern "C" Word typed_run(Word address) noexcept {
     using Entry = Word (*)(Word, Word);
     const auto entry = (Entry)(intptr_t)address;
-    for (int site : {0, 1, 2, 0}) {
+    for (int site : {0, 1, 2, 3, 0}) {
         throwing = site;
         calls = drops = 0;
         const Word input = 0x100000001LL + site;
         parent = new Handle{37};
         try {
             Word result = entry((intptr_t)parent, input);
-            assert(!site && result == 37 + 2 * input);
+            assert(!site && result == ((37 + 2 * input) ^ input));
         } catch (const Failure &failure) {
             assert(site && failure.site == site && failure.value == input);
         } catch (...) {
             return 0;
         }
-        assert(!parent && !child && drops == (site == 1 ? 1 : 2) && calls == drops);
+        assert(!parent && !child && drops == (site == 1 ? 1 : 2) && calls == (site ? site : 3));
     }
     return 1;
 }

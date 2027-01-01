@@ -6,6 +6,7 @@
 #include <cstring>
 using Word = int64_t;
 #ifdef TYPED_JIT
+extern "C" Word typed_combine();
 extern "C" Word typed_make();
 extern "C" Word typed_inspect();
 extern "C" Word typed_release();
@@ -29,7 +30,7 @@ int main(int argc, char **argv) {
     assert(l.entry >= 0 && l.entry < l.ro);
     const Word addresses[] = {
 #ifdef TYPED_JIT
-        typed_make(), typed_inspect(), typed_release(), typed_resume(), typed_personality(),
+        typed_make(), typed_inspect(), typed_release(), typed_resume(), typed_personality(), typed_combine(),
 #else
         probe_address(7), release_address(), resume_address(), personality_address(),
 #endif

@@ -560,8 +560,8 @@ impl Input {
             if minor < 27 || (features & 2) == 0 {
                 raise "variadic calls require typed version 1.27 and ARM_FEATURE_FFI";
             }
-            if (features & 128) != 0 {
-                raise "variadic calls cannot be combined with ARM_FEATURE_HANDLES";
+            if (features & 128) != 0 && minor < 31 {
+                raise "variadic calls with ARM_FEATURE_HANDLES require typed version 1.31";
             }
             self.call_kinds = Vec::with_capacity(self.names.len());
         }
@@ -802,6 +802,9 @@ impl Input {
         }
         if let Err(Error::Unsupported(reason)) = check_variadic_result(sig.result) {
             raise reason;
+        }
+        if let Some(h) = self.handles {
+            h.callee = index;
         }
         let actual = new Prototype(params, sig.result);
         if pointer >= 0 {

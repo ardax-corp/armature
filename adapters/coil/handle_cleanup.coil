@@ -157,6 +157,20 @@ impl CleanupCalls {
                         let start = n;
                         block.nodes[i] = match original {
                             Node::Direct(name, _, result) => Node::Direct(name, args, result),
+                            Node::Variadic(
+                                pointer,
+                                name,
+                                _,
+                                proto,
+                                fixed,
+                            ) => {
+                                let target = pointer;
+                                if pointer >= 0 {
+                                    start += 1;
+                                    target = inputs[n];
+                                }
+                                Node::Variadic(target, name, args, proto, fixed)
+                            },
                             Node::Indirect(_, _, proto) => {
                                 start += 1;
                                 Node::Indirect(inputs[n], args, proto)

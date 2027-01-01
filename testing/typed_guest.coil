@@ -7,7 +7,7 @@ use io::sync::println;
 use io::sync::write_all;
 
 fn emit_guest(string arch, string mode, ptr words, int count) -> Result<unit, string> {
-    let symbols = "outer,inner,view,make_child,inspect,release";
+    let symbols = "outer,inner,view,make_child,inspect,release,combine";
     let image = compile_typed_image(arch, symbols, words, count, 3, None, 4096)?;
     let plan = image.plan;
     let entry = match plan.entry("outer") {
@@ -33,7 +33,14 @@ fn emit_guest(string arch, string mode, ptr words, int count) -> Result<unit, st
         raise "expected --layout or --image";
     }
     let imports: HashMap<string, int> = HashMap::new();
-    let names = ["make_child", "inspect", "release", "_Unwind_Resume", "__gcc_personality_v0"];
+    let names = [
+        "make_child",
+        "inspect",
+        "release",
+        "_Unwind_Resume",
+        "__gcc_personality_v0",
+        "combine",
+    ];
     for i in 0..names.len() {
         let _ = imports.insert(names[i], (i + 1) * 8);
     }

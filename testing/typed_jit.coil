@@ -16,6 +16,7 @@ use text::Searchable;
 extern "typed_jit_host" {
     fn typed_count() -> int;
     fn typed_words(int invalid) -> ptr;
+    fn typed_combine() -> int;
     fn typed_make() -> int;
     fn typed_inspect() -> int;
     fn typed_release() -> int;
@@ -39,15 +40,16 @@ fn main() {
         Native::Lp64d => "riscv64",
     };
     let page = page_size()?;
-    let symbols = "outer,inner,view,make_child,inspect,release";
+    let symbols = "outer,inner,view,make_child,inspect,release,combine";
     // Keys are word indices of the original calls, before optimization.
-    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t38\t11\t3\tmanaged.coil\n" +
-                 "0\t43\t12\t3\tmanaged.coil\n" + "0\t48\t13\t3\tmanaged.coil\n" +
-                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t56\t21\t3\tmanaged.coil\n" +
-                 "1\t60\t22\t3\tmanaged.coil\n" + "1\t65\t23\t3\tmanaged.coil\n" +
-                 "2\t-1\t30\t1\tmanaged.coil\n";
+    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t41\t11\t3\tmanaged.coil\n" +
+                 "0\t46\t12\t3\tmanaged.coil\n" + "0\t51\t13\t3\tmanaged.coil\n" +
+                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t59\t21\t3\tmanaged.coil\n" +
+                 "1\t63\t22\t3\tmanaged.coil\n" + "1\t68\t23\t3\tmanaged.coil\n" +
+                 "1\t74\t24\t3\tmanaged.coil\n" + "2\t-1\t30\t1\tmanaged.coil\n";
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("make_child", typed_make());
+    let _ = imports.insert("combine", typed_combine());
     let _ = imports.insert("inspect", typed_inspect());
     let _ = imports.insert("release", typed_release());
     let _ = imports.insert("__gcc_personality_v0", typed_personality());
@@ -87,7 +89,7 @@ fn main() {
                 panic message;
             },
         };
-        let expected = [10, 11, 12, 13, 20, 21, 22, 23, 30];
+        let expected = [10, 11, 12, 13, 20, 21, 22, 23, 24, 30];
         if image.rows.len() != expected.len() || image.plan.frame_offset() == 0 {
             panic "missing typed debug rows or frame table";
         }
@@ -95,12 +97,12 @@ fn main() {
             let row = image.rows[i];
             let id = if i < 4 {
                 0
-            } else if i < 8 {
+            } else if i < 9 {
                 1
             } else {
                 2
             };
-            let entry = i == 0 || i == 4 || i == 8;
+            let entry = i == 0 || i == 4 || i == 9;
             if row.id != id ||
                row.line != expected[i] ||
                row.path != "managed.coil" ||

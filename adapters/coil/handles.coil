@@ -295,6 +295,38 @@ impl Handles {
         }
         if let Some(inputs) = call_inputs(node) {
             let (pointer, args) = inputs;
+            // A variadic signature describes just the fixed prefix. Check
+            // both the declared roles and all operands, including the tail.
+            // Keep callee intact for exception cleanup of unrelated owners.
+            if let Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) = node {
+                if self.packed != 0 {
+                    raise PACK_ORDER;
+                }
+                if self.results[self.callee] != 0 {
+                    raise "variadic result cannot be a handle";
+                }
+                for role in self.signatures[self.callee] {
+                    if role != 0 {
+                        raise "variadic parameters cannot be handles";
+                    }
+                }
+                if pointer >= 0 && self.roles[pointer] != 0 {
+                    raise "variadic pointer cannot be a handle";
+                }
+                for v in args {
+                    if self.roles[v] != 0 {
+                        raise "variadic argument cannot be a handle at value " + v.show();
+                    }
+                }
+                self.roles.push(0);
+                return Ok(());
+            }
             self.scalar(pointer)?;
             // The decoder marks internal byte moves with no callee.
             // Their operands and result must all be ordinary scalars.
