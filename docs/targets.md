@@ -269,9 +269,10 @@ bytes. Register and offset arguments are Coil integers.
 | `address(code, dst, name)` | Emit a named address into the destination register and record the fixup |
 | `indexed` | Optional scalar load and store callback for scaled addresses |
 | `overflow` | Optional signed arithmetic and conditional branch callback |
+| `features` | [Optional scalar instructions](cpu-features.md) that built-in encoders may use. Pass `Features::none()` from a custom target |
 
-Append `indexed` and `overflow` after `address` when constructing a machine.
-Pass `None` for either callback to use the portable expansion.
+Append `indexed`, `overflow` and `features` after `address` when constructing a machine.
+Pass `None` for either of the two callbacks to use the portable expansion.
 
 With `Some(overflow_branch)`, the graph emitter can defer a signed check
 to the branch. The callback receives
