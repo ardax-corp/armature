@@ -22,7 +22,8 @@ use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
-use armature::fp::emit_float;
+use armature::scalar_graph::emit_float;
+use armature::scalar_graph::emit_split_function;
 use armature::stack::REMATERIALIZE;
 use armature::indexed::FOLDED;
 use armature::indexed::emit_integer;
@@ -66,6 +67,8 @@ use armature::preserve::enter;
 use armature::preserve::leave;
 use armature::preserve::function_plan;
 use armature::stack::reload;
+use armature::stack::relocate;
+use armature::ir::moves_home;
 use armature::stack::access;
 use armature::stack::FIRST_SLOT;
 
@@ -117,6 +120,18 @@ impl Backend for Aapcs {
             return emit_float(target, t, f, widths);
         }
         let (regs, frame, saved, kept) = function_plan(target, f)?;
+        if let Some(better) = emit_split_function(
+            target,
+            f,
+            widths,
+            regs,
+            frame,
+            saved,
+            kept,
+            emit_nodes,
+        ) {
+            return Ok(better);
+        }
         let code = Code::reserve(4 * f.nodes.len() + 8);
         enter(code, target, f.params, regs, frame, kept);
         emit_body(
@@ -656,6 +671,12 @@ fn emit_body(
                 unary(code, op, widths[value] == Width::I64, dst, src);
             },
             Node::Convert(kind, value) => {
+                if moves_home(kind) {
+                    if location >= 0 {
+                        relocate(code, target, location, regs[value]);
+                    }
+                    continue;
+                }
                 let src = read_input(
                     code,
                     target,
@@ -678,6 +699,8 @@ fn emit_body(
                     Conversion::MixedBits(_) => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
+                    Conversion::Spill => {},
+                    Conversion::Reload => {},
                     Conversion::ToBool => {
                         if is_flag_word(nodes, params, value) {
                             if dst != src {

@@ -1,0 +1,852 @@
+// Split live ranges in blocks that run out of registers. A value leaves
+// its register when its next use is the furthest away, is written to the
+// stack at most once, and returns to a register when it is used again.
+// The result is an ordinary graph with explicit Spill and Reload nodes, so
+// allocation, edge scheduling and encoding need no second location model.
+use armature::addressing::FOLDED;
+use armature::addressing::match_address;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::fixed_inputs;
+use armature::ir::floating;
+use armature::ir::is_vector;
+use armature::ir::split_words;
+use armature::ir::variable_inputs;
+use armature::machine::Machine;
+use armature::passes::Inputs;
+use armature::passes::remap_node;
+
+/// Registers that one block can use at a time. Stable registers are part
+/// of the integer count and keep their values across calls.
+class Budget {
+    pub integer: int,
+    pub stable: int,
+    pub float: int,
+}
+
+// A value that never needs a register again before the block ends.
+const NEVER = 1 << 60;
+
+// Physical operands in the order of the allocator's preference for reusing
+// a dying register. Folded literals and dead nodes read nothing.
+fn physical(Machine m, Vec<Node> nodes, int params, int id, Vec<int> marks, Vec<int> out) {
+    let node = nodes[id - params];
+    if id > params && marks[id - 1] == FOLDED {
+        if let Some(addr) = match_address(nodes, params, id) {
+            if addr.value >= 0 {
+                out.push(addr.value);
+            }
+            out.push(addr.base);
+            out.push(addr.index);
+            return;
+        }
+    }
+    if let Node::Apply(_, _, _) = node {
+        let (a, b) = m.uses(nodes, params, node);
+        if a >= 0 {
+            out.push(a);
+        }
+        if b >= 0 {
+            out.push(b);
+        }
+        return;
+    }
+    if let Some(pair) = variable_inputs(node) {
+        let (pointer, args) = pair;
+        if pointer >= 0 {
+            out.push(pointer);
+        }
+        for v in args {
+            out.push(v);
+        }
+        return;
+    }
+    let (a, b, extra) = fixed_inputs(node);
+    if extra >= 0 {
+        out.push(extra);
+    }
+    if a >= 0 {
+        out.push(a);
+    }
+    if b >= 0 {
+        out.push(b);
+    }
+}
+
+/// One rewritten block. Cold inputs start in a stack slot.
+class Split {
+    pub block: Block,
+    pub widths: Vec<Width>,
+}
+
+// Uses of one block, shared by both rounds of the search.
+class Uses {
+    // Operands of node i are ops[starts[i]..starts[i + 1]]. Each has the
+    // position of the following use. First holds the use after definition.
+    pub ops: Vec<int>,
+    pub after: Vec<int>,
+    pub starts: Vec<int>,
+    pub first: Vec<int>,
+    // Whether an instruction or the end of the block reads the value.
+    pub read: Vec<bool>,
+    pub low: int,
+}
+
+fn mark_edge(Edge e, Vec<Vec<bool>> live, Vec<int> next, int at) {
+    let wanted = live[e.target];
+    let i = 0;
+    for id in e.args {
+        if wanted[i] && next[id] == NEVER {
+            next[id] = at;
+        }
+        i += 1;
+    }
+}
+
+// Last uses come from the same analysis that drives allocation. Values
+// read by the final comparison, return or trap are due at the end, and
+// values that only leave through an edge one position later.
+fn block_reads(
+    Machine m,
+    Block b,
+    Vec<int> last,
+    int low,
+    Vec<int> ends,
+    Vec<Vec<bool>> live,
+) -> Uses {
+    let params = b.params.len();
+    let count = params + b.nodes.len();
+    let next = filled(count, NEVER);
+    let read: Vec<bool> = Vec::with_capacity(count);
+    for _ in 0..count {
+        read.push(false);
+    }
+    for id in ends {
+        next[id] = count;
+        read[id] = true;
+    }
+    for e in edges(b.exit) {
+        mark_edge(e, live, next, count + 1);
+    }
+    let ops: Vec<int> = Vec::with_capacity(2 * b.nodes.len());
+    let starts: Vec<int> = Vec::with_capacity(b.nodes.len() + 1);
+    for i in 0..b.nodes.len() {
+        starts.push(ops.len());
+        let id = params + i;
+        if last[id] != -1 && last[id] != FOLDED {
+            physical(m, b.nodes, params, id, last, ops);
+        }
+    }
+    starts.push(ops.len());
+    let after = filled(ops.len(), NEVER);
+    let first = filled(count, NEVER);
+    let i = b.nodes.len();
+    while i > 0 {
+        i -= 1;
+        let id = params + i;
+        first[id] = next[id];
+        for k in starts[i]..starts[i + 1] {
+            after[k] = next[ops[k]];
+        }
+        for k in starts[i]..starts[i + 1] {
+            next[ops[k]] = id;
+            read[ops[k]] = true;
+        }
+    }
+    for id in 0..params {
+        first[id] = next[id];
+    }
+    return new Uses(ops, after, starts, first, read, low);
+}
+
+// A use after the current loop is further away than any use inside it.
+const LEAVES_LOOP = 1 << 20;
+
+const DISTANT = 1 << 40;
+
+fn edges(Exit exit) -> Vec<Edge> {
+    return match exit {
+        Exit::Jump(e) => [e],
+        Exit::Branch(_, yes, no) => [yes, no],
+        default => Vec::new(),
+    };
+}
+
+/// The position after the end of a block where each of its values is used
+/// next, along the nearest edge that takes it.
+fn beyond(
+    Graph g,
+    int id,
+    int count,
+    Vec<Vec<int>> dues,
+    Vec<Vec<bool>> live,
+    Vec<int> depth,
+) -> Vec<int> {
+    let row = filled(count, NEVER);
+    for e in edges(g.blocks[id].exit) {
+        let base = count + 1;
+        if depth[e.target] < depth[id] {
+            base += LEAVES_LOOP;
+        }
+        let target = dues[e.target];
+        let wanted = live[e.target];
+        for i in 0..e.args.len() {
+            if !wanted[i] {
+                continue;
+            }
+            let due = if target[i] >= DISTANT {
+                DISTANT
+            } else {
+                base + target[i]
+            };
+            if due < row[e.args[i]] {
+                row[e.args[i]] = due;
+            }
+        }
+    }
+    return row;
+}
+
+/// The position of the next use of each block parameter, which can be in a
+/// later block. More rounds only refine the order of distant values.
+fn param_uses(Graph g, Vec<Uses> uses, Vec<Vec<bool>> live, Vec<int> depth) -> Vec<Vec<int>> {
+    let dues: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
+    for i in 0..g.blocks.len() {
+        let params = g.blocks[i].params.len();
+        let count = params + g.blocks[i].nodes.len();
+        let row: Vec<int> = Vec::with_capacity(params);
+        for id in 0..params {
+            row.push(
+                if uses[i].first[id] <= count {
+                    uses[i].first[id]
+                } else {
+                    NEVER
+                },
+            );
+        }
+        dues.push(row);
+    }
+    let changed = true;
+    let round = 0;
+    while changed && round < 8 {
+        changed = false;
+        round += 1;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            let params = g.blocks[i].params.len();
+            let count = params + g.blocks[i].nodes.len();
+            let row = beyond(g, i, count, dues, live, depth);
+            for id in 0..params {
+                if uses[i].first[id] > count && row[id] < dues[i][id] {
+                    dues[i][id] = row[id];
+                    changed = true;
+                }
+            }
+        }
+    }
+    return dues;
+}
+
+// The search state. IDs index the original block unless stated otherwise.
+class Search {
+    budget: Budget,
+    block: Block,
+    widths: Vec<Width>,
+    uses: Uses,
+    // Positions of uses after the end of the block.
+    beyond: Vec<int>,
+    // Position of the next use of each value, and the new ID that holds it
+    // in a register or in a slot.
+    due: Vec<int>,
+    held: Vec<int>,
+    slot: Vec<int>,
+    // The new ID that an instruction should name.
+    ids: Vec<int>,
+    integers: Vec<int>,
+    floats: Vec<int>,
+    touched: Vec<bool>,
+    // Folded and dead nodes stay next to the instruction they belong to.
+    pub pending: Vec<int>,
+    // Values that left their register before the current instruction.
+    moved: Vec<int>,
+    pub nodes: Vec<Node>,
+    pub types: Vec<Width>,
+    pub cold: Vec<bool>,
+}
+
+// Constants are cheaper to recreate than to reload.
+fn literal(Vec<Node> nodes, int params, Vec<Width> widths, int id) -> bool {
+    if id < params || floating(widths[id]) {
+        return false;
+    }
+    if let Node::Const(_, _) = nodes[id - params] {
+        return true;
+    }
+    return false;
+}
+
+impl Search {
+    fn push(Node node, Width w) -> int {
+        let id = self.types.len();
+        self.nodes.push(node);
+        self.types.push(w);
+        return id;
+    }
+
+    fn later(int id, int position) -> int {
+        return if position == self.ids.len() + 1 {
+            self.beyond[id]
+        } else {
+            position
+        };
+    }
+
+    fn constant(int id) -> bool {
+        return literal(self.block.nodes, self.block.params.len(), self.widths, id);
+    }
+
+    fn enter(int id) {
+        let w = self.widths[id];
+        if floating(w) || is_vector(w) {
+            self.floats.push(id);
+        }
+        if !floating(w) || split_words(w) {
+            self.integers.push(id);
+        }
+    }
+
+    fn clean(int id) -> bool {
+        return self.slot[id] >= 0 || self.constant(id);
+    }
+
+    // The value to move out, or -1 if none is used later than the limit.
+    fn victim(Vec<int> bank, int limit, bool clean) -> int {
+        let best = -1;
+        for id in bank {
+            let due = self.due[id];
+            if due <= limit || split_words(self.widths[id]) || (clean && !self.clean(id)) {
+                continue;
+            }
+            if best < 0 ||
+               due > self.due[best] ||
+               (due == self.due[best] && self.clean(id) && !self.clean(best)) {
+                best = id;
+            }
+        }
+        return best;
+    }
+
+    fn leave(int id) {
+        if floating(self.widths[id]) {
+            drop_value(self.floats, id);
+        } else {
+            drop_value(self.integers, id);
+        }
+    }
+
+    // Give up the register. Only the first time costs a store.
+    fn evict(int id) {
+        self.leave(id);
+        let from = self.held[id];
+        self.held[id] = -1;
+        if self.constant(id) {
+            return;
+        }
+        if self.slot[id] < 0 {
+            if id < self.block.params.len() && !self.touched[id] {
+                // Never read here, so let it arrive in memory instead.
+                self.cold[id] = true;
+            }
+            self.slot[id] = self.push(Node::Convert(Conversion::Spill, from), self.widths[id]);
+        }
+        self.moved.push(id);
+    }
+
+    // Recreate a constant or load a slot. The caller checked the budget.
+    fn restore(int id) {
+        if self.constant(id) {
+            let node = self.block.nodes[id - self.block.params.len()];
+            self.held[id] = self.push(node, self.widths[id]);
+        } else {
+            let from = self.slot[id];
+            self.held[id] = self.push(Node::Convert(Conversion::Reload, from), self.widths[id]);
+        }
+        self.ids[id] = self.held[id];
+    }
+
+    fn settle() {
+        for id in self.moved {
+            if self.held[id] < 0 {
+                self.ids[id] = self.slot[id];
+            }
+        }
+        self.moved.clear();
+    }
+
+    fn flush(Node last, Width w) -> int {
+        for id in self.pending {
+            let node = self.block.nodes[id - self.block.params.len()];
+            self.ids[id] = self.push(remap_node(node, self.ids), self.widths[id]);
+        }
+        self.pending.clear();
+        return self.push(remap_node(last, self.ids), w);
+    }
+
+    // Choose which inputs begin in registers.
+    pub fn arrive(Vec<bool> cold) {
+        let params = self.block.params.len();
+        for id in 0..self.due.len() {
+            self.due[id] = self.later(id, self.due[id]);
+        }
+        for id in 0..params {
+            if cold[id] && self.due[id] != NEVER {
+                self.slot[id] = self.push(Node::Convert(Conversion::Spill, id), self.widths[id]);
+                self.ids[id] = self.slot[id];
+                self.held[id] = -1;
+            }
+        }
+        for id in 0..params {
+            if self.due[id] != NEVER && self.held[id] >= 0 {
+                self.enter(id);
+                self.shrink(self.budget.integer, self.budget.float);
+            }
+        }
+        self.settle();
+    }
+
+    fn shrink(int integers, int floats) {
+        while self.integers.len() > integers {
+            let id = self.victim(self.integers, -1, false);
+            if id < 0 {
+                break;
+            }
+            self.evict(id);
+        }
+        while self.floats.len() > floats {
+            let id = self.victim(self.floats, -1, false);
+            if id < 0 {
+                break;
+            }
+            self.evict(id);
+        }
+    }
+
+    // Bring an operand back if it is used again soon enough. Otherwise the
+    // instruction can read the slot through a scratch register.
+    fn fetch(int id, int later, int start, int end) {
+        if split_words(self.widths[id]) {
+            return;
+        }
+        let float = floating(self.widths[id]);
+        let bank = if float {
+            self.floats
+        } else {
+            self.integers
+        };
+        let size = if float {
+            self.budget.float
+        } else {
+            self.budget.integer
+        };
+        if later <= self.block.params.len() + self.block.nodes.len() {
+            if bank.len() >= size {
+                let out = self.victim(bank, later, true);
+                for k in start..end {
+                    if self.uses.ops[k] == out {
+                        out = -1;
+                    }
+                }
+                if out >= 0 {
+                    self.evict(out);
+                    bank = if float {
+                        self.floats
+                    } else {
+                        self.integers
+                    };
+                }
+            }
+            if bank.len() < size {
+                self.restore(id);
+                self.enter(id);
+                return;
+            }
+        }
+        if self.constant(id) {
+            self.restore(id);
+            self.held[id] = -1;
+        }
+    }
+
+    // Reserve a register for the result. A dying first operand can supply
+    // it, while any other dying operand stays occupied until the end.
+    fn define(int id, int dying, bool reuse) {
+        let due = self.later(id, self.uses.first[id]);
+        self.due[id] = due;
+        if due == NEVER {
+            return;
+        }
+        let float = floating(self.widths[id]);
+        if split_words(self.widths[id]) {
+            self.shrink(self.budget.integer - 1, self.budget.float - 1);
+            self.held[id] = 0;
+            self.enter(id);
+            return;
+        }
+        let size = if float {
+            self.budget.float
+        } else {
+            self.budget.integer
+        };
+        if !reuse {
+            size -= dying;
+        }
+        while (if float {
+            self.floats.len()
+        } else {
+            self.integers.len()
+        }) >= size {
+            let out = self.victim(
+                if float {
+                    self.floats
+                } else {
+                    self.integers
+                },
+                due,
+                false,
+            );
+            if out < 0 {
+                // Nothing is used later than the result itself.
+                return;
+            }
+            self.evict(out);
+        }
+        self.held[id] = 0;
+        self.enter(id);
+    }
+
+    pub fn step(int i) {
+        let params = self.block.params.len();
+        let id = params + i;
+        let node = self.block.nodes[i];
+        let (start, end) = (self.uses.starts[i], self.uses.starts[i + 1]);
+        let call = call_inputs(node).is_some();
+        for k in start..end {
+            let v = self.uses.ops[k];
+            if self.held[v] < 0 {
+                self.fetch(
+                    v,
+                    if call {
+                        NEVER
+                    } else {
+                        self.uses.after[k]
+                    },
+                    start,
+                    end,
+                );
+            }
+            if self.held[v] >= 0 {
+                self.touched[v] = true;
+            }
+        }
+        let float = floating(self.widths[id]);
+        let dying = 0;
+        let reuse = false;
+        for k in start..end {
+            let v = self.uses.ops[k];
+            self.due[v] = self.later(v, self.uses.after[k]);
+            if self.due[v] == NEVER && self.held[v] >= 0 {
+                self.leave_all(v);
+                self.held[v] = -1;
+                if floating(self.widths[v]) == float {
+                    dying += 1;
+                    reuse = reuse || k == start;
+                }
+            }
+        }
+        if call {
+            self.shrink(self.budget.stable, 0);
+            dying = 0;
+        }
+        self.define(id, dying, reuse);
+        let fresh = self.flush(node, self.widths[id]);
+        self.ids[id] = fresh;
+        self.settle();
+        if self.due[id] == NEVER || split_words(self.widths[id]) {
+            return;
+        }
+        if self.held[id] >= 0 {
+            self.held[id] = fresh;
+        } else if !self.constant(id) {
+            self.slot[id] = self.push(Node::Convert(Conversion::Spill, fresh), self.widths[id]);
+            self.ids[id] = self.slot[id];
+        }
+    }
+
+    fn leave_all(int id) {
+        if split_words(self.widths[id]) {
+            drop_value(self.integers, id);
+            drop_value(self.floats, id);
+        } else {
+            self.leave(id);
+        }
+    }
+
+    // Keep a fused checked operation contiguous. The remaining nodes are
+    // literals, which need no search.
+    pub fn copy(int i) {
+        let id = self.block.params.len() + i;
+        self.ids[id] = self.flush(self.block.nodes[i], self.widths[id]);
+        self.held[id] = self.ids[id];
+    }
+
+    // An edge can take either copy of a value. Prefer the one in memory if
+    // the destination also keeps its parameter there.
+    fn leave_edge(Edge e, Vec<bool> target) -> Edge {
+        let args: Vec<int> = Vec::with_capacity(e.args.len());
+        for id in e.args {
+            let from = self.ids[id];
+            if self.due[id] != NEVER && self.slot[id] >= 0 && target[args.len()] {
+                from = self.slot[id];
+            }
+            args.push(from);
+        }
+        return new Edge(e.target, args);
+    }
+
+    fn recreate() {
+        for id in self.block.params.len()..self.widths.len() {
+            if self.due[id] != NEVER && self.held[id] < 0 && self.constant(id) {
+                self.restore(id);
+            }
+        }
+    }
+
+    pub fn finish(Vec<Vec<bool>> targets) -> Exit {
+        // Only literals may follow a fused checked operation.
+        if self.uses.low < 0 {
+            self.recreate();
+        }
+        for id in self.pending {
+            let node = self.block.nodes[id - self.block.params.len()];
+            self.ids[id] = self.push(remap_node(node, self.ids), self.widths[id]);
+        }
+        self.pending.clear();
+        self.recreate();
+        return match self.block.exit {
+            Exit::Jump(e) => Exit::Jump(self.leave_edge(e, targets[0])),
+            Exit::Branch(c, yes, no) => Exit::Branch(
+                self.ids[c],
+                self.leave_edge(yes, targets[0]),
+                self.leave_edge(no, targets[1]),
+            ),
+            default => remap_exit(self.block.exit, self.ids),
+        };
+    }
+}
+
+fn drop_value(Vec<int> bank, int id) {
+    for i in 0..bank.len() {
+        if bank[i] == id {
+            let tail = bank.pop() ?? -1;
+            if i < bank.len() {
+                bank[i] = tail;
+            }
+            return;
+        }
+    }
+}
+
+/// Rewrite one block. The first vector names the inputs of this block that
+/// start in memory, and the second those of every block.
+fn split_block(
+    Budget budget,
+    Block b,
+    Vec<Width> widths,
+    Vec<int> last,
+    Uses uses,
+    Vec<int> beyond,
+    Vec<bool> cold,
+    Vec<Vec<bool>> targets,
+) -> (Split, Vec<bool>) {
+    let params = b.params.len();
+    let count = widths.len();
+    let ids: Vec<int> = Vec::with_capacity(count);
+    let touched: Vec<bool> = Vec::with_capacity(count);
+    for id in 0..count {
+        ids.push(id);
+        touched.push(false);
+    }
+    let held = filled(count, -1);
+    for id in 0..params {
+        held[id] = id;
+    }
+    let types: Vec<Width> = Vec::with_capacity(count + 8);
+    for w in b.params {
+        types.push(w);
+    }
+    let s = new Search(
+        budget,
+        b,
+        widths,
+        uses,
+        beyond,
+        uses.first,
+        held,
+        filled(count, -1),
+        ids,
+        Vec::new(),
+        Vec::new(),
+        touched,
+        Vec::new(),
+        Vec::new(),
+        Vec::with_capacity(b.nodes.len() + 8),
+        types,
+        cold,
+    );
+    s.arrive(cold);
+    for i in 0..b.nodes.len() {
+        let id = params + i;
+        if last[id] == -1 || last[id] == FOLDED {
+            s.pending.push(id);
+        } else if uses.low >= 0 && id > uses.low {
+            s.copy(i);
+        } else {
+            s.step(i);
+        }
+    }
+    let exit = s.finish(targets);
+    return (new Split(new Block(b.params, s.nodes, exit), s.types), s.cold);
+}
+
+/// Which block parameters reach an instruction, a condition or a return,
+/// directly or through later blocks.
+fn live_params(Graph g, Vec<Vec<bool>> read) -> Vec<Vec<bool>> {
+    let live: Vec<Vec<bool>> = Vec::with_capacity(g.blocks.len());
+    for i in 0..g.blocks.len() {
+        let used = read[i];
+        let params = g.blocks[i].params.len();
+        let row: Vec<bool> = Vec::with_capacity(params);
+        for id in 0..params {
+            row.push(used[id]);
+        }
+        live.push(row);
+    }
+    let changed = true;
+    while changed {
+        changed = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            for e in edges(g.blocks[i].exit) {
+                changed = pass_back(e, live, i) || changed;
+            }
+        }
+    }
+    return live;
+}
+
+/// The rows that belong to the blocks an exit can reach, in edge order.
+fn target_rows(Exit exit, Vec<Vec<bool>> rows) -> Vec<Vec<bool>> {
+    return match exit {
+        Exit::Jump(e) => [rows[e.target]],
+        Exit::Branch(_, yes, no) => [rows[yes.target], rows[no.target]],
+        default => Vec::new(),
+    };
+}
+
+fn pass_back(Edge e, Vec<Vec<bool>> rows, int from) -> bool {
+    let changed = false;
+    let target = rows[e.target];
+    let own = rows[from];
+    let size = own.len();
+    for i in 0..e.args.len() {
+        if target[i] {
+            let id = e.args[i];
+            if id < size && !own[id] {
+                rows[from][id] = true;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}
+
+/// A parameter that a block only hands on can wait in memory if every
+/// block that receives it expects it there. Then a loop around the use
+/// stores the value once, on entry.
+fn spread_cold(Graph g, Vec<Vec<bool>> cold, Vec<Vec<bool>> live, Vec<Vec<bool>> read) {
+    // Start from every candidate and withdraw those that reach a register.
+    let rows: Vec<Vec<bool>> = Vec::with_capacity(g.blocks.len());
+    for i in 0..g.blocks.len() {
+        let found = cold[i];
+        let wanted = live[i];
+        let used = read[i];
+        let row: Vec<bool> = Vec::with_capacity(found.len());
+        for id in 0..found.len() {
+            row.push(found[id] || !wanted[id] || !used[id]);
+        }
+        rows.push(row);
+    }
+    let fixed = true;
+    while fixed {
+        fixed = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            for e in edges(g.blocks[i].exit) {
+                fixed = withdraw(e, rows, cold[i], live, i) || fixed;
+            }
+        }
+    }
+    // A cycle that never uses the value in memory gains nothing from it.
+    // Keep a candidate only if a parameter found by the search follows.
+    let wanted: Vec<Vec<bool>> = Vec::with_capacity(g.blocks.len());
+    for row in cold {
+        wanted.push(row);
+    }
+    let grown = true;
+    while grown {
+        grown = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            for e in edges(g.blocks[i].exit) {
+                grown = pass_back(e, wanted, i) || grown;
+            }
+        }
+    }
+    for i in 0..g.blocks.len() {
+        for id in 0..cold[i].len() {
+            if !cold[i][id] && rows[i][id] && wanted[i][id] && live[i][id] {
+                cold[i][id] = true;
+            }
+        }
+    }
+}
+
+fn withdraw(Edge e, Vec<Vec<bool>> rows, Vec<bool> cold, Vec<Vec<bool>> live, int from) -> bool {
+    let changed = false;
+    let target = rows[e.target];
+    let wanted = live[e.target];
+    let own = rows[from];
+    let size = cold.len();
+    for i in 0..e.args.len() {
+        if wanted[i] && !target[i] {
+            let id = e.args[i];
+            if id < size && own[id] && !cold[id] {
+                rows[from][id] = false;
+                changed = true;
+            }
+        }
+    }
+    return changed;
+}

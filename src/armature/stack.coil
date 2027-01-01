@@ -29,6 +29,20 @@ fn reload(Code code, Machine target, int location, int scratch) -> int {
     return scratch;
 }
 
+// Copy a whole register word between any two homes.
+fn relocate(Code code, Machine target, int dst, int src) {
+    if dst == src {
+        return;
+    }
+    if dst >= FIRST_SLOT {
+        access(code, target, reload(code, target, src, target.abi.temporary), dst, true);
+    } else if src >= FIRST_SLOT {
+        access(code, target, dst, src, false);
+    } else {
+        target.copy(code, dst, src);
+    }
+}
+
 fn input(
     Code code,
     Machine target,
