@@ -56,6 +56,9 @@ accepts native MIR from a C or Rust host process. The optional
 [source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
 runs Coil's frontend and Armature together without an intermediate archive.
 Both input modes support optional source breakpoints and unwind tables.
+For temporary Coil objects, the archive emitter can generate a bounded
+allocator for [class instances](docs/coil.md#build-class-instances-in-a-region)
+and [enum trees](docs/coil.md#build-trees-in-a-region) in caller-owned storage.
 The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
 use Armature for selected scalar functions in a Linux executable, including
 [functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields)

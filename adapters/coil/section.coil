@@ -4693,7 +4693,7 @@ impl Reader {
         return Ok(bindings);
     }
 
-    fn enum_allocator(string handler, int dst) -> Result<string, string> {
+    fn product_allocator(string handler, int dst) -> Result<string, string> {
         if self.regions.active {
             self.regions.allocation(dst)?;
             return Ok(handler + "!region_alloc");
@@ -4712,7 +4712,7 @@ impl Reader {
             .nodes
             .push(
                 Node::Direct(
-                    self.enum_allocator(handler, dst)?,
+                    self.product_allocator(handler, dst)?,
                     [context, kind, zero, zero, extra],
                     w,
                 ),
@@ -5010,7 +5010,7 @@ impl Reader {
             .nodes
             .push(
                 Node::Direct(
-                    self.enum_allocator(handler, dst)?,
+                    self.product_allocator(handler, dst)?,
                     [context, kind, words, length, extra],
                     w,
                 ),
@@ -5278,6 +5278,9 @@ impl Reader {
             raise "expected single MIR builder reference field";
         }
         let child = 0;
+        if self.regions.active && (mode != FieldMode::Normal || children.len() > 0 || count > 16) {
+            raise "unsupported MIR region instance layout";
+        }
         if children.len() > 0 && count > 16 {
             raise "missing MIR constructor field layout";
         }
@@ -5287,14 +5290,14 @@ impl Reader {
         let zero = self.temporary(block, Node::Const(w, 0));
         let length = self.temporary(block, Node::Const(w, count));
         let extra = self.temporary(block, Node::Const(w, (kinds << 32) | type_id));
-        let helper = if mode == FieldMode::Element {
-            "!child_alloc"
+        let symbol = if mode == FieldMode::Element {
+            handler + "!child_alloc"
         } else if wrap_builder {
-            "!wrap"
+            handler + "!wrap"
         } else {
-            "!alloc"
+            self.product_allocator(handler, dst)?
         };
-        block.nodes.push(Node::Direct(handler + helper, [context, kind, zero, length, extra], w));
+        block.nodes.push(Node::Direct(symbol, [context, kind, zero, length, extra], w));
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
         self.runtime_count(block, handler, context, dst, 0);
@@ -5363,6 +5366,9 @@ impl Reader {
                     unit_result = result;
                 }
             } else if tag == 13 && !dual_builder {
+                if self.regions.active {
+                    raise "region instance needs scalar fields";
+                }
                 self.borrowed_argument(entry, value)?;
                 if i < 16 && layout != 2 {
                     raise "invalid MIR object reference layout";
@@ -5806,8 +5812,9 @@ impl Reader {
         if n == 0 {
             raise "missing MIR entry";
         }
+        let single_region = self.regions.active && !self.regions.split && n == 1;
         if self.regions.active &&
-           (n < 3 ||
+           ((n < 3 && !single_region) ||
             (self.regions.split && !split_result) ||
             (!self.regions.split && (kind != 3 || high != 255))) {
             raise "expected recursive MIR region constructor";
@@ -5861,6 +5868,7 @@ impl Reader {
         let constructors: Vec<string> = Vec::new();
         let dual_builder = false;
         let child_homes = 0;
+        let region_instance = false;
         let enum_homes = 0;
         let enum_paths = true;
         let consuming_constructor = false;
@@ -7917,6 +7925,14 @@ impl Reader {
                     if pending < 0 &&
                        self.at + 4 < self.data.len() &&
                        self.data[self.at + 4] as int != 0 {
+                        // Only the normal, single-block class suffix can
+                        // initialize a region object without child homes.
+                        if self.regions.active && self.data[self.at + 4] as int == 3 {
+                            if !single_region {
+                                raise "expected single-block MIR region instance";
+                            }
+                            region_instance = true;
+                        }
                         retained = self.runtime_object(
                             entry,
                             block,
@@ -8353,7 +8369,7 @@ impl Reader {
             // each call once even when it takes several borrowed arguments.
             mutations += recursive_calls;
         }
-        if self.regions.active && enum_homes == 0 {
+        if self.regions.active && enum_homes == 0 && !region_instance {
             raise "missing recursive MIR region constructor";
         }
         if split_result && (enum_homes != more || self.homes.len() != more) {

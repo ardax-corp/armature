@@ -3411,6 +3411,40 @@ allocation hook. For in-process emission, add the graph from
 `scripts/check-region-instances.sh --cross` to exercise exact fits and
 allocation failures on all three Linux targets.
 
+#### Select a region constructor from an archive
+
+For Linux targets, the adapter can import a class constructor when Coil
+proves its result stays inside a region. Coil can emit a
+separate constructor with a `$region` suffix. Select that name to route
+its allocation directly to `coil_native_region_alloc`. In
+[the point example](../adapters/fixtures/region_point.coil), six integer
+fields exercise the wide slot. The [example host](../tests/region_point.c)
+uses an exact 136-byte buffer and resets it after each borrowed read.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/region_point.coil -o target/point.ccoil
+scripts/archive-object.sh target/point.ccoil 'point$region,point_value' \
+    x86_64 target/point.o --coil-unwind product_bail --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+target/armature-emit x86_64 --region-runtime >target/arena.o
+scripts/run-linux-fixture.sh x86_64 target/check-point tests/region_point.c \
+    target/point.o target/arena.o
+```
+
+The region hook receives the same arguments as the ordinary allocation
+hook. For kind 3 pass the request to `arm_region_instance` after checking
+the class is eligible. A host handling both trees and classes must
+dispatch kind 2 to `arm_region_enum`. The reference-count hook must
+recognize the immortal count. Check the panic word before using a result.
+
+The importer accepts a single block returning a fresh instance with up
+to 16 scalar fields. It verifies the allocation result against the
+archive's placement table. Missing, duplicate or unrelated IDs reject
+the import. Use `--defer` to enable region import even when this particular
+constructor needs no cleanup slots. Region classes holding counted
+references require additional lifetime tracking and are unsupported.
+
 ### Use heap-backed tuples
 
 Use the [constructor archive](#return-a-new-class-instance) and the

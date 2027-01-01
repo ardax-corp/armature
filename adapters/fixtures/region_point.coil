@@ -1,0 +1,31 @@
+use io::sync::println;
+
+shared class Point {
+    pub a: int,
+    pub b: int,
+    pub c: int,
+    pub d: int,
+    pub e: int,
+    pub f: int,
+}
+
+#[inline(never)]
+fn point(int x, int y) -> Point {
+    return new Point(x, y, x, y, x, y);
+}
+
+#[inline(never)]
+fn point_value(Point p) -> int {
+    return p.a + p.f;
+}
+
+fn main() {
+    let n = 0;
+    for i in 0..10 {
+        #[memory(Arena)]
+        region {
+            n = n + point_value(point(i, n));
+        }
+    }
+    let _ = println(n.show());
+}
