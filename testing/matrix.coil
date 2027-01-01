@@ -30,7 +30,7 @@ use armature::builtins::Native;
 use armature::builtins::linux_target;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
-use armature::pair_args::plan_pairs;
+use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
 use armature::pipeline::scalar_graphs;
@@ -225,6 +225,22 @@ impl Reader {
         return widths;
     }
 
+    // Only AAPCS64 returns three or four doubles in registers.
+    fn result() -> Width {
+        let code = self.take();
+        if code < 16 {
+            return width(code);
+        }
+        if code == 16 || self.abi != PlatformAbi::LinuxAapcs64 {
+            return Width::IndirectResult;
+        }
+        return if code == 17 {
+            Width::F64TripleResult
+        } else {
+            Width::F64QuadResult
+        };
+    }
+
     fn edge(Vec<int> ids) -> Edge {
         let target = self.take();
         let args: Vec<int> = Vec::new();
@@ -245,7 +261,7 @@ impl Reader {
         for node in b.nodes {
             let moved = remap_node(node, ids);
             if let Node::Indirect(_, _, sig) = moved {
-                if let Ok(Some(plan)) = plan_pairs(self.abi, sig.params) {
+                if let Ok(Some(plan)) = plan_signature(self.abi, sig.params, sig.result) {
                     if let Ok(lowered) = plan.lower_call(out, moved) {
                         moved = lowered;
                     }
@@ -261,7 +277,7 @@ impl Reader {
         let count = self.take();
         let values = self.ids(count);
         let params = self.widths(count);
-        let sig = new Prototype(params, width(self.take()));
+        let sig = new Prototype(params, self.result());
         let named = self.take();
         return if named < 0 {
             Node::Indirect(pointer, values, sig)
@@ -323,7 +339,7 @@ impl Reader {
     }
 
     pub fn graph() -> Result<Graph, Error> {
-        let result = width(self.take());
+        let result = self.result();
         let count = self.take();
         let blocks: Vec<Block> = Vec::with_capacity(count);
         let sites: Vec<Dispatch> = Vec::new();
@@ -367,7 +383,7 @@ impl Reader {
                 raise Error::Unsupported("invalid switch");
             },
         };
-        if let Ok(Some(plan)) = plan_pairs(self.abi, g.blocks[0].params) {
+        if let Ok(Some(plan)) = plan_signature(self.abi, g.blocks[0].params, g.result) {
             g = plan.lower_entry(g);
         }
         if self.take() == 0 {
