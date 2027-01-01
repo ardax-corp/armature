@@ -1,0 +1,472 @@
+// Flatten one iteration of a loop into a single list of operations. The
+// loop may span several blocks as long as control can take only one path
+// back to its header. Every other edge leaves the loop.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::ir::narrow_bytes;
+use armature::ir::width_bytes;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_edge;
+use armature::passes::remap_node;
+use armature::simplify::signed_value;
+
+// Loops outside these limits gain little and would make the search slow.
+const MAX_BLOCKS = 16;
+
+const MAX_NODES = 96;
+
+// The change per iteration is not a known constant.
+const VARIES = 0x4000000000000000;
+
+// Literals and strides outside this range are treated as unknown, so the
+// sums and products below cannot overflow a 64-bit integer.
+const LITERAL_LIMIT = 0x40000000;
+
+/// The branch in block `source` must go the way of `expected` to stay.
+class Test {
+    pub cond: int,
+    pub expected: bool,
+    pub source: int,
+}
+
+/// IDs count the header parameters first, then the operations of every
+/// block in execution order. Equal literals and integer operations share
+/// one ID. `next` holds the header arguments on the back edge.
+shared class Trace {
+    pub blocks: Vec<int>,
+    pub body: Block,
+    pub origins: Vec<(int, int)>,
+    pub widths: Vec<Width>,
+    pub tests: Vec<Test>,
+    pub next: Vec<int>,
+    pub strides: Vec<int>,
+}
+
+fn predecessor_counts(Graph g) -> Vec<int> {
+    let counts: Vec<int> = Vec::with_capacity(g.blocks.len());
+    while counts.len() < g.blocks.len() {
+        counts.push(0);
+    }
+    for b in g.blocks {
+        let (x, y) = successors(b.exit);
+        if x >= 0 {
+            counts[x] += 1;
+        }
+        if y >= 0 {
+            counts[y] += 1;
+        }
+    }
+    return counts;
+}
+
+// Append the blocks from `at` back to `head`. Blocks with one predecessor
+// form a tree, so the walk visits each of them once. Return the number of
+// ways back, where two or more already rule the loop out.
+fn walk(Graph g, Vec<int> counts, int head, int at, Vec<int> path, Vec<int> budget) -> int {
+    if at == head && path.len() > 0 {
+        return 1;
+    }
+    if (at != head && counts[at] != 1) || budget[0] == 0 {
+        return 0;
+    }
+    budget[0] -= 1;
+    let (x, y) = successors(g.blocks[at].exit);
+    let start = path.len();
+    path.push(at);
+    let ways = 0;
+    for target in [x, y] {
+        if target < 0 {
+            continue;
+        }
+        let end = path.len();
+        let found = walk(g, counts, head, target, path, budget);
+        if found == 0 {
+            while path.len() > end {
+                let _ = path.pop();
+            }
+        }
+        ways += found;
+    }
+    if ways == 0 {
+        while path.len() > start {
+            let _ = path.pop();
+        }
+    }
+    return ways;
+}
+
+/// The single path from a header back to itself, or an empty list.
+fn cycle(Graph g, Vec<int> counts, int head) -> Vec<int> {
+    let path: Vec<int> = Vec::new();
+    if walk(g, counts, head, head, path, [MAX_BLOCKS]) != 1 {
+        return Vec::new();
+    }
+    return path;
+}
+
+// Repeated literals and address calculations must compare equal. Loads
+// and other operations keep their own IDs, since memory may change.
+fn known(Block body, Node node) -> int {
+    let p = body.params.len();
+    match node {
+        Node::Const(w, n) => {
+            for i in 0..body.nodes.len() {
+                if let Node::Const(other, m) = body.nodes[i] {
+                    if m == n && other == w {
+                        return p + i;
+                    }
+                }
+            }
+        },
+        Node::Apply(op, a, b) => {
+            for i in 0..body.nodes.len() {
+                if let Node::Apply(other, x, y) = body.nodes[i] {
+                    if a == x && b == y && op == other {
+                        return p + i;
+                    }
+                }
+            }
+        },
+        Node::Convert(how, a) => {
+            for i in 0..body.nodes.len() {
+                if let Node::Convert(other, x) = body.nodes[i] {
+                    if a == x && how == other {
+                        return p + i;
+                    }
+                }
+            }
+        },
+        default => {},
+    }
+    return -1;
+}
+
+fn flatten(Graph g, Vec<int> path) -> Option<Trace> {
+    let head = path[0];
+    let params = g.blocks[head].params;
+    let body = Block::new(params);
+    let origins: Vec<(int, int)> = Vec::new();
+    let tests: Vec<Test> = Vec::new();
+    let args: Vec<int> = Vec::with_capacity(params.len());
+    for i in 0..params.len() {
+        args.push(i);
+    }
+    for i in 0..path.len() {
+        let b = g.blocks[path[i]];
+        if body.nodes.len() + b.nodes.len() > MAX_NODES {
+            return None;
+        }
+        let ids = args;
+        for j in 0..b.nodes.len() {
+            let node = remap_node(b.nodes[j], ids);
+            let same = known(body, node);
+            if same >= 0 {
+                ids.push(same);
+            } else {
+                ids.push(body.push(node));
+                origins.push((path[i], j));
+            }
+        }
+        let target = if i + 1 < path.len() {
+            path[i + 1]
+        } else {
+            head
+        };
+        match b.exit {
+            Exit::Jump(e) => {
+                args = remap_edge(e, ids).args;
+            },
+            Exit::Branch(cond, yes, no) => {
+                let expected = yes.target == target;
+                args = if expected {
+                    remap_edge(yes, ids).args
+                } else {
+                    remap_edge(no, ids).args
+                };
+                tests.push(new Test(ids[cond], expected, path[i]));
+            },
+            default => {
+                return None;
+            },
+        }
+    }
+    // The input graph is verified, so its flattened operations are valid.
+    let widths = infer(params, body.nodes).unwrap_or(Vec::new());
+    if widths.len() == 0 {
+        return None;
+    }
+    let t = new Trace(path, body, origins, widths, tests, args, Vec::new());
+    t.find_strides();
+    return Some(t);
+}
+
+impl Trace {
+    pub fn arity() -> int {
+        return self.body.params.len();
+    }
+
+    pub fn count() -> int {
+        return self.widths.len();
+    }
+
+    pub fn node(int id) -> Option<Node> {
+        let p = self.body.params.len();
+        if id < p {
+            return None;
+        }
+        return Some(self.body.nodes[id - p]);
+    }
+
+    /// Whether the value is the same in every iteration.
+    pub fn fixed(int id) -> bool {
+        return self.strides[id] == 0;
+    }
+
+    pub fn literal(int id) -> Option<int> {
+        if let Some(Node::Const(w, n)) = self.node(id) {
+            return Some(signed_value(w, n));
+        }
+        return None;
+    }
+
+    // A literal small enough for the stride arithmetic.
+    fn small(int id) -> Option<int> {
+        if let Some(n) = self.literal(id) {
+            if n > -LITERAL_LIMIT && n < LITERAL_LIMIT {
+                return Some(n);
+            }
+        }
+        return None;
+    }
+
+    // Peel literal additions to find x + distance.
+    fn offset_from(int id) -> (int, int) {
+        let distance = 0;
+        for _ in 0..8 {
+            if let Some(Node::Apply(op, a, b)) = self.node(id) {
+                if op == Binary::Add {
+                    if let Some(n) = self.small(b) {
+                        distance += n;
+                        id = a;
+                        continue;
+                    }
+                    if let Some(n) = self.small(a) {
+                        distance += n;
+                        id = b;
+                        continue;
+                    }
+                } else if op == Binary::Sub {
+                    if let Some(n) = self.small(b) {
+                        distance -= n;
+                        id = a;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        return (id, distance);
+    }
+
+    pub fn find_strides() {
+        for i in 0..self.arity() {
+            let step = VARIES;
+            if self.next[i] == i {
+                step = 0;
+            } else if self.widths[i] == Width::I64 || self.widths[i] == Width::I32 {
+                let (root, distance) = self.offset_from(self.next[i]);
+                if root == i && distance > -LITERAL_LIMIT && distance < LITERAL_LIMIT {
+                    step = distance;
+                }
+            }
+            self.strides.push(step);
+        }
+        for node in self.body.nodes {
+            self.strides.push(self.stride(node));
+        }
+    }
+
+    // All sums wrap at the operand width, as the operations do.
+    fn stride(Node node) -> int {
+        let step = match node {
+            Node::Const(_, _) => 0,
+            Node::Address(_) => 0,
+            Node::Apply(op, a, b) => {
+                let x = self.strides[a];
+                let y = self.strides[b];
+                if x == VARIES || y == VARIES {
+                    VARIES
+                } else if x == 0 && y == 0 {
+                    0
+                } else if self.widths[a] != Width::I64 && self.widths[a] != Width::I32 {
+                    VARIES
+                } else {
+                    match op {
+                        Binary::Add => x + y,
+                        Binary::Sub => x - y,
+                        Binary::Mul => {
+                            if let Some(n) = self.small(b) {
+                                x * n
+                            } else if let Some(n) = self.small(a) {
+                                y * n
+                            } else {
+                                VARIES
+                            }
+                        },
+                        Binary::Shl => {
+                            let n = self.small(b) ?? -1;
+                            if n >= 0 && n < 30 {
+                                x << n
+                            } else {
+                                VARIES
+                            }
+                        },
+                        default => VARIES,
+                    }
+                }
+            },
+            // Widening follows the same steps until the narrow value wraps.
+            // Each caller must limit the iterations, see `widened`.
+            Node::Convert(how, a) => match how {
+                Conversion::SignExtend => self.strides[a],
+                Conversion::ZeroExtend => self.strides[a],
+                Conversion::Truncate => self.strides[a],
+                default => self.same(a, a, a),
+            },
+            Node::Unary(_, a) => self.same(a, a, a),
+            Node::Float(_, a, b) => self.same(a, b, b),
+            Node::CompareFloat(_, a, b) => self.same(a, b, b),
+            Node::Select(a, b, c) => self.same(a, b, c),
+            default => VARIES,
+        };
+        if step >= LITERAL_LIMIT || step <= -LITERAL_LIMIT {
+            return VARIES;
+        }
+        return step;
+    }
+
+    fn same(int a, int b, int c) -> int {
+        return if self.fixed(a) && self.fixed(b) && self.fixed(c) {
+            0
+        } else {
+            VARIES
+        };
+    }
+
+    /// A moving I32 that is extended keeps its stride only while it does
+    /// not wrap. Return the operand and whether the extension is signed.
+    pub fn widened(int id) -> Option<(int, bool)> {
+        if let Some(Node::Convert(how, a)) = self.node(id) {
+            if self.strides[a] != 0 && self.strides[a] != VARIES {
+                if how == Conversion::SignExtend {
+                    return Some((a, true));
+                }
+                if how == Conversion::ZeroExtend {
+                    return Some((a, false));
+                }
+            }
+        }
+        return None;
+    }
+
+    /// Base address, displacement and byte count of a load or store.
+    pub fn access(int id) -> Option<(int, int, int)> {
+        return match self.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::Load(w, p) => Some((p, 0, width_bytes(w))),
+            Node::LoadAt(w, p, n) => Some((p, n, width_bytes(w))),
+            Node::LoadNarrow(size, _, _, p) => Some((p, 0, narrow_bytes(size))),
+            Node::LoadNarrowAt(
+                size,
+                _,
+                _,
+                p,
+                n,
+            ) => Some((p, n, narrow_bytes(size))),
+            Node::Store(p, v) => Some((p, 0, width_bytes(self.widths[v]))),
+            Node::StoreAt(p, n, v) => Some((p, n, width_bytes(self.widths[v]))),
+            Node::StoreNarrow(size, p, _) => Some((p, 0, narrow_bytes(size))),
+            Node::StoreNarrowAt(size, p, n, _) => Some((p, n, narrow_bytes(size))),
+            default => None,
+        };
+    }
+
+    /// Value, address and narrow size of a store.
+    pub fn stored(int id) -> int {
+        return match self.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::Store(_, v) => v,
+            Node::StoreAt(_, _, v) => v,
+            Node::StoreNarrow(_, _, v) => v,
+            Node::StoreNarrowAt(_, _, _, v) => v,
+            default => -1,
+        };
+    }
+
+    /// The exact distance between two addresses, if it is a literal.
+    pub fn distance(int from, int to) -> Option<int> {
+        let terms: Vec<(int, int)> = Vec::new();
+        let fuel: Vec<int> = [64, 0];
+        self.collect(to, 1, terms, fuel);
+        self.collect(from, -1, terms, fuel);
+        for (_, n) in terms {
+            if n != 0 {
+                return None;
+            }
+        }
+        return Some(fuel[1]);
+    }
+
+    // Express an address as a literal plus multiples of other values.
+    // State holds the remaining steps and the literal. An extension is
+    // opaque, because its operand can wrap at a different width.
+    fn collect(int id, int scale, Vec<(int, int)> terms, Vec<int> state) {
+        if state[0] > 0 && self.widths[id] == Width::I64 {
+            state[0] -= 1;
+            if let Some(n) = self.small(id) {
+                state[1] += n * scale;
+                return;
+            }
+            if let Some(Node::Apply(op, a, b)) = self.node(id) {
+                if op == Binary::Add {
+                    self.collect(a, scale, terms, state);
+                    self.collect(b, scale, terms, state);
+                    return;
+                }
+                if op == Binary::Sub {
+                    self.collect(a, scale, terms, state);
+                    self.collect(b, -scale, terms, state);
+                    return;
+                }
+                let factor = if op == Binary::Mul {
+                    self.small(b) ?? 0
+                } else if op == Binary::Shl {
+                    let n = self.small(b) ?? -1;
+                    if n >= 0 && n < 16 {
+                        1 << n
+                    } else {
+                        0
+                    }
+                } else {
+                    0
+                };
+                if factor != 0 && factor > -65536 && factor < 65536 && (scale == 1 || scale == -1) {
+                    self.collect(a, scale * factor, terms, state);
+                    return;
+                }
+            }
+        }
+        for i in 0..terms.len() {
+            let (other, n) = terms[i];
+            if other == id {
+                terms[i] = (other, n + scale);
+                return;
+            }
+        }
+        terms.push((id, scale));
+    }
+}

@@ -91,7 +91,7 @@ Its support is suspended. It is not built or tested in CI.
   [signed and unsigned comparisons](docs/typed.md#integer-comparisons),
   [constant folding](docs/typed.md#integer-constant-folding) and third-party backends. The built-in
   targets accept up to 256 scalar parameters per function.
-- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [typed vector values](docs/vectors.md#vector-values) and [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). Optional passes vectorize [adjacent scalar operations](docs/vectors.md#automatic-straight-line-vectorization), [counted loops](docs/vectors.md#automatic-loop-vectorization) and [integer reductions](docs/vector-reductions.md). All six built-in ABIs can [pass and return fixed-size C vectors by value](docs/vectors.md#passing-vectors-by-value), [broadcast scalar arguments](docs/vectors.md#mixing-vectors-and-floating-point-scalars) and [call C vector functions](docs/vectors.md#calling-a-c-function-pointer-with-vectors).
+- Use [integer and floating-point vector kernels](docs/vectors.md) for SSE2, NEON, [opt-in RISC-V V](docs/riscv64.md#opting-into-the-vector-extension) and portable scalar lowering, including [typed vector values](docs/vectors.md#vector-values) and [inline operations in loops](docs/vectors.md#inline-operations-in-functions-and-graphs). Optional passes vectorize [adjacent scalar operations](docs/vectors.md#automatic-straight-line-vectorization), [counted loops](docs/counted-loops.md) and [integer reductions](docs/vector-reductions.md). All six built-in ABIs can [pass and return fixed-size C vectors by value](docs/vectors.md#passing-vectors-by-value), [broadcast scalar arguments](docs/vectors.md#mixing-vectors-and-floating-point-scalars) and [call C vector functions](docs/vectors.md#calling-a-c-function-pointer-with-vectors).
 - Use [I128](docs/typed.md#128-bit-integers) for wrapping arithmetic,
   [division and remainder](docs/typed.md#i128-division), comparisons, memory operations, block parameters and [C arguments and results](docs/calls.md#128-bit-integer-arguments).
 - Use [limb arithmetic](docs/typed.md#limb-arithmetic) for carry, borrow
@@ -242,6 +242,9 @@ switches, inlining and automatic vectorization to the same comparison.
 The [encoding checks](docs/differential.md#instruction-encodings) disassemble
 the emitted instructions for all three targets, including register combinations
 and displacement boundaries.
+
+The [limit checks](docs/differential.md#representable-limits) run branches,
+frames and relocations just inside and just outside each representable range.
 
 ### Inspect an object
 

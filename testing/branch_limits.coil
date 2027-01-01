@@ -1,0 +1,309 @@
+// Emit graphs with an exact number of padding bytes inside one block.
+// Each 7-byte request holds a shape, operation, width and padding size. Every
+// reply starts with a status byte: 0 for code, 1 for JumpRange. The caller
+// sweeps the padding across an encoding boundary and executes the result.
+use armature::Code;
+use armature::a64::emit_range as a64;
+use armature::branches::GraphCompiler;
+use armature::builtins::linux_target;
+use armature::builtins::native_machine;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::machine::Machine;
+use armature::rv64::emit_range as rv64;
+use armature::x64::emit_range as x64;
+use env::args;
+use io::file::read_bytes;
+use io::stdout;
+use io::sync::write_all;
+
+// An unused literal at or above this value is padding. The rest of each
+// block goes through the ordinary instruction emitter.
+const PAD = 0x40000000;
+
+type Emit = fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit;
+
+// Jump over a run of traps in bounded hops. Control can only cross the gap
+// from its first byte, so a branch landing inside it is caught.
+fn gap(Code code, Machine m, int bytes) {
+    while bytes > 0 {
+        let end = code.offset() + bytes;
+        if m.abi.link < 0 {
+            // JMP rel8 over INT3, or NOP if only one byte is left.
+            if bytes == 1 {
+                code.emit(0x90);
+                return;
+            }
+            let size = if bytes > 64 {
+                64
+            } else {
+                bytes
+            };
+            code.emit(0xeb);
+            code.emit(size - 2);
+            for _ in 2..size {
+                code.emit(0xcc);
+            }
+        } else {
+            let size = if bytes > 65536 {
+                65536
+            } else {
+                bytes
+            };
+            let site = m.jump(code, -1);
+            while code.offset() < site + size {
+                m.trap(code);
+            }
+            let _ = m.patch(code, site, site + size);
+        }
+        bytes = end - code.offset();
+    }
+}
+
+fn padded(
+    Code code,
+    Machine m,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> regs,
+    Vec<int> saved,
+    Emit emit,
+) {
+    let params = widths.len() - nodes.len();
+    let start = params;
+    for i in 0..nodes.len() {
+        if let Node::Const(Width::I32, n) = nodes[i] {
+            if n >= PAD {
+                emit(code, m, nodes, widths, regs, saved, start, params + i, -1);
+                start = params + i + 1;
+                gap(code, m, n - PAD);
+            }
+        }
+    }
+    emit(code, m, nodes, widths, regs, saved, start, widths.len(), -1);
+}
+
+fn pad_x64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+    padded(c, m, n, w, regs, saved, x64);
+}
+
+fn pad_a64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+    padded(c, m, n, w, regs, saved, a64);
+}
+
+fn pad_rv64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+    padded(c, m, n, w, regs, saved, rv64);
+}
+
+fn comparison(int index) -> Binary {
+    return [
+        Binary::Eq,
+        Binary::Ne,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+    ][index];
+}
+
+fn arithmetic(int index) -> Arithmetic {
+    return [Arithmetic::Add, Arithmetic::Sub, Arithmetic::Mul][index];
+}
+
+fn add(Block b, int x, int y) -> int {
+    return b.push(Node::Apply(Binary::Add, x, y));
+}
+
+fn sub(Block b, int x, int y) -> int {
+    return b.push(Node::Apply(Binary::Sub, x, y));
+}
+
+fn jump(int target, Vec<int> ids) -> Exit {
+    return Exit::Jump(new Edge(target, ids));
+}
+
+fn build(int shape, int op, Width w, int bytes) -> Graph {
+    let space = Node::Const(Width::I32, PAD + bytes);
+    let entry = Block::new([w, w]);
+    if shape == 0 {
+        // Forward condition over the gap, without edge moves.
+        let c = entry.push(Node::Apply(comparison(op), 0, 1));
+        entry.exit = Exit::Branch(c, new Edge(2, [0, 1]), new Edge(1, [0, 1]));
+        let near = Block::new([w, w]);
+        let _ = near.push(space);
+        near.exit = Exit::Return(add(near, 0, 1));
+        let end = Block::new([w, w]);
+        end.exit = Exit::Return(sub(end, 0, 1));
+        return new Graph([entry, near, end], w);
+    }
+    if shape == 1 {
+        // Both edges permute their arguments, so the condition skips moves
+        // and a separate jump leads to the distant block.
+        let c = entry.push(Node::Apply(comparison(op), 0, 1));
+        entry.exit = Exit::Branch(c, new Edge(3, [1, 0]), new Edge(1, [1, 0]));
+        let first = Block::new([w, w]);
+        first.exit = jump(3, [0, add(first, 0, 1)]);
+        let second = Block::new([w, w]);
+        let _ = second.push(space);
+        second.exit = jump(3, [0, 1]);
+        let end = Block::new([w, w]);
+        end.exit = Exit::Return(sub(end, 0, 1));
+        // Keep the padded block reachable through a second condition.
+        let k = first.push(Node::Const(w, 5));
+        let odd = first.push(Node::Apply(Binary::LtU, 1, k));
+        if let Exit::Jump(edge) = first.exit {
+            first.exit = Exit::Branch(odd, new Edge(2, [1, 0]), edge);
+        }
+        return new Graph([entry, first, second, end], w);
+    }
+    if shape == 2 {
+        // A condition closes the loop: add the first input count times.
+        let zero = entry.push(Node::Const(w, 0));
+        let three = entry.push(Node::Const(w, 3));
+        entry.exit = jump(1, [0, entry.push(Node::Apply(Binary::And, 1, three)), zero]);
+        let body = Block::new([w, w, w]);
+        let _ = body.push(space);
+        let sum = add(body, 2, 0);
+        let one = body.push(Node::Const(w, 1));
+        let left = sub(body, 1, one);
+        let rhs = body.push(Node::Const(w, 0));
+        let again = body.push(
+            Node::Apply(
+                if op == 0 {
+                    Binary::GtS
+                } else {
+                    Binary::GeS
+                },
+                left,
+                rhs,
+            ),
+        );
+        body.exit = Exit::Branch(again, new Edge(1, [0, left, sum]), new Edge(2, [sum]));
+        let end = Block::new([w]);
+        end.exit = Exit::Return(0);
+        return new Graph([entry, body, end], w);
+    }
+    if shape == 3 {
+        // The header exits forward over the body, which jumps backward.
+        let zero = entry.push(Node::Const(w, 0));
+        let three = entry.push(Node::Const(w, 3));
+        entry.exit = jump(1, [0, entry.push(Node::Apply(Binary::And, 1, three)), zero]);
+        let head = Block::new([w, w, w]);
+        let none = head.push(Node::Const(w, 0));
+        let more = head.push(Node::Apply(Binary::Ne, 1, none));
+        head.exit = Exit::Branch(more, new Edge(2, [0, 1, 2]), new Edge(3, [2]));
+        let body = Block::new([w, w, w]);
+        let _ = body.push(space);
+        let one = body.push(Node::Const(w, 1));
+        let left = sub(body, 1, one);
+        body.exit = jump(1, [0, left, add(body, 2, 0)]);
+        let end = Block::new([w]);
+        end.exit = Exit::Return(0);
+        return new Graph([entry, head, body, end], w);
+    }
+    if shape == 4 {
+        // Nested conditions cross the same gap. Widening the inner one
+        // can push the outer one out of its short range.
+        let c = entry.push(Node::Apply(Binary::LtS, 0, 1));
+        entry.exit = Exit::Branch(c, new Edge(4, [0, 1]), new Edge(1, [0, 1]));
+        let inner = Block::new([w, w]);
+        let same = inner.push(Node::Apply(Binary::Eq, 0, 1));
+        inner.exit = Exit::Branch(same, new Edge(3, [0, 1]), new Edge(2, [0, 1]));
+        let near = Block::new([w, w]);
+        let _ = near.push(space);
+        near.exit = Exit::Return(add(near, 0, 1));
+        let third = Block::new([w, w]);
+        third.exit = Exit::Return(third.push(Node::Const(w, 11)));
+        let fourth = Block::new([w, w]);
+        fourth.exit = Exit::Return(sub(fourth, 0, 1));
+        return new Graph([entry, inner, near, third, fourth], w);
+    }
+    if shape == 5 {
+        // The flags of a checked operation select a distant handler.
+        let (low, flag) = checked_arithmetic(entry, w, Extension::Signed, arithmetic(op), 0, 1);
+        entry.exit = Exit::Branch(flag, new Edge(2, Vec::new()), new Edge(1, [low]));
+        let near = Block::new([w]);
+        let _ = near.push(space);
+        near.exit = Exit::Return(0);
+        let end = Block::new(Vec::new());
+        end.exit = Exit::Return(end.push(Node::Const(w, 77)));
+        return new Graph([entry, near, end], w);
+    }
+    // Repeat a checked operation until it overflows. Either arm can be the
+    // backward one, depending on the block order.
+    entry.exit = jump(1, [0, 1]);
+    let body = Block::new([w, w]);
+    let _ = body.push(space);
+    let (low, flag) = checked_arithmetic(body, w, Extension::Signed, arithmetic(op), 0, 1);
+    body.exit = Exit::Branch(flag, new Edge(2, [0]), new Edge(1, [low, 1]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    return new Graph([entry, body, end], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 {
+        raise "expected architecture and request file";
+    }
+    let raw = read_bytes(argv[2]).unwrap_or(Vec::new());
+    if raw.len() == 0 || raw.len() % 7 != 0 {
+        raise "invalid requests";
+    }
+    let t = linux_target(argv[1])?;
+    let emit = if argv[1] == "x86_64" {
+        pad_x64
+    } else if argv[1] == "aarch64" {
+        pad_a64
+    } else {
+        pad_rv64
+    };
+    let compiler = GraphCompiler::new(native_machine(t), emit);
+    let i = 0;
+    while i < raw.len() {
+        let bytes = 0;
+        for j in 0..4 {
+            bytes |= (raw[i + 3 + j] as int) << (j * 8);
+        }
+        let w = if raw[i + 2] == 32 as byte {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        let out = Code::reserve(16);
+        match generate_graph(compiler, build(raw[i] as int, raw[i + 1] as int, w, bytes)) {
+            Ok(body) => {
+                out.emit(0);
+                out.word(body.len());
+                if write_all(stdout(), out.finish()).is_err() || write_all(stdout(), body).is_err() {
+                    raise "write failed";
+                }
+            },
+            Err(Error::JumpRange(_)) => {
+                out.emit(1);
+                out.word(0);
+                if write_all(stdout(), out.finish()).is_err() {
+                    raise "write failed";
+                }
+            },
+            Err(_) => {
+                raise "graph failed to compile";
+            },
+        }
+        i = i + 7;
+    }
+}

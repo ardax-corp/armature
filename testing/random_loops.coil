@@ -1,0 +1,316 @@
+// Random counted loops with the signature from loop_shapes.coil. The
+// scalar loop is the reference, so any mix of operations is useful.
+use loop_shapes::{A, B, DST, K, N, SEED, at, block, branch, c, jump, low, op, open, sext, zext, small};
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+shared class Random {
+    pub state: int,
+}
+
+impl Random {
+    pub fn next(int limit) -> int {
+        self.state = (self.state * 1103515245 + 12345) & 0x7fffffff;
+        return (self.state >> 12) % limit;
+    }
+}
+
+// The element type, and how to reach element i of a buffer.
+shared class Loop {
+    pub b: Builder,
+    pub r: Random,
+    pub width: Width,
+    pub bytes: int,
+    pub index: int,
+    pub lane: int,
+    pub kind: Extension,
+    pub depth: int,
+}
+
+fn put(Loop l, Node node) -> int {
+    return l.b.push(node);
+}
+
+fn apply(Loop l, Binary kind, int x, int y) -> int {
+    return put(l, Node::Apply(kind, x, y));
+}
+
+fn number(Loop l, int n) -> int {
+    return put(l, Node::Const(Width::I64, n));
+}
+
+fn place(Loop l, int base) -> int {
+    return apply(l, Binary::Add, base, apply(l, Binary::Mul, l.index, number(l, l.bytes)));
+}
+
+fn load(Loop l, int base) -> int {
+    let p = place(l, base);
+    let offset = l.r.next(5);
+    if offset == 1 {
+        offset = l.bytes;
+    } else if offset == 2 {
+        offset = -l.bytes;
+    } else {
+        offset = 0;
+    }
+    if l.bytes < 4 {
+        let size = if l.bytes == 1 {
+            Narrow::Byte
+        } else {
+            Narrow::Half
+        };
+        return put(l, Node::LoadNarrowAt(size, l.kind, Width::I32, p, offset));
+    }
+    return put(l, Node::LoadAt(l.width, p, offset));
+}
+
+fn constant(Loop l) -> int {
+    let value = [0, 1, 2, 3, 5, 100, 127, 64][l.r.next(8)];
+    return l
+        .b
+        .push(
+            Node::Const(
+                l.width,
+                if l.width == Width::F32 {
+                    0x3f800000 + (value << 20)
+                } else if l.width == Width::F64 {
+                    0x3ff0000000000000 + (value << 50)
+                } else {
+                    value
+                },
+            ),
+        );
+}
+
+fn leaf(Loop l) -> int {
+    return match l.r.next(7) {
+        0 => constant(l),
+        1 => l.lane,
+        2 => load(l, B),
+        3 => load(l, B),
+        4 => load(l, DST),
+        default => load(l, A),
+    };
+}
+
+fn comparison(Loop l, int x, int y) -> int {
+    let order = [
+        Binary::Eq,
+        Binary::Ne,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+    ][l.r.next(10)];
+    return apply(l, order, x, y);
+}
+
+fn expression(Loop l, int depth) -> int {
+    if depth == 0 || l.r.next(5) == 0 {
+        return leaf(l);
+    }
+    if l.width == Width::F32 || l.width == Width::F64 {
+        let kind = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div][l.r.next(4)];
+        return put(l, Node::Float(kind, expression(l, depth - 1), expression(l, depth - 1)));
+    }
+    let choice = l.r.next(12);
+    if choice < 7 {
+        let kind = [
+            Binary::Add,
+            Binary::Sub,
+            Binary::Mul,
+            Binary::And,
+            Binary::Or,
+            Binary::Xor,
+            Binary::Add,
+        ][choice];
+        return apply(l, kind, expression(l, depth - 1), expression(l, depth - 1));
+    }
+    if choice == 7 {
+        let count = put(l, Node::Const(l.width, l.r.next(8 * l.bytes)));
+        return apply(l, Binary::Shl, expression(l, depth - 1), count);
+    }
+    if choice == 8 {
+        // Narrow operands stay exact, so a right shift is a lane operation.
+        let count = put(l, Node::Const(l.width, l.r.next(8 * l.bytes)));
+        let kind = [Binary::ShrU, Binary::ShrS][l.r.next(2)];
+        if l.bytes < 4 && l.kind == Extension::Signed {
+            kind = Binary::ShrS;
+        }
+        return apply(l, kind, load(l, A), count);
+    }
+    // Mostly compare loaded elements. The lanes of a narrow sum say nothing
+    // about the order of the full sums, so the pass must leave those alone.
+    let narrow = l.bytes < 4 && l.r.next(6) > 0;
+    let x = if narrow {
+        load(l, A)
+    } else {
+        expression(l, depth - 1)
+    };
+    let y = if narrow {
+        load(l, B)
+    } else {
+        leaf(l)
+    };
+    let test = comparison(l, x, y);
+    if choice == 9 {
+        test = apply(l, Binary::Or, test, comparison(l, x, load(l, A)));
+    }
+    return put(l, Node::Select(test, expression(l, depth - 1), leaf(l)));
+}
+
+fn store(Loop l, int base, int value) {
+    let p = place(l, base);
+    let _ = l
+        .b
+        .push(
+            if l.bytes == 1 {
+                Node::StoreNarrow(Narrow::Byte, p, value)
+            } else if l.bytes == 2 {
+                Node::StoreNarrow(Narrow::Half, p, value)
+            } else {
+                Node::Store(p, value)
+            },
+        );
+}
+
+fn total(Loop l, int acc) -> int {
+    let value = expression(l, 2);
+    let kind = [Binary::Add, Binary::Xor, Binary::And, Binary::Or, Binary::Mul, Binary::Sub][l
+        .r
+        .next(6)];
+    return match l.r.next(4) {
+        0 => {
+            let order = [Binary::LtS, Binary::GtS, Binary::LtU, Binary::GeU][l.r.next(4)];
+            put(l, Node::Select(apply(l, order, acc, value), acc, value))
+        },
+        1 => {
+            let test = comparison(l, value, load(l, A));
+            put(l, Node::Select(test, apply(l, kind, acc, value), acc))
+        },
+        default => apply(l, kind, acc, value),
+    };
+}
+
+/// Loop over elements 1 to n, so that neighbors on both sides exist.
+fn random_loop(int seed) -> Result<Graph, Error> {
+    let r = new Random(seed * 7919 + 17);
+    for _ in 0..3 {
+        let _ = r.next(2);
+    }
+    let w = Width::I64;
+    let (width, bytes) = [
+        (Width::I32, 1),
+        (Width::I32, 2),
+        (Width::I32, 4),
+        (Width::I32, 4),
+        (Width::I64, 8),
+        (Width::F32, 4),
+        (Width::F64, 8),
+    ][r.next(7)];
+    let b = open();
+    let whole = bytes >= 4 && (width == Width::I32 || width == Width::I64);
+    let lane = match width {
+        Width::I32 => low(b, K),
+        Width::I64 => K,
+        Width::F32 => b.push(Node::Convert(Conversion::Bitcast, low(b, K))),
+        default => b.push(Node::Convert(Conversion::Bitcast, K)),
+    };
+    let acc = if width == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let acc_width = if width == Width::I32 {
+        Width::I32
+    } else {
+        w
+    };
+    // Signed, unsigned and I32 indices, and two kinds of counting down.
+    let style = r.next(6);
+    let start = match style {
+        2 => small(b, 1),
+        3 => small(b, 1),
+        4 => N,
+        default => c(b, 1),
+    };
+    let index_width = if style == 2 || style == 3 {
+        Width::I32
+    } else {
+        w
+    };
+    let end = op(b, Binary::Add, N, c(b, 1));
+    let short = low(b, end);
+    b.end(jump(1, [start, acc, c(b, 0)]));
+    let i = b.begin([index_width, acc_width, w]);
+    let test = match style {
+        0 => op(b, Binary::LtU, i, end),
+        1 => op(b, Binary::LeS, i, N),
+        2 => op(b, Binary::LtS, i, short),
+        3 => op(b, Binary::LtU, i, short),
+        4 => op(b, Binary::GtS, i, c(b, 0)),
+        default => op(b, Binary::Ne, i, end),
+    };
+    b.end(branch(test, 2, 3));
+    block(b);
+    let index = match style {
+        2 => sext(b, i),
+        3 => zext(b, i),
+        4 => op(b, Binary::Add, i + 2, c(b, 1)),
+        default => i,
+    };
+    let kind = if r.next(2) == 0 {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+    let l = new Loop(b, r, width, bytes, index, lane, kind, 0);
+    let result = i + 1;
+    let form = r.next(8);
+    let sums = whole && form < 4;
+    if sums && form < 2 {
+        result = total(l, result);
+    }
+    if !sums || form > 0 {
+        store(l, DST, expression(l, 3));
+    }
+    if form == 7 {
+        store(l, B, expression(l, 2));
+    }
+    if sums && form >= 2 {
+        result = total(l, result);
+    }
+    let one = put(l, Node::Const(index_width, 1));
+    let change = if style == 4 {
+        Binary::Sub
+    } else {
+        Binary::Add
+    };
+    let next = apply(l, change, i, one);
+    let count = apply(l, Binary::Add, i + 2, number(l, 1));
+    l.b.end(jump(1, [next, result, count]));
+    block(l.b);
+    let answer = if acc_width == Width::I32 {
+        put(l, Node::Convert(Conversion::ZeroExtend, i + 1))
+    } else {
+        i + 1
+    };
+    answer = apply(l, Binary::Xor, answer, apply(l, Binary::Mul, i + 2, number(l, 0x9e3779b1)));
+    l.b.end(Exit::Return(answer));
+    return localize(l.b.finish(w));
+}

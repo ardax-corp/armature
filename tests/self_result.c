@@ -79,7 +79,7 @@ int main(void) {
     calls = retained = 0;
     if (result(ctx, &input) || calls != stop || reports != 1 || retained) return 3;
 
-    // I32 passes through all of width_bytes' remaining structural comparisons.
+    // I32 passes through all of test_width_bytes' remaining structural comparisons.
     input.tag = 0;
     *ctx = calls = stop = reports = 0;
     if (test_width_bytes(ctx, &input) != 4 || !calls) return 14;

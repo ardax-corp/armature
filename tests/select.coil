@@ -1,5 +1,4 @@
 use armature::builtins::Native;
-use armature::dead::all_used;
 use armature::dead::remove_dead_values;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -71,7 +70,8 @@ test("selection condition survives SSA localization, graph pruning and worker tr
     let facts = analyze(p)?;
     assert!(facts.uses[c] == 1);
     let g = localize(p)?;
-    assert!(g.blocks[1].params.len() == 3 && all_used(g));
+    assert!(g.blocks[1].params.len() == 3);
+    assert!(remove_dead_values(g).blocks[1] == g.blocks[1]);
     let _ = g.blocks[1].push(Node::Const(w, 42));
     let result = freeze(remove_dead_values(g)).thaw();
     assert!(verify_graph(result).is_ok());

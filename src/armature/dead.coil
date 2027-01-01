@@ -10,17 +10,32 @@ use armature::ir::variable_inputs;
 use armature::passes::is_store;
 use armature::passes::remap_node;
 
-// -1 is dead. Reuse the mark table for local IDs when rebuilding blocks.
+// One entry per value of the graph, in block order. -1 is dead. Once all
+// uses are known, the table holds the local ID of each kept value instead.
 class Marks {
-    pub ids: Vec<Vec<int>>,
+    pub ids: Vec<int>,
+    pub base: Vec<int>,
+    unused: int,
+    // Pairs of block and local ID still to visit after the sweep.
     pending: Vec<int>,
     top: int,
 }
 
 impl Marks {
+    fn mark(int at) {
+        if self.ids[at] < 0 {
+            self.ids[at] = 0;
+            self.unused -= 1;
+        }
+    }
+
     // Reuse each pair of slots after visiting a value. The backing
     // storage grows with peak worklist depth, even for very long chains.
-    fn enqueue(int b, int id) {
+    fn keep(int b, int id) {
+        if id < 0 || self.ids[self.base[b] + id] >= 0 {
+            return;
+        }
+        self.mark(self.base[b] + id);
         if self.top == self.pending.len() {
             self.pending.push(b);
             self.pending.push(id);
@@ -31,83 +46,131 @@ impl Marks {
         self.top += 2;
     }
 
-    pub fn keep(int b, int id) {
-        if id >= 0 && self.ids[b][id] < 0 {
-            self.ids[b][id] = 0;
-            self.enqueue(b, id);
+    fn mark_edge(int at, Edge e) {
+        let target = self.base[e.target];
+        for i in 0..e.args.len() {
+            if self.ids[target + i] >= 0 {
+                self.mark(at + e.args[i]);
+            }
         }
     }
 
-    pub fn trace(Graph g) -> bool {
-        let remaining = 0;
-        let incoming: Vec<Vec<(int, Edge)>> = Vec::with_capacity(g.blocks.len());
-        for _ in g.blocks {
-            incoming.push(Vec::new());
-        }
-        for b in 0..g.blocks.len() {
-            let block = g.blocks[b];
-            let row: Vec<int> = Vec::with_capacity(block.params.len() + block.nodes.len());
-            // Entry parameters are always live. They need no individual
-            // queue entries, even if a branch also uses them directly.
-            let initial = if b == 0 {
-                0
-            } else {
-                -1
-            };
-            for _ in block.params {
-                row.push(initial);
-            }
-            for node in block.nodes {
-                if let Node::Map(_, _) = node {
-                    row.push(-1);
-                } else if is_store(node) || variable_inputs(node).is_some() {
-                    self.enqueue(b, row.len());
-                    row.push(0);
-                } else {
-                    row.push(-1);
-                }
-            }
-            remaining += row.len();
-            self.ids.push(row);
-            match block.exit {
-                Exit::Return(id) => self.keep(b, id),
+    // Operands precede their users and most edges lead to later blocks.
+    // One reverse sweep therefore finds every use except those that only
+    // matter to a later iteration. It returns whether an edge leads back.
+    fn sweep(Graph g) -> bool {
+        let back = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            let b = g.blocks[i];
+            let at = self.base[i];
+            match b.exit {
+                Exit::Return(id) => self.mark(at + id),
                 Exit::Trap(reason, site) => {
-                    self.keep(b, reason);
-                    self.keep(b, site);
+                    self.mark(at + reason);
+                    self.mark(at + site);
                 },
                 Exit::TrapAt(reason, site, _, _) => {
-                    self.keep(b, reason);
-                    self.keep(b, site);
+                    self.mark(at + reason);
+                    self.mark(at + site);
                 },
-                Exit::Jump(e) => incoming[e.target].push((b, e)),
+                Exit::Jump(e) => {
+                    back = back || e.target <= i;
+                    self.mark_edge(at, e);
+                },
                 Exit::Branch(cond, yes, no) => {
-                    self.keep(b, cond);
-                    incoming[yes.target].push((b, yes));
-                    incoming[no.target].push((b, no));
+                    back = back || yes.target <= i || no.target <= i;
+                    self.mark(at + cond);
+                    self.mark_edge(at, yes);
+                    self.mark_edge(at, no);
                 },
                 Exit::Unset => {},
             }
-        }
-        remaining -= g.blocks[0].params.len();
-        for (source, edge) in incoming[0] {
-            for arg in edge.args {
-                self.keep(source, arg);
+            let first = at + b.params.len();
+            let j = b.nodes.len();
+            while j > 0 {
+                j -= 1;
+                let used = self.ids[first + j] >= 0;
+                let node = b.nodes[j];
+                // The most common kinds have no effects.
+                if let Node::Apply(_, a, c) = node {
+                    if used {
+                        self.mark(at + a);
+                        self.mark(at + c);
+                    }
+                    continue;
+                }
+                if let Node::Const(_, _) = node {
+                    continue;
+                }
+                if let Some(call) = variable_inputs(node) {
+                    if let Node::Map(_, _) = node {
+                        if !used {
+                            continue;
+                        }
+                    }
+                    self.mark(first + j);
+                    let (pointer, args) = call;
+                    if pointer >= 0 {
+                        self.mark(at + pointer);
+                    }
+                    for arg in args {
+                        self.mark(at + arg);
+                    }
+                } else if used || is_store(node) {
+                    self.mark(first + j);
+                    let (a, c, extra) = fixed_inputs(node);
+                    if a >= 0 {
+                        self.mark(at + a);
+                    }
+                    if c >= 0 {
+                        self.mark(at + c);
+                    }
+                    if extra >= 0 {
+                        self.mark(at + extra);
+                    }
+                }
             }
         }
-        // Every unprocessed value is either unmarked or on the stack.
-        // If all are marked, the entire graph can be returned as-is.
-        while self.top > 0 {
-            if self.top == 2 * remaining {
-                return false;
+        return back;
+    }
+
+    fn keep_back_edge(int i, Edge e) {
+        if e.target <= i {
+            let target = self.base[e.target];
+            for j in 0..e.args.len() {
+                if self.ids[target + j] >= 0 {
+                    self.keep(i, e.args[j]);
+                }
             }
+        }
+    }
+
+    // Visit each value that only a later iteration uses exactly once.
+    fn trace(Graph g) {
+        for i in 0..g.blocks.len() {
+            match g.blocks[i].exit {
+                Exit::Jump(e) => self.keep_back_edge(i, e),
+                Exit::Branch(_, yes, no) => {
+                    self.keep_back_edge(i, yes);
+                    self.keep_back_edge(i, no);
+                },
+                default => {},
+            }
+        }
+        let incoming: Vec<Vec<(int, Edge)>> = Vec::new();
+        while self.top > 0 && self.unused > 0 {
             self.top -= 2;
-            remaining -= 1;
             let b = self.pending[self.top];
             let id = self.pending[self.top + 1];
             let block = g.blocks[b];
             if id < block.params.len() {
-                for pair in incoming[b] {
-                    let (source, edge) = pair;
+                // Few loops need predecessors, so build them on demand.
+                if incoming.len() == 0 {
+                    incoming = predecessors(g);
+                }
+                for (source, edge) in incoming[b] {
                     self.keep(source, edge.args[id]);
                 }
                 continue;
@@ -126,13 +189,21 @@ impl Marks {
                 self.keep(b, extra);
             }
         }
-        return remaining > 0;
+    }
+
+    /// Mark every use. Return whether some value is unused.
+    pub fn find(Graph g) -> bool {
+        if self.sweep(g) && self.unused > 0 {
+            self.trace(g);
+        }
+        return self.unused > 0;
     }
 
     pub fn edge(Vec<int> ids, Edge e) -> Edge {
-        let args: Vec<int> = Vec::new();
+        let args: Vec<int> = Vec::with_capacity(e.args.len());
+        let target = self.base[e.target];
         for i in 0..e.args.len() {
-            if self.ids[e.target][i] >= 0 {
+            if self.ids[target + i] >= 0 {
                 args.push(ids[e.args[i]]);
             }
         }
@@ -140,130 +211,41 @@ impl Marks {
     }
 }
 
-// Propagate only proven uses. In particular a cycle of forwarded
-// parameters cannot mark itself without some other live consumer.
-fn edge_mask(Edge edge, int live) -> int {
-    if live == 0 {
-        return 0;
+// Entry parameters belong to the signature and are always live.
+fn unmarked(Graph g) -> Marks {
+    let base: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let count = 0;
+    for b in g.blocks {
+        base.push(count);
+        count += b.params.len() + b.nodes.len();
     }
-    let mask = 0;
-    for id in edge.args {
-        if (live & 1) != 0 {
-            mask |= 1 << id;
-        }
-        live >>= 1;
+    let entry = g.blocks[0].params.len();
+    let ids: Vec<int> = Vec::with_capacity(count);
+    for _ in 0..entry {
+        ids.push(0);
     }
-    return mask;
+    for _ in entry..count {
+        ids.push(-1);
+    }
+    return new Marks(ids, base, count - entry, Vec::new(), 0);
 }
 
-// One mask per small block. Allow two trips around a loop after the
-// initial sweep so a live accumulator can expose another carried input.
-// A missing bit means "unknown", never "dead". Fall back to tracing
-// whenever the bounded sweeps cannot prove the whole graph is live.
-fn all_used(Graph g) -> bool {
-    if g.blocks.len() > 32 {
-        return false;
+fn predecessors(Graph g) -> Vec<Vec<(int, Edge)>> {
+    let incoming: Vec<Vec<(int, Edge)>> = Vec::with_capacity(g.blocks.len());
+    for _ in g.blocks {
+        incoming.push(Vec::new());
     }
-    let live: Vec<int> = Vec::with_capacity(g.blocks.len());
-    for _ in 0..g.blocks.len() {
-        live.push(0);
-    }
-    for pass in 0..3 {
-        let complete = true;
-        let changed = false;
-        let i = g.blocks.len();
-        while i > 0 {
-            i -= 1;
-            // A completed block has all its parameters live. edge_mask
-            // reads only those low bits, so -1 can also skip the block.
-            let previous = live[i];
-            if previous == -1 {
-                continue;
-            }
-            let b = g.blocks[i];
-            let n = b.params.len();
-            let end = n + b.nodes.len();
-            if end >= 64 {
-                return false;
-            }
-            let full = ~(-1 << end);
-            let mask = match b.exit {
-                Exit::Return(id) => 1 << id,
-                Exit::Trap(reason, site) => (1 << reason) | (1 << site),
-                Exit::TrapAt(reason, site, _, _) => (1 << reason) | (1 << site),
-                Exit::Jump(e) => edge_mask(e, live[e.target]),
-                Exit::Branch(id, yes, no) => (1 << id) | edge_mask(yes, live[yes.target]) |
-                                             edge_mask(no, live[no.target]),
-                Exit::Unset => 0,
-            };
-            mask |= previous;
-            if i == 0 {
-                mask |= ~(-1 << n);
-            }
-            // Visit effects on the first sweep. After that, only newly
-            // live nodes can add inputs. Local operands always precede
-            // their users, so one reverse scan closes each set of uses.
-            let id = end;
-            while id > n && mask != full {
-                id -= 1;
-                let bit = 1 << id;
-                if pass != 0 && ((mask & ~previous) & bit) == 0 {
-                    continue;
-                }
-                let node = b.nodes[id - n];
-                if let Node::Apply(_, a, c) = node {
-                    if (mask & bit) != 0 {
-                        mask |= (1 << a) | (1 << c);
-                    }
-                    continue;
-                }
-                if let Node::Const(_, _) = node {
-                    continue;
-                }
-                if let Some(inputs) = variable_inputs(node) {
-                    if let Node::Map(_, _) = node {
-                        if (mask & bit) == 0 {
-                            continue;
-                        }
-                    }
-                    mask |= bit;
-                    let (pointer, args) = inputs;
-                    if pointer >= 0 {
-                        mask |= 1 << pointer;
-                    }
-                    for arg in args {
-                        mask |= 1 << arg;
-                    }
-                } else if (mask & bit) != 0 || is_store(node) {
-                    mask |= bit;
-                    let (a, c, extra) = fixed_inputs(node);
-                    if a >= 0 {
-                        mask |= 1 << a;
-                    }
-                    if c >= 0 {
-                        mask |= 1 << c;
-                    }
-                    if extra >= 0 {
-                        mask |= 1 << extra;
-                    }
-                }
-            }
-            if mask == full {
-                live[i] = -1;
-                changed = true;
-            } else {
-                complete = false;
-                if previous != mask {
-                    live[i] = mask;
-                    changed = true;
-                }
-            }
-        }
-        if complete || !changed {
-            return complete;
+    for b in 0..g.blocks.len() {
+        match g.blocks[b].exit {
+            Exit::Jump(e) => incoming[e.target].push((b, e)),
+            Exit::Branch(_, yes, no) => {
+                incoming[yes.target].push((b, yes));
+                incoming[no.target].push((b, no));
+            },
+            default => {},
         }
     }
-    return false;
+    return incoming;
 }
 
 /// Use with transform_graph. Keep block indices and entry parameters stable.
@@ -272,31 +254,70 @@ fn remove_dead_values(Graph g) -> Graph {
 }
 
 fn remove_dead_values_tracked(Graph g, Option<Places> places) -> Graph {
-    if all_used(g) {
+    let marks = unmarked(g);
+    if !marks.find(g) {
         return g;
     }
-    let marks = new Marks(Vec::with_capacity(g.blocks.len()), Vec::new(), 0);
-    if !marks.trace(g) {
-        return g;
+    // Number the kept values of each block. Only an edge into a block that
+    // lost parameters needs other arguments.
+    let size: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let trimmed: Vec<bool> = Vec::with_capacity(g.blocks.len());
+    for block in g.blocks {
+        let at = marks.base[size.len()];
+        let next = 0;
+        let params = 0;
+        for i in 0..(block.params.len() + block.nodes.len()) {
+            if i == block.params.len() {
+                params = next;
+            }
+            if marks.ids[at + i] >= 0 {
+                marks.ids[at + i] = next;
+                next += 1;
+            }
+        }
+        if block.nodes.len() == 0 {
+            params = next;
+        }
+        size.push(next);
+        trimmed.push(params < block.params.len());
     }
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
-        let ids = marks.ids[blocks.len()];
-        let out = Block::new(Vec::new());
-        for i in 0..block.params.len() {
-            if ids[i] >= 0 {
-                ids[i] = out.params.len();
-                out.params.push(block.params[i]);
+        let index = blocks.len();
+        let count = block.params.len() + block.nodes.len();
+        let edges = match block.exit {
+            Exit::Jump(e) => trimmed[e.target],
+            Exit::Branch(_, yes, no) => trimmed[yes.target] || trimmed[no.target],
+            default => false,
+        };
+        if size[index] == count && !edges {
+            blocks.push(block);
+            continue;
+        }
+        let at = marks.base[index];
+        let ids: Vec<int> = Vec::with_capacity(count);
+        for i in at..(at + count) {
+            ids.push(marks.ids[i]);
+        }
+        let params = block.params;
+        if trimmed[index] {
+            params = Vec::with_capacity(block.params.len() - 1);
+            for i in 0..block.params.len() {
+                if ids[i] >= 0 {
+                    params.push(block.params[i]);
+                }
             }
         }
-        let id = block.params.len();
-        for node in block.nodes {
-            if ids[id] >= 0 {
-                ids[id] = out.push(remap_node(node, ids));
+        let nodes = block.nodes;
+        if size[index] < count {
+            nodes = Vec::with_capacity(size[index] - params.len());
+            for i in 0..block.nodes.len() {
+                if ids[block.params.len() + i] >= 0 {
+                    nodes.push(remap_node(block.nodes[i], ids));
+                }
             }
-            id += 1;
         }
-        out.exit = match block.exit {
+        let exit = match block.exit {
             Exit::Return(v) => Exit::Return(ids[v]),
             Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
             Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
@@ -310,18 +331,17 @@ fn remove_dead_values_tracked(Graph g, Option<Places> places) -> Graph {
         };
         if let Some(map) = places {
             // Removing only parameters preserves every node position.
-            if out.nodes.len() < block.nodes.len() {
-                let i = blocks.len();
-                map.rows[i] = rewrite_row(
-                    map.rows[i],
+            if nodes.len() < block.nodes.len() {
+                map.rows[index] = rewrite_row(
+                    map.rows[index],
                     ids,
                     block.params.len(),
-                    out.params.len(),
-                    out.nodes.len(),
+                    params.len(),
+                    nodes.len(),
                 );
             }
         }
-        blocks.push(out);
+        blocks.push(new Block(params, nodes, exit));
     }
     return new Graph(blocks, g.result);
 }

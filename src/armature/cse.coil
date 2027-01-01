@@ -204,16 +204,135 @@ fn repeated_unary(Vec<Node> nodes, int params, int start, Unary op, int x) -> in
     return -1;
 }
 
+// The table survives across blocks, the other fields describe one block.
 shared class Candidates {
     pub slots: Vec<int>,
+    // Added to local IDs so that entries of earlier blocks never match.
+    pub base: int,
+    // First value since the last call.
+    pub start: int,
+    // A single bit per ID modulo 64 avoids inspecting operand nodes in
+    // arithmetic chains. Collisions only trigger an exact literal check.
+    pub literals: int,
 }
 
 fn scratch() -> Candidates {
-    let table: Vec<int> = Vec::with_capacity(64);
-    while table.len() < 64 {
-        table.push(-1);
+    // A literal is copied at once, which is far cheaper than 64 pushes.
+    return new Candidates(
+        [
+            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+        ],
+        0,
+        0,
+        0,
+    );
+}
+
+impl Candidates {
+    // Return an earlier value equal to this node, or -1 after recording it
+    // as a candidate. All IDs refer to nodes, which ends before id.
+    pub fn reuse(Vec<Node> nodes, int params, int id, Node node) -> int {
+        let slot = -1;
+        let found = -1;
+        let start = self.start;
+        if let Node::Apply(op, a, c) = node {
+            if a == c {
+                found = match op {
+                    Binary::And => a,
+                    Binary::Or => a,
+                    default => -1,
+                };
+            }
+            let bits = (1 << (a & 63)) | (1 << (c & 63));
+            if found < 0 && (self.literals & bits) != 0 {
+                found = identity(nodes, params, start, op, a, c);
+            }
+            if found < 0 {
+                if let Binary::Or = op {
+                    found = reassembled(nodes, params, start, a, c);
+                }
+            }
+            if found >= 0 {
+                return found;
+            }
+            // Use the same slot for either operand order.
+            slot = ((a ^ c) * 7 + (a & c)) & 63;
+            let previous = self.slots[slot] - self.base;
+            if previous >= start {
+                if let Node::Apply(kind, p, q) = nodes[previous - params] {
+                    if ((a == p && c == q) || (a == q && c == p && commutes(op))) && kind == op {
+                        return previous;
+                    }
+                }
+            }
+        } else if let Node::Const(w, n) = node {
+            // Only zero, one, all ones or multiples of the operand
+            // width can be identities. Check the low five bits first.
+            if (n & 31) <= 1 || (n & 31) == 31 {
+                self.literals = self.literals | (1 << (id & 63));
+            }
+            slot = n & 63;
+            let previous = self.slots[slot] - self.base;
+            if previous >= start {
+                if let Node::Const(t, v) = nodes[previous - params] {
+                    if v == n && t == w {
+                        return previous;
+                    }
+                }
+            }
+        } else {
+            slot = key(node);
+            if slot < 0 {
+                if slot == -2 {
+                    self.start = id + 1;
+                    self.literals = 0;
+                }
+                return -1;
+            }
+            if slot >= 64 {
+                self.literals = self.literals | (1 << (id & 63));
+                slot = slot & 63;
+            }
+            found = match node {
+                Node::Convert(kind, x) => original_bits(nodes, params, start, kind, x),
+                Node::Select(cond, yes, no) => select_operand(nodes, params, start, cond, yes, no),
+                Node::Unary(op, x) => repeated_unary(nodes, params, start, op, x),
+                Node::Word(pair, index) => if pair >= start {
+                    half(nodes[pair - params], index)
+                } else {
+                    -1
+                },
+                default => -1,
+            };
+            if found >= 0 {
+                return found;
+            }
+            let previous = self.slots[slot] - self.base;
+            if previous >= start && nodes[previous - params] == node {
+                return previous;
+            }
+        }
+        self.slots[slot] = self.base + id;
+        return -1;
     }
-    return new Candidates(table);
+}
+
+fn half(Node pair, int index) -> int {
+    return match pair {
+        Node::Words(x, y) => if index == 0 {
+            x
+        } else {
+            y
+        },
+        Node::Join(x, y) => if index == 0 {
+            x
+        } else {
+            y
+        },
+        default => -1,
+    };
 }
 
 // A short integer block often has no repeated expressions. Prove that
@@ -262,144 +381,46 @@ fn can_rewrite(Vec<Node> nodes, int params) -> bool {
     return false;
 }
 
-fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
-    return rewrite_tracked(b, table, base, None, 0);
+fn rewrite(Block b, Candidates table) -> Option<Block> {
+    return rewrite_tracked(b, table, None, 0);
 }
 
-fn rewrite_tracked(
-    Block b,
-    Candidates table,
-    int base,
-    Option<Places> places,
-    int index,
-) -> Option<Block> {
+fn rewrite_tracked(Block b, Candidates table, Option<Places> places, int index) -> Option<Block> {
     let params = b.params.len();
-    let start = params;
-    // A single bit per ID modulo 64 avoids inspecting operand nodes in
-    // arithmetic chains. Collisions only trigger an exact literal check.
-    let literals = 0;
-    let ids: Vec<int> = Vec::new();
-    let nodes = b.nodes;
-    for i in 0..b.nodes.len() {
-        let id = params + i;
-        let node = b.nodes[i];
-        let changed = ids.len() != 0;
-        if changed {
-            id = params + nodes.len();
+    table.start = params;
+    table.literals = 0;
+    // Most blocks repeat nothing. Only allocate an ID map at the first hit.
+    let i = 0;
+    let found = -1;
+    while i < b.nodes.len() {
+        found = table.reuse(b.nodes, params, params + i, b.nodes[i]);
+        if found >= 0 {
+            break;
         }
-        let slot = -1;
-        let replacement = -1;
-        if let Node::Apply(op, a, c) = node {
-            // Remap operands directly. Construct a new node only on a miss.
-            if changed {
-                a = ids[a];
-                c = ids[c];
-            }
-            if a == c && (op == Binary::And || op == Binary::Or) {
-                replacement = a;
-            } else if literals != 0 && (literals & ((1 << (a & 63)) | (1 << (c & 63)))) != 0 {
-                replacement = identity(nodes, params, start, op, a, c);
-            }
-            if replacement < 0 && op == Binary::Or {
-                replacement = reassembled(nodes, params, start, a, c);
-            }
-            if replacement < 0 {
-                // Use the same slot for either operand order.
-                slot = ((a ^ c) * 7 + (a & c)) & 63;
-                let previous = table.slots[slot] - base;
-                if previous >= start {
-                    if let Node::Apply(kind, p, q) = nodes[previous - params] {
-                        if ((a == p && c == q) || (a == q && c == p && commutes(op))) && kind == op {
-                            replacement = previous;
-                        }
-                    }
-                }
-            }
-            if changed && replacement < 0 {
-                node = Node::Apply(op, a, c);
-            }
-        } else if let Node::Const(w, n) = node {
-            // Only zero, one, all ones or multiples of the operand
-            // width can be identities. Check the low five bits first.
-            if (n & 31) <= 1 || (n & 31) == 31 {
-                literals = literals | (1 << (id & 63));
-            }
-            slot = n & 63;
-            let previous = table.slots[slot] - base;
-            if previous >= start {
-                if let Node::Const(t, v) = nodes[previous - params] {
-                    if v == n && t == w {
-                        replacement = previous;
-                    }
-                }
-            }
+        i += 1;
+    }
+    if found < 0 {
+        return None;
+    }
+    let ids: Vec<int> = Vec::with_capacity(params + b.nodes.len());
+    let nodes: Vec<Node> = Vec::with_capacity(b.nodes.len() - 1);
+    for p in 0..(params + i) {
+        ids.push(p);
+    }
+    for j in 0..i {
+        nodes.push(b.nodes[j]);
+    }
+    ids.push(found);
+    for j in (i + 1)..b.nodes.len() {
+        let id = params + nodes.len();
+        let node = remap_node(b.nodes[j], ids);
+        found = table.reuse(nodes, params, id, node);
+        if found >= 0 {
+            ids.push(found);
         } else {
-            if changed {
-                node = remap_node(node, ids);
-            }
-            slot = key(node);
-            if slot == -2 {
-                start = id + 1;
-                literals = 0;
-            } else if slot >= 0 {
-                if slot >= 64 {
-                    literals = literals | (1 << (id & 63));
-                    slot = slot & 63;
-                }
-                if let Node::Convert(kind, x) = node {
-                    replacement = original_bits(nodes, params, start, kind, x);
-                } else if let Node::Select(cond, yes, no) = node {
-                    replacement = select_operand(nodes, params, start, cond, yes, no);
-                } else if let Node::Unary(op, x) = node {
-                    replacement = repeated_unary(nodes, params, start, op, x);
-                } else if let Node::Word(pair, index) = node {
-                    if pair >= start {
-                        replacement = match nodes[pair - params] {
-                            Node::Words(x, y) => if index == 0 {
-                                x
-                            } else {
-                                y
-                            },
-                            Node::Join(x, y) => if index == 0 {
-                                x
-                            } else {
-                                y
-                            },
-                            default => -1,
-                        };
-                    }
-                }
-                let previous = table.slots[slot] - base;
-                if replacement < 0 && previous >= start && nodes[previous - params] == node {
-                    replacement = previous;
-                }
-            }
-        }
-        if replacement >= 0 {
-            // Only allocate the map and copy the prefix on the first hit.
-            if ids.len() == 0 {
-                ids = Vec::with_capacity(params + b.nodes.len());
-                nodes = Vec::with_capacity(b.nodes.len() - 1);
-                for p in 0..id {
-                    ids.push(p);
-                }
-                for j in 0..i {
-                    nodes.push(b.nodes[j]);
-                }
-            }
-            ids.push(replacement);
-            continue;
-        }
-        if slot >= 0 {
-            table.slots[slot] = base + id;
-        }
-        if ids.len() != 0 {
             ids.push(id);
             nodes.push(node);
         }
-    }
-    if ids.len() == 0 {
-        return None;
     }
     if let Some(map) = places {
         map.rows[index] = rewrite_row(map.rows[index], ids, params, params, nodes.len());
@@ -411,7 +432,7 @@ fn reuse_values(Function f) -> Function {
     if !can_rewrite(f.nodes, f.params.len()) {
         return f;
     }
-    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), scratch(), 0) {
+    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), scratch()) {
         if let Exit::Return(id) = b.exit {
             return new Function(f.params, f.result, b.nodes, id);
         }
@@ -437,15 +458,14 @@ fn reuse_graph_values_tracked(Graph g, Option<Places> places) -> Graph {
     }
     // Disjoint ID ranges invalidate old entries without clearing the table.
     let table = scratch();
-    let base = 0;
     for i in first..g.blocks.len() {
         if i != first && !can_rewrite(g.blocks[i].nodes, g.blocks[i].params.len()) {
             continue;
         }
-        if let Some(b) = rewrite_tracked(g.blocks[i], table, base, places, i) {
+        if let Some(b) = rewrite_tracked(g.blocks[i], table, places, i) {
             g.blocks[i] = b;
         }
-        base += g.blocks[i].params.len() + g.blocks[i].nodes.len();
+        table.base += g.blocks[i].params.len() + g.blocks[i].nodes.len();
     }
     return g;
 }

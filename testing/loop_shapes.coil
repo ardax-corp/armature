@@ -1,0 +1,516 @@
+// Loops written the way a frontend emits them, for the counted loop pass.
+// Every function has the same signature, so one table can drive them all:
+// uint64_t f(void *dst, const void *a, const void *b, uint64_t n, uint64_t k, uint64_t seed)
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatOp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+const DST = 0;
+
+const A = 1;
+
+const B = 2;
+
+const N = 3;
+
+const K = 4;
+
+const SEED = 5;
+
+fn c(Builder b, int n) -> int {
+    return b.push(Node::Const(Width::I64, n));
+}
+
+fn small(Builder b, int n) -> int {
+    return b.push(Node::Const(Width::I32, n));
+}
+
+fn op(Builder b, Binary o, int x, int y) -> int {
+    return b.push(Node::Apply(o, x, y));
+}
+
+fn jump(int target, Vec<int> args) -> Exit {
+    return Exit::Jump(new Edge(target, args));
+}
+
+fn branch(int cond, int yes, int no) -> Exit {
+    return Exit::Branch(cond, new Edge(yes, Vec::new()), new Edge(no, Vec::new()));
+}
+
+fn block(Builder b) {
+    let _ = b.begin(Vec::new());
+}
+
+fn low(Builder b, int x) -> int {
+    return b.push(Node::Convert(Conversion::Truncate, x));
+}
+
+fn zext(Builder b, int x) -> int {
+    return b.push(Node::Convert(Conversion::ZeroExtend, x));
+}
+
+fn sext(Builder b, int x) -> int {
+    return b.push(Node::Convert(Conversion::SignExtend, x));
+}
+
+// base + i * bytes
+fn at(Builder b, int base, int i, int bytes) -> int {
+    return op(b, Binary::Add, base, op(b, Binary::Mul, i, c(b, bytes)));
+}
+
+fn element(Builder b, Width w, int base, int i) -> int {
+    return b.push(Node::Load(w, at(b, base, i, width_bytes(w))));
+}
+
+fn open() -> Builder {
+    let w = Width::I64;
+    return Builder::new([w, w, w, w, w, w]);
+}
+
+/// Blocks 1 to 3 hold the test, the body and the code after the loop.
+/// The first parameter of the test block is the index.
+fn up(Builder b, Vec<Width> state, Vec<int> start) -> int {
+    let params: Vec<Width> = [Width::I64];
+    for w in state {
+        params.push(w);
+    }
+    let args: Vec<int> = [c(b, 0)];
+    for id in start {
+        args.push(id);
+    }
+    b.end(jump(1, args));
+    let i = b.begin(params);
+    b.end(branch(op(b, Binary::LtU, i, N), 2, 3));
+    block(b);
+    return i;
+}
+
+fn step(Builder b, int i, Vec<int> state) {
+    let args: Vec<int> = [op(b, Binary::Add, i, c(b, 1))];
+    for id in state {
+        args.push(id);
+    }
+    b.end(jump(1, args));
+    block(b);
+}
+
+fn done(Builder b, int result) -> Result<Graph, Error> {
+    b.end(Exit::Return(result));
+    return localize(b.finish(Width::I64));
+}
+
+// d[i] = a[i] * k + b[i]
+fn scale(Width w) -> Result<Graph, Error> {
+    let b = open();
+    let k = if w == Width::I32 {
+        low(b, K)
+    } else {
+        K
+    };
+    let i = up(b, Vec::new(), Vec::new());
+    let x = op(b, Binary::Mul, element(b, w, A, i), k);
+    let y = op(b, Binary::Add, x, element(b, w, B, i));
+    let _ = b.push(Node::Store(at(b, DST, i, width_bytes(w)), y));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = a[i] * k + d[i], with k as a floating-point argument
+fn saxpy() -> Result<Graph, Error> {
+    let w = Width::F32;
+    let b = open();
+    let k = b.push(Node::Convert(Conversion::Bitcast, low(b, K)));
+    let i = up(b, Vec::new(), Vec::new());
+    let x = b.push(Node::Float(FloatOp::Mul, element(b, w, A, i), k));
+    let y = b.push(Node::Float(FloatOp::Add, x, element(b, w, DST, i)));
+    let _ = b.push(Node::Store(at(b, DST, i, 4), y));
+    step(b, i, Vec::new());
+    // The scale factor is still needed after the loop.
+    return done(b, zext(b, b.push(Node::Convert(Conversion::Bitcast, k))));
+}
+
+// while (n--) *d++ = (*a++ - 0.5) / *b++, with an unrelated F64 passing by
+fn pointers() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let f = Width::F64;
+    let b = open();
+    let kept = b.push(Node::Convert(Conversion::Bitcast, SEED));
+    b.end(jump(1, [N, A, DST, B]));
+    let i = b.begin([w, w, w, w]);
+    b.end(branch(op(b, Binary::Ne, i, c(b, 0)), 2, 3));
+    block(b);
+    let half = b.push(Node::Const(f, 0x3fe0000000000000));
+    let x = b.push(Node::Float(FloatOp::Sub, b.push(Node::Load(f, i + 1)), half));
+    let y = b.push(Node::Float(FloatOp::Div, x, b.push(Node::Load(f, i + 3))));
+    let _ = b.push(Node::Store(i + 2, y));
+    let next: Vec<int> = [op(b, Binary::Sub, i, c(b, 1))];
+    for p in 1..4 {
+        next.push(op(b, Binary::Add, i + p, c(b, 8)));
+    }
+    b.end(jump(1, next));
+    block(b);
+    return done(b, b.push(Node::Convert(Conversion::Bitcast, kept)));
+}
+
+// Each access has its own bounds check against k. The failing index is
+// returned through a separate exit, after every earlier element is stored.
+fn checked() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([w]);
+    b.end(branch(op(b, Binary::LtS, i, N), 2, 5));
+    block(b);
+    b.end(branch(op(b, Binary::LtU, i, K), 3, 6));
+    block(b);
+    let x = element(b, Width::I32, A, i);
+    let limit = op(b, Binary::ShrU, K, c(b, 0));
+    b.end(branch(op(b, Binary::LeU, limit, i), 6, 4));
+    block(b);
+    let y = op(b, Binary::Xor, x, small(b, 7));
+    let _ = b.push(Node::Store(at(b, DST, i, 4), op(b, Binary::Sub, y, small(b, 3))));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    block(b);
+    b.end(Exit::Return(c(b, 1000)));
+    block(b);
+    return done(b, i);
+}
+
+// for (int i = k; i < (int)n; i++) d[i] = a[i] - b[i], signed or unsigned
+fn narrow_index(bool signed) -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let n = low(b, N);
+    b.end(jump(1, [low(b, K)]));
+    let i = b.begin([w]);
+    let test = if signed {
+        Binary::LtS
+    } else {
+        Binary::Ne
+    };
+    b.end(branch(op(b, test, i, n), 2, 3));
+    block(b);
+    let wide = if signed {
+        sext(b, i)
+    } else {
+        zext(b, i)
+    };
+    let x = op(b, Binary::Sub, element(b, w, A, wide), element(b, w, B, wide));
+    let _ = b.push(Node::Store(at(b, DST, wide, 4), x));
+    b.end(jump(1, [op(b, Binary::Add, i, small(b, 1))]));
+    block(b);
+    return done(b, zext(b, i));
+}
+
+fn byte(Builder b, Extension kind, int p) -> int {
+    return b.push(Node::LoadNarrow(Narrow::Byte, kind, Width::I32, p));
+}
+
+// d[i] = a[i] ^ b[i] ^ k over bytes
+fn cipher() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, Vec::new(), Vec::new());
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let y = byte(b, Extension::Signed, op(b, Binary::Add, B, i));
+    let z = op(b, Binary::Xor, op(b, Binary::Xor, x, y), k);
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// Convert lowercase ASCII letters to uppercase.
+fn upper(bool signed) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let kind = if signed {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+    let x = byte(b, kind, op(b, Binary::Add, A, i));
+    let above = op(b, Binary::GeS, x, small(b, 97));
+    let below = op(b, Binary::LeS, x, small(b, 122));
+    let both = op(b, Binary::And, above, below);
+    let changed = op(b, Binary::Sub, x, small(b, 32));
+    let y = b.push(Node::Select(both, changed, x));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), y));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = ((a[i] >> 4) + b[i] * 5) << 2 over 16-bit elements
+fn halves() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let half = Narrow::Half;
+    let w = Width::I32;
+    let x = b.push(Node::LoadNarrow(half, Extension::Unsigned, w, at(b, A, i, 2)));
+    let y = b.push(Node::LoadNarrow(half, Extension::Unsigned, w, at(b, B, i, 2)));
+    let sum = op(
+        b,
+        Binary::Add,
+        op(b, Binary::ShrU, x, small(b, 4)),
+        op(b, Binary::Mul, y, small(b, 5)),
+    );
+    let z = op(b, Binary::Shl, sum, small(b, 2));
+    let _ = b.push(Node::StoreNarrow(half, at(b, DST, i, 2), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// seed + the sum of a[i] * b[i]
+fn dot(Width w) -> Result<Graph, Error> {
+    let b = open();
+    let seed = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [seed]);
+    let x = op(b, Binary::Mul, element(b, w, A, i), element(b, w, B, i));
+    step(b, i, [op(b, Binary::Add, i + 1, x)]);
+    return done(b, if w == Width::I32 {
+        zext(b, i + 1)
+    } else {
+        i + 1
+    });
+}
+
+// The four orders of a minimum or maximum in a loop that tests its index
+// with a signed comparison and also checks that it is not negative.
+fn extreme(Binary order, bool reversed) -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    b.end(jump(1, [c(b, 0), low(b, SEED)]));
+    let i = b.begin([w, Width::I32]);
+    b.end(branch(op(b, Binary::GeS, i, N), 4, 2));
+    block(b);
+    b.end(branch(op(b, Binary::LtS, i, c(b, 0)), 4, 3));
+    block(b);
+    let x = element(b, Width::I32, A, i);
+    let best = if reversed {
+        b.push(Node::Select(op(b, order, x, i + 1), x, i + 1))
+    } else {
+        b.push(Node::Select(op(b, order, i + 1, x), i + 1, x))
+    };
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1)), best]));
+    block(b);
+    return done(b, zext(b, i + 1));
+}
+
+// Count elements equal to k.
+fn count() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, [Width::I32], [low(b, SEED)]);
+    let same = op(b, Binary::Eq, element(b, Width::I32, A, i), k);
+    step(b, i, [op(b, Binary::Add, same, i + 1)]);
+    return done(b, zext(b, i + 1));
+}
+
+// Add positive elements and subtract the others of b.
+fn conditional_sum() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let i = up(b, [w], [SEED]);
+    let x = element(b, w, A, i);
+    let more = op(b, Binary::Add, i + 1, x);
+    let positive = op(b, Binary::GtS, x, c(b, 0));
+    let sum = b.push(Node::Select(positive, more, i + 1));
+    step(b, i, [op(b, Binary::Sub, sum, element(b, w, B, i))]);
+    return done(b, i + 1);
+}
+
+// for (p = a; p != a + n; p++) h ^= *p + k, tested at the bottom
+fn bottom() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let end = at(b, A, N, 8);
+    b.end(Exit::Branch(op(b, Binary::Eq, N, c(b, 0)), new Edge(2, [SEED]), new Edge(1, [A, SEED])));
+    let p = b.begin([w, w]);
+    let x = op(b, Binary::Add, b.push(Node::LoadAt(w, p, 0)), K);
+    let h = op(b, Binary::Xor, p + 1, x);
+    let next = op(b, Binary::Add, p, c(b, 8));
+    b.end(Exit::Branch(op(b, Binary::Ne, next, end), new Edge(1, [next, h]), new Edge(2, [h])));
+    return done(b, b.begin([w]));
+}
+
+// d[i] = a[i] + b[i], b[i] = a[i] - 1, and the sum of the new b
+fn several() -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let i = up(b, [w], [low(b, SEED)]);
+    let x = element(b, w, A, i);
+    let sum = op(b, Binary::Add, x, element(b, w, B, i));
+    let _ = b.push(Node::Store(at(b, DST, i, 4), sum));
+    let _ = b.push(Node::Store(at(b, B, i, 4), op(b, Binary::Sub, x, small(b, 1))));
+    let total = op(b, Binary::Add, i + 1, element(b, w, B, i));
+    step(b, i, [total]);
+    return done(b, zext(b, i + 1));
+}
+
+fn fill() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let _ = b.push(Node::StoreNarrow(Narrow::Half, at(b, DST, i, 2), K));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = a[i] + a[i + 1] * 2 + a[i + 2] while i + 2 < n
+fn stencil() -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([Width::I64]);
+    let last = op(b, Binary::Add, i, c(b, 2));
+    b.end(branch(op(b, Binary::LtU, last, N), 2, 3));
+    block(b);
+    let p = at(b, A, i, 4);
+    let middle = op(b, Binary::Shl, b.push(Node::LoadAt(w, p, 4)), small(b, 1));
+    let ends = op(b, Binary::Add, b.push(Node::Load(w, p)), element(b, w, A, last));
+    let _ = b.push(Node::Store(at(b, DST, i, 4), op(b, Binary::Add, ends, middle)));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    block(b);
+    return done(b, i);
+}
+
+// Three rows of n / 3 elements, so setup runs once per row.
+fn rows() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let e = Width::I32;
+    let b = open();
+    let width = op(b, Binary::DivU, N, c(b, 3));
+    b.end(jump(1, [c(b, 0), low(b, SEED)]));
+    let row = b.begin([w, e]);
+    b.end(branch(op(b, Binary::LtU, row, c(b, 3)), 2, 5));
+    block(b);
+    let base = op(b, Binary::Mul, row, width);
+    b.end(jump(3, [c(b, 0), row + 1]));
+    let i = b.begin([w, e]);
+    b.end(
+        Exit::Branch(
+            op(b, Binary::LtU, i, width),
+            new Edge(4, Vec::new()),
+            new Edge(1, [op(b, Binary::Add, row, c(b, 1)), i + 1]),
+        ),
+    );
+    block(b);
+    let at_i = op(b, Binary::Add, base, i);
+    let x = op(b, Binary::Mul, element(b, e, A, at_i), low(b, row));
+    let _ = b.push(Node::Store(at(b, DST, at_i, 4), x));
+    b.end(jump(3, [op(b, Binary::Add, i, c(b, 1)), op(b, Binary::Xor, i + 1, x)]));
+    block(b);
+    return done(b, zext(b, row + 1));
+}
+
+// d[i] = a[i], b[i] = a[i] + 1, where the two outputs can overlap
+fn split() -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    let _ = b.push(Node::Store(at(b, DST, i, 4), x));
+    let _ = b.push(Node::Store(at(b, B, i, 4), op(b, Binary::Add, x, small(b, 1))));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// while (i < n && k != 3 && x >= 5) d[i++] = a[i] + x0, where the I32 value
+// x = k - 20 + i can wrap to zero. Its widened form is part of the test.
+fn wrapping() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let first = op(b, Binary::Sub, low(b, K), small(b, 20));
+    let enabled = op(b, Binary::Ne, K, c(b, 3));
+    b.end(jump(1, [c(b, 0), first]));
+    let i = b.begin([w, Width::I32]);
+    let more = op(b, Binary::And, op(b, Binary::LtU, i, N), enabled);
+    b.end(branch(more, 2, 4));
+    block(b);
+    b.end(branch(op(b, Binary::LtU, zext(b, i + 1), c(b, 5)), 4, 3));
+    block(b);
+    let x = op(b, Binary::Add, element(b, Width::I32, A, i), first);
+    let _ = b.push(Node::Store(at(b, DST, i, 4), x));
+    let next = op(b, Binary::Add, i + 1, small(b, 1));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1)), next]));
+    block(b);
+    return done(b, i);
+}
+
+// d[i] = a[i] + k, then a minimum over the new d. The first loop exits
+// straight to the test of the second.
+fn twice() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let e = Width::I32;
+    let b = open();
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([w]);
+    let zero = c(b, 0);
+    b.end(
+        Exit::Branch(
+            op(b, Binary::LtU, i, N),
+            new Edge(2, Vec::new()),
+            new Edge(3, [zero, low(b, SEED)]),
+        ),
+    );
+    block(b);
+    let _ = b.push(
+        Node::Store(at(b, DST, i, 4), op(b, Binary::Add, element(b, e, A, i), low(b, K))),
+    );
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    let j = b.begin([w, e]);
+    b.end(branch(op(b, Binary::LtU, j, N), 4, 5));
+    block(b);
+    let x = element(b, e, DST, j);
+    let best = b.push(Node::Select(op(b, Binary::LtS, x, j + 1), x, j + 1));
+    b.end(jump(3, [op(b, Binary::Add, j, c(b, 1)), best]));
+    block(b);
+    return done(b, zext(b, j + 1));
+}
+
+/// Loops that the pass must convert, with their C reference names.
+fn shapes() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("scale32", scale(Width::I32)?),
+        ("scale64", scale(Width::I64)?),
+        ("saxpy", saxpy()?),
+        ("pointers", pointers()?),
+        ("checked", checked()?),
+        ("signed_index", narrow_index(true)?),
+        ("unsigned_index", narrow_index(false)?),
+        ("cipher", cipher()?),
+        ("upper", upper(false)?),
+        ("upper_signed", upper(true)?),
+        ("halves", halves()?),
+        ("dot32", dot(Width::I32)?),
+        ("dot64", dot(Width::I64)?),
+        ("min_signed", extreme(Binary::LtS, false)?),
+        ("max_signed", extreme(Binary::GeS, true)?),
+        ("min_unsigned", extreme(Binary::LeU, true)?),
+        ("max_unsigned", extreme(Binary::GtU, false)?),
+        ("count", count()?),
+        ("conditional_sum", conditional_sum()?),
+        ("bottom", bottom()?),
+        ("several", several()?),
+        ("fill", fill()?),
+        ("stencil", stencil()?),
+        ("rows", rows()?),
+        ("split", split()?),
+        ("wrapping", wrapping()?),
+        ("twice", twice()?),
+    ];
+    return Ok(list);
+}

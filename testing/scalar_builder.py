@@ -6,7 +6,7 @@ import sys
 
 section = Path(sys.argv[1])
 data = section.read_bytes()
-names = "armature::flow::filled,armature::cse::scratch,Vec::with_capacity$scalar"
+names = "armature::flow::filled,new_table,Vec::with_capacity$scalar"
 command = ["target/armature-emit", "x86_64", names, section, "--coil-unwind", "panic",
            "--defer", "queue_cleanup"]
 valid = subprocess.run(command, capture_output=True, check=True)
