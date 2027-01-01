@@ -1,5 +1,6 @@
 use armature::Target;
 use armature::dwarf::CompilationUnit;
+use armature::dwarf::Parameters;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
@@ -242,4 +243,50 @@ test("explicit DWARF units validate fields and leave default snapshots unchanged
     assert!((mac.finish_debug_unit(source, rows, scopes, sites)?).len() > m.len());
     assert!(elf.finish_debug_inline(rows, scopes, sites)? == e);
     assert!(mac.finish_debug_inline(rows, scopes, sites)? == m);
+}
+
+test("formal arguments follow mapped functions and validate independently of locals") {
+    let elf = Elf::new(Target::Aapcs64);
+    let code: Vec<byte> = [0xc0, 0x03, 0x5f, 0xd6];
+    let _ = elf.define("first", code)?;
+    let _ = elf.define("unmapped", code)?;
+    let _ = elf.define("last", code)?;
+    let rows: Vec<Line> = [new Line(0, 0, "lib.c", 2, 1), new Line(2, 0, "main.c", 8, 1)];
+    let source = new CompilationUnit("main.c", "/src", "test", 12);
+    let scopes: Vec<Scope> = [];
+    let sites: Vec<InlineSite> = [];
+    let x = new Variable("x", Scalar::I64, Location::Register(0));
+    let y = new Variable("y", Scalar::Bool, Location::Constant(1));
+    let first = new Parameters(0, [x, y]);
+    let last = new Parameters(2, [x]);
+    let plain = elf.finish_debug_unit(source, rows, scopes, sites)?;
+    assert!(plain == elf.finish_debug_parameters(source, rows, Vec::new(), scopes, sites)?);
+    let groups: Vec<Parameters> = [first, last];
+    let annotated = elf.finish_debug_parameters(source, rows, groups, scopes, sites)?;
+    assert!(annotated.len() > plain.len());
+    let invalid: Vec<Vec<Parameters>> = [
+        [new Parameters(0, Vec::new())],
+        [new Parameters(0, [x, x])],
+        [new Parameters(1, [x])],
+        [new Parameters(-1, [x])],
+        [new Parameters(3, [x])],
+        [first, first],
+        [last, first],
+    ];
+    for bad in invalid {
+        assert!(elf.finish_debug_parameters(source, rows, bad, scopes, sites).is_err());
+    }
+    for bad in [
+        new Variable("", Scalar::I32, Location::Register(1)),
+        new Variable("a\0b", Scalar::I32, Location::Register(1)),
+        new Variable("bad", Scalar::I64, Location::Register(-1)),
+        new Variable("bad", Scalar::I64, Location::Relative(65536, 0)),
+        new Variable("bad", Scalar::Bool, Location::Constant(2)),
+    ] {
+        let args: Vec<Parameters> = [new Parameters(2, [bad])];
+        assert!(elf.finish_debug_parameters(source, rows, args, scopes, sites).is_err());
+    }
+    scopes.push(scope(0, 4));
+    sites.push(site(0, 0, 4));
+    assert!(elf.finish_debug_parameters(source, rows, groups, scopes, sites).is_ok());
 }

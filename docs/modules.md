@@ -664,6 +664,32 @@ the five supported ELF and Mach-O target combinations. For a live
 Linux image, use `armature::jit_debug::load_debug_unit` as described in
 the [JIT guide](jit.md).
 
+## Show function arguments in GDB
+
+Use `finish_debug_parameters(metadata, rows, parameters, scopes, sites)?`
+on ELF or Mach-O. For a Linux JIT image, use
+[`load_debug_parameters`](jit.md). These calls describe existing machine
+code and leave its calling convention unchanged.
+
+For each physical function with known arguments, add one
+`new Parameters(id, values)` from `armature::dwarf`. Use the function ID
+from its source rows. List groups in increasing ID order and omit
+functions without arguments. Each group contains one or more scalar
+`Variable` entries in declaration order with distinct, nonempty names.
+Keep lexical locals in `scopes`.
+
+Choose a register, register-relative address or integer or boolean
+constant that describes
+the value throughout the function. Check the prologue, calls and epilogue
+before using an incoming argument register. Omit arguments that move or
+become unavailable, and arguments belonging to inlined calls.
+
+The [specialized function example](../examples/debug_parameters.coil)
+preserves `input` in its incoming register and folds `bias` to zero.
+Run `scripts/check-debug-parameters.sh --cross` to verify all five
+object targets with LLVM. On x86-64 Linux, GDB shows both arguments
+under `info args` and only `scale` under `info locals`.
+
 ## Inspect allocated values
 
 Use `armature::inspect::compile(spec, f, points)?` to set source breakpoints

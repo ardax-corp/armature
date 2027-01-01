@@ -4,7 +4,8 @@ use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
 use armature::dwarf::CompilationUnit;
-use armature::dwarf::encode_jit_unit;
+use armature::dwarf::Parameters;
+use armature::dwarf::encode_jit_parameters;
 use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
@@ -51,6 +52,18 @@ fn register_unit(
     Vec<InlineSite> sites,
     Option<CompilationUnit> metadata,
 ) -> Result<int, LoadError> {
+    return register_parameters(plan, base, data, source, sites, metadata, []);
+}
+
+fn register_parameters(
+    Plan plan,
+    int base,
+    Vec<string> data,
+    Option<(Vec<Line>, Vec<Scope>)> source,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+    Vec<Parameters> parameters,
+) -> Result<int, LoadError> {
     let (names, starts, sizes) = match plan.function_ranges() {
         Some(info) => info,
         None => {
@@ -67,7 +80,7 @@ fn register_unit(
                     raise LoadError::Link(error);
                 },
             };
-            let sections = match encode_jit_unit(
+            let sections = match encode_jit_parameters(
                 base,
                 alignment,
                 names,
@@ -77,6 +90,7 @@ fn register_unit(
                 scopes,
                 sites,
                 metadata,
+                parameters,
             ) {
                 Ok(data) => data,
                 Err(message) => {
@@ -168,17 +182,33 @@ fn load_debug_unit(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Loaded, LoadError> {
+    return load_debug_parameters(plan, imports, exports, metadata, rows, [], scopes, sites);
+}
+
+/// Attach ordered, function-wide formal arguments to physical frames.
+/// Supply only locations valid for the entire generated function.
+fn load_debug_parameters(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    CompilationUnit metadata,
+    Vec<Line> rows,
+    Vec<Parameters> parameters,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+) -> Result<Loaded, LoadError> {
     return Loaded::load_observed(
         plan,
         imports,
         exports,
-        fn (int base) use (plan, rows, scopes, sites, metadata) => register_unit(
+        fn (int base) use (plan, rows, scopes, sites, metadata, parameters) => register_parameters(
             plan,
             base,
             [],
             Some((rows, scopes)),
             sites,
             Some(metadata),
+            parameters,
         ),
         fn (int handle) => armature_jit_debug_remove(handle),
     );

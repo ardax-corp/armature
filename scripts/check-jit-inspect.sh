@@ -32,6 +32,12 @@ if input_value != 42
     quit 1
 end
 frame 2
+echo BEGIN arguments\n
+info args
+echo END arguments\n
+if factor != 42
+    quit 1
+end
 echo BEGIN physical caller\n
 info locals
 echo END physical caller\n
@@ -62,9 +68,10 @@ grep -Eq '^#4 .*invoke_walk ' "$work/log"
 grep -Fq 'Armature JIT example' "$work/log"
 grep -Fq 'Compilation directory is .' "$work/log"
 grep -Eq '^Source language is c[.]?$' "$work/log"
+sed -n '/^BEGIN arguments$/,/^END arguments$/p' "$work/log" | grep -Fx 'factor = 42'
 # The helper's local belongs only to the innermost inline frame.
-if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -q 'input_value ='; then
-    echo 'inline variable leaked into its physical caller' >&2
+if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -Eq '^(input_value|factor) ='; then
+    echo 'inline variable or formal argument listed as a physical local' >&2
     exit 1
 fi
 # Exclude the host executable and linked libraries from the CFI check.

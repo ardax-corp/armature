@@ -50,6 +50,13 @@ class Variable {
     pub location: Location,
 }
 
+/// One mapped physical function's arguments in declaration order.
+/// Locations must remain valid for the entire function.
+class Parameters {
+    pub id: int,
+    pub values: Vec<Variable>,
+}
+
 /// Function-relative half-open range in bytes. Order by function and
 /// starting offset, listing outer scopes before their children.
 class Scope {
@@ -289,7 +296,30 @@ fn build_unit(
     Vec<InlineSite> sites,
     Option<CompilationUnit> metadata,
 ) -> Result<Sections, string> {
-    return write_unit_sections(elf, stride, functions, None, rows, scopes, sites, metadata);
+    return build_parameters(elf, stride, functions, rows, scopes, sites, metadata, []);
+}
+
+fn build_parameters(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+    Vec<Parameters> parameters,
+) -> Result<Sections, string> {
+    return write_parameter_sections(
+        elf,
+        stride,
+        functions,
+        None,
+        rows,
+        scopes,
+        sites,
+        metadata,
+        parameters,
+    );
 }
 
 // JIT layouts have no function bodies here. The executable mapping already
@@ -351,6 +381,32 @@ fn encode_jit_unit(
     Vec<InlineSite> sites,
     Option<CompilationUnit> metadata,
 ) -> Result<Sections, string> {
+    return encode_jit_parameters(
+        base,
+        stride,
+        names,
+        starts,
+        sizes,
+        rows,
+        scopes,
+        sites,
+        metadata,
+        [],
+    );
+}
+
+fn encode_jit_parameters(
+    int base,
+    int stride,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+    Vec<Parameters> parameters,
+) -> Result<Sections, string> {
     if stride <= 0 ||
        base <= 0 ||
        base % stride != 0 ||
@@ -375,7 +431,7 @@ fn encode_jit_unit(
         end = start + size;
     }
     let image = new Image(base, names, starts, sizes, end);
-    return write_unit_sections(
+    return write_parameter_sections(
         None,
         stride,
         Vec::new(),
@@ -384,6 +440,7 @@ fn encode_jit_unit(
         scopes,
         sites,
         metadata,
+        parameters,
     );
 }
 
@@ -401,11 +458,16 @@ fn type_index(Scalar kind) -> int {
 
 // Emit only the types in use. DW_FORM_ref4 is relative to the start
 // of the compilation unit including its four-byte length.
-fn local_types(Code info, Vec<Scope> scopes) -> Vec<int> {
+fn local_types(Code info, Vec<Scope> scopes, Vec<Parameters> parameters) -> Vec<int> {
     let refs: Vec<int> = [0, 0, 0, 0, 0, 0, 0];
     for scope in scopes {
         for variable in scope.variables {
             refs[type_index(variable.kind)] = 1;
+        }
+    }
+    for group in parameters {
+        for value in group.values {
+            refs[type_index(value.kind)] = 1;
         }
     }
     let names = ["i32", "u32", "i64", "u64", "f32", "f64", "bool"];
@@ -516,13 +578,21 @@ fn enter_range(
 }
 
 fn validate_variables(Scope scope, HashMap<string, int> names, int index) -> Result<(), string> {
-    if scope.variables.len() == 0 {
-        raise "empty local scope";
+    return validate_values(scope.variables, names, index);
+}
+
+fn validate_values(
+    Vec<Variable> values,
+    HashMap<string, int> names,
+    int index,
+) -> Result<(), string> {
+    if values.len() == 0 {
+        raise "empty DWARF variable list";
     }
-    for variable in scope.variables {
+    for variable in values {
         let name = variable.name;
         if name == "" || name.contains("\0") || names.get_or(name, -1) == index {
-            raise "invalid or duplicate local variable name";
+            raise "invalid or duplicate DWARF variable name";
         }
         let _ = names.insert(name, index);
         if let Location::Constant(n) = variable.location {
@@ -532,9 +602,24 @@ fn validate_variables(Scope scope, HashMap<string, int> names, int index) -> Res
                (kind == Scalar::Bool && n != 0 && n != 1) ||
                (kind == Scalar::U32 && (n < 0 || n > 0xffffffff)) ||
                (kind == Scalar::I32 && (n < -2147483648 || n > 2147483647)) {
-                raise "invalid local constant";
+                raise "invalid DWARF scalar constant";
             }
         }
+    }
+    return Ok(());
+}
+
+// Both locals and arguments have a location and a constant abbreviation.
+fn write_values(Code info, Vec<Variable> values, Vec<int> refs, int code) -> Result<(), string> {
+    for variable in values {
+        if let Location::Constant(_) = variable.location {
+            info.emit(code + 1);
+        } else {
+            info.emit(code);
+        }
+        text(info, variable.name);
+        info.word(refs[type_index(variable.kind)]);
+        location(info, variable)?;
     }
     return Ok(());
 }
@@ -555,11 +640,18 @@ fn write_children(
     int start,
     int length,
     int stride,
+    Vec<Parameters> parameters,
+    int group,
 ) -> Result<(int, int), string> {
     let ends: Vec<int> = Vec::new();
     let previous = -1;
     let was_scope = false;
     let names: HashMap<string, int> = HashMap::new();
+    if group >= 0 {
+        let values = parameters[group].values;
+        validate_values(values, names, scopes.len())?;
+        write_values(info, values, refs, 11)?;
+    }
     while true {
         let local = index < scopes.len() && scopes[index].id == id;
         let call = cursor < sites.len() && sites[cursor].id == id;
@@ -615,16 +707,7 @@ fn write_children(
         info.emit(4);
         ir.add(info, 1, start + lo);
         quad(info, hi - lo);
-        for variable in scope.variables {
-            if let Location::Constant(_) = variable.location {
-                info.emit(7);
-            } else {
-                info.emit(6);
-            }
-            text(info, variable.name);
-            info.word(refs[type_index(variable.kind)]);
-            location(info, variable)?;
-        }
+        write_values(info, scope.variables, refs, 6)?;
         index += 1;
     }
     for i in 0..(ends.len() + 1) {
@@ -672,6 +755,30 @@ fn write_unit_sections(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
     Option<CompilationUnit> metadata,
+) -> Result<Sections, string> {
+    return write_parameter_sections(
+        elf,
+        stride,
+        functions,
+        image,
+        rows,
+        scopes,
+        sites,
+        metadata,
+        [],
+    );
+}
+
+fn write_parameter_sections(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Option<Image> image,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+    Vec<Parameters> parameters,
 ) -> Result<Sections, string> {
     if rows.len() == 0 {
         raise "empty source map";
@@ -742,7 +849,7 @@ fn write_unit_sections(
     for b in basic {
         abbrev.push(b);
     }
-    if scopes.len() > 0 || sites.len() > 0 {
+    if scopes.len() > 0 || sites.len() > 0 || parameters.len() > 0 {
         let _ = abbrev.pop();
         // Subprogram with children, lexical block and scalar base type.
         let subprogram: Vec<byte> = [3, 0x2e, 1, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0];
@@ -775,6 +882,17 @@ fn write_unit_sections(
             }
         }
         abbrev.push(0);
+    }
+    if parameters.len() > 0 {
+        let _ = abbrev.pop();
+        // DW_TAG_formal_parameter, a direct child of DW_TAG_subprogram.
+        let located: Vec<byte> = [11, 5, 0, 3, 8, 0x49, 0x13, 2, 0x18, 0, 0];
+        let constant: Vec<byte> = [12, 5, 0, 3, 8, 0x49, 0x13, 0x1c, 7, 0, 0, 0];
+        for record in [located, constant] {
+            for b in record {
+                abbrev.push(b);
+            }
+        }
     }
     let info = Code::reserve(64);
     let ir = if image.is_some() {
@@ -816,8 +934,8 @@ fn write_unit_sections(
     }
 
     let refs: Vec<int> = Vec::new();
-    if scopes.len() > 0 {
-        refs = local_types(info, scopes);
+    if scopes.len() > 0 || parameters.len() > 0 {
+        refs = local_types(info, scopes, parameters);
     }
     let origins: HashMap<string, int> = HashMap::new();
     for site in sites {
@@ -830,6 +948,7 @@ fn write_unit_sections(
     }
     let cursor = 0;
     let scope = 0;
+    let group = 0;
     let index = 0;
     let start = 0;
     last = -1;
@@ -841,7 +960,13 @@ fn write_unit_sections(
             if last >= 0 {
                 end_sequence(lines, length - offset);
             }
-            let children = (scope < scopes.len() && scopes[scope].id == row.id) ||
+            let arguments = -1;
+            if group < parameters.len() && parameters[group].id == row.id {
+                arguments = group;
+                group += 1;
+            }
+            let children = arguments >= 0 ||
+                           (scope < scopes.len() && scopes[scope].id == row.id) ||
                            (cursor < sites.len() && sites[cursor].id == row.id);
             info.emit(
                 if children {
@@ -880,6 +1005,8 @@ fn write_unit_sections(
                     start,
                     length,
                     stride,
+                    parameters,
+                    arguments,
                 )?;
                 scope = next_scope;
                 cursor = next_site;
@@ -916,6 +1043,9 @@ fn write_unit_sections(
     }
     if cursor != sites.len() {
         raise "DWARF inline sites must follow source row function order";
+    }
+    if group != parameters.len() {
+        raise "DWARF parameters must follow source row function order";
     }
     if scope != scopes.len() {
         raise "DWARF scopes must follow source row function order";

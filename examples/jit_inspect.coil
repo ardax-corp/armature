@@ -1,6 +1,9 @@
 // scripts/check-jit-inspect.sh stops in a native probe called by two
 // nested JIT functions, then walks the registered frames using libgcc.
 use armature::dwarf::CompilationUnit;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Variable;
 use armature::dwarf::Scalar;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -27,7 +30,7 @@ use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::host;
 use armature::jit::page_size;
-use armature::jit_debug::load_debug_unit;
+use armature::jit_debug::load_debug_parameters;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -52,8 +55,10 @@ fn outer() -> (Graph, Statement) {
         values.push(new Watch(term, "term_" + i.show(), Scalar::I64));
         values.push(new Watch(cost, "cost_" + i.show(), Scalar::F64));
     }
-    let nested = block.push(Node::Direct("inspect_inner", [0, 1], w));
-    let point = new Point(nested, "examples/jit_inspect.coil", 55, 5, values);
+    // The only caller specializes the private inner function to 42.
+    let fixed = block.push(Node::Const(w, 42));
+    let nested = block.push(Node::Direct("inspect_inner", [0, fixed], w));
+    let point = new Point(nested, "examples/jit_inspect.coil", 60, 5, values);
     let total = block.push(Node::Apply(Binary::Add, nested, 1));
     let sum = costs[0];
     for i in 0..terms.len() {
@@ -79,7 +84,7 @@ fn forward_probe() -> Result<Mapped, string> {
     let sum = block.push(Node::Apply(Binary::Add, call, 1));
     block.exit = Exit::Return(sum);
     let values: Vec<Watch> = [new Watch(1, "input_value", Scalar::I64)];
-    let positions: Vec<Source> = [at(78), at(79), at(80)];
+    let positions: Vec<Source> = [at(83), at(84), at(85)];
     return call_statements(
         new Graph([block], w),
         positions,
@@ -92,7 +97,7 @@ fn inner() -> Result<Mapped, string> {
     let block = Block::new([w, w]);
     let forwarded = block.push(Node::Direct("forward_probe", [0, 1], w));
     block.exit = Exit::Return(forwarded);
-    let caller = mapped(new Graph([block], w), [at(93), at(94)])?;
+    let caller = mapped(new Graph([block], w), [at(98), at(99)])?;
     return expand(caller, "forward_probe", forward_probe()?);
 }
 
@@ -139,12 +144,16 @@ fn main() {
         "Armature JIT example",
         12,
     );
-    let image = load_debug_unit(
+    let parameters: Vec<Parameters> = [
+        new Parameters(second, [new Variable("factor", Scalar::I64, Location::Constant(42))]),
+    ];
+    let image = load_debug_parameters(
         plan,
         imports,
         ["inspect_outer"],
         metadata,
         rows,
+        parameters,
         scopes,
         b.sites(second),
     )?;

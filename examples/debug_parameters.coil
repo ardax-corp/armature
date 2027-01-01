@@ -1,0 +1,78 @@
+// C source model for a function specialized with bias = 0.
+// long adjust(long input, long bias) {
+//     const long scale = 1;
+//     return input * scale + bias;
+// }
+use armature::Code;
+use armature::builtins::linux_elf;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::elf::Module as Elf;
+use armature::macho::Module as Mach;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    // These leaves preserve the argument register at every PC. Arm64 and
+    // RV64 use the same register for the argument and the return value.
+    let code = Code::reserve(4);
+    let reg = 0;
+    if arch == "x86_64" || arch == "x86_64-macos" {
+        reg = 5; // rdi
+        code.word(0xc3f88948); // mov rax, rdi then ret
+    } else if arch == "aarch64" || arch == "aarch64-macos" {
+        reg = 0; // x0
+        code.word(0xd65f03c0); // ret
+    } else if arch == "riscv64" {
+        reg = 10; // a0
+        code.word(0x00008067); // ret
+    } else {
+        raise "unsupported target";
+    }
+
+    let metadata = new CompilationUnit("adjust.c", "/project", "example compiler", 12);
+    let rows: Vec<Line> = [new Line(0, 0, "adjust.c", 4, 5)];
+    let input = new Variable("input", Scalar::I64, Location::Register(reg));
+    let bias = new Variable("bias", Scalar::I64, Location::Constant(0));
+    let parameters: Vec<Parameters> = [new Parameters(0, [input, bias])];
+    let scale = new Variable("scale", Scalar::I64, Location::Constant(1));
+    let scopes: Vec<Scope> = [new Scope(0, 0, code.offset(), [scale])];
+
+    if arch == "x86_64-macos" || arch == "aarch64-macos" {
+        let m = if arch == "x86_64-macos" {
+            Mach::x86_64()
+        } else {
+            Mach::arm64()
+        };
+        if m.define("_adjust", code.finish()).is_err() {
+            raise "cannot define Mach-O leaf";
+        }
+        return m.finish_debug_parameters(metadata, rows, parameters, scopes, Vec::new());
+    }
+    let m = match Elf::with_target(linux_elf(arch)?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "cannot create ELF module";
+        },
+    };
+    if m.define("adjust", code.finish()).is_err() {
+        raise "cannot define ELF leaf";
+    }
+    return m.finish_debug_parameters(metadata, rows, parameters, scopes, Vec::new());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "cannot write debug object";
+    }
+}

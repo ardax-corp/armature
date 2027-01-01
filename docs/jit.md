@@ -262,8 +262,7 @@ Import `armature::dwarf::CompilationUnit` and construct the descriptor
 with `new CompilationUnit("src/main.c", "/project", "Example JIT", 12)`.
 Here `12` is `DW_LANG_C99` for a generator targeting C99 expression
 semantics. Pass it as the fourth argument to
-`load_debug_unit(plan, imports, exports, metadata, rows, scopes, sites)?`
-as in the [JIT inspection example](../examples/jit_inspect.coil).
+`load_debug_unit(plan, imports, exports, metadata, rows, scopes, sites)?`.
 
 The three strings must be nonempty and contain no NUL bytes. Use a
 nonzero 16-bit DWARF language code. Supply the directory where the
@@ -273,6 +272,22 @@ for omitted scopes or inline sites. A rejected source map returns
 Each load binds its own addresses and metadata, even for a shared plan.
 At a generated frame, run `info source` in GDB to check the producer
 and language. Close the image after use as for `load_debug_lines`.
+
+### Inspect formal parameters in a JIT frame
+
+Use `armature::jit_debug::load_debug_parameters(plan, imports, exports, metadata, rows, parameters, scopes, sites)?`
+to expose arguments in GDB's `info args`. Supply one
+`armature::dwarf::Parameters` per physical function with arguments, in
+increasing function ID order. Construct each with the function ID and
+a vector of `Variable` records in declaration order. Keep lexical
+variables in `scopes` so they appear in `info locals`.
+
+Each parameter location must hold throughout the function. An incoming
+argument register that gets overwritten is only useful over its live
+range. Use a scoped variable for that range. The
+[JIT inspection example](../examples/jit_inspect.coil) specializes
+the private `inspect_inner` function to one input, so it can describe
+`factor` as `Location::Constant(42)` even across a native call.
 
 ### Map instructions to source lines
 
@@ -338,15 +353,16 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
    from the inner result's `sites(id)` method.
 3. Create a `debug_plan` with the host page size and pass the plan, imports,
    exports, [compilation unit](#identify-a-jit-compilation-unit), rows,
-   scopes and [inline sites](modules.md#inspect-inline-calls) to
-   `load_debug_unit(plan, imports, exports, metadata, rows, scopes, sites)?`.
-   Use `load_debug_inline` without `metadata` for the default unit.
+   [parameters](#inspect-formal-parameters-in-a-jit-frame), scopes and
+   [inline sites](modules.md#inspect-inline-calls) to `load_debug_parameters`.
+   Use `load_debug_inline` for the default unit without formal parameters.
    Use function-relative offsets even when loading several copies of a plan.
    Link the Linux JIT,
    frame registration and debugger runtimes as shown in the script.
 4. Break inside the probe. Use `bt`, then `frame 1` and `info locals` to
    inspect `input_value` in the inlined `forward_probe`. Move up through
-   `inspect_inner` to `inspect_outer`. Only physical frames participate
+   `inspect_inner`, where `info args` shows `factor = 42`, to
+   `inspect_outer`. Only physical frames participate
    in system unwinding. Finish the stack walk before closing the loaded image.
 
 ### Integrate another observer
