@@ -12,33 +12,34 @@ def lane(destinations, array=0, index=1, shape=(0, 0, 0)):
                        *more, array, index, *shape)
 
 
+def mutation_fixture(emitter, archive, work, name, record):
+    path = work / f"{name}.cnmir"
+    result = subprocess.check_output(["target/archive-build/debug/armature-select",
+                                      archive, "--select", name, path], text=True)
+    assert result.strip() == name, result
+    data = path.read_bytes()
+    assert data.count(record) == 1, name
+    before, after = data.split(record)
+
+    def emit(case, replacement, valid=False, hook="panic", suffix=after):
+        path.write_bytes(before + replacement + suffix)
+        run = subprocess.run([emitter, "x86_64", name, path, "--coil-unwind", hook],
+                             capture_output=True)
+        if valid:
+            assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, run.stderr)
+        else:
+            assert run.returncode > 0 and not run.stdout, (case, run.stderr)
+
+    emit(name, record, valid=True)
+    return emit
+
+
 def check(emitter, archive, work):
-    def fixture(name, read):
-        path = work / f"{name}.cnmir"
-        result = subprocess.check_output(["target/archive-build/debug/armature-select",
-                                          archive, "--select", name, path], text=True)
-        assert result.strip() == name, result
-        data = path.read_bytes()
-        assert data.count(read) == 1, name
-        before, after = data.split(read)
-
-        def emit(case, replacement, valid=False, hook="panic", suffix=after):
-            path.write_bytes(before + replacement + suffix)
-            run = subprocess.run([emitter, "x86_64", name, path, "--coil-unwind", hook],
-                                 capture_output=True)
-            if valid:
-                assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, run.stderr)
-            else:
-                assert run.returncode > 0 and not run.stdout, (case, run.stderr)
-
-        emit(name, read, valid=True)
-        return emit
-
     # v0 is the borrowed array, v1 the index, and v2..4 the three
     # destinations (I64, Bool, F64). v5 is an unused heap reference.
     ids = (2, 3, 4)
     read = lane(ids)
-    emit = fixture("weight3", read)
+    emit = mutation_fixture(emitter, archive, work, "weight3", read)
     emit("numeric array", lane(ids, array=1))
     emit("non-parameter array", lane(ids, array=5))
     emit("heap index", lane(ids, index=0))
@@ -64,7 +65,7 @@ def check(emitter, archive, work):
     # All four outputs have the same width, so type checks alone cannot
     # distinguish duplicates or redefinitions across successive reads.
     ids = (13, 14, 15, 16)
-    emit = fixture("mix4", lane(ids, index=2))
+    emit = mutation_fixture(emitter, archive, work, "mix4", lane(ids, index=2))
     for pos in range(len(ids)):
         for duplicate in (*ids[:pos], 1, 3):
             changed = list(ids)
@@ -74,7 +75,7 @@ def check(emitter, archive, work):
     # All but the last destination are dead in flag16. Duplicating one
     # or adding an unused seventeenth scalar must still fail validation.
     ids = tuple(range(2, 18))
-    emit = fixture("flag16", lane(ids))
+    emit = mutation_fixture(emitter, archive, work, "flag16", lane(ids))
     emit("seventeenth field", lane((*ids, 20)))
     emit("duplicate dead field", lane((*ids[:-2], ids[0], ids[-1])))
     emit("heap reference in dead field", lane((*ids[:-2], 18, ids[-1])))

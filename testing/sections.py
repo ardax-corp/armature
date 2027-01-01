@@ -1078,7 +1078,10 @@ def lane_writes(header, bodies):
         for offset in (0, 11, 19, 27):
             bad = bytearray(shape)
             bad[offset] = 1
-            reject(data.replace(inst + shape, inst + bad), "unsupported MIR lane write shape", name, *args)
+            # A count of one consumes the next zero as an extra field ID.
+            # v0 is the borrowed vector and cannot be a scalar field.
+            error = "unsupported MIR type 3" if offset == 0 else "unsupported MIR lane write shape"
+            reject(data.replace(inst + shape, inst + bad), error, name, *args)
         reject(data.replace(inst, inst[:5] + struct.pack("<I", 1) + inst[9:]),
                "borrowed MIR reference", name, *args)
         reject(data, "invalid MIR unwind symbol", name, "--coil-unwind", helper)

@@ -3,15 +3,25 @@
 .macro bridge symbol, destination
 .globl \symbol
 \symbol:
+    mov %rcx, %r8
     mov %rdx, %rcx
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
     jmp \destination
 .endm
+#ifdef WEIGHT3
 bridge WEIGHT3, weight3
 bridge MIX4, mix4
 bridge FLAG16, flag16
+#else
+bridge APPEND3, append3
+bridge REPLACE3, replace3
+bridge APPEND16, append16
+bridge REPLACE16, replace16
+bridge COPY4, copy4
+bridge EXPAND, expand
+#endif
 
 .globl panic
 panic:

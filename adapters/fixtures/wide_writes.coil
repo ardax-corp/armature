@@ -1,0 +1,63 @@
+use io::sync::println;
+
+#[inline(never)]
+fn append3(Vec<(int, bool, float)> values, int n, bool used, float weight) {
+    values.push((n, used, weight));
+}
+
+#[inline(never)]
+fn replace3(Vec<(int, bool, float)> values, int index, int n, bool used, float weight) {
+    values[index] = (n, used, weight);
+}
+
+#[inline(never)]
+fn append16(
+    Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)> values,
+    int x,
+    bool flag,
+) {
+    values.push((x, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, x, flag));
+}
+
+#[inline(never)]
+fn replace16(
+    Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)> values,
+    int index,
+    int x,
+    bool flag,
+) {
+    values[index] = (x, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, x, flag);
+}
+
+#[inline(never)]
+fn copy4(Vec<(int, int, int, int)> values, int source, int dest) {
+    let (a, b, c, d) = values[source];
+    values[dest] = (d, b, a, c);
+}
+
+#[inline(never)]
+fn expand(
+    Vec<(int, bool, float)> src,
+    Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)> dst,
+) {
+    let (x, flag, _) = src[0];
+    dst.push((x, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, x, flag));
+}
+
+fn main() {
+    let c: Vec<(int, int, int, int)> = [(1, 2, 3, 4), (5, 6, 7, 8)];
+    copy4(c, 0, 1);
+    println(c[1].show())?;
+    let a: Vec<(int, bool, float)> = [];
+    append3(a, 4, true, 0.125);
+    println(a[0].show())?;
+    replace3(a, 0, 9, false, 1.5);
+    println(a[0].show())?;
+    let b: Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)> = [];
+    append16(b, 23, false);
+    println(b[0].show())?;
+    replace16(b, 0, 42, true);
+    println(b[0].show())?;
+    expand(a, b);
+    println(b[1].show())?;
+}

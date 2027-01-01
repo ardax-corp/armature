@@ -5222,14 +5222,14 @@ flag before loading any field. Floating-point values keep their bit
 patterns. A boolean is true when its low byte equals one.
 
 The output buffer belongs to the calling function. It uses eight bytes
-per word of the widest read or wide call result, up to 128 bytes.
+per word of the widest read, write or wide call result, up to 128 bytes.
 Successive reads reuse that space, including inside loops. Runtime
 helpers must finish writing before returning and must never retain
 the buffer address.
 
 ### Construct and update two-word vectors
 
-The same command includes these four functions. Supply the live runtime
+The [two-word read command](#read-a-two-word-vector-element) includes these four functions. Supply the live runtime
 context first and check its panic flag after every call.
 
 | Function | Arguments after context | Effect |
@@ -5253,13 +5253,50 @@ five before calling the store helper. Both fixture mutators return unit
 (an I64 zero). Indexed writes accept a borrowed vector parameter or a
 [detached row](#store-and-read-rows-of-pairs-or-numeric-options).
 Reads can also use a freshly borrowed row.
-Wider elements and managed fields are unsupported. The borrowed tuple
-mutators require zero shape masks.
+The borrowed tuple mutators require zero shape masks. Managed fields
+are unsupported.
+
+### Append and replace wide scalar tuples
+
+Use a writable vector parameter with three to sixteen scalar words per
+element. The [write fixture](../adapters/fixtures/wide_writes.coil)
+exercises the smallest and largest widths and a read followed by a
+reordered store in the same vector. The `expand(ctx, src, dst)` example
+reads a triple from `src` and appends sixteen fields to `dst`, reusing
+the same 128-byte buffer for both operations.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_writes.coil -o target/wide_writes.ccoil
+scripts/archive-object.sh target/wide_writes.ccoil append3,replace3,append16,replace16,copy4,expand \
+    x86_64 target/wide-writes.o --coil-unwind panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-writes tests/wide_writes.c target/wide-writes.o
+```
+
+Pass the live context first and the Coil arguments in declaration order.
+The caller must ensure the destination is unique and keep all vectors alive. For example, `replace3(ctx, values, i, n, used, weight)`
+sets `values[i]` to `(n, used, weight)`. These functions return unit as
+an I64 zero. Check the context panic flag before continuing.
+
+The adapter packs each field into a full word, preserving floating-point
+bits and writing booleans as zero or one. Repeated inputs are valid.
+Runtime helpers consume the scratch buffer during the call.
+
+| Operation | Helper | Success result |
+| --- | --- | --- |
+| Append | `coil_native_lane_push_wide(ctx, handle, words, width)` | Vector handle |
+| Replace | `coil_native_lane_store_wide(ctx, handle, index, words, width)` | One |
+
+An invalid index reports reason five before invoking the store helper.
+A helper failure must set the context panic flag. As with
+[wide reads](#read-wide-scalar-tuples-from-a-vector), all three shape
+masks must be zero. The wide write path excludes managed fields,
+detached rows and local vector builders.
 
 ### Build a pair vector in a loop
 
-Use the same archive with a cleanup hook for a function that keeps a
-fresh vector alive while appending elements.
+Use the [pair archive](#read-a-two-word-vector-element) with a cleanup hook
+for a function that keeps a fresh vector alive while appending elements.
 
 ```bash
 scripts/archive-object.sh target/lanes.ccoil build_pairs,collect_pairs,maybe_pairs x86_64 target/builder.o \
