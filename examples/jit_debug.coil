@@ -36,10 +36,11 @@ fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
     let outer = Function::new([w], w);
     let last = outer.push(Node::Address("armature_test_last"));
     let _ = outer.push(Node::Store(last, 0));
-    let value = outer.push(Node::Direct("armature_test_local", [0, last], w));
+    let callback = outer.push(Node::Address("armature_test_entry"));
+    let value = outer.push(Node::Direct("armature_test_local", [0, last, callback], w));
     outer.output = outer.push(Node::Apply(Binary::Add, value, 0));
     let entry_id = m.function("armature_test_entry", outer)?;
-    let inner = Function::new([w, w], w);
+    let inner = Function::new([w, w, w], w);
     let constant = inner.push(Node::Address("armature_test_one"));
     let one = inner.push(Node::Load(w, constant));
     inner.output = inner.push(Node::Apply(Binary::Add, 0, one));
@@ -60,14 +61,14 @@ fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
     // Point each entry at the statement that builds that function.
     let path = "examples/jit_debug.coil";
-    let rows: Vec<Line> = [new Line(entry_id, 0, path, 36, 5), new Line(local_id, 0, path, 42, 5)];
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 36, 5), new Line(local_id, 0, path, 43, 5)];
     // At entry the arguments and return address still occupy the ABI
     // locations. Restrict the description to the entry PC, before any
     // generated prologue can change them. These are DWARF register IDs.
-    let (step, input, address, saved) = match cpu {
-        Native::SystemV64 => (1, 5, 4, Location::Relative(7, 0)), // RDI, RSI, [RSP]
-        Native::Aapcs64 => (4, 0, 1, Location::Register(30)), // X0, X1, LR
-        Native::Lp64d => (4, 10, 11, Location::Register(1)), // A0, A1, RA
+    let (step, input, address, callback_reg, saved) = match cpu {
+        Native::SystemV64 => (1, 5, 4, 1, Location::Relative(7, 0)), // RDI, RSI, RDX, [RSP]
+        Native::Aapcs64 => (4, 0, 1, 2, Location::Register(30)), // X0, X1, X2, LR
+        Native::Lp64d => (4, 10, 11, 12, Location::Register(1)), // A0, A1, A2, RA
     };
     let info = DebugInfo::new(rows);
     // The second argument points to armature_test_last in this mapping.
@@ -76,8 +77,13 @@ fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
         new Field("value", Scalar::I64, 0),
         new Field("words", Scalar::Type(1), 0),
     ];
-    info.types = [Type::Union("Last", 8, fields), Type::Array(Scalar::U32, 2)];
+    info.types = [
+        Type::Union("Last", 8, fields),
+        Type::Array(Scalar::U32, 2),
+        Type::FunctionPointer([Scalar::I64], Some(Scalar::I64), false),
+    ];
     let locals: Vec<Variable> = [
+        new Variable("callback", Scalar::Type(2), Location::Register(callback_reg)),
         new Variable("recent", Scalar::Type(0), Location::Relative(address, 0)),
         new Variable("incoming", Scalar::I64, Location::Register(input)),
         new Variable("saved_pc", Scalar::U64, saved),

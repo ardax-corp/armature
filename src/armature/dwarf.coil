@@ -541,6 +541,8 @@ fn check_type(Vec<Type> types, Variable variable) -> Result<int, string> {
         }
         if let Type::Pointer(_) = types[id] {
             return Ok(type_index(variable.kind));
+        } else if let Type::FunctionPointer(_, _, _) = types[id] {
+            return Ok(type_index(variable.kind));
         } else if let Type::Enumeration(_, base, _) = types[id] {
             // An unnamed numeric value is valid if it fits the storage type.
             if let Location::Constant(n) = variable.location {
@@ -600,6 +602,36 @@ impl TypeRefs {
         info.word(self.offsets[index]);
     }
 
+    fn callback(Code info, Vec<Scalar> params, Option<Scalar> result, bool variadic, int current) {
+        // The public type ID refers to the pointer. Its target follows
+        // the ref4 and one-byte address size in this same unit.
+        info.emit(17);
+        info.word(info.offset() + 5);
+        info.emit(8);
+        let empty = params.len() == 0 && !variadic;
+        let code = if empty {
+            45
+        } else {
+            41
+        };
+        if let Some(kind) = result {
+            info.emit(code);
+            self.reference(info, kind, current);
+        } else {
+            info.emit(code + 1);
+        }
+        for param in params {
+            info.emit(43);
+            self.reference(info, param, current);
+        }
+        if variadic {
+            info.emit(44);
+        }
+        if !empty {
+            info.emit(0);
+        }
+    }
+
     fn member(Code info, Field field, int current) {
         info.emit(19);
         text(info, field.name);
@@ -646,6 +678,9 @@ impl TypeRefs {
                     info.emit(17);
                     self.reference(info, kind, current);
                     info.emit(8);
+                },
+                Type::FunctionPointer(params, result, variadic) => {
+                    self.callback(info, params, result, variadic, current);
                 },
                 Type::Enumeration(name, base, values) => {
                     info.emit(36);
@@ -752,6 +787,14 @@ fn local_types(
         match item {
             Type::Pointer(kind) => {
                 refs[type_index(kind)] = 1;
+            },
+            Type::FunctionPointer(params, result, _) => {
+                if let Some(kind) = result {
+                    refs[type_index(kind)] = 1;
+                }
+                for param in params {
+                    refs[type_index(param)] = 1;
+                }
             },
             Type::Enumeration(_, base, _) => {
                 refs[type_index(base)] = 1;
@@ -1457,6 +1500,7 @@ fn write_info(
             }
         }
     }
+    let callbacks = false;
     let unions = false;
     let enums = false;
     let arrays = false;
@@ -1470,9 +1514,27 @@ fn write_info(
             enums = true;
         } else if let Type::Union(_, _, _) = item {
             unions = true;
+        } else if let Type::FunctionPointer(_, _, _) = item {
+            callbacks = true;
         }
-        if arrays && tagged && enums && unions {
+        if arrays && tagged && enums && unions && callbacks {
             break;
+        }
+    }
+    if callbacks {
+        let _ = abbrev.pop();
+        // DW_TAG_subroutine_type with DW_AT_prototyped (flag_present).
+        // A void result omits DW_AT_type. Empty prototypes have no children.
+        let function: Vec<byte> = [41, 0x15, 1, 0x27, 0x19, 0x49, 0x13, 0, 0];
+        let procedure: Vec<byte> = [42, 0x15, 1, 0x27, 0x19, 0, 0];
+        let formal: Vec<byte> = [43, 5, 0, 0x49, 0x13, 0, 0];
+        let tail: Vec<byte> = [44, 0x18, 0, 0, 0];
+        let no_args: Vec<byte> = [45, 0x15, 0, 0x27, 0x19, 0x49, 0x13, 0, 0];
+        let no_args_void: Vec<byte> = [46, 0x15, 0, 0x27, 0x19, 0, 0, 0];
+        for entry in [function, procedure, formal, tail, no_args, no_args_void] {
+            for b in entry {
+                abbrev.push(b);
+            }
         }
     }
     if unions {

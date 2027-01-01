@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check recursive types, unions, tagged objects and fixed arrays of scalars and enums.
+# Check recursive types, callback prototypes, unions, tagged objects and fixed arrays.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -18,16 +18,19 @@ for arch in "${targets[@]}"; do
     "$work/emit" "$arch" >"$work/$arch.o"
     "$dwarf" --verify "$work/$arch.o"
     "$dwarf" --debug-info "$work/$arch.o" >"$work/$arch.meta"
-    grep -q DW_TAG_pointer_type "$work/$arch.meta"
+    [[ $(grep -cw DW_TAG_pointer_type "$work/$arch.meta") == 6 ]]
+    [[ $(grep -cw DW_TAG_subroutine_type "$work/$arch.meta") == 2 ]]
+    [[ $(grep -cw DW_TAG_formal_parameter "$work/$arch.meta") == 7 ]]
+    [[ $(grep -cw DW_TAG_unspecified_parameters "$work/$arch.meta") == 1 ]]
     grep -q DW_TAG_structure_type "$work/$arch.meta"
     [[ $(grep -cw DW_TAG_union_type "$work/$arch.meta") == 1 ]]
-    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 18 ]]
+    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 20 ]]
     [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 4 ]]
     [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 4 ]]
     [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 4 ]]
     [[ $(grep -cw DW_TAG_enumeration_type "$work/$arch.meta") == 3 ]]
     [[ $(grep -cw DW_TAG_enumerator "$work/$arch.meta") == 6 ]]
-    for type in i8 u8 i16 u16 Direction Status Reverse Forward Ready Unknown Operation Debit Credit Sample sample bits low; do
+    for type in i8 u8 i16 u16 Direction Status Reverse Forward Ready Unknown Operation Debit Credit Sample sample bits low Hooks score report; do
         grep -Eq "DW_AT_name[[:space:]]+\(\"$type\"\)" "$work/$arch.meta"
     done
     for count in 2 3; do
@@ -50,17 +53,21 @@ struct Grid {
     short bias; unsigned short limit; unsigned char flags[2];
     short directions[2]; union Sample sample; unsigned long status;
 };
-extern struct Node *identity(struct Node *, struct Choice *, struct Grid *);
+struct Hooks { long (*score)(struct Node *, double); void (*report)(unsigned, ...); };
+static long score_node(struct Node *node, double factor) { return node->value * factor; }
+static void report_code(unsigned code, ...) { (void)code; }
+extern struct Node *identity(struct Node *, struct Choice *, struct Grid *, struct Hooks *);
 int main(void) {
     struct Node tail = {42, 0}, head = {-7, &tail};
     struct Choice choice = {.tag = 1, .debit = -11};
     struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}},
                         -128, 255, -32768, 65535, {128, 254}, {-32768, 1}, {.value = 3.125f}, ~0UL};
-    if (identity(&head, &choice, &grid) != &head) return 1;
+    struct Hooks hooks = {score_node, report_code};
+    if (identity(&head, &choice, &grid, &hooks) != &head) return 1;
     choice.tag = 2;
     choice.credit = 31;
     grid.sample.bits = 0x3f80002a;
-    return identity(&head, &choice, &grid) != &head;
+    return identity(&head, &choice, &grid, &hooks) != &head;
 }
 C
 cat >"$work/inspect.gdb" <<'GDB'
@@ -86,6 +93,11 @@ output grid->status
 printf "\n"
 printf "union sizes %d %d\n", (int)sizeof(grid->sample), (int)sizeof(grid->sample.low)
 printf "union value %.3f, bits %x\n", grid->sample.value, grid->sample.bits
+ptype hooks->score
+ptype hooks->report
+if sizeof(*hooks) != 16 || (unsigned long)hooks->score != (unsigned long)&score_node || (unsigned long)hooks->report != (unsigned long)&report_code
+    quit 1
+end
 printf "first tag "
 output choice->tag
 printf "\n"
@@ -115,6 +127,8 @@ GDB
     grep -Fxq "union sizes 4 2" "$work/log" &&
     grep -Fxq "union value 3.125, bits 40480000" "$work/log" &&
     grep -Fxq "union bits 3f80002a, low 42" "$work/log" &&
+    grep -Fxq "type = i64 (*)(struct Node *, f64)" "$work/log" &&
+    grep -Fxq "type = void (*)(u32, ...)" "$work/log" &&
     grep -Fxq "first tag Debit" "$work/log" &&
     grep -Fxq "second tag Credit" "$work/log" &&
     awk '/^first choice / && /debit = -11/ && !/credit/ { first = 1 }
@@ -128,3 +142,4 @@ echo "GDB sized and indexed both rows of a fixed array inside a record"
 echo "GDB distinguished signed and unsigned byte and halfword fields"
 echo "GDB displayed signed and unsigned enumerators through array and record fields"
 echo "GDB read float, integer and halfword views of the same union storage"
+echo "GDB matched fixed and variadic callback signatures and addresses"

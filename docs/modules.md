@@ -836,6 +836,50 @@ Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
 
+## Inspect function pointers
+
+Use `Type::FunctionPointer(params, result, variadic)` in `DebugInfo.types`
+to describe a native callback in ELF, Mach-O or a Linux JIT image.
+The entry includes one pointer indirection. It occupies eight bytes on
+all current DWARF targets. A variable can hold the address in a register
+or memory, or move between them using [location lists](#track-a-moving-value).
+
+List the source parameter types in order. For a variadic callback,
+list only the fixed parameters and set the final flag to `true`.
+Use `None` for a void return and `Some(kind)` for a typed result.
+An empty parameter list with `false` describes a function taking no
+arguments. Use `Scalar::Type(i)` to reference another type, including
+a callback returned by a factory. A recursive signature must pass
+through a named type such as a record.
+
+The [debugger example](../examples/debug_types.coil) puts two callbacks
+in a 16-byte record named `Hooks`. Its first callback takes a pointer
+to `Node` (type entry 0) and a double, then returns a signed 64-bit
+integer. Its second callback accepts an unsigned code and a variadic
+tail. Import `Type`, `Scalar` and `Field` from `armature::dwarf`.
+
+```coil excerpt
+// Append entries 14 through 17 to the example's type table.
+info.types.push(Type::Pointer(Scalar::Type(15)));
+info.types.push(Type::Record(
+    "Hooks",
+    16,
+    [new Field("score", Scalar::Type(16), 0), new Field("report", Scalar::Type(17), 8)],
+));
+info.types.push(Type::FunctionPointer([Scalar::Type(0), Scalar::F64], Some(Scalar::I64), false));
+info.types.push(Type::FunctionPointer([Scalar::U32], None, true));
+```
+
+At the `identity` breakpoint, use `ptype hooks->score` and
+`ptype hooks->report` to see the signatures. Use `p/x hooks->score`
+to read the address. Run `scripts/check-debug-types.sh --cross` to
+verify both signatures against the C host and inspect the object files.
+The [JIT example](../examples/jit_debug.coil) describes a pointer to
+generated code at its mapped address.
+
+These types describe debugger views. Use the [call prototype](calls.md#calling-through-a-function-pointer)
+to generate an indirect call and follow the target's calling convention.
+
 ## Inspect fixed arrays
 
 Use `Type::Array(element, count)` in `DebugInfo.types` to describe a

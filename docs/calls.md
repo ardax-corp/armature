@@ -186,6 +186,10 @@ parameter types from the supplied values. Both forms use the same machine
 code paths. A prototype describes one call site. The caller must ensure
 the runtime pointer actually refers to a compatible function.
 
+To show a callback’s signature and address in GDB, add a
+[function pointer type](modules.md#inspect-function-pointers) to
+your DWARF type table.
+
 ### Record callback locations
 
 For a callback with a source position, use

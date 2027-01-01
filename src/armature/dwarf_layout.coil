@@ -79,6 +79,8 @@ enum Type {
     Enumeration(string, Scalar, Vec<Enumerator>),
     // All members begin at offset zero. No tag selects an active field.
     Union(string, int, Vec<Field>),
+    // Fixed parameter types, result (None for void), and a variadic tail.
+    FunctionPointer(Vec<Scalar>, Option<Scalar>, bool),
 }
 
 fn check_id(int id, int count) -> Result<(), string> {
@@ -151,6 +153,7 @@ fn resolve(Vec<Type> types) -> Result<Vec<(int, int)>, string> {
                 }
                 layouts.push((size, i));
             },
+            Type::FunctionPointer(_, _, _) => layouts.push((8, -1)),
             Type::Enumeration(_, kind, _) => layouts.push((enum_bytes(kind)?, -1)),
             default => layouts.push((0, -1)),
         }
@@ -205,6 +208,9 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
     while let Scalar::Type(id) = kind {
         check_id(id, types.len())?;
         match types[id] {
+            Type::FunctionPointer(_, _, _) => {
+                return Ok((array_size(8, count)?, -1));
+            },
             Type::Pointer(_) => {
                 return Ok((array_size(8, count)?, -1));
             },
@@ -332,6 +338,34 @@ fn check_tagged(
     return Ok(());
 }
 
+// Follow anonymous type references separately from by-value containment.
+// A named record can contain a callback that takes the record as input.
+// An anonymous callback signature cannot expand back into itself.
+fn anonymous_target(Scalar kind, Vec<Type> types) -> Result<int, string> {
+    if let Scalar::Type(id) = kind {
+        check_id(id, types.len())?;
+        return match types[id] {
+            Type::Pointer(_) => Ok(id),
+            Type::Array(_, _) => Ok(id),
+            Type::FunctionPointer(_, _, _) => Ok(id),
+            default => Ok(-1),
+        };
+    }
+    return Ok(-1);
+}
+
+// Store the first child inline. Higher indices link additional edges.
+fn add_child(int count, Vec<(int, int)> branches, int head, int child) -> int {
+    if child < 0 || child == head {
+        return head;
+    }
+    if head < 0 {
+        return child;
+    }
+    branches.push((child, head));
+    return count + branches.len() - 1;
+}
+
 fn validate(Vec<Type> types) -> Result<(), string> {
     let layouts = resolve(types)?;
     let next: Vec<int> = Vec::with_capacity(types.len());
@@ -339,8 +373,23 @@ fn validate(Vec<Type> types) -> Result<(), string> {
     let names: HashMap<string, int> = HashMap::new();
     for i in 0..types.len() {
         match types[i] {
-            Type::Pointer(_) => next.push(-1),
-            Type::Array(_, _) => next.push(-1),
+            Type::Pointer(inner) => next.push(anonymous_target(inner, types)?),
+            Type::Array(inner, _) => next.push(anonymous_target(inner, types)?),
+            Type::FunctionPointer(params, result, _) => {
+                let child = -1;
+                if let Some(kind) = result {
+                    child = anonymous_target(kind, types)?;
+                }
+                for param in params {
+                    child = add_child(
+                        types.len(),
+                        branches,
+                        child,
+                        anonymous_target(param, types)?,
+                    );
+                }
+                next.push(child);
+            },
             Type::Enumeration(name, base, items) => {
                 if name == "" || name.contains("\0") || items.len() == 0 {
                     raise "invalid DWARF enumeration name or empty enumerator list";
@@ -373,14 +422,8 @@ fn validate(Vec<Type> types) -> Result<(), string> {
                         raise "invalid DWARF union member offset or size";
                     }
                     // Only full-size members can form by-value cycles.
-                    // Keep one edge inline and chain any additional edges.
-                    if width == size && record >= 0 {
-                        if child < 0 {
-                            child = record;
-                        } else {
-                            branches.push((record, child));
-                            child = types.len() + branches.len() - 1;
-                        }
+                    if width == size {
+                        child = add_child(types.len(), branches, child, record);
                     }
                 }
                 next.push(child);
@@ -418,13 +461,13 @@ fn validate(Vec<Type> types) -> Result<(), string> {
             id = target;
         }
         if next[id] == mark {
-            raise "cyclic DWARF by-value record";
+            raise "cyclic DWARF by-value or anonymous type";
         }
     }
     return Ok(());
 }
 
-// A union can contain several full-size aggregates. Visit every outgoing
+// Unions and callback signatures can have several children. Visit every outgoing
 // edge before marking the parent complete. Keep the traversal iterative
 // even for very deep chains of records, arrays and unions.
 fn check_branches(Vec<int> next, Vec<(int, int)> branches) -> Result<(), string> {
@@ -450,7 +493,7 @@ fn check_branches(Vec<int> next, Vec<(int, int)> branches) -> Result<(), string>
                 pending.push((id, -1));
             }
             if next[child] == -2 {
-                raise "cyclic DWARF by-value record";
+                raise "cyclic DWARF by-value or anonymous type";
             }
             if next[child] >= 0 {
                 pending.push((child, next[child]));

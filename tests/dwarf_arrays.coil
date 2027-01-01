@@ -145,3 +145,57 @@ test("deep union chains with shared members resolve without recursion") {
     types[4096] = Type::Array(Scalar::Type(0), 1);
     assert!(validate(types).is_err());
 }
+
+test("DWARF callback tables use pointer strides and permit named recursion") {
+    let table = Scalar::Type(0);
+    let callback = Scalar::Type(1);
+    let slots = Scalar::Type(2);
+    let fields: Vec<Field> = [new Field("handlers", slots, 0)];
+    let types: Vec<Type> = [
+        Type::Record("Table", 24, fields),
+        Type::FunctionPointer([Scalar::Type(3), Scalar::U32], Some(table), false),
+        Type::Array(callback, 3),
+        Type::Pointer(table),
+    ];
+    assert!(validate(types).is_ok());
+    let (size, record) = storage(callback, types)?;
+    assert!(size == 8 && record == -1);
+    let (stride, _) = storage(slots, types)?;
+    assert!(stride == 24);
+    types[0] = Type::Record("Table", 23, fields);
+    assert!(validate(types).is_err());
+}
+
+test("DWARF callback signatures validate every nested type reference") {
+    let a = Scalar::Type(0);
+    let b = Scalar::Type(1);
+    for id in [-1, 1, 0x7fffffffffffffff] {
+        let bad = Scalar::Type(id);
+        assert!(validate([Type::FunctionPointer([Scalar::I64, bad], None, true)]).is_err());
+        assert!(validate([Type::FunctionPointer([], Some(bad), false)]).is_err());
+    }
+    assert!(validate([Type::FunctionPointer([a], None, false)]).is_err());
+    assert!(validate([Type::FunctionPointer([], Some(a), false)]).is_err());
+    let callback = Type::FunctionPointer([b, Scalar::Type(2), b], Some(b), false);
+    let leaf = Type::FunctionPointer([], None, false);
+    // The first, last and return references share a leaf. Only the middle edge cycles.
+    assert!(validate([callback, leaf, Type::Pointer(b)]).is_ok());
+    assert!(validate([callback, leaf, Type::Pointer(a)]).is_err());
+    assert!(validate([callback, leaf, Type::Array(a, 2)]).is_err());
+    assert!(validate([callback, leaf, Type::FunctionPointer([], Some(a), false)]).is_err());
+}
+
+test("deep shared DWARF callback signatures terminate without recursion") {
+    let types: Vec<Type> = Vec::new();
+    for i in 0..4096 {
+        let child = Scalar::Type(i + 1);
+        // Distinct branches share the same leaf. A repeated child alone
+        // would exercise only the single-edge traversal after deduplication.
+        types.push(Type::FunctionPointer([child], Some(Scalar::Type(4097)), false));
+    }
+    types.push(Type::FunctionPointer([], None, false));
+    types.push(Type::FunctionPointer([], Some(Scalar::Bool), false));
+    assert!(validate(types).is_ok());
+    types[4096] = Type::Pointer(Scalar::Type(0));
+    assert!(validate(types).is_err());
+}

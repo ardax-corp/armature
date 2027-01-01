@@ -46,6 +46,10 @@ if recent.value != incoming || recent.words[0] != 42 || recent.words[1] != 0
     quit 1
 end
 ptype recent
+if sizeof(callback) != 8 || (unsigned long)callback != $a
+    quit 1
+end
+ptype callback
 stepi
 echo BEGIN past entry\n
 info locals
@@ -101,7 +105,8 @@ entry = re.findall(r"BEGIN locals\n(.*?)END locals\n", log, re.S)
 past = re.findall(r"BEGIN past entry\n(.*?)END past entry\n", log, re.S)
 assert len(entry) == len(past) == 1, log
 assert "type = union Last {" in log, log
-for name in ("incoming", "saved_pc", "offset_value", "recent"):
+assert re.search(r"type = i64\s*\(\*\)\s*\(i64\)", log), log
+for name in ("incoming", "saved_pc", "offset_value", "recent", "callback"):
     assert name + " = " in entry[0] and name + " = " not in past[0], log
 groups = re.findall(r"BEGIN symbols\n(.*?)END symbols\n", log, re.S)
 assert len(groups) == 3 and "exited normally" in log, log

@@ -21,6 +21,7 @@ and [macOS](docs/modules.md#macos-source-maps), or [CodeView on Windows](docs/mo
 The [archive driver](docs/coil.md#debug-a-coil-archive) selects the format with `--debug-lines`.
 Object and Linux JIT clients can [describe local variables](docs/modules.md#inspect-local-variables)
 in registers, stack slots or constants. DWARF can describe
+[function pointers](docs/modules.md#inspect-function-pointers),
 [untagged unions](docs/modules.md#inspect-untagged-unions) and
 [tagged variants](docs/modules.md#inspect-tagged-variants) in memory.
 For scalar functions and [control-flow graphs](docs/modules.md#inspect-branches-and-loops),

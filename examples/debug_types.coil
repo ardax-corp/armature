@@ -8,7 +8,9 @@
 //     short bias; unsigned short limit; unsigned char flags[2];
 //     short directions[2]; union Sample sample; unsigned long status;
 // };
-// struct Node *identity(struct Node *head, struct Choice *choice, struct Grid *grid) {
+// struct Hooks { long (*score)(struct Node *, double); void (*report)(unsigned, ...); };
+// struct Node *identity(struct Node *head, struct Choice *choice, struct Grid *grid,
+//                       struct Hooks *hooks) {
 //     struct Node snapshot = *head;
 //     return head;
 // }
@@ -33,15 +35,17 @@ use io::stdout;
 use io::sync::write_all;
 
 fn object(string arch) -> Result<Vec<byte>, string> {
-    // This identity function preserves all three incoming pointers throughout.
+    // This identity function preserves all four incoming pointers throughout.
     let code = Code::reserve(4);
     let reg = 0;
     let second = 1; // x1
     let third = 2; // x2
+    let fourth = 3; // x3
     if arch == "x86_64" || arch == "x86_64-macos" {
         reg = 5; // rdi
         second = 4; // rsi
         third = 1; // rdx
+        fourth = 2; // rcx
         code.word(0xc3f88948); // mov rax, rdi then ret
     } else if arch == "aarch64" || arch == "aarch64-macos" {
         reg = 0; // x0
@@ -50,13 +54,14 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         reg = 10; // a0
         second = 11; // a1
         third = 12; // a2
+        fourth = 13; // a3
         code.word(0x00008067); // ret
     } else {
         raise "unsupported target";
     }
 
     let path = "examples/debug_types.coil";
-    let info = DebugInfo::new([new Line(0, 0, path, 13, 8)]);
+    let info = DebugInfo::new([new Line(0, 0, path, 15, 8)]);
     info.metadata = Some(new CompilationUnit(path, ".", "example compiler", 2));
     // Index 0 points forward to the record at 1. Its next field refers
     // back to index 0. Field offsets and the record size are in bytes.
@@ -117,11 +122,21 @@ fn object(string arch) -> Result<Vec<byte>, string> {
                 new Field("low", Scalar::U16, 0),
             ],
         ),
+        // The function types include their own pointer indirection.
+        Type::Pointer(Scalar::Type(15)),
+        Type::Record(
+            "Hooks",
+            16,
+            [new Field("score", Scalar::Type(16), 0), new Field("report", Scalar::Type(17), 8)],
+        ),
+        Type::FunctionPointer([pointer, Scalar::F64], Some(Scalar::I64), false),
+        Type::FunctionPointer([Scalar::U32], None, true),
     ];
     let head = new Variable("head", pointer, Location::Register(reg));
     let choice = new Variable("choice", Scalar::Type(2), Location::Register(second));
     let grid = new Variable("grid", Scalar::Type(4), Location::Register(third));
-    info.parameters.push(new Parameters(0, [head, choice, grid]));
+    let hooks = new Variable("hooks", Scalar::Type(14), Location::Register(fourth));
+    info.parameters.push(new Parameters(0, [head, choice, grid, hooks]));
     // No copy is needed since this function never mutates the pointee.
     let snapshot = new Variable("snapshot", node, Location::Relative(reg, 0));
     info.scopes.push(new Scope(0, 0, code.offset(), [snapshot]));

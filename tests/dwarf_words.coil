@@ -107,3 +107,57 @@ test("a DWARF union requires memory even when it fits a single register") {
         assert!(encode(kind, ranges, types).is_err());
     }
 }
+
+test("DWARF callback locations move between one register and memory") {
+    let reg = Location::Register(5);
+    let mem = Location::Relative(7, 16);
+    let ranges = Location::Ranges([new LocationRange(0, 4, reg), new LocationRange(4, 12, mem)]);
+    let kind = Scalar::Type(0);
+    for callback in [
+        Type::FunctionPointer([], None, false),
+        Type::FunctionPointer([], Some(Scalar::Bool), false),
+        Type::FunctionPointer([Scalar::F64, Scalar::U16], None, false),
+        Type::FunctionPointer([Scalar::Type(1)], Some(Scalar::I32), true),
+    ] {
+        let types: Vec<Type> = [callback, Type::Pointer(Scalar::U8)];
+        for loc in [reg, mem, ranges] {
+            assert!(encode(kind, loc, types).is_ok());
+        }
+        assert!(encode(kind, Location::Words([reg, reg]), types).is_err());
+    }
+}
+
+test("JIT callback types resolve forward references and preserve variadic parameter order") {
+    let types: Vec<Type> = [
+        Type::FunctionPointer([Scalar::Type(1), Scalar::F64], Some(Scalar::Type(2)), true),
+        Type::Pointer(Scalar::U8),
+        Type::FunctionPointer([], None, false),
+    ];
+    let encoded = encode(Scalar::Type(0), Location::Register(5), types)?;
+    let info = encoded.info;
+    let found = false;
+    for i in 0..(info.len() - 7) {
+        if read(info, i, 3) == 0x00700b {
+            // The formal parameter p references a pointer, then a subroutine DIE.
+            let pointer = read(info, i + 3, 4);
+            let sig = read(info, pointer + 1, 4);
+            assert!(info[pointer] == 17 && info[pointer + 5] == 8);
+            assert!(sig == pointer + 6 && info[sig] == 41);
+            let result = read(info, sig + 1, 4);
+            assert!(info[sig + 5] == 43 && info[sig + 10] == 43);
+            let first = read(info, sig + 6, 4);
+            let second = read(info, sig + 11, 4);
+            let byte_type = read(info, first + 1, 4);
+            assert!(first > sig && info[first] == 17);
+            assert!(info[byte_type] == 5 && info[byte_type + 4] == 7 && info[byte_type + 5] == 1);
+            assert!(info[second] == 5 && info[second + 5] == 4 && info[second + 6] == 8);
+            // DW_TAG_unspecified_parameters precedes the end of the child list.
+            assert!(info[sig + 15] == 44 && info[sig + 16] == 0);
+            assert!(result > first && info[result] == 17);
+            let returned_sig = read(info, result + 1, 4);
+            assert!(returned_sig == result + 6 && info[returned_sig] == 46);
+            found = true;
+        }
+    }
+    assert!(found);
+}

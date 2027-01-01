@@ -465,8 +465,17 @@ and the saved return address. The second argument points to the live
 that memory as a union named `Last` with two fields at offset zero.
 In GDB use `ptype recent` to inspect its layout and `p recent.value`
 or `p recent.words` to see the same bytes as a signed 64-bit integer
-or two unsigned 32-bit words. The scope ends after the first instruction
-because the allocator may then reuse the argument registers. Use
+or two unsigned 32-bit words.
+
+The third argument holds the address of `armature_test_entry` in the
+current mapping. The example adds
+`Type::FunctionPointer([Scalar::I64], Some(Scalar::I64), false)` to
+`info.types` and assigns its index to the register variable `callback`.
+Use `ptype callback` to see `i64 (*)(i64)` and `p/x callback` to read
+the address without invoking the function.
+
+The scope ends after the first instruction because the allocator may
+then reuse the argument registers. Use
 `info locals` in GDB and `stepi` to check the change. Run
 `scripts/check-jit-debug.sh` to exercise both mappings and their lifetimes.
 
