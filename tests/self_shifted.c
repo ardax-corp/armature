@@ -50,6 +50,10 @@ word coil_native_index(word *c, word *src, word i) {
     CHECK(c == ctx && !*ctx && src == input && i < 19);
     CHECK(i == (word)offset + copied + reads);
     ++reads;
+    if (fail == 4 && reads == 2) {
+        *ctx = 2;
+        return ~0UL;
+    }
     return input[i];
 }
 word *coil_native_array_push(word *c, word *v, word item) {
@@ -107,7 +111,7 @@ static void run(void) {
     if (fail || bad) {
         CHECK(!v && !held && reports == 1 && queued == 1);
         if (fail == 1 || fail == 3) CHECK(calls == 1 && !reads && !pushes);
-        if (fail == 2) CHECK(reads == 2 && pushes == 1);
+        if (fail == 2 || fail == 4) CHECK(reads == 2 && pushes == 1);
         if (bad) CHECK(pushes == (offset < 0 || offset > 19 ? 0 : (word)(19 - offset)));
     } else {
         CHECK(v == handles + pushes && held && !reports && !queued);
@@ -127,6 +131,8 @@ static void exercise(void) {
                 run();
                 if (count - quota >= 2) {
                     fail = 2;
+                    run();
+                    fail = 4;
                     run();
                 }
             }

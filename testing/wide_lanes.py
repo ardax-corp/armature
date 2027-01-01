@@ -12,7 +12,7 @@ def lane(destinations, array=0, index=1, shape=(0, 0, 0)):
                        *more, array, index, *shape)
 
 
-def mutation_fixture(emitter, archive, work, name, record):
+def mutation_fixture(emitter, archive, work, name, record, *flags):
     path = work / f"{name}.cnmir"
     result = subprocess.check_output(["target/archive-build/debug/armature-select",
                                       archive, "--select", name, path], text=True)
@@ -23,7 +23,7 @@ def mutation_fixture(emitter, archive, work, name, record):
 
     def emit(case, replacement, valid=False, hook="panic", suffix=after):
         path.write_bytes(before + replacement + suffix)
-        run = subprocess.run([emitter, "x86_64", name, path, "--coil-unwind", hook],
+        run = subprocess.run([emitter, "x86_64", name, path, "--coil-unwind", hook, *flags],
                              capture_output=True)
         if valid:
             assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, run.stderr)

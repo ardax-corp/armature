@@ -1,0 +1,54 @@
+use io::sync::println;
+
+#[inline(never)]
+fn build3(int n, bool flag, float weight) -> Vec<(int, bool, float)> {
+    let v: Vec<(int, bool, float)> = [];
+    for i in 0..n {
+        v.push((i, flag, weight));
+    }
+    return v;
+}
+
+#[inline(never)]
+fn build16(
+    int n,
+    bool flag,
+    float weight,
+) -> Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, float)> {
+    let v: Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, float)> = [];
+    for i in 0..n {
+        v.push((i, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, n, flag, weight));
+    }
+    return v;
+}
+
+#[inline(never)]
+fn build_twice(int n, bool flag, float weight) -> Vec<(int, bool, float)> {
+    let v: Vec<(int, bool, float)> = [];
+    for i in 0..n {
+        v.push((i, flag, weight));
+        v.push((n, false, -0.5));
+    }
+    return v;
+}
+
+#[inline(never)]
+fn collect3(Vec<int> xs, int flag) -> Vec<(int, bool, float)> {
+    if flag == 0 {
+        return [];
+    }
+    let v: Vec<(int, bool, float)> = Vec::with_capacity(xs.len());
+    for x in xs {
+        v.push((x, x < 0, x as float));
+    }
+    return v;
+}
+
+fn main() {
+    println(build_twice(2, true, 0.125).show())?;
+    println(build3(3, true, 0.125).show())?;
+    println(build16(2, false, -0.5).show())?;
+    println(build16(0, true, 1.5).show())?;
+    println(collect3([1, -2, 3], 0).show())?;
+    println(collect3([1, -2, 3], 1).show())?;
+}

@@ -2937,7 +2937,9 @@ It borrows the source and returns a new owned vector. For example,
 offset 2 and count 5 request source indices 2 through 6. If the host
 copies two elements and returns 4, the scalar loop resumes at loop
 index 2 and reads source index 4 next. A partial copy never changes
-the destination handle. Scalar appends can change it.
+the destination handle. Scalar appends can change it. If a scalar
+read sets the panic flag, the loop skips that append and queues the
+last successful destination handle. The source remains borrowed.
 
 For `Vec<byte>`, call `shifted_bytes(context, source, offset, count)`.
 The new vector starts with byte storage (code 3). The archive represents
@@ -5318,8 +5320,42 @@ Runtime helpers consume the scratch buffer during the call.
 An invalid index reports reason five before invoking the store helper.
 A helper failure must set the context panic flag. As with
 [wide reads](#read-wide-scalar-tuples-from-a-vector), all three shape
-masks must be zero. The wide write path excludes managed fields,
-detached rows and local vector builders.
+masks must be zero. The wide write path excludes managed fields
+and detached rows. For a fresh vector, use a
+[wide tuple builder](#build-a-wide-tuple-vector-in-a-loop).
+
+### Build a wide tuple vector in a loop
+
+Use a cleanup hook when the function owns the destination while it
+appends elements. The [builder fixture](../adapters/fixtures/wide_builder.coil)
+includes two appends in a single iteration and a sixteen-field row.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_builder.coil -o target/wide_builder.ccoil
+scripts/archive-object.sh target/wide_builder.ccoil build3,build16,build_twice,collect3 \
+    x86_64 target/wide-builder.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-builder tests/wide_builder.c target/wide-builder.o
+```
+
+For example, `build3(ctx, 2, true, 0.125)` returns a handle to
+`[(0, true, 0.125), (1, true, 0.125)]`. A nonpositive count gives an
+empty vector. Check the context before using the result, then release
+the returned reference once. Each append must match the allocated width
+and repeat the first row's scalar types. All iterations reuse one
+stack buffer for the appended row.
+
+Call `collect3(ctx, xs, enabled)` with a borrowed integer vector and
+an I64 flag. Zero returns an empty vector. Otherwise it reserves space
+for `xs.len()` rows and appends each integer, its negativity flag and
+its floating-point conversion. Keep `xs` alive through the call.
+The reservation uses `coil_native_host` with host ID 113.
+
+A successful append can move the vector. Use the returned handle for
+the next append, loop edge or return. On panic, `queue_cleanup(ctx, words, count)`
+receives one word for the vector. It is zero on allocation failure and
+the last live handle if reservation, indexing or an append fails. Copy the word
+before the hook returns and release any nonzero handle during cleanup.
 
 ### Build a pair vector in a loop
 

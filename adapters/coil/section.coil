@@ -476,6 +476,8 @@ class Reader {
     doubles: DoubleResults,
     word_slot: int,
     word_bytes: int,
+    lane_columns: int,
+    lane_types: Vec<Width>,
     next: int,
     has_copy: bool,
     has_capture: bool,
@@ -3984,6 +3986,16 @@ impl Reader {
         return Ok((size, row, home));
     }
 
+    // The first complete row fixes the scalar layout for every append,
+    // including appends reached through a different branch or loop edge.
+    fn lane_column(int column, Width width) {
+        if column == self.lane_types.len() {
+            self.lane_types.push(width);
+        } else if self.lane_types[column] != width {
+            raise "mixed MIR lane builder elements";
+        }
+    }
+
     // Option pushes must immediately consume both transferred call
     // results. The runtime needs the payload mask for boxed fallback.
     fn lane_write(
@@ -4026,6 +4038,9 @@ impl Reader {
             let value = self.word()?;
             let width = self.width(value)?;
             integers = integers && width == Width::I64;
+            if builder && self.lane_columns > 2 {
+                self.lane_column(i, width)?;
+            }
             if payload >= 0 &&
                (width != Width::I64 || (i == 0 && value != payload) || (i == 1 && value != presence)) {
                 raise "wrong MIR option push operands";
@@ -4033,10 +4048,11 @@ impl Reader {
             args.push(self.scalar_word(block, value, width));
         }
         let more = self.word()?;
+        if builder && self.lane_columns != more + 2 {
+            raise "inconsistent MIR lane builder width";
+        }
         if more != 0 {
-            // Wide writes borrow the caller's vector. Builders and detached
-            // rows require separate allocation and cleanup proofs.
-            if more > 14 || builder || detached >= 0 || payload >= 0 {
+            if more > 14 || detached >= 0 || payload >= 0 {
                 raise "unsupported MIR lane write shape";
             }
             let start = args.len() - 2;
@@ -4047,7 +4063,11 @@ impl Reader {
                     args[start + i]
                 } else {
                     let id = self.word()?;
-                    self.scalar_word(block, id, self.width(id)?)
+                    let width = self.width(id)?;
+                    if builder {
+                        self.lane_column(i, width)?;
+                    }
+                    self.scalar_word(block, id, width)
                 };
                 let _ = self.temporary(block, Node::StoreAt(self.word_slot, i * 8, value));
             }
@@ -5614,7 +5634,7 @@ impl Reader {
 
     // Format 35 encodes the number of fields beyond the first two.
     // The allocator takes a flat word count and, for wide lanes, the
-    // full row width. Builders still require the pair append protocol.
+    // full row width. Builders must preserve that width on every path.
     fn runtime_lanes(
         Source block,
         string handler,
@@ -5631,8 +5651,14 @@ impl Reader {
             raise "unsupported MIR lane allocation shape";
         }
         let columns = 2 + self.octet()?;
-        if columns > 16 || (!terminal && columns != 2) {
+        if columns > 16 {
             raise "unsupported MIR lane allocation shape";
+        }
+        if !terminal {
+            if self.lane_columns != 0 && self.lane_columns != columns {
+                raise "inconsistent MIR lane builder width";
+            }
+            self.lane_columns = columns;
         }
         let count = self.word()?;
         if count % columns != 0 ||
@@ -5660,7 +5686,9 @@ impl Reader {
         for i in 0..count {
             let value = self.word()?;
             let width = self.width(value)?;
-            if i < columns {
+            if !terminal && columns > 2 {
+                self.lane_column(i % columns, width)?;
+            } else if i < columns {
                 widths.push(width);
             } else if widths[i % columns] != width {
                 raise "mixed MIR lane elements";
@@ -5844,6 +5872,8 @@ impl Reader {
         self.next = 5 * self.count;
         self.word_slot = -1;
         self.word_bytes = 0;
+        self.lane_columns = 0;
+        self.lane_types.clear();
         self.factory = self.factories.get(label_id);
         self.forward_to = self.wrappers.get_or(label_id, -1);
         self.has_copy = false;
@@ -7150,7 +7180,7 @@ impl Reader {
                     consumed = i + 3;
                     continue;
                 }
-                // A fresh scalar pair vector has a single owner from its
+                // A fresh scalar tuple vector has a single owner from its
                 // initial retain through every append to the final return.
                 if tag == 16 &&
                    (i == 0 || (i == allocation_at && capacity >= 0)) &&
@@ -7167,6 +7197,9 @@ impl Reader {
                    self.at + 4 < self.data.len() &&
                    self.data[self.at + 4] as int == 9 {
                     let id = self.runtime_lanes(block, handler, context, trace, false)?;
+                    if self.lane_columns > 2 && scalar_return {
+                        raise "expected returned MIR wide lane builder";
+                    }
                     self.expect(52)?;
                     let token = self.value(Width::Bool)?;
                     let _ = self.home_words.insert(token);
@@ -7251,6 +7284,9 @@ impl Reader {
                         self.borrowed_argument(entry, source)?;
                     }
                     self.runtime_index(source, block, handler, context, trace, false, dst, width)?;
+                    // A checked index can still fail in the runtime. Never
+                    // append its placeholder or advance the live owner.
+                    self.check_bail(block, handler, context, trace, dst);
                     indexed = true;
                     continue;
                 }
@@ -9458,6 +9494,8 @@ fn decode_group(
         doubles,
         -1,
         0,
+        0,
+        Vec::new(),
         0,
         false,
         false,

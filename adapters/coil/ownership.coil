@@ -537,6 +537,7 @@ fn verify_elements(
         let fields: Vec<int> = Vec::new();
         let borrowed_row = -1;
         let checked_input = -1;
+        let guarded_copy = -1;
         let nodes: Vec<Node> = Vec::with_capacity(block.nodes.len());
         let outputs: Vec<int> = Vec::with_capacity(block.outputs.len());
         for j in 0..block.nodes.len() {
@@ -808,6 +809,7 @@ fn verify_elements(
                     }
                 } else if builder &&
                           (key == handler + "!lane_push" ||
+                           key == handler + "!wide_push" ||
                            key == handler + "!option_push" ||
                            key == handler + "!scalar_push" ||
                            key == handler + "!reference_push" ||
@@ -863,12 +865,11 @@ fn verify_elements(
                                   block.nodes[j - 2] == Node::Convert(Conversion::Promote, -2) {
                             appends[pending_slot] |= SINGLE_APPEND;
                         } else if !dual_builder &&
-                                  j > 0 &&
-                                  row >= 0 &&
-                                  row == args[2] &&
-                                  block.outputs[j - 1] == row {
-                            // A checked read followed immediately by its push
-                            // preserves the full word, even if storage widens.
+                                  ((row >= 0 && row == args[2] && block.outputs[j - 1] == row) ||
+                                   (j == guarded_copy && block.outputs[j - 3] == args[2])) {
+                            // A direct copy preserves the full word, even if
+                            // storage widens. Only the read's panic check may
+                            // intervene between the value and this append.
                             if copy_source == -1 {
                                 copy_source = checked_input;
                             }
@@ -955,6 +956,16 @@ fn verify_elements(
                             borrowed_row = block.outputs[j];
                             checked_input = source;
                         }
+                    }
+                    // The guard consumes the site constant immediately
+                    // after the checked word. This proves a scalar copy only,
+                    // without extending the lifetime of a borrowed row.
+                    if key == handler + "!bail" &&
+                       row >= 0 &&
+                       j >= 2 &&
+                       block.outputs[j - 2] == row &&
+                       block.outputs[j - 1] == args[1] {
+                        guarded_copy = j + 1;
                     }
                     if key != handler + "!len" {
                         for id in live {
