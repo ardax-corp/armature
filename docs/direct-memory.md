@@ -1,5 +1,8 @@
 # Raw memory through the typed Coil host
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 After [building the Rust host](coil.md#build-and-try-the-rust-host), use
 `--typed --allow-memory` to compile trusted Coil functions that call
 `mem::raw::load8`, `load16`, `load32`, `load64`, the matching stores or

@@ -1296,7 +1296,8 @@ Live owners require [cleanup on failed checks](#cleanup-on-failed-checks-125).
 
 Emit the checked operation even when your producer knows an input is
 small. The adapter uses [local integer ranges](design.md#local-integer-ranges)
-before splitting blocks, including with flags 0. For example, given
+before splitting blocks, including with flags 0. They follow chains of
+checked and ordinary arithmetic within a block. For example, given
 I64 parameter 0, these instructions return its low byte. The index is
 always in range, so no trap or failure call is generated.
 
@@ -2051,35 +2052,6 @@ A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume
 to the system unwinder. This feature alone does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).
-
-## Catch a Coil panic in a native host
-
-A Coil export can return zero both on success and after catching a panic.
-Include the program’s generated C header before
-[`coil_panic.hpp`](../adapters/coil_panic.hpp) in a Linux C++17 host.
-For example, bind the address below to a JIT import or call it inside an
-`extern "C"` wrapper with the symbol your object imports.
-
-```cpp
-auto checked_read = armature::coil::checked<panic_read>;
-```
-
-1. Use `ARM_CLEANUP_HEADER` and flags 2 or 3. Prepend a plain `ARM_I64`
-   runtime pointer to the original import arguments. Pass the live runtime
-   already attached to this thread. The wrapper does no attachment.
-2. Supply a nonthrowing release hook that can release handles while a panic
-   is pending. The wrapper checks `coil_runtime_panicked` before and after
-   the export, including void calls. A pending panic prevents another call.
-3. Catch `armature::coil::runtime_panic` around the generated entry point
-   in native code, before returning to Coil. Inspect the runtime through
-   `error.runtime`. Only call `coil_runtime_clear_panic(error.runtime)` once
-   cleanup is complete and you intend to resume. Writes are not rolled back.
-   Handle nonpanic ABI errors separately. A null runtime throws
-   `std::invalid_argument`.
-
-See the [shared host](../tests/jit_panic.cpp) and [Coil exports](../testing/panic_values.coil).
-Run `scripts/check-jit-panic.sh` for JIT bindings or build the shared library
-with `scripts/build-library.sh` and run `scripts/check-aot-panic.sh` for objects.
 
 ## Managed pair results (1.23)
 

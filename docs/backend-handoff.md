@@ -212,7 +212,9 @@ shape from a measured workload. Prove dependencies and memory bounds,
 then compare scalar and packed output for zero length, partial vectors,
 unaligned data where legal, exact aliasing and both overlap directions.
 Test lane masks, NaNs, signed zeros and register pressure. Keep reduction
-order when required by scalar semantics.
+order when required by scalar semantics. The suspended Coil adapter has
+[loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
+against plain graphs, including a single range test for a whole loop.
 
 For each additional ISA feature specify a destination flag, baseline
 fallback, forced-mode error, cache identity and runtime availability check.
@@ -253,7 +255,8 @@ and cover a typed function, a graph, a multi-function object and loaded
 code. Extend them with each public interface that changes. When a minor
 version of the C input profile is added, add its header to
 `tests/typed_versions.c`, which also tests newer, unknown and malformed
-input. Keep the embedding protocol, private cache format and debugging
+input. The [Coil adapter](../adapters/README.md) is suspended and sets no
+requirements for new work. Keep the embedding protocol, private cache format and debugging
 metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)

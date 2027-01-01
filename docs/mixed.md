@@ -1,5 +1,8 @@
 # Compile selected functions inside a Coil package
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 This experiment builds a separate Linux compiler. It exercises Armature
 inside Coil's native package build, including calls from ordinary Coil
 code. The installed compiler and the source checkout stay unchanged.
@@ -66,9 +69,8 @@ recover the number of bodies considered in that package attempt.
 A whole-package skip prints a single reason. Named selection continues
 to report individual refusals.
 
-The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
-runs these checks for changes to the integration and can be started
-manually for backend changes.
+The [Coil adapter workflow](../.github/workflows/adapter.yml)
+runs these checks when started manually.
 
 ## Cross-compile the example
 
@@ -600,7 +602,7 @@ Set `ARMATURE_MIXED_COMPILER` to use another build of the mixed compiler.
 To repeat just the comparison, run
 `scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross`.
 To run the full build in GitHub Actions, manually start the
-[Mixed Coil packages workflow](../.github/workflows/mixed.yml) and enable
+[Coil adapter workflow](../.github/workflows/adapter.yml) and enable
 the **bootstrap** input.
 
 Keep one package build per log. The check requires an installed Armature

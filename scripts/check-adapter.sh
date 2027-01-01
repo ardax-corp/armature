@@ -123,11 +123,11 @@ target/math-test
 # Exercise the public wrapper and its optional runtime dependency too.
 scripts/coil-object.sh "$fixture" divide x86_64 target/divide-handler.o report
 readelf -r target/divide-handler.o | grep ' report '
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${objects[@]}" -o target/adapter
-target/adapter > target/armature.txt
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${objects[@]}" -o target/check-import
+target/check-import > target/armature.txt
 diff -u target/coil-native.txt target/armature.txt
 diff -u target/coil-wasm.txt target/armature.txt
-cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${optimized[@]}" -o target/optimized/adapter
-target/optimized/adapter > target/optimized/armature.txt
+cc -std=c11 -O2 -Wall -Wextra -Werror tests/adapter.c "${optimized[@]}" -o target/optimized/check-import
+target/optimized/check-import > target/optimized/armature.txt
 diff -u target/armature.txt target/optimized/armature.txt
 echo "Coil native, Coil wasm and Armature agree on $(wc -l < target/armature.txt) results"

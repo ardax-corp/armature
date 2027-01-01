@@ -1,0 +1,158 @@
+# Support for the Coil adapter is suspended, see adapters/README.md. These
+# jobs never run on their own and may fail against a current Coil toolkit.
+name: Coil adapter (suspended)
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap:
+        description: Rebuild the full mixed driver and compare its output with stock Coil
+        required: false
+        default: false
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  units:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+        id: toolkit
+        with:
+          stdlib: "true"
+          stdlib-ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+      - name: Install Linux emulators and cross compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user lld \
+            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+          python3 -m pip install --break-system-packages unicorn==2.1.4 capstone==5.0.6
+      - name: Check the text and section importers
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          coil test --root testing --root interface --root adapters --root src --root "$COIL_STDLIB" adapters/tests
+          scripts/check-adapter.sh
+          scripts/check-sections.sh
+          scripts/check-section-calls.sh
+      - name: Check hosts that call into Coil exports
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          scripts/build-library.sh
+          scripts/check-coil-panic.sh --cross
+          scripts/check-jit-panic.sh
+          scripts/check-aot-panic.sh
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: armature
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+        with:
+          stdlib: "true"
+          stdlib-ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+        id: toolkit
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-lang
+          ref: refs/tags/edge
+          path: coil-lang
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Linux emulators for the package ABI check
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user lld
+          python3 -m pip install unicorn==2.1.4
+      - name: Build and verify the optional archive driver
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          scripts/build-archive.sh --cache
+          scripts/check-archive-reuse.sh
+          scripts/check-archive.sh
+          scripts/check-tree.sh --cross
+          scripts/check-eval.sh --cross
+          scripts/check-binary-trees.sh --cross
+          scripts/check-region-instances.sh --cross
+          scripts/check-borrowed.sh --cross
+          scripts/check-option-imports.sh --cross
+          scripts/check-option-transfers.sh --cross
+          scripts/check-mixed-imports.sh --cross
+          scripts/check-wide-lanes.sh --cross
+          scripts/check-expression-trees.sh --cross
+          scripts/check-runtime-words.sh --cross
+          scripts/check-runtime.sh
+      - name: Compare in-process and command-line object emission
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+          ARMATURE_TYPED_FIXTURES: target/typed-fixtures
+        run: |
+          scripts/build-adapter-library.sh
+          scripts/build-inprocess.sh
+          scripts/check-library.sh
+          ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross
+          scripts/check-self-projections.sh --cross
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: armature
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+        id: toolkit
+        with:
+          stdlib: "true"
+          stdlib-ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-lang
+          ref: bffb8ce98d235a91210067cbe02b9cdc3b42670c
+          path: coil-lang
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Linux cross toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Compare automatic and named selection with Coil on both targets
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          scripts/build-mixed.sh
+          scripts/check-mixed.sh
+          scripts/check-mixed-poll.sh
+          scripts/check-mixed-calls.sh
+          scripts/check-mixed-stack.sh
+          scripts/check-mixed-tags.sh
+          scripts/check-mixed-fields.sh
+          scripts/check-mixed-reads.sh
+          scripts/check-mixed-tails.sh
+          scripts/check-mixed-branches.sh
+          scripts/check-mixed-release.sh
+          export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
+          scripts/check-mixed.sh --aarch64
+          scripts/check-mixed-calls.sh --aarch64
+          scripts/check-mixed-stack.sh --aarch64
+          scripts/check-mixed-tags.sh --aarch64
+          scripts/check-mixed-fields.sh --aarch64
+          scripts/check-mixed-reads.sh --aarch64
+          scripts/check-mixed-tails.sh --aarch64
+          scripts/check-mixed-branches.sh --aarch64
+          scripts/check-mixed-release.sh --aarch64
+      - name: Bootstrap the mixed driver and execute its recompiled kernels
+        if: github.event_name == 'workflow_dispatch' && inputs.bootstrap
+        working-directory: armature
+        env:
+          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
+        run: |
+          sudo apt-get install -y --no-install-recommends clang lld
+          scripts/build-archive.sh
+          scripts/build-mixed.sh --optimized
+          scripts/bootstrap-mixed.sh --cross

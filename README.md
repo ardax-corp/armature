@@ -50,56 +50,8 @@ or [describe inlined calls](docs/modules.md#inspect-inline-calls) for a custom o
 For system backtraces see [Linux DWARF unwind tables](docs/modules.md#linux-stack-walking),
 [macOS compact unwind](docs/modules.md#macos-compact-unwind) and [Windows x64 stack walking](docs/modules.md#windows-x64-stack-walking).
 
-## Compile a Coil function
+## Compile from another language
 
-The [experimental Coil adapter](docs/coil.md) can [cross-compile](docs/coil.md#cross-compile-a-coil-object) individual
-functions using `int`, [`bool`](docs/coil.md#pass-booleans-from-c) and [`float`](docs/coil.md#compile-a-floating-point-loop) with branches, loops and [checked arithmetic](docs/coil.md#integer-traps)
-to C-callable ELF, Mach-O and COFF objects.
-
-```sh
-scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64 series.o
-scripts/coil-object.sh adapters/fixtures/floating.coil blend_steps riscv64 blend.o
-scripts/coil-object.sh adapters/fixtures/integer.coil series x86_64-windows windows.o
-```
-
-For several functions or separate compilation, the optional
-[archive driver](docs/coil.md#compile-selected-functions-from-a-coil-archive)
-selects optimized bodies from a trusted `.ccoil` file by name. Use
-[`--jobs` and `--cache-dir`](docs/coil.md#reuse-archive-functions-and-compile-in-parallel)
-to compile independent functions concurrently and reuse them across builds.
-On Linux, compile [borrowed calls](docs/coil.md#compile-borrowed-callees-separately),
-[region constructors](docs/coil.md#compile-a-region-child-separately)
-and [numeric option providers](docs/coil.md#transfer-both-option-words-across-objects)
-into separate objects. Both trapping and unwinding callers can
-[import checked option tags](docs/coil.md#import-a-numeric-option-with-a-checked-tag).
-For options that can return either raw or retained words, use [mixed imports](docs/coil.md#compile-a-mixed-option-provider-separately).
-The [Linux shared library](docs/coil.md#compile-in-process-on-linux)
-accepts native MIR from a C or Rust host process. The optional
-[source driver](docs/coil.md#compile-from-source-without-creating-an-archive)
-runs Coil's frontend and Armature together without an intermediate archive.
-Both input modes support optional source breakpoints and unwind tables.
-For temporary Coil objects, the archive emitter can generate a bounded
-allocator for [class instances](docs/coil.md#build-class-instances-in-a-region)
-and [enum trees](docs/coil.md#build-trees-in-a-region) in caller-owned storage.
-The [mixed package experiment](docs/mixed.md) lets a separate Coil compiler
-use Armature for selected scalar functions in a Linux executable, including
-[functions returning up to sixteen fields](docs/mixed.md#return-multiple-scalar-fields)
-and [scalar work after direct calls](docs/mixed.md#keep-leading-calls-in-coil).
-Hosts can [get stack bounds for independent functions](docs/handoff.md#compile-independent-leaves-from-c)
-or [compile direct calls as a group](docs/mixed.md#compile-functions-that-call-each-other)
-with [stack bounds](docs/handoff.md#budget-the-stack-for-a-group-of-direct-calls)
-and optional [failure propagation](docs/handoff.md#propagating-check-failures-129).
-The [C example](examples/closed_text.c) installs the group in two JIT mappings.
-For groups of functions, use `--typed --jobs 2` or set a
-[thread budget](docs/handoff.md#compile-several-functions-in-parallel)
-when compiling typed words to an object or a JIT image.
-Repeated compilations can [reuse typed functions](docs/handoff.md#reuse-typed-functions)
-through a bounded in-memory cache or a Coil host's own storage.
-Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
-to send selected scalar functions directly from Coil's frontend, including
-[checked integer arithmetic](docs/handoff.md#checked-arithmetic-111),
-[wrapping arithmetic and square root](docs/coil.md#numeric-intrinsics)
-and [F32 bit conversions](docs/coil.md#convert-between-a-c-float-and-its-bits).
 The [typed C interface](docs/handoff.md) accepts standalone
 functions with native F32, explicit precision changes,
 [vector values](docs/handoff.md#vector-values-119),
@@ -120,46 +72,17 @@ functions with native F32, explicit precision changes,
 [C imports and callbacks](docs/handoff.md#c-imports-and-callbacks-12),
 [trap reporting](docs/handoff.md#report-a-trap-to-the-host) and
 [debug lines for calls and traps](docs/handoff.md#source-locations).
-Standalone functions can [return two scalar fields](docs/coil.md#return-two-scalar-words)
-or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)
-using the target C ABI.
-[Runtime calls returning up to sixteen scalars](docs/coil.md#return-three-to-sixteen-scalars-with-a-runtime-context)
-can cross object boundaries using [`--import-borrowed`](docs/coil.md#compile-borrowed-callees-separately)
-with either `--coil-rc` or `--coil-unwind`.
-The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
-runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal),
-[class constructors](docs/coil.md#return-a-new-class-instance),
-[heap-backed tuples](docs/coil.md#use-heap-backed-tuples),
-[enum construction](docs/coil.md#return-an-enum-variant) and
-[matching](docs/coil.md#match-a-borrowed-enum),
-[one-word options and results](docs/coil.md#use-one-word-options-and-results),
-[borrowed object fields](docs/coil.md#read-fields-from-borrowed-objects),
-[two scalar results from borrowed objects](docs/coil.md#return-two-scalars-from-a-borrowed-object),
-[scalar field writes](docs/coil.md#write-scalar-fields),
-[borrowed reference stores](docs/coil.md#store-a-borrowed-reference),
-[direct managed calls](docs/coil.md#call-another-managed-function),
-[scalar vector appends](docs/coil.md#append-scalar-values-to-vectors),
-[loop updates to vector fields](docs/coil.md#update-a-vector-field-in-a-loop),
-checked [scalar](docs/coil.md#read-a-vector-element) and [nested reads](docs/coil.md#read-nested-vectors),
-[borrowed row selection](docs/coil.md#borrow-a-selected-row),
-[retained string and row results](docs/coil.md#return-a-string-or-row-from-a-vector), [writes](docs/coil.md#write-a-scalar-vector-element),
-[nested vector replacements](docs/coil.md#replace-a-nested-vector),
-[string stores](docs/coil.md#store-a-string-in-a-vector),
-[integer](docs/coil.md#reduce-an-integer-vector) and [F64 and float32 reductions](docs/coil.md#reduce-a-floating-point-vector)
-inside an x86-64 Linux Coil program. The adapter can also read a
-[temporary scalar vector](docs/coil.md#read-a-temporary-vector-without-a-heap-allocation)
-built from arguments and constants without allocating a heap object.
-The integration test checks ownership transfers against Coil's native
-runtime. The [panic test](docs/coil.md#propagate-a-panic-to-coil)
-compares bounds, division and negative exponent errors, including caller traces,
-with Coil native and Wasm.
-It also checks that [deferred releases](docs/coil.md#defer-releases-after-an-owning-read-fails)
-run once for the references still owned at failure.
-Linux C++17 hosts can [detect Coil panics](docs/handoff.md#catch-a-coil-panic-in-a-native-host)
-and unwind through generated objects and JIT code.
+Hosts can [get stack bounds for independent functions](docs/handoff.md#compile-independent-leaves-from-c)
+or compile direct calls as a group with [stack bounds](docs/handoff.md#budget-the-stack-for-a-group-of-direct-calls)
+and optional [failure propagation](docs/handoff.md#propagating-check-failures-129).
+The [C example](examples/closed_text.c) installs the group in two JIT mappings.
+Set a [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
+to compile the functions of an object or a JIT image in parallel, and
+[reuse typed functions](docs/handoff.md#reuse-typed-functions) across
+compilations through a bounded in-memory cache or the host's own storage.
 
-Both Coil object wrappers accept [`--optimize`](docs/coil.md#optimize-imported-code)
-to run Armature’s optional optimization passes after MIR import.
+An earlier importer for Coil's own compiler output is in [adapters](adapters/README.md).
+Its support is suspended. It is not built or tested in CI.
 
 ## Choose an API
 
@@ -289,7 +212,7 @@ scripts/test.sh --cross
 ```
 
 The script generates typed functions for three targets, links the host objects
-into C tests and compares imported functions with Coil native and wasm. Emulated execution checks all three targets against
+into C tests. Emulated execution checks all three targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
@@ -298,8 +221,6 @@ Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-
 
 For [Windows x64](docs/modules.md#windows-x64), run `scripts/check-coff.sh`
 with Clang, lld-link and Unicorn. Both checks run on Linux without target SDKs.
-After `scripts/test.sh --cross`, append `--adapter` to either check to include
-Coil imports from both drivers in the linked C program.
 
 ### Differential tests
 
@@ -346,11 +267,10 @@ See [the roadmap](ROADMAP.md) for the staged Coil migration.
 ## Compare recursive Fibonacci AOT performance
 
 On Linux with a native Coil kit, Python 3.10+ and a C compiler, run
-`scripts/bench-fib.sh 20`. Both paths compile the [same Coil function](benchmarks/fib/fib.coil)
+`scripts/bench-fib.sh 20`. Coil compiles [its own version](benchmarks/fib/fib.coil)
 in release mode with `--auto-par off --fold-calls off`. Coil packages a
-Cranelift static library. Armature compiles the function's optimized MIR
-to an ELF object with [recursive calls](docs/coil.md#recursive-calls).
-Compiler drivers can pass a [versioned binary MIR section](docs/coil.md#binary-mir-from-a-compiler-driver) directly.
+Cranelift static library. Armature compiles [the same function](benchmarks/fib/emit.coil)
+written as a graph with overflow checks to an ELF object.
 Both link to the same C timing harness. The C compiler builds only the driver.
 
 The script pins each pair to the same CPU, reverses order for the next pair,

@@ -1,5 +1,8 @@
 # Integer dispatch from Coil MIR
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 With `--typed --optimize --balance-switches`, the
 [in-process host](coil.md#build-and-try-the-rust-host)
 can replace a chain of equality branches with a single

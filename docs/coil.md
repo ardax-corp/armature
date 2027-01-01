@@ -1,5 +1,8 @@
 # Compile a Coil function to a native object
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 The experimental adapter imports one optimized function from `coil dissect`
 or a [binary MIR section](#binary-mir-from-a-compiler-driver)
 and converts it to [typed blocks](blocks.md). It lives in `adapters/` so
@@ -8298,6 +8301,35 @@ one entry per guarded expression, including a single entry for all
 checks generated from one exponentiation. The default imports skip
 the location tables and continue to pass the MIR value number.
 
+## Catch a Coil panic in a native host
+
+A Coil export can return zero both on success and after catching a panic.
+Include the program’s generated C header before
+[`coil_panic.hpp`](../adapters/coil_panic.hpp) in a Linux C++17 host.
+For example, bind the address below to a JIT import or call it inside an
+`extern "C"` wrapper with the symbol your object imports.
+
+```cpp
+auto checked_read = armature::coil::checked<panic_read>;
+```
+
+1. Use `ARM_CLEANUP_HEADER` and flags 2 or 3. Prepend a plain `ARM_I64`
+   runtime pointer to the original import arguments. Pass the live runtime
+   already attached to this thread. The wrapper does no attachment.
+2. Supply a nonthrowing release hook that can release handles while a panic
+   is pending. The wrapper checks `coil_runtime_panicked` before and after
+   the export, including void calls. A pending panic prevents another call.
+3. Catch `armature::coil::runtime_panic` around the generated entry point
+   in native code, before returning to Coil. Inspect the runtime through
+   `error.runtime`. Only call `coil_runtime_clear_panic(error.runtime)` once
+   cleanup is complete and you intend to resume. Writes are not rolled back.
+   Handle nonpanic ABI errors separately. A null runtime throws
+   `std::invalid_argument`.
+
+See the [shared host](../tests/jit_panic.cpp) and [Coil exports](../testing/panic_values.coil).
+Run `scripts/check-jit-panic.sh` for JIT bindings or build the shared library
+with `scripts/build-library.sh` and run `scripts/check-aot-panic.sh` for objects.
+
 ## Integration and testing
 
 With `adapters` and `interface` on the module search path, call
@@ -8311,7 +8343,5 @@ toolkits. This path is intended for small functions and compatibility
 testing. For compiler integration, use the versioned binary reader above.
 
 Run `scripts/check-adapter.sh` to compare the native Armature objects with
-Coil's native and WebAssembly engines. `scripts/test.sh --cross` also
-checks boundary results and panic messages against a packaged Coil
-executable and runs all three architectures against the same Python
-references.
+Coil's native and WebAssembly engines, including boundary results and
+panic messages.

@@ -1,5 +1,8 @@
 # Optimize the mixed compiler for repeated package builds
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 Follow the [mixed package setup](mixed.md#run-the-example) through the
 shared library build. On the pinned Coil revision, run
 
