@@ -35,6 +35,19 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
         return free;
     }
     for i in 0..k.steps.len() {
+        if x86 && k.shape == Shape::I16x8 {
+            if let Step::Permute(_, order) = k.steps[i] {
+                if let Some(uses) = last {
+                    if uses[k.inputs + i] < 0 {
+                        continue;
+                    }
+                }
+                if mixed_halves(order) {
+                    free &= ~(1 << scratch);
+                }
+                continue;
+            }
+        }
         if let Step::Apply(op, _, _) = k.steps[i] {
             if x86 && is_comparison(op) {
                 if let Some(uses) = last {
@@ -176,7 +189,7 @@ fn allocate(
         regs[id] = dst;
         if restrict_shuffles && id >= k.inputs {
             if let Step::Permute(_, order) = k.steps[id - k.inputs] {
-                if order.len() > 4 {
+                if order.len() > 8 {
                     return None;
                 }
             }
@@ -263,7 +276,11 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
             },
             Step::Permute(_, order) => {
                 if x86 {
-                    shuffle(code, dst, regs[a], order);
+                    if order.len() == 8 {
+                        shuffle_words(code, dst, regs[a], order, scratch);
+                    } else {
+                        shuffle(code, dst, regs[a], order);
+                    }
                 } else {
                     permute(code, k.shape, dst, regs[a], order);
                 }
@@ -773,6 +790,76 @@ fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
         default => 0xef,
     };
     rr(code, opcode, dst, b);
+}
+
+// PSHUFLW and PSHUFHW can each pick from only one 64-bit half.
+// Keep the scheduler and the emitter on the same scratch decision.
+fn mixed_halves(Vec<int> order) -> bool {
+    for i in 0..8 {
+        if ((order[i] ^ order[i & 4]) & 4) != 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn word_control(Code code, int dst, int src, bool high, int control) {
+    prefix(code, if high {
+        0xf3
+    } else {
+        0xf2
+    }, dst, src);
+    code.emit(0x70);
+    code.emit(0xc0 | ((dst & 7) << 3) | (src & 7));
+    code.emit(control);
+}
+
+// Select one source dword per word, then collect each pair of words in
+// the low dword of its half. Only dwords 0 and 2 feed the final SHUFPS.
+fn gather_words(Code code, int dst, int src, Vec<int> order, int start) {
+    let control = 0;
+    for i in 0..4 {
+        control |= (order[start + i] >> 1) << (2 * i);
+    }
+    rr(code, 0x70, dst, src);
+    code.emit(control);
+    for i in 0..2 {
+        let at = start + 2 * i;
+        let pair = (order[at] & 1) | ((2 + (order[at + 1] & 1)) << 2);
+        word_control(code, dst, dst, i == 1, pair);
+    }
+}
+
+fn shuffle_words(Code code, int dst, int src, Vec<int> order, int scratch) {
+    if mixed_halves(order) {
+        // Read the upper result first since dst may overwrite src.
+        gather_words(code, scratch, src, order, 4);
+        gather_words(code, dst, src, order, 0);
+        code.x86_rr(0x0fc6, dst, scratch, false);
+        code.emit(0x88);
+        return;
+    }
+    // Swap or duplicate whole halves before rearranging their words.
+    let halves = 0x44 | ((order[0] >> 2) * 0x0a) | ((order[4] >> 2) * 0xa0);
+    let current = src;
+    if halves != 0xe4 {
+        rr(code, 0x70, dst, src);
+        code.emit(halves);
+        current = dst;
+    }
+    for i in 0..2 {
+        let control = 0;
+        for j in 0..4 {
+            control |= (order[i * 4 + j] & 3) << (2 * j);
+        }
+        if control != 0xe4 {
+            word_control(code, dst, current, i == 1, control);
+            current = dst;
+        }
+    }
+    if current != dst {
+        rr(code, 0x6f, dst, current);
+    }
 }
 
 fn shuffle(Code code, int dst, int src, Vec<int> order) {

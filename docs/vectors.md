@@ -332,9 +332,10 @@ integer lane widths support wrapping multiplication. I16x8 uses
 and XMM5 for intermediate results, leaving four registers for inputs
 and other values. Per-lane shifts reserve XMM3–5, leaving
 three registers for live values. Unused inputs and dead steps do not consume registers.
-The scheduler rejects kernels that exceed the available registers and
-those using byte or halfword permutations. The
-generated leaf keeps the stack and nonvolatile registers unchanged. See the
+A mixed-half I16x8 permutation reserves XMM4. Other I16x8
+permutations need no scratch register. The scheduler rejects kernels
+that exceed the available registers and those using byte permutations.
+The generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
 
@@ -667,7 +668,7 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts, 32- and 64-bit permutations | 5 |
+| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts, 16-, 32- and 64-bit permutations | 5 |
 | `Native::Aapcs64` | NEON arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
@@ -676,6 +677,19 @@ For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass
 supports all six shapes and all permutations with up to 29 simultaneously
 live vector registers. It uses the ordinary pointer ABI and accepts stack
 arguments.
+
+On SSE2, `Step::Permute` accepts any eight I16x8 lane indices in
+0–7, including duplicates. If each output half reads a single input
+half, Armature can swap or duplicate the halves with `pshufd`, then
+reorder words with `pshuflw` and `pshufhw`. For example,
+`[7, 6, 5, 4, 3, 2, 1, 0]` reverses the vector in three instructions.
+
+If either output half mixes lanes from both input halves, as in
+`[0, 4, 1, 5, 2, 6, 3, 7]`, Armature builds the two halves separately
+and joins them with `shufps`. This takes seven shuffles and one scratch
+register. It preserves the exact lane bits. See `weave16` in the
+[vector example](../examples/vector.coil) for a chain that keeps the
+input live across the first permutation.
 
 All four integer widths support packed wrapping multiplication.
 The same lowering applies to standalone kernels and inline regions.

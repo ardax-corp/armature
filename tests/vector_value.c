@@ -21,6 +21,10 @@ extern bytes value_bytes(bytes, bytes);
 extern bytes value_self_shift8(bytes);
 extern halves value_self_shift(halves);
 extern halves value_product(halves, halves);
+extern halves value_weave16(halves);
+extern halves *reverse16(halves *, const halves *);
+extern halves *weave16(halves *, const halves *);
+extern halves *weave16_scalar(halves *, const halves *);
 extern words value_stack(words, words, words, words, words, words, words, words,
                          words, words, words, words, words, words, words, words, words);
 extern longs value_last(longs, longs, longs, longs, longs, longs, longs, longs);
@@ -159,6 +163,23 @@ unsigned long long run_vector_value(void) {
             return __LINE__;
     }
     halves pattern16 = {0, 1, 0x8001, 0xffff, 0x7fff, 0xabc4, 0x8000, 0x1233};
+    // Compare both pointer paths in place and the by-value ABI against
+    // independent lane arithmetic on the original input.
+    halves packed = pattern16, scalar = pattern16;
+    halves woven = value_weave16(pattern16);
+    if (weave16(&packed, &packed) != &packed ||
+        weave16_scalar(&scalar, &scalar) != &scalar) return __LINE__;
+    const unsigned first[] = {5, 0, 7, 6, 1, 4, 3, 2};
+    const unsigned second[] = {6, 3, 4, 1, 7, 0, 5, 2};
+    for (unsigned i = 0; i < 8; ++i) {
+        unsigned j = second[i];
+        unsigned short want = (unsigned short)(pattern16[first[j]] - pattern16[j]);
+        if (woven[i] != want || packed[i] != want || scalar[i] != want) return __LINE__;
+    }
+    halves reversed = pattern16;
+    if (reverse16(&reversed, &reversed) != &reversed) return __LINE__;
+    for (unsigned i = 0; i < 8; ++i)
+        if (reversed[i] != pattern16[7 - i]) return __LINE__;
     halves shifted = value_self_shift(pattern16);
     for (unsigned i = 0; i < 8; ++i) {
         unsigned n = pattern16[i] & 15;

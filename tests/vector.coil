@@ -104,8 +104,8 @@ test("vector checks reject malformed operands even in dead steps") {
 }
 
 test("unsupported vector shapes use the selected target's scalar emitter") {
-    let k = Kernel::new(Shape::I16x8, 1);
-    k.output = k.push(Step::Permute(0, [3, 2, 1, 0, 7, 6, 5, 4]));
+    let k = Kernel::new(Shape::I8x16, 1);
+    k.output = k.push(Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 1, 6, 14, 9, 13, 10, 12, 2]));
     let f = scalarize(k)?;
     let _ = verify_function(f)?;
     for target in [Native::SystemV64, Native::Lp64d] {
@@ -115,6 +115,66 @@ test("unsupported vector shapes use the selected target's scalar emitter") {
         assert!(auto == scalar);
     }
     assert!(generate(new Linux(Native::Aapcs64, Mode::RequireSimd), k).is_ok());
+}
+
+test("SSE2 halfword reversal swaps halves and reverses each one") {
+    let k = Kernel::new(Shape::I16x8, 1);
+    k.output = k.push(Step::Permute(0, [7, 6, 5, 4, 3, 2, 1, 0]));
+    let expected: Vec<byte> = [
+        0x66, 0x0f, 0x70, 0xc0, 0x4e, 0xf2, 0x0f, 0x70, 0xc0, 0x1b, 0xf3, 0x0f, 0x70, 0xc0, 0x1b, 0xc3,
+    ];
+    assert!(generate(new ByValue(Native::SystemV64), k)? == expected);
+}
+
+test("SSE2 halfword shuffles can share the scalar scratch pair") {
+    let cases = [
+        ([3, 2, 1, 0, 7, 6, 5, 4], false),
+        ([4, 5, 6, 7, 3, 2, 1, 0], false),
+        ([6, 6, 4, 5, 7, 6, 5, 4], false),
+        ([0, 5, 3, 4, 7, 6, 5, 4], true),
+        ([0, 1, 2, 3, 1, 6, 5, 3], true),
+        ([0, 4, 1, 5, 2, 6, 3, 7], true),
+    ];
+    for (lanes, mixed) in cases {
+        let order: Vec<int> = Vec::new();
+        for lane in lanes {
+            order.push(lane);
+        }
+        let k = Kernel::new(Shape::I16x8, 1);
+        k.output = k.push(Step::Permute(0, order));
+        let packed = generate(new Linux(Native::SystemV64, Mode::RequireSimd), k)?;
+        assert!(generate(new Linux(Native::SystemV64, Mode::Auto), k)? == packed);
+        for packing in [Packing::Sse2, Packing::Custom(win_inline)] {
+            assert!(!needs_expansion([Node::Vector(k, [0, 1])], packing, true));
+        }
+        // Keep the input live across the shuffle. Mixed halves now
+        // need a third register, so only the full bank can hold them.
+        k.output = k.push(Step::Apply(Binary::Sub, 0, k.output));
+        for packing in [Packing::Sse2, Packing::Custom(win_inline)] {
+            let region = Node::Vector(k, [0, 1]);
+            assert!(needs_expansion([region], packing, true) == mixed);
+            assert!(!needs_expansion([region], packing, false));
+        }
+    }
+}
+
+test("only live mixed-half shuffles reduce SSE2 by-value capacity") {
+    let sysv = new ByValue(Native::SystemV64);
+    let win = new PlatformValue(PlatformAbi::WindowsX64);
+    for n in [5, 6, 15, 16] {
+        let k = Kernel::new(Shape::I16x8, n);
+        let mixed = Step::Permute(0, [1, 4, 7, 3, 5, 5, 3, 2]);
+        k.output = k.push(mixed);
+        for i in 1..n {
+            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        }
+        assert!(generate(sysv, k).is_ok() == (n <= 15));
+        assert!(generate(win, k).is_ok() == (n <= 5));
+        k.steps[0] = Step::Permute(0, [6, 5, 4, 7, 3, 0, 2, 1]);
+        let _ = k.push(mixed);
+        assert!(generate(sysv, k).is_ok());
+        assert!(generate(win, k).is_ok() == (n <= 6));
+    }
 }
 
 test("integer products use the same lane support in inline and leaf kernels") {
@@ -419,8 +479,8 @@ test("by-value kernels read the last stack argument at its original position") {
 }
 
 test("by-value kernels never substitute the pointer ABI") {
-    let k = Kernel::new(Shape::I16x8, 1);
-    k.output = k.push(Step::Permute(0, [3, 2, 1, 0, 7, 6, 5, 4]));
+    let k = Kernel::new(Shape::I8x16, 1);
+    k.output = k.push(Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 1, 6, 14, 9, 13, 10, 12, 2]));
     assert!(generate(new ByValue(Native::SystemV64), k).is_err());
     assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
     assert!(generate(new ByValue(Native::Lp64d), k).is_ok());

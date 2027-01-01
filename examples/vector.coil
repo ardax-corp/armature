@@ -393,6 +393,14 @@ fn compare_modes(Module m, Native target, bool rvv, string name, Kernel k) -> Re
 
 fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     value_examples(m, target)?;
+    // Gather across both halves with the source still live, then
+    // shuffle the dying difference into its own register.
+    let weave = Kernel::new(Shape::I16x8, 1);
+    let woven = weave.push(Step::Permute(0, [5, 0, 7, 6, 1, 4, 3, 2]));
+    let delta = weave.push(Step::Apply(Binary::Sub, woven, 0));
+    weave.output = weave.push(Step::Permute(delta, [6, 3, 4, 1, 7, 0, 5, 2]));
+    export_value(m, target, "value_weave16", weave)?;
+    export(m, target, rvv, "weave16", weave)?;
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();
