@@ -435,6 +435,11 @@ The built-in targets pass Bool as a canonical I32 and can implement
 `Conversion::BoolToI32` as a register copy. Accept both types in branch
 conditions.
 
+`Conversion::Spill` and `Conversion::Reload` copy a whole register between
+any two homes. Pass them to `stack::relocate(code, machine, dst, src)`. The
+plan for a graph with [split live ranges](design.md#split-live-ranges) may
+start a parameter of block zero in a slot, so the prologue must store it.
+
 The encoder owns width conversions and instruction-specific restrictions.
 Reject unsupported operations before lowering, since these callbacks
 assume the IR is supported.
@@ -862,7 +867,8 @@ The dispatcher builds a `FloatTarget` lazily for graphs containing floating
 values, indirect results or local storage. For custom allocation, check
 `needs_scalar_graph(graph, types)` and use
 `emit_scalar_graph(machine, target, graph, types)` when true.
-`GraphCompiler` remains the integer-only helper.
+`GraphCompiler` remains the integer-only helper. It does not split live
+ranges, so functions under register pressure can be larger.
 
 Both paths use `armature::branches::emit_layout` for jump placement,
 range retries and trap exits. A `GraphBody` supplies the prologue,

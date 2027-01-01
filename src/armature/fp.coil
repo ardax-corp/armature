@@ -6,6 +6,7 @@ use armature::graph::Graph;
 use armature::Artifact;
 use armature::ir::Function;
 use armature::ir::Node;
+use armature::ir::moves_home;
 use armature::ir::is_packed_call;
 use armature::ir::fixed_inputs;
 use armature::ir::operands;
@@ -40,6 +41,9 @@ use armature::stack::reload;
 use armature::stack::access;
 use armature::registers::occupied;
 use armature::registers::place;
+use armature::registers::saves_registers;
+use armature::registers::guide;
+use armature::registers::Guide;
 use armature::registers::SpillPolicy;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
@@ -54,7 +58,7 @@ use armature::calls::begin_call;
 use armature::calls::reserve_call;
 use armature::calls::transfer_live;
 use armature::calls::end_call;
-use armature::calls::count_live;
+use armature::registers::count_live;
 use armature::calls::source;
 use armature::convention::ArgumentStack;
 use armature::convention::Signature;
@@ -138,9 +142,15 @@ fn bank(
     Vec<Location> args,
     Vec<int> last,
     bool fp,
+    Option<Guide> guide,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let n = f.params.len();
     let incoming: Vec<int> = Vec::new();
+    let stable = 0;
+    if let Some(g) = guide {
+        incoming = g.inputs;
+        stable = g.stable;
+    }
     let i = 0;
     for arg in args {
         // A vector arrives in the FP file. Its low word has no fixed
@@ -187,7 +197,7 @@ fn bank(
     let mask = if fp {
         t.available
     } else {
-        gp.available & ~gp.reserved()
+        (gp.available & ~gp.reserved()) | stable
     };
     let result = if fp {
         abi.float_result
@@ -212,6 +222,7 @@ fn bank(
         gp.alignment,
         gp.frame_limit,
         gp.args,
+        guide,
     )?;
     return Ok((regs, frame, saves));
 }
@@ -228,6 +239,13 @@ class ScalarPlan {
     pub frame: int,
     pub local_bytes: int,
     pub aligned_bytes: int,
+}
+
+impl ScalarPlan {
+    /// Whether any value spends part of its life on the stack.
+    pub fn spills() -> bool {
+        return self.frame > 0 || saves_registers(self.gp_live) || saves_registers(self.fp_live);
+    }
 }
 
 // One cursor per alignment region. Both the emitter and optional stack
@@ -278,6 +296,51 @@ fn plan_live(
     Vec<Location> args,
     Vec<int> last,
 ) -> Result<ScalarPlan, Error> {
+    return plan_near(m, t, f, widths, args, last, None);
+}
+
+/// Homes where the edges around a block expect its values. Empty rows
+/// express no preference. Entries hold -1 or a location in that file.
+class Hints {
+    // Callee-saved registers that integers can also use.
+    pub stable: int,
+    // Registers of parameters without ABI inputs.
+    pub integers: Vec<int>,
+    pub floats: Vec<int>,
+    // Preferred slots of parameters, and any home of other values.
+    pub wanted: Vec<int>,
+    pub wanted_floats: Vec<int>,
+    // Values that cross a call in a later block.
+    pub lasting: Vec<bool>,
+}
+
+// Integer slots follow those of the floating-point file.
+fn shifted(Vec<int> homes, int slots) -> Vec<int> {
+    let result: Vec<int> = Vec::with_capacity(homes.len());
+    for loc in homes {
+        result
+            .push(
+                if loc < FIRST_SLOT {
+                    loc
+                } else if loc >= FIRST_SLOT + slots {
+                    loc - slots
+                } else {
+                    -1
+                },
+            );
+    }
+    return result;
+}
+
+fn plan_near(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Vec<Location> args,
+    Vec<int> last,
+    Option<Hints> near,
+) -> Result<ScalarPlan, Error> {
     // No values survive a terminal call except its own result. Mark the
     // call as effect-only in both banks so mixed_call emits the call and
     // stack cleanup without copying the result into temporary homes.
@@ -318,12 +381,32 @@ fn plan_live(
             index = index + 1;
         }
     }
-    let (regs, fp_frame, fp_live) = bank(t, f, widths, args, last, true)?;
+    let near_floats = match near {
+        Some(hints) => Some(
+            guide(f.params.len(), f.nodes, last, 0, hints.floats, hints.wanted_floats, Vec::new()),
+        ),
+        None => None,
+    };
+    let (regs, fp_frame, fp_live) = bank(t, f, widths, args, last, true, near_floats)?;
     let gp: Vec<int> = Vec::new();
     let gp_live: Vec<int> = Vec::new();
     let frame = fp_frame;
     if integer_last.len() > 0 {
-        let (homes, bytes, masks) = bank(t, f, widths, args, integer_last, false)?;
+        let near_integers: Option<Guide> = None;
+        if let Some(hints) = near {
+            near_integers = Some(
+                guide(
+                    f.params.len(),
+                    f.nodes,
+                    integer_last,
+                    hints.stable,
+                    hints.integers,
+                    shifted(hints.wanted, fp_frame / 8),
+                    hints.lasting,
+                ),
+            );
+        }
+        let (homes, bytes, masks) = bank(t, f, widths, args, integer_last, false, near_integers)?;
         gp_live = masks;
         gp = homes;
         frame = frame + bytes;
@@ -527,21 +610,17 @@ fn stack_relay(
     return Ok(Some(code.artifact()));
 }
 
-fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-    let sig = t.abi.classify(f.params, f.result)?;
-    return emit_classified(m, t, f, widths, sig);
-}
-
+// Also return whether any value spends part of its life on the stack.
 fn emit_classified(
     Machine m,
     FloatTarget t,
     Function f,
     Vec<Width> widths,
     Signature sig,
-) -> Result<Artifact, Error> {
+) -> Result<(Artifact, bool), Error> {
     if f.nodes.len() == 1 && sig.stack_bytes > 0 {
         if let Some(body) = stack_relay(m, t, f, widths, sig)? {
-            return Ok(body);
+            return Ok((body, false));
         }
     }
     let last = live_selected(m, f.params.len(), f.nodes, [f.output], m.indexed.is_some());
@@ -600,7 +679,7 @@ fn emit_classified(
     }
     adjust(code, m, frame, false);
     m.ret(code);
-    return Ok(code.artifact());
+    return Ok((code.artifact(), plan.spills()));
 }
 
 fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int offset, bool store) {
@@ -765,11 +844,18 @@ fn scalar_entry(
                         access(code, m, dst, loc, true);
                     }
                 } else if let Location::Integer(src) = arg {
-                    if src != loc {
-                        m.copy(code, loc, src);
-                    }
-                    if widths[id] == Width::Bool {
-                        m.import_bool(code, loc);
+                    if loc >= FIRST_SLOT {
+                        if widths[id] == Width::Bool {
+                            m.import_bool(code, src);
+                        }
+                        access(code, m, src, loc, true);
+                    } else {
+                        if src != loc {
+                            m.copy(code, loc, src);
+                        }
+                        if widths[id] == Width::Bool {
+                            m.import_bool(code, loc);
+                        }
                     }
                 }
             }
@@ -939,6 +1025,17 @@ fn marked_nodes(
         if !floating(widths[id]) && !cross {
             id = id + 1;
             continue;
+        }
+        if let Node::Convert(kind, v) = node {
+            if moves_home(kind) && regs[id] >= 0 && regs[v] == regs[id] {
+                // Both names share one home. Without integer values there
+                // is no integer plan that could cover this node.
+                if start == id {
+                    start = id + 1;
+                }
+                id = id + 1;
+                continue;
+            }
         }
         if start < id {
             t.integer(code, m, nodes, widths, gp, saves, start, id, used);
@@ -1185,6 +1282,14 @@ fn marked_nodes(
             },
             Node::Convert(Conversion::PairBits, v) => {
                 dst = read(code, t, true, regs[v], t.left);
+            },
+            Node::Convert(Conversion::Spill, v) => {
+                dst = read(code, t, true, regs[v], dst);
+                wide = true;
+            },
+            Node::Convert(Conversion::Reload, v) => {
+                dst = read(code, t, true, regs[v], dst);
+                wide = true;
             },
             Node::Convert(_, v) => {
                 // Reload at source precision even if the spill slot is

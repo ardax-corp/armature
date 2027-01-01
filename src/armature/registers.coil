@@ -6,6 +6,8 @@ use armature::ir::variable_inputs;
 use armature::machine::Machine;
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::ir::fixed_inputs;
+use armature::ir::moves_home;
+use armature::ir::Conversion;
 use armature::ir::Error;
 use armature::passes::live_until;
 use armature::stack::FIRST_SLOT;
@@ -51,6 +53,7 @@ fn assign(
         16,
         BUILTIN_FRAME_LIMIT,
         args,
+        None,
     )?;
     return Ok(regs);
 }
@@ -182,6 +185,7 @@ fn layout_live(
         alignment,
         frame_limit,
         outgoing,
+        None,
     );
     if direct.is_ok() {
         return direct;
@@ -198,6 +202,7 @@ fn layout_live(
         alignment,
         frame_limit,
         outgoing,
+        None,
     )?;
     // Only native layouts have a prologue that can save register inputs.
     // Leave call masks and the register-only fast path untouched.
@@ -345,7 +350,7 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
                 eligible = match nodes[at - params] {
                     Node::Apply(_, a, b) => a != b,
                     Node::Unary(_, _) => true,
-                    Node::Convert(_, _) => true,
+                    Node::Convert(kind, _) => !moves_home(kind),
                     default => false,
                 };
             }
@@ -413,6 +418,207 @@ enum SpillPolicy {
     SlotsWithCallUses,
 }
 
+fn count_live(int mask) -> int {
+    let count = 0;
+    while mask != 0 {
+        count = count + 1;
+        mask = mask & (mask - 1);
+    }
+    return count;
+}
+
+/// Whether a call in this block saves any register.
+fn saves_registers(Vec<int> masks) -> bool {
+    for mask in masks {
+        if mask != 0 {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn lowest(int mask) -> int {
+    let r = 0;
+    while (mask & (1 << r)) == 0 {
+        r = r + 1;
+    }
+    return r;
+}
+
+// Prefer the class that suits the value, then take any free register.
+fn biased(int free, int stable, bool crosses) -> int {
+    let choice = if crosses {
+        free & stable
+    } else {
+        free & ~stable
+    };
+    return if choice != 0 {
+        choice
+    } else {
+        free
+    };
+}
+
+// The position of the first call after each value is defined.
+fn next_calls(int params, Vec<Node> nodes) -> Vec<int> {
+    let count = params + nodes.len();
+    let calls = filled(count, count);
+    let next = count;
+    let id = count;
+    while id > 0 {
+        id = id - 1;
+        calls[id] = next;
+        if id >= params && call_inputs(nodes[id - params]).is_some() {
+            next = id;
+        }
+    }
+    return calls;
+}
+
+/// How the edges around one block of a split graph use its values.
+class Guide {
+    // Registers that survive calls, or zero in a file that has none.
+    pub stable: int,
+    // Registers that the inputs arrive in, or -1.
+    pub inputs: Vec<int>,
+    // The home where an edge expects each value, or -1.
+    pub wants: Vec<int>,
+    // Values that cross a call in a later block.
+    lasting: Vec<bool>,
+    calls: Vec<int>,
+}
+
+impl Guide {
+    // Whether a call runs before the last use, here or in a later block.
+    pub fn crosses(int id, int end) -> bool {
+        return self.calls[id] < end || self.lasting[id];
+    }
+}
+
+fn guide(
+    int params,
+    Vec<Node> nodes,
+    Vec<int> last,
+    int stable,
+    Vec<int> inputs,
+    Vec<int> wants,
+    Vec<bool> lasting,
+) -> Guide {
+    if stable == 0 {
+        return new Guide(0, inputs, wants, lasting, Vec::new());
+    }
+    let result = new Guide(stable, Vec::new(), wants, lasting, next_calls(params, nodes));
+    // Inputs that cross a call come first if stable registers are scarce.
+    let room = count_live(stable);
+    for id in 0..params {
+        if last[id] >= 0 && result.crosses(id, last[id]) {
+            room = room - 1;
+        }
+    }
+    let kept: Vec<int> = Vec::with_capacity(inputs.len());
+    for reg in inputs {
+        let id = kept.len();
+        if id < params && reg >= 0 && (stable & (1 << reg)) != 0 && !result.crosses(id, last[id]) {
+            if room <= 0 {
+                reg = -1;
+            }
+            room = room - 1;
+        }
+        kept.push(reg);
+    }
+    result.inputs = kept;
+    return result;
+}
+
+fn crosses(Option<Guide> guide, int id, int end) -> bool {
+    return match guide {
+        Some(g) => g.crosses(id, end),
+        None => false,
+    };
+}
+
+fn wanted(Option<Guide> guide, int id) -> int {
+    return match guide {
+        Some(g) => g.wants[id],
+        None => -1,
+    };
+}
+
+fn spilled_input(Node node) -> int {
+    if let Node::Convert(Conversion::Spill, v) = node {
+        return v;
+    }
+    return -1;
+}
+
+// The first slots that an edge expects, as a mask.
+fn claims(Vec<int> wants) -> int {
+    let mask = 0;
+    for loc in wants {
+        if loc >= FIRST_SLOT && loc < FIRST_SLOT + 62 {
+            mask |= 1 << (loc - FIRST_SLOT);
+        }
+    }
+    return mask;
+}
+
+fn claimed(int claims, int index) -> bool {
+    return index < 62 && (claims & (1 << index)) != 0;
+}
+
+fn take_at(Vec<int> recycled, int i) -> int {
+    let loc = recycled[i];
+    let tail = recycled.pop() ?? -1;
+    if i < recycled.len() {
+        recycled[i] = tail;
+    }
+    return loc;
+}
+
+// Take the wanted slot if it is free. Otherwise leave slots that a later
+// value wants alone, and take a recycled or a new one. Slots below a new
+// one become free for later values. Return the slot and the new number
+// of slots, which exceeds the limit if none is left.
+fn take_slot(Vec<int> recycled, int slots, int want, int claims, int limit) -> (int, int) {
+    let index = want - FIRST_SLOT;
+    if index >= 0 && index < limit {
+        if index >= slots {
+            for s in slots..index {
+                recycled.push(FIRST_SLOT + s);
+            }
+            return (want, index + 1);
+        }
+        for i in 0..recycled.len() {
+            if recycled[i] == want {
+                return (take_at(recycled, i), slots);
+            }
+        }
+    }
+    let i = recycled.len();
+    while i > 0 {
+        i -= 1;
+        if !claimed(claims, recycled[i] - FIRST_SLOT) {
+            return (take_at(recycled, i), slots);
+        }
+    }
+    index = slots;
+    while claimed(claims, index) {
+        index += 1;
+    }
+    if index < limit {
+        for s in slots..index {
+            recycled.push(FIRST_SLOT + s);
+        }
+        return (FIRST_SLOT + index, index + 1);
+    }
+    if recycled.len() > 0 {
+        return (recycled.pop() ?? -1, slots);
+    }
+    return (FIRST_SLOT + slots, slots + 1);
+}
+
+// Stable registers of a guide are part of available but survive calls, so
+// they never appear in a call mask. Values that cross a call prefer them.
 fn place(
     int params,
     Vec<Node> nodes,
@@ -425,6 +631,7 @@ fn place(
     int alignment,
     int frame_limit,
     Vec<int> outgoing,
+    Option<Guide> guide,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
     let slots = 0;
@@ -441,29 +648,91 @@ fn place(
         default => (true, false),
     };
     let free = available;
+    let split = false;
+    let stable = 0;
+    let claim = 0;
+    if let Some(g) = guide {
+        split = true;
+        stable = g.stable;
+        claim = claims(g.wants);
+    }
+    // Splitting lists the inputs that wait in memory for their first use
+    // ahead of all other instructions, in increasing order.
+    let cold = 0;
+    // The prologue stores some arguments after it has imported others, so
+    // the register of an input that moves stays taken until all have homes.
+    let parked = 0;
+    let fixed = if args.len() < params {
+        args.len()
+    } else {
+        params
+    };
     for id in 0..params {
+        let incoming = if id < fixed {
+            args[id]
+        } else {
+            -1
+        };
+        if split && cold < nodes.len() && spilled_input(nodes[cold]) == id {
+            cold = cold + 1;
+            if last[id] == params + cold - 1 {
+                let (loc, size) = take_slot(recycled, slots, wanted(guide, id), claim, slot_limit);
+                slots = size;
+                if slots > slot_limit {
+                    raise Error::FrameLimit(id);
+                }
+                regs.push(loc);
+                if incoming >= 0 {
+                    parked = parked | (1 << incoming);
+                    free = free & ~(1 << incoming);
+                }
+                continue;
+            }
+        }
         if last[id] < 0 {
             regs.push(-1);
             continue;
         }
-        if id < args.len() && args[id] >= 0 {
-            let incoming = args[id];
+        if stable != 0 &&
+           crosses(guide, id, last[id]) &&
+           (incoming < 0 || (stable & (1 << incoming)) == 0) {
+            let choice = free & stable;
+            for next in id + 1..fixed {
+                if last[next] >= 0 && args[next] >= 0 {
+                    choice = choice & ~(1 << args[next]);
+                }
+            }
+            if choice != 0 {
+                let dst = lowest(choice);
+                regs.push(dst);
+                free = free & ~(1 << dst);
+                if incoming >= 0 {
+                    parked = parked | (1 << incoming);
+                    free = free & ~(1 << incoming);
+                }
+                continue;
+            }
+        }
+        if incoming >= 0 {
             regs.push(incoming);
             free = free & ~(1 << incoming);
             continue;
         }
         // Later fixed inputs keep their registers when this one has none.
-        for next in id + 1..args.len() {
+        for next in id + 1..fixed {
             if last[next] >= 0 && args[next] >= 0 {
                 free = free & ~(1 << args[next]);
             }
         }
         if free != 0 {
             // All live ABI registers are accounted for by this point.
-            let dst = 0;
-            while (free & (1 << dst)) == 0 {
-                dst = dst + 1;
-            }
+            let dst = lowest(
+                if stable == 0 {
+                    free
+                } else {
+                    biased(free, stable, crosses(guide, id, last[id]))
+                },
+            );
             free = free & ~(1 << dst);
             regs.push(dst);
         } else if spill {
@@ -476,6 +745,7 @@ fn place(
             raise Error::RegisterPressure(id);
         }
     }
+    free = free | parked;
     for node in nodes {
         let id = regs.len();
         let end = last[id];
@@ -515,6 +785,26 @@ fn place(
         };
         let dst = -1;
         let release = 0;
+        if split && end != id {
+            if let Node::Convert(Conversion::Spill, _) = node {
+                let from = regs[a];
+                if last[a] == id && from >= FIRST_SLOT {
+                    regs.push(from);
+                    continue;
+                }
+                if last[a] == id && from >= 0 {
+                    free = free | (1 << from);
+                }
+                let (loc, size) = take_slot(recycled, slots, wanted(guide, id), claim, slot_limit);
+                dst = loc;
+                slots = size;
+                if slots > slot_limit {
+                    raise Error::FrameLimit(id);
+                }
+                regs.push(dst);
+                continue;
+            }
+        }
         if let Some(pair) = variable {
             let (pointer, inputs) = pair;
             // The scalar bank sees verified call operands plus private
@@ -565,7 +855,7 @@ fn place(
                     free = free & ~(1 << dst);
                 }
             } else {
-                saved.push(available & ~free);
+                saved.push(available & ~free & ~stable);
             }
         }
         // Liveness already excludes folded uses. An immediate cannot
@@ -636,6 +926,17 @@ fn place(
             dst = result_reg;
             free = free & ~(1 << dst);
         }
+        // Move out of a dying volatile input instead of saving the result
+        // around a later call.
+        if stable != 0 &&
+           dst >= 0 &&
+           dst < FIRST_SLOT &&
+           (stable & (1 << dst)) == 0 &&
+           (free & stable) != 0 &&
+           crosses(guide, id, end) {
+            release = release | (1 << dst);
+            dst = -1;
+        }
         if dst < 0 {
             if free != 0 {
                 // Keep dying-input reuse and ABI call results. Only bias
@@ -673,11 +974,26 @@ fn place(
                         default => argument_register(nodes[end - params], id, outgoing, free),
                     };
                 }
+                let want = if split {
+                    wanted(guide, id)
+                } else {
+                    -1
+                };
+                if dst < 0 &&
+                   want >= 0 &&
+                   want < FIRST_SLOT &&
+                   (free & (1 << want)) != 0 &&
+                   (stable == 0 || (stable & (1 << want)) != 0 || !crosses(guide, id, end)) {
+                    dst = want;
+                }
                 if dst < 0 {
-                    dst = 0;
-                    while (free & (1 << dst)) == 0 {
-                        dst = dst + 1;
-                    }
+                    dst = lowest(
+                        if stable == 0 {
+                            free
+                        } else {
+                            biased(free, stable, crosses(guide, id, end))
+                        },
+                    );
                 }
                 free = free & ~(1 << dst);
             } else if !spill {

@@ -1732,8 +1732,9 @@ These static counts include both save and restore instructions.
 
 ## Code quality experiments
 
-- [Next-use spill decisions](#next-use-spill-decisions) currently cover
-  single-read inputs in blocks without calls. [Constant rematerialization](#constant-rematerialization)
+- [Split live ranges](#split-live-ranges) choose what leaves a register
+  by its next use, in every function that keeps values on the stack.
+  [Constant rematerialization](#constant-rematerialization)
   can avoid a slot altogether.
 - [Short constants](https://github.com/ardax-corp/armature/issues/10)
   use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
@@ -1860,9 +1861,76 @@ word case took 142 ns before and 128 ns after. The one-element case
 fell from 80 to 66 ns. Compare within each run because the shared host
 gave different baseline timings across runs.
 
+### Split live ranges
+
+A function that keeps any value on the stack, or saves registers around a
+call, is planned a second time. The [rewrite](../src/armature/splitting.coil)
+walks each block with a budget of registers. When they run out, the value
+whose next use is furthest away leaves its register. It is stored at most
+once per block and comes back into a register when it is used again soon
+enough to pay for the load. Otherwise the instruction reads the slot.
+Constants are built again instead of being stored.
+
+The next use can lie in a later block. Distances follow the nearest edge,
+and a use after the current loop counts as further away than any use
+inside it. A value that a loop only passes on therefore waits in memory
+for the whole loop.
+
+The result is an ordinary graph. Two conversions mark each move, and both
+return their input unchanged.
+
+| Node | Preferred home of the result |
+| --- | --- |
+| `Node::Convert(Conversion::Spill, x)` | A stack slot |
+| `Node::Convert(Conversion::Reload, x)` | A register |
+
+Each move defines a new value ID, so a value still has exactly one home
+per ID. Allocation, edge copies, instruction selection and the
+[allocation checkers](differential.md#symbolic-allocation-checks) need no
+second way to describe locations. A move between two names for the same
+slot emits nothing. Both nodes accept any type that fits in one register.
+
+The second plan also treats the callee-saved registers as ordinary
+registers that survive calls. Values that cross a call get them first, and
+what does not fit goes to a slot once instead of being saved around every
+call. Around a loop, values try to return to the register or slot where the
+loop header expects them.
+
+Armature then [estimates both plans](../src/armature/split_homes.coil). A
+memory access costs four times as much as a register copy, and each loop
+level counts eight times. The cheaper plan is emitted, so a function whose
+first plan stays in registers produces the same bytes as before. These
+numbers come from the [cost workloads](costs.md) with no graph passes,
+comparing `69ed885` with this change.
+
+| Target | Workload | Code bytes | Executed stack accesses | Executed instructions |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | `pressure` | 1,659 → 1,038 | 831 → 347 | 1,432 → 1,047 |
+| x86-64 | `calls` | 1,168 → 490 | 647 → 248 | 1,135 → 676 |
+| AArch64 | `pressure` | 1,264 → 800 | 462 → 56 | 1,032 → 594 |
+| AArch64 | `calls` | 1,088 → 488 | 504 → 234 | 1,226 → 641 |
+| RV64 | `pressure` | 1,384 → 900 | 552 → 162 | 1,096 → 695 |
+| RV64 | `calls` | 1,004 → 660 | 490 → 231 | 1,275 → 973 |
+
+The second plan takes compile time. Emission takes 3.2 times as many
+host instructions on `pressure` and 2.1 times on `calls`, and under 1%
+more on `large`, which stays in registers. The time grows in line with
+the number of blocks. A chain of 1,600 blocks that carries 30 values
+takes about five times as long to compile as with the first plan alone.
+
+The first plan is kept in these cases.
+
+- Code compiled with value ranges or with hooks that capture values,
+  because those name the values of the original graph. Compiling the same
+  function with a [value trace](modules.md) can therefore give different
+  code. A line table alone does not change the code.
+- Single-block functions that return an aggregate in floating registers.
+- I128 halves and vectors kept as a pair of registers never move on their
+  own, although other values can make room for them.
+
 ### Next-use spill decisions
 
-The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
+This section describes the first plan. The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
 uses the next read at block entry. On the spill retry, check whether any
 slot holds successive values. Only then allocate tables proportional to
 the number of slots and parameters. Exclude slots occupied on entry or

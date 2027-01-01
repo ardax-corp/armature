@@ -2,6 +2,8 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Width;
 use armature::ir::Conversion;
+use armature::ir::is_high_product;
+use armature::ir::moves_home;
 use armature::stack::FIRST_SLOT;
 
 // A flag consumer must read the predicate only as its condition. The
@@ -37,8 +39,80 @@ fn preserves_flags(Node node, Width w) -> bool {
         Node::LoadAt(_, _, _) => true,
         Node::Store(_, _) => true,
         Node::StoreAt(_, _, _) => true,
+        Node::Convert(kind, _) => moves_home(kind),
         default => false,
     };
+}
+
+// The low and high half of one product, in either order.
+fn halves(Node node, Node next) -> bool {
+    if let Node::Apply(op, a, b) = node {
+        if let Node::Apply(other, x, y) = next {
+            return ((op == Binary::Mul && is_high_product(other)) ||
+                    (other == Binary::Mul && is_high_product(op))) &&
+                   ((x == a && y == b) || (x == b && y == a));
+        }
+    }
+    return false;
+}
+
+/// How many instructions an encoder can combine from here on. They must
+/// stay adjacent and name the same values.
+fn fused(Vec<Node> nodes, int params, int i) -> int {
+    if i + 1 >= nodes.len() {
+        return 1;
+    }
+    let id = params + i;
+    let next = nodes[i + 1];
+    if let Node::Apply(op, a, b) = nodes[i] {
+        if op == Binary::Mul || is_high_product(op) {
+            return if halves(nodes[i], next) {
+                2
+            } else {
+                1
+            };
+        }
+        if op == Binary::Add || op == Binary::Sub {
+            if let Node::Convert(Conversion::ZeroExtend, _) = next {
+                if i + 2 < nodes.len() {
+                    if let Node::Apply(last, x, y) = nodes[i + 2] {
+                        if last == op && x == id && y == id + 1 {
+                            return 3;
+                        }
+                    }
+                }
+                return 1;
+            }
+            if !tests_wrap(next, op, a, b, id) {
+                return 1;
+            }
+            return if i + 5 < nodes.len() && carries(nodes, i, id, op) {
+                6
+            } else {
+                2
+            };
+        }
+        return if selects_flags(next, id) {
+            2
+        } else {
+            1
+        };
+    }
+    return 1;
+}
+
+// The rest of a middle word that takes and returns a carry.
+fn carries(Vec<Node> nodes, int i, int id, Binary op) -> bool {
+    if let Node::Convert(Conversion::ZeroExtend, _) = nodes[i + 2] {
+        if let Node::Apply(kind, x, y) = nodes[i + 3] {
+            if kind == op && x == id && y == id + 2 && tests_wrap(nodes[i + 4], op, x, y, id + 3) {
+                if let Node::Apply(Binary::Or, p, q) = nodes[i + 5] {
+                    return p == id + 1 && q == id + 4;
+                }
+            }
+        }
+    }
+    return false;
 }
 
 // Recognize limbs::step and the shorter final word of a wrapping add/sub.

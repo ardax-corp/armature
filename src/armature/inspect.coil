@@ -43,7 +43,7 @@ use armature::dwarf::Type;
 use armature::dwarf_layout::storage as layout_storage;
 use armature::fp::Markers;
 use armature::fp::CallFrame;
-use armature::calls::count_live;
+use armature::registers::count_live;
 use armature::fp::ScalarPlan;
 use armature::stack::FIRST_SLOT;
 use armature::simplify::signed_value;

@@ -16,6 +16,8 @@ use armature::wide::expand_function_for;
 use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::ir::verify;
+use armature::stack::relocate;
+use armature::ir::moves_home;
 use armature::ir::needs_scalar_nodes;
 use armature::ir::FloatCmp;
 use armature::registers::occupied;
@@ -28,7 +30,8 @@ use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
-use armature::fp::emit_float;
+use armature::scalar_graph::emit_float;
+use armature::scalar_graph::emit_split_function;
 use armature::stack::REMATERIALIZE;
 use armature::indexed::emit_integer;
 use armature::indexed::FOLDED;
@@ -779,6 +782,12 @@ fn emit_range(
                 }
             },
             Node::Convert(kind, value) => {
+                if moves_home(kind) {
+                    if loc >= 0 {
+                        relocate(code, target, loc, regs[value]);
+                    }
+                    continue;
+                }
                 let src = read_input(
                     code,
                     target,
@@ -801,6 +810,8 @@ fn emit_range(
                     Conversion::MixedBits(_) => {},
                     Conversion::Promote => {},
                     Conversion::Demote => {},
+                    Conversion::Spill => {},
+                    Conversion::Reload => {},
                     Conversion::ToBool => {
                         if is_flag_word(nodes, params, value) {
                             if dst != src {
@@ -1037,6 +1048,18 @@ fn emit_function_for(
         return emit_float(target, float_target(target), f, widths);
     }
     let (regs, frame, saved, kept) = function_plan(target, f)?;
+    if let Some(better) = emit_split_function(
+        target,
+        f,
+        widths,
+        regs,
+        frame,
+        saved,
+        kept,
+        emit_nodes,
+    ) {
+        return Ok(better);
+    }
     let code = Code::reserve(4 * f.nodes.len() + 8);
     enter(code, target, f.params, regs, frame, kept);
     emit_nodes(code, target, f.nodes, widths, regs, saved);
