@@ -1,0 +1,159 @@
+use tests::assert;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph_forward::forward_graph_loads;
+use armature::graph_forward::forward_graph_loads_tracked;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::transform;
+
+test("a load and a store on different paths supply the same field at a join") {
+    let p = Width::I64;
+    let w = Width::F64;
+    let start = Block::new([p, w, Width::Bool]);
+    start.exit = Exit::Branch(2, new Edge(1, [0]), new Edge(2, [1, 0]));
+    let read = Block::new([p]);
+    let x = read.push(Node::Load(w, 0));
+    read.exit = Exit::Jump(new Edge(3, [x, 0]));
+    let write = Block::new([w, p]);
+    let _ = write.push(Node::StoreAt(1, 0, 0));
+    write.exit = Exit::Jump(new Edge(3, [0, 1]));
+    let join = Block::new([w, p]);
+    let y = join.push(Node::LoadAt(w, 1, 0));
+    join.exit = Exit::Return(y);
+    let out = transform_graph(new Graph([start, read, write, join], w), forward_graph_loads)?;
+    assert!(out.blocks[1].nodes == read.nodes && out.blocks[2].nodes == write.nodes);
+    assert!(out.blocks[3].nodes.len() == 0 && out.blocks[3].exit == Exit::Return(0));
+
+    read.nodes[0] = Node::LoadAt(w, 0, 8);
+    let miss = transform_graph(new Graph([start, read, write, join], w), forward_graph_loads)?;
+    assert!(miss.blocks[3].nodes == join.nodes);
+}
+
+test("narrow predecessor reads match the exact base, offset, access and result type") {
+    let w = Width::I64;
+    let s = Extension::Signed;
+    let entry = Block::new([w, w]);
+    let x = entry.push(Node::LoadNarrow(Narrow::Half, s, w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [1, x, 0]));
+    let end = Block::new([w, w, w]);
+    let y = end.push(Node::LoadNarrowAt(Narrow::Half, s, w, 2, 0));
+    end.exit = Exit::Return(y);
+    let out = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+    assert!(out.blocks[1].nodes.len() == 0 && out.blocks[1].exit == Exit::Return(1));
+
+    for node in [
+        Node::LoadNarrow(Narrow::Half, s, w, 0),
+        Node::LoadNarrowAt(Narrow::Half, s, w, 2, 2),
+        Node::LoadNarrow(Narrow::Byte, s, w, 2),
+        Node::LoadNarrow(Narrow::Half, Extension::Unsigned, w, 2),
+        Node::Load(w, 2),
+    ] {
+        end.nodes[0] = node;
+        let miss = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+        assert!(miss.blocks[1].nodes == end.nodes);
+    }
+    end.nodes[0] = Node::LoadNarrow(Narrow::Half, s, Width::I32, 2);
+    let miss = transform_graph(new Graph([entry, end], Width::I32), forward_graph_loads)?;
+    assert!(miss.blocks[1].nodes == end.nodes);
+}
+
+test("each edge to a common target must agree on the extension") {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::Bool]);
+    let signed = Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, 0);
+    let x = entry.push(signed);
+    let y = entry.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, 0));
+    entry.exit = Exit::Branch(1, new Edge(1, [0, x]), new Edge(1, [0, y]));
+    let end = Block::new([w, w]);
+    let z = end.push(signed);
+    end.exit = Exit::Return(z);
+    let out = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes == entry.nodes && out.blocks[1].nodes == end.nodes);
+}
+
+test("narrow facts cover memory bytes and never inherit an untruncated store result") {
+    let w = Width::I64;
+    let load = Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, w, 0, 4);
+    let entry = Block::new([w, w]);
+    let x = entry.push(load);
+    let stored = entry.push(Node::StoreNarrowAt(Narrow::Byte, 0, 6, 1));
+    entry.exit = Exit::Jump(new Edge(1, [0, x]));
+    let end = Block::new([w, w]);
+    let y = end.push(load);
+    end.exit = Exit::Return(y);
+    let out = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+    assert!(out.blocks[1].nodes.len() == 0 && out.blocks[1].exit == Exit::Return(1));
+    for barrier in [
+        Node::StoreNarrowAt(Narrow::Byte, 0, 5, 1),
+        Node::StoreNarrowAt(Narrow::Byte, 1, 6, 0),
+        Node::Direct("change", [0], w),
+    ] {
+        entry.nodes[1] = barrier;
+        let miss = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+        assert!(miss.blocks[1].nodes == end.nodes);
+    }
+    entry.nodes[1] = Node::StoreNarrowAt(Narrow::Half, 0, 4, 1);
+    entry.exit = Exit::Jump(new Edge(1, [0, stored]));
+    let miss = transform_graph(new Graph([entry, end], w), forward_graph_loads)?;
+    assert!(miss.blocks[1].nodes == end.nodes);
+}
+
+test("a loop reload needs a matching value on entry and every backedge") {
+    let w = Width::I64;
+    let entry = Block::new([w, Width::Bool]);
+    let x = entry.push(Node::Load(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, x, 1]));
+    let body = Block::new([w, w, Width::Bool]);
+    let y = body.push(Node::Load(w, 0));
+    body.exit = Exit::Branch(2, new Edge(1, [0, y, 2]), new Edge(2, [y]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let out = transform_graph(new Graph([entry, body, end], w), forward_graph_loads)?;
+    assert!(out.blocks[0].nodes == entry.nodes && out.blocks[1].nodes.len() == 0);
+    if let Exit::Branch(_, again, done) = out.blocks[1].exit {
+        assert!(again.args[1] == 1 && done.args[0] == 1);
+    } else {
+        assert!(false);
+    }
+
+    let _ = body.push(Node::Direct("change", [0], w));
+    let killed = transform_graph(new Graph([entry, body, end], w), forward_graph_loads)?;
+    assert!(killed.blocks[1].nodes == body.nodes);
+    let _ = body.nodes.pop();
+    entry.exit = Exit::Jump(new Edge(1, [0, 0, 1]));
+    let missing = transform_graph(new Graph([entry, body, end], w), forward_graph_loads)?;
+    assert!(missing.blocks[1].nodes == body.nodes);
+}
+
+test("tracked forwarding keeps the predecessor read and renumbers surviving users") {
+    let w = Width::I64;
+    let load = Node::LoadNarrowAt(Narrow::Byte, Extension::Signed, w, 0, -1);
+    let entry = Block::new([w]);
+    let _ = entry.push(load);
+    let x = entry.push(load);
+    entry.exit = Exit::Jump(new Edge(1, [0, x]));
+    let end = Block::new([w, w]);
+    let y = end.push(load);
+    let sum = end.push(Node::Apply(Binary::Add, y, 1));
+    end.exit = Exit::Return(sum);
+    let g = new Graph([entry, end], w);
+    let rows: Vec<Vec<int>> = [[10, 11, 12], [20, 21, 22]];
+    let (out, keys) = transform(g, rows, [forward_graph_loads_tracked])?;
+    let expected: Vec<Vec<int>> = [[10, 12], [21, 22]];
+    assert!(keys == expected);
+    assert!(out.blocks[0].nodes.len() == 1 && out.blocks[1].nodes.len() == 1);
+    if let Exit::Jump(e) = out.blocks[0].exit {
+        assert!(e.args[1] == 1);
+    } else {
+        assert!(false);
+    }
+    assert!(out.blocks[1].nodes[0] == Node::Apply(Binary::Add, 1, 1));
+    assert!(out.blocks[1].exit == Exit::Return(2));
+}

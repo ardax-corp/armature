@@ -1,10 +1,10 @@
 # Forwarding loads in graphs
 
 Use `armature::graph_forward::forward_graph_loads` with `transform_graph`
-or `transform_graph_many`. This optional pass can replace a full-width
-load with an earlier store result or load in the same block. It can also
-reuse an existing block parameter when every incoming edge supplies a
-matching stored value.
+or `transform_graph_many`. This optional pass reuses an earlier
+load or a full-width store result in the same block. It can also reuse
+an existing block parameter when every incoming edge supplies a
+matching value. One predecessor can supply a load and another a store.
 
 Here the entry block passes the stored value and address in reverse
 order. The second block can return parameter zero without reading memory.
@@ -39,6 +39,26 @@ fn main() {
 }
 ```
 
+## Pass a read to a successor
+
+For example, suppose one branch reads a field and another updates it.
+Pass the current field value and the base pointer to the join in the
+same order on both paths. With a pointer in parameter zero and the
+replacement in parameter one, use these two exits.
+
+```coil
+let old = read.push(Node::LoadAt(Width::I64, 0, 8));
+read.exit = Exit::Jump(new Edge(3, [old, 0]));
+let updated = write.push(Node::StoreAt(0, 8, 1));
+write.exit = Exit::Jump(new Edge(3, [updated, 0]));
+```
+
+Block 3 can reuse parameter zero for `Node::LoadAt(Width::I64, 1, 8)`.
+The read path accesses the field once. The write path never needs a
+read. If either path calls a function after accessing the field, the join
+must read it again. The pass leaves the parameter list unchanged, so
+passing a value solely for this optimization can increase register pressure.
+
 ## Keep source positions
 
 Use `armature::graph_forward::forward_graph_loads_tracked` with the
@@ -54,15 +74,17 @@ their original keys.
 
 - The [memory access rules](memory.md#access-rules) apply. The base ID,
   byte displacement and type must all match. Ordinary accesses have
-  displacement zero. Narrow loads stay in place. Narrow writes can
-  invalidate a cached value but never supply one.
+  displacement zero. Narrow reads also require the same byte count,
+  extension and result type. A signed and an unsigned byte read can
+  produce different values even when the address is identical. Narrow
+  writes invalidate overlapping bytes but never supply a cached value.
 - Writes preserve disjoint byte ranges on the same base. Different
   bases may alias unless both are distinct direct stack slot definitions
   in this block and both ranges are within bounds. A call, atomic helper
   or buffer kernel clears the cache.
-- Each incoming edge must pass the base and either the store result or
-  its source in matching parameter positions. Both arms of a branch
-  count, even with a common target. Only stores in the immediate
+- Each incoming edge must pass the base and the load result, full-width
+  store result or stored input in matching parameter positions. Both arms of a branch
+  count, even with a common target. Only accesses in the immediate
   predecessor qualify. Block zero has an external caller, so it never
   inherits facts from backedges.
 - Each block tracks up to eight accesses. Eviction or duplicated edge
@@ -74,4 +96,4 @@ their original keys.
 The pass preserves the CFG, parameter lists and all writes. Run
 `armature::dead::remove_dead_values` afterwards to trim unused parameters
 and computations. For straight-line functions, see
-[`forward_loads`](memory.md).
+[`forward_loads`](memory.md#forward-repeated-loads).

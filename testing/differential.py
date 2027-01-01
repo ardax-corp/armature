@@ -17,7 +17,7 @@ BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
 TARGETS = ("x86_64", "aarch64", "riscv64")
 
 
-def execute(arch, code, params, memory, traffic=None):
+def execute(arch, code, params, memory, traffic=None, reads=None):
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         regs = [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RDX,
@@ -61,6 +61,10 @@ def execute(arch, code, params, memory, traffic=None):
             traffic.append(addr)
         cpu.hook_add(u.UC_HOOK_MEM_READ | u.UC_HOOK_MEM_WRITE, count_stack,
                      begin=TOP - 16384, end=TOP - 1)
+    if reads is not None:
+        def count_read(uc, access, addr, size, value, data):
+            reads.append((addr, size))
+        cpu.hook_add(u.UC_HOOK_MEM_READ, count_read, begin=DATA, end=DATA + 4095)
     cpu.reg_write(sp, TOP - pushed)
     if pushed:
         cpu.mem_write(TOP - pushed, struct.pack("<Q", STOP))
@@ -509,6 +513,36 @@ def forwarded_load(arch, path):
                 raise RuntimeError(f"{arch} forwarded load {args} seed {seed}: {failure}")
 
 
+def shared_read(arch, path):
+    # Both incoming paths pass the value in parameter 0. Only the left
+    # path reads it from memory. The right path writes the replacement.
+    entry = Block(5)
+    entry.value = entry.push("eq", 32, 4, entry.push("const", 64, 1))
+    entry.edges = [(1, [0, 1, 2]), (2, [0, 1, 2])]
+    left = Block(3)
+    loaded = left.push("load", 64)
+    left.edges = [(3, [loaded, 0, 2])]
+    right = Block(3)
+    right.push("store", 64, 1)
+    right.edges = [(3, [1, 0, 2])]
+    done = Block(3)
+    total = done.push("add", 64, 0, done.push("load", 64))
+    done.value = done.push("xor", 64, total, 1)
+    graph = [entry, left, right, done]
+    path.write_text(encode(graph))
+    for seed in (0, 1, 12, 13):
+        args, memory = inputs(seed)
+        expected = interpret(graph, args, memory)
+        for flags in ([], ["--prune"]):
+            code = subprocess.check_output(["target/test-compile", arch, path,
+                                            str(DATA - args[2]), *flags])
+            reads = []
+            result = execute(arch, code, args, memory, reads=reads)
+            count = int(args[4] == 1) + int(not flags)
+            if result != expected or reads != [(DATA, 8)] * count:
+                raise RuntimeError(f"{arch} shared read seed {seed} {flags}: {reads}, {result}")
+
+
 def forwarded_loop(arch, path):
     # Entry and the backedge share a jump that swaps the two data words.
     # Check every store as well as the final subtraction on either parity.
@@ -581,6 +615,7 @@ def main():
             reused_products(arch, path)
             forwarded_diamond(arch, path)
             forwarded_load(arch, path)
+            shared_read(arch, path)
             forwarded_loop(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)

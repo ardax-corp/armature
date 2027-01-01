@@ -1,145 +1,26 @@
-use armature::passes::remap_node;
-use armature::ir::Node;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph_forward::has_load;
+use armature::graph_forward::rewrite_verified;
 use armature::ir::Function;
-use armature::ir::Width;
 use armature::ir::verify;
 
-/// Reuse the most recent memory access at an identical base ID, byte offset and
-/// width. A store always replaces the tracked access, even if its address
-/// looks unrelated. Two different IDs may contain the same pointer.
+/// Forward matching loads using the same bounded memory window as a graph
+/// block. The synthetic return lets the block rewrite remap the output too.
 fn forward_loads(Function f) -> Function {
+    let b = new Block(f.params, f.nodes, Exit::Return(f.output));
+    if !has_load(b) {
+        return f;
+    }
     let widths = match verify(f) {
         Ok(types) => types,
         Err(_) => {
             return f;
         },
     };
-    let ids: Vec<int> = Vec::with_capacity(widths.len());
-    while ids.len() < f.params.len() {
-        ids.push(ids.len());
+    let out = rewrite_verified(b, Vec::new(), None, 0, widths);
+    if let Exit::Return(value) = out.exit {
+        return new Function(f.params, f.result, out.nodes, value);
     }
-    let out = Function::new(f.params, f.result);
-    let address = -1;
-    let offset = 0;
-    let value = -1;
-    let width = Width::I64;
-    for node in f.nodes {
-        let next = ids.len();
-        match node {
-            Node::PackedCallAt(_, _, _, _) => {
-                address = -1;
-            },
-            Node::PackedCall(_, _) => {
-                address = -1;
-            },
-            Node::PackedDirect(_, _, _) => {
-                address = -1;
-            },
-            Node::Map(_, _) => {},
-            Node::Reinterpret(_, _) => {},
-            Node::Vector(_, _) => {
-                address = -1;
-            },
-            Node::Variadic(
-                _,
-                _,
-                _,
-                _,
-                _,
-            ) => {
-                address = -1;
-            },
-            Node::Direct(_, _, _) => {
-                address = -1;
-            },
-            Node::Call(_, _, _) => {
-                address = -1;
-            },
-            Node::Indirect(_, _, _) => {
-                address = -1;
-            },
-            Node::VariadicAt(
-                _,
-                _,
-                _,
-                _,
-                _,
-                _,
-            ) => {
-                address = -1;
-            },
-            Node::IndirectAt(
-                _,
-                _,
-                _,
-                _,
-                _,
-            ) => {
-                address = -1;
-            },
-            Node::StoreNarrow(_, _, _) => {
-                address = -1;
-            },
-            Node::StoreNarrowAt(_, _, _, _) => {
-                address = -1;
-            },
-            Node::Store(p, _) => {
-                address = ids[p];
-                offset = 0;
-                width = widths[next];
-                value = out.params.len() + out.nodes.len();
-            },
-            Node::StoreAt(p, off, _) => {
-                address = ids[p];
-                offset = off;
-                width = widths[next];
-                value = out.params.len() + out.nodes.len();
-            },
-            Node::LoadAt(w, p, off) => {
-                if address == ids[p] && offset == off && width == w {
-                    ids.push(value);
-                    continue;
-                }
-                address = ids[p];
-                offset = off;
-                width = w;
-                value = out.params.len() + out.nodes.len();
-            },
-            Node::Load(w, p) => {
-                if address == ids[p] && offset == 0 && width == w {
-                    ids.push(value);
-                    continue;
-                }
-                address = ids[p];
-                offset = 0;
-                width = w;
-                value = out.params.len() + out.nodes.len();
-            },
-            Node::LoadNarrow(_, _, _, _) => {},
-            Node::LoadNarrowAt(
-                _,
-                _,
-                _,
-                _,
-                _,
-            ) => {},
-            Node::Address(_) => {},
-            Node::StackSlot(_) => {},
-            Node::AlignedSlot(_, _) => {},
-            Node::Const(_, _) => {},
-            Node::Select(_, _, _) => {},
-            Node::Apply(_, _, _) => {},
-            Node::Convert(_, _) => {},
-            Node::Unary(_, _) => {},
-            Node::Word(_, _) => {},
-            Node::WideConst(_, _) => {},
-            Node::Join(_, _) => {},
-            Node::Words(_, _) => {},
-            Node::CompareFloat(_, _, _) => {},
-            Node::Float(_, _, _) => {},
-        }
-        ids.push(out.push(remap_node(node, ids)));
-    }
-    out.output = ids[f.output];
-    return out;
+    return f;
 }

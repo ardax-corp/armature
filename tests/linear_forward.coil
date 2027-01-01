@@ -1,0 +1,73 @@
+use tests::assert;
+use armature::forward::forward_loads;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform;
+
+test("straight-line forwarding preserves disjoint fields and independent slots") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(16));
+    let saved = f.push(Node::Store(p, 0));
+    let _ = f.push(Node::LoadAt(w, p, 0));
+    let q = f.push(Node::AlignedSlot(16, 16));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, p, 8, 0));
+    let _ = f.push(Node::Store(q, 0));
+    f.output = f.push(Node::Load(w, p));
+    let out = transform(f, forward_loads)?;
+    assert!(out.nodes.len() == 5 && out.output == saved);
+    assert!(out.nodes[4] == Node::Store(3, 0));
+}
+
+test("forwarded pointers can name later reads and writes") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::Load(w, 0));
+    let a = f.push(Node::Load(w, p));
+    let q = f.push(Node::Load(w, 0));
+    let b = f.push(Node::Load(w, q));
+    let sum = f.push(Node::Apply(Binary::Add, a, b));
+    let _ = f.push(Node::StoreAt(q, 8, sum));
+    f.output = f.push(Node::LoadAt(w, p, 8));
+    let out = transform(f, forward_loads)?;
+    assert!(out.nodes.len() == 4 && out.output == 4);
+    assert!(out.nodes[2] == Node::Apply(Binary::Add, a, a));
+    assert!(out.nodes[3] == Node::StoreAt(p, 8, 3));
+}
+
+test("repeated narrow reads require the same extension, result width and byte range") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let first = f.push(Node::LoadNarrow(Narrow::Half, Extension::Signed, w, 0));
+    let _ = f.push(Node::LoadNarrow(Narrow::Half, Extension::Unsigned, w, 0));
+    let _ = f.push(Node::LoadNarrow(Narrow::Half, Extension::Signed, Width::I32, 0));
+    let _ = f.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, w, 0));
+    let _ = f.push(Node::Load(w, 0));
+    let _ = f.push(Node::StoreNarrowAt(Narrow::Byte, 0, 2, first));
+    f.output = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, 0));
+    let out = transform(f, forward_loads)?;
+    assert!(out.nodes.len() == 6 && out.output == first);
+}
+
+test("a narrow read cannot reuse overlapping writes, possible aliases or stale bytes") {
+    let w = Width::I64;
+    let read = Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, 2);
+    for barrier in [
+        Node::StoreNarrowAt(Narrow::Half, 0, 2, 1),
+        Node::StoreNarrowAt(Narrow::Byte, 0, 3, 1),
+        Node::Store(0, 1),
+        Node::StoreAt(1, 8, 0),
+        Node::Call(1, [0], w),
+    ] {
+        let f = Function::new([w, w], w);
+        let _ = f.push(read);
+        let _ = f.push(barrier);
+        f.output = f.push(read);
+        let out = transform(f, forward_loads)?;
+        assert!(out.nodes == f.nodes && out.output == f.output);
+    }
+}

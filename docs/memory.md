@@ -448,14 +448,30 @@ Use `armature::offsets::fold_graph_offsets_tracked` in a
 The folded access keeps the load or store's location. A later dead-value
 pass can discard unused address arithmetic and its source positions.
 
-The optional `armature::forward::forward_loads` pass for straight-line
-functions reuses the most recent memory value when the base ID, byte offset
-and width match. In the increment example, the returned value comes from the store.
-Every full-width store replaces the tracked value. Different offsets
-or different base IDs can still describe overlapping byte ranges. At most one full-width location is tracked. Narrow loads always read
-memory when their result is live. A narrow store invalidates the tracked
-location even if the addresses have different IDs. [Calls](calls.md)
-also invalidate all tracked memory values.
+### Forward repeated loads
+
+Use `armature::forward::forward_loads` with `transform` for straight-line
+functions, as in the increment example above. The pass uses the same
+eight-entry cache as [graph load forwarding](graph-forward.md). It
+reuses a load or full-width store result when the base value, byte
+offset and type match. If a forwarded load supplies a pointer, later
+accesses use its replacement as the base.
+
+For example, after reading a signed halfword at offset 0, a byte write
+at offset 2 leaves both bytes intact. A second signed halfword read can
+reuse the original result. A byte write at offset 1 would invalidate it.
+Narrow reads must match in size, sign extension and result width. Narrow
+stores return the original input, which may exceed the stored range,
+so they cannot supply a subsequent read.
+
+A write through a different base can alias any cached location. The
+pass preserves entries for distinct direct stack slots when both
+accesses fit within their slots. [Calls](calls.md), atomic helpers and
+buffer kernels clear the cache. The pass preserves all writes.
+Run [dead-store elimination](dead-stores.md) separately to remove
+overwritten writes to private slots.
+
+### Preserve writes in a custom target or pass
 
 When implementing a custom target or a pass, keep all reachable stores
 and their inputs. `last_uses` marks a store with no result users by setting

@@ -4,6 +4,8 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::remap_exit;
 use armature::ir::Node;
+use armature::ir::Extension;
+use armature::ir::Narrow;
 use armature::ir::Width;
 use armature::ir::infer;
 use armature::ir::local_slot;
@@ -12,19 +14,30 @@ use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
 use armature::places::Places;
 use armature::places::rewrite_row;
-use armature::passes::is_store;
 use armature::passes::remap_node;
 
 const WINDOW = 8;
 
-// IDs belong to the original block until the final rewrite. A full
+// IDs refer to the block being scanned. A full
 // store's source and result are interchangeable on an outgoing edge.
 class Fact {
     pub base: int,
     pub off: int,
     pub width: Width,
+    // Byte count, negative only for sign-extending loads. The result
+    // width distinguishes e.g. a Bool load from an unsigned byte load.
+    pub span: int,
     pub value: int,
     pub source: int,
+}
+
+fn narrow_span(Narrow n, Extension ext) -> int {
+    let bytes = narrow_bytes(n);
+    return if ext == Extension::Signed {
+        -bytes
+    } else {
+        bytes
+    };
 }
 
 fn inside_slot(Block b, int p, int off, int size) -> bool {
@@ -58,7 +71,11 @@ impl Window {
         let keep = 0;
         for i in 0..self.facts.len() {
             let f = self.facts[i];
-            let bytes = width_bytes(f.width);
+            let bytes = if f.span < 0 {
+                -f.span
+            } else {
+                f.span
+            };
             // Different IDs can alias. Only two distinct slot definitions
             // prove separation without a common base.
             let disjoint = if p == f.base {
@@ -78,37 +95,49 @@ impl Window {
         }
     }
 
-    fn load(int id, int p, int off, Width w) -> int {
-        for f in self.facts {
-            if f.base == p && f.off == off && f.width == w {
-                return f.value;
+    fn load(int id, int p, int off, Width w, int span, bool reuse) -> int {
+        // During edge discovery the original load ID may itself be an
+        // argument, even when a preceding store supplies the same value.
+        if reuse {
+            for f in self.facts {
+                if f.base == p && f.off == off && f.width == w && f.span == span {
+                    return f.value;
+                }
             }
         }
-        self.remember(new Fact(p, off, w, id, id));
+        self.remember(new Fact(p, off, w, span, id, id));
         return -1;
     }
 
-    pub fn visit(Block b, int id, Node node, Width w, bool loads) -> int {
+    pub fn visit(Block b, int id, Node node, Width w, bool reuse) -> int {
         match node {
             Node::Store(p, v) => {
                 self.write(b, p, 0, width_bytes(w));
-                self.remember(new Fact(p, 0, w, id, v));
+                self.remember(new Fact(p, 0, w, width_bytes(w), id, v));
             },
             Node::StoreAt(p, off, v) => {
                 self.write(b, p, off, width_bytes(w));
-                self.remember(new Fact(p, off, w, id, v));
+                self.remember(new Fact(p, off, w, width_bytes(w), id, v));
             },
             Node::StoreNarrow(n, p, _) => self.write(b, p, 0, narrow_bytes(n)),
             Node::StoreNarrowAt(n, p, off, _) => self.write(b, p, off, narrow_bytes(n)),
-            Node::Load(_, p) => {
-                if loads {
-                    return self.load(id, p, 0, w);
-                }
+            Node::Load(t, p) => {
+                return self.load(id, p, 0, t, width_bytes(t), reuse);
             },
-            Node::LoadAt(_, p, off) => {
-                if loads {
-                    return self.load(id, p, off, w);
-                }
+            Node::LoadAt(t, p, off) => {
+                return self.load(id, p, off, t, width_bytes(t), reuse);
+            },
+            Node::LoadNarrow(n, ext, t, p) => {
+                return self.load(id, p, 0, t, narrow_span(n, ext), reuse);
+            },
+            Node::LoadNarrowAt(
+                n,
+                ext,
+                t,
+                p,
+                off,
+            ) => {
+                return self.load(id, p, off, t, narrow_span(n, ext), reuse);
             },
             Node::Map(_, _) => {},
             default => {
@@ -124,9 +153,9 @@ impl Window {
 
 // Translate the first edge into destination parameter IDs. For other
 // edges check the same positions, even if an argument is duplicated.
-fn translate(Edge e, Vec<Fact> stores) -> Vec<Fact> {
+fn translate(Edge e, Vec<Fact> accesses) -> Vec<Fact> {
     let facts: Vec<Fact> = Vec::new();
-    for f in stores {
+    for f in accesses {
         let p = -1;
         let v = -1;
         for i in 0..e.args.len() {
@@ -138,18 +167,19 @@ fn translate(Edge e, Vec<Fact> stores) -> Vec<Fact> {
             }
         }
         if p >= 0 && v >= 0 {
-            facts.push(new Fact(p, f.off, f.width, v, v));
+            facts.push(new Fact(p, f.off, f.width, f.span, v, v));
         }
     }
     return facts;
 }
 
-fn agrees(Edge e, Fact f, Vec<Fact> stores) -> bool {
+fn agrees(Edge e, Fact f, Vec<Fact> accesses) -> bool {
     let v = e.args[f.value];
-    for s in stores {
+    for s in accesses {
         if e.args[f.base] == s.base &&
            s.off == f.off &&
            s.width == f.width &&
+           s.span == f.span &&
            (v == s.value || v == s.source) {
             return true;
         }
@@ -170,7 +200,7 @@ shared class Incoming {
 impl Incoming {
     pub fn needed(Edge e) -> bool {
         // Block zero also has an implicit external edge with no facts.
-        if e.target == 0 {
+        if e.target == 0 || e.args.len() == 0 {
             return false;
         }
         return match self.rows[e.target] {
@@ -180,16 +210,16 @@ impl Incoming {
         };
     }
 
-    pub fn merge(Edge e, Vec<Fact> stores) {
+    pub fn merge(Edge e, Vec<Fact> accesses) {
         match self.rows[e.target] {
             Row::Skip => {},
             Row::Unseen => {
-                self.rows[e.target] = Row::Known(translate(e, stores));
+                self.rows[e.target] = Row::Known(translate(e, accesses));
             },
             Row::Known(row) => {
                 let common: Vec<Fact> = Vec::new();
                 for f in row {
-                    if agrees(e, f, stores) {
+                    if agrees(e, f, accesses) {
                         common.push(f);
                     }
                 }
@@ -199,38 +229,59 @@ impl Incoming {
     }
 }
 
-fn outgoing(Block b) -> Vec<Fact> {
-    let start = 0;
-    while start < b.nodes.len() && !is_store(b.nodes[start]) {
-        start += 1;
-    }
-    if start == b.nodes.len() {
-        return Vec::new();
-    }
-    let widths = match infer(b.params, b.nodes) {
-        Ok(types) => types,
-        Err(_) => {
-            return Vec::new();
-        },
+fn is_load(Node node) -> bool {
+    return match node {
+        Node::Load(_, _) => true,
+        Node::LoadAt(_, _, _) => true,
+        Node::LoadNarrow(_, _, _, _) => true,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        default => false,
     };
+}
+
+fn outgoing(Block b) -> Vec<Fact> {
+    // Loads encode their widths. Infer only if a full store needs the
+    // width of its source, avoiding a type vector for read-only blocks.
+    let widths: Vec<Width> = Vec::new();
     let window = new Window(Vec::new(), 0);
-    for i in start..b.nodes.len() {
+    for i in 0..b.nodes.len() {
         let id = b.params.len() + i;
-        let _ = window.visit(b, id, b.nodes[i], widths[id], false);
+        let node = b.nodes[i];
+        let store = match node {
+            Node::Store(_, _) => true,
+            Node::StoreAt(_, _, _) => true,
+            default => false,
+        };
+        if store && widths.len() == 0 {
+            widths = match infer(b.params, b.nodes) {
+                Ok(types) => types,
+                Err(_) => {
+                    return Vec::new();
+                },
+            };
+        }
+        if store || window.facts.len() > 0 || is_load(node) {
+            let w = if store {
+                widths[id]
+            } else {
+                Width::Void
+            };
+            let _ = window.visit(b, id, node, w, false);
+        }
     }
     return window.facts;
 }
 
 fn has_load(Block b) -> bool {
     for node in b.nodes {
-        match node {
-            Node::Load(_, _) => {
-                return true;
-            },
-            Node::LoadAt(_, _, _) => {
-                return true;
-            },
-            default => {},
+        if is_load(node) {
+            return true;
         }
     }
     return false;
@@ -247,28 +298,47 @@ fn rewrite_tracked(Block b, Vec<Fact> seed, Option<Places> places, int index) ->
             return b;
         },
     };
+    return rewrite_verified(b, seed, places, index, widths);
+}
+
+fn rewrite_verified(
+    Block b,
+    Vec<Fact> seed,
+    Option<Places> places,
+    int index,
+    Vec<Width> widths,
+) -> Block {
     let window = new Window(seed, 0);
     let ids: Vec<int> = Vec::new();
     let out = Block::new(b.params);
     for i in 0..b.nodes.len() {
         let id = b.params.len() + i;
         let node = b.nodes[i];
+        // After the first hit, keep the window in output numbering.
+        // This also canonicalizes pointers obtained by repeated loads.
+        if ids.len() > 0 {
+            let mapped = remap_node(node, ids);
+            let next = out.params.len() + out.nodes.len();
+            let hit = window.visit(out, next, mapped, widths[id], true);
+            if hit >= 0 {
+                ids.push(hit);
+            } else {
+                ids.push(out.push(mapped));
+            }
+            continue;
+        }
         let value = window.visit(b, id, node, widths[id], true);
         if value >= 0 {
             // Delay allocating and rebuilding until the first hit.
-            if ids.len() == 0 {
-                ids = Vec::with_capacity(widths.len());
-                while ids.len() < id {
-                    ids.push(ids.len());
-                }
-                out.nodes = Vec::with_capacity(b.nodes.len() - 1);
-                for j in 0..i {
-                    out.nodes.push(b.nodes[j]);
-                }
+            ids = Vec::with_capacity(widths.len());
+            while ids.len() < id {
+                ids.push(ids.len());
             }
-            ids.push(ids[value]);
-        } else if ids.len() > 0 {
-            ids.push(out.push(remap_node(node, ids)));
+            out.nodes = Vec::with_capacity(b.nodes.len() - 1);
+            for j in 0..i {
+                out.nodes.push(b.nodes[j]);
+            }
+            ids.push(value);
         }
     }
     if ids.len() == 0 {
@@ -282,7 +352,7 @@ fn rewrite_tracked(Block b, Vec<Fact> seed, Option<Places> places, int index) ->
     return out;
 }
 
-/// Use with transform_graph. Only a store within the immediate predecessor
+/// Use with transform_graph. Only a load or store in the immediate predecessor
 /// can justify forwarding across an edge, including a loop backedge.
 fn forward_graph_loads(Graph g) -> Graph {
     return forward_graph_loads_tracked(g, None);
@@ -314,12 +384,12 @@ fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
                 let yes = incoming.needed(y);
                 let no = incoming.needed(n);
                 if yes || no {
-                    let stores = outgoing(b);
+                    let accesses = outgoing(b);
                     if yes {
-                        incoming.merge(y, stores);
+                        incoming.merge(y, accesses);
                     }
                     if no {
-                        incoming.merge(n, stores);
+                        incoming.merge(n, accesses);
                     }
                 }
             },
