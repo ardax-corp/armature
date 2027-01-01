@@ -5071,8 +5071,9 @@ the next SSA ID unchanged. [Dedicated test entries](../testing/self_block.coil)
 exercise block-local numbering through `armature::graph::Block::push` and
 return the emitter's live buffer through `armature::Code::finish` even
 when Coil inlines every call in the driver. The [call result test](../tests/self_call.c)
-exercises all three call forms and the fallback in `armature::ir::call_result`.
-It checks nested reads, retain counts and failed allocations. The
+checks scalar, variadic and packed calls in `armature::ir::call_result`,
+including indirect calls with source locations and the fallback for
+other nodes. It checks nested reads, retain counts and failed allocations. The
 [result width test](../tests/self_result.c) checks all 25 `Width` variants
 in `armature::ir::result_value`, including allocation failure on the
 replacement width and retention of an unchanged result. Stable test
@@ -5081,7 +5082,10 @@ the driver. The test checks the results against
 an independent table of byte sizes, register classes, aggregate shapes
 and return conventions. The [operand test](../tests/self_operands.c)
 checks the two operand IDs returned by `ir::operands` and
-`ir::vector_operands` for all node and vector step variants. The test links
+`ir::vector_operands` for all node and vector step variants. Both the call
+and operand fixtures use the current `--sites` table to check panic
+locations. The script compares the tables from ordinary and optimized
+emission. The test links
 a small runtime double, checks x86-64 and AArch64 instruction bytes
 against Clang encodings, patches branches and injects failures inside
 nested word calls. The [division prepass test](../tests/self_division.c)

@@ -88,6 +88,7 @@ for arch in "${targets[@]}"; do
             flags=()
             # This group consists entirely of stdlib bodies without source lines.
             if [[ $fixture != reserve ]]; then flags+=(--debug-lines); fi
+            if [[ $fixture == call || $fixture == operands ]]; then flags+=(--sites); fi
             if [[ $fixture == flow ]]; then flags+=(--defer queue_cleanup --mixed-pairs private_); fi
             case "$fixture" in
                 new|scan|division|literal|value|reserve|fill|buffers|columns|encode|references|move|rows|prepend|extend|shifted)
@@ -98,6 +99,18 @@ for arch in "${targets[@]}"; do
                 "$work/code.o" --coil-unwind panic --unwind-tables "${flags[@]}" \
                 2>"$work/$mode" || { cat "$work/$mode" >&2; exit 1; }
             objects=("$work/code.o")
+            # Adding a Node variant can shift every later panic site. Check
+            # against the emitted table for this build and compare modes below.
+            if [[ $fixture == call ]]; then
+                count=$(awk 'NF != 7 || $1 != NR - 1 || $2 != 0 {exit 1} END {print NR}' "$work/$mode")
+                [[ $count -gt 0 ]]
+                objects+=("-DCALL_SITE_COUNT=$count")
+            elif [[ $fixture == operands ]]; then
+                # The short Permute fails at value 7 of vector_operands.
+                site=$(awk '$2 == 1 && $3 == 7 {print $1}' "$work/$mode")
+                [[ $site =~ ^[0-9]+$ ]]
+                objects+=("-DPERMUTE_SITE=$site")
+            fi
             if [[ $fixture == emit ]]; then
                 # The driver can inline every Code::finish call. Exercise the
                 # same method through a stable test entry on the live buffer.

@@ -12,7 +12,7 @@ extern Pair vector_operands(word *, word *) IR(vector_operands);
 static word context[1], failures;
 word panic(word *ctx, word reason, word site) {
     // Short Permute payload, then a null Node (see --sites).
-    if (ctx != context || reason || site != (failures ? 0UL : 34UL)) __builtin_trap();
+    if (ctx != context || reason || site != (failures ? 0UL : PERMUTE_SITE)) __builtin_trap();
     ++failures;
     return 0;
 }
@@ -35,8 +35,9 @@ int main(void) {
         {2,-1,-1}, {3,-1,-1}, // PackedCall, PackedDirect
         {5,-1,-1}, // Variadic
         {3,22,33}, // Select exposes both alternatives here, condition via fixed_inputs
+        {6,-1,-1}, {4,-1,-1}, // VariadicAt, PackedCallAt
     };
-    word fields[] = {11, 22, 33, 44, 55};
+    word fields[] = {11, 22, 33, 44, 55, 66};
     for (word i = 0; i < sizeof(expected) / sizeof(expected[0]); ++i) {
         word n = expected[i].count;
         word node[] = {3, i, 1, (word)fields, n};

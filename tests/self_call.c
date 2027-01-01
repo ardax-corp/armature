@@ -1,4 +1,4 @@
-// Exercise ir::call_result on Node::Call, Indirect, Direct, IndirectAt, Variadic and a miss.
+// Exercise ir::call_result on scalar, vector and variadic calls and a miss.
 // The tag numbers follow the declaration order in src/armature/ir.coil.
 typedef unsigned long word;
 #if defined(__clang__)
@@ -26,7 +26,7 @@ word coil_native_rc(word *context, word *value, word action) {
 }
 
 word panic(word *context, word reason, word site) {
-    if (context != ctx || reason || site >= 13) __builtin_trap();
+    if (context != ctx || reason || site >= CALL_SITE_COUNT) __builtin_trap();
     // Short and null prototypes fail at the same nested read. Short
     // payload and allocation failure each have a separate source site.
     if (reports && (site == last_site) != (reports == 1)) __builtin_trap();
@@ -70,5 +70,11 @@ int main(void) {
     word var_fields[] = {0, 0, 0, (word)proto, 1};
     word variadic[] = {3, 30, 1, (word)var_fields, 5};
     if (result(ctx, variadic) != &other || owners != 5 || reports != 4) return 12;
+    // Located variadic calls omit the name. The key and log follow the fixed count.
+    word at_fields[] = {0, 0, (word)proto, 1, 42, 0};
+    word at[] = {3, 32, 1, (word)at_fields, 6};
+    if (result(ctx, at) != &other || owners != 6 || reports != 4) return 13;
+    word packed_at[] = {3, 33, 4 << 8, 0, 0, 42, 0};
+    if (result(ctx, packed_at) != &packed || owners != 6 || reports != 4) return 14;
     return 0;
 }
