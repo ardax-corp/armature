@@ -3426,26 +3426,14 @@ impl Reader {
         return Ok(fold);
     }
 
-    // Check the source-level contract as well as the native prototype.
-    // The implicit context is not a MIR parameter. Tag 253 is the boxed
-    // region lifetime marker shared by local definitions and calls.
-    pub fn verify_region_import(int label, Vec<Width> params) {
-        let shape: Vec<byte> = [3 as byte, 253 as byte];
-        for i in 1..params.len() {
-            let tag = match params[i] {
-                Width::I64 => 0,
-                Width::F64 => 1,
-                Width::Bool => 2,
-                default => -1,
-            };
-            shape.push(tag as byte);
-        }
+    // Compare after reading all calls so unused declarations are errors.
+    pub fn verify_runtime_import(int label, Vec<byte> shape) {
         if let Some(prior) = self.contracts.get(label) {
             if prior != shape {
-                raise "region import signature mismatch";
+                raise "runtime import signature mismatch";
             }
         } else {
-            raise "unused MIR region import";
+            raise "unused MIR runtime import";
         }
     }
 
@@ -8976,6 +8964,28 @@ class Binding {
     pub signature: Prototype,
 }
 
+/// Keep handle identity until after checking the MIR call contract.
+enum BorrowedParam {
+    Scalar(Width),
+    Reference,
+}
+
+class BorrowedBinding {
+    pub label: int,
+    pub symbol: string,
+    pub result: Width,
+    pub params: Vec<BorrowedParam>,
+}
+
+fn import_tag(Width w) -> Result<byte, string> {
+    return match w {
+        Width::I64 => Ok(0 as byte),
+        Width::F64 => Ok(1 as byte),
+        Width::Bool => Ok(2 as byte),
+        default => Err("invalid runtime import type"),
+    };
+}
+
 /// A separately compiled boxed region constructor. Supply only the
 /// explicit scalar parameters. The runtime context and handle are implicit.
 class RegionBinding {
@@ -9056,6 +9066,7 @@ fn decode_group(
     Vec<WordBinding> words,
     DoubleResults doubles,
     PairEntries plan,
+    Vec<Vec<byte>> shapes,
 ) -> Result<Vec<Graph>, string> {
     let returns = contracts.local;
     let wrappers = contracts.wrappers;
@@ -9582,10 +9593,8 @@ fn decode_group(
             raise "missing or incompatible MIR function target";
         }
     }
-    if retention == Retention::Cleanup {
-        for item in options.bindings {
-            reader.verify_region_import(item.label, item.signature.params)?;
-        }
+    for i in 0..shapes.len() {
+        reader.verify_runtime_import(options.bindings[i].label, shapes[i])?;
     }
     reader.regions.verify(symbols, handler)?;
     reader.verify_callbacks(bindings, options.hosts)?;
@@ -9727,6 +9736,7 @@ fn import_group(
         Vec::new(),
         DoubleResults::Unspecified,
         PairEntries::new(""),
+        Vec::new(),
     );
 }
 
@@ -9897,6 +9907,32 @@ fn import_region_entries(
     Option<CallOrigins> calls,
     Vec<RegionBinding> regions,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_runtime_entries(
+        section,
+        names,
+        symbol,
+        queue,
+        slots,
+        plan,
+        calls,
+        regions,
+        Vec::new(),
+    );
+}
+
+/// Import separately compiled runtime calls. Each declaration describes
+/// the explicit MIR parameters. All calls also forward the same context.
+fn import_runtime_entries(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Option<CallOrigins> calls,
+    Vec<RegionBinding> regions,
+    Vec<BorrowedBinding> borrowed,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     if plan.sources.len() != 0 {
         raise "invalid MIR pair plan";
     }
@@ -9917,12 +9953,43 @@ fn import_region_entries(
     }
     let trace = Trace::new(true);
     trace.calls = calls;
-    let bindings: Vec<Binding> = Vec::with_capacity(regions.len());
+    let total = regions.len() + borrowed.len();
+    let bindings: Vec<Binding> = Vec::with_capacity(total);
+    let shapes: Vec<Vec<byte>> = Vec::with_capacity(total);
+    let seen: HashSet<string> = HashSet::new();
+    for item in borrowed {
+        let name = item.symbol;
+        check_hook(names, name)?;
+        if name == symbol ||
+           name == queue ||
+           name.contains("$") ||
+           name.contains(",") ||
+           name.contains("\n") ||
+           name.contains("\r") ||
+           !seen.insert(name) {
+            raise "invalid or duplicate MIR borrowed import";
+        }
+        let params: Vec<Width> = [Width::I64];
+        let shape: Vec<byte> = [import_tag(item.result)?, 255 as byte];
+        for param in item.params {
+            match param {
+                BorrowedParam::Reference => {
+                    params.push(Width::I64);
+                    shape.push(3 as byte);
+                },
+                BorrowedParam::Scalar(w) => {
+                    params.push(w);
+                    shape.push(import_tag(w)?);
+                },
+            }
+        }
+        shapes.push(shape);
+        bindings.push(new Binding(item.label, name, new Prototype(params, item.result)));
+    }
     if regions.len() > 0 {
         if queue == "" {
             raise "region imports require cleanup";
         }
-        let seen: HashSet<string> = HashSet::new();
         for item in regions {
             let name = item.symbol;
             if !name.ends_with("$region") ||
@@ -9935,11 +10002,27 @@ fn import_region_entries(
                !seen.insert(name) {
                 raise "invalid or duplicate MIR region import";
             }
+            // 253 marks a region result, distinct from a heap owner.
+            let shape: Vec<byte> = [3 as byte, 253 as byte];
+            for w in item.params {
+                shape.push(import_tag(w)?);
+            }
+            shapes.push(shape);
             let sig = new Prototype(prepend(Width::I64, item.params), Width::I64);
             bindings.push(new Binding(item.label, name, sig));
         }
     }
-    let (graphs, sites) = retained_bindings(section, names, mode, "", trace, slots, plan, bindings)?;
+    let (graphs, sites) = retained_bindings(
+        section,
+        names,
+        mode,
+        "",
+        trace,
+        slots,
+        plan,
+        bindings,
+        shapes,
+    )?;
     if let Some(origins) = calls {
         if origins.entries.contains(symbol) || origins.entries.contains(queue) {
             raise "debug call key conflicts with hook";
@@ -9973,7 +10056,17 @@ fn retained_group(
     Vec<(int, Width)> slots,
     PairEntries plan,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
-    return retained_bindings(section, names, retention, handler, trace, slots, plan, Vec::new());
+    return retained_bindings(
+        section,
+        names,
+        retention,
+        handler,
+        trace,
+        slots,
+        plan,
+        Vec::new(),
+        Vec::new(),
+    );
 }
 
 fn retained_bindings(
@@ -9985,6 +10078,7 @@ fn retained_bindings(
     Vec<(int, Width)> slots,
     PairEntries plan,
     Vec<Binding> bindings,
+    Vec<Vec<byte>> shapes,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
@@ -10007,6 +10101,7 @@ fn retained_bindings(
         Vec::new(),
         DoubleResults::Unspecified,
         plan,
+        shapes,
     )?;
     return Ok((graphs, trace.sites));
 }
@@ -10231,6 +10326,7 @@ fn import_word_group(
         words,
         doubles,
         PairEntries::new(""),
+        Vec::new(),
     )?;
     return Ok((graphs, trace.sites));
 }

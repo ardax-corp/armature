@@ -172,6 +172,7 @@ jobs:
           scripts/check-eval.sh --cross
           scripts/check-binary-trees.sh --cross
           scripts/check-region-instances.sh --cross
+          scripts/check-borrowed.sh --cross
           scripts/check-expression-trees.sh --cross
           scripts/check-runtime.sh
       - name: Compare in-process and command-line object emission

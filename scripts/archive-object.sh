@@ -66,9 +66,9 @@ for ((i=0; i < $#; i++)); do
                 requests+=("$kind:$value")
             fi
             if [[ $kind == function ]]; then ((i+=4)); else ((i+=3)); fi ;;
-        --import-region)
+        --import-region|--import-borrowed)
             positions+=("$((i+1))")
-            requests+=("region:@${options[i+1]:-}")
+            requests+=("${options[i]#--import-}:@${options[i+1]:-}")
             ((i+=1)) ;;
         --import-factory)
             positions+=("$((i+1))")

@@ -4874,6 +4874,49 @@ at its own call site and returns a zero placeholder. Preserve the
 original panic when recording those frames, as `coil_native_unwind`
 does. Check the context before using the outermost return value.
 
+#### Compile borrowed callees separately
+
+Use `--import-borrowed` once for each function supplied by another
+object. For example, compile the three accessors from the
+[product archive](#read-fields-from-borrowed-objects) once and link
+them to a separately compiled `pick`.
+
+```bash
+scripts/archive-object.sh target/products.ccoil enabled,ordinate,element \
+    x86_64 target/accessors.o --coil-unwind provider_bail --unwind-tables --debug-lines
+scripts/archive-object.sh target/products.ccoil --closure pick \
+    x86_64 target/pick.o --coil-unwind product_bail --import-borrowed enabled \
+    --import-borrowed ordinate --import-borrowed element --unwind-tables --debug-lines
+scripts/run-linux-fixture.sh x86_64 target/check-borrowed tests/borrowed.c \
+    target/pick.o target/accessors.o
+```
+
+The selector reads each declaration from the same trusted archive and
+omits that definition from the caller's dependency closure. Keep both
+objects on the same target and archive revision. Compile both sides
+with `--coil-unwind` and forward the same context. Each object has its
+own panic site table. In the [test host](../tests/borrowed.c),
+`provider_bail` records an out-of-bounds read in `element`, then
+`product_bail` records the call in `pick` without replacing the reason.
+Keep the borrowed objects alive through the entire call.
+
+Imports support ordinary entries with a single `int`, `float` or `bool`
+result and any mix of those scalars and borrowed heap parameters.
+Generated names containing `$`, owning parameters, niche types and
+multiple results are excluded. The importer distinguishes a heap
+reference from an integer, but a reference carries no class identity.
+The host must link the actual provider for the declared function.
+
+For in-process use, `coil::section::import_runtime_entries` takes the
+same arguments as [`import_region_entries`](#compile-a-region-child-separately)
+followed by a vector of `BorrowedBinding` values. For `element`, use
+`new BorrowedBinding(label, "element", Width::I64, [BorrowedParam::Reference, BorrowedParam::Scalar(Width::I64)])`.
+The corresponding low-level emitter argument is
+`--import-borrowed LABEL,element,i64,ref,i64`. Replace `LABEL` with
+the entry label from this archive. Omit the implicit runtime context.
+The importer checks each declaration against the calls and rejects
+duplicate and unused imports.
+
 ### Append scalar values to vectors
 
 The [product example](../adapters/fixtures/products.coil) also appends

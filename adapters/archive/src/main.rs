@@ -51,6 +51,40 @@ fn region_import(body: &NativeBody) -> Result<(u32, String), String> {
     Ok((label, descriptor))
 }
 
+// A borrowed import must be the original entry. Owning and unboxed
+// twins can share its native carriers but have different contracts.
+fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
+    let name = &body.name;
+    let mir = &body.mir;
+    let label = body.entry.map(|entry| entry.0).filter(|&id| id != u32::MAX)
+        .ok_or_else(|| format!("no entry label for {name:?}"))?;
+    if name.is_empty() || name != &mir.name || name.contains(',') || name.chars().any(char::is_control)
+        || name.contains('$')
+        || mir.emit_refusal.is_some() || mir.opaque_words || !mir.region_allocs.is_empty()
+        || mir.ret_hi_ty.is_some() || !mir.ret_more_tys.is_empty()
+        || mir.ret_ty.is_none_or(|ty| mir.ret_layout != ty.layout())
+    {
+        return Err(format!("expected a borrowed scalar entry, got {name:?}"));
+    }
+    let result = match mir.ret_ty {
+        Some(MirTy::I64) => "i64",
+        Some(MirTy::F64) => "f64",
+        Some(MirTy::Bool) => "bool",
+        _ => return Err(format!("expected a scalar result in {name:?}")),
+    };
+    let mut descriptor = format!("{label},{name},{result}");
+    for param in &mir.params {
+        descriptor.push_str(match mir.types.get(param.index()) {
+            Some(MirTy::I64) => ",i64",
+            Some(MirTy::F64) => ",f64",
+            Some(MirTy::Bool) => ",bool",
+            Some(MirTy::HeapRef) => ",ref",
+            _ => return Err(format!("expected scalar or borrowed parameters in {name:?}")),
+        });
+    }
+    Ok((label, descriptor))
+}
+
 // Only index names that the driver asks about. A capture is identified by
 // its constructor in MIR, independent of generated names and source offsets.
 fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, HashSet<u32>), String> {
@@ -75,12 +109,16 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, H
     let mut labels = Vec::with_capacity(specs.len());
     let mut imports = HashSet::new();
     for (kind, value) in specs {
-        if kind == "region" {
-            let name = value.strip_prefix('@').ok_or("expected a region constructor name")?;
+        if matches!(kind, "region" | "borrowed") {
+            let name = value.strip_prefix('@').ok_or("expected a runtime import name")?;
             let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
-            let (label, descriptor) = region_import(body)?;
+            let (label, descriptor) = if kind == "region" {
+                region_import(body)?
+            } else {
+                borrowed_import(body)?
+            };
             if !imports.insert(label) {
-                return Err(format!("duplicate region import {name:?}"));
+                return Err(format!("duplicate {kind} import {name:?}"));
             }
             labels.push(descriptor);
             continue;
