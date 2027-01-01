@@ -365,6 +365,10 @@ or predict overall application performance.
 
 ## Compare graph compilation
 
+On Linux, run `scripts/bench-costs.sh` to see what each graph pass costs
+to run and what it saves in code size, stack traffic and run time. See the
+[workloads, baseline and limits](docs/costs.md).
+
 On Linux x86-64, run `scripts/bench-precision.py` to measure private field
 promotion and direct call specialization. See the [baseline and measurement
 limits](docs/precision.md) for compiler time, program time, memory and code size.

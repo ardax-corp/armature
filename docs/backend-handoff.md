@@ -221,12 +221,12 @@ inputs including dispatch and tail costs before enabling automatic selection.
 
 ### 7. Reduce compilation cost and generated program footprint
 
-**Audit before tuning.** Profile verification, passes, allocation, emission,
-linking and cache lookup separately. Start with [design measurements](design.md),
+**Audit before tuning.** Run `scripts/bench-costs.sh` on the same host
+before and after a change. The [cost baseline](costs.md) covers each stage,
+each graph pass on and off, memory, code size, stack traffic and run time
+for eight workloads. Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
-and [precision costs](precision.md). Reproduce the baseline on the same
-host. Use tiny functions, large graphs, high register pressure, many
-calls and repeated module builds. Measure both cold and warm runs.
+and [precision costs](precision.md).
 
 - Investigate loop homes, reuse of freed volatile registers, leaf saved
   registers, next-use spilling and rematerialization. Include save/restore
@@ -234,17 +234,11 @@ calls and repeated module builds. Measure both cold and warm runs.
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
-- Stress [parallel compilation](parallel-scalar.md) and [cache reuse](cache.md)
-  under worker limits, misses, eviction, stale versions and partial failures.
-  Compare serial, parallel, cold and warm bytes plus relocations and debug
-  rows. Change one input at a time, including target features, symbols and
-  unwind mode. Follow the cache revision rules when output changes.
-  Only read executable artifacts from trusted writers.
-- Track compile time, allocations, peak RSS, text and metadata sizes,
-  stack traffic, maximum frame, execution time and runtime allocations.
-  Report distributions, tool versions, CPU, options and workload sizes.
-  Use deterministic size and stack checks in CI. A single CI timing
-  sample is a smoke test.
+- Follow up on the [open observations](costs.md#where-to-look-next) in the
+  baseline. Choices inside the emitter, such as immediates and loop
+  registers, still need switches before their cost can be isolated.
+- When output changes, follow the [cache revision rules](cache.md#what-invalidates-an-entry).
+  Extend `tests/cache_stress.coil` when a new input reaches the cache key.
 
 ### 8. Keep the public backend usable
 
@@ -306,8 +300,8 @@ host and toolchain prerequisites.
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-cleanup-unwind.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
-| Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-parallel-image.sh --cross` |
-| Cost regression smoke test | `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
+| Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
+| Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
 
 **Working in parallel.** Assign separate owners to IR and tests, ABI and
 allocation, platform metadata and loaders, or performance measurement.
