@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Every fenced Coil example is a standalone program.
+# Plain coil fences are standalone programs. Mark partial examples as coil excerpt.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"

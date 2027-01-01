@@ -732,7 +732,7 @@ Use `DebugInfo::new(rows)` and populate `info.sites` in final
 the ID is the **zero-based position in that list** across the entire
 unit. Keep physical function arguments in `info.parameters`.
 
-```coil
+```coil excerpt
 let info = DebugInfo::new(rows);
 info.sites = sites;
 info.scopes = scopes;
@@ -759,7 +759,7 @@ The [parameter example](../examples/debug_parameters.coil) tracks
 `identity`'s input through a push, a write that clears the incoming
 register, a pop and a return on x86-64.
 
-```coil
+```coil excerpt
 let home = Location::Ranges([
     new LocationRange(0, 1, Location::Register(5)),
     new LocationRange(1, 4, Location::Relative(7, 0)),
@@ -1974,7 +1974,7 @@ To also describe arguments, use the COFF module's
 `armature::dwarf`. The [Windows example](../examples/windows_locals.coil)
 uses the following machine locations.
 
-```coil
+```coil excerpt
 let second = new Variable("second", Scalar::I64, Location::Register(1));
 let parameters: Vec<Parameters> = [new Parameters(id, [second])];
 let home = Location::Ranges([
@@ -2014,7 +2014,7 @@ optional. For example, the [Windows leaf](../examples/windows_locals.coil)
 has five signed 64-bit arguments and a signed 64-bit result. Only the
 second argument has a formal parameter location in this example.
 
-```coil
+```coil excerpt
 let w = Scalar::I64;
 let signatures: Vec<Signature> = [
     new Signature(id, [w, w, w, w, w], Some(w), false),
@@ -2059,7 +2059,7 @@ compile with `TargetSpec::parse("x86_64-windows")?`. Given the resulting
 `output` and a COFF module `m`, register the generated Win64 frame
 and attach the source tables.
 
-```coil
+```coil excerpt
 let id = m.define_frame_artifact("root", output.artifact)?;
 let info = DebugInfo::new(output.rows(id));
 info.sites = output.sites(id);
@@ -2101,7 +2101,7 @@ For the nested example, `double_input` takes one I64. Its two helpers
 each take two I64 values and return one I64. They share a procedure
 type while keeping their own names and call locations.
 
-```coil
+```coil excerpt
 let w = Scalar::I64;
 let signatures: Vec<Signature> = [new Signature(id, [w], Some(w), false)];
 let inline_signatures: Vec<Signature> = [
