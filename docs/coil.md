@@ -5192,6 +5192,41 @@ of the callee must supply a literal zero or one in that position, or
 explicitly retain the second word of a two-word vector read before
 returning it. A matching ABI alone cannot establish this ownership.
 
+### Read wide scalar tuples from a vector
+
+For flat tuples of three through sixteen scalar words, select functions
+as usual and provide a panic hook. This example uses a freestanding test
+host with a small implementation of the two runtime helpers.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_lanes.coil -o target/wide_lanes.ccoil
+scripts/archive-object.sh target/wide_lanes.ccoil weight3,mix4,flag16 \
+    x86_64 target/wide-lanes.o --coil-unwind panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-wide tests/wide_lanes.c target/wide-lanes.o
+```
+
+Pass a live context, a borrowed vector and the index or indices. Keep
+the vector alive throughout the call. In the [fixture](../adapters/fixtures/wide_lanes.coil),
+`weight3` reads an integer, a boolean and a float, `mix4` combines two
+four-word elements and `flag16` reads the last boolean in a sixteen-word
+element. The importer requires zero tag, payload and unit masks. It
+rejects heap references even in unused fields.
+
+Armature checks the index against `coil_native_len(handle)` and reports
+reason five for a negative or out-of-range index. It then calls
+`coil_native_lane_index_wide(context, handle, index, width, out)`.
+The runtime writes one 64-bit word per field and returns one on success.
+On failure it must set the context panic flag. Armature checks this
+flag before loading any field. Floating-point values keep their bit
+patterns. A boolean is true when its low byte equals one.
+
+The output buffer belongs to the calling function. It uses eight bytes
+per word of the widest read or wide call result, up to 128 bytes.
+Successive reads reuse that space, including inside loops. Runtime
+helpers must finish writing before returning and must never retain
+the buffer address.
+
 ### Construct and update two-word vectors
 
 The same command includes these four functions. Supply the live runtime

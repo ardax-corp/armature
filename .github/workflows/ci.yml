@@ -176,6 +176,7 @@ jobs:
           scripts/check-option-imports.sh --cross
           scripts/check-option-transfers.sh --cross
           scripts/check-mixed-imports.sh --cross
+          scripts/check-wide-lanes.sh --cross
           scripts/check-expression-trees.sh --cross
           scripts/check-runtime.sh
       - name: Compare in-process and command-line object emission

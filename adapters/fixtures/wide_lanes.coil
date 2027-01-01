@@ -1,0 +1,32 @@
+use io::sync::println;
+
+#[inline(never)]
+fn weight3(Vec<(int, bool, float)> values, int index) -> float {
+    let (n, used, weight) = values[index];
+    if used {
+        return weight;
+    }
+    return n as float;
+}
+
+#[inline(never)]
+fn mix4(Vec<(int, int, int, int)> values, int left, int right) -> int {
+    let (a, b, c, d) = values[left];
+    let (e, f, g, h) = values[right];
+    return (a ^ c ^ f ^ h) | (b ^ d ^ e ^ g);
+}
+
+#[inline(never)]
+fn flag16(
+    Vec<(int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool)> values,
+    int index,
+) -> bool {
+    let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, flag) = values[index];
+    return flag;
+}
+
+fn main() {
+    println(flag16([(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, true)], 0).show())?;
+    println(weight3([(3, true, 0.125)], 0).show())?;
+    println(mix4([(1, 2, 3, 4), (5, 6, 7, 8)], 0, 1).show())?;
+}

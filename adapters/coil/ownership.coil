@@ -914,6 +914,7 @@ fn verify_elements(
                 } else if key == handler + "!lane_writing" ||
                           key == handler + "!checked" ||
                           key == handler + "!lanes" ||
+                          key == handler + "!wide_lanes" ||
                           key == handler + "!bail" ||
                           key == handler + "!field" ||
                           key == handler + "!tag" ||
@@ -923,7 +924,8 @@ fn verify_elements(
                     if key != handler + "!bail" {
                         let source = if key == handler + "!lane_writing" ||
                                         key == handler + "!checked" ||
-                                        key == handler + "!lanes" {
+                                        key == handler + "!lanes" ||
+                                        key == handler + "!wide_lanes" {
                             args[1]
                         } else {
                             args[0]
@@ -944,7 +946,8 @@ fn verify_elements(
                                     }
                                 }
                             }
-                        } else if !(key == handler + "!lanes" && source == row) &&
+                        } else if !((key == handler + "!lanes" || key == handler + "!wide_lanes") &&
+                                    source == row) &&
                                   position(fields, source) < 0 {
                             raise "expected rooted MIR element read";
                         }

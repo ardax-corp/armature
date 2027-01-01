@@ -325,6 +325,8 @@ fn checked_index(string handler, int homes, string helper) -> Graph {
     let access = Block::new([w, w, w]);
     let extra = if helper == "!store" {
         1
+    } else if helper == "!wide_index" {
+        2
     } else if helper == "!lane_store" {
         5
     } else {
@@ -1434,21 +1436,25 @@ impl Reader {
         return result_width(self.result_shapes, item.label, item.fields, abi);
     }
 
+    // Each use loads the complete value before the next call. Allocate
+    // one entry-block buffer sized for the widest use, including loops.
+    fn reserve_words(int count) {
+        if self.word_slot < 0 {
+            self.word_slot = self.next;
+            self.next += 1;
+        }
+        if count * 8 > self.word_bytes {
+            self.word_bytes = count * 8;
+        }
+    }
+
     fn word_call(Source block, string key, int target, Vec<int> ids, Vec<int> args) {
         let fields: Vec<Width> = Vec::with_capacity(ids.len());
         for id in ids {
             fields.push(self.width(id)?);
         }
         let result = result_width(self.result_shapes, target, fields, self.doubles)?;
-        // Load the complete value before another call can overwrite the
-        // buffer. One slot in the entry block serves every call and loop.
-        if self.word_slot < 0 {
-            self.word_slot = self.next;
-            self.next += 1;
-        }
-        if ids.len() * 8 > self.word_bytes {
-            self.word_bytes = ids.len() * 8;
-        }
+        self.reserve_words(ids.len());
         let call = Node::Direct(key, prepend(self.word_slot, args), result);
         let _ = self.temporary(block, call);
         for i in 0..ids.len() {
@@ -4090,8 +4096,20 @@ impl Reader {
         let hi = self.word()?;
         let first = self.width(lo)?;
         let second = self.width(hi)?;
-        if lo == hi || self.word()? != 0 {
-            raise "expected two distinct MIR lane results";
+        let more = self.word()?;
+        if lo == hi || more > 14 {
+            raise "invalid MIR lane result list";
+        }
+        let fields: Vec<int> = Vec::new();
+        if more != 0 {
+            fields = [lo, hi];
+            for i in 0..more {
+                let id = self.word()?;
+                if position(fields, id) >= 0 {
+                    raise "duplicate MIR lane result";
+                }
+                fields.push(id);
+            }
         }
         let source = self.word()?;
         if row >= 0 {
@@ -4108,6 +4126,22 @@ impl Reader {
             }
         }
         let site = self.temporary(block, Node::Const(Width::I64, trace.record(lo)));
+        if more != 0 {
+            // Flat scalar tuples use the unshaped helper ABI. Its output
+            // is valid only after the context reports a successful read.
+            self.reserve_words(fields.len());
+            let count = self.temporary(block, Node::Const(Width::I64, fields.len()));
+            let args: Vec<int> = [context, source, index, site, count, self.word_slot];
+            let _ = self.temporary(block, Node::Direct(handler + "!wide_lanes", args, Width::I64));
+            self.check_bail(block, handler, context, trace, lo);
+            for i in 0..fields.len() {
+                let width = self.width(fields[i])?;
+                self.load_word(block, width, self.word_slot, i * 8);
+                block.outputs.push(fields[i]);
+            }
+            // Only a two-word read can transfer an option pair.
+            return Ok((lo, -1));
+        }
         let read = Node::Direct(handler + "!lanes", [context, source, index, site], Width::I64);
         if first == Width::I64 {
             block.nodes.push(read);
@@ -5821,6 +5855,7 @@ impl Reader {
         let statics = false;
         let indexed = false;
         let lanes = false;
+        let wide_lanes = false;
         let lane_stores = false;
         let products = false;
         let field_stores = false;
@@ -7408,8 +7443,12 @@ impl Reader {
                     let (lo, hi) = self.lane_index(row, entry, block, handler, context, trace)?;
                     rows.fresh = false;
                     rows.clear();
-                    lanes = true;
                     checked_helpers = true;
+                    if hi < 0 {
+                        wide_lanes = true;
+                        continue;
+                    }
+                    lanes = true;
                     // Some numeric option returns conservatively retain
                     // both words. Require an exact terminal transfer.
                     if i + 3 == count &&
@@ -8955,6 +8994,18 @@ impl Reader {
                 },
             };
         }
+        if wide_lanes {
+            graph = match inline_calls(
+                graph,
+                handler + "!wide_lanes",
+                checked_index(handler, live_homes, "!wide_index"),
+            ) {
+                Ok(expanded) => expanded,
+                Err(_) => {
+                    raise "invalid MIR wide lane read";
+                },
+            };
+        }
         if indexed {
             return match inline_calls(
                 graph,
@@ -9431,6 +9482,13 @@ fn decode_group(
         declare_import(
             "coil_native_lane_store",
             new Prototype(store_params, lane_word),
+            handler,
+            signatures,
+        )?;
+        let _ = symbols.insert(handler + "!wide_index", "coil_native_lane_index_wide");
+        declare_import(
+            "coil_native_lane_index_wide",
+            new Prototype([lane_word, lane_word, lane_word, lane_word, lane_word], lane_word),
             handler,
             signatures,
         )?;
@@ -9947,6 +10005,7 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_lane_push" ||
        symbol == "coil_native_lane_store" ||
        symbol == "coil_native_lane_index" ||
+       symbol == "coil_native_lane_index_wide" ||
        symbol == "coil_native_index" ||
        symbol == "coil_native_view" ||
        symbol == "coil_native_eq" ||

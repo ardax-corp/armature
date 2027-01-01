@@ -1093,8 +1093,8 @@ def lane_reads():
     read = struct.pack("<B5I3Q", 45, 2, 3, 0, 0, 1, 0, 0, 0)
     assert data.count(read) == 1
     for args, error in [
-        ((2, 2, 0, 0, 1), "two distinct MIR lane results"),
-        ((2, 3, 1, 0, 1), "two distinct MIR lane results"),
+        ((2, 2, 0, 0, 1), "invalid MIR lane result list"),
+        ((2, 3, 1, 0, 1), "borrowed MIR reference"),
         ((2, 3, 0, 1, 1), "borrowed MIR reference"),
         ((2, 3, 0, 0, 0), "unsupported MIR type"),
     ]:
