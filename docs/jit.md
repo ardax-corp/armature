@@ -265,16 +265,32 @@ addresses and for offline reporting after the mapping closes. It keeps
 the function ranges and source rows without retaining the image bytes.
 
 ```coil
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::image::Module;
+use armature::ir::{Function, Width};
 use armature::pc_map::PcMap;
 use io::sync::println;
 
-// image comes from compile_typed_image with source locations enabled.
-let map = PcMap::build(image.plan, image.rows)?;
-if let Some(location) = map.lookup(image_offset) {
-    let (name, byte_offset, source) = location;
-    if let Some(row) = source {
-        let _ = println(name + " at " + row.path + ":" + row.line.show());
+fn main() {
+    let module = Module::new(Native::SystemV64);
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    let id = module.function("identity", f)?;
+    let plan = module.debug_plan(4096)?;
+    let image_offset = plan.entry("identity")?;
+    let rows: Vec<Line> = [new Line(id, 0, "sample.coil", 7, 1)];
+    let map = match PcMap::build(plan, rows) {
+        Ok(value) => value,
+        Err(message) => { panic message; },
+    };
+    if let Some(location) = map.lookup(image_offset) {
+        let (name, _, source) = location;
+        if let Some(row) = source {
+            let _ = println(name + " at " + row.path + ":" + row.line.show());
+        }
     }
+    return Ok(());
 }
 ```
 
@@ -304,7 +320,7 @@ the same [inline sites](modules.md#inspect-inline-calls) and rows used
 for debug registration. Do this before closing the image. Save each
 frame's image-relative call offset while walking the stack.
 
-```coil
+```coil excerpt
 let map = PcMap::with_sites(plan, info.rows, info.sites)?;
 let chain = map.inline_chain(image_offset);
 ```
