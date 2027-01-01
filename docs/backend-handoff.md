@@ -138,11 +138,10 @@ stack arguments and a far branch in the same graph.
 [Every exit of an owner](modules.md#check-every-exit-of-an-owner) is covered
 on the three Linux targets for objects and JIT images, as are the
 [atomic helpers](memory.md#atomic-word-operations) under contention.
+[Random programs](handoff.md#handle-cleanup-on-unwind-122) cover the typed
+C profile with retained owners, borrowed views and transfers. Its API takes
+no callback, so rejected input cannot call the host.
 Keep object layout, allocation and collector policy in the embedding runtime.
-
-**Audit.** Apply the same counting host to the [typed C profile](handoff.md)
-for borrowed views, retained owners and transfers. Check that rejected
-input invokes no user callback.
 
 **Gap.** The [live-word guarantee](calls.md#finding-live-values-during-a-call)
 covers live nonconstant I64 words at synchronous calls on the documented
@@ -294,7 +293,7 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
