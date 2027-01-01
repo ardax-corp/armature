@@ -28,10 +28,10 @@ fn same_edge(Edge a, Edge b) -> bool {
 // Use sign-extended values for every width. I128 literals already
 // sign-extend their I64 payload, preserving both orderings.
 fn signed_value(Width w, int n) -> int {
-    if w == Width::I32 {
-        return ((n & 4294967295) ^ 2147483648) - 2147483648;
-    }
-    return n;
+    return match w {
+        Width::I32 => ((n & 4294967295) ^ 2147483648) - 2147483648,
+        default => n,
+    };
 }
 
 // Select is eager. Only alias an existing value, never its producer.
