@@ -3,6 +3,7 @@ use armature::ir::FloatCmp;
 use armature::ir::is_comparison;
 use armature::vector_mask::emit_mask;
 use armature::ir::Binary;
+use armature::immediates::commutes;
 use armature::ir::is_shift;
 use armature::ir::FloatOp;
 use armature::vector::Kernel;
@@ -96,8 +97,8 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
     return free;
 }
 
-// Use only volatile registers. SSE2 overwrites its left operand, so keep
-// a distinct right operand reserved until the instruction is complete.
+// Use only volatile registers. The two-register shared bank makes
+// reusing an input at its last use particularly valuable.
 fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
     let free = volatile_mask(x86);
     if shared_fp {
@@ -150,6 +151,21 @@ fn schedule_mask(Kernel k, Vec<int> last, int free, bool x86) -> Option<Vec<int>
     return allocate(k, last, free, x86, 0);
 }
 
+// SSE2 can overwrite the right input only by exchanging the operands.
+// Even floating add and multiply can select a different NaN payload.
+fn symmetric(Step step) -> bool {
+    if let Step::Apply(op, _, _) = step {
+        return commutes(op);
+    }
+    if let Step::CompareFloat(op, _, _) = step {
+        return op == FloatCmp::Eq ||
+               op == FloatCmp::Ne ||
+               op == FloatCmp::Ordered ||
+               op == FloatCmp::Unordered;
+    }
+    return false;
+}
+
 fn allocate(Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Vec<int>> {
     let regs = filled(last.len(), -1);
     let id = 0;
@@ -174,8 +190,13 @@ fn allocate(Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Ve
             b = right;
         }
         let dst = -1;
+        let release_right = b >= 0 && b != a && last[b] == id;
         if a >= 0 && last[a] == id {
             dst = regs[a];
+        } else if release_right && (!x86 || symmetric(k.steps[id - k.inputs])) {
+            // NEON and RVV read both operands before writing the result.
+            dst = regs[b];
+            release_right = false;
         } else {
             if free == 0 {
                 return None;
@@ -187,7 +208,7 @@ fn allocate(Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Ve
             free = free ^ (1 << dst);
         }
         regs[id] = dst;
-        if b >= 0 && b != a && last[b] == id {
+        if release_right {
             free = free | (1 << regs[b]);
         }
         id = id + 1;
@@ -242,6 +263,13 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
             continue;
         }
         let (a, b) = sources(x86, k.steps[id - k.inputs]);
+        // A distinct right input can alias dst only for symmetric
+        // operations. Put it in SSE2's destructive operand position.
+        if x86 && b >= 0 && dst == regs[b] {
+            let tmp = a;
+            a = b;
+            b = tmp;
+        }
         match k.steps[id - k.inputs] {
             Step::Apply(op, _, _) => {
                 if x86 {

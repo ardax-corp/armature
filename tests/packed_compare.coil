@@ -2,6 +2,7 @@ use armature::Code;
 use armature::builtins::Native;
 use armature::ir::Binary;
 use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
 use armature::vector::generate;
 use armature::vector::Kernel;
 use armature::vector::Shape;
@@ -11,6 +12,8 @@ use armature::vector_native::ByValue;
 use armature::vector_native::Linux;
 use armature::vector_native::Mode;
 use armature::vector_packed::schedule;
+use armature::vector_packed::schedule_mask;
+use armature::vector_packed::sse_schedule;
 use armature::vector_packed::win_inline;
 use tests::assert;
 
@@ -105,5 +108,89 @@ test("all comparisons fit both packed backends for each scalar width") {
                 assert!(bytes.len() > 0);
             }
         }
+    }
+}
+
+test("SSE2 reuses the last right integer input while keeping the left live") {
+    for op in [
+        Binary::Add,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Eq,
+        Binary::Ne,
+    ] {
+        let k = Kernel::new(Shape::I16x8, 2);
+        let result = k.push(Step::Apply(op, 0, 1));
+        k.output = k.push(Step::Apply(Binary::Sub, 0, result));
+        let last = verify(k)?;
+        // Ne needs an extra temporary to invert the equality mask.
+        let regs = sse_schedule(k, last, 7, 2) ?? Vec::new();
+        assert!(regs.len() == 4 && regs[result] == regs[1] && regs[0] != regs[result]);
+        assert!(schedule(true, k, last, true).is_some() == (op != Binary::Ne));
+        assert!(win_inline(k, true) == (op != Binary::Ne));
+        if op == Binary::Add {
+            // PADDW xmm1,xmm0 then PSUBW xmm0,xmm1. No copy into xmm1.
+            let xmm: Vec<byte> = [0x66, 0x0f, 0xfd, 0xc8, 0x66, 0x0f, 0xf9, 0xc1, 0xc3];
+            assert!(generate(new ByValue(Native::SystemV64), k)? == xmm);
+        }
+    }
+}
+
+test("reusing a dying source keeps its register reserved for the new result") {
+    let k = Kernel::new(Shape::I32x4, 2);
+    let sum = k.push(Step::Apply(Binary::Add, 0, 1));
+    let twice = k.push(Step::Apply(Binary::Add, 0, 0));
+    let diff = k.push(Step::Apply(Binary::Sub, 0, twice));
+    k.output = k.push(Step::Apply(Binary::Sub, diff, sum));
+    let last = verify(k)?;
+    for x86 in [true, false] {
+        assert!(schedule(x86, k, last, true).is_none());
+        let regs = schedule_mask(k, last, 7, x86) ?? Vec::new();
+        assert!(regs.len() == 6 && regs[sum] == regs[1]);
+        assert!(regs[twice] != regs[sum] && regs[twice] != regs[0]);
+    }
+    assert!(!win_inline(k, true) && win_inline(k, false));
+}
+
+test("SSE2 reuses only symmetric or already reversed floating predicates") {
+    for op in [
+        FloatCmp::Eq,
+        FloatCmp::Ne,
+        FloatCmp::Ordered,
+        FloatCmp::Unordered,
+        FloatCmp::Gt,
+        FloatCmp::Ge,
+        FloatCmp::Lt,
+        FloatCmp::Le,
+    ] {
+        let k = Kernel::new(Shape::F32x4, 2);
+        let mask = k.push(Step::CompareFloat(op, 0, 1));
+        k.output = k.push(Step::Float(FloatOp::Sub, 0, mask));
+        let fits = op != FloatCmp::Lt && op != FloatCmp::Le;
+        let last = verify(k)?;
+        assert!(schedule(true, k, last, true).is_some() == fits);
+        assert!(win_inline(k, true) == fits);
+        assert!(schedule(false, k, last, true).is_some());
+        if op == FloatCmp::Ne {
+            let xmm: Vec<byte> = [0x0f, 0xc2, 0xc8, 4, 0x0f, 0x5c, 0xc1, 0xc3];
+            assert!(generate(new ByValue(Native::SystemV64), k)? == xmm);
+        }
+    }
+}
+
+test("three-address vector arithmetic preserves operand order in the dying right register") {
+    for op in [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div] {
+        let k = Kernel::new(Shape::F64x2, 2);
+        let result = k.push(Step::Float(op, 0, 1));
+        k.output = k.push(Step::Float(FloatOp::Sub, 0, result));
+        let last = verify(k)?;
+        // Even Add and Mul must preserve operand order for NaN payloads.
+        assert!(schedule(true, k, last, true).is_none() && !win_inline(k, true));
+        assert!(schedule(false, k, last, true).is_some());
+        // RVV reserves v0 and can use v1 and v2 for both operations.
+        let regs = schedule_mask(k, last, 6, false) ?? Vec::new();
+        assert!(regs.len() == 4 && regs[result] == regs[1] && regs[0] != regs[result]);
     }
 }

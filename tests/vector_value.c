@@ -31,6 +31,9 @@ extern halves value_weave16(halves);
 extern halves *reverse16(halves *, const halves *);
 extern halves *weave16(halves *, const halves *);
 extern halves *weave16_scalar(halves *, const halves *);
+extern words value_reuse32(words, words);
+extern words *reuse32(words *, const words *, const words *);
+extern words *reuse32_scalar(words *, const words *, const words *);
 extern words value_stack(words, words, words, words, words, words, words, words,
                          words, words, words, words, words, words, words, words, words);
 extern longs value_last(longs, longs, longs, longs, longs, longs, longs, longs);
@@ -213,6 +216,17 @@ unsigned long long run_vector_value(void) {
                              (halves){65535,65535,65535,65535,65535,65535,65535,65535});
     for (unsigned i = 0; i < 8; ++i)
         if (h[i] != 65535 - i) return __LINE__;
+    // Keep the left input live across both multiplication and subtraction.
+    words lhs = {3, 0xfffffffdu, 0x80000001u, 0x12345678u};
+    words rhs = {7, 0x40000002u, 11, 0xabcdef01u};
+    words value = value_reuse32(lhs, rhs), right = rhs, left = lhs;
+    if (reuse32(&right, &lhs, &right) != &right ||
+        reuse32_scalar(&left, &left, &rhs) != &left) return __LINE__;
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned x32 = lhs[i], y32 = rhs[i];
+        unsigned want = ((x32 - x32 * y32) ^ (x32 + x32)) + x32;
+        if (value[i] != want || right[i] != want || left[i] != want) return __LINE__;
+    }
     words a = {1,2,3,4}, z = {0};
     words w = value_stack(a,a,a,a,a,a,a,a, (words){9,10,11,12},
                           z,z,z,z,z,z,z, (words){20,19,18,17});

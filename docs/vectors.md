@@ -743,6 +743,19 @@ NEON in a standalone kernel. Unused products reserve nothing. Inline
 regions sharing registers with scalar values can run out sooner and
 use the scalar fallback.
 
+Armature can place a result in the register of an input used for the
+last time. For example, in `a - (a + b)` with I16x8 lanes, `a` must
+survive the addition. SSE2 adds `a` into `b` and subtracts the sum
+from `a`. This fits even when inline code has only two XMM registers
+available. The [vector example](../examples/vector.coil) uses the same
+strategy for the product in `reuse32`.
+
+NEON and RISC-V V can reuse either input register without changing
+operand order. SSE2 can swap integer additions, products, bitwise
+operations and equality tests, plus floating-point equality, inequality,
+ordered and unordered tests. Floating-point arithmetic keeps the
+original operand order to preserve NaN payload selection.
+
 The SSE2 and NEON leaf paths use volatile vector registers and no stack space.
 When inputs exceed the register argument limit, a live operation is
 unsupported or vector registers run out, automatic mode lowers the

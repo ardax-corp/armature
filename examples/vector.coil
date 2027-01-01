@@ -393,6 +393,16 @@ fn compare_modes(Module m, Native target, bool rvv, string name, Kernel k) -> Re
 
 fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     value_examples(m, target)?;
+    // Only the right input dies at the multiply. Its register must
+    // retain the product across the addition until the subtraction.
+    let reused = Kernel::new(Shape::I32x4, 2);
+    let product32 = reused.push(Step::Apply(Binary::Mul, 0, 1));
+    let twice = reused.push(Step::Apply(Binary::Add, 0, 0));
+    let adjusted = reused.push(Step::Apply(Binary::Sub, 0, product32));
+    let combined = reused.push(Step::Apply(Binary::Xor, adjusted, twice));
+    reused.output = reused.push(Step::Apply(Binary::Add, combined, 0));
+    export_value(m, target, "value_reuse32", reused)?;
+    export(m, target, rvv, "reuse32", reused)?;
     // Gather across both halves with the source still live, then
     // shuffle the dying difference into its own register.
     let weave = Kernel::new(Shape::I16x8, 1);

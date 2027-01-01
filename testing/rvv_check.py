@@ -9,6 +9,8 @@ def reference():
     for bits in (8, 16, 32, 64):
         n = 128 // bits
         names = ["mix", "mul", "shl", "shru", "shrs", "reverse", "pick"]
+        if bits == 32:
+            names.append("reuse")
         if bits == 8:
             names.append("broadcast")
         if bits >= 32:
@@ -42,6 +44,15 @@ def reference():
                     yield "vor.vv v4,v4,v2"
                     yield "vxor.vv v3,v3,v4"
                     result = 3
+                elif name == "reuse":
+                    # Keep v1 live. Both multiply and subtract can write v2,
+                    # but the intervening double needs a separate register.
+                    yield "vmul.vv v2,v1,v2"
+                    yield "vadd.vv v3,v1,v1"
+                    yield "vsub.vv v2,v1,v2"
+                    yield "vxor.vv v2,v2,v3"
+                    yield "vadd.vv v2,v2,v1"
+                    result = 2
                 else:
                     opcode = {"shl": "sll", "shru": "srl", "shrs": "sra"}.get(name, name)
                     yield f"v{opcode}.vv v1,v1,v2"
@@ -57,7 +68,7 @@ subprocess.run(["clang", "--target=riscv64-linux-gnu", "-march=rv64gcv",
                input="\n".join(reference()) + "\n", text=True, check=True)
 expected = functions(path)
 actual = functions(Path("target/rvv-vector.o"))
-assert len(expected) == 39
+assert len(expected) == 40
 for name, code in expected.items():
     assert actual[name] == code, (name, code.hex(), actual[name].hex())
 for name in ("integer_bytes", "value_bytes", "value_product", "value_stack", "value_reverse", "value_scale",
