@@ -25,7 +25,7 @@ use arith::{INT_MIN, INT_MAX};
 use tests::assert;
 
 fn id(Graph g) -> string {
-    return key(new TargetSpec(PlatformAbi::LinuxSystemV, false), false, "", g);
+    return key(TargetSpec::baseline(PlatformAbi::LinuxSystemV), false, "", g);
 }
 
 fn unique(Vec<string> keys) {

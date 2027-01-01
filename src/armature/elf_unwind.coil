@@ -9,6 +9,10 @@ use armature::a64::machine as a_machine;
 use armature::rv64::machine as rv_machine;
 use armature::builtins::elf_target;
 use armature::builtins::riscv64_elf;
+use armature::builtins::tuned_elf;
+use armature::builtins::tuned_machine;
+use armature::features::Features;
+use armature::native_forms::native_graph;
 use armature::Target;
 use armature::cfi::Frames;
 use armature::cfi::Step;
@@ -436,6 +440,29 @@ fn graph(Profile p, Graph g) -> Result<Artifact, Error> {
 fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames, Profile) {
     format.function = fn (Function f) use (p) => function(p, f);
     format.graph = fn (Graph g) use (p) => graph(p, g);
+    return (format, frames, p);
+}
+
+/// Select the instruction forms before lowering. Cleanup bodies skip this
+/// step because their protected calls are planned on the original graph.
+fn tuned_body(Profile p, Graph g, Features features) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    return lower(p, native_graph(g, types, features), types);
+}
+
+/// The unwind rules do not depend on the optional instructions.
+fn tuned_profile(Native cpu, bool vector, Features features) -> (ElfTarget, Frames, Profile) {
+    let (format, frames, p) = if cpu == Native::Lp64d {
+        rv_profile(new Rv64(vector))
+    } else {
+        with_profile(cpu)
+    };
+    if !features.is_empty() {
+        p.machine = fn () use (cpu, features) => tuned_machine(cpu, features);
+        format.attributes = tuned_elf(cpu, vector, features).attributes;
+        format.function = fn (Function f) use (p, features) => tuned_body(p, as_graph(f), features);
+        format.graph = fn (Graph g) use (p, features) => tuned_body(p, g, features);
+    }
     return (format, frames, p);
 }
 

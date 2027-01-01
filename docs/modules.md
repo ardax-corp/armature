@@ -83,7 +83,7 @@ and requests unwind tables.
 use armature::targets::{PlatformAbi, TargetSpec};
 
 fn main() {
-    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true);
+    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true, Features::none());
     let output = spec.open(true)?;
     let isa = spec.isa();
     let format = spec.format();

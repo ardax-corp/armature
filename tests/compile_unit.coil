@@ -13,6 +13,7 @@ use armature::ir::Width;
 use armature::object::Unit;
 use armature::Relocation;
 use armature::targets::PlatformAbi;
+use armature::features::Features;
 use armature::targets::TargetSpec;
 use tests::{assert, matches};
 
@@ -80,7 +81,7 @@ test("custom targets use caller-owned compatibility keys and preserve signatures
 }
 
 test("compiler rejects invalid feature sets and conflicting external signatures") {
-    let bad = new TargetSpec(PlatformAbi::LinuxSystemV, true);
+    let bad = new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none());
     assert!(compile(bad, false, example()).is_err());
     let spec = TargetSpec::parse("x86_64")?;
     let b = Block::new([Width::I64]);

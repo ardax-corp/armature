@@ -11,6 +11,7 @@ use armature::ir::FloatOp;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::targets::Isa;
+use armature::features::Features;
 use armature::targets::TargetSpec;
 use collections::set::HashSet;
 use tests::{assert, matches};
@@ -376,7 +377,7 @@ test("CodeView source constraints apply only to Windows inspection targets") {
         assert!(compile(elf, f, [invalid]).is_ok());
     }
     assert!(compile(win, f, [new Point(1, "f.coil", 0xffffff, 65535, [x])]).is_ok());
-    assert!(compile(new TargetSpec(elf.abi, true), f, [point(1, [x])]).is_err());
+    assert!(compile(new TargetSpec(elf.abi, true, Features::none()), f, [point(1, [x])]).is_err());
 }
 
 test("debug stops preserve the comparison before a select and the selected value afterward") {

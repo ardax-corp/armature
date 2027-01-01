@@ -24,7 +24,6 @@ use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::transform_many;
 use armature::builtins::Native;
-use armature::builtins::linux_target;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::scalar_functions;
@@ -34,7 +33,7 @@ use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::lower_many;
 use armature::targets::Emitter;
-use armature::targets::open_target;
+use armature::targets::TargetSpec;
 use conv::parse_int;
 use env::args;
 use io::file::read_text;
@@ -102,6 +101,11 @@ fn binary(int code) -> Binary {
         Binary::RemU,
         Binary::MulHighS,
         Binary::MulHighU,
+        Binary::AndNot,
+        Binary::MinS,
+        Binary::MinU,
+        Binary::MaxS,
+        Binary::MaxU,
     ][code];
 }
 
@@ -341,8 +345,14 @@ fn main() {
     if argv.len() != 3 {
         raise "expected architecture and case file";
     }
-    let target: Native = linux_target(argv[1])?;
-    let out = open_target(argv[1], true)?;
+    let spec = TargetSpec::parse(argv[1])?;
+    let target: Native = match spec.linux_abi() {
+        Some(cpu) => cpu,
+        None => {
+            raise "expected a Linux target";
+        },
+    };
+    let out = spec.open(true)?;
     let at = 0;
     for line in read_text(argv[2]).unwrap_or("").split("\n") {
         if line == "" {

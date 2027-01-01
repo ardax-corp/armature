@@ -24,7 +24,7 @@ use armature::darwin::scalar_target as apple_scalar;
 use armature::darwin::framed_target;
 use armature::darwin::return_frame;
 use armature::darwin::trap_frame;
-use armature::rv64::machine as rv_machine;
+use armature::rv64::tuned_machine as rv_machine;
 use armature::rv64::float_target as rv_scalar;
 
 class Profile {
@@ -121,15 +121,14 @@ fn linux_profile(Native cpu, Machine m, FloatTarget t) -> Profile {
 }
 
 fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
-    if spec.riscv_v && spec.abi != PlatformAbi::LinuxLp64d {
-        raise "V requires a RISC-V target";
-    }
+    spec.check()?;
     if spec.abi == PlatformAbi::LinuxLp64d {
-        let m = rv_machine();
+        let m = rv_machine(spec.features);
         return Ok(linux_profile(Native::Lp64d, m, rv_scalar(m)));
     }
     if spec.abi == PlatformAbi::AppleArm64 || spec.abi == PlatformAbi::LinuxAapcs64 {
         let m = arm_machine();
+        m.features = spec.features;
         if spec.abi == PlatformAbi::LinuxAapcs64 {
             return Ok(linux_profile(Native::Aapcs64, m, arm_scalar(m)));
         }
@@ -152,5 +151,6 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     }
     // Both System V and Darwin x86-64 use the same scalar ABI.
     let m = x86_machine();
+    m.features = spec.features;
     return Ok(linux_profile(Native::SystemV64, m, x86_scalar(m)));
 }
