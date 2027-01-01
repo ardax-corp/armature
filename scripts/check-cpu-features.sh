@@ -49,10 +49,21 @@ for arch in x86_64 aarch64 riscv64; do
     fi
     if [[ $arch == "$host" ]]; then
         cc "${flags[@]}" "${extra[@]}" "${sources[@]}" "${objects[@]}" -o "$work/$arch"
-    else
+    elif [[ $arch == aarch64 ]]; then
         "$arch-linux-gnu-gcc" -static "${flags[@]}" "${extra[@]}" "${sources[@]}" "${objects[@]}" \
             -o "$work/$arch"
     fi
+done
+
+# A distribution can build its C library for x86-64-v3 or RVA23. Emulate the
+# smaller CPUs without one. Only the feature query of the runtime is linked.
+for arch in x86_64 riscv64; do
+    isa=()
+    if [[ $arch == riscv64 ]]; then isa=(-march=rv64imfd -mabi=lp64d); fi
+    clang --target="$arch-linux-gnu" "${isa[@]}" -fuse-ld=lld -ffreestanding -fno-stack-protector \
+        -ffunction-sections -Wl,--gc-sections -nostdlib -static -Wl,-e,_start "${flags[@]}" \
+        tests/linux_start.S tests/linux_syscall.S "${sources[@]}" \
+        "$work/$arch-base.o" "$work/$arch-tuned.o" -o "$work/$arch-bare"
 done
 
 # The arguments are the feature bits the CPU must report and those to run.
@@ -69,22 +80,29 @@ riscv64) run "$work/riscv64" -1 3 ;;
 esac
 qemu-aarch64 -cpu max "$work/aarch64" 64 64
 run qemu-aarch64 -cpu cortex-a53 "$work/aarch64" 0 64
-qemu-riscv64 -cpu rv64,zba=true,zbb=true "$work/riscv64" 3 3
-run qemu-riscv64 -cpu rv64,zba=true,zbb=false "$work/riscv64" 1 3
-run qemu-riscv64 -cpu rv64,zba=false,zbb=true "$work/riscv64" 2 3
-run qemu-riscv64 -cpu rv64,zba=false,zbb=false "$work/riscv64" 0 3
+qemu-riscv64 -cpu rv64,zba=true,zbb=true "$work/riscv64-bare" 3 3
+run qemu-riscv64 -cpu rv64,zba=true,zbb=false "$work/riscv64-bare" 1 3
+run qemu-riscv64 -cpu rv64,zba=false,zbb=true "$work/riscv64-bare" 2 3
+run qemu-riscv64 -cpu rv64,zba=false,zbb=false "$work/riscv64-bare" 0 3
 # Show that the execution check is not vacuous: the same program must die
 # on a CPU without the instructions when nothing stops it first.
-if (qemu-riscv64 -cpu rv64,zba=false,zbb=false "$work/riscv64" 0 0) 2>/dev/null; then
-    echo "Zba and Zbb code ran on a CPU without them" >&2
+status=0
+(qemu-riscv64 -cpu rv64,zba=false,zbb=false "$work/riscv64-bare" 0 0) 2>/dev/null || status=$?
+if [[ $status != 132 ]]; then # SIGILL
+    echo "Zba and Zbb code did not trap on a CPU without them" >&2
     exit 1
 fi
 if [[ $host == x86_64 ]] && command -v qemu-x86_64 >/dev/null; then
-    qemu-x86_64 -cpu max "$work/x86_64" 60 60
-    run qemu-x86_64 -cpu Nehalem "$work/x86_64" 4 60
-    run qemu-x86_64 -cpu qemu64 "$work/x86_64" 0 60
+    qemu-x86_64 -cpu max "$work/x86_64-bare" 60 60
+    run qemu-x86_64 -cpu Nehalem "$work/x86_64-bare" 4 60
+    run qemu-x86_64 -cpu qemu64 "$work/x86_64-bare" 0 60
     for cpu in max max,-popcnt Nehalem; do
-        qemu-x86_64 -cpu "$cpu" "$work/jit"
+        # This program needs a C library, which may not start on a smaller CPU.
+        if qemu-x86_64 -cpu "$cpu" /bin/true 2>/dev/null; then
+            qemu-x86_64 -cpu "$cpu" "$work/jit"
+        else
+            echo "skipped the JIT load check on $cpu, the C library needs more"
+        fi
     done
 fi
 "$work/jit"

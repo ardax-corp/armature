@@ -1,12 +1,34 @@
 // Compare functions from testing/cpu_features.coil with C, once compiled for
 // the baseline and once with optional instructions. The references avoid
-// builtins so that no compiler flag changes what they mean.
+// builtins so that no compiler flag changes what they mean. The helpers below
+// need only the syscall function, because a guest C library can itself use
+// instructions which the emulated CPU lacks.
 #include "linux_jit.h"
 #include <pthread.h>
 #include <stdint.h>
-#include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+static void put(const char *text) {
+    size_t n = 0;
+    while (text[n]) n++;
+    syscall(SYS_write, 1L, text, n);
+}
+
+static void hex(uint64_t x) {
+    char text[19] = "0x";
+    for (int i = 0; i < 16; i++) text[2 + i] = "0123456789abcdef"[x >> (60 - 4 * i) & 15];
+    text[18] = 0;
+    put(text);
+}
+
+static int64_t number(const char *text) {
+    int64_t x = 0;
+    if (*text == '-') return -1;
+    while (*text) x = x * 10 + (*text++ - '0');
+    return x;
+}
 
 #define MASK(w) (w - 1)
 #define REFERENCES(w, U, S)                                                          \
@@ -79,9 +101,10 @@ static int failures;
 
 static void expect(const char *name, int w, uint64_t x, uint64_t y, uint64_t got, uint64_t want) {
     if (got == want) return;
-    if (failures++ < 20)
-        printf("%s%d(%#llx, %#llx) = %#llx, expected %#llx\n", name, w, (unsigned long long)x,
-               (unsigned long long)y, (unsigned long long)got, (unsigned long long)want);
+    if (failures++ >= 20) return;
+    put(name);
+    put(w == 32 ? "32(" : w == 64 ? "64(" : "(");
+    hex(x), put(", "), hex(y), put(") = "), hex(got), put(", expected "), hex(want), put("\n");
 }
 
 #define CHECK1(name, w, want)                                                        \
@@ -161,14 +184,14 @@ static uint64_t next(uint64_t *state) {
 int main(int argc, char **argv) {
     // The feature bits this CPU must report, or -1 to only print them.
     int64_t found = armature_jit_features();
-    int64_t want = argc > 1 ? strtoll(argv[1], NULL, 0) : -1;
+    int64_t want = argc > 1 ? number(argv[1]) : -1;
     if (want >= 0 && found != want) {
-        printf("reported features %lld, expected %lld\n", (long long)found, (long long)want);
+        put("reported features "), hex(found), put(", expected "), hex(want), put("\n");
         return 1;
     }
-    int64_t needed = argc > 2 ? strtoll(argv[2], NULL, 0) : 0;
+    int64_t needed = argc > 2 ? number(argv[2]) : 0;
     if (needed & ~found) {
-        printf("skipped execution, missing features %lld\n", (long long)(needed & ~found));
+        put("skipped execution, missing features "), hex(needed & ~found), put("\n");
         return 77;
     }
     uint64_t state = 7;
@@ -192,7 +215,7 @@ int main(int argc, char **argv) {
         const char *middle = (const char *)(cells + 16);
         int64_t word;
 #define CHECK3(s)                                                                    \
-    memcpy(&word, middle + ((int64_t)i * (1 << s)), 8);                              \
+    __builtin_memcpy(&word, middle + ((int64_t)i * (1 << s)), 8);                              \
     expect("base_index", s, i, 0, base_index##s(middle, i), word);                   \
     expect("tuned_index", s, i, 0, tuned_index##s(middle, i), word);
         INDEX(CHECK3)
@@ -200,6 +223,6 @@ int main(int argc, char **argv) {
 #ifdef ATOMICS
     check_atomics();
 #endif
-    if (failures) printf("%d failures\n", failures);
+    if (failures) hex(failures), put(" failures\n");
     return failures != 0;
 }
