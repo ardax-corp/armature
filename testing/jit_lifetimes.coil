@@ -1,0 +1,419 @@
+// Fail each runtime operation in turn while a second copy of the image
+// stays loaded. Run scripts/check-jit-lifetimes.sh.
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::image::Module;
+use armature::image::Plan;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::jit::LoadError;
+use armature::jit::Loaded;
+use armature::jit::host;
+use armature::jit::load;
+use armature::jit::page_size;
+use armature::jit_debug::load_debug;
+use armature::jit_debug::load_debug_lines;
+use armature::jit_debug::load_debug_with_data;
+use armature::pc_map::PcMap;
+use collections::map::HashMap;
+use io::sync::println;
+
+extern "armature_jit" {
+    fn fault_arm(int op, int count) -> unit;
+    fn fault_attempts(int op) -> int;
+    fn live_mappings() -> int;
+    fn live_frames() -> int;
+    fn live_symbols() -> int;
+    fn scale_address(int factor) -> int;
+    fn host_call_count() -> int;
+    fn invoke_word(int address, int x) -> int;
+    fn unwind_owner(int address) -> int;
+}
+
+// Operation numbers in tests/jit_faults.c.
+const RESERVE: int = 0;
+
+const PUBLISH: int = 1;
+
+const REGISTER: int = 2;
+
+const ALLOC: int = 3;
+
+const ADD: int = 4;
+
+const REMOVE: int = 5;
+
+const DEREGISTER: int = 6;
+
+const RELEASE: int = 7;
+
+fn check(bool ok, string message) {
+    if !ok {
+        panic message;
+    }
+}
+
+// int64_t step(int64_t x) { return scale(x) + ++count; }
+fn build(Native cpu, int page) -> Result<Plan, Error> {
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let scaled = f.push(Node::Direct("scale", [0], w));
+    let address = f.push(Node::Address("count"));
+    let count = f.push(Node::Load(w, address));
+    let one = f.push(Node::Const(w, 1));
+    let next = f.push(Node::Apply(Binary::Add, count, one));
+    let _ = f.push(Node::Store(address, next));
+    f.output = f.push(Node::Apply(Binary::Add, scaled, next));
+    let _ = m.function("step", f)?;
+    let _ = m.zeroed("count", 8, 8)?;
+    return m.debug_plan(page);
+}
+
+// The errno reported for one operation, or zero for anything else.
+fn failure(LoadError error) -> (int, int) {
+    return match error {
+        LoadError::Reserve(n) => (RESERVE, n),
+        LoadError::Publish(n) => (PUBLISH, n),
+        LoadError::Register(n) => (REGISTER, n),
+        LoadError::Observe(n) => (n - 100, n),
+        LoadError::Unobserve(n) => (REMOVE, n),
+        LoadError::Deregister(n) => (DEREGISTER, n),
+        LoadError::Release(n) => (RELEASE, n),
+        default => (-1, 0),
+    };
+}
+
+fn counts(int mappings, int frames, int symbols) -> bool {
+    return live_mappings() == mappings && live_frames() == frames && live_symbols() == symbols;
+}
+
+fn loaded(Plan plan, HashMap<string, int> imports) -> Result<Loaded, LoadError> {
+    return load_debug_with_data(plan, imports, ["step"], ["count"], None);
+}
+
+// Calls the function and asks the unwinder who owns its second byte.
+fn run(Loaded code, int x) -> Result<int, LoadError> {
+    return code.with_entry("step", fn (int address) use (x) => enter(address, x));
+}
+
+fn enter(int address, int x) -> int {
+    check(unwind_owner(address + 1) == address, "the unwinder lost a live image");
+    return invoke_word(address, x);
+}
+
+fn entry(Loaded code) -> Result<int, LoadError> {
+    return code.with_entry("step", fn (int address) => address);
+}
+
+fn closed<T>(Result<T, LoadError> result) -> bool {
+    return match result {
+        Err(LoadError::Closed) => true,
+        default => false,
+    };
+}
+
+// One image stays loaded throughout. Its counter proves that every call
+// below reached this copy and nothing else ran.
+shared class Keep {
+    pub code: Loaded,
+    pub calls: int,
+}
+
+impl Keep {
+    pub fn used() -> Result<unit, LoadError> {
+        self.calls += 1;
+        check(run(self.code, 10)? == 30 + self.calls, "the other image changed");
+        return Ok(());
+    }
+}
+
+// Inputs rejected before the loader reserves memory.
+fn check_rejected(Plan plan, HashMap<string, int> imports, int page) -> Result<unit, LoadError> {
+    let reserved = fault_attempts(RESERVE);
+    let other = if host()? == Native::Aapcs64 {
+        Native::SystemV64
+    } else {
+        Native::Aapcs64
+    };
+    for (cpu, size) in [(other, page), (host()?, page * 2)] {
+        let wrong = match build(cpu, size) {
+            Ok(value) => value,
+            Err(error) => {
+                raise LoadError::Link(error);
+            },
+        };
+        match loaded(wrong, imports) {
+            Err(LoadError::WrongMachine(wanted, actual)) => {
+                check(
+                    cpu == other && wanted == wrong.machine() && actual == plan.machine(),
+                    "wrong machine",
+                );
+            },
+            Err(LoadError::WrongPage(wanted, actual)) => {
+                check(cpu != other && wanted == page * 2 && actual == page, "wrong page");
+            },
+            default => {
+                panic "accepted an image for another host";
+            },
+        }
+    }
+    match load_debug(plan, imports, ["count"]) {
+        Err(LoadError::UnknownEntry(name)) => check(name == "count", "wrong entry name"),
+        default => {
+            panic "accepted data as an entry";
+        },
+    }
+    match load_debug_with_data(plan, imports, ["step"], ["step"], None) {
+        Err(LoadError::UnknownData(name)) => check(name == "step", "wrong data name"),
+        default => {
+            panic "accepted a function as data";
+        },
+    }
+    check(fault_attempts(RESERVE) == reserved, "rejected input reserved memory");
+    return Ok(());
+}
+
+// Inputs rejected after the reservation must give all of it back.
+fn check_unlinked(Plan plan, HashMap<string, int> imports) {
+    let none: HashMap<string, int> = HashMap::new();
+    for table in [none, imports] {
+        // The second table is complete, so its failure is the source map.
+        let result = if table.len() == 0 {
+            loaded(plan, table)
+        } else {
+            load_debug_lines(plan, table, ["step"], [new Line(7, 0, "missing.coil", 1, 1)])
+        };
+        match result {
+            Err(LoadError::Link(_)) => check(table.len() == 0, "complete imports failed to link"),
+            Err(LoadError::SourceMap(_)) => check(table.len() != 0, "linked without an import"),
+            default => {
+                panic "accepted an invalid image";
+            },
+        }
+        check(counts(1, 1, 1), "a rejected image left registrations behind");
+    }
+}
+
+fn check_load_faults(
+    Plan plan,
+    HashMap<string, int> imports,
+    Keep keep,
+) -> Result<unit, LoadError> {
+    for op in [RESERVE, PUBLISH, REGISTER, ALLOC, ADD] {
+        // Releasing the partial image can fail as well. Report the cause,
+        // and let the last reference retry the release.
+        for stuck in [-1, RELEASE, DEREGISTER] {
+            if stuck == RELEASE && op == RESERVE || stuck == DEREGISTER && op < ALLOC {
+                continue;
+            }
+            fault_arm(op, 1);
+            if stuck >= 0 {
+                fault_arm(stuck, 1);
+            }
+            match loaded(plan, imports) {
+                Ok(_) => {
+                    panic "ignored a runtime failure";
+                },
+                Err(error) => {
+                    let (kind, number) = failure(error);
+                    check(
+                        kind == op && number == 100 + op,
+                        "operation " + op.show() + " reported " + number.show(),
+                    );
+                },
+            }
+            check(counts(1, 1, 1), "a failed load left registrations behind");
+            keep.used()?;
+        }
+    }
+    return Ok(());
+}
+
+fn check_close_faults(
+    Plan plan,
+    HashMap<string, int> imports,
+    Keep keep,
+) -> Result<unit, LoadError> {
+    for op in [REMOVE, DEREGISTER, RELEASE] {
+        let code = loaded(plan, imports)?;
+        let alias = code;
+        check(run(code, 5)? == 16, "a new image shared its counter");
+        fault_arm(op, 2);
+        for _ in 0..2 {
+            match code.close() {
+                Ok(_) => {
+                    panic "ignored a failed removal";
+                },
+                Err(error) => {
+                    let (kind, number) = failure(error);
+                    check(kind == op && number == 100 + op, "wrong removal error");
+                },
+            }
+            // Later steps wait for the failed one. Nothing is undone twice.
+            check(
+                counts(
+                    2,
+                    if op == RELEASE {
+                        1
+                    } else {
+                        2
+                    },
+                    if op == REMOVE {
+                        2
+                    } else {
+                        1
+                    },
+                ),
+                "close continued past a failure",
+            );
+            check(closed(run(alias, 1)), "a retired entry remained callable");
+            check(
+                closed(alias.with_data("count", fn (int at, int size, bool rw) => at)),
+                "retired data remained visible",
+            );
+            keep.used()?;
+        }
+        alias.close()?;
+        code.close()?;
+        check(counts(1, 1, 1), "retrying close left registrations behind");
+        keep.used()?;
+    }
+    return Ok(());
+}
+
+// The last alias releases an image that was never closed, and retries
+// nothing that already succeeded.
+fn check_drop(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
+    let released = fault_attempts(RELEASE);
+    {
+        let code = loaded(plan, imports)?;
+        let aliases = [code, code];
+        check(run(aliases[1], 1)? == 4 && counts(2, 2, 2), "image not loaded");
+    }
+    check(counts(1, 1, 1), "dropping the last handle kept the image");
+    {
+        let code = loaded(plan, imports)?;
+        fault_arm(DEREGISTER, 1);
+        check(code.close().is_err() && counts(2, 2, 1), "close ignored a failure");
+    }
+    check(counts(1, 1, 1), "dropping a retired handle kept the image");
+    check(fault_attempts(RELEASE) == released + 2, "unexpected number of releases");
+    return Ok(());
+}
+
+// A removal callback that reaches the handle must not start over.
+shared class Link {
+    pub code: Option<Loaded>,
+    pub busy: int,
+}
+
+fn remove(Link link) -> int {
+    if let Some(code) = link.code {
+        match code.close() {
+            Err(LoadError::Busy) => {
+                link.busy += 1;
+            },
+            default => {
+                panic "closed an image from inside its own close";
+            },
+        }
+    }
+    return 0;
+}
+
+fn check_reentry(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
+    let link = new Link(None, 0);
+    let code = Loaded::load_observed(
+        plan,
+        imports,
+        ["step"],
+        fn (int base) => Ok(1),
+        fn (int token) use (link) => remove(link),
+    )?;
+    link.code = Some(code);
+    code.close()?;
+    check(link.busy == 1 && counts(1, 1, 1), "reentrant close ran twice");
+    link.code = None;
+    return Ok(());
+}
+
+// Two fresh copies at a time, closed in both orders.
+fn check_repeated(Plan plan, HashMap<string, int> imports, Keep keep) -> Result<unit, LoadError> {
+    for i in 0..200 {
+        let a = loaded(plan, imports)?;
+        let b = load(plan, imports, ["step"])?;
+        let (first, second) = if i % 2 == 0 {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let gone = entry(first)?;
+        let left = entry(second)?;
+        check(gone != left && run(first, i)? == i * 3 + 1, "copies shared an address or counter");
+        // An entry may close any image except the one it is running in.
+        let other = first;
+        let closing = second.with_entry("step", fn (int address) use (other) => other.close())?;
+        closing?;
+        check(unwind_owner(gone + 1) == 0, "the unwinder kept a closed image");
+        check(run(second, i)? == i * 3 + 1, "closing one copy changed the other");
+        second.close()?;
+        check(counts(1, 1, 1), "repeated loads leaked");
+    }
+    keep.used()?;
+    return Ok(());
+}
+
+fn main() {
+    let page = page_size()?;
+    let plan = match build(host()?, page) {
+        Ok(value) => value,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("scale", scale_address(3));
+    let keep = new Keep(loaded(plan, imports)?, 0);
+    check_rejected(plan, imports, page)?;
+    check_unlinked(plan, imports);
+    check(host_call_count() == 0, "a rejected image called the host");
+    check_load_faults(plan, imports, keep)?;
+    check(host_call_count() == keep.calls, "a failed load called the host");
+    check_close_faults(plan, imports, keep)?;
+    check_drop(plan, imports)?;
+    check_reentry(plan, imports)?;
+    check_repeated(plan, imports, keep)?;
+
+    // Offsets saved before unloading still resolve when a later image
+    // takes over the same addresses.
+    let map = match PcMap::build(plan, [new Line(0, 0, "jit_lifetimes.coil", 50, 1)]) {
+        Ok(value) => value,
+        Err(message) => {
+            panic message;
+        },
+    };
+    let offset = match plan.entry("step") {
+        Ok(value) => value,
+        Err(error) => {
+            raise LoadError::Link(error);
+        },
+    };
+    keep.code.close()?;
+    check(counts(0, 0, 0), "the last image leaked");
+    let (name, at, source) = match map.lookup(offset + 1) {
+        Some(location) => location,
+        None => {
+            panic "lost a saved location";
+        },
+    };
+    let line = match source {
+        Some(row) => row.line,
+        None => 0,
+    };
+    check(name == "step" && at == 1 && line == 50, "wrong saved location");
+    let _ = println("JIT lifetimes passed");
+}
