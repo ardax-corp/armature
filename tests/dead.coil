@@ -4,6 +4,7 @@ use armature::vector::Shape;
 use armature::vector::Step;
 use tests::{assert, matches};
 use armature::graph::Graph;
+use armature::graph::TrapLog;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Edge;
@@ -204,4 +205,68 @@ test("an accumulator can expose a second loop-carried input") {
     assert!(all_used(g));
     let out = transform_graph(g, remove_dead_values)?;
     assert!(out.blocks[2].nodes.len() == 4);
+}
+
+test("both trap operands propagate through incoming edges in the small block mask") {
+    let w = Width::I64;
+    let log = new TrapLog([]);
+    let entry = Block::new([w]);
+    let reason = entry.push(Node::Const(w, 7));
+    let site = entry.push(Node::Const(w, 42));
+    entry.exit = Exit::Jump(new Edge(1, [reason, site]));
+    let failure = Block::new([w, w]);
+    for exit in [Exit::Trap(0, 1), Exit::TrapAt(0, 1, 73, log)] {
+        failure.exit = exit;
+        let g = new Graph([entry, failure], w);
+        assert!(all_used(g));
+        let kept = transform_graph(g, remove_dead_values)?;
+        assert!(kept.blocks[0].nodes.len() == 2);
+    }
+
+    failure.exit = Exit::TrapAt(1, 1, 73, log);
+    let unused = new Graph([entry, failure], w);
+    assert!(!all_used(unused));
+    let reduced = transform_graph(unused, remove_dead_values)?;
+    assert!(reduced.blocks[0].nodes.len() == 1);
+    assert!(reduced.blocks[0].nodes[0] == Node::Const(w, 42));
+    assert!(reduced.blocks[1].params.len() == 1);
+    assert!(matches!(Exit::TrapAt(0, 0, 73, _), reduced.blocks[1].exit));
+}
+
+test("unused call and store results keep their own operands live in the small block mask") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let pointer = b.push(Node::Load(w, 0));
+    let arg = b.push(Node::Const(w, 3));
+    let _ = b.push(Node::Call(pointer, [0, arg], w));
+    let other = b.push(Node::Const(w, 5));
+    let _ = b.push(Node::Direct("observe", [other], w));
+    let address = b.push(Node::LoadAt(w, 0, 8));
+    let value = b.push(Node::Const(w, 6));
+    let _ = b.push(Node::StoreAt(address, 16, value));
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], w);
+    assert!(all_used(g));
+    let kept = transform_graph(g, remove_dead_values)?;
+    assert!(kept.blocks[0].nodes.len() == 8);
+}
+
+test("a vector map is live only when its result is consumed") {
+    let w = Width::I64;
+    let k = Kernel::new(Shape::I64x2, 1);
+    k.output = k.push(Step::Permute(0, [1, 0]));
+    let b = Block::new([w]);
+    let x = b.push(Node::Load(Width::I64x2, 0));
+    let swapped = b.push(Node::Map(k, [x]));
+    b.exit = Exit::Return(0);
+    let unused = new Graph([b], w);
+    assert!(!all_used(unused));
+    let reduced = transform_graph(unused, remove_dead_values)?;
+    assert!(reduced.blocks[0].nodes.len() == 0);
+
+    let _ = b.push(Node::Store(0, swapped));
+    let used = new Graph([b], w);
+    assert!(all_used(used));
+    let kept = transform_graph(used, remove_dead_values)?;
+    assert!(kept.blocks[0].nodes.len() == 3);
 }

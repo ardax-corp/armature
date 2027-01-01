@@ -143,6 +143,9 @@ impl Marks {
 // Propagate only proven uses. In particular a cycle of forwarded
 // parameters cannot mark itself without some other live consumer.
 fn edge_mask(Edge edge, int live) -> int {
+    if live == 0 {
+        return 0;
+    }
     let mask = 0;
     for id in edge.args {
         if (live & 1) != 0 {
@@ -155,47 +158,85 @@ fn edge_mask(Edge edge, int live) -> int {
 
 // One mask per small block. Allow two trips around a loop after the
 // initial sweep so a live accumulator can expose another carried input.
-// A missing bit means "unknown", never "dead". Leave effects, variable
-// inputs and longer propagation chains to the general worklist as needed.
+// A missing bit means "unknown", never "dead". Fall back to tracing
+// whenever the bounded sweeps cannot prove the whole graph is live.
 fn all_used(Graph g) -> bool {
     if g.blocks.len() > 32 {
         return false;
     }
     let live: Vec<int> = Vec::with_capacity(g.blocks.len());
-    for b in g.blocks {
-        if b.params.len() + b.nodes.len() >= 64 {
-            return false;
-        }
+    for _ in 0..g.blocks.len() {
         live.push(0);
     }
-    for _ in 0..3 {
+    for pass in 0..3 {
         let complete = true;
         let changed = false;
         let i = g.blocks.len();
         while i > 0 {
             i -= 1;
+            // A completed block has all its parameters live. edge_mask
+            // reads only those low bits, so -1 can also skip the block.
+            let previous = live[i];
+            if previous == -1 {
+                continue;
+            }
             let b = g.blocks[i];
             let n = b.params.len();
             let end = n + b.nodes.len();
-            let full = ~(-1 << end);
-            if live[i] == full {
-                continue;
+            if end >= 64 {
+                return false;
             }
+            let full = ~(-1 << end);
             let mask = match b.exit {
                 Exit::Return(id) => 1 << id,
+                Exit::Trap(reason, site) => (1 << reason) | (1 << site),
+                Exit::TrapAt(reason, site, _, _) => (1 << reason) | (1 << site),
                 Exit::Jump(e) => edge_mask(e, live[e.target]),
                 Exit::Branch(id, yes, no) => (1 << id) | edge_mask(yes, live[yes.target]) |
                                              edge_mask(no, live[no.target]),
-                default => 0,
+                Exit::Unset => 0,
             };
+            mask |= previous;
             if i == 0 {
                 mask |= ~(-1 << n);
             }
+            // Visit effects on the first sweep. After that, only newly
+            // live nodes can add inputs. Local operands always precede
+            // their users, so one reverse scan closes each set of uses.
             let id = end;
-            while id > n {
+            while id > n && mask != full {
                 id -= 1;
-                if (mask & (1 << id)) != 0 {
-                    let (a, c, extra) = fixed_inputs(b.nodes[id - n]);
+                let bit = 1 << id;
+                if pass != 0 && ((mask & ~previous) & bit) == 0 {
+                    continue;
+                }
+                let node = b.nodes[id - n];
+                if let Node::Apply(_, a, c) = node {
+                    if (mask & bit) != 0 {
+                        mask |= (1 << a) | (1 << c);
+                    }
+                    continue;
+                }
+                if let Node::Const(_, _) = node {
+                    continue;
+                }
+                if let Some(inputs) = variable_inputs(node) {
+                    if let Node::Map(_, _) = node {
+                        if (mask & bit) == 0 {
+                            continue;
+                        }
+                    }
+                    mask |= bit;
+                    let (pointer, args) = inputs;
+                    if pointer >= 0 {
+                        mask |= 1 << pointer;
+                    }
+                    for arg in args {
+                        mask |= 1 << arg;
+                    }
+                } else if (mask & bit) != 0 || is_store(node) {
+                    mask |= bit;
+                    let (a, c, extra) = fixed_inputs(node);
                     if a >= 0 {
                         mask |= 1 << a;
                     }
@@ -207,12 +248,15 @@ fn all_used(Graph g) -> bool {
                     }
                 }
             }
-            if live[i] != mask {
-                live[i] = mask;
+            if mask == full {
+                live[i] = -1;
                 changed = true;
-            }
-            if mask != full {
+            } else {
                 complete = false;
+                if previous != mask {
+                    live[i] = mask;
+                    changed = true;
+                }
             }
         }
         if complete || !changed {

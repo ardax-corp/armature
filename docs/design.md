@@ -68,6 +68,20 @@ This reduces the total host instruction count by 7.1% on the example.
 Run `scripts/bench-graphs.sh --instructions --rounds 100 --output body.bin`
 on each revision and compare both output files to check code identity.
 
+Against `d67a5f5`, the updated dead-value check used 14,191 host
+instructions per call, down from 25,098 (43.5%). The ten-stage total,
+including load forwarding, fell from 452,497 to 441,588 (2.4%).
+Both runs used the compiler and Callgrind versions above with 100 extra
+iterations and emitted identical 90-byte bodies. Timing varied on the
+shared host.
+
+Run the [liveness comparison](../testing/dead_mask.coil) with
+`coil --root src --root ../coil-stdlib/src testing/dead_mask.coil`.
+It checks 634,044 verified graphs against the full worklist, including
+repeated and permuted arguments on loop backedges. The check fails if
+the mask would skip any required rewrite. Of 30,545 fully live graphs,
+30,482 avoided the worklist and 63 required it.
+
 - For graphs of up to 16 blocks, a bounded depth-first walk can prove
   that the blocks are already in the required order without allocating
   traversal tables. A different finish order or an unreachable block
@@ -87,9 +101,12 @@ on each revision and compare both output files to check code identity.
 - For up to 32 blocks with fewer than 64 values each, dead-value
   elimination first tries to prove every value is live. A bit marks
   a proven use. An edge propagates only the arguments whose destination
-  parameters are marked. Three reverse sweeps cover a common loop where
-  an accumulator exposes another carried input. Any uncertainty falls
-  back to the full analysis, including for larger graphs.
+  parameters are marked. The first reverse sweep marks both trap operands,
+  calls, stores and vector writes. Later sweeps skip complete blocks
+  and follow operands only for newly live values. Three sweeps cover
+  a common loop where an accumulator exposes another carried input.
+  Any uncertainty falls back to the full analysis, including for larger
+  graphs.
 - The full analysis reuses a flat stack of block and value IDs.
   Its capacity follows peak pending work. Once every value is marked,
   tracing can stop without rebuilding any blocks.

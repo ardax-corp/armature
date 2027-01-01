@@ -498,15 +498,19 @@ to prune unused internal parameters and their incoming arguments. For
 example, a loop that carries a counter and an accumulator can drop the
 accumulator and its updates if nothing ever reads it outside those updates.
 The pass traces uses back from returns, branch conditions, trap metadata,
-calls, stores and vector kernels. It keeps the entry signature, including
+calls, stores and vector writes. A pure `Node::Map` can disappear when
+its result is unused. The pass keeps the entry signature, including
 arguments on jumps back to entry. Ordinary loads with unused results can
 disappear. Represent observable reads with calls.
 
 Run this optional pass after inlining or removing unreachable blocks and
 before target lowering. Block indices stay stable, but local value IDs can
-change. Recompute liveness after the rewrite. The worklist visits each live
-value once, including values in loops. Skip this pass to avoid the extra
-graph traversal and storage when compilation latency matters most.
+change. Recompute liveness after the rewrite. On small graphs, a
+[bounded check](design.md#compilation-cost-per-function) can return
+the original graph without allocating a worklist when every value is
+live. Otherwise the worklist visits each live value once, including
+values in loops. Skip this pass to avoid the extra graph traversal
+and storage when compilation latency matters most.
 
 `generate_graph(backend, g)` returns raw code. Use `new SystemV()` from
 `armature::x64` or `new Aapcs()` from `armature::a64` or
