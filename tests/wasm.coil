@@ -47,3 +47,42 @@ test("wasm memory export cannot shadow a function") {
     id.output = 0;
     assert!(m.function("memory", id).is_err());
 }
+
+test("data, imported functions and definitions have a common symbol namespace") {
+    let m = Module::new();
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("import", [0], w));
+    let _ = m.zeroed("import", 8, 8)?;
+    assert!(m.function("caller", f).is_err());
+    assert!(m.declare("import", [w], w).is_err());
+    assert!(m.zeroed("memory", 8, 8).is_err());
+    assert!(m.zeroed("other", 8, 3).is_err());
+    assert!(m.zeroed("other", 8, 8)? == 8);
+    let g = Function::new([w], w);
+    g.output = 0;
+    assert!(m.function("caller", g)? == 0);
+    assert!(m.zeroed("caller", 8, 8).is_err());
+    let _ = m.declare("reserved", [w], w)?;
+    assert!(m.zeroed("reserved", 8, 8).is_err());
+    assert!(m.finish().is_ok());
+}
+
+test("wasm32 rejects oversized storage before materializing any zeroed bytes") {
+    let m = Module::new();
+    let _ = m.zeroed("huge", 0x100000000, 16)?;
+    assert!(m.finish().is_err());
+}
+
+test("wide parameters retain their logical type for named calls") {
+    let m = Module::new();
+    let w = Width::I64;
+    let _ = m.declare("wide", [Width::I128], w)?;
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Direct("wide", [0, 1], w));
+    assert!(m.function("caller", f).is_err());
+    let g = Function::new([Width::I128], w);
+    g.output = g.push(Node::Direct("wide", [0], w));
+    assert!(m.function("caller", g)? == 0);
+    assert!(m.finish().is_ok());
+}

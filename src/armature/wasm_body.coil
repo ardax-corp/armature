@@ -6,6 +6,8 @@ use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::variadic_signature;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::ir::Narrow;
@@ -151,6 +153,81 @@ fn indirect(
     return call_result(c, result);
 }
 
+// As in the wasm32 C calling convention, pass the fixed arguments and
+// one i32 pointer to the naturally aligned, already promoted tail. Calls
+// reuse the outgoing area below this function's addressable slots.
+fn tail_size(Prototype proto, int fixed) -> int {
+    let size = 0;
+    for i in fixed..proto.params.len() {
+        let align = if proto.params[i] == Width::I32 {
+            4
+        } else {
+            8
+        };
+        size = ((size + align - 1) & -align) + align;
+    }
+    return (size + 15) & -16;
+}
+
+fn variadic(
+    Code c,
+    Body body,
+    int base,
+    int pointer,
+    string name,
+    Vec<int> args,
+    Prototype proto,
+    int fixed,
+    Option<int> site,
+) -> Result<unit, Error> {
+    let offset = 0;
+    for i in fixed..args.len() {
+        let w = proto.params[i];
+        let align = if w == Width::I32 {
+            4
+        } else {
+            8
+        };
+        offset = (offset + align - 1) & -align;
+        stack_pointer(c);
+        get(c, base + args[i]);
+        c.emit(
+            match w {
+                Width::I32 => 0x36,
+                Width::I64 => 0x37,
+                default => 0x39,
+            },
+        );
+        c.emit(0);
+        uleb(c, offset);
+        offset += align;
+    }
+    let params: Vec<Width> = Vec::new();
+    for i in 0..fixed {
+        get(c, base + args[i]);
+        params.push(proto.params[i]);
+    }
+    params.push(Width::I32);
+    if offset == 0 {
+        constant(c, Width::I32, 0);
+    } else {
+        stack_pointer(c);
+    }
+    if pointer < 0 {
+        c.emit(0x10);
+        body.calls.push((c.offset(), Fixup::Direct(name)));
+    } else {
+        index32(c, base + pointer, 0);
+        if let Some(key) = site {
+            body.calls.push((c.offset(), Fixup::Location(key)));
+        }
+        c.emit(0x11);
+        body.calls.push((c.offset(), Fixup::Indirect(params, proto.result)));
+        c.emit(0);
+    }
+    return call_result(c, proto.result);
+}
+
 fn instruction(
     Code c,
     Body body,
@@ -202,6 +279,26 @@ fn instruction(
         Node::Address(name) => {
             c.emit(0x42);
             body.calls.push((c.offset(), Fixup::Address(name)));
+        },
+        Node::Variadic(
+            pointer,
+            name,
+            args,
+            proto,
+            fixed,
+        ) => variadic(c, body, base, pointer, name, args, proto, fixed, None)?,
+        Node::VariadicAt(
+            pointer,
+            args,
+            proto,
+            fixed,
+            key,
+            _,
+        ) => {
+            if !debug {
+                raise Error::Unsupported("wasm32 call sites require a source map");
+            }
+            variadic(c, body, base, pointer, "", args, proto, fixed, Some(key))?;
         },
         Node::Direct(name, args, result) => {
             for arg in args {
@@ -342,11 +439,19 @@ fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
     let c = Code::reserve(64);
     let body = new Body(Code::reserve(0), Vec::new(), false, 0, 0);
     let vectors = 0;
+    let outgoing = 0;
     for block in g.blocks {
         for node in block.nodes {
             if let Node::Vector(k, _) = node {
                 if vectors < k.inputs + k.steps.len() {
                     vectors = k.inputs + k.steps.len();
+                }
+            }
+            if let Some(tail) = variadic_signature(node) {
+                let (proto, fixed) = tail;
+                let size = tail_size(proto, fixed);
+                if size > outgoing {
+                    outgoing = size;
                 }
             }
             body.frame = body.frame + slot_size(node)?;
@@ -355,8 +460,12 @@ fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
             }
         }
     }
+    body.frame += outgoing;
+    if body.frame > STACK_PAGES * 65536 {
+        raise Error::FrameLimit(body.frame);
+    }
     body.memory = body.frame > 0;
-    let offset = 0;
+    let offset = outgoing;
     let bases: Vec<int> = Vec::new();
     let count = 0;
     for row in types {

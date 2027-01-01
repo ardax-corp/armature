@@ -8,6 +8,8 @@ assert.deepEqual(WebAssembly.Module.imports(module), [
 const { exports: f } = new WebAssembly.Instance(module, { env: { increment: x => x + 1 } });
 assert.equal(f.call(20), 41);
 assert.equal(f.invoke(f.pointer(), 21), 42);
+const callback = f.__indirect_function_table.grow(1, f.double);
+assert.equal(f.invoke(BigInt(callback), 6), 12);
 for (const ptr of [0n, 1n, f.pointer() + 0x100000000n]) {
     assert.throws(() => f.invoke(ptr, 1), WebAssembly.RuntimeError);
 }

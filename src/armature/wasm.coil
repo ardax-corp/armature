@@ -247,6 +247,7 @@ impl Module {
         let indirect = Code::reserve(32);
         let sites = 0;
         let table = false;
+        let callbacks = false;
         for fix in self.storage.pointers {
             if self.bodies.contains(fix.symbol) {
                 table = true;
@@ -278,6 +279,7 @@ impl Module {
                     },
                     Fixup::Indirect(params, result) => {
                         append(indirect, signature(params, result)?);
+                        callbacks = true;
                         sites = sites + 1;
                         table = true;
                     },
@@ -287,7 +289,11 @@ impl Module {
         let types: HashMap<string, Vec<byte>> = HashMap::new();
         for entry in self.signatures.ordered() {
             let (name, proto) = entry;
-            let _ = types.insert(name, signature(proto.params, proto.result)?);
+            let params = proto.params;
+            if self.signatures.variadic(name) {
+                params.push(Width::I32);
+            }
+            let _ = types.insert(name, signature(params, proto.result)?);
         }
         let count = self.names.len();
         let signatures = Code::reserve(32);
@@ -298,14 +304,14 @@ impl Module {
         uleb(signatures, imports.len() + count + sites);
         uleb(hosts, imports.len());
         uleb(functions, count);
-        uleb(
-            exports,
-            count + self.storage.items.len() + if self.memory {
-                1
-            } else {
-                0
-            },
-        );
+        let export_count = count + self.storage.items.len();
+        if self.memory {
+            export_count += 1;
+        }
+        if callbacks {
+            export_count += 1;
+        }
+        uleb(exports, export_count);
         uleb(code, count);
         for name in imports {
             append(signatures, required(types.get(name))?);
@@ -384,6 +390,15 @@ impl Module {
                 uleb(exports, first + i);
             }
             section(out, 6, globals);
+        }
+        if callbacks {
+            let name = "__indirect_function_table";
+            if self.bodies.contains(name) || self.offsets.contains(name) {
+                raise Error::DuplicateSymbol;
+            }
+            blob(exports, to_bytes(name));
+            exports.emit(1);
+            exports.emit(0);
         }
         section(out, 7, exports);
         if table {
