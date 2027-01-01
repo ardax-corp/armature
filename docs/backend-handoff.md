@@ -260,10 +260,10 @@ requirements for new work. Keep the embedding protocol, private cache format and
 metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
-is separate from native readiness. A first experiment would validate a
-restricted integer buffer-fill kernel as SPIR-V, execute it on a software
-Vulkan implementation and compare against a scalar reference. Reject
-unsupported control flow and calls explicitly.
+is separate from native readiness. The [first experiment](spirv.md) compiles
+structured integer kernels and compares them with native code on a software
+Vulkan driver. Floats, vectors and a run on a real GPU are open. Start them
+only when a client needs them.
 
 ## Research issue index
 
@@ -312,6 +312,7 @@ host and toolchain prerequisites.
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
+| Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
 
 **Working in parallel.** Assign separate owners to IR and tests, ABI and
