@@ -67,13 +67,25 @@ fn physical(Isa isa, Location loc) -> int {
     return -1;
 }
 
-fn check_saves(Isa isa, Scope original, Scope saved, int stack_bytes) {
+fn check_saves(TargetSpec spec, Scope original, Scope saved, int stack_bytes) {
+    let isa = spec.isa();
+    let fixed = spec.abi == PlatformAbi::WindowsX64 || spec.abi == PlatformAbi::AppleArm64;
     for i in 0..4 {
         let reg = physical(isa, original.variables[i].location);
         let peer = physical(isa, original.variables[i ^ 2].location);
         assert!(reg >= 0 && peer >= 0 && reg != peer);
         let offset = stack_bytes;
         if i == 0 || i == 2 {
+            if !fixed {
+                // Both GP values survive both calls in the first two preserved homes.
+                let preserved = match isa {
+                    Isa::X86_64 => reg == 3 || reg == 12,
+                    Isa::Aarch64 => reg == 19 || reg == 20,
+                    Isa::Riscv64 => reg == 9 || reg == 18,
+                };
+                assert!(preserved && saved.variables[i].location == original.variables[i].location);
+                continue;
+            }
             offset += 16; // both floating-point saves precede the integer saves
         }
         if reg > peer {
@@ -144,9 +156,9 @@ test("a single statement tracks mixed saves across direct and indirect calls wit
         } else {
             16
         };
-        check_saves(spec.isa(), home, containing(scopes, direct_pc)?, outgoing)?;
+        check_saves(spec, home, containing(scopes, direct_pc)?, outgoing)?;
         check_saves(
-            spec.isa(),
+            spec,
             home,
             containing(scopes, indirect_pc)?,
             if windows {

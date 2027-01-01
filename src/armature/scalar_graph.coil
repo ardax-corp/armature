@@ -59,7 +59,9 @@ use armature::loop_homes::align_loop_homes;
 use armature::spill_homes::align_incoming;
 use armature::spill_homes::incoming_spills;
 use armature::loop_homes::mismatch;
+use armature::loops::Layout;
 use armature::loop_homes::reclaim;
+use armature::loop_homes::reclaim_block;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
@@ -651,7 +653,8 @@ fn preserve_loop_inputs(
                    frame < m.abi.frame_limit;
     let backward = false;
     let across = false;
-    let live = false;
+    let seen = 0;
+    let repeated = false;
     let leaf = true;
     for i in 0..plans.len() {
         // Even an empty save mask represents a call. Its argument shuffle
@@ -667,19 +670,26 @@ fn preserve_loop_inputs(
         if !leaf && !can_save {
             return Ok(0);
         }
-        if !live {
+        if !repeated {
             for mask in plans[i].gp_live {
-                if mask != 0 {
-                    live = true;
+                repeated = (seen & mask) != 0;
+                seen |= mask;
+                if repeated {
                     break;
                 }
             }
         }
-        if live && backward {
+        if seen != 0 && backward {
             break;
         }
     }
-    if !backward || (!leaf && !live) {
+    if !backward {
+        if !repeated {
+            return Ok(0);
+        }
+        return Ok(preserve_mixed_calls(m, g, plans, frame, None));
+    }
+    if !leaf && seen == 0 {
         return Ok(0);
     }
     let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
@@ -722,10 +732,70 @@ fn preserve_loop_inputs(
         }
         return Ok(kept);
     }
+    return Ok(preserve_mixed_calls(m, g, plans, frame, Some(loops)));
+}
+
+// A bit is eligible only if two saves can occur along the same path or
+// one occurs in a loop. Joining masks before testing a block avoids
+// charging two mutually exclusive calls as repeated saves.
+fn preserve_mixed_calls(
+    Machine m,
+    Graph g,
+    Vec<ScalarPlan> plans,
+    int frame,
+    Option<Layout> loops,
+) -> int {
     let scores = filled(FIRST_SLOT, 0);
-    for id in flow.order {
-        if loops.depth[id] > 0 {
-            tally(scores, plans[id].gp_live, true);
+    // Bit 32 distinguishes a reachable path with no saves from dead code.
+    let incoming = filled(plans.len(), 0);
+    incoming[0] = 1 << FIRST_SLOT;
+    let eligible = 0;
+    let order: Vec<int> = Vec::new();
+    let depth: Vec<int> = Vec::new();
+    if let Some(regions) = loops {
+        order = regions.order;
+        depth = regions.depth;
+    }
+    let forward = order.len() == 0;
+    let count = if forward {
+        plans.len()
+    } else {
+        order.len()
+    };
+    for i in 0..count {
+        let id = if forward {
+            i
+        } else {
+            order[i]
+        };
+        let repeated = !forward && depth[id] > 0;
+        let seen = incoming[id];
+        if seen == 0 {
+            continue;
+        }
+        for mask in plans[id].gp_live {
+            eligible |= if repeated {
+                mask
+            } else {
+                mask & seen
+            };
+            seen |= mask;
+        }
+        tally(scores, plans[id].gp_live, repeated);
+        let (a, b) = successors(g.blocks[id].exit);
+        if a >= 0 {
+            incoming[a] = incoming[a] | seen;
+        }
+        if b >= 0 {
+            incoming[b] = incoming[b] | seen;
+        }
+    }
+    if eligible == 0 {
+        return 0;
+    }
+    for r in 0..FIRST_SLOT {
+        if (eligible & (1 << r)) == 0 {
+            scores[r] = 0;
         }
     }
     let (kept, removed) = choose(m.abi, scores, frame);
@@ -741,21 +811,18 @@ fn preserve_loop_inputs(
                 if plans[id].frame > 0 &&
                    plans[id].gp_live.len() == 0 &&
                    plans[id].fp_live.len() == 0 {
-                    reclaim(
-                        g,
-                        loops,
-                        id,
-                        plans[id].gp,
-                        plans[id - 1].gp,
-                        free,
-                        m.abi.reserved(),
-                        scores,
-                    );
+                    let previous = plans[id - 1].gp;
+                    let reserved = m.abi.reserved();
+                    if forward {
+                        reclaim_block(g, id, plans[id].gp, previous, free, reserved, scores, true);
+                    } else if let Some(regions) = loops {
+                        reclaim(g, regions, id, plans[id].gp, previous, free, reserved, scores);
+                    }
                 }
             }
         }
     }
-    return Ok(kept);
+    return kept;
 }
 
 fn captures_values(FloatTarget t) -> bool {

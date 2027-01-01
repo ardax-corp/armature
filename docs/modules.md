@@ -1473,7 +1473,8 @@ and metadata even to leaf functions. The ordinary module constructors
 keep their existing lowering and omit unwind tables. The RISC-V profile
 uses the baseline ISA. Construct a separate module per compilation worker.
 
-Linux loop bodies may keep live integer values in callee-saved registers.
+Linux functions may keep live integer values in callee-saved registers
+across [repeated calls](calls.md#preserved-registers) and in loops.
 The writer records their locations relative to the caller's stack
 pointer in `.eh_frame`. The rules cover outgoing call areas, aligned
 locals and multiple exits. Use `readelf -wF file.o` to inspect the

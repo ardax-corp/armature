@@ -1,5 +1,6 @@
 typedef unsigned long long Word;
 extern Word checksum(const Word *, Word, Word, Word);
+extern Word checksum_mixed(const Word *, Word, Word, Word, double);
 static volatile unsigned calls;
 
 static Word transform(Word x) {
@@ -11,11 +12,13 @@ static Word transform(Word x) {
 Word clobber(Word x) {
     ++calls;
 #if defined(__x86_64__)
+    __asm__ volatile("xorpd %%xmm0, %%xmm0" ::: "xmm0");
 #define CLEAR(r) "xor %%" #r ", %%" #r "\n"
     __asm__ volatile(CLEAR(rax) CLEAR(rcx) CLEAR(rdx) CLEAR(rdi) CLEAR(rsi)
                      CLEAR(r8) CLEAR(r9) CLEAR(r10) CLEAR(r11)
                      ::: "rax","rcx","rdx","rdi","rsi","r8","r9","r10","r11","cc");
 #elif defined(__aarch64__)
+    __asm__ volatile("fmov d0, xzr" ::: "v0");
 #define CLEAR(r) "mov " #r ", xzr\n"
     __asm__ volatile(CLEAR(x0) CLEAR(x1) CLEAR(x2) CLEAR(x3) CLEAR(x4) CLEAR(x5)
                      CLEAR(x6) CLEAR(x7) CLEAR(x8) CLEAR(x9) CLEAR(x10) CLEAR(x11)
@@ -23,6 +26,7 @@ Word clobber(Word x) {
                      ::: "x0","x1","x2","x3","x4","x5","x6","x7","x8","x9","x10",
                          "x11","x12","x13","x14","x15","x16","x17");
 #elif defined(__riscv)
+    __asm__ volatile("fmv.d.x fa0, zero" ::: "fa0");
 #define CLEAR(r) "li " #r ", 0\n"
     __asm__ volatile(CLEAR(a0) CLEAR(a1) CLEAR(a2) CLEAR(a3) CLEAR(a4) CLEAR(a5)
                      CLEAR(a6) CLEAR(a7) CLEAR(t0) CLEAR(t1) CLEAR(t2) CLEAR(t3)
@@ -48,6 +52,15 @@ int main(void) {
             calls = 0;
             if (checksum(words, seed, bias, cold) != expected) return 1;
             if (calls != cold * 2) return 2;
+
+            // Use a finite double with a different bit pattern on each trial.
+            union { Word bits; double value; } tag = {
+                0x3ff0000000000000ULL | (seed & 0x000fffffffffffffULL)
+            };
+            calls = 0;
+            if (checksum_mixed(words, seed, bias, cold, tag.value) != (expected ^ tag.bits))
+                return 3;
+            if (calls != cold * 2) return 4;
         }
     }
     return 0;

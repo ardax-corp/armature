@@ -200,6 +200,22 @@ fn reclaim(
     if id == 0 || (h >= 0 && loops.irreducible[h]) || row.len() == 0 {
         return;
     }
+    // Never align a header to a cold incoming edge.
+    let adjacent = id != h && loops.header[id - 1] == h;
+    reclaim_block(g, id, row, previous, free, reserved, scratch, adjacent);
+}
+
+// Forward-only graphs do not need a loop layout to establish adjacency.
+fn reclaim_block(
+    Graph g,
+    int id,
+    Vec<int> row,
+    Vec<int> previous,
+    int free,
+    int reserved,
+    Vec<int> scratch,
+    bool adjacent,
+) {
     // GP spills may follow a variable-sized FP bank.
     let base = -1;
     for loc in row {
@@ -236,10 +252,8 @@ fn reclaim(
             row[i] = scratch[loc - base];
         }
     }
-    // Match adjacent blocks in the same region (including two blocks
-    // outside loops) without widening the register set. Never align a
-    // header to a cold incoming edge.
-    if id == h || loops.header[id - 1] != h || previous.len() == 0 {
+    // Match adjacent blocks without widening the register set.
+    if !adjacent || previous.len() == 0 {
         return;
     }
     match g.blocks[id - 1].exit {

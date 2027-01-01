@@ -118,7 +118,14 @@ for file in sorted(work.glob("*.meta")):
     for i in range(2):
         first, end = starts[i:i+2]
         live = [(a, b, part) for (a, b), part in zip(scopes, parts) if first <= a < end]
-        assert len(live) >= 2 and any(part.count(saved) >= 4+i for a, b, part in live), live
+        # The two integer inputs cross both calls. Fixed prologues retain
+        # per-call saves, while the other profiles keep both in registers.
+        fixed = file.stem in ("aarch64-macos", "x86_64-windows")
+        kept = 0 if fixed else 2
+        assert len(live) >= 2 and any(
+            part.count(saved) == 4 + i - kept and part.count("DW_OP_regx") == kept
+            for _, _, part in live
+        ), live
         cursor = first
         for a, b, part in live:
             assert a == cursor and a < b and a % stride == b % stride == 0, scopes

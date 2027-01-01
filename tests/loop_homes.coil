@@ -383,9 +383,9 @@ test("reclamation keeps reused slots together and avoids custom scratch assignme
     assert!(custom[0] == 1 && custom[1] == slot);
 }
 
-// Keep all parameters live across two calls. This pays for preserved
-// homes without relying on a loop to increase the save scores.
-fn acyclic_calls() -> Graph {
+// Two calls pay for preserved homes without relying on loop weighting.
+// The optional FP bank adds spills ahead of the GP slots in both relays.
+fn acyclic_calls(int count, bool fp) -> Graph {
     let w = Width::I64;
     let params: Vec<Width> = Vec::new();
     let ids: Vec<int> = Vec::new();
@@ -395,6 +395,13 @@ fn acyclic_calls() -> Graph {
         ids.push(i);
         swapped.push(i ^ 1);
     }
+    if fp {
+        for i in 24..60 {
+            params.push(Width::F64);
+            ids.push(i);
+            swapped.push(i);
+        }
+    }
     let entry = Block::new(params);
     entry.exit = Exit::Jump(new Edge(1, ids));
     let before = Block::new(params);
@@ -402,18 +409,23 @@ fn acyclic_calls() -> Graph {
     let middle = Block::new(params);
     middle.exit = Exit::Jump(new Edge(3, ids));
     let calls = Block::new(params);
-    let _ = calls.push(Node::Direct("tick", [], w));
-    let _ = calls.push(Node::Direct("tick", [], w));
+    for i in 0..count {
+        let _ = calls.push(Node::Direct("tick", [], w));
+    }
     let sum = 0;
     for i in 1..24 {
         sum = calls.push(Node::Apply(Binary::Add, sum, i));
+    }
+    if fp {
+        let integer = calls.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), 24));
+        sum = calls.push(Node::Apply(Binary::Add, sum, integer));
     }
     calls.exit = Exit::Return(sum);
     return new Graph([entry, before, middle, calls], w);
 }
 
 test("acyclic blocks reuse vacated registers while entry and call blocks retain spills") {
-    let g = acyclic_calls();
+    let g = acyclic_calls(2, false);
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         let m = native_machine(cpu);
         let alloc = new LocalAllocator(m);
@@ -429,6 +441,92 @@ test("acyclic blocks reuse vacated registers while entry and call blocks retain 
         }
         assert!(plan.regs[1][0] == plan.regs[2][1] && plan.regs[1][1] == plan.regs[2][0]);
         assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+test("mixed acyclic blocks reclaim GP slots only when repeated calls pay for saves") {
+    for count in [1, 2] {
+        let g = acyclic_calls(count, true);
+        let widths = verify_graph(g)?;
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let m = native_machine(cpu);
+            let t = match cpu {
+                Native::SystemV64 => x86(m),
+                Native::Aapcs64 => arm(m),
+                Native::Lp64d => rv(m),
+            };
+            let sig = t.abi.classify(g.blocks[0].params, g.result)?;
+            let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
+            let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true)?;
+            assert!(old[3].gp_live.len() == count && old[3].gp_live[0] != 0);
+            assert!(old[3].fp_live[0] != 0 && spills(old[1].regs) > 0);
+            let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+            assert!((kept > 0) == (count == 2));
+            for id in 0..plans.len() {
+                assert!(plans[id].regs == old[id].regs && plans[id].frame == old[id].frame);
+                assert!(plans[id].fp_live == old[id].fp_live);
+                if count == 1 {
+                    assert!(plans[id].gp == old[id].gp && plans[id].gp_live == old[id].gp_live);
+                } else if id == 1 || id == 2 {
+                    assert!(spills(plans[id].gp) < spills(old[id].gp));
+                } else {
+                    assert!(spills(plans[id].gp) == spills(old[id].gp));
+                }
+            }
+            if count == 2 {
+                for i in 0..count {
+                    let before = old[3].gp_live[i];
+                    let after = plans[3].gp_live[i];
+                    assert!(before != after && (before & after) == after);
+                }
+            }
+        }
+    }
+}
+
+test("mixed call masks count twice only on a shared reachable path") {
+    let w = Width::I64;
+    let d = Width::F64;
+    let m = native_machine(Native::SystemV64);
+    let t = x86(m);
+    // Use identical call inputs and tails so the two save masks agree.
+    // Only the topology changes between the three plans.
+    for (fork, consecutive) in [(true, false), (false, false), (false, true)] {
+        let entry = Block::new([w, d, Width::I32]);
+        entry.exit = if fork {
+            Exit::Branch(2, new Edge(1, [0, 1]), new Edge(2, [0, 1]))
+        } else {
+            Exit::Jump(new Edge(1, [0, 1]))
+        };
+        let blocks: Vec<Block> = [entry];
+        for id in 1..3 {
+            let b = Block::new([w, d]);
+            let _ = b.push(Node::Direct("tick", [], w));
+            let integer = b.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), 1));
+            let sum = b.push(Node::Apply(Binary::Add, 0, integer));
+            b.exit = if id == 1 && consecutive {
+                Exit::Jump(new Edge(2, [sum, 1]))
+            } else {
+                Exit::Return(sum)
+            };
+            blocks.push(b);
+        }
+        let g = new Graph(blocks, w);
+        let sig = t.abi.classify(entry.params, w)?;
+        let (plans, _, _, frame, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true)?;
+        let mask = plans[1].gp_live[0];
+        assert!(mask != 0 && mask == plans[2].gp_live[0]);
+        let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+        assert!((kept > 0) == consecutive);
+        for id in 1..3 {
+            assert!(
+                plans[id].gp_live[0] == (if consecutive {
+                    0
+                } else {
+                    mask
+                }),
+            );
+        }
     }
 }
 

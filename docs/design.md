@@ -1650,6 +1650,31 @@ Run `scripts/check-acyclic-homes.sh --cross` to verify register reuse
 and compare both paths against C with a callback that overwrites
 volatile integer registers.
 
+Mixed integer and floating-point graphs use the same register ranking
+with a path check. Each reachable block passes its successors the union
+of the integer save masks seen so far. A register becomes eligible when
+a later call saves it again on a reachable path, or a loop call saves it
+once. This excludes pairs of calls on mutually exclusive arms. A graph
+with only forward edges skips loop analysis and needs no path table if
+no register occurs twice. Otherwise the path table costs one word per
+block. Floating-point saves and spill offsets are unchanged.
+
+The same fixture's `checksum_mixed` keeps a double live across both calls
+and folds its raw bits into the result. The callback clears the incoming
+floating-point register as well as the volatile integer registers. Static
+counts against `2abf4ee` use the same fixture on both revisions.
+
+| Linux target | Code bytes before → after | Stack operands before → after |
+| --- | ---: | ---: |
+| x86-64 | 2600 → 2495 | 236 → 210 |
+| AArch64 | 1768 → 1676 | 168 → 142 |
+| RV64 | 1932 → 1844 | 200 → 174 |
+
+For this graph the fixed frame grows by 32 bytes on all three targets.
+Each outgoing call area shrinks by 32 bytes. Peak stack use on the
+calling path is unchanged, while the path that skips both calls uses
+32 extra bytes. These static counts do not measure execution time.
+
 In a leaf graph with a spill and a backward edge, Armature checks whether
 a reachable loop uses spill slots. A slot can hold several values over
 time. Moving the whole slot to a register preserves their disjoint

@@ -1273,19 +1273,20 @@ use ordinary parameter lowering. No producer option is required.
 
 ## Preserved registers
 
-Integer-only functions can use callee-saved registers for values live
-across repeated calls. In graphs mixing floats and integers, the backend
-also considers integer registers live across calls inside loops. For
-example, a pointer and loop counter can stay in registers while the
-loop calls a function taking and returning F32. Floating registers
-still use per-call saves. [Linux unwind tables](modules.md#linux-stack-walking)
+Integer-only functions and graphs mixing floats and integers can use
+callee-saved registers for integer values live across repeated calls.
+For example, a pointer can stay in a register through two calls taking
+and returning F32. In mixed graphs, two saves of the same register must
+occur on a common reachable path, or one save must occur in a loop.
+Two calls on mutually exclusive arms alone do not qualify. Floating
+registers still use per-call saves. [Linux unwind tables](modules.md#linux-stack-walking)
 track the integer saves. Windows and framed macOS functions keep per-call
 saves for both banks.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
-exits. Back edges to block zero skip this setup. A function without calls
-never reserves space for these saves. An isolated call outside a loop
+exits. Back edges to block zero skip this setup. A leaf loop can also
+use preserved registers for spills. An isolated call outside a loop
 keeps the usual caller saves.
 
 | Target | Eligible registers | Left available for a frame pointer |

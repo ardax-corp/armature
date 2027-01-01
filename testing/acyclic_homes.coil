@@ -11,6 +11,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::ir::Binary;
+use armature::ir::Conversion;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -19,20 +20,34 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn sample() -> Graph {
+fn sample(bool mixed) -> Graph {
     let w = Width::I64;
-    let entry = Block::new([w, w, w, w]);
+    let inputs: Vec<Width> = [w, w, w, w];
+    let params: Vec<Width> = [w, w, w];
+    let pass: Vec<int> = [0, 1, 2];
+    // Keep a separate floating-point home live across both calls and
+    // through the integer spill pressure on the common path.
+    if mixed {
+        inputs.push(Width::F64);
+        params.push(Width::F64);
+        pass.push(4);
+    }
+    let entry = Block::new(inputs);
     let zero = entry.push(Node::Const(w, 0));
     let rare = entry.push(Node::Apply(Binary::Ne, 3, zero));
-    entry.exit = Exit::Branch(rare, new Edge(1, [0, 1, 2]), new Edge(2, [0, 1, 2]));
+    entry.exit = Exit::Branch(rare, new Edge(1, pass), new Edge(2, pass));
 
-    let cold = Block::new([w, w, w]);
+    let cold = Block::new(params);
     let first = cold.push(Node::Direct("clobber", [1], w));
     let second = cold.push(Node::Direct("clobber", [first], w));
     let changed = cold.push(Node::Apply(Binary::Xor, 1, second));
-    cold.exit = Exit::Jump(new Edge(2, [0, changed, 2]));
+    let forwarded: Vec<int> = [0, changed, 2];
+    if mixed {
+        forwarded.push(3);
+    }
+    cold.exit = Exit::Jump(new Edge(2, forwarded));
 
-    let join = Block::new([w, w, w]);
+    let join = Block::new(params);
     let total = 1;
     // Keep 32 distinct dynamic words live, then reuse the same slots
     // for a second batch. The final checksum observes every word.
@@ -46,6 +61,10 @@ fn sample() -> Graph {
             total = join.push(Node::Apply(Binary::Mul, total, 2));
             total = join.push(Node::Apply(Binary::Add, total, item));
         }
+    }
+    if mixed {
+        let bits = join.push(Node::Convert(Conversion::Bitcast, 3));
+        total = join.push(Node::Apply(Binary::Xor, total, bits));
     }
     join.exit = Exit::Return(total);
     return new Graph([entry, cold, join], w);
@@ -78,7 +97,7 @@ fn main() {
     } else {
         Native::Lp64d
     };
-    let g = sample();
+    let g = sample(false);
     check_plan(cpu, g)?;
     let m = match open_target(arch, false) {
         Ok(writer) => writer,
@@ -87,6 +106,7 @@ fn main() {
         },
     };
     let _ = m.graph("checksum", g)?;
+    let _ = m.graph("checksum_mixed", sample(true))?;
     if write_all(stdout(), m.finish()?).is_err() {
         panic "cannot write object";
     }
