@@ -1,5 +1,11 @@
 // CodeView C13 TPI records for Windows x64 procedures.
 use armature::Code;
+use armature::codeview_records::aggregate;
+use armature::codeview_records::unsigned_leaf;
+use armature::codeview_enums::name_record;
+use armature::codeview_locals::emit_numeric;
+use armature::dwarf_layout::validate as validate_layout;
+use collections::set::HashSet;
 use armature::codeview_enums::enumeration;
 use armature::dwarf_layout::integer_fits;
 use armature::dwarf_layout::tag_storage;
@@ -52,7 +58,7 @@ shared class Types {
     declarations: Vec<Type>,
     vectors: HashMap<int, int>,
     arrays: HashMap<string, int>,
-    array_bytes: Vec<int>,
+    aggregate_bytes: Vec<int>,
     pointers: HashMap<int, int>,
     indices: Vec<int>,
 }
@@ -116,38 +122,14 @@ impl Types {
             let _ = self.arrays.insert(key, index);
         }
         // LF_ARRAY stores a numeric leaf byte length, then a NUL name.
-        let size = if bytes < 0x8000 {
-            2
-        } else if bytes <= 0xffff {
-            4
-        } else if bytes <= 0xffffffff {
-            6
-        } else {
-            10
-        };
-        let pad = (4 - ((13 + size) & 3)) & 3;
-        half(self.data, 11 + size + pad);
+        let (leaf, extra) = unsigned_leaf(bytes)?;
+        let length = (15 + extra + 3) & -4;
+        half(self.data, length - 2);
         half(self.data, 0x1503);
         self.data.word(element);
         self.data.word(0x23); // unsigned 64-bit index
-        if size == 2 {
-            half(self.data, bytes);
-        } else if size == 4 {
-            half(self.data, 0x8002); // LF_USHORT
-            half(self.data, bytes);
-        } else if size == 6 {
-            half(self.data, 0x8004); // LF_ULONG
-            self.data.word(bytes);
-        } else {
-            half(self.data, 0x800a); // LF_UQUADWORD
-            self.data.word(bytes);
-            self.data.word(bytes >> 32);
-        }
-        self.data.emit(0);
-        while pad > 0 {
-            self.data.emit(0xf0 + pad);
-            pad -= 1;
-        }
+        emit_numeric(self.data, bytes, leaf, extra);
+        name_record(self.data, "");
         return Ok(index);
     }
 
@@ -167,16 +149,62 @@ impl Types {
         return index;
     }
 
+    fn emit_aggregate(Type item, bool forward) -> Result<int, string> {
+        let (name, size, fields, union_type) = match item {
+            Type::Record(title, bytes, members) => (title, bytes, members, false),
+            Type::Union(title, bytes, members) => (title, bytes, members, true),
+            default => {
+                raise "expected a CodeView record or union";
+            },
+        };
+        let indices: Vec<int> = Vec::new();
+        if !forward {
+            indices = Vec::with_capacity(fields.len());
+            for member in fields {
+                indices.push(self.resolve(member.kind)?);
+            }
+        }
+        // Resolving vector fields may itself append type records.
+        let first = self.next_index();
+        let last = aggregate(self.data, first, name, size, fields, indices, union_type, forward)?;
+        self.extra_records += last - first + 1;
+        return Ok(last);
+    }
+
     // A CodeView record can refer only to earlier indices. Suspend the
     // parent at its next argument while emitting a forward dependency.
     // Zero means unseen, -1 active, and a positive index means emitted.
     pub fn declare(Vec<Type> types) -> Result<(), string> {
         self.declarations = types;
         self.indices = Vec::with_capacity(types.len());
-        self.array_bytes = Vec::with_capacity(types.len());
-        for _ in 0..types.len() {
-            self.array_bytes.push(0);
+        self.aggregate_bytes = Vec::with_capacity(types.len());
+        let named: Vec<int> = Vec::new();
+        let names: HashSet<string> = HashSet::new();
+        for i in 0..types.len() {
+            let (name, width) = match types[i] {
+                Type::Record(title, size, _) => (Some(title), size),
+                Type::Union(title, size, _) => (Some(title), size),
+                Type::Tagged(_, _, _, _) => {
+                    raise "unsupported CodeView tagged type";
+                },
+                default => (None, 0),
+            };
+            if let Some(title) = name {
+                if !names.insert(title) {
+                    raise "ambiguous CodeView aggregate name";
+                }
+                named.push(i);
+            }
+            self.aggregate_bytes.push(width);
             self.indices.push(0);
+        }
+        if named.len() > 0 {
+            // The shared layout validator rejects by-value cycles before
+            // forward declarations can obscure them. Pointer cycles are valid.
+            validate_layout(types)?;
+            for id in named {
+                self.indices[id] = self.emit_aggregate(types[id], true)?;
+            }
         }
         let pending: Vec<(int, int)> = Vec::new();
         for root in 0..types.len() {
@@ -241,7 +269,7 @@ impl Types {
                         let storage = tag_storage(inner, types);
                         let width = match storage {
                             Scalar::Type(child) => {
-                                let bytes = self.array_bytes[child];
+                                let bytes = self.aggregate_bytes[child];
                                 if bytes == 0 {
                                     8
                                 } else {
@@ -256,7 +284,7 @@ impl Types {
                                 raise "invalid CodeView array count or size";
                             },
                         };
-                        self.array_bytes[id] = bytes;
+                        self.aggregate_bytes[id] = bytes;
                         self.array(element, bytes)?
                     },
                     Type::FunctionPointer(args, result, variadic) => {
@@ -268,6 +296,15 @@ impl Types {
                 };
                 self.indices[id] = index;
             }
+        }
+        // Keep all field references independent of declaration order.
+        // Publish completed indices for signatures and variables only
+        // after every definition has been emitted.
+        for id in named {
+            pending.push((id, self.emit_aggregate(types[id], false)?));
+        }
+        for (id, index) in pending {
+            self.indices[id] = index;
         }
         return Ok(());
     }
@@ -320,7 +357,7 @@ impl Types {
     pub fn resolve_value(Variable value) -> Result<int, string> {
         let index = self.resolve(value.kind)?;
         if let Scalar::Type(id) = value.kind {
-            if self.array_bytes[id] > 0 {
+            if self.aggregate_bytes[id] > 0 {
                 match value.location {
                     Location::Relative(_, _) => {},
                     Location::Ranges(ranges) => {
@@ -328,11 +365,11 @@ impl Types {
                             if let Location::Relative(_, _) = part.location {
                                 continue;
                             }
-                            raise "CodeView arrays require memory locations";
+                            raise "CodeView aggregates require memory locations";
                         }
                     },
                     default => {
-                        raise "CodeView arrays require memory locations";
+                        raise "CodeView aggregates require memory locations";
                     },
                 }
             }

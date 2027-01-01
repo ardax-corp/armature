@@ -1,0 +1,245 @@
+use armature::codeview::encode_info;
+use armature::codeview_types::Types;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Line;
+use armature::dwarf::Lane;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use armature::object::Definition;
+use tests::assert;
+use text::Text;
+
+fn read(Vec<byte> data, int at, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn record(Vec<byte> data, int id, int leaf) -> Result<int, string> {
+    assert!(id >= 0x1000 && read(data, 0, 4) == 4);
+    let at = 4;
+    for _ in 0x1000..id {
+        at += read(data, at, 2) + 2;
+    }
+    assert!(at % 4 == 0 && read(data, at + 2, 2) == leaf);
+    return Ok(at);
+}
+
+// Sizes and offsets use unsigned numeric leaves followed by a padded name.
+fn check_tail(Vec<byte> data, int at, int value, string name) -> Result<int, string> {
+    let leaf = read(data, at, 2);
+    let width = match leaf {
+        0x8002 => 2,
+        0x8004 => 4,
+        0x800a => 8,
+        default => 0,
+    };
+    if width == 0 {
+        assert!(leaf < 0x8000 && leaf == value);
+    } else {
+        assert!(read(data, at + 2, width) == value);
+    }
+    let pos = at + 2 + width;
+    for i in 0..name.len() {
+        assert!(data[pos + i] == name[i]);
+    }
+    pos += name.len();
+    assert!(data[pos] == 0);
+    pos += 1;
+    while pos % 4 != 0 {
+        assert!((data[pos] as int) == 0xf4 - pos % 4);
+        pos += 1;
+    }
+    return Ok(pos);
+}
+
+fn forward(Vec<byte> data, int id, int leaf, string name) -> Result<(), string> {
+    let at = record(data, id, leaf)?;
+    assert!(read(data, at + 4, 2) == 0 && (read(data, at + 6, 2) & 0x80) != 0);
+    assert!(read(data, at + 8, 4) == 0);
+    let size = if leaf == 0x1505 {
+        at + 20
+    } else {
+        at + 12
+    };
+    assert!(check_tail(data, size, 0, name)? == at + 2 + read(data, at, 2));
+    return Ok(());
+}
+
+fn member(Vec<byte> data, int at, int kind, int offset, string name) -> Result<int, string> {
+    assert!(read(data, at, 2) == 0x150d && read(data, at + 2, 2) == 3); // public LF_MEMBER
+    assert!(read(data, at + 4, 4) == kind);
+    return check_tail(data, at + 8, offset, name);
+}
+
+test("CodeView recursive records keep forward references and the union's overlapping views") {
+    let node = Scalar::Type(0);
+    let sample = Scalar::Type(1);
+    let link = Scalar::Type(2);
+    let pair = Scalar::Type(3);
+    let types = Types::new();
+    types
+        .declare(
+            [
+                Type::Record(
+                    "Node",
+                    16,
+                    [new Field("next", link, 0), new Field("value", sample, 8)],
+                ),
+                Type::Union(
+                    "Sample",
+                    8,
+                    [new Field("real", Scalar::F64, 0), new Field("bits", Scalar::U64, 0)],
+                ),
+                Type::Pointer(node),
+                Type::Array(node, 2),
+            ],
+        )?;
+    let pointer = types.resolve(link)?;
+    let data = types.finish();
+    let target = read(data, record(data, pointer, 0x1002)? + 4, 4);
+    assert!(target < pointer);
+    forward(data, target, 0x1505, "Node")?;
+    let array = record(data, types.resolve(pair)?, 0x1503)?;
+    assert!(read(data, array + 4, 4) == target && read(data, array + 12, 2) == 32);
+
+    let at = record(data, types.resolve(node)?, 0x1505)?;
+    assert!(read(data, at + 4, 4) == 2 && read(data, at + 12, 8) == 0);
+    assert!(check_tail(data, at + 20, 16, "Node")? == at + 2 + read(data, at, 2));
+    let fields = record(data, read(data, at + 8, 4), 0x1203)?;
+    let next = member(data, fields + 4, pointer, 0, "next")?;
+    let view = read(data, next + 4, 4);
+    forward(data, view, 0x1506, "Sample")?;
+    assert!(member(data, next, view, 8, "value")? == fields + 2 + read(data, fields, 2));
+
+    let union_at = record(data, types.resolve(sample)?, 0x1506)?;
+    assert!(read(data, union_at + 4, 4) == 2);
+    assert!(
+        check_tail(data, union_at + 12, 8, "Sample")? == union_at + 2 + read(data, union_at, 2),
+    );
+    let list = record(data, read(data, union_at + 8, 4), 0x1203)?;
+    let bits = member(data, list + 4, 0x41, 0, "real")?;
+    assert!(member(data, bits, 0x77, 0, "bits")? == list + 2 + read(data, list, 2));
+}
+
+test("CodeView field list continuations preserve member order and wide offsets") {
+    let types = Types::new();
+    let members: Vec<Field> = [
+        new Field("a".repeat(33000), Scalar::U8, 0x8000),
+        new Field("b".repeat(33000), Scalar::U8, 0x10000),
+        new Field("c".repeat(33000), Scalar::U8, 0x100000000),
+    ];
+    types.declare([Type::Record("Wide", 0x100000001, members)])?;
+    let data = types.finish();
+    let at = record(data, types.resolve(Scalar::Type(0))?, 0x1505)?;
+    assert!(read(data, at + 4, 2) == 3);
+    assert!(check_tail(data, at + 20, 0x100000001, "Wide")? == at + 2 + read(data, at, 2));
+    let fields = read(data, at + 8, 4);
+    for i in 0..members.len() {
+        let field = members[i];
+        let list = record(data, fields, 0x1203)?;
+        let end = list + 2 + read(data, list, 2);
+        let next = member(data, list + 4, 0x69, field.offset, field.name)?;
+        if i == members.len() - 1 {
+            assert!(next == end);
+        } else {
+            assert!(next + 8 == end && read(data, next, 4) == 0x1404); // LF_INDEX
+            let tail = read(data, next + 4, 4);
+            assert!(tail < fields);
+            fields = tail;
+        }
+    }
+}
+
+test("CodeView rejects impossible aggregate layouts and cycles through by-value fields") {
+    let value = new Field("value", Scalar::I32, 0);
+    let self_field = new Field("cycle", Scalar::Type(0), 0);
+    let other = new Field("other", Scalar::Type(1), 0);
+    let bad: Vec<Vec<Type>> = [
+        [Type::Record("Bad", 4, [self_field])],
+        [Type::Record("Bad", 4, [other]), Type::Union("Loop", 4, [value, self_field])],
+        [Type::Union("Bad", 4, [other]), Type::Array(Scalar::Type(0), 1)],
+        [Type::Record("Bad", 8, [other])],
+        [Type::Record("Bad", 8, [value, new Field("part", Scalar::I32, 2)])],
+        [Type::Record("Bad", 8, [value, new Field("value", Scalar::I32, 4)])],
+        [Type::Record("Bad", 0, [])],
+        [Type::Record("Same", 4, [value]), Type::Union("Same", 4, [value])],
+        [Type::Record("Same", 4, [value]), Type::Record("Same", 8, [])],
+        [Type::Record("", 4, [value])],
+        [Type::Union("Bad", 4, [])],
+        [Type::Union("Bad", 4, [value, value])],
+        [Type::Union("Bad", 2, [value])],
+        [Type::Union("Bad", 8, [new Field("offset", Scalar::I32, 4)])],
+        [Type::Union("Bad", 4, [new Field("x".repeat(65536), Scalar::I32, 0)])],
+    ];
+    for declarations in bad {
+        assert!(Types::new().declare(declarations).is_err());
+    }
+    let empty = Types::new();
+    empty.declare([Type::Record("Empty", 1, [])])?;
+    let data = empty.finish();
+    let at = record(data, empty.resolve(Scalar::Type(0))?, 0x1505)?;
+    assert!(read(data, at + 4, 4) == 0 && read(data, at + 20, 2) == 1);
+}
+
+test("CodeView record and union locals refer to their full definitions in memory") {
+    let f = new Definition("f", [], [0x66], [0x90, 0xc3]);
+    let info = DebugInfo::new([new Line(0, 0, "f.coil", 1, 1)]);
+    let kind = Scalar::Type(0);
+    let field = new Field("n", Scalar::U64, 0);
+    let mem = Location::Relative(7, 40);
+    let reg = Location::Register(2);
+    for (declaration, leaf) in [
+        (Type::Record("Item", 8, [field]), 0x1505),
+        (Type::Union("View", 8, [field]), 0x1506),
+    ] {
+        info.types = [declaration];
+        info.scopes = [new Scope(0, 0, 2, [new Variable("x", kind, mem)])];
+        let output = encode_info([f], info, [])?;
+        let (block, _) = output.sites[1];
+        assert!(read(output.bytes, block + 10, 2) == 0x1111); // S_REGREL32
+        let id = read(output.bytes, block + 16, 4);
+        let at = record(output.types, id, leaf)?;
+        assert!(read(output.types, at + 4, 4) == 1);
+        for location in [
+            reg,
+            Location::Constant(0),
+            Location::Words([mem, mem]),
+            Location::Ranges([new LocationRange(0, 1, mem), new LocationRange(1, 2, reg)]),
+        ] {
+            info.scopes = [new Scope(0, 0, 2, [new Variable("x", kind, location)])];
+            assert!(encode_info([f], info, []).is_err());
+        }
+    }
+}
+
+test("CodeView first-use vector fields leave subsequent aggregate indices intact") {
+    let types = Types::new();
+    let vector = Scalar::Vector(Lane::F32);
+    types
+        .declare(
+            [
+                Type::Record("Quad", 16, [new Field("lanes", vector, 0)]),
+                Type::Record("Outer", 16, [new Field("quad", Scalar::Type(0), 0)]),
+            ],
+        )?;
+    let data = types.finish();
+    let quad = record(data, types.resolve(Scalar::Type(0))?, 0x1505)?;
+    let inner = record(data, read(data, quad + 8, 4), 0x1203)?;
+    let lanes = read(data, inner + 8, 4);
+    let array = record(data, lanes, 0x1503)?;
+    assert!(read(data, array + 4, 4) == 0x40 && read(data, array + 12, 2) == 16);
+    assert!(member(data, inner + 4, lanes, 0, "lanes")? == inner + 2 + read(data, inner, 2));
+    let outer = record(data, types.resolve(Scalar::Type(1))?, 0x1505)?;
+    let list = record(data, read(data, outer + 8, 4), 0x1203)?;
+    let target = read(data, list + 8, 4);
+    forward(data, target, 0x1505, "Quad")?;
+    assert!(member(data, list + 4, target, 0, "quad")? == list + 2 + read(data, list, 2));
+}

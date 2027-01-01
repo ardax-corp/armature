@@ -91,6 +91,7 @@ jobs:
           scripts/check-windows-debug.sh
           scripts/check-windows-callbacks.sh
           scripts/check-windows-enums.sh
+          scripts/check-windows-records.sh
       - uses: actions/upload-artifact@v4
         with:
           name: win64-debug

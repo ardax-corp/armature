@@ -1,0 +1,136 @@
+// CodeView C13 record and union layouts. All sizes and offsets are in bytes.
+use armature::Code;
+use armature::codeview_enums::name_record;
+use armature::codeview_locals::emit_numeric;
+use armature::codeview_locals::half;
+use armature::codeview_locals::numeric_leaf;
+use armature::dwarf::Field;
+use armature::dwarf::Scalar;
+
+fn unsigned_leaf(int value) -> Result<(int, int), string> {
+    if value < 0 {
+        raise "negative CodeView size or offset";
+    }
+    if value <= 0xffff {
+        return numeric_leaf(Scalar::U16, value);
+    }
+    if value <= 0xffffffff {
+        return numeric_leaf(Scalar::U32, value);
+    }
+    return numeric_leaf(Scalar::U64, value);
+}
+
+// Emit whole members in declaration order within each list. Start with
+// the last list so continuation links can refer to earlier type indices.
+fn field_lists(Code out, int first, Vec<Field> fields, Vec<int> indices) -> Result<int, string> {
+    let index = first;
+    let end = fields.len();
+    while true {
+        let start = end;
+        let length = if index == first {
+            4
+        } else {
+            12
+        };
+        while start > 0 {
+            let field = fields[start - 1];
+            let (_, bytes) = unsigned_leaf(field.offset)?;
+            // LF_MEMBER, access, type, numeric offset and NUL-terminated name.
+            let next = (length + 11 + bytes + field.name.len() + 3) & -4;
+            if next > 0xff00 {
+                break;
+            }
+            length = next;
+            start -= 1;
+        }
+        if start == end && end > 0 {
+            raise "CodeView field name too long";
+        }
+        half(out, length - 2);
+        half(out, 0x1203); // LF_FIELDLIST, including empty records
+        for i in start..end {
+            let field = fields[i];
+            half(out, 0x150d); // LF_MEMBER
+            half(out, 3); // public
+            out.word(indices[i]);
+            let (leaf, bytes) = unsigned_leaf(field.offset)?;
+            emit_numeric(out, field.offset, leaf, bytes);
+            name_record(out, field.name);
+        }
+        if index > first {
+            out.word(0x1404); // LF_INDEX and reserved halfword
+            out.word(index - 1);
+        }
+        if start == 0 {
+            return Ok(index);
+        }
+        index += 1;
+        end = start;
+    }
+}
+
+// A forward declaration carries just the name and kind. Its complete
+// definition follows the field lists and has the same name and kind.
+fn aggregate(
+    Code out,
+    int first,
+    string name,
+    int size,
+    Vec<Field> fields,
+    Vec<int> indices,
+    bool union_type,
+    bool forward,
+) -> Result<int, string> {
+    if fields.len() > 65535 {
+        raise "too many CodeView fields";
+    }
+    if !forward && fields.len() != indices.len() {
+        raise "missing CodeView field type";
+    }
+    let width = if forward {
+        0
+    } else {
+        size
+    };
+    let (leaf, bytes) = unsigned_leaf(width)?;
+    let prefix = if union_type {
+        12
+    } else {
+        20
+    };
+    let length = (prefix + 3 + bytes + name.len() + 3) & -4;
+    if length > 0xff00 {
+        raise "CodeView aggregate name too long";
+    }
+    if out.offset() == 0 {
+        out.word(4);
+    }
+    let index = first;
+    let list = 0;
+    let count = 0;
+    if !forward {
+        list = field_lists(out, first, fields, indices)?;
+        index = list + 1;
+        count = fields.len();
+    }
+    half(out, length - 2);
+    half(out, if union_type {
+        0x1506
+    } else {
+        0x1505
+    }); // LF_UNION or LF_STRUCTURE
+    half(out, count);
+    half(out, if forward {
+        0x80
+    } else {
+        0
+    }); // ForwardReference
+    out.word(list);
+    if !union_type {
+        out.word(0); // no derived classes
+        out.word(0); // no virtual table shape
+    }
+    emit_numeric(out, width, leaf, bytes);
+    name_record(out, name);
+    return Ok(index);
+}

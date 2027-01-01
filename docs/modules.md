@@ -831,9 +831,8 @@ check that the complete record fits. Keep the same type indices through
 emission.
 
 Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
-`load_debug_info` for Linux JIT images. For CodeView, use primitive scalars,
-[vector watches](#windows-x64-vector-locations) or
-[Windows pointers](#windows-x64-data-and-function-pointers). Run `scripts/check-debug-types.sh --cross` to verify five
+`load_debug_info` for Linux JIT images. For CodeView, see
+[Windows records and unions](#windows-x64-records-and-unions). Run `scripts/check-debug-types.sh --cross` to verify five
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
 
@@ -2336,7 +2335,8 @@ a final `types` byte vector. Use `[]` for an untyped object.
 ### Windows x64 data and function pointers
 
 Set `DebugInfo.types` to a table of `Type::Pointer`, `Type::Array`,
-`Type::Enumeration` and `Type::FunctionPointer` entries from `armature::dwarf`. Reference them
+`Type::Record`, `Type::Union`, `Type::Enumeration` and `Type::FunctionPointer`
+entries from `armature::dwarf`. Reference them
 by zero-based index with `Scalar::Type(i)`. The same table applies to
 locals, parameters, return types and inline frames. Use
 `finish_typed_debug_info` to include a physical function signature
@@ -2374,8 +2374,9 @@ Use a general register, relative memory location or a list of ranges
 for the pointer value. In the example, `score` enters in RCX and the
 local `selected` is in RAX at the return instruction. Pointer constants
 and split locations are unsupported. The Windows type table accepts
-forward references and nested pointers. Cycles, missing entries and
-other declarations such as records or unions are rejected.
+forward references and nested pointers. Recursive pointers need a
+named record or union in the cycle. Missing entries and `Type::Tagged`
+declarations are rejected.
 
 ### Windows x64 fixed arrays
 
@@ -2402,6 +2403,50 @@ Run `scripts/check-windows-callbacks.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil`. The test follows each `LF_POINTER` to the referenced
 type in the COFF object and again in the linked PDB. Equal pointer and
 procedure types share records even when their source indices differ.
+
+### Windows x64 records and unions
+
+Use the same [record](#inspect-pointers-and-records) and
+[union](#inspect-untagged-unions) layouts as for DWARF. Supply sizes
+and field offsets in bytes for the target ABI. Each record or union
+needs a distinct name in the module so the debugger can match forward
+declarations to complete definitions.
+
+In [windows_records.coil](../examples/windows_records.coil),
+`next_node` receives a pointer in RCX and returns the first field in RAX.
+The node also contains a four-byte union. Its two fields let you inspect
+the same bits as a float and an unsigned integer.
+
+```coil excerpt
+let pointer = Scalar::Type(0);
+let node = Scalar::Type(1);
+let sample = Scalar::Type(2);
+let fields: Vec<Field> = [
+    new Field("next", pointer, 0),
+    new Field("sample", sample, 8),
+    new Field("count", Scalar::U32, 12),
+];
+info.types = [
+    Type::Pointer(node),
+    Type::Record("Node", 16, fields),
+    Type::Union("Sample", 4, [new Field("value", Scalar::F32, 0), new Field("bits", Scalar::U32, 0)]),
+];
+let head = new Variable("head", pointer, Location::Register(2));
+let current = new Variable("current", node, Location::Relative(2, 0));
+let payload = new Variable("payload", sample, Location::Relative(2, 8));
+```
+
+Use `head` as a parameter and put `current` and `payload` in a scope
+where RCX holds the address. For moving values, every interval in
+`Location::Ranges` must use a relative memory location. A record can
+have padding or no fields. A union needs at least one field and every
+field starts at offset zero. CodeView allows up to 65,535 fields per
+type. References through pointers can be recursive. Embedding a type
+inside itself by value is invalid, including through arrays or unions.
+
+Run `scripts/check-windows-records.sh` to check the recursive pointer,
+member types, byte offsets and variable locations in the object and
+linked PDB.
 
 ### Windows x64 integer enums
 

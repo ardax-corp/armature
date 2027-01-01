@@ -4,6 +4,8 @@ use armature::codeview::encode_functions;
 use armature::codeview::encode_info;
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Variant;
 use armature::dwarf::Enumerator;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
@@ -188,7 +190,7 @@ test("CodeView rejects unhandled DWARF descriptor fields") {
     info.metadata = Some(new CompilationUnit("f.coil", ".", "compiler", 12));
     assert!(encode(info).is_err());
     info.metadata = None;
-    info.types = [Type::Record("Object", 8, [])];
+    info.types = [Type::Tagged("Object", 8, new Field("tag", Scalar::U8, 0), [new Variant(0, [])])];
     assert!(encode(info).is_err());
     info.types = [];
     info.subprograms = [new Subprogram(0, "original", true)];
@@ -494,4 +496,35 @@ test("CodeView inline enum arguments keep their type from a narrow register to a
         info.inline_parameters = [new Parameters(0, [new Variable("x", kind, spans)])];
         assert!(encode_functions(functions(), info, [], [sig]).is_err());
     }
+}
+
+test("CodeView inline record parameters keep their full layout across recursive callbacks") {
+    let info = nested();
+    let node = Scalar::Type(0);
+    let callback = Scalar::Type(1);
+    info.types = [
+        Type::Record("Hooks", 8, [new Field("visit", callback, 0)]),
+        Type::FunctionPointer([node], None, false),
+    ];
+    let sig = new Signature(0, [node], None, false);
+    let arg = new Variable("h", node, Location::Relative(7, 32));
+    info.inline_parameters = [new Parameters(0, [arg])];
+    let output = encode_functions(functions(), info, [], [sig])?;
+    let types = output.types;
+    let inlinee = record(types, inline_ids(output)[0], 0x1601)?;
+    let proc = record(types, read(types, inlinee + 8, 4), 0x1008)?;
+    let list = record(types, read(types, proc + 12, 4), 0x1201)?;
+    let index = read(types, list + 8, 4);
+    let (at, _) = output.sites[1];
+    assert!(read(output.bytes, at - 20, 4) == index);
+    let full = record(types, index, 0x1505)?;
+    assert!(read(types, full + 4, 4) == 1 && read(types, full + 20, 2) == 8);
+    let fields = record(types, read(types, full + 8, 4), 0x1203)?;
+    let pointer = record(types, read(types, fields + 8, 4), 0x1002)?;
+    let visit = record(types, read(types, pointer + 4, 4), 0x1008)?;
+    let args = record(types, read(types, visit + 12, 4), 0x1201)?;
+    let forward = record(types, read(types, args + 8, 4), 0x1505)?;
+    assert!(forward < full && read(types, forward + 6, 2) == 0x80);
+    info.inline_parameters = [new Parameters(0, [new Variable("h", node, Location::Register(2))])];
+    assert!(encode_functions(functions(), info, [], [sig]).is_err());
 }

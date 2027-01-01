@@ -1,0 +1,68 @@
+// Win64 leaf taking a non-null pointer to a readable Node.
+//   current = *head
+//   payload = current.sample
+//   return current.next
+use armature::Code;
+use armature::coff::Module;
+use armature::codeview::Signature;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use io::stdout;
+use io::sync::write_all;
+
+fn object() -> Result<Vec<byte>, string> {
+    let m = Module::x86_64();
+    let code = Code::reserve(4);
+    code.word(0xc3018b48); // mov rax, [rcx] then ret
+    let id = match m.define("next_node", code.finish()) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot define next_node";
+        },
+    };
+    let path = "examples/windows_records.coil";
+    let info = DebugInfo::new([new Line(id, 0, path, 4, 5)]);
+    // A Node contains a pointer to another Node. Its embedded Sample
+    // exposes the same four bytes as either a float or an unsigned integer.
+    let pointer = Scalar::Type(0);
+    let node = Scalar::Type(1);
+    let sample = Scalar::Type(2);
+    info.types = [
+        Type::Pointer(node),
+        Type::Record(
+            "Node",
+            16,
+            [
+                new Field("next", pointer, 0),
+                new Field("sample", sample, 8),
+                new Field("count", Scalar::U32, 12),
+            ],
+        ),
+        Type::Union(
+            "Sample",
+            4,
+            [new Field("value", Scalar::F32, 0), new Field("bits", Scalar::U32, 0)],
+        ),
+    ];
+    let signature = new Signature(id, [pointer], Some(pointer), false);
+    let head = new Variable("head", pointer, Location::Register(2));
+    info.parameters = [new Parameters(id, [head])];
+    // RCX stays live throughout this leaf, so neither view requires a copy.
+    let current = new Variable("current", node, Location::Relative(2, 0));
+    let payload = new Variable("payload", sample, Location::Relative(2, 8));
+    info.scopes = [new Scope(id, 0, 4, [current, payload])];
+    return m.finish_typed_debug_info(info, [signature]);
+}
+
+fn main() {
+    if write_all(stdout(), object()?).is_err() {
+        raise "cannot write Windows record object";
+    }
+}

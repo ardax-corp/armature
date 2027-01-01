@@ -4,6 +4,8 @@ use armature::codeview::encode_info;
 use armature::codeview::encode_parameters;
 use armature::codeview::encode_signatures;
 use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Variant;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::Parameters;
@@ -238,7 +240,7 @@ test("CodeView rejects unresolved, unsupported and cyclic callback dependencies"
     }
     let callback = Type::FunctionPointer([child], None, false);
     for bad in [
-        Type::Record("Header", 8, []),
+        Type::Tagged("Header", 8, new Field("tag", Scalar::U8, 0), [new Variant(0, [])]),
         Type::Array(root, 2),
         Type::Pointer(root),
         Type::FunctionPointer([], Some(root), false),
