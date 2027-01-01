@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.33 profile to compile a group of
+Use this experimental version 1.34 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127),
@@ -9,7 +9,7 @@ F64, explicit precision changes, integer arithmetic, calls,
 loops, [integer switches](#integer-switches-121), [two-field results](#two-field-results-13),
 [by-value pair arguments](#by-value-pair-arguments-14),
 [compact F32 pairs](#compact-f32-pairs-15), [scalar memory](#scalar-memory-16),
-[local stack storage](#local-stack-storage-17),
+[read-only word tables](#read-only-word-tables-134), [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [managed pair transfers](#managed-pair-transfers-124),
 [borrowed pair parameters](#borrowed-pair-parameters-132),
@@ -188,7 +188,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 | Input | Contract |
 | --- | --- |
 | `target` | Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
-| `symbols` | Comma-separated definition names followed by import names, in signature order. |
+| `symbols` | Comma-separated definition and import names in signature order, followed by any table names. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
 | `locations` | `None` or `Some(text)` in the [source location format](#source-locations). |
@@ -420,7 +420,8 @@ readelf -hWs target/sub.o
 
 The first argument selects the [target and ABI](coil.md#cross-compile-a-coil-object).
 The second is a comma-separated UTF-8 string of distinct nonempty symbols
-in definition order followed by any imports. Supply a readable, aligned array of host `int64_t`
+in definition order followed by any imports and then any [table names](#read-only-word-tables-134).
+Supply a readable, aligned array of host `int64_t`
 and its length **in words**. The host must keep the array stable until
 the synchronous call returns. Armature reads it directly. No pointer
 survives the call. Use trusted compiler inputs. The word layout is a
@@ -954,6 +955,49 @@ naturally aligned, accessible storage. Armature inserts no null or
 bounds checks. These accesses have no ownership, atomic or volatile
 semantics. See the [memory contract](memory.md#access-rules) for
 aliasing and unused loads.
+
+## Read-only word tables (1.34)
+
+Use `ARM_TABLE_HEADER(defs, tables)` and pass `ARM_ALLOW_MEMORY` to
+embed lookup tables in an object or a JIT image. Both support cached
+compilation. Closed text, bounded groups and independent leaves reject
+this extension.
+
+For example, compile this group with the symbol list
+`"read_scale,demo_scales"`. The function `double read_scale(void)`
+loads the second word as an F64 and returns 1.5.
+
+```c
+int64_t words[] = {
+    ARM_TABLE_HEADER(1, 1),
+    2, INT64_C(0x3ff0000000000000), INT64_C(0x3ff8000000000000),
+    ARM_F64, 0,
+    1, 2,
+    ARM_TABLE, 0,           // ID 0 is the address of demo_scales
+    ARM_LOAD, ARM_F64, 0, 8,
+    ARM_RETURN, 1
+};
+```
+
+The macro selects scalar operations, memory and tables without imports.
+For a custom header use minor 34 or later and include
+`ARM_FEATURE_TABLES` (4294967296) and `ARM_FEATURE_MEMORY` (32).
+Write the positive table count after the definition count and any FFI
+import count. For each table write a positive word count followed by
+that many raw 64-bit words. Continue with the cleanup release index if
+enabled, then the function signatures and bodies.
+
+Append one distinct linker symbol per table to the symbol list after all
+definitions and imports. Choose names unique across linked objects.
+Tables have no signatures and do not change function indices.
+`ARM_TABLE` takes a zero-based table index and returns its base address as
+an I64. Each table starts on an eight-byte boundary and stores words in
+little-endian order on all supported targets.
+
+Use only trusted producers. Never write through a table address or use it
+after unloading its image. The producer must ensure each load stays within
+the table. For a dynamic word index, [check the index](#bounds-checks-113)
+against the word count before multiplying it by eight and adding the base.
 
 ## Local stack storage (1.7)
 
@@ -1917,9 +1961,10 @@ On Linux `x86_64`, `aarch64`, `riscv64` and `riscv64+v`, use
 (unwind tables). The release index counts from zero across all definitions
 and imports. It must name a nonthrowing imported `void release(int64_t)`
 with the typed signature `ARM_VOID, 1, ARM_OWNER`. When combining extensions,
-set minor 22 and include `ARM_FEATURE_CLEANUP` (2097152),
+set minor 22 or later and include `ARM_FEATURE_CLEANUP` (2097152),
 `ARM_FEATURE_HANDLES` and `ARM_FEATURE_FFI`. Insert the release index
-immediately after the import count, before the signatures.
+after the import count and any [word tables](#read-only-word-tables-134),
+before the signatures.
 
 This example takes one owner and calls a host function that may throw.
 On success, the explicit release consumes the owner. On exception a

@@ -8,6 +8,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
 scripts/check-typed-cache.sh
+scripts/check-typed-tables.sh "$@"
 scripts/check-typed-varargs.sh "$@"
 scripts/check-typed-status.sh "$@"
 scripts/check-typed-projection.sh "$@"

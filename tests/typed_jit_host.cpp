@@ -12,6 +12,16 @@ extern "C" _Unwind_Reason_Code __gcc_personality_v0(
 
 using Word = std::int64_t;
 
+static constexpr Word table[] = {
+    ARM_TABLE_HEADER(1, 1), 2, 17, -4294967313LL,
+    ARM_I64, 0, 1, 2, ARM_TABLE, 0, ARM_LOAD, ARM_I64, 0, 8, ARM_RETURN, 1,
+};
+extern "C" Word table_count() { return sizeof(table) / sizeof(Word); }
+extern "C" const Word *table_words() { return table; }
+extern "C" Word table_run(Word address) {
+    return reinterpret_cast<Word (*)()>(address)();
+}
+
 // Outer owns the parent throughout. It lends it to make_child, then
 // transfers the new child unconditionally to the generated inner function.
 static constexpr Word program[] = {

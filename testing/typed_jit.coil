@@ -15,6 +15,9 @@ use typed_guest::emit_guest;
 use text::Searchable;
 
 extern "typed_jit_host" {
+    fn table_count() -> int;
+    fn table_words() -> ptr;
+    fn table_run(int address) -> int;
     fn typed_count() -> int;
     fn typed_words(int mode) -> ptr;
     fn typed_combine() -> int;
@@ -49,6 +52,36 @@ fn main() {
         Native::Lp64d => "riscv64",
     };
     let page = page_size()?;
+    // Table addresses have relocation sites, even without any calls.
+    let lookup = match compile_typed_image(
+        target,
+        "lookup,constants",
+        table_words(),
+        table_count(),
+        7,
+        Some("0\t-1\t1\t1\ttable.coil\n0\t14\t2\t1\ttable.coil\n"),
+        page,
+    ) {
+        Ok(value) => value,
+        Err(message) => {
+            panic message;
+        },
+    };
+    let (_, size, writable) = match lookup.plan.data_range("constants") {
+        Ok(value) => value,
+        Err(_) => {
+            panic "missing table";
+        },
+    };
+    if writable || size != 16 || lookup.rows.len() != 2 || lookup.rows[1].line != 2 {
+        panic "incorrect table layout or debug rows";
+    }
+    let loaded = load_debug_lines(lookup.plan, HashMap::new(), ["lookup"], lookup.rows)?;
+    let result = loaded.with_entry("lookup", fn (int entry) => table_run(entry))?;
+    loaded.close()?;
+    if result != -4294967313 {
+        panic "incorrect JIT table value";
+    }
     let symbols = "outer,inner,view,make_child,inspect,release,combine";
     // Keys are word indices of the original calls, before optimization.
     let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t47\t11\t3\tmanaged.coil\n" +

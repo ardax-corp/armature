@@ -511,7 +511,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    from system stack walking.
 6. **JIT.** The [flat image linker](docs/images.md) resolves local and imported
    symbols on Linux, macOS and Windows x64. It can rebind a layout without
-   recompiling functions.
+   recompiling functions. The [typed interface](docs/handoff.md#read-only-word-tables-134)
+   embeds read-only word tables in objects and images. Cached functions
+   reference symbols so each build can supply fresh table contents.
    The [Linux loader](docs/jit.md) enforces write-then-execute permissions
    and synchronizes instruction caches. Repeated loads exercise separate
    imports and data. Optional libgcc registration enables stack walks

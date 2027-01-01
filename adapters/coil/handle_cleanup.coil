@@ -13,8 +13,8 @@ use armature::ir::call_inputs;
 use armature::ir::call_result;
 use armature::targets::Session;
 use armature::targets::TargetSpec;
-use armature::targets::Emitter;
-use armature::targets::elf_code;
+use armature::targets::ObjectWriter;
+use armature::targets::elf_object;
 use coil::handles::{Handles, OWNER};
 use collections::map::HashMap;
 
@@ -109,9 +109,9 @@ impl CleanupCalls {
 
     /// Only the ELF path needs to create an emitter here. Image callers
     /// already own their emitter and its layout and import bindings.
-    pub fn emitter() -> Result<Emitter, string> {
+    pub fn object_writer() -> Result<ObjectWriter, string> {
         if let Destination::Elf(session) = self.destination {
-            return Ok(elf_code(session));
+            return Ok(elf_object(session));
         }
         raise "image cleanup has no ELF emitter";
     }

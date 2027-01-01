@@ -206,6 +206,8 @@ const PROPAGATE = 268435456;
 
 const LOCAL_PROJECTIONS = 536870912;
 
+const TABLES = 4294967296;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -356,6 +358,7 @@ shared class Input {
     features: int,
     pub at: int,
     names: Vec<string>,
+    literals: Vec<(string, int, int)>,
     signatures: Vec<Prototype>,
     call_kinds: Vec<byte>,
     pub function: string,
@@ -561,8 +564,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~4294967295) != 0 {
+        if (features & ~8589934591) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & TABLES) != 0 && (minor < 34 || (features & 32) == 0) {
+            raise "word tables require typed version 1.34 and ARM_FEATURE_MEMORY";
         }
         if (features & BORROW_RESULTS) != 0 &&
            (minor < 33 || (features & LOCAL_PROJECTIONS) == 0 || (features & BORROW_PAIRS) == 0) {
@@ -703,6 +709,36 @@ impl Input {
         } else {
             0
         };
+        let seen: HashSet<string> = HashSet::new();
+        if (features & TABLES) != 0 {
+            let count = self.count(self.names.len())?;
+            let start = self.names.len() - count;
+            if count == 0 || n > start || imports != start - n {
+                raise "table count does not match symbol list";
+            }
+            for i in start..self.names.len() {
+                let name = self.names[i];
+                if name == "" || seen.contains(name) {
+                    raise "empty or duplicate table name " + name;
+                }
+                if (features & 2097152) != 0 &&
+                   (name == "_Unwind_Resume" || name == "__gcc_personality_v0") {
+                    raise "reserved handle cleanup symbol " + name;
+                }
+                let _ = seen.insert(name);
+                let words = self.count(0x7fffffff / 8)?;
+                if words == 0 {
+                    raise "empty word table " + name;
+                }
+                // Borrow the input until the writer is available. Keep data
+                // symbols outside the function signature and call index space.
+                self.literals.push((name, self.at, words));
+                self.at += words;
+            }
+            for i in 0..count {
+                let _ = self.names.pop();
+            }
+        }
         if n == 0 || n > self.names.len() || imports != self.names.len() - n {
             raise "function count does not match symbol list";
         }
@@ -711,7 +747,6 @@ impl Input {
         } else {
             -1
         };
-        let seen: HashSet<string> = HashSet::new();
         for name in self.names {
             if name == "" || seen.contains(name) {
                 raise "empty or duplicate function name " + name;
@@ -1100,6 +1135,21 @@ impl Input {
 
     fn instruction(Vec<Width> widths, int node, int definition) -> Result<Node, string> {
         let op = self.word()?;
+        if op == 115 {
+            if (self.features & TABLES) == 0 {
+                raise "table address requires ARM_FEATURE_TABLES";
+            }
+            let key = self.at - 1;
+            let index = self.word()?;
+            if index < 0 || index >= self.literals.len() {
+                raise "invalid table index " + index.show();
+            }
+            let (name, _, _) = self.literals[index];
+            if let Some(trace) = self.trace {
+                return Ok(Node::Address(trace.address_key(name, key)));
+            }
+            return Ok(Node::Address(name));
+        }
         if op == 113 {
             if (self.features & 524288) == 0 {
                 raise "byte move requires ARM_FEATURE_MOVE";
@@ -1729,6 +1779,21 @@ impl Input {
         return Ok(());
     }
 
+    fn install_tables(fn(string, Vec<byte>, int, bool) -> Result<int, Error> define) {
+        for (name, start, words) in self.literals {
+            let bytes: Vec<byte> = Vec::with_capacity(words * 8);
+            for i in start..(start + words) {
+                let bits = self.data.at(i).read();
+                for j in 0..8 {
+                    bytes.push(((bits >> (8 * j)) & 255) as byte);
+                }
+            }
+            if let Err(error) = define(name, bytes, 8, false) {
+                raise "cannot define table " + name + ": " + error.show();
+            }
+        }
+    }
+
     pub fn emit(
         TargetSpec spec,
         bool optimize,
@@ -1742,6 +1807,20 @@ impl Input {
     ) -> Result<Output, string> {
         let definitions = self.header(spec, memory, tables, image)?;
         self.definitions = definitions;
+        if self.literals.len() > 0 {
+            if destination == Destination::Text ||
+               destination == Destination::Group ||
+               destination == Destination::Leaves {
+                raise "word tables require object or image output";
+            }
+            if let Some(session) = image {
+                self.install_tables(
+                    fn (string name, Vec<byte> bytes, int align, bool writable) use (session) => session
+                        .writer
+                        .data(name, bytes, align, writable),
+                )?;
+            }
+        }
         // A plan only records referenced imports. Closed input also forbids
         // unused declarations, even if all their calls were optimized away.
         if destination == Destination::Group {
@@ -1846,6 +1925,7 @@ impl Input {
                     .define_compiled(name, body)
             } else {
                 let writer = spec.open_compiled(tables)?;
+                self.install_tables(writer.object.data)?;
                 object = Some(writer.object.code);
                 writer.define_compiled
             };
@@ -1863,12 +1943,12 @@ impl Input {
             extra = out.extra;
         } else {
             if image.is_none() {
-                object = Some(
-                    match self.cleanups {
-                        Some(c) => c.emitter()?,
-                        None => spec.open(tables)?,
-                    },
-                );
+                let writer = match self.cleanups {
+                    Some(c) => c.object_writer()?,
+                    None => spec.open_object(tables)?,
+                };
+                self.install_tables(writer.data)?;
+                object = Some(writer.code);
             }
             for i in 0..definitions {
                 let graph = self.read_graph(i, spec, optimize, locations.is_some())?;
@@ -2167,6 +2247,7 @@ fn compile_output(
         0,
         0,
         symbols.split(","),
+        Vec::new(),
         Vec::new(),
         Vec::new(),
         "",

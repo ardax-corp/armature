@@ -226,6 +226,14 @@ enum arm_shape {
                        ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS | \
                        ARM_FEATURE_BORROW_RESULTS), 0, (defs), (imports)
 
+/* v1.34: object and image output with ARM_ALLOW_MEMORY. Append a positive
+ * word count and that many raw words per table, then the signatures.
+ * List table symbols after functions. This header has no imports. */
+#define ARM_FEATURE_TABLES 4294967296LL
+#define ARM_TABLE_HEADER(defs, tables) \
+    0x41524d54, 1, 34, (ARM_FEATURE_SCALARS | ARM_FEATURE_MEMORY | ARM_FEATURE_TABLES), \
+    0, (defs), (tables)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };
@@ -313,6 +321,7 @@ enum arm_instruction {
     ARM_MAP = 111, /* shape, input count, vector IDs, step count, steps, output */
     ARM_REINTERPRET = 112, /* destination type, source ID */
     ARM_PROPAGATE = 114, /* I64 low and reason IDs in an I64 pair function. */
+    ARM_TABLE = 115, /* zero-based table index. Returns a read-only I64 address. */
     ARM_MOVE = 113, /* I64 dst, src, signed count IDs. Returns I64 zero. */
     ARM_VECTOR = 102, /* shape, buffer count, dst, sources..., step count, steps..., output */
     ARM_SLOT = 98, /* byte count, alignment (8 or 16). Returns an I64 address. */
