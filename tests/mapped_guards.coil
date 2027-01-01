@@ -2,7 +2,12 @@ use armature::graph::Block;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::mapped::{checked, sign_input};
+use armature::ir::FloatCmp;
+use coil::mapped::accumulate;
+use coil::mapped::checked;
+use coil::mapped::sign_input;
+use coil::reduction::TAKE_FLOAT;
+use coil::reduction::TAKE_INT;
 use tests::assert;
 
 fn append_check(Block b, int prior, Binary op, int x, int y) -> int {
@@ -49,6 +54,39 @@ test("a shift, division or product guard stays a boolean in either order") {
                         other
                     },
                 );
+            } else {
+                assert!(false);
+            }
+        }
+    }
+}
+
+test("computed extrema compare the candidate first and retain the term guard") {
+    let integers = [Binary::LtS, Binary::LeS, Binary::GtS, Binary::GeS];
+    let floats = [FloatCmp::Lt, FloatCmp::Le, FloatCmp::Gt, FloatCmp::Ge];
+    for i in 0..4 {
+        for base in [TAKE_INT, TAKE_FLOAT] {
+            let w = if base == TAKE_INT {
+                Width::I64
+            } else {
+                Width::F64
+            };
+            let b = Block::new([w, w, Width::I32]);
+            let (best, failed) = accumulate(b, base + i, w, 0, 1, 2);
+            assert!(failed == 2);
+            if let Node::Select(test_id, yes, no) = b.nodes[best - 3] {
+                assert!(yes == 1 && no == 0);
+                match b.nodes[test_id - 3] {
+                    Node::Apply(op, x, y) => {
+                        assert!(base == TAKE_INT && op == integers[i] && x == 1 && y == 0);
+                    },
+                    Node::CompareFloat(op, x, y) => {
+                        assert!(base == TAKE_FLOAT && op == floats[i] && x == 1 && y == 0);
+                    },
+                    default => {
+                        assert!(false);
+                    },
+                }
             } else {
                 assert!(false);
             }

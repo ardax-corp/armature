@@ -291,10 +291,12 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    scalar execution and precise resumption after overflow.
    [F64 and float32 sums and products](docs/coil.md#reduce-a-floating-point-vector)
    round at each step. [Expression reductions](docs/coil.md#reduce-an-expression-over-a-vector)
-   combine up to two loads with the logical index and invariant operands,
+   combine up to two distinct loads with the logical index and invariant operands,
    including the two matrix loops in Coil's spectral norm benchmark.
    [Mixed dot products](docs/coil.md#mix-integer-and-floating-point-inputs)
    select integer and floating-point storage independently.
+   [Conditional stores](docs/coil.md#choose-what-to-store) can preserve
+   the prior output or select a fallback for each element.
    [Mixed numeric stores](docs/coil.md#write-mixed-numeric-results)
    allow the output and running sum to use different types and retry
    the first uncommitted iteration when packed storage loses precision.
@@ -303,7 +305,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    When all offsets share a literal zero, the adapter emits a single
    start check and keeps the length checks for each vector and view.
    [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
-   preserve comparison order, signed-zero ties and unordered inputs.
+   preserve comparison order, signed-zero ties and unordered inputs
+   for plain loads and [computed candidates](docs/coil.md#compare-computed-candidates).
    Ordered folds read directly from validated word
    or packed single-precision views. Bitwise reductions use packed
    kernels where available. Extend SIMD lowering while preserving

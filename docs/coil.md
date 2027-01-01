@@ -6353,7 +6353,7 @@ Explicit row owners and stores remain unsupported.
 
 ### Reduce an expression over a vector
 
-A sum, product or integer bitwise fold may compute a term from the current element, the
+A sum, product, minimum, maximum or integer bitwise fold may compute a term from the current element, the
 logical index and values that stay constant during the loop. The
 [mapped reduction example](../adapters/fixtures/mapped.coil) includes
 `acc += xs[i] * (i + scale)`. The adapter reads the expression from
@@ -6383,8 +6383,8 @@ the expression remains absolute even when the start is nonzero.
 | `triangular(ctx, xs, bias)` | 0 | Add `xs[i] * float(k * (k + 1) / 2)` with `k = i + bias` |
 | `scaled_halves(ctx, xs)` | 0 | Add `(xs[i] / 2) * 3` with signed division |
 
-A term can use one or two vector loads, addition, subtraction,
-multiplication, division, signed I64 to F64 conversion, comparisons and
+A term can use one or two distinct vector loads, addition, subtraction,
+multiplication, division, signed I64 to F64 conversion, comparisons, conditional selection and
 integer bitwise operations. The two inputs can have different element
 types when the expression converts them explicitly. Each vector must
 have a consistent type across reads, including at different offsets.
@@ -6398,7 +6398,7 @@ range to Coil's scalar continuation. If an integer operation would trap,
 only earlier elements contribute to the accumulator. The scalar continuation
 resumes at the failing index and reports the original operation's source
 location. Repeated reads of the same handle at the same offset share a
-view. Each term supports up to two loads. For loops that also write
+view. Each term supports up to two distinct handle and offset pairs. For loops that also write
 elements, see [store loops](#write-elements-during-a-vector-loop).
 
 In floating reductions like `triangular`, the adapter can prove that
@@ -6520,6 +6520,38 @@ element 2, the output includes element 2. If the multiplication for
 element 2 overflows, its store never happens. The
 [C example](../tests/store_loops.c) checks both outcomes and shows how to
 call the functions when an input and the output are the same vector.
+
+#### Choose what to store
+
+The [conditional store example](../adapters/fixtures/select_stores.coil)
+walks from `start` to `a.len()` and returns the final index, or `start`
+for an empty range. Pass the output handle first, after the runtime context.
+
+| Function | When the test passes | Otherwise |
+| --- | --- | --- |
+| `select_int(ctx, out, a, start, threshold, fallback)` | Copy `a[i]` if it exceeds the threshold | Write the fallback |
+| `select_float(ctx, out, a, start, threshold, fallback)` | Copy `a[i]` if it equals or exceeds the threshold | Write the fallback, including for unordered comparisons |
+| `select_keep(ctx, out, a, start, threshold)` | Copy `a[i]` if it exceeds the threshold | Keep the old output |
+
+Pass doubles for the floating threshold and fallback. Selecting a
+floating input preserves the sign of zero. A format 35 selection treats
+any nonzero integer mask as true. If evaluating either arm fails a check,
+the scalar loop retries the conditional before the lane is written.
+
+For `select_keep`, the runtime must keep the read views of `a` and
+`out` valid while the writable view of `out` is active. A direct loop
+can write the old value back on a false test. If the output is short,
+the scalar loop checks bounds only when the condition calls for a write.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/select_stores.coil -o target/select_stores.ccoil
+scripts/archive-object.sh target/select_stores.ccoil \
+    select_int,select_float,select_keep x86_64 target/select_stores.o \
+    --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-select-stores \
+    tests/select_stores.c target/select_stores.o
+```
 
 #### Write mixed numeric results
 
@@ -6914,6 +6946,35 @@ seed at the selected precision. With a seed of `+0.0` and one element
 `-0.0`. Comparisons against NaN are false. A NaN element leaves the
 accumulator unchanged, and a NaN seed stays NaN. The indexed and
 read-only view paths use the same comparisons.
+
+#### Compare computed candidates
+
+The [computed extrema example](../adapters/fixtures/mapped_extrema.coil)
+returns the best value from `start` onward, or `seed` for an empty range.
+Each iteration computes its candidate before comparing it to the current
+best. No temporary vector is needed.
+
+| Function | Candidate | Replace the current best when |
+| --- | --- | --- |
+| `min_shifted(ctx, xs, start, seed, bias)` | Checked integer `xs[i] + bias` | Strictly smaller |
+| `max_scaled(ctx, xs, start, seed, factor)` | Double `xs[i] * factor` | Greater or equal |
+| `min_product(ctx, a, b, start, seed)` | Integer `a[i]` converted to double and multiplied by double `b[i]` | Strictly smaller |
+
+The product loop uses the length of `a`. A short second input or
+overflowing addition resumes scalar execution so the original source
+location is available even after an earlier candidate won. For
+`max_scaled`, equal zeros take the sign of the latest candidate.
+An unordered comparison keeps the current best, including a NaN seed.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/mapped_extrema.coil -o target/mapped_extrema.ccoil
+scripts/archive-object.sh target/mapped_extrema.ccoil \
+    min_shifted,max_scaled,min_product x86_64 target/mapped_extrema.o \
+    --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-mapped-extrema \
+    tests/mapped_extrema.c target/mapped_extrema.o
+```
 
 ### Write a scalar vector element
 

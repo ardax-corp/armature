@@ -1,0 +1,51 @@
+use io::sync::println;
+
+#[inline(never)]
+fn min_shifted(Vec<int> xs, int start, int seed, int bias) -> int {
+    let best = seed;
+    let i = start;
+    while i < xs.len() {
+        let x = xs[i] + bias;
+        if x < best {
+            best = x;
+        }
+        i += 1;
+    }
+    return best;
+}
+
+#[inline(never)]
+fn max_scaled(Vec<float> xs, int start, float seed, float factor) -> float {
+    let best = seed;
+    let i = start;
+    while i < xs.len() {
+        let x = xs[i] * factor;
+        if x >= best {
+            best = x;
+        }
+        i += 1;
+    }
+    return best;
+}
+
+#[inline(never)]
+fn min_product(Vec<int> a, Vec<float> b, int start, float seed) -> float {
+    let best = seed;
+    let i = start;
+    while i < a.len() {
+        let x = (a[i] as float) * b[i];
+        if x < best {
+            best = x;
+        }
+        i += 1;
+    }
+    return best;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3, 4];
+    let ys: Vec<float> = [1.0, 2.5, 3.5, 4.0];
+    println(min_shifted(xs, 1, 7, -2).show())?;
+    println(max_scaled(ys, 1, 0.0, 2.0).show())?;
+    println(min_product(xs, ys, 1, 9.0).show())?;
+}

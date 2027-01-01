@@ -25,6 +25,8 @@ use coil::store_views::store_setup_at;
 use coil::store_views::uniform_sources;
 use coil::reduction::round_single;
 use coil::reduction::ROUND_ACC;
+use coil::reduction::TAKE_INT;
+use coil::reduction::take_lane;
 
 fn with_inputs(Vec<int> prefix, int start, int count) -> Vec<int> {
     for i in 0..count {
@@ -126,6 +128,10 @@ fn evaluate(Block body, Vec<int> ids, Vec<Node> term, bool bounded) -> (Vec<int>
 }
 
 fn accumulate(Block body, int fold, Width acc, int prior, int value, int failed) -> (int, int) {
+    if fold >= TAKE_INT {
+        let take = take_lane(body, fold, value, prior);
+        return (body.push(Node::Select(take, value, prior)), failed);
+    }
     let updated = if acc == Width::I64 {
         let op = match fold {
             0 => Binary::Add,

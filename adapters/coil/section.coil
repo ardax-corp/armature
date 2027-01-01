@@ -2947,15 +2947,26 @@ impl Reader {
         } else if tag == 1 && lane == 1 {
             plan.ids[0] = 0;
             return Ok(0);
-        } else if tag == 2 && plan.load.len() < 4 {
-            // A conversion can give the two loads different types. The
-            // same source cannot change type, even at a different offset.
+        } else if tag == 2 {
+            // Conditional arms can repeat either input, including when
+            // the mask has already read both. Count distinct views only.
             let array = self.word()?;
-            if plan.load.len() > 0 && array == plan.load[0] && source_width(plan, 0) != width {
-                raise "conflicting MIR reduction element types";
-            }
-            add_source(plan, array, self.value(Width::I64)?, width);
+            let offset = self.value(Width::I64)?;
             self.expect(lane)?;
+            for i in 0..(plan.load.len() / 2) {
+                if array == plan.load[2 * i] {
+                    if source_width(plan, i) != width {
+                        raise "conflicting MIR reduction element types";
+                    }
+                    if offset == plan.load[2 * i + 1] {
+                        return Ok(i + 1);
+                    }
+                }
+            }
+            if plan.load.len() == 4 {
+                raise "unsupported MIR reduction term";
+            }
+            add_source(plan, array, offset, width);
             return Ok(plan.load.len() / 2);
         } else if tag == 3 {
             let kind = self.octet()?;
@@ -2994,6 +3005,20 @@ impl Reader {
                 let ops = [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div];
                 plan.nodes.push(Node::Float(ops[kind - 10], left, right));
             }
+            plan.ids.push(-plan.nodes.len());
+        } else if tag == 5 {
+            // Format 35 Select has an integer mask and two values of
+            // the result lane type. Both arms are pure. Any failed
+            // check resumes the original conditional before committing.
+            let mask = self.lane_term(plan, self.octet()?, 1, depth + 1)?;
+            plan.nodes.push(Node::Const(Width::I64, 0));
+            plan.ids.push(-plan.nodes.len());
+            plan.nodes.push(Node::Apply(Binary::Ne, mask, plan.ids.len() - 1));
+            plan.ids.push(-plan.nodes.len());
+            let test = plan.ids.len() - 1;
+            let yes = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+            let no = self.lane_term(plan, self.octet()?, lane, depth + 1)?;
+            plan.nodes.push(Node::Select(test, yes, no));
             plan.ids.push(-plan.nodes.len());
         } else if tag == 6 {
             // Format 35 Fma has two rounding points. Integer multiply
@@ -3265,10 +3290,20 @@ impl Reader {
                      self.at + 1 < self.data.len() &&
                      self.data[self.at] as int == 81 &&
                      self.data[self.at + 1] as int == 2;
-        let expression = term == 3 || term == 6 || (term == 4 && !simple);
+        let expression = term == 3 || term == 5 || term == 6 || (term == 4 && !simple);
+        let extrema = fold >= 8 && fold <= 11;
         if expression &&
-           ((!floating && fold <= 4) || (floating && (fold <= 1 || fold == 5 || fold == 6))) {
-            if fold >= 5 {
+           (extrema ||
+            (!floating && fold <= 4) ||
+            (floating && (fold <= 1 || fold == 5 || fold == 6))) {
+            if extrema {
+                let base = if floating {
+                    TAKE_FLOAT
+                } else {
+                    TAKE_INT
+                };
+                fold = base + fold - 8;
+            } else if fold >= 5 {
                 fold = fold - 5 + ROUND_ACC;
             }
             let plan = lane_plan(entry);
@@ -3352,43 +3387,38 @@ impl Reader {
                 // Format 35 evaluates all reads before the store. A
                 // distinct reduction term can reuse either input, or
                 // contribute another input from a different vector or offset.
-                let supported = if floating {
-                    operation <= 1 || operation == 5 || operation == 6 || pending.is_some()
+                let reduction = if let Some(plan) = pending {
+                    plan
                 } else {
-                    operation <= 4
-                };
-                if supported {
-                    let reduction = if let Some(plan) = pending {
-                        plan
-                    } else {
-                        let plain = lane_plan(entry);
-                        add_source(plain, array, offset, acc);
-                        if simple {
-                            plain.nodes.push(Node::Convert(Conversion::Demote, 1));
-                            plain.nodes.push(Node::Convert(Conversion::Promote, 2));
-                        }
-                        if floating && operation >= 5 {
-                            operation = operation - 5 + ROUND_ACC;
-                        }
-                        plain
-                    };
-                    if let Some(joined) = combine_store(output, reduction) {
-                        let stop = self.value(w)?;
-                        self.emit_store(
-                            block,
-                            handler,
-                            expansions,
-                            joined,
-                            start,
-                            limit,
-                            stop,
-                            dst,
-                            init,
-                            operation,
-                            acc,
-                        );
-                        return Ok(FOLD_COUNT);
+                    let plain = lane_plan(entry);
+                    add_source(plain, array, offset, acc);
+                    if simple {
+                        plain.nodes.push(Node::Convert(Conversion::Demote, 1));
+                        plain.nodes.push(Node::Convert(Conversion::Promote, 2));
                     }
+                    if extrema {
+                        operation = fold;
+                    } else if floating && operation >= 5 {
+                        operation = operation - 5 + ROUND_ACC;
+                    }
+                    plain
+                };
+                if let Some(joined) = combine_store(output, reduction) {
+                    let stop = self.value(w)?;
+                    self.emit_store(
+                        block,
+                        handler,
+                        expansions,
+                        joined,
+                        start,
+                        limit,
+                        stop,
+                        dst,
+                        init,
+                        operation,
+                        acc,
+                    );
+                    return Ok(FOLD_COUNT);
                 }
             }
             // A stopped loop can decline the entire range. Preserve the

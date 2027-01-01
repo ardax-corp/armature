@@ -1,0 +1,52 @@
+use io::sync::println;
+
+#[inline(never)]
+fn select_int(Vec<int> out, Vec<int> a, int start, int threshold, int fallback) -> int {
+    let i = start;
+    while i < a.len() {
+        let x = a[i];
+        if x > threshold {
+            out[i] = x;
+        } else {
+            out[i] = fallback;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+#[inline(never)]
+fn select_float(Vec<float> out, Vec<float> a, int start, float threshold, float fallback) -> int {
+    let i = start;
+    while i < a.len() {
+        let x = a[i];
+        if x >= threshold {
+            out[i] = x;
+        } else {
+            out[i] = fallback;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+#[inline(never)]
+fn select_keep(Vec<int> out, Vec<int> a, int start, int threshold) -> int {
+    let i = start;
+    while i < a.len() {
+        let x = a[i];
+        if x > threshold {
+            out[i] = x;
+        }
+        i += 1;
+    }
+    return i;
+}
+
+fn main() {
+    let a: Vec<int> = [1, 2, 3, 4];
+    let b: Vec<float> = [1.0, 2.0, 3.0, 4.0];
+    println(select_int(a, a, 1, 2, 10).show())?;
+    println(select_float(b, b, 1, 2.0, -1.0).show())?;
+    println(select_keep(a, a, 1, 2).show())?;
+}

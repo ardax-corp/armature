@@ -2174,13 +2174,39 @@ def check_mapped_fixture(fixture, expected):
             undefined = subprocess.check_output(["nm", "-u", obj])
             assert b"!mapped" not in undefined
             assert b"coil_native_view" in undefined
-            if fixture in ("store_loops", "store_ranges", "mixed_stores", "four_inputs"):
+            if fixture in ("store_loops", "store_ranges", "mixed_stores", "four_inputs", "select_stores"):
                 assert b"coil_native_store_index" in undefined
 
     return header, bodies, options
 
 
 def mapped_reductions():
+    header, bodies, options = check_mapped_fixture("select_stores", [
+        b"a[i]", b"out[i] = x", b"out[i] = fallback", b"i += 1"] * 2 + [
+        b"a[i]", b"out[i] = x", b"i += 1"])
+    # The mask and true arm share an input. Check both load tags even
+    # when the repeated descriptor can reuse the first view.
+    load = struct.pack("<BIIB", 2, 1, 38, 1)
+    threshold = struct.pack("<BIB", 0, 3, 1)
+    fallback = struct.pack("<BIB", 0, 4, 1)
+    term = bytes([5, 3, 66]) + load + threshold + load + fallback
+    body = bodies["select_int"]
+    assert body.count(term) == 1
+    for index in (2 + len(load), 2 + 2 * len(load) + len(threshold), len(term) - 1):
+        bad = bytearray(term)
+        bad[index] = 3
+        reject(header + struct.pack("<I", 1) + body.replace(term, bad),
+               "unexpected MIR tag", "select_int", *options)
+    header, bodies, options = check_mapped_fixture("mapped_extrema", [
+        b"xs[i]", b"xs[i] + bias", b"i += 1", b"xs[i]", b"i += 1",
+        b"a[i]", b"b[i]", b"i += 1"])
+    marker = bytes([3, 11, 3, 12, 2])
+    body = bodies["max_scaled"]
+    assert body.count(marker) == 1
+    for fold in (7, 12):
+        bad = body.replace(marker, bytes([3, fold]) + marker[2:])
+        reject(header + struct.pack("<I", 1) + bad,
+               "unsupported MIR reduction", "max_scaled", *options)
     check_mapped_fixture("lane_ops", [
         b"xs[i]", b"i += 1", b"xs[i]", b"-xs[i]", b"acc += -xs[i]", b"i += 1",
         b"xs[i]", b"i += 1", b"xs[i]", b"acc += xs[i] as int", b"i += 1", b"xs[i]", b"i += 1"])
@@ -2288,7 +2314,9 @@ def mapped_reductions():
     for replacement, diagnostic in [
         (bytes([3, 12]) + term[2:], "unsupported MIR reduction operation"),
         (term.replace(load, scale), "invalid MIR reduction inputs"),
-        (term.replace(scale, bytes([3, 0]) + load + load), "unsupported MIR reduction term"),
+        # Three distinct offsets exceed the two-view budget of one expression.
+        (term.replace(scale, bytes([3, 0]) + struct.pack("<BIIB", 2, 0, 1, 1)
+                      + struct.pack("<BIIB", 2, 0, 2, 1)), "unsupported MIR reduction term"),
         (term.replace(scale, struct.pack("<BIIB", 2, 1, 25, 1)), "expected borrowed MIR reduction input"),
         (term.replace(load, struct.pack("<BIIB", 2, 1, 25, 1)), "expected borrowed MIR reduction input"),
         (bytes([3, 0]) * 65 + term + scale * 65, "MIR reduction expression too deep"),
@@ -2368,7 +2396,7 @@ def reductions():
     for offset, value, error in [
         (19, 2, "unexpected MIR tag"),
         (20, 5, "unsupported MIR reduction"),
-        (21, 5, "unsupported MIR reduction"),
+        (21, 7, "unsupported MIR reduction"),
         (22, 1, "expected borrowed MIR reduction input"),
         (30, 2, "unexpected MIR tag"),
         (31, 1, "expected borrowed MIR store destination"),
