@@ -676,7 +676,7 @@ you combine the following fields in one call to
 | --- | --- |
 | `metadata` | `Some(CompilationUnit)` to identify the primary source, otherwise the first row selects it |
 | `subprograms` | Source names and visibility for physical functions |
-| `types` | Shared [pointer and record layouts](#inspect-pointers-and-records) |
+| `types` | Shared [pointer and record layouts](#inspect-pointers-and-records) and [tagged variants](#inspect-tagged-variants) |
 | `parameters` | Groups of [function arguments](#show-function-arguments-in-gdb) |
 | `scopes` | Lexical blocks containing locals |
 | `sites` | [Inline calls](#inspect-inline-calls) |
@@ -730,7 +730,7 @@ under `info args` and only `scale` under `info locals`.
 Use `DebugInfo::new(rows)` and supply `info.types` when arguments or
 locals refer to objects. Import `Type`, `Field`, `Scalar`, `Variable` and
 `Location` from `armature::dwarf`. The [linked list example](../examples/debug_types.coil)
-uses two entries shared by an argument and a local.
+uses its first two entries for an argument and a local.
 
 | Index | Entry | Meaning |
 | --- | --- | --- |
@@ -764,6 +764,39 @@ Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
 scalars only. Run `scripts/check-debug-types.sh --cross` to verify five
 object targets with LLVM and inspect `head->next->value` and
 `snapshot.next->value` in GDB on x86-64 Linux.
+
+## Inspect tagged variants
+
+For a value whose active fields depend on a stored tag, add
+`Type::Tagged(name, size, tag, cases)` to `info.types`. The tag is a
+`Field`. Each `new Variant(value, fields)` from `armature::dwarf` lists
+the fields visible when the tag equals that value. Use an empty field
+list for a case without a payload.
+
+In the [debugger example](../examples/debug_types.coil), `Choice` occupies
+16 bytes. Its tag is `new Field("tag", Scalar::U32, 0)`. Both cases use
+the same eight bytes after four bytes of padding.
+
+| Tag | Case | GDB displays |
+| --- | --- | --- |
+| 1 | `new Variant(1, [new Field("debit", Scalar::I64, 8)])` | `debit = -11` |
+| 2 | `new Variant(2, [new Field("credit", Scalar::U64, 8)])` | `credit = 31` |
+
+Measure every offset from the start of the whole object, including
+when the tag follows the payload. Within one case, list fields in byte
+order. They must fit inside the object and avoid one another and the tag.
+Cases can reuse names and storage across alternatives. Reserve the tag's
+name in every case.
+
+Use a `Bool`, `I32`, `U32`, `I64` or `U64` tag. Supply at least one
+case and a distinct, representable value for each. Boolean values are
+0 and 1. For `U64`, pass the bit pattern as a Coil `int`, so `-1`
+represents the largest unsigned value. Only explicit tag values are
+supported. There is no default case or inferred tag in a pointer.
+
+Give the object a memory location or describe a pointer to it using
+`Type::Pointer`. Run `scripts/check-debug-types.sh --cross` to check how
+GDB selects the active field on two consecutive calls to `identity`.
 
 ## Inspect allocated values
 

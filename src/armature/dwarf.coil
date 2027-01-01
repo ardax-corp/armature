@@ -1,7 +1,7 @@
 // DWARF 4 for little-endian ELF64 and Mach-O. Input offsets are final machine-code
 // positions, independent of the source language or optimization passes.
 use armature::Code;
-pub use armature::dwarf_layout::{Field, Scalar, Type};
+pub use armature::dwarf_layout::{Field, Scalar, Type, Variant};
 use armature::dwarf_layout::validate as validate_layout;
 use armature::object::Definition;
 use armature::object::symbol_bytes;
@@ -482,16 +482,115 @@ fn check_type(Vec<Type> types, Variable variable) -> Result<int, string> {
         if id < 0 || id >= types.len() {
             raise "unknown DWARF variable type";
         }
-        if let Type::Record(_, _, _) = types[id] {
+        if let Type::Pointer(_) = types[id] {
+            return Ok(type_index(variable.kind));
+        } else {
             match variable.location {
                 Location::Relative(_, _) => {},
                 default => {
-                    raise "DWARF record requires a memory location";
+                    raise "DWARF aggregate requires a memory location";
                 },
             }
         }
     }
     return Ok(type_index(variable.kind));
+}
+
+// The upper half of the u64 range is represented by negative Coil ints.
+// Strip the sign extension after the first group of seven bits.
+fn unsigned_tag(Code info, int value) {
+    if value < 0 {
+        info.emit(value | 128);
+        value = (value >> 7) & 0x01ffffffffffffff;
+    }
+    uleb(info, value);
+}
+
+class TypeRefs {
+    offsets: Vec<int>,
+    pending: Vec<(int, int)>,
+}
+
+impl TypeRefs {
+    fn reference(Code info, Scalar kind, int current) {
+        let index = type_index(kind);
+        if index > current {
+            self.pending.push((info.offset(), index));
+        }
+        info.word(self.offsets[index]);
+    }
+
+    fn member(Code info, Field field, int current) {
+        info.emit(19);
+        text(info, field.name);
+        self.reference(info, field.kind, current);
+        uleb(info, field.offset);
+    }
+
+    fn variants(Code info, Field tag, Vec<Variant> cases, int current) {
+        // DW_AT_discr names the member DIE directly after this ref4.
+        info.emit(20);
+        info.word(info.offset() + 4);
+        self.member(info, tag, current);
+        let signed = tag.kind == Scalar::I32 || tag.kind == Scalar::I64;
+        for item in cases {
+            let code = if signed {
+                21
+            } else {
+                22
+            };
+            if item.fields.len() == 0 {
+                code += 2;
+            }
+            info.emit(code);
+            if signed {
+                sleb(info, item.value);
+            } else {
+                unsigned_tag(info, item.value);
+            }
+            for field in item.fields {
+                self.member(info, field, current);
+            }
+            if item.fields.len() > 0 {
+                info.emit(0);
+            }
+        }
+        info.emit(0);
+    }
+
+    pub fn write(Code info, Vec<Type> types) -> Vec<int> {
+        for i in 0..types.len() {
+            let current = 7 + i;
+            self.offsets[current] = info.offset();
+            match types[i] {
+                Type::Pointer(kind) => {
+                    info.emit(17);
+                    self.reference(info, kind, current);
+                    info.emit(8);
+                },
+                Type::Record(name, size, fields) => {
+                    info.emit(18);
+                    text(info, name);
+                    uleb(info, size);
+                    for field in fields {
+                        self.member(info, field, current);
+                    }
+                    info.emit(0);
+                },
+                Type::Tagged(name, size, tag, cases) => {
+                    info.emit(18);
+                    text(info, name);
+                    uleb(info, size);
+                    self.variants(info, tag, cases, current);
+                    info.emit(0);
+                },
+            }
+        }
+        for (site, index) in self.pending {
+            info.replace_word(site, self.offsets[index]);
+        }
+        return self.offsets;
+    }
 }
 
 // DW_FORM_ref4 is relative to the compilation unit including its length.
@@ -524,6 +623,14 @@ fn local_types(
             Type::Pointer(kind) => {
                 refs[type_index(kind)] = 1;
             },
+            Type::Tagged(_, _, tag, cases) => {
+                refs[type_index(tag.kind)] = 1;
+                for item in cases {
+                    for field in item.fields {
+                        refs[type_index(field.kind)] = 1;
+                    }
+                }
+            },
             Type::Record(_, _, fields) => {
                 for field in fields {
                     refs[type_index(field.kind)] = 1;
@@ -543,41 +650,11 @@ fn local_types(
             info.emit(sizes[i]);
         }
     }
-    let pending: Vec<(int, int)> = Vec::new();
-    for i in 0..types.len() {
-        refs[7 + i] = info.offset();
-        match types[i] {
-            Type::Pointer(kind) => {
-                info.emit(17);
-                let index = type_index(kind);
-                if index > 7 + i {
-                    pending.push((info.offset(), index));
-                }
-                info.word(refs[index]);
-                info.emit(8);
-            },
-            Type::Record(name, size, fields) => {
-                info.emit(18);
-                text(info, name);
-                uleb(info, size);
-                for field in fields {
-                    info.emit(19);
-                    text(info, field.name);
-                    let index = type_index(field.kind);
-                    if index > 7 + i {
-                        pending.push((info.offset(), index));
-                    }
-                    info.word(refs[index]);
-                    uleb(info, field.offset);
-                }
-                info.emit(0);
-            },
-        }
+    if types.len() == 0 {
+        return Ok(refs);
     }
-    for (site, index) in pending {
-        info.replace_word(site, refs[index]);
-    }
-    return Ok(refs);
+    let writer = new TypeRefs(refs, Vec::new());
+    return Ok(writer.write(info, types));
 }
 
 fn register_size(int reg) -> Result<int, string> {
@@ -1038,6 +1115,24 @@ fn write_info(
             for b in entry {
                 abbrev.push(b);
             }
+        }
+    }
+    for item in debug.types {
+        if let Type::Tagged(_, _, _, _) = item {
+            let _ = abbrev.pop();
+            // DW_TAG_variant_part with DW_AT_discr, then DW_TAG_variant
+            // with signed or unsigned DW_AT_discr_value and optional children.
+            let part: Vec<byte> = [20, 0x33, 1, 0x15, 0x13, 0, 0];
+            let signed: Vec<byte> = [21, 0x19, 1, 0x16, 0x0d, 0, 0];
+            let unsigned: Vec<byte> = [22, 0x19, 1, 0x16, 0x0f, 0, 0];
+            let empty_signed: Vec<byte> = [23, 0x19, 0, 0x16, 0x0d, 0, 0];
+            let empty_unsigned: Vec<byte> = [24, 0x19, 0, 0x16, 0x0f, 0, 0, 0];
+            for entry in [part, signed, unsigned, empty_signed, empty_unsigned] {
+                for b in entry {
+                    abbrev.push(b);
+                }
+            }
+            break;
         }
     }
     let info = Code::reserve(64);

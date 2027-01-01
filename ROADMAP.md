@@ -419,7 +419,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    with stable locations from lexical locals.
    [Pointer and record types](docs/modules.md#inspect-pointers-and-records)
    describe recursive objects in ELF, Mach-O and Linux JIT images.
-   Add tagged variant layouts and extend argument tracking
+   [Tagged variants](docs/modules.md#inspect-tagged-variants) select the
+   active fields using an explicit discriminant. Extend argument tracking
    to changing locations and inline frames. The [scalar pipeline](docs/pipeline.md#preserve-source-positions-through-optimization)
    preserves source positions through graph rewrites and loop scheduling
    before inlining. The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)

@@ -300,6 +300,9 @@ To combine named data and source metadata, call
 Construct `info` with `armature::dwarf::DebugInfo::new(rows)`. Set
 `info.metadata = Some(unit)` for an explicit compilation unit and fill
 `info.parameters`, `info.scopes` and `info.sites` as needed.
+Use `info.types` for [pointers, records](modules.md#inspect-pointers-and-records)
+and [tagged variants](modules.md#inspect-tagged-variants). Type indices
+are local to this descriptor and stay the same when the image moves.
 
 For each physical function with a separate source name or private
 visibility, append a `Subprogram` from `armature::dwarf` to

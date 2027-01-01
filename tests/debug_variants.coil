@@ -1,0 +1,139 @@
+use armature::dwarf::{DebugInfo, Field, Line, Location, Parameters, Scalar, Sections, Type, Variable, Variant, encode_jit_info};
+use tests::assert;
+
+fn emit(Vec<Type> types, Location loc) -> Result<Sections, string> {
+    let source = DebugInfo::new([new Line(0, 0, "entry.coil", 1, 0)]);
+    source.types = types;
+    source.parameters = [new Parameters(0, [new Variable("p", Scalar::Type(0), loc)])];
+    return encode_jit_info(4096, 4, ["entry"], [16], [4], source);
+}
+
+fn read(Vec<byte> bytes, int at, int size) -> int {
+    let value = 0;
+    for i in 0..size {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+// Follow the parameter's type reference to the structure and its tag member.
+fn tag_member(Vec<byte> info) -> Result<int, string> {
+    for i in 0..(info.len() - 6) {
+        if read(info, i, 3) == 0x00700b {
+            let structure = read(info, i + 3, 4);
+            // DW_TAG_structure_type named T, byte size 16.
+            assert!(read(info, structure, 4) == 0x10005412);
+            let part = structure + 4;
+            assert!(read(info, part, 1) == 20);
+            let tag = read(info, part + 1, 4);
+            assert!(tag == part + 5);
+            assert!(read(info, tag, 3) == 0x007413);
+            return Ok(tag);
+        }
+    }
+    raise "missing tagged parameter";
+}
+
+test("JIT variants refer to the tag and resolve recursive payload pointers") {
+    let tag = new Field("t", Scalar::I32, 4);
+    let ptr = new Field("p", Scalar::Type(1), 8);
+    let cases: Vec<Variant> = [new Variant(-65, [ptr]), new Variant(64, [])];
+    let item = Type::Tagged("T", 16, tag, cases);
+    let out = emit([item, Type::Pointer(Scalar::Type(0))], Location::Relative(7, -16))?;
+    let info = out.info;
+    let member = tag_member(info)?;
+    let kind = read(info, member + 3, 4);
+    assert!(read(info, kind, 7) == 0x04050032336905);
+    assert!(read(info, member + 7, 1) == 4);
+    // Check both sides of the one-byte signed LEB128 boundary.
+    let first = member + 8;
+    assert!(read(info, first, 3) == 0x7fbf15);
+    let payload = first + 3;
+    assert!(read(info, payload, 3) == 0x007013);
+    let pointer = read(info, payload + 3, 4);
+    assert!(read(info, pointer, 1) == 17);
+    assert!(read(info, pointer + 1, 4) == member - 9);
+    assert!(read(info, payload + 7, 2) == 8);
+    let second = payload + 9;
+    assert!(read(info, second, 3) == 0x00c017);
+    // The empty variant has no children. Close the variant part and structure.
+    assert!(read(info, second + 3, 2) == 0);
+    assert!(out.info_rela.len() == 0);
+}
+
+test("JIT variants preserve unsigned discriminants with the high bit set") {
+    let item = Type::Tagged("T", 16, new Field("t", Scalar::U64, 0), [new Variant(-1, [])]);
+    let out = emit([item], Location::Relative(7, -16))?;
+    let info = out.info;
+    let first = tag_member(info)? + 8;
+    assert!(read(info, first, 1) == 24);
+    // UINT64_MAX needs all ten bytes of the unsigned LEB128 encoding.
+    assert!(read(info, first + 1, 8) == -1);
+    assert!(read(info, first + 9, 2) == 0x01ff);
+}
+
+fn valid(Scalar kind, Vec<Variant> cases) -> bool {
+    let item = Type::Tagged("Choice", 16, new Field("tag", kind, 4), cases);
+    return emit([item], Location::Relative(7, -16)).is_ok();
+}
+
+test("variant discriminants must be distinct integers within the tag range") {
+    let zero = new Variant(0, []);
+    let one = new Variant(1, []);
+    assert!(valid(Scalar::Bool, [zero, one]));
+    assert!(!valid(Scalar::Bool, [new Variant(-1, [])]));
+    assert!(!valid(Scalar::Bool, [new Variant(2, [])]));
+    assert!(!valid(Scalar::U32, []));
+    assert!(!valid(Scalar::I64, [zero, one, zero]));
+    assert!(valid(Scalar::I32, [new Variant(-2147483648, []), new Variant(2147483647, [])]));
+    assert!(!valid(Scalar::I32, [new Variant(-2147483649, [])]));
+    assert!(!valid(Scalar::I32, [new Variant(2147483648, [])]));
+    assert!(valid(Scalar::U32, [zero, new Variant(0xffffffff, [])]));
+    assert!(!valid(Scalar::U32, [new Variant(-1, [])]));
+    assert!(!valid(Scalar::U32, [new Variant(0x100000000, [])]));
+    for kind in [Scalar::F32, Scalar::F64, Scalar::Type(0)] {
+        assert!(!valid(kind, [zero]));
+    }
+}
+
+test("variant members may share storage across cases and must avoid the tag") {
+    let x = new Field("x", Scalar::I32, 0);
+    let y = new Field("y", Scalar::U64, 8);
+    let first = new Variant(0, [x, y]);
+    let kind = Scalar::U32;
+    assert!(valid(kind, [first, new Variant(1, [x, y])]));
+    assert!(!valid(kind, [new Variant(0, [y, x])]));
+    assert!(!valid(kind, [new Variant(0, [x, new Field("x", Scalar::I32, 8)])]));
+    assert!(!valid(kind, [new Variant(0, [y, new Field("z", Scalar::I32, 12)])]));
+    for offset in [-1, 1, 4, 7, 13, 0x7fffffffffffffff] {
+        assert!(!valid(kind, [first, new Variant(1, [new Field("z", Scalar::I32, offset)])]));
+    }
+    for name in ["", "tag", "x\0y"] {
+        assert!(!valid(kind, [new Variant(0, [new Field(name, Scalar::I32, 0)])]));
+    }
+    for id in [-1, 0, 1, 0x7fffffffffffffff] {
+        assert!(!valid(kind, [new Variant(0, [new Field("bad", Scalar::Type(id), 8)])]));
+    }
+}
+
+test("tagged layouts need valid names, bounded tags and addressable storage") {
+    let cases: Vec<Variant> = [new Variant(1, [])];
+    let tag = new Field("tag", Scalar::U32, 0);
+    let item = Type::Tagged("Box", 16, tag, cases);
+    let mem = Location::Relative(7, -16);
+    for loc in [Location::Register(0), Location::Constant(0)] {
+        assert!(emit([item], loc).is_err());
+    }
+    for name in ["", "bad\0name"] {
+        assert!(emit([Type::Tagged(name, 16, tag, cases)], mem).is_err());
+        let bad = new Field(name, Scalar::U32, 0);
+        assert!(emit([Type::Tagged("Box", 16, bad, cases)], mem).is_err());
+    }
+    for offset in [-1, 13, 0x7fffffffffffffff] {
+        let bad = new Field("tag", Scalar::U32, offset);
+        assert!(emit([Type::Tagged("Box", 16, bad, cases)], mem).is_err());
+    }
+    let nested = new Field("inner", Scalar::Type(1), 0);
+    assert!(emit([Type::Record("Wrap", 16, [nested]), item], mem).is_ok());
+    assert!(emit([Type::Record("Wrap", 15, [nested]), item], mem).is_err());
+}

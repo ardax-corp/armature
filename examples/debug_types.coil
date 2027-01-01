@@ -1,6 +1,7 @@
 // C source model for the debugger.
 // struct Node { long value; struct Node *next; };
-// struct Node *identity(struct Node *head) {
+// struct Choice { unsigned tag; union { long debit; unsigned long credit; }; };
+// struct Node *identity(struct Node *head, struct Choice *choice) {
 //     struct Node snapshot = *head;
 //     return head;
 // }
@@ -16,6 +17,7 @@ use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
 use armature::dwarf::Type;
 use armature::dwarf::Variable;
+use armature::dwarf::Variant;
 use armature::elf::Module as Elf;
 use armature::macho::Module as Mach;
 use env::args;
@@ -23,33 +25,46 @@ use io::stdout;
 use io::sync::write_all;
 
 fn object(string arch) -> Result<Vec<byte>, string> {
-    // This identity function preserves the incoming pointer throughout.
+    // This identity function preserves both incoming pointers throughout.
     let code = Code::reserve(4);
     let reg = 0;
+    let second = 1; // x1
     if arch == "x86_64" || arch == "x86_64-macos" {
         reg = 5; // rdi
+        second = 4; // rsi
         code.word(0xc3f88948); // mov rax, rdi then ret
     } else if arch == "aarch64" || arch == "aarch64-macos" {
         reg = 0; // x0
         code.word(0xd65f03c0); // ret
     } else if arch == "riscv64" {
         reg = 10; // a0
+        second = 11; // a1
         code.word(0x00008067); // ret
     } else {
         raise "unsupported target";
     }
 
     let path = "examples/debug_types.coil";
-    let info = DebugInfo::new([new Line(0, 0, path, 5, 8)]);
+    let info = DebugInfo::new([new Line(0, 0, path, 6, 8)]);
     info.metadata = Some(new CompilationUnit(path, ".", "example compiler", 2));
     // Index 0 points forward to the record at 1. Its next field refers
     // back to index 0. Field offsets and the record size are in bytes.
     let pointer = Scalar::Type(0);
     let node = Scalar::Type(1);
     let fields: Vec<Field> = [new Field("value", Scalar::I64, 0), new Field("next", pointer, 8)];
-    info.types = [Type::Pointer(node), Type::Record("Node", 16, fields)];
+    // A single discriminant chooses which member occupies bytes 8 through 15.
+    let tag = new Field("tag", Scalar::U32, 0);
+    let debit = new Variant(1, [new Field("debit", Scalar::I64, 8)]);
+    let credit = new Variant(2, [new Field("credit", Scalar::U64, 8)]);
+    info.types = [
+        Type::Pointer(node),
+        Type::Record("Node", 16, fields),
+        Type::Pointer(Scalar::Type(3)),
+        Type::Tagged("Choice", 16, tag, [debit, credit]),
+    ];
     let head = new Variable("head", pointer, Location::Register(reg));
-    info.parameters.push(new Parameters(0, [head]));
+    let choice = new Variable("choice", Scalar::Type(2), Location::Register(second));
+    info.parameters.push(new Parameters(0, [head, choice]));
     // No copy is needed since this function never mutates the pointee.
     let snapshot = new Variable("snapshot", node, Location::Relative(reg, 0));
     info.scopes.push(new Scope(0, 0, code.offset(), [snapshot]));

@@ -1,5 +1,6 @@
 // Validate target layouts without following recursive pointers on the host stack.
 use collections::map::HashMap;
+use collections::set::HashSet;
 use text::Searchable;
 
 /// Scalar value as presented by the debugger. Integer signedness belongs
@@ -23,9 +24,17 @@ class Field {
     pub offset: int,
 }
 
+/// One explicit discriminant and its active fields. Offsets are relative
+/// to the whole object, even when the tag follows the payload.
+class Variant {
+    pub value: int,
+    pub fields: Vec<Field>,
+}
+
 enum Type {
     Pointer(Scalar),
     Record(string, int, Vec<Field>),
+    Tagged(string, int, Field, Vec<Variant>),
 }
 
 fn check_id(int id, int count) -> Result<(), string> {
@@ -40,10 +49,11 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
     return match kind {
         Scalar::Type(id) => {
             check_id(id, types.len())?;
-            if let Type::Record(_, size, _) = types[id] {
-                return Ok((size, id));
+            match types[id] {
+                Type::Pointer(_) => Ok((8, -1)),
+                Type::Record(_, size, _) => Ok((size, id)),
+                Type::Tagged(_, size, _, _) => Ok((size, id)),
             }
-            Ok((8, -1))
         },
         Scalar::Bool => Ok((1, -1)),
         Scalar::I32 => Ok((4, -1)),
@@ -55,17 +65,15 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
     };
 }
 
-fn check_record(
-    string name,
+fn check_fields(
     int size,
     Vec<Field> fields,
     Vec<Type> types,
     HashMap<string, int> names,
     int index,
+    int tag_start,
+    int tag_end,
 ) -> Result<int, string> {
-    if name == "" || name.contains("\0") || size <= 0 {
-        raise "invalid DWARF record name or size";
-    }
     let end = 0;
     let child = -1;
     for field in fields {
@@ -79,6 +87,9 @@ fn check_record(
             raise "overlapping, unordered or out-of-bounds DWARF field";
         }
         end = field.offset + width;
+        if field.offset < tag_end && end > tag_start {
+            raise "DWARF field overlaps the discriminant";
+        }
         // Containment never increases size. A by-value cycle therefore
         // requires a full-size field at offset zero in every record.
         if width == size {
@@ -86,6 +97,40 @@ fn check_record(
         }
     }
     return Ok(child);
+}
+
+fn tag_fits(Scalar kind, int value) -> bool {
+    return match kind {
+        Scalar::Bool => value == 0 || value == 1,
+        Scalar::I32 => value >= -2147483648 && value <= 2147483647,
+        Scalar::U32 => value >= 0 && value <= 0xffffffff,
+        Scalar::I64 => true,
+        // Unsigned 64-bit values use the full bit pattern of a Coil int.
+        Scalar::U64 => true,
+        default => false,
+    };
+}
+
+fn check_tagged(int size, Field tag, Vec<Variant> cases, Vec<Type> types) -> Result<(), string> {
+    if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !tag_fits(tag.kind, 0) {
+        raise "invalid DWARF discriminant or empty variant list";
+    }
+    let (width, _) = storage(tag.kind, types)?;
+    if tag.offset < 0 || width > size - tag.offset {
+        raise "out-of-bounds DWARF discriminant";
+    }
+    let tags: HashSet<int> = HashSet::new();
+    let names: HashMap<string, int> = HashMap::new();
+    for i in 0..cases.len() {
+        let item = cases[i];
+        if !tag_fits(tag.kind, item.value) || !tags.insert(item.value) {
+            raise "out-of-range or duplicate DWARF discriminant value";
+        }
+        // Cases share storage and may reuse field names, except the tag.
+        let _ = names.insert(tag.name, i);
+        let _ = check_fields(size, item.fields, types, names, i, tag.offset, tag.offset + width)?;
+    }
+    return Ok(());
 }
 
 fn validate(Vec<Type> types) -> Result<(), string> {
@@ -105,7 +150,19 @@ fn validate(Vec<Type> types) -> Result<(), string> {
                 next.push(link);
             },
             Type::Record(name, size, fields) => {
-                next.push(check_record(name, size, fields, types, names, i)?);
+                if name == "" || name.contains("\0") || size <= 0 {
+                    raise "invalid DWARF record name or size";
+                }
+                next.push(check_fields(size, fields, types, names, i, 0, 0)?);
+            },
+            Type::Tagged(name, size, tag, cases) => {
+                if name == "" || name.contains("\0") || size <= 0 {
+                    raise "invalid DWARF tagged type name or size";
+                }
+                check_tagged(size, tag, cases, types)?;
+                // The tag reserves at least one byte, so every by-value
+                // payload is strictly smaller and cannot close a cycle.
+                next.push(-1);
             },
         }
     }
