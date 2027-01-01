@@ -248,13 +248,13 @@ calls and repeated module builds. Measure both cold and warm runs.
 
 ### 8. Keep the public backend usable
 
-**Audit.** Maintain a minimal external client for typed functions, graphs,
-a multi-function object and a JIT image. Check examples from a clean
-checkout. Document ownership, error behavior, target limits and which
-interfaces remain experimental. Version changes to the C input profile
-and test older inputs, unknown versions and malformed records. Keep
-the embedding protocol, private cache format and debugging metadata
-independently versioned where appropriate.
+**Keep.** The [example clients](clients.md) build outside the checkout in CI
+and cover a typed function, a graph, a multi-function object and loaded
+code. Extend them with each public interface that changes. When a minor
+version of the C input profile is added, add its header to
+`tests/typed_versions.c`, which also tests newer, unknown and malformed
+input. Keep the embedding protocol, private cache format and debugging
+metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. A first experiment would validate a

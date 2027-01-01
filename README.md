@@ -9,6 +9,7 @@ a cross-assembler, target SDK or linker.
 
 A compiler written in another language can send [typed functions from C](docs/handoff.md)
 to an in-process library and receive objects, raw code or loadable images.
+The [example clients](docs/clients.md) show a complete C host and a complete Coil program.
 
 See the [backend handoff](docs/backend-handoff.md) for design goals, remaining
 work, research issues and verification steps for contributors.

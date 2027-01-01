@@ -177,6 +177,7 @@ jobs:
           python3 -m pip install unicorn==2.1.4
       - run: scripts/check-interface.sh
       - run: scripts/build-library.sh
+      - run: scripts/check-client.sh --cross
       - run: scripts/check-typed.sh --cross
       - run: scripts/check-closed-text.sh
       - run: scripts/check-typed-jit.sh --cross
