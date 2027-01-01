@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 
 using Word = std::int64_t;
 using Vector = std::int32_t __attribute__((vector_size(16)));

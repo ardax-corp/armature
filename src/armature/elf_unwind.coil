@@ -44,6 +44,7 @@ use armature::cleanup_lower::remap_arguments;
 use armature::cleanup_lower::restore_calls;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
 use armature::x64::float_target as x_float;
@@ -247,11 +248,12 @@ fn protected_graph(
     let m = p.machine();
     let t = p.make_float(m);
     let uses: Option<CallUses> = None;
+    let policy = Some(new Policy(t.abi, p.pairs));
     let sites = if values.len() == 0 {
         let entries = plan(g, types, actions)?;
         let (lowered, widths, changed) = legalize_classified(g, types, t, Some(p.pairs), p.packing)?;
         if changed {
-            entries = remap_arguments(g, types, entries)?;
+            entries = remap_arguments(g, types, entries, policy)?;
             g = lowered;
             types = widths;
         }
@@ -266,7 +268,7 @@ fn protected_graph(
             p.packing,
         )?;
         if changed {
-            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries)?;
+            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries, policy)?;
             entries = mapped;
             g = body;
             types = widths;

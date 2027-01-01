@@ -122,6 +122,7 @@ jobs:
       - run: scripts/check-graph-cleanup.sh --cross
       - run: scripts/check-pair-cleanup.sh --cross
       - run: scripts/check-packed-cleanup.sh --cross
+      - run: scripts/check-vector-cleanup.sh --cross
       - run: scripts/check-buffer-cleanup.sh --cross
       - name: Compare scalarized fields on AArch64 and RV64
         run: |

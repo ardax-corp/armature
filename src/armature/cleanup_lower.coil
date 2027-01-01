@@ -2,6 +2,9 @@
 // Legalize it once so even an owner with no ordinary uses is threaded
 // through new division-loop edges. Recover the original ABI at the end.
 use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::ir::is_vector;
+use armature::ir::Node;
 use armature::ir::is_packed_call;
 use armature::cleanup_plan::scalar_name;
 use armature::flow::analyze_flow;
@@ -10,7 +13,10 @@ use armature::graph::Graph;
 use armature::ir::variadic_signature;
 use armature::ir::Width;
 use armature::ir::Error;
-use armature::passes::remap_node;
+use armature::wide::lowered_call;
+use armature::wide::slots_for;
+use armature::wide::vector_words;
+use armature::wide_args::Policy;
 use armature::wide_div::needs_loop;
 
 // Division expansion removes unreachable blocks, retaining the layout
@@ -58,12 +64,41 @@ fn source_sites(
     raise Error::BadBody;
 }
 
+// Argument slots of a call after legalization, and the slot of each source
+// argument. A vector passed in two words reports its first one.
+fn place_arguments(
+    Option<Policy> policy,
+    Node node,
+    Vec<int> args,
+    Vec<Width> types,
+) -> Result<(Vec<Width>, Vec<int>), Error> {
+    let params: Vec<Width> = Vec::with_capacity(args.len());
+    for arg in args {
+        params.push(types[arg]);
+    }
+    let slots = slots_for(policy, params, call_result(node))?;
+    let words = vector_words(policy);
+    let first: Vec<int> = Vec::with_capacity(args.len());
+    let next = 0;
+    for w in params {
+        first.push(slots.positions[next]);
+        next += if words && is_vector(w) {
+            2
+        } else {
+            1
+        };
+    }
+    return Ok((slots.widths, first));
+}
+
+/// Use the same argument policy as the legalization that produced lowered.
 fn restore_calls(
     Graph original,
     Vec<Vec<Width>> types,
     Graph allocation,
     Graph lowered,
     Vec<(int, string, Vec<(int, string)>)> entries,
+    Option<Policy> policy,
 ) -> Result<(Graph, Vec<(int, string, Vec<(int, string)>)>), Error> {
     let sites = source_sites(original, true, types, entries)?;
     let plan: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(entries.len());
@@ -90,11 +125,22 @@ fn restore_calls(
                         raise Error::BadBody;
                     },
                 };
-                // Protected calls already use physical operands. Reject extra
-                // padding or changes to the call kind before emitting code.
+                let source = original.blocks[block].nodes[index];
+                let (_, inputs) = match call_inputs(source) {
+                    Some(pair) => pair,
+                    None => {
+                        raise Error::BadBody;
+                    },
+                };
+                // Private uses follow the original arguments and never move
+                // them, so the emitted call takes a prefix of the slots.
+                // Reject other changes before emitting code.
+                let (all, first) = place_arguments(policy, old, old_args, types[block])?;
+                let (params, _) = place_arguments(policy, old, inputs, types[block])?;
                 if name != actual ||
                    (ptr < 0) != (old_ptr < 0) ||
-                   args.len() != old_args.len() ||
+                   args.len() != all.len() ||
+                   args.len() < params.len() ||
                    is_packed_call(old) != is_packed_call(nodes[i]) {
                     raise Error::BadBody;
                 }
@@ -118,8 +164,8 @@ fn restore_calls(
                 if old_ptr >= 0 {
                     ids[old_ptr] = ptr;
                 }
-                for j in 0..args.len() {
-                    ids[old_args[j]] = args[j];
+                for j in 0..old_args.len() {
+                    ids[old_args[j]] = args[first[j]];
                 }
                 let mapped: Vec<(int, string)> = Vec::with_capacity(releases.len());
                 for release in releases {
@@ -130,9 +176,19 @@ fn restore_calls(
                     mapped.push((ids[owner], symbol));
                 }
                 plan.push((expected, name, mapped));
-                // Remapping the original node restores indirect call logs and
+                // Lowering the original node restores indirect call logs and
                 // prototypes and omits every allocator-only operand.
-                body.blocks[b].nodes[i] = remap_node(original.blocks[block].nodes[index], ids);
+                let real: Vec<int> = Vec::with_capacity(params.len());
+                for j in 0..params.len() {
+                    real.push(args[j]);
+                }
+                body.blocks[b].nodes[i] = lowered_call(
+                    source,
+                    ptr,
+                    real,
+                    params,
+                    vector_words(policy),
+                );
                 if plan.len() == entries.len() {
                     return Ok((body, plan));
                 }
@@ -142,19 +198,34 @@ fn restore_calls(
     raise Error::BadBody;
 }
 
-// Argument annotations already use ABI positions. Only call ordinals
-// can change when the division pass removes unreachable blocks.
+// Call ordinals change when the division pass removes unreachable blocks.
+// Argument positions change where the ABI passes a vector in two words or
+// aligns it on the stack.
 fn remap_arguments(
     Graph original,
     Vec<Vec<Width>> types,
     Vec<(int, string, Vec<(int, string)>)> entries,
+    Option<Policy> policy,
 ) -> Result<Vec<(int, string, Vec<(int, string)>)>, Error> {
     let sites = source_sites(original, false, types, entries)?;
     let mapped: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
     for i in 0..sites.len() {
-        let (ordinal, _, _) = sites[i];
+        let (ordinal, block, index) = sites[i];
         let (_, name, owners) = entries[i];
-        mapped.push((ordinal, name, owners));
+        let node = original.blocks[block].nodes[index];
+        let (_, args) = match call_inputs(node) {
+            Some(pair) => pair,
+            None => {
+                raise Error::BadBody;
+            },
+        };
+        let (_, first) = place_arguments(policy, node, args, types[block])?;
+        let moved: Vec<(int, string)> = Vec::with_capacity(owners.len());
+        for owner in owners {
+            let (arg, release) = owner;
+            moved.push((first[arg], release));
+        }
+        mapped.push((ordinal, name, moved));
     }
     return Ok(mapped);
 }
