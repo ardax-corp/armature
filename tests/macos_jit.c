@@ -54,7 +54,10 @@ static _Unwind_Reason_Code visit(struct _Unwind_Context *context, void *arg) {
     unsigned *depth = arg;
     uintptr_t start = _Unwind_GetRegionStart(context);
     if (*depth == 1) {
-        CHECK(start == (uintptr_t)invoke);
+        // The linker can merge compact unwind entries of adjacent functions,
+        // so the region may start before invoke. Check the return address.
+        uintptr_t ip = _Unwind_GetIP(context), entry = (uintptr_t)invoke;
+        CHECK(start <= entry && entry < ip && ip - entry < 256);
         *depth = 2;
         return _URC_END_OF_STACK;
     }
