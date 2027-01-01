@@ -1,0 +1,43 @@
+use io::sync::println;
+
+#[inline(never)]
+fn fill(
+    Vec<
+        Vec<
+            (
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+                string,
+            ),
+        >,
+    > rows,
+    int i,
+    int j,
+    string s,
+) {
+    rows[i][j] = (s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s);
+}
+
+fn main() {
+    let s = 123.show();
+    let row = Vec::new();
+    row.push((s, s, s, s, s, s, s, s, s, s, s, s, s, s, s, s));
+    let rows = Vec::new();
+    rows.push(row);
+    rows.push(row);
+    fill(rows, 1, 0, "fresh");
+    println(rows.show())?;
+}

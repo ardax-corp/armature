@@ -5390,9 +5390,42 @@ two words in that same order.
 | Column bounds check or store | Retained row | String returned by `string_keep` |
 
 Release each nonzero cleanup word once. The caller still owns its
-original string. This path supports a single temporary string owner
-in a flat tuple of three to sixteen fields. Multiple independent
-temporary payloads in one replacement remain unsupported.
+original string.
+
+### Replace several strings in one tuple
+
+The [multiple string example](../adapters/fixtures/wide_multi.coil)
+stores two strings in a flat tuple. Call `set_pair(ctx, rows, i, j, a, b)`
+to store `(a, i, b)` or `set_twice(ctx, table, i, j, s)` to store
+`(s, i, s)` through a class field. The inputs may alias each other or
+an existing field. Keep the borrowed arguments alive through the call.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_multi.coil -o target/wide_multi.ccoil
+scripts/archive-object.sh target/wide_multi.ccoil set_pair,set_twice \
+    x86_64 target/wide-multi.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-multi tests/wide_multi.c target/wide-multi.o
+```
+
+Coil emits a separate `string_keep` for each of these two fields.
+Each call can return a different handle, including when both start
+from the same string. On success the row owns both stored references.
+The function releases its temporary row and then both temporary strings.
+
+If the panic flag is set, the cleanup callback receives the row handle
+(or zero before the retain), followed by the two returned strings in
+acquisition order. Release each nonzero word once, even when the same
+handle occurs twice. Count temporary owners by the number of keeps.
+A single keep result used in several columns needs just one cleanup
+word for the string.
+
+The [full-width fixture](../adapters/fixtures/wide_full.coil) exercises
+sixteen string fields. Its reference mask is `0xffff` and its cleanup
+callback receives seventeen words including the row. The adapter accepts
+flat tuples of three to sixteen fields with scalar values and kept
+strings. Every keep must come from a borrowed parameter distinct from
+the parent, feed the store and have a matching release.
 
 ### Return a vector of wide scalar tuples
 

@@ -535,7 +535,7 @@ fn verify_elements(
             -1
         };
         let fields: Vec<int> = Vec::new();
-        let kept_text = -1;
+        let kept_texts = 0;
         let borrowed_row = -1;
         let checked_input = -1;
         let guarded_copy = -1;
@@ -896,22 +896,27 @@ fn verify_elements(
                     }
                     pushed = block.outputs[j];
                 } else if key == "!keep_input" {
-                    if builder || live != empty || position(blocks[0].inputs, args[1]) < 0 {
+                    if builder ||
+                       (kept_texts == 0 && live != empty) ||
+                       position(blocks[0].inputs, args[1]) < 0 {
                         raise "invalid MIR string retain";
                     }
                     block.nodes[j] = Node::Direct(handler + "!count", args, w);
                 } else if key == "!keep_text" {
                     // The host consumes the retained input, replacing it
                     // with the returned owner before any guard can run.
-                    kept_text = block.outputs[j];
-                    if homes != 2 || elements.get_or(kept_text, -1) != 1 {
+                    let share = block.outputs[j];
+                    kept_texts += 1;
+                    if kept_texts >= homes ||
+                       elements.get_or(share, -1) != kept_texts ||
+                       live[kept_texts] != zero {
                         raise "invalid MIR string cleanup layout";
                     }
-                    live[1] = kept_text;
+                    live[kept_texts] = share;
                     fields.clear();
                     block.nodes[j] = Node::Direct(handler + "!runtime", args, w);
                 } else if key == handler + "!vector_unique" {
-                    let keeping = kept_text >= 0 && live[0] == zero && live[1] == kept_text;
+                    let keeping = kept_texts > 0 && homes == kept_texts + 1 && live[0] == zero;
                     if (live != empty && !keeping) || active >= 0 {
                         raise "overlapping MIR vector update";
                     }

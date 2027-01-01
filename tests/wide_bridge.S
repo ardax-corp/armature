@@ -3,6 +3,7 @@
 .macro bridge symbol, destination
 .globl \symbol
 \symbol:
+    mov %r8, %r9
     mov %rcx, %r8
     mov %rdx, %rcx
     mov %rsi, %rdx
@@ -41,6 +42,11 @@ bridge SET_ROW, set_row
 bridge GET_ROW, get_row
 bridge PUSH_FIELD, push_field
 bridge SET_FIELD, set_field
+#elif defined(FILL)
+bridge FILL, fill
+#elif defined(SET_PAIR)
+bridge SET_PAIR, set_pair
+bridge SET_TWICE, set_twice
 #elif defined(SET_ROW)
 bridge SET_ROW, set_row
 bridge SET_FIELD, set_field

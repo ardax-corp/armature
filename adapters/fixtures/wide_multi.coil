@@ -1,0 +1,30 @@
+use io::sync::println;
+use text::Text;
+
+shared class Table {
+    pub rows: Vec<Vec<(string, int, string)>>,
+}
+
+#[inline(never)]
+fn set_pair(Vec<Vec<(string, int, string)>> rows, int i, int j, string a, string b) {
+    rows[i][j] = (a, i, b);
+}
+
+#[inline(never)]
+fn set_twice(Table t, int i, int j, string s) {
+    t.rows[i][j] = (s, i, s);
+}
+
+fn main() {
+    let row: Vec<(string, int, string)> = [("first", 0, "last")];
+    let rows: Vec<Vec<(string, int, string)>> = [row, row];
+    let buffer = "a long backing string for a short view " + 123.show();
+    let text = buffer.slice(2, 6).ok() ?? "";
+    set_pair(rows, 1, 0, text, 456.show());
+    let t = new Table(rows);
+    set_twice(t, 1, 0, text);
+    println(t.rows.show())?;
+    println(rows.show())?;
+    println(row.show())?;
+    println(text)?;
+}
