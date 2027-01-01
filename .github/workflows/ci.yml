@@ -155,6 +155,7 @@ jobs:
       - run: scripts/check-vector-abi.sh --cross
       - run: scripts/check-rvv.sh
       - run: scripts/check-encodings.sh
+      - run: scripts/check-cpu-features.sh
       - run: scripts/check-branch-limits.sh
       - run: scripts/check-frame-limits.sh --cross
       - run: scripts/check-object-limits.sh

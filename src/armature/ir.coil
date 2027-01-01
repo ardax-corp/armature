@@ -265,6 +265,22 @@ enum Binary {
     RemU,
     MulHighS,
     MulHighU,
+    // First input AND the complement of the second.
+    AndNot,
+    MinS,
+    MinU,
+    MaxS,
+    MaxU,
+}
+
+fn is_extremum(Binary op) -> bool {
+    return match op {
+        Binary::MinS => true,
+        Binary::MinU => true,
+        Binary::MaxS => true,
+        Binary::MaxU => true,
+        default => false,
+    };
 }
 
 /// Upper half of the full signed or unsigned product at the operand width.
@@ -1240,6 +1256,9 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                     Binary::Ne => Ok(Width::I32),
                     default => Err(Error::InvalidBoolean(id)),
                 };
+            }
+            if w == Width::I128 && (op == Binary::AndNot || is_extremum(op)) {
+                raise Error::Unsupported("128-bit minimum, maximum or AND with complement");
             }
             return Ok(
                 if is_comparison(op) {

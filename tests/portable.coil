@@ -29,7 +29,7 @@ use tests::assert;
 use thread::{join, spawn};
 
 fn worker(Snapshot input) -> Result<Body, Error> {
-    let spec = new TargetSpec(PlatformAbi::LinuxSystemV, false);
+    let spec = TargetSpec::baseline(PlatformAbi::LinuxSystemV);
     return compile(spec, true, input.thaw());
 }
 

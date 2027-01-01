@@ -31,8 +31,11 @@ ANY_NAN = "nan"
 MODES = ("nearest", "zero", "down", "up")
 
 APPLY = ("add sub mul and or xor eq lts ltu ne les leu gts gtu ges geu "
-         "shl shrs shru rotl rotr divs divu rems remu mulhs mulhu").split()
+         "shl shrs shru rotl rotr divs divu rems remu mulhs mulhu "
+         "andnot mins minu maxs maxu").split()
 COMPARE = APPLY[6:16]
+# These have no 128-bit form.
+WORDS_ONLY = APPLY[27:]
 FLOAT = ("add", "sub", "mul", "div")
 ORDER = "eq ne lt le gt ge ordered unordered".split()
 UNARY = "neg abs sqrt swap clz ctz popcount not".split()
@@ -243,7 +246,8 @@ def arithmetic(op, x, y, w):
              "ges": sx >= sy, "ltu": x < y, "leu": x <= y, "gtu": x > y, "geu": x >= y,
              "shl": x << n, "shrs": sx >> n, "shru": x >> n,
              "rotl": (x << n) | (x >> (w - n)), "rotr": (x >> n) | (x << (w - n)),
-             "mulhs": (sx * sy) >> w, "mulhu": (x * y) >> w}[op]
+             "mulhs": (sx * sy) >> w, "mulhu": (x * y) >> w, "andnot": x & ~y,
+             "mins": min(sx, sy), "maxs": max(sx, sy), "minu": min(x, y), "maxu": max(x, y)}[op]
     return unsigned(int(v), w)
 
 
@@ -744,9 +748,26 @@ class Builder:
                 self.push(BOOL, "compare", rng.choice(ORDER), self.value(t), self.value(t))
         elif rng.randrange(8) == 0:
             self.push(t, "unary", rng.choice(UNARY[3:7]), self.value(t))
+        elif t != I128 and rng.randrange(8) == 0:
+            self.native_form(t)
         else:
-            op = rng.choice(APPLY)
+            op = rng.choice(APPLY[:-len(WORDS_ONLY)] if t == I128 else APPLY)
             self.push(I32 if op in COMPARE else t, "apply", op, self.value(t), self.value(t))
+
+    def native_form(self, t):
+        """Shapes that one optional instruction can replace, and near misses."""
+        rng, b = self.rng, self.b
+        x, y = self.value(t), self.value(t)
+        if rng.randrange(2):
+            ones = b.push("const", t, rng.choice((-1, -1, -1, 1)))
+            inverse = b.push("apply", "xor", *rng.choice(((y, ones), (y, ones), (ones, y))))
+            self.push(t, "apply", "and", *rng.choice(((x, inverse), (inverse, x))))
+            return
+        flag = b.push("apply", rng.choice(COMPARE), x, y)
+        if rng.randrange(3) == 0:
+            flag = b.push("convert", "tobool", flag)
+        other = self.value(t) if rng.randrange(8) == 0 else y
+        self.push(t, "select", flag, *rng.choice(((x, other), (other, x))))
 
     def record(self, t, action):
         """Build, take apart, load or store a struct or vector."""
@@ -1164,6 +1185,17 @@ FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *
 SPILLS = (*range(1, 24), *range(200, 260), *range(4075, 4096, 3))
 
 
+def literal_counts(w, op):
+    """Shift by constants whose low bits select the count, including the minimum."""
+    b = Block([I64, w])
+    counts = (signed(1 << BITS[w] - 1, BITS[w]), signed((1 << BITS[w] - 1) - 1, BITS[w]), -1, 0, 1, BITS[w] + 7)
+    for i, n in enumerate(counts):
+        b.push("store", 0, i * 8, b.push("apply", op, 1, b.push("const", w, n)))
+    b.exit = ("return", 1)
+    values = (unsigned(0x8123456789abcdef, BITS[w]), 1)
+    return Case([b], w, [([DATA, x], bytes(SHARED), "nearest") for x in values])
+
+
 def fixed():
     """Named deterministic cases. Every listed input runs on each target."""
     for w in INTEGERS:
@@ -1172,6 +1204,9 @@ def fixed():
                 for traps in (False, True):
                     name = f"{op} {NAMES[w]} {sign} {'trap' if traps else 'join'}"
                     yield name, checked_join(w, sign, op, traps)
+    for w in (I32, I64):
+        for op in ("shl", "shrs", "shru", "rotl", "rotr"):
+            yield f"{op} {NAMES[w]} by constants", literal_counts(w, op)
     # An opaque struct keeps its register file when an address is folded.
     for t in SMALL:
         b = Block([I64, I64, t, F64])

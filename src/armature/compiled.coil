@@ -4,6 +4,7 @@ use armature::Artifact;
 use armature::Relocation;
 use armature::call_relocation;
 use armature::builtins::Native;
+use armature::features::Features;
 use armature::cfi::Frames;
 use armature::ir::Width;
 use armature::ir::Prototype;
@@ -15,10 +16,20 @@ use armature::signatures::Signatures;
 
 enum Platform {
     Linux(Native, bool),
+    // The same with at least one optional scalar instruction. A body only
+    // installs where the destination selected exactly the same features.
+    Tuned(Native, bool, Features),
     MacX86_64,
     AppleArm64,
     WindowsX64,
     Custom(string),
+}
+
+fn linux_platform(Native cpu, bool vector, Features features) -> Platform {
+    if features.is_empty() {
+        return Platform::Linux(cpu, vector);
+    }
+    return Platform::Tuned(cpu, vector, features);
 }
 
 // Compact and Win64 records are implicit in the platform and frame mode.

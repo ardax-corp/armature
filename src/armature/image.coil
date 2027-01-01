@@ -25,8 +25,11 @@ use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::cfi::Step;
 use armature::elf_unwind::install_frame;
-use armature::elf_unwind::with_profile;
-use armature::elf_unwind::rv_profile;
+use armature::elf_unwind::tuned_profile;
+use armature::builtins::tuned_elf;
+use armature::builtins::linux_machine;
+use armature::compiled::linux_platform;
+use armature::features::Features;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::emit_cleanup;
@@ -121,6 +124,7 @@ class Plan {
     unwind_size: int,
     machine_id: int,
     riscv_v: bool,
+    features: Features,
     symbols: HashMap<string, int>,
     template: Vec<byte>,
     bindings: Vec<Pointer>,
@@ -184,6 +188,11 @@ impl Plan {
     /// specific function happened to use only scalar instructions.
     pub fn requires_rvv() -> bool {
         return self.riscv_v;
+    }
+
+    /// Optional scalar instructions selected for the whole module.
+    pub fn required_features() -> Features {
+        return self.features;
     }
 
     pub fn page_size() -> int {
@@ -361,7 +370,7 @@ impl Module {
             Native::Aapcs64 => elf_target(Target::Aapcs64),
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
-        return Module::create(cpu, false, target, None);
+        return Module::create(Platform::Linux(cpu, false), target, None);
     }
 
     /// Typed definitions always use the Win64 RBP prologue. Unframed
@@ -401,34 +410,28 @@ impl Module {
 
     /// Select an image backend independently of the compilation host.
     pub static fn for_target(TargetSpec spec, bool unwind) -> Result<Module, string> {
-        if !spec.riscv_v &&
-           (spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64) {
+        spec.check()?;
+        if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
             return Ok(Module::macos(spec.abi == PlatformAbi::AppleArm64, unwind));
         }
-        if spec.abi == PlatformAbi::WindowsX64 && !spec.riscv_v {
+        if spec.abi == PlatformAbi::WindowsX64 {
             return Ok(Module::windows_x64());
         }
         if let Some(cpu) = spec.linux_abi() {
-            if spec.riscv_v {
-                if cpu != Native::Lp64d {
-                    raise "RVV requires a RISC-V target";
-                }
-                if unwind {
-                    return Ok(Module::rvv_unwind());
-                }
-                return Ok(Module::rvv());
-            }
             if unwind {
-                return Ok(Module::unwind(cpu));
+                return Ok(Module::tuned_unwind(cpu, spec.riscv_v, spec.features));
             }
-            return Ok(Module::new(cpu));
+            let format = tuned_elf(cpu, spec.riscv_v, spec.features);
+            let platform = linux_platform(cpu, spec.riscv_v, spec.features);
+            return Ok(Module::create(platform, format, None));
         }
         raise "unsupported image target";
     }
 
     /// Explicit RV64+V code generation, with the same LP64D calling convention.
     pub static fn rvv() -> Module {
-        return Module::create(Native::Lp64d, true, riscv64_elf(Rv64::with_v()), None);
+        let format = riscv64_elf(Rv64::with_v());
+        return Module::create(Platform::Linux(Native::Lp64d, true), format, None);
     }
 
     /// Compatibility name for callers that only request closed text.
@@ -438,21 +441,22 @@ impl Module {
 
     /// Record the frame rules emitted by the target for every function.
     pub static fn unwind(Native cpu) -> Module {
-        let (format, frames, profile) = with_profile(cpu);
-        let module = Module::create(cpu, false, format, Some(frames));
-        module.profile = Some(profile);
-        return module;
+        return Module::tuned_unwind(cpu, false, Features::none());
     }
 
     /// Emit RV64+V instructions and record the corresponding unwind rules.
     pub static fn rvv_unwind() -> Module {
-        let (format, frames, profile) = rv_profile(Rv64::with_v());
-        let module = Module::create(Native::Lp64d, true, format, Some(frames));
+        return Module::tuned_unwind(Native::Lp64d, true, Features::none());
+    }
+
+    static fn tuned_unwind(Native cpu, bool vector, Features features) -> Module {
+        let (format, frames, profile) = tuned_profile(cpu, vector, features);
+        let module = Module::create(linux_platform(cpu, vector, features), format, Some(frames));
         module.profile = Some(profile);
         return module;
     }
 
-    static fn create(Native cpu, bool vector, ElfTarget target, Option<Frames> frames) -> Module {
+    static fn create(Platform platform, ElfTarget target, Option<Frames> frames) -> Module {
         let unit = Unit::new(
             target.instruction_bytes,
             target.machine,
@@ -460,7 +464,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(Platform::Linux(cpu, vector), unit, [], frames, None);
+        return new Module(platform, unit, [], frames, None);
     }
 
     fn record(int id) -> int {
@@ -674,18 +678,13 @@ impl Module {
         }
         // Fixups and tail stubs depend only on instruction encoding. Keep
         // their shared x86 selector separate from ABI and loader identity.
-        let (encoding, machine_id, vector) = match self.platform {
-            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
-            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
-            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
-            Platform::Linux(cpu, rvv) => {
-                let machine = match cpu {
-                    Native::SystemV64 => 62,
-                    Native::Aapcs64 => 183,
-                    Native::Lp64d => 243,
-                };
-                (linux_isa(cpu), machine, rvv)
-            },
+        let plain = Features::none();
+        let (encoding, machine_id, vector, features) = match self.platform {
+            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false, plain),
+            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false, plain),
+            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false, plain),
+            Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv, plain),
+            Platform::Tuned(cpu, rvv, extra) => (linux_isa(cpu), linux_machine(cpu), rvv, extra),
             default => {
                 raise Error::Unsupported("unsupported image platform");
             },
@@ -922,6 +921,7 @@ impl Module {
                 unwind_size,
                 machine_id,
                 vector,
+                features,
                 symbols,
                 out.finish(),
                 bindings,

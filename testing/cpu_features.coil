@@ -1,0 +1,309 @@
+// Objects for scripts/check-cpu-features.sh: one operation per function,
+// loops for the benchmark, atomic helpers, and raw encodings of every
+// optional instruction over many register assignments.
+use armature::Code;
+use armature::atomics::Operation;
+use armature::atomics::atomic_helpers;
+use armature::features::Feature;
+use armature::features::Features;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::rv64_features::combine;
+use armature::rv64_features::rotate;
+use armature::rv64_features::unary as rv_unary;
+use armature::targets::Emitter;
+use armature::targets::TargetSpec;
+use armature::wide_div::as_graph;
+use armature::x64_features::and_not;
+use armature::x64_features::count;
+use armature::x64_features::shift;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const I64 = Width::I64;
+
+fn counts() -> Vec<(string, Unary)> {
+    return [
+        ("swap", Unary::ByteSwap),
+        ("clz", Unary::Clz),
+        ("ctz", Unary::Ctz),
+        ("popcount", Unary::PopCount),
+    ];
+}
+
+fn pairs() -> Vec<(string, Binary)> {
+    return [
+        ("rotl", Binary::RotL),
+        ("rotr", Binary::RotR),
+        ("shl", Binary::Shl),
+        ("shrs", Binary::ShrS),
+        ("shru", Binary::ShrU),
+        ("andnot", Binary::AndNot),
+        ("mins", Binary::MinS),
+        ("minu", Binary::MinU),
+        ("maxs", Binary::MaxS),
+        ("maxu", Binary::MaxU),
+    ];
+}
+
+fn orders() -> Vec<(string, Binary)> {
+    return [
+        ("lts", Binary::LtS),
+        ("les", Binary::LeS),
+        ("gts", Binary::GtS),
+        ("ges", Binary::GeS),
+        ("ltu", Binary::LtU),
+        ("leu", Binary::LeU),
+        ("gtu", Binary::GtU),
+        ("geu", Binary::GeU),
+    ];
+}
+
+fn complement(Width w, bool first) -> Function {
+    let f = Function::new([w, w], w);
+    let ones = f.push(Node::Const(w, -1));
+    let inverse = f.push(Node::Apply(Binary::Xor, 1, ones));
+    let (a, b) = if first {
+        (inverse, 0)
+    } else {
+        (0, inverse)
+    };
+    f.output = f.push(Node::Apply(Binary::And, a, b));
+    return f;
+}
+
+fn choose(Width w, Binary op, bool swapped) -> Function {
+    let f = Function::new([w, w], w);
+    let flag = f.push(Node::Apply(op, 0, 1));
+    if swapped {
+        flag = f.push(Node::Convert(Conversion::ToBool, flag));
+    }
+    f.output = f.push(
+        if swapped {
+            Node::Select(flag, 1, 0)
+        } else {
+            Node::Select(flag, 0, 1)
+        },
+    );
+    return f;
+}
+
+fn functions(string target, string prefix) -> Result<Vec<byte>, Error> {
+    let out = open(target)?;
+    for (w, bits) in [(Width::I32, "32"), (I64, "64")] {
+        for (name, op) in counts() {
+            let f = Function::new([w], w);
+            f.output = f.push(Node::Unary(op, 0));
+            let _ = out.function(prefix + name + bits, f)?;
+        }
+        for (name, op) in pairs() {
+            let f = Function::new([w, w], w);
+            f.output = f.push(Node::Apply(op, 0, 1));
+            let _ = out.function(prefix + name + bits, f)?;
+        }
+        for (name, op) in [("rotl", Binary::RotL), ("rotr", Binary::RotR)] {
+            let f = Function::new([w], w);
+            let n = f.push(Node::Const(w, 13));
+            f.output = f.push(Node::Apply(op, 0, n));
+            let _ = out.function(prefix + name + "13_" + bits, f)?;
+        }
+        let _ = out.function(prefix + "mask" + bits, complement(w, false))?;
+        let _ = out.graph(prefix + "mask_first" + bits, as_graph(complement(w, true)))?;
+        for (name, op) in orders() {
+            let _ = out.function(prefix + "pick_" + name + bits, choose(w, op, false))?;
+            let swapped = as_graph(choose(w, op, true));
+            let _ = out.graph(prefix + "swap_" + name + bits, swapped)?;
+        }
+    }
+    let extend = Function::new([Width::I32], I64);
+    extend.output = extend.push(Node::Convert(Conversion::ZeroExtend, 0));
+    let _ = out.function(prefix + "extend", extend)?;
+    for (name, scale) in [("index1", 1), ("index2", 2), ("index3", 3)] {
+        let f = Function::new([I64, I64], I64);
+        let n = f.push(Node::Const(I64, scale));
+        let offset = f.push(Node::Apply(Binary::Shl, 1, n));
+        let at = f.push(Node::Apply(Binary::Add, 0, offset));
+        f.output = f.push(Node::Load(I64, at));
+        let _ = out.function(prefix + name, f)?;
+    }
+    return out.finish();
+}
+
+fn open(string target) -> Result<Emitter, Error> {
+    let writer = match TargetSpec::parse(target) {
+        Ok(spec) => spec.open(true),
+        Err(message) => Err(message),
+    };
+    return match writer {
+        Ok(out) => Ok(out),
+        Err(message) => Err(Error::Unsupported(message)),
+    };
+}
+
+fn step(Block b, string kind, int acc, int x) -> int {
+    if kind == "popcount" || kind == "clz" || kind == "ctz" || kind == "swap" {
+        for (name, op) in counts() {
+            if name == kind {
+                return b.push(Node::Apply(Binary::Add, acc, b.push(Node::Unary(op, x))));
+            }
+        }
+    }
+    if kind == "max" {
+        let flag = b.push(Node::Apply(Binary::GtS, acc, x));
+        return b.push(Node::Select(flag, acc, x));
+    }
+    if kind == "mask" {
+        let ones = b.push(Node::Const(I64, -1));
+        let inverse = b.push(Node::Apply(Binary::Xor, x, ones));
+        let kept = b.push(Node::Apply(Binary::And, acc, inverse));
+        return b.push(Node::Apply(Binary::Add, kept, x));
+    }
+    if kind == "hash" {
+        let mixed = b.push(Node::Apply(Binary::Xor, acc, x));
+        let n = b.push(Node::Const(I64, 27));
+        let turned = b.push(Node::Apply(Binary::RotL, mixed, n));
+        return b.push(Node::Apply(Binary::Add, turned, x));
+    }
+    // Shift and rotate by data.
+    let moved = b.push(Node::Apply(Binary::ShrU, x, acc));
+    let low = b.push(Node::Apply(Binary::Shl, x, moved));
+    return b.push(Node::Apply(Binary::Xor, acc, low));
+}
+
+/// int64_t loop(const int64_t *p, int64_t n) for n > 0.
+fn reduce(string kind) -> Graph {
+    let entry = Block::new([I64, I64]);
+    let zero = entry.push(Node::Const(I64, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, zero, zero]));
+    let b = Block::new([I64, I64, I64, I64]);
+    let scale = b.push(Node::Const(I64, 3));
+    let offset = b.push(Node::Apply(Binary::Shl, 2, scale));
+    let at = b.push(Node::Apply(Binary::Add, 0, offset));
+    let x = b.push(Node::Load(I64, at));
+    let acc = step(b, kind, 3, x);
+    let one = b.push(Node::Const(I64, 1));
+    let next = b.push(Node::Apply(Binary::Add, 2, one));
+    let more = b.push(Node::Apply(Binary::LtS, next, 1));
+    b.exit = Exit::Branch(more, new Edge(1, [0, 1, next, acc]), new Edge(2, [acc]));
+    let done = Block::new([I64]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, b, done], I64);
+}
+
+fn loops(string target, string prefix) -> Result<Vec<byte>, Error> {
+    let out = open(target)?;
+    for kind in ["popcount", "clz", "ctz", "swap", "max", "mask", "hash", "shift"] {
+        let _ = out.graph(prefix + kind, reduce(kind))?;
+    }
+    return out.finish();
+}
+
+// The Python check writes the same sequence of assembly lines.
+fn x86_encodings() -> Vec<byte> {
+    let all = Features::of([Feature::Popcnt, Feature::Lzcnt, Feature::Bmi1, Feature::Bmi2]);
+    let code = Code::reserve(1 << 17);
+    for wide in [false, true] {
+        for dst in 0..16 {
+            for a in 0..16 {
+                for op in [Unary::PopCount, Unary::Clz, Unary::Ctz] {
+                    let _ = count(code, all, op, wide, dst, a);
+                }
+                if dst != a {
+                    let _ = shift(code, all, Binary::RotR, wide, dst, a, 7, true);
+                    let _ = shift(code, all, Binary::RotL, wide, dst, a, 7, true);
+                }
+                for b in [0, 1, 2, 5, 8, 11, 13, 15] {
+                    and_not(code, all, wide, dst, a, b);
+                    if b != 1 {
+                        for op in [Binary::Shl, Binary::ShrS, Binary::ShrU] {
+                            let _ = shift(code, all, op, wide, dst, a, b, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return code.finish();
+}
+
+fn rv64_encodings() -> Vec<byte> {
+    let all = Features::of([Feature::Zba, Feature::Zbb]);
+    let code = Code::reserve(1 << 17);
+    let regs = [1, 5, 6, 9, 10, 15, 17, 24, 31];
+    for dst in regs {
+        for a in regs {
+            for wide in [false, true] {
+                for op in [Unary::Clz, Unary::Ctz, Unary::PopCount, Unary::ByteSwap] {
+                    let _ = rv_unary(code, all, op, wide, dst, a);
+                }
+                for op in [Binary::RotL, Binary::RotR] {
+                    let _ = rotate(code, all, op, !wide, dst, a, 5, true);
+                }
+            }
+            for b in regs {
+                for op in [Binary::RotL, Binary::RotR] {
+                    let _ = rotate(code, all, op, true, dst, a, b, false);
+                    let _ = rotate(code, all, op, false, dst, a, b, false);
+                }
+                for op in [Binary::AndNot, Binary::MinS, Binary::MinU, Binary::MaxS, Binary::MaxU] {
+                    let _ = combine(code, all, op, dst, a, b);
+                }
+            }
+        }
+    }
+    return code.finish();
+}
+
+fn produce(string target, string mode, string prefix) -> Result<Vec<byte>, string> {
+    if mode == "encodings" {
+        return Ok(
+            if target == "x86_64" {
+                x86_encodings()
+            } else {
+                rv64_encodings()
+            },
+        );
+    }
+    if mode == "atomics" {
+        return atomic_helpers(
+            target,
+            [
+                (Operation::CompareExchange, prefix + "cas"),
+                (Operation::FetchAdd, prefix + "add"),
+                (Operation::Exchange, prefix + "swap"),
+                (Operation::FetchAnd, prefix + "and"),
+                (Operation::FetchOr, prefix + "or"),
+                (Operation::FetchXor, prefix + "xor"),
+            ],
+        );
+    }
+    let result = if mode == "loops" {
+        loops(target, prefix)
+    } else {
+        functions(target, prefix)
+    };
+    return match result {
+        Ok(bytes) => Ok(bytes),
+        Err(e) => Err(e.show()),
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 4 {
+        raise "usage: cpu_features TARGET functions|loops|atomics|encodings PREFIX";
+    }
+    if write_all(stdout(), produce(argv[1], argv[2], argv[3])?).is_err() {
+        raise "write failed";
+    }
+}

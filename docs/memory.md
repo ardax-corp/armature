@@ -120,6 +120,7 @@ The [direct Coil producer](direct-memory.md#atomic-words) uses the same two help
 | `x86_64`, `x86_64-macos` | Locked CMPXCHG (including bitwise retry loops), locked XADD and memory XCHG with System V registers |
 | `x86_64-windows` | Locked CMPXCHG (including bitwise retry loops), locked XADD and memory XCHG with Windows x64 registers |
 | `aarch64`, `aarch64-macos` | LDAXR and STLXR loops without an LSE requirement |
+| `aarch64+lse` | One CASAL, LDADDAL, SWPAL, LDCLRAL, LDSETAL or LDEORAL, for [CPUs with LSE](cpu-features.md) |
 | `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD, AMOSWAP, AMOAND, AMOOR and AMOXOR with .D.AQRL |
 
 These helpers are leaf functions. They preserve the stack pointer and

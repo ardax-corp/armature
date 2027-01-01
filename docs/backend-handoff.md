@@ -73,9 +73,9 @@ An object that parses successfully proves only the first step.
 
 | Destination | Existing path | High-value checks |
 | --- | --- | --- |
-| Linux x86-64 System V | ELF64, SSE2, Linux JIT | Mixed register banks, variadic calls, DWARF and live GDB registrations |
-| Linux AArch64 AAPCS64 | ELF64, NEON, Linux JIT | Indirect results, instruction cache synchronization |
-| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
+| Linux x86-64 System V | ELF64, SSE2, opt-in POPCNT, LZCNT, BMI1 and BMI2, Linux JIT | Mixed register banks, variadic calls, DWARF and live GDB registrations |
+| Linux AArch64 AAPCS64 | ELF64, NEON, opt-in LSE helpers, Linux JIT | Indirect results, instruction cache synchronization |
+| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, Zbb, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
 | macOS Intel and Apple Silicon | Two Mach-O ABIs, native loaders, compact unwind and DWARF | Exercise each ABI separately, especially variadics, unwind fallback, debugger visibility and executable memory policy |
 | Windows x64, experimental | COFF, CodeView, dynamic function tables | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks |
 
@@ -219,10 +219,10 @@ order when required by scalar semantics. The suspended Coil adapter has
 [loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
 against plain graphs, such as stopping before a failing element.
 
-For each additional ISA feature specify a destination flag, baseline
-fallback, forced-mode error, cache identity and runtime availability check.
-Verify baseline code contains no optional instruction. Benchmark small
-inputs including dispatch and tail costs before enabling automatic selection.
+[Optional scalar instructions](cpu-features.md) are available on the three
+Linux targets. macOS and Windows do not accept them yet. Give any further
+feature the same flag, fallback, forced-mode error, cache identity and load
+check, and add it to `scripts/check-cpu-features.sh`.
 
 ### 7. Reduce compilation cost and generated program footprint
 

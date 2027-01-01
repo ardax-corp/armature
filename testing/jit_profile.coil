@@ -1,5 +1,7 @@
 // The simulated host exposes a non-executable page, even on real RV64.
 use armature::builtins::Native;
+use armature::features::Feature;
+use armature::features::Features;
 use armature::image::Module;
 use armature::image::Plan;
 use armature::ir::Function;
@@ -7,6 +9,7 @@ use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::load;
 use armature::jit::host;
+use armature::jit::host_features;
 use armature::jit::host_target;
 use armature::jit::host_platform;
 use armature::targets::TargetSpec;
@@ -15,6 +18,7 @@ use collections::map::HashMap;
 extern "armature_jit" {
     fn test_machine(int id) -> int;
     fn test_rvv_state(int state) -> int;
+    fn test_features(int mask) -> int;
 }
 
 fn build(Module m) -> Result<Plan, LoadError> {
@@ -34,6 +38,8 @@ fn forbidden(int address) -> int {
 }
 
 fn main() {
+    // An optional feature on the host never changes the default target.
+    let _ = test_features(127);
     let _ = test_machine(0);
     if host_target().is_ok() || host_platform().is_ok() || host().is_ok() {
         panic "accepted an unsupported host";
@@ -56,6 +62,7 @@ fn main() {
         };
         if spec.abi != expected.abi ||
            spec.riscv_v ||
+           !spec.features.is_empty() ||
            host_platform()? != expected.platform() ||
            host().is_ok() != expected.linux_abi().is_some() {
             panic "wrong baseline host ABI";
@@ -71,6 +78,7 @@ fn main() {
             panic "host image machine mismatch";
         }
     }
+    let _ = test_features(0);
     let imports: HashMap<string, int> = HashMap::new();
     let exports: Vec<string> = ["identity"];
     let vector = build(Module::rvv())?;
@@ -96,6 +104,39 @@ fn main() {
     let scalar = load(build(Module::new(Native::Lp64d))?, imports, exports)?;
     let _ = scalar.with_entry("identity", fn (int address) => address > 0)?;
     scalar.close()?;
+    let both = Features::of([Feature::Zba, Feature::Zbb]);
+    let plain = host_target()?;
+    let spec = plain.with(Feature::Zba).with(Feature::Zbb);
+    let tuned = match Module::for_target(spec, false) {
+        Ok(value) => build(value)?,
+        Err(message) => {
+            panic message;
+        },
+    };
+    for (found, missing) in [
+        (Features::none(), both),
+        (Features::of([Feature::Zba]), Features::of([Feature::Zbb])),
+        (Features::of([Feature::Lse, Feature::Zbb]), Features::of([Feature::Zba])),
+    ] {
+        let _ = test_features(found.mask());
+        if host_features() != found {
+            panic "wrong host features";
+        }
+        match load(tuned, imports, exports) {
+            Err(LoadError::RequiresFeatures(which)) => {
+                if which != missing {
+                    panic "wrong missing features";
+                }
+            },
+            default => {
+                panic "missing feature guard at load time";
+            },
+        }
+    }
+    let _ = test_features(both.mask());
+    let accepted = load(tuned, imports, exports)?;
+    let _ = accepted.with_entry("identity", fn (int address) => address > 0)?;
+    accepted.close()?;
     if test_rvv_state(0) != 4 {
         panic "unexpected feature checks on the scalar path";
     }

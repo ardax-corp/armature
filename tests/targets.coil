@@ -6,6 +6,7 @@ use armature::dwarf::Line;
 use armature::targets::open_target;
 use armature::targets::Isa;
 use armature::targets::ObjectFormat;
+use armature::features::Features;
 use armature::targets::TargetSpec;
 use armature::targets::PlatformAbi;
 use armature::ir::Function;
@@ -80,7 +81,7 @@ test("target properties come from the destination ABI and explicit features") {
         assert!(spec.linux_abi().is_some() == (format == ObjectFormat::Elf64));
         assert!(spec.unaligned_integers() == (isa != Isa::Riscv64));
         assert!(spec.riscv_v == (name == "riscv64+v"));
-        let explicit = new TargetSpec(spec.abi, spec.riscv_v);
+        let explicit = new TargetSpec(spec.abi, spec.riscv_v, spec.features);
         let a = explicit.open(false)?;
         let b = open_target(name, false)?;
         let f = Function::new([Width::I64], Width::I64);
@@ -89,7 +90,7 @@ test("target properties come from the destination ABI and explicit features") {
         let _ = b.function("identity", f)?;
         assert!(a.finish()? == b.finish()?);
     }
-    let invalid = new TargetSpec(PlatformAbi::AppleArm64, true);
+    let invalid = new TargetSpec(PlatformAbi::AppleArm64, true, Features::none());
     assert!(invalid.open(false).is_err());
     assert!(invalid.open(true).is_err());
     assert!(TargetSpec::parse("x86_64+v").is_err());

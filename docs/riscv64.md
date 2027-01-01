@@ -78,11 +78,15 @@ postfix interface remains specific to x86-64 and AArch64.
   [Floating-point calls](calls.md#mixed-scalar-calls) use fa0–fa7, then
   available integer registers, then stack slots.
 
-## Opting into Zba for scalar indexing
+## Scaled addresses with Zba
 
-Use `generate(new Zba(), f)` or `generate_graph(new Zba(), g)` for
-LP64D code targeting RV64IMFD plus Zba 1.0. For a custom graph compiler,
-`zba_machine()` enables the same selection. The ordinary `riscv64` and
+The target `riscv64+zba` selects Zba 1.0 for every function, as described in
+[optional CPU features](cpu-features.md). Add `zbb` for bit counts, byte
+swaps, rotations, minimum and maximum.
+
+To select it without a target name, use `generate(new Zba(), f)` or
+`generate_graph(new Zba(), g)` for LP64D code. For a custom graph compiler,
+`zba_machine()` enables the same selection. The plain `riscv64` and
 `riscv64+v` targets keep their original ISA requirements.
 
 For example, this ELF object exports `int64_t lookup(const int64_t *, int64_t)`.
@@ -124,9 +128,9 @@ the full 64-bit index. Scale 1 uses ordinary addition. The signed low
 12 bits of the displacement fit in the memory instruction. Larger offsets
 need extra instructions. This selection adds no bounds or alignment checks.
 
-The Zba backend uses scalar vector lowering. It is a separate library
-backend without a target string or compiled-body cache profile. Check Zba
-support on the execution CPU before running the resulting code.
+The `Zba` backend class uses scalar vector lowering and has no compiled-body
+cache profile. The target name has one, and can be combined with V. Check
+Zba support on the execution CPU before running the resulting code.
 
 ## Opting into the vector extension
 

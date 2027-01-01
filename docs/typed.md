@@ -66,6 +66,8 @@ that change definition order.
 | `Binary::Add`, `Sub`, `Mul` | Wrap at the operand width |
 | [`Binary::MulHighS`, `MulHighU`](#high-half-multiplication) | Upper half of the full product |
 | `Binary::And`, `Or`, `Xor` | Bitwise operations at the operand width |
+| `Binary::AndNot` | `x & ~y` for I32 and I64 |
+| `Binary::MinS`, `MinU`, `MaxS`, `MaxU` | Signed or unsigned minimum and maximum of I32 or I64 |
 | [Division and remainder](#division-and-remainder) | Same width as both operands |
 | [Shifts and rotations](#shifts-and-rotations) | Same width as both operands |
 | [Integer comparisons](#integer-comparisons) | I32 zero or one |

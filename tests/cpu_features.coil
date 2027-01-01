@@ -1,0 +1,378 @@
+// Selection, identity and exact encodings of optional scalar instructions.
+// testing/cpu_features.coil executes them and compares every register.
+use armature::Code;
+use armature::atomics::Operation;
+use armature::atomics::atomic_helpers;
+use armature::cache_codec::decode;
+use armature::cache_codec::encode;
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::features::Feature;
+use armature::features::Features;
+use armature::fold::binary;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::inspect_target::profile;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::rv64::Rv64;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use armature::wide_div::as_graph;
+use tests::assert;
+
+const I64 = Width::I64;
+
+fn words(Vec<int> ops) -> Vec<byte> {
+    let c = Code::reserve(4 * ops.len());
+    for op in ops {
+        c.word(op);
+    }
+    return c.finish();
+}
+
+fn octets(Vec<int> values) -> Vec<byte> {
+    let c = Code::reserve(values.len());
+    for v in values {
+        c.emit(v);
+    }
+    return c.finish();
+}
+
+fn two(Width w, Binary op) -> Graph {
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Apply(op, 0, 1));
+    return as_graph(f);
+}
+
+fn one(Width w, Unary op) -> Graph {
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Unary(op, 0));
+    return as_graph(f);
+}
+
+fn code(string target, Graph g) -> Result<Vec<byte>, Error> {
+    let spec = match TargetSpec::parse(target) {
+        Ok(value) => value,
+        Err(reason) => {
+            raise Error::Unsupported(reason);
+        },
+    };
+    let body = compile(spec, false, g)?;
+    return Ok(body.artifact().bytes);
+}
+
+// a & (b ^ -1), with either operand order of the outer operation.
+fn masked(bool swapped) -> Graph {
+    let f = Function::new([I64, I64], I64);
+    let ones = f.push(Node::Const(I64, -1));
+    let inverse = f.push(Node::Apply(Binary::Xor, 1, ones));
+    f.output = f.push(
+        if swapped {
+            Node::Apply(Binary::And, inverse, 0)
+        } else {
+            Node::Apply(Binary::And, 0, inverse)
+        },
+    );
+    return as_graph(f);
+}
+
+fn chosen(Binary op, bool boolean, bool swapped) -> Graph {
+    let f = Function::new([I64, I64], I64);
+    let flag = f.push(Node::Apply(op, 0, 1));
+    if boolean {
+        flag = f.push(Node::Convert(Conversion::ToBool, flag));
+    }
+    f.output = f.push(
+        if swapped {
+            Node::Select(flag, 1, 0)
+        } else {
+            Node::Select(flag, 0, 1)
+        },
+    );
+    return as_graph(f);
+}
+
+test("target names select features explicitly and in any order") {
+    let plain = TargetSpec::parse("x86_64")?;
+    assert!(plain.platform() == TargetSpec::baseline(PlatformAbi::LinuxSystemV).platform());
+    assert!(plain.features.is_empty() && plain.features.names() == "");
+    let spec = TargetSpec::parse("riscv64+zbb+v+zba")?;
+    assert!(spec.riscv_v && spec.features == Features::of([Feature::Zba, Feature::Zbb]));
+    assert!(spec.features.names() == "zba+zbb");
+    let same = TargetSpec::parse("riscv64+v+zba+zbb")?;
+    assert!(spec.platform() == same.platform());
+    let x86 = TargetSpec::parse("x86_64+bmi2+popcnt+bmi1+lzcnt")?;
+    assert!(x86.features.names() == "popcnt+lzcnt+bmi1+bmi2");
+    let arm = TargetSpec::baseline(PlatformAbi::LinuxAapcs64);
+    let lse = TargetSpec::parse("aarch64+lse")?;
+    assert!(lse.platform() == arm.with(Feature::Lse).platform());
+    assert!(lse.platform() != arm.platform());
+    for bad in [
+        "x86_64+",
+        "x86_64+zbb",
+        "x86_64+bmi3",
+        "x86_64+bmi1+bmi1",
+        "x86_64+v",
+        "aarch64+popcnt",
+        "aarch64+v",
+        "riscv64+a",
+        "riscv64+v+v",
+        "riscv64+lse",
+        "riscv64+Zbb",
+        "aarch64-macos+lse",
+        "x86_64-windows+popcnt",
+        "x86_64-macos+bmi1",
+        "+zbb",
+        "zbb",
+    ] {
+        assert!(TargetSpec::parse(bad).is_err());
+    }
+}
+
+test("every entry point rejects a feature of another architecture") {
+    let g = one(I64, Unary::PopCount);
+    for (abi, item) in [
+        (PlatformAbi::LinuxSystemV, Feature::Zbb),
+        (PlatformAbi::LinuxAapcs64, Feature::Popcnt),
+        (PlatformAbi::LinuxLp64d, Feature::Lse),
+        (PlatformAbi::AppleArm64, Feature::Lse),
+        (PlatformAbi::MacX86_64, Feature::Popcnt),
+        (PlatformAbi::WindowsX64, Feature::Bmi1),
+    ] {
+        let spec = TargetSpec::baseline(abi).with(item);
+        assert!(spec.check().is_err() && spec.require_native(g).is_err());
+        assert!(spec.open(false).is_err() && spec.open(true).is_err());
+        assert!(spec.open_compiled(true).is_err() && compile(spec, false, g).is_err());
+        assert!(Image::for_target(spec, false).is_err() && Image::for_target(spec, true).is_err());
+        assert!(profile(spec, false).is_err());
+    }
+}
+
+test("feature masks are stable and reject unknown bits") {
+    let order = [
+        Feature::Zba,
+        Feature::Zbb,
+        Feature::Popcnt,
+        Feature::Lzcnt,
+        Feature::Bmi1,
+        Feature::Bmi2,
+        Feature::Lse,
+    ];
+    for i in 0..order.len() {
+        assert!(Features::of([order[i]]).mask() == 1 << i);
+    }
+    assert!(Features::from_mask(127).is_some() && Features::from_mask(128).is_none());
+    assert!(Features::from_mask(-1).is_none());
+    let both = Features::of([Feature::Bmi1, Feature::Bmi2]);
+    let first = Features::of([Feature::Bmi1]);
+    assert!(both.covers(first) && !first.covers(both) && first.covers(Features::none()));
+    assert!(both.without(first) == Features::of([Feature::Bmi2]));
+}
+
+test("x86-64 features replace their baseline sequences") {
+    let g = one(I64, Unary::PopCount);
+    assert!(code("x86_64+popcnt", g)? == octets([0xf3, 0x48, 0x0f, 0xb8, 0xc7, 0xc3]));
+    assert!(code("x86_64+lzcnt+bmi1+bmi2", g)? == code("x86_64", g)?);
+    g = one(Width::I32, Unary::Clz);
+    assert!(code("x86_64+lzcnt", g)? == octets([0xf3, 0x40, 0x0f, 0xbd, 0xc7, 0xc3]));
+    assert!(code("x86_64+popcnt+bmi1+bmi2", g)? == code("x86_64", g)?);
+    g = one(I64, Unary::Ctz);
+    assert!(code("x86_64+bmi1", g)? == octets([0xf3, 0x48, 0x0f, 0xbc, 0xc7, 0xc3]));
+    // ANDN rax, rsi, rdi
+    let andn = octets([0xc4, 0xe2, 0xc8, 0xf2, 0xc7, 0xc3]);
+    assert!(code("x86_64+bmi1", two(I64, Binary::AndNot))? == andn);
+    assert!(code("x86_64+bmi1", masked(false))? == andn);
+    assert!(code("x86_64+bmi1", masked(true))? == andn);
+    // SHLX rax, rdi, rsi
+    let shlx = octets([0xc4, 0xe2, 0xc9, 0xf7, 0xc7, 0xc3]);
+    assert!(code("x86_64+bmi2", two(I64, Binary::Shl))? == shlx);
+}
+
+test("Zbb recognizes complements and comparisons that choose an operand") {
+    let ret = 0x00008067;
+    assert!(code("riscv64+zbb", masked(false))? == words([0x40b57533, ret]));
+    assert!(code("riscv64+zbb", masked(true))? == words([0x40b57533, ret]));
+    for (op, direct, swapped) in [
+        (Binary::LtS, Binary::MinS, Binary::MaxS),
+        (Binary::LeS, Binary::MinS, Binary::MaxS),
+        (Binary::GtS, Binary::MaxS, Binary::MinS),
+        (Binary::GeS, Binary::MaxS, Binary::MinS),
+        (Binary::LtU, Binary::MinU, Binary::MaxU),
+        (Binary::LeU, Binary::MinU, Binary::MaxU),
+        (Binary::GtU, Binary::MaxU, Binary::MinU),
+        (Binary::GeU, Binary::MaxU, Binary::MinU),
+    ] {
+        for boolean in [false, true] {
+            let want = code("riscv64+zbb", two(I64, direct))?;
+            assert!(want.len() == 8);
+            assert!(code("riscv64+zbb", chosen(op, boolean, false))? == want);
+            let other = chosen(op, boolean, true);
+            assert!(code("riscv64+zbb", other)? == code("riscv64+zbb", two(I64, swapped))?);
+            assert!(code("riscv64+zba", other)? == code("riscv64", other)?);
+        }
+    }
+    let equal = code("riscv64+zbb", chosen(Binary::Eq, false, false))?;
+    assert!(equal.len() > 8);
+}
+
+test("constant shift and rotation counts use their low bits") {
+    for target in ["x86_64+bmi2", "riscv64+zbb"] {
+        for op in [Binary::Shl, Binary::ShrS, Binary::ShrU, Binary::RotL, Binary::RotR] {
+            for count in [1 << 63, ~(1 << 63), -1, 0, 64] {
+                let f = Function::new([I64], I64);
+                f.output = f.push(Node::Apply(op, 0, f.push(Node::Const(I64, count))));
+                assert!(code(target, as_graph(f)).is_ok());
+            }
+        }
+    }
+}
+
+test("forced mode names the missing instruction") {
+    for (base, feature, g) in [
+        ("x86_64", "popcnt", one(I64, Unary::PopCount)),
+        ("x86_64", "lzcnt", one(I64, Unary::Clz)),
+        ("x86_64", "bmi1", one(I64, Unary::Ctz)),
+        ("x86_64", "bmi1", two(I64, Binary::AndNot)),
+        ("riscv64", "zbb", one(I64, Unary::ByteSwap)),
+        ("riscv64", "zbb", one(I64, Unary::PopCount)),
+        ("riscv64", "zbb", two(I64, Binary::RotL)),
+        ("riscv64", "zbb", two(I64, Binary::MaxU)),
+        ("riscv64", "zbb", two(I64, Binary::AndNot)),
+    ] {
+        let want = Error::Unsupported("no baseline instruction, requires " + feature);
+        let plain = TargetSpec::parse(base)?;
+        assert!(plain.require_native(g) == Err(want));
+        let tuned = TargetSpec::parse(base + "+" + feature)?;
+        assert!(tuned.require_native(g).is_ok());
+        // Ordinary compilation still falls back.
+        assert!(code(base, g).is_ok());
+    }
+    let arm = TargetSpec::parse("aarch64")?;
+    for op in [Unary::ByteSwap, Unary::Clz, Unary::Ctz, Unary::PopCount] {
+        assert!(arm.require_native(one(I64, op)).is_ok());
+    }
+    let x86 = TargetSpec::parse("x86_64")?;
+    assert!(x86.require_native(one(I64, Unary::ByteSwap)).is_ok());
+}
+
+test("RISC-V attributes name exactly the selected extensions") {
+    let cpu = Features::of([Feature::Zba, Feature::Zbb]);
+    let scalar = "rv64i2p1_m2p0_f2p2_d2p2_zicsr2p0_zmmul1p0";
+    let plain = Rv64::baseline();
+    assert!(plain.attributes() == Rv64::isa_attributes(scalar));
+    assert!(plain.attributes_with(cpu) == Rv64::isa_attributes(scalar + "_zba1p0_zbb1p0"));
+    let only = Features::of([Feature::Zbb]);
+    assert!(plain.attributes_with(only) == Rv64::isa_attributes(scalar + "_zbb1p0"));
+    let vector = Rv64::with_v();
+    assert!(vector.attributes_with(Features::none()) == vector.attributes());
+    assert!(vector.attributes_with(cpu) != vector.attributes());
+}
+
+test("each feature set has its own cache key and compiled platform") {
+    let g = one(I64, Unary::PopCount);
+    let seen: Vec<string> = [];
+    for name in [
+        "x86_64",
+        "x86_64+popcnt",
+        "x86_64+lzcnt",
+        "x86_64+bmi1",
+        "x86_64+bmi2",
+        "x86_64+popcnt+bmi1",
+        "aarch64",
+        "aarch64+lse",
+        "riscv64",
+        "riscv64+v",
+        "riscv64+zba",
+        "riscv64+zbb",
+        "riscv64+zba+zbb",
+        "riscv64+v+zba",
+        "riscv64+v+zbb",
+        "riscv64+v+zba+zbb",
+    ] {
+        let spec = TargetSpec::parse(name)?;
+        let id = key(spec, true, "", g);
+        for other in seen {
+            assert!(other != id);
+        }
+        seen.push(id);
+        for tables in [false, true] {
+            let body = compile(spec, tables, g)?;
+            assert!(body.platform() == spec.platform());
+            let bytes = encode(body);
+            let copy = decode(bytes).unwrap_or(body);
+            assert!(decode(bytes).is_some() && copy.platform() == spec.platform());
+            assert!(encode(copy) == bytes);
+            for target in ["x86_64", "x86_64+popcnt", "riscv64+zbb", "riscv64+v", name] {
+                let destination = TargetSpec::parse(target)?;
+                let writer = destination.open_compiled(tables)?;
+                let accepted = writer.define_compiled("f", body).is_ok();
+                assert!(accepted == (target == name));
+            }
+        }
+    }
+}
+
+test("a cached body with an impossible feature mask is a miss") {
+    let bytes = encode(
+        compile(TargetSpec::parse("x86_64+popcnt")?, false, one(I64, Unary::PopCount))?,
+    );
+    // Magic and version, the tuned tag, the machine, then the mask.
+    assert!(bytes[8] as int == 8 && bytes[9] as int == 0 && bytes[10] as int == 4);
+    assert!(decode(bytes).is_some());
+    for (at, value) in [(10, 0), (10, 2), (10, 64), (10, 128), (13, 1), (9, 1), (9, 4)] {
+        let bad = bytes;
+        bad[at] = value as byte;
+        assert!(decode(bad).is_none());
+    }
+}
+
+test("images record the features their code needs") {
+    for name in ["x86_64", "x86_64+popcnt+bmi1", "riscv64+v+zbb", "aarch64+lse"] {
+        let spec = TargetSpec::parse(name)?;
+        for unwind in [false, true] {
+            let m = Image::for_target(spec, unwind)?;
+            let _ = m.graph("f", one(I64, Unary::PopCount))?;
+            let plan = m.plan(4096)?;
+            assert!(plan.required_features() == spec.features);
+            assert!(plan.requires_rvv() == spec.riscv_v);
+        }
+    }
+}
+
+test("minimum, maximum and AND with complement fold and check their types") {
+    for (op, want) in [
+        (Binary::AndNot, 8),
+        (Binary::MinS, -4),
+        (Binary::MaxS, 12),
+        (Binary::MinU, 12),
+        (Binary::MaxU, -4),
+    ] {
+        let (x, y) = if op == Binary::AndNot {
+            (12, 4)
+        } else {
+            (12, -4)
+        };
+        assert!(binary(op, I64, x, y) == Some(Node::Const(I64, want)));
+        assert!(binary(op, Width::I32, x, y) == Some(Node::Const(Width::I32, want)));
+        for w in [Width::I128, Width::Bool, Width::F64] {
+            let f = Function::new([w, w], w);
+            f.output = f.push(Node::Apply(op, 0, 1));
+            assert!(verify(f).is_err());
+        }
+    }
+}
+
+test("LSE helpers need an explicit destination") {
+    let helpers: Vec<(Operation, string)> = [(Operation::FetchAdd, "add")];
+    let plain = atomic_helpers("aarch64", helpers)?;
+    assert!(atomic_helpers("aarch64+lse", helpers)? != plain);
+    assert!(atomic_helpers("riscv64+zbb", helpers).is_err());
+    assert!(atomic_helpers("aarch64-macos+lse", helpers).is_err());
+}

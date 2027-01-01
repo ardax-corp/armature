@@ -10,6 +10,9 @@ use armature::instruction_prefix;
 use armature::builtins::Native;
 use armature::compiled::Body;
 use armature::compiled::Platform;
+use armature::builtins::linux_machine;
+use armature::features::Features;
+use armature::targets::available;
 use armature::compiled::Unwind;
 use armature::ir::Width;
 use armature::ir::Prototype;
@@ -146,6 +149,21 @@ fn write_target(Code out, Platform platform) {
                 };
             }
             out.emit(tag);
+        },
+        Platform::Tuned(cpu, v, features) => {
+            out.emit(8);
+            out.emit(
+                match cpu {
+                    Native::SystemV64 => 0,
+                    Native::Aapcs64 => 1,
+                    Native::Lp64d => if v {
+                        3
+                    } else {
+                        2
+                    },
+                },
+            );
+            out.word(features.mask());
         },
         Platform::MacX86_64 => out.emit(4),
         Platform::AppleArm64 => out.emit(5),
@@ -319,6 +337,24 @@ impl Reader {
     }
 }
 
+// Accept only features that the writer could have selected for this machine.
+fn read_tuned(Reader r) -> Option<Platform> {
+    let (cpu, vector) = match r.number(1)? {
+        0 => (Native::SystemV64, false),
+        1 => (Native::Aapcs64, false),
+        2 => (Native::Lp64d, false),
+        3 => (Native::Lp64d, true),
+        default => {
+            return None;
+        },
+    };
+    let features = Features::from_mask(r.number(4)?)?;
+    if features.is_empty() || !available(cpu).covers(features) {
+        return None;
+    }
+    return Some(Platform::Tuned(cpu, vector, features));
+}
+
 fn read_target(Reader r) -> Option<Platform> {
     let tag = r.number(1)?;
     return match tag {
@@ -330,7 +366,17 @@ fn read_target(Reader r) -> Option<Platform> {
         5 => Some(Platform::AppleArm64),
         6 => Some(Platform::WindowsX64),
         7 => Some(Platform::Custom(r.name(false)?)),
+        8 => read_tuned(r),
         default => None,
+    };
+}
+
+// PC-relative relocation of an FDE. It identifies the unwind profile.
+fn unwind_relocation(Native cpu) -> int {
+    return match cpu {
+        Native::SystemV64 => 2,
+        Native::Aapcs64 => 261,
+        Native::Lp64d => 57,
     };
 }
 
@@ -351,11 +397,8 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
     if tag == 3 {
         let number = r.number(4)?;
         let expected = match target {
-            Platform::Linux(cpu, _) => match cpu {
-                Native::SystemV64 => 2,
-                Native::Aapcs64 => 261,
-                Native::Lp64d => 57,
-            },
+            Platform::Linux(cpu, _) => unwind_relocation(cpu),
+            Platform::Tuned(cpu, _, _) => unwind_relocation(cpu),
             Platform::Custom(_) => number,
             default => 0,
         };
@@ -417,11 +460,8 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     let (proto, _) = r.signature(false)?;
     let code = r.blob()?;
     let machine = match target {
-        Platform::Linux(cpu, _) => match cpu {
-            Native::SystemV64 => 62,
-            Native::Aapcs64 => 183,
-            Native::Lp64d => 243,
-        },
+        Platform::Linux(cpu, _) => linux_machine(cpu),
+        Platform::Tuned(cpu, _, _) => linux_machine(cpu),
         Platform::AppleArm64 => 183,
         Platform::Custom(_) => 0,
         default => 62,
