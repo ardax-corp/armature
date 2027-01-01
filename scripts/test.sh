@@ -2,8 +2,9 @@
 # Run everything, or only the named parts:
 #   format        source formatting
 #   guide         every example of the guide
-#   units[:I/N]   tests/*.coil, or the I-th of N shares of the files
+#   units         tests/*.coil
 #   objects       objects from examples/, linked with C and run
+# guide:I/N and units:I/N run the I-th of N shares.
 # --cross also runs the objects of the other architectures.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,7 +15,13 @@ parts=()
 for arg in "$@"; do
     case $arg in
         --cross) cross=1 ;;
-        format|guide|units|units:[1-9]*/[1-9]*|objects) parts+=("$arg") ;;
+        format|guide|units|objects|guide:[1-9]/[1-9]|units:[1-9]/[1-9])
+            share=${arg#*:}
+            if [[ $arg == *:* ]] && (( ${share%/*} > ${share#*/} )); then
+                echo "no such share: $arg" >&2
+                exit 2
+            fi
+            parts+=("$arg") ;;
         *) echo "unknown part $arg" >&2; exit 2 ;;
     esac
 done
@@ -24,10 +31,6 @@ mkdir -p target
 units() {
     local files share=${1%/*} shares=${1#*/}
     mapfile -t files < <(find tests -name '*.coil' | LC_ALL=C sort | awk -v i="$share" -v n="$shares" 'NR % n == i % n')
-    if (( share > shares || ${#files[@]} == 0 )); then
-        echo "no test files in share $1" >&2
-        exit 2
-    fi
     coil test --root testing --root interface --root src --root "$stdlib" "${files[@]}"
 }
 
@@ -94,6 +97,7 @@ for part in "${parts[@]}"; do
     case $part in
         format) coil fmt --check src tests testing examples benchmarks interface ;;
         guide) scripts/check-docs.sh ;;
+        guide:*) scripts/check-docs.sh "${part#guide:}" ;;
         units) units 1/1 ;;
         units:*) units "${part#units:}" ;;
         objects) objects ;;

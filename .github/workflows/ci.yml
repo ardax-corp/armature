@@ -85,7 +85,8 @@ jobs:
           path: target/graph-fixtures/*.o
           if-no-files-found: error
           retention-days: 1
-  units:
+  # Unit tests and the examples of the guide.
+  tests:
     strategy:
       fail-fast: false
       matrix:
@@ -98,7 +99,8 @@ jobs:
         with:
           cross: 'false'
       - run: scripts/test.sh units:${{ matrix.share }}/2
-  # The guide, and every check whose output no other job needs.
+      - run: scripts/test.sh guide:${{ matrix.share }}/2
+  # Every check whose output no other job needs.
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,7 +108,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: scripts/test.sh format
-      - run: scripts/test.sh guide
       - name: Check images, debug information, unwinding, encodings and random programs
         run: |
           scripts/run-checks.py <<'CHECKS'
@@ -226,7 +227,7 @@ jobs:
   # for hours, so the Windows and macOS jobs are not part of it.
   linux-ok:
     name: linux ok
-    needs: [fixtures, units, checks, typed, wine]
+    needs: [fixtures, tests, checks, typed, wine]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

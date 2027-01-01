@@ -221,7 +221,7 @@ Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
 Name parts to run less: `format`, `guide` (the examples of the guide),
-`units` (`units:1/2` for the first of two shares) and `objects`. For example
+`units` and `objects`. `units:1/2` is the first of two shares, also for `guide`. For example
 `scripts/test.sh --cross objects`. To run several other checks at a time, write one
 command per line to `scripts/run-checks.py`.
 
