@@ -176,13 +176,13 @@ fn candidates(Block b) -> bool {
 }
 
 fn rewrite(Block b) -> Option<Block> {
+    if !candidates(b) {
+        return None;
+    }
     return rewrite_tracked(b, None, 0);
 }
 
 fn rewrite_tracked(Block b, Option<Places> places, int index) -> Option<Block> {
-    if !candidates(b) {
-        return None;
-    }
     let widths = match infer(b.params, b.nodes) {
         Ok(types) => types,
         Err(_) => {
@@ -264,8 +264,11 @@ fn remove_dead_graph_stores(Graph g) -> Graph {
 /// Preserve the source keys of surviving operations and block exits.
 fn remove_dead_graph_stores_tracked(Graph g, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(b) = rewrite_tracked(g.blocks[i], places, i) {
-            g.blocks[i] = b;
+        // Ask first. Passing the block to the rewrite copies it.
+        if candidates(g.blocks[i]) {
+            if let Some(b) = rewrite_tracked(g.blocks[i], places, i) {
+                g.blocks[i] = b;
+            }
         }
     }
     return g;

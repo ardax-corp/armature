@@ -1,9 +1,8 @@
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph_forward::has_local_candidate;
-use armature::graph_forward::rewrite_verified;
+use armature::graph_forward::rewrite;
 use armature::ir::Function;
-use armature::ir::verify;
 
 /// Forward matching loads using the same bounded memory window as a graph
 /// block. The synthetic return lets the block rewrite remap the output too.
@@ -12,13 +11,7 @@ fn forward_loads(Function f) -> Function {
     if !has_local_candidate(b) {
         return f;
     }
-    let widths = match verify(f) {
-        Ok(types) => types,
-        Err(_) => {
-            return f;
-        },
-    };
-    let out = rewrite_verified(b, Vec::new(), None, 0, widths);
+    let out = rewrite(b, Vec::new());
     if let Exit::Return(value) = out.exit {
         return new Function(f.params, f.result, out.nodes, value);
     }

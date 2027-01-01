@@ -180,22 +180,21 @@ fn signature_only(Width w) -> bool {
 }
 
 fn width_bytes(Width w) -> int {
-    if w == Width::Void {
-        return 0;
-    }
-    if buffer_result(w) {
-        return 8; // Address of the result, independent of the object size.
-    }
-    if two_fields(w) || w == Width::I128 || is_vector(w) {
-        return 16;
-    }
-    if w == Width::Bool {
-        return 1;
-    }
-    return if w == Width::I64 || w == Width::F64 || record_width(w) {
-        8
-    } else {
-        4
+    return match w {
+        Width::I64 => 8,
+        Width::F64 => 8,
+        Width::I32 => 4,
+        Width::F32 => 4,
+        Width::Bool => 1,
+        Width::Void => 0,
+        Width::I128 => 16,
+        default => if two_fields(w) || is_vector(w) {
+            16
+        } else {
+            // A packed record of two words, or the address of an indirect
+            // result, independent of the object size.
+            8
+        },
     };
 }
 

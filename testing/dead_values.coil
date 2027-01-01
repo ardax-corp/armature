@@ -1,0 +1,207 @@
+use armature::dead::remove_dead_values;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::exit_inputs;
+use armature::graph::transform_graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::ir::fixed_inputs;
+use armature::ir::variable_inputs;
+use armature::passes::is_store;
+use io::sync::println;
+
+// Recompute liveness without worklists or block order: repeat a full scan
+// until nothing changes. Entry parameters, effects and exits are roots.
+fn reference(Graph g) -> Vec<Vec<bool>> {
+    let live: Vec<Vec<bool>> = Vec::new();
+    for b in g.blocks {
+        let row: Vec<bool> = Vec::new();
+        for _ in 0..(b.params.len() + b.nodes.len()) {
+            row.push(live.len() == 0 && row.len() < b.params.len());
+        }
+        live.push(row);
+    }
+    let changed = true;
+    while changed {
+        changed = false;
+        for i in 0..g.blocks.len() {
+            let b = g.blocks[i];
+            let used: Vec<int> = Vec::new();
+            match b.exit {
+                Exit::Jump(e) => add_arguments(used, live, e),
+                Exit::Branch(cond, yes, no) => {
+                    used.push(cond);
+                    add_arguments(used, live, yes);
+                    add_arguments(used, live, no);
+                },
+                default => {
+                    used = exit_inputs(b.exit);
+                },
+            }
+            for j in 0..b.nodes.len() {
+                let id = b.params.len() + j;
+                let node = b.nodes[j];
+                let call = variable_inputs(node);
+                if !live[i][id] && !is_store(node) && call.is_none() {
+                    continue;
+                }
+                used.push(id);
+                if let Some(inputs) = call {
+                    let (pointer, args) = inputs;
+                    used.push(pointer);
+                    for arg in args {
+                        used.push(arg);
+                    }
+                } else {
+                    let (x, y, z) = fixed_inputs(node);
+                    used.push(x);
+                    used.push(y);
+                    used.push(z);
+                }
+            }
+            for id in used {
+                if id >= 0 && !live[i][id] {
+                    live[i][id] = true;
+                    changed = true;
+                }
+            }
+        }
+    }
+    return live;
+}
+
+fn add_arguments(Vec<int> used, Vec<Vec<bool>> live, Edge e) {
+    for i in 0..e.args.len() {
+        if live[e.target][i] {
+            used.push(e.args[i]);
+        }
+    }
+}
+
+fn check(Graph g) -> Result<int, string> {
+    let live = reference(g);
+    let out = match transform_graph(g, remove_dead_values) {
+        Ok(result) => result,
+        Err(_) => {
+            raise "invalid graph";
+        },
+    };
+    let removed = 0;
+    for i in 0..g.blocks.len() {
+        let params = 0;
+        let nodes = 0;
+        for id in 0..live[i].len() {
+            if !live[i][id] {
+                removed = 1;
+            } else if id < g.blocks[i].params.len() {
+                params += 1;
+            } else {
+                nodes += 1;
+            }
+        }
+        if out.blocks[i].params.len() != params || out.blocks[i].nodes.len() != nodes {
+            raise "liveness differs from the reference";
+        }
+    }
+    // Applying the pass again must find nothing and keep every block.
+    let again = remove_dead_values(out);
+    for i in 0..out.blocks.len() {
+        if again.blocks[i] != out.blocks[i] {
+            raise "a second run changed the graph";
+        }
+    }
+    return Ok(removed);
+}
+
+// Each base-n digit picks one backedge argument. This includes repeated
+// values, permutations and independent cycles. A second shape sends the
+// same arguments through a separate latch block.
+fn loop_case(int n, int links, int mask, bool rotate, bool back, int style) -> Result<int, string> {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    let entry = Block::new([w]);
+    let args: Vec<int> = Vec::new();
+    let carried: Vec<int> = Vec::new();
+    let after: Vec<int> = Vec::new();
+    let edges = links;
+    for i in 0..n {
+        args.push(entry.push(Node::Const(w, i)));
+        params.push(w);
+        if rotate {
+            carried.push((i + links) % n);
+        } else {
+            carried.push(edges % n);
+            edges /= n;
+        }
+        after.push(i);
+    }
+    entry.exit = Exit::Jump(new Edge(1, args));
+    let loop = Block::new(params);
+    let test = loop.push(Node::Apply(Binary::Eq, 0, 0));
+    let done = Block::new(params);
+    let exposed: Vec<int> = Vec::new();
+    for i in 0..n {
+        if ((mask >> i) & 1) == 1 {
+            exposed.push(i);
+        }
+    }
+    if style == 0 {
+        let result = 0;
+        for id in exposed {
+            result = done.push(Node::Apply(Binary::Add, id, result));
+        }
+        done.exit = Exit::Return(result);
+    } else if style == 1 {
+        let _ = done.push(Node::Call(0, exposed, w));
+        done.exit = Exit::Return(0);
+    } else {
+        for id in exposed {
+            let _ = done.push(Node::Store(0, id));
+        }
+        done.exit = Exit::Trap(0, n - 1);
+    }
+    if back {
+        let body = Block::new(params);
+        body.exit = Exit::Jump(new Edge(1, carried));
+        loop.exit = Exit::Branch(test, new Edge(3, after), new Edge(2, after));
+        return check(new Graph([entry, loop, done, body], w));
+    }
+    loop.exit = Exit::Branch(test, new Edge(1, carried), new Edge(2, after));
+    return check(new Graph([entry, loop, done], w));
+}
+
+fn main() {
+    let counts: Vec<int> = [0, 0];
+    // For each mapping, expose every subset to arithmetic, a call,
+    // or a sequence of stores and a trap.
+    for n in 1..6 {
+        let limit = 1;
+        for _ in 0..n {
+            limit *= n;
+        }
+        for link in 0..limit {
+            for mask in 0..(1 << n) {
+                for back in [true, false] {
+                    for style in 0..3 {
+                        let i = loop_case(n, link, mask, false, back, style)?;
+                        counts[i] += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Rotate larger sets.
+    for n in 1..64 {
+        for link in 0..n {
+            for mask in [-1, 0, 1 << (n - 1), 0x5555555555555555] {
+                let i = loop_case(n, link, mask, true, link % 2 == 0, 1)?;
+                counts[i] += 1;
+            }
+        }
+    }
+    let _ = println("Fully live graphs " + counts[0].show());
+    let _ = println("Graphs with dead values " + counts[1].show());
+}

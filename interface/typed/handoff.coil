@@ -11,7 +11,7 @@ use armature::switches::lower_many;
 use armature::small_moves::expand_small_moves;
 use armature::copy::Access;
 use armature::copy::move_bytes;
-use armature::inlining::inline_calls;
+use armature::inlining::inline_recorded;
 use typed::handles::Handles;
 use typed::handles::BORROW;
 use typed::handles::OWNER;
@@ -224,7 +224,8 @@ fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string>
             },
         };
     }
-    return match inline_calls(g, MOVE_SYMBOL, move_bytes(mode)) {
+    // Unwind cleanup can still refer to values that are unused here.
+    return match inline_recorded(g, MOVE_SYMBOL, move_bytes(mode), None) {
         Ok(expanded) => Ok(expanded),
         Err(_) => Err("cannot inline typed byte move"),
     };

@@ -7,7 +7,7 @@ typedef unsigned long word;
 #endif
 extern word *filled(word *, word, word) SYMBOL("armature::flow::filled");
 extern word *remap(word *, word *, word *) SYMBOL("armature::passes::remap_args");
-extern word *scratch(word *) SYMBOL("armature::cse::scratch");
+extern word *new_table(word *);
 #define CHECK(test) do { if (!(test)) __builtin_trap(); } while (0)
 static word ctx[5], handles[65], args[] = {3, 2, 0, 1}, mapping[] = {3, 8, 5, 6};
 static word capacity, count, allocated, kept, reserved, fail, reports, queues, mapped;
@@ -76,7 +76,7 @@ word queue_cleanup(word *c, word *words, word n) {
 static void run(void) {
     *ctx = count = allocated = kept = reserved = reports = queues = 0;
     object[3] = object_allocated = object_kept = 0;
-    word *v = wrapped ? scratch(ctx) : mapped ? remap(ctx, args, mapping) : filled(ctx, capacity, ~0UL);
+    word *v = wrapped ? new_table(ctx) : mapped ? remap(ctx, args, mapping) : filled(ctx, capacity, ~0UL);
     CHECK(allocated && kept == (fail != 1) && reserved == kept);
     CHECK(v == (fail ? 0 : wrapped ? object : handles + capacity));
     CHECK(count == (!fail || fail == 5 ? capacity : fail >= 3 ? 2 : 0));

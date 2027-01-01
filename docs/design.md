@@ -71,19 +71,13 @@ This reduces the total host instruction count by 7.1% on the example.
 Run `scripts/bench-graphs.sh --instructions --rounds 100 --output body.bin`
 on each revision and compare both output files to check code identity.
 
-Against `d67a5f5`, the updated dead-value check used 14,191 host
-instructions per call, down from 25,098 (43.5%). The ten-stage total,
-including load forwarding, fell from 452,497 to 441,588 (2.4%).
-Both runs used the compiler and Callgrind versions above with 100 extra
-iterations and emitted identical 90-byte bodies. Timing varied on the
-shared host.
-
-Run the [liveness comparison](../testing/dead_mask.coil) with
-`coil --root src --root ../coil-stdlib/src testing/dead_mask.coil`.
-It checks 634,044 verified graphs against the full worklist, including
-repeated and permuted arguments on loop backedges. The check fails if
-the mask would skip any required rewrite. Of 30,545 fully live graphs,
-30,482 avoided the worklist and 63 required it.
+Dead value removal needs one reverse sweep over the blocks and builds
+predecessor lists only if a later iteration uses a value that the sweep
+did not see. Run the [liveness comparison](../testing/dead_values.coil) with
+`coil --root src --root testing --root ../coil-stdlib/src testing/dead_values.coil`.
+It checks 634,044 verified graphs against a direct fixed-point calculation,
+including repeated and permuted arguments on loop backedges. 30,545 of them
+are fully live and must keep their block objects.
 
 - For graphs of up to 16 blocks, a bounded depth-first walk can prove
   that the blocks are already in the required order without allocating
