@@ -91,6 +91,16 @@ fn triple_total(Vec<int> out, Vec<int> a, Vec<int> b, Vec<int> c, int from) -> i
     return total;
 }
 
+#[inline(never)]
+fn shifted_copy(Vec<int> out, Vec<int> xs, int from, int limit) -> int {
+    let i = from;
+    while i < limit {
+        out[i + 2] = xs[i + 2];
+        i += 1;
+    }
+    return i;
+}
+
 fn main() {
     let a: Vec<int> = [1, 2, 3, 4, 5, 6];
     let b: Vec<int> = [5, 6, 7, 8];
@@ -102,4 +112,5 @@ fn main() {
     println(reverse_delta(x, x, x, 0).show())?;
     println(kept_bits(b, b, a, 0).show())?;
     println(triple_total(b, b, a, a, 0).show())?;
+    println(shifted_copy(b, a, -2, 2).show())?;
 }

@@ -7,7 +7,7 @@ use armature::ir::Binary;
 use armature::ir::FloatOp;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::mapped::store_map;
+use coil::mapped::{store_map, store_map_at};
 use tests::assert;
 
 test("store graphs share one mixed loop across source and output widths") {
@@ -165,4 +165,68 @@ test("four inputs share arithmetic across the 31 packed layouts") {
     }
     // Exactly one all-word path and one variable-stride path.
     assert!(products == 2);
+}
+
+test("zero offsets remove the offset arguments but keep every length check") {
+    let w = Width::I64;
+    let f = Width::F64;
+    let sources: Vec<Width> = Vec::new();
+    for source in [w, f, w, f] {
+        sources.push(source);
+        let views = sources.len() + 1;
+        let sum = 3 + sources.len();
+        let term: Vec<Node> = [
+            Node::Apply(Binary::Add, 1, 2),
+            Node::Convert(Conversion::ToF64(Extension::Signed), sum),
+            Node::Float(FloatOp::Mul, sum + 1, 3),
+        ];
+        let results = (sum, sum + 2);
+        let plain = store_map_at("test", w, [w, f], term, sources, f, 0, results, true);
+        let shifted = store_map_at("test", w, [w, f], term, sources, f, 0, results, false);
+        assert!(verify_graph(shifted).is_ok());
+        let tags: Vec<Width> = Vec::new();
+        let signature: Vec<Width> = [w, w, f, w, w];
+        for width in sources {
+            tags.push(width);
+            signature.push(w);
+        }
+        tags.push(w);
+        check_views(plain, tags)?;
+        signature.push(w);
+        signature.push(f);
+        assert!(plain.blocks[0].params == signature);
+        assert!(shifted.blocks[0].params.len() == signature.len() + views);
+
+        let range = plain.blocks[2];
+        assert!(range.nodes.len() < shifted.blocks[2].nodes.len());
+        let lengths = 0;
+        let starts = 0;
+        let limits = 0;
+        for node in range.nodes {
+            if let Node::Direct(name, args, _) = node {
+                assert!(name == "test!len" && args.len() == 1 && args[0] == 4 + lengths);
+                lengths += 1;
+            }
+            if let Node::Apply(op, lhs, _) = node {
+                assert!(op != Binary::Add && op != Binary::Sub);
+                if op == Binary::LtS && lhs == 0 {
+                    starts += 1;
+                }
+                if op == Binary::GtU && lhs == 1 {
+                    limits += 1;
+                }
+            }
+        }
+        assert!(lengths == views && starts == 1 && limits == views);
+
+        // A view can be shorter than its logical vector. Check the
+        // exclusive end against every returned descriptor separately.
+        let checked = 0;
+        for node in plain.blocks[3 + views].nodes {
+            if let Node::Apply(Binary::LeU, 1, _) = node {
+                checked += 1;
+            }
+        }
+        assert!(checked == views);
+    }
 }

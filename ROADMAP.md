@@ -300,6 +300,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    the first uncommitted iteration when packed storage loses precision.
    [Independent store and reduction expressions](docs/coil.md#write-from-one-pair-and-sum-another)
    share repeated loads and support up to four distinct reads per iteration.
+   When all offsets share a literal zero, the adapter emits a single
+   start check and keeps the length checks for each vector and view.
    [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
    preserve comparison order, signed-zero ties and unordered inputs.
    Ordered folds read directly from validated word

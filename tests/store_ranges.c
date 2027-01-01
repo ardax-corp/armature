@@ -6,6 +6,7 @@
 #include <unistd.h>
 static unsigned char *guarded[3];
 #endif
+extern long shifted_copy(long, long, long, long, long);
 extern long shifted_map(long, long, long, long, long);
 extern long delta_total(long, long, long, long, long);
 extern long delta_map(long, long, long, long, long);
@@ -301,6 +302,18 @@ static int store_and_reduce(void) {
 
 int main(void) {
     const long max = 0x7fffffffffffffffL;
+    // A shared offset is not necessarily zero. A negative logical start
+    // can still name the first physical element of both vectors.
+    for (long from = -shift; from <= 0; ++from) {
+        reset(1, 0);
+        for (long i = 0; i < count; ++i)
+            expected[i] = i < from + shift ? -99 : data[1][i];
+        if (!completed(shifted_copy(CTX, OUT, A, from, count - shift), count - shift, 0) ||
+            views != 2) return 40;
+    }
+    reset(1, 0);
+    if (shifted_copy(CTX, OUT, A, max - 1, max) || views || reads || writes || retains ||
+        panics != 1 || reason != 1 || site != 46) return 41;
     for (long n = 1; n <= 2; ++n) {
         reset(n, 0);
         if (!success(run(), 0) || views != n + 1) return 1;

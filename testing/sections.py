@@ -2191,7 +2191,8 @@ def mapped_reductions():
         b"a[i]", b"b[i]", b"out[i] = x + bias", b"x + bias", b"y * factor", b"total += y * factor",
         b"i += 1", b"a[i]", b"b[i]", b"out[i] = x - y", b"i += 1",
         b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"i += 1",
-        b"a[i]", b"b[i]", b"c[i]", b"out[i] = x - y", b"x - y", b"y + z", b"total += y + z", b"i += 1"])
+        b"a[i]", b"b[i]", b"c[i]", b"out[i] = x - y", b"x - y", b"y + z", b"total += y + z", b"i += 1",
+        b"xs[i + 2]", b"out[i + 2] = xs[i + 2]", b"", b"", b"i + 2", b"i += 1"])
     check_mapped_fixture("four_inputs", [
         b"a[i]", b"b[i]", b"c[i]", b"d[i]", b"out[i] = (x as float) - y",
         b"(z as int) + w", b"total += (z as int) + w", b"i += 1"])

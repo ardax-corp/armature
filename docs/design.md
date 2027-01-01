@@ -1682,6 +1682,31 @@ The 16-element word case increased from 147 to 173 nanoseconds.
 These numbers describe this fixture and host. Run both builds locally
 for decisions about short loops.
 
+### Removing zero offsets from vector store loops
+
+The [Coil adapter](coil.md#write-elements-during-a-vector-loop)
+can use the same logical start and exclusive limit for every view when
+all offsets name the same entry constant zero. The nonempty range check
+already proves `start < limit`. Checking `start >= 0` and
+`limit <= length` for each logical vector then suffices. Each borrowed
+view still needs its own length check. A shared nonzero offset can make
+a negative start valid, or overflow even for a positive start. The
+[shifted copy test](../tests/store_ranges.c) exercises both cases.
+
+The same four-input build and disassembly procedure as above gave
+these results against `c2f67ac`.
+
+| Linux target | Code bytes before → after | Stack operands before → after |
+| --- | ---: | ---: |
+| x86-64 | 7,045 → 5,785 | 758 → 636 |
+| AArch64 | 5,124 → 4,584 | 456 → 354 |
+| RV64 | 5,100 → 4,476 | 458 → 321 |
+
+With the same alternating benchmark procedure, the 16-element x86-64
+word case took 142 ns before and 128 ns after. The one-element case
+fell from 80 to 66 ns. Compare within each run because the shared host
+gave different baseline timings across runs.
+
 ### Next-use spill decisions
 
 The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)

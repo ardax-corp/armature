@@ -6470,6 +6470,14 @@ The output and accumulator can also differ in type. Repeated reads at
 the same offset share one load. The arithmetic can use different
 constants, different argument values or either order of the inputs.
 
+When all vectors use the same literal zero offset, Armature omits the
+offsets from its internal loop arguments. For a nonempty range it checks
+the start once for negativity, then compares the exclusive limit with
+each vector length and each returned view length. If a logical length
+is too short, the scalar loop runs from the original start before
+any views are requested. A short view also resumes at the original
+start. The runtime hooks and exported function signature stay the same.
+
 **Writable view contract.** For `coil_native_view(handle, 1, out)`,
 set `out[0]` to the data pointer and `out[1]` to the element count.
 Perform any required write preparation before returning. Keep all
@@ -6550,7 +6558,7 @@ declined views and in-place subtraction.
 ```bash
 coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
     adapters/fixtures/store_ranges.coil -o target/store_ranges.ccoil
-names=shifted_map,delta_map,delta_total,biased_total,reverse_delta,kept_bits,triple_total
+names=shifted_map,delta_map,delta_total,biased_total,reverse_delta,kept_bits,triple_total,shifted_copy
 scripts/archive-object.sh target/store_ranges.ccoil "$names" \
     x86_64 target/store_ranges.o --coil-unwind report_panic --optimize --unwind-tables
 scripts/run-linux-fixture.sh x86_64 target/check-store-ranges tests/store_ranges.c target/store_ranges.o
@@ -6558,6 +6566,11 @@ scripts/run-linux-fixture.sh x86_64 target/check-store-ranges tests/store_ranges
 
 - `shifted_map(ctx, out, xs, from, bias)` writes `xs[i + 2] + bias` through
   the end of `out`. A full read view must cover two additional elements.
+- `shifted_copy(ctx, out, xs, from, limit)` copies `xs[i + 2]` to
+  `out[i + 2]` for `from <= i < limit` and returns the final logical index.
+  With `from = -2` and `limit = 2` it copies elements 0 through 3.
+  Even when both vectors use the same offset, each physical index
+  must fit a signed 64-bit word.
 - `delta_map(ctx, out, a, b, from)` writes `a[i] - b[i]` through the end
   of `a`. Both maps return the final index.
 - `delta_total(ctx, out, a, b, from)` writes the difference and sums
@@ -6629,8 +6642,9 @@ The direct loops add code alongside the scalar continuation. For this
 example, the x86-64 object built with the flags above grew from 2,224
 bytes of `.text` on `fb314be` to 7,970 bytes with the two direct loops
 on `e82abd4`. [Matching spill slots](design.md#matching-spill-slots-across-blocks)
-reduced that to 7,045 bytes. Use `size -A target/four_inputs.o` to
-check the cost on your build.
+reduced that to 7,045 bytes on `c2f67ac`. Omitting the five proven
+zero offsets reduced it further to 5,785 bytes. Use
+`size -A target/four_inputs.o` to check the cost on your build.
 
 #### Count matches and combine masks
 

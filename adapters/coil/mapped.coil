@@ -21,7 +21,7 @@ use coil::lane_bounds::LANE_MAX;
 use coil::paired::typed_pair_setup;
 use coil::paired::packed_shift;
 use coil::paired::supported;
-use coil::store_views::typed_store_setup;
+use coil::store_views::store_setup_at;
 use coil::store_views::uniform_sources;
 use coil::reduction::round_single;
 use coil::reduction::ROUND_ACC;
@@ -568,7 +568,21 @@ fn typed_store_map(
     int fold,
     (int, int) results,
 ) -> Graph {
-    let blocks = typed_store_setup(handler, acc, sources, splats, element);
+    return store_map_at(handler, element, splats, term, sources, acc, fold, results, false);
+}
+
+fn store_map_at(
+    string handler,
+    Width element,
+    Vec<Width> splats,
+    Vec<Node> term,
+    Vec<Width> sources,
+    Width acc,
+    int fold,
+    (int, int) results,
+    bool unshifted,
+) -> Graph {
+    let blocks = store_setup_at(handler, acc, sources, splats, element, unshifted);
     for mixed in [false, true] {
         store_loop(blocks, element, splats, term, sources, acc, fold, results, mixed);
     }

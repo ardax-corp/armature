@@ -35,7 +35,7 @@ use coil::store_terms::combine_store;
 use armature::ir::MAX_ARGUMENTS;
 use coil::mapped::mapped;
 use coil::mapped::mapped_pair;
-use coil::mapped::typed_store_map;
+use coil::mapped::store_map_at;
 use coil::store_terms::source_widths;
 use coil::store_terms::source_width;
 use coil::store_terms::source_count;
@@ -3130,10 +3130,20 @@ impl Reader {
         Width acc,
     ) {
         let plan = store.plan;
+        // A shared zero offset makes every physical interval identical
+        // to the logical interval. Prove it once from the entry literal.
+        let count = source_count(plan);
+        let unshifted = literal(plan.entry, store.offset, 0);
+        for i in 0..count {
+            if plan.load[2 * i + 1] != store.offset {
+                unshifted = false;
+                break;
+            }
+        }
         let key = handler + "!mapped" + expansions.len().show();
         expansions
             .push(
-                typed_store_map(
+                store_map_at(
                     handler,
                     store.destination,
                     plan.widths,
@@ -3142,14 +3152,20 @@ impl Reader {
                     acc,
                     fold,
                     store.results,
+                    unshifted,
                 ),
             );
         // One two-word descriptor per read view and one for the output.
-        let count = source_count(plan);
         let slot = self.temporary(block, Node::StackSlot(16 * (count + 1)));
-        let args: Vec<int> = [start, limit, init, slot, store.output, store.offset];
-        for i in 0..(count * 2) {
-            args.push(plan.load[i]);
+        let args: Vec<int> = [start, limit, init, slot, store.output];
+        if !unshifted {
+            args.push(store.offset);
+        }
+        for i in 0..count {
+            args.push(plan.load[2 * i]);
+            if !unshifted {
+                args.push(plan.load[2 * i + 1]);
+            }
         }
         for value in plan.values {
             args.push(value);
