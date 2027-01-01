@@ -26,6 +26,8 @@ use armature::graph::remap_exit;
 use armature::graph::remap_edge;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_pairs;
+use armature::pair_args::flat_pairs;
+use armature::targets::open_object;
 use armature::ir::result_value;
 use armature::ir::call_result;
 use armature::passes::remap_node;
@@ -210,8 +212,8 @@ const TABLES = 4294967296;
 
 const MOVE_SYMBOL = ",move";
 
-fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
-    let mode = if spec.unaligned_integers() {
+fn lower_moves(Graph g, bool unaligned, bool optimize) -> Result<Graph, string> {
+    let mode = if unaligned {
         Access::UnalignedWords
     } else {
         Access::AlignedWords
@@ -551,7 +553,7 @@ impl Input {
     }
 
     fn header(
-        TargetSpec spec,
+        Option<TargetSpec> native,
         bool memory,
         bool tables,
         Option<Session<Image>> image,
@@ -769,8 +771,11 @@ impl Input {
                     raise "use an explicit buffer for a vector parameter";
                 }
             }
-            if spec.abi == PlatformAbi::WindowsX64 && (result == Width::I128 || has_wide(params)) {
-                raise "Win64 requires scalar wrappers for I128 arguments and results";
+            if let Some(spec) = native {
+                if spec.abi == PlatformAbi::WindowsX64 &&
+                   (result == Width::I128 || has_wide(params)) {
+                    raise "Win64 requires scalar wrappers for I128 arguments and results";
+                }
             }
             if let Some(h) = self.handles {
                 h.signature(
@@ -780,11 +785,15 @@ impl Input {
                 )?;
             }
             if (features & 8) != 0 {
-                let plan = match plan_pairs(spec.abi, params) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        raise "cannot place pair arguments within the target ABI slot limit";
-                    },
+                let plan = if let Some(spec) = native {
+                    match plan_pairs(spec.abi, params) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            raise "cannot place pair arguments within the target ABI slot limit";
+                        },
+                    }
+                } else {
+                    flat_pairs(params)
                 };
                 self.plans.push(plan);
             }
@@ -795,6 +804,12 @@ impl Input {
         }
         if (features & 2097152) != 0 {
             if let Some(h) = self.handles {
+                let spec = match native {
+                    Some(target) => target,
+                    None => {
+                        raise "wasm32 cannot emit exceptional cleanup";
+                    },
+                };
                 let hooks = match image {
                     Some(session) => CleanupCalls::open_image(
                         spec,
@@ -1692,7 +1707,7 @@ impl Input {
         return Ok(graph);
     }
 
-    fn read_graph(int i, TargetSpec spec, bool optimize, bool debug) -> Result<Graph, string> {
+    fn read_graph(int i, bool unaligned, bool optimize, bool debug) -> Result<Graph, string> {
         self.function = self.names[i];
         self.block = -1;
         self.value = -1;
@@ -1706,7 +1721,7 @@ impl Input {
         }
         let graph = self.body(i)?;
         if self.has_move {
-            graph = lower_moves(graph, spec, optimize)?;
+            graph = lower_moves(graph, unaligned, optimize)?;
             self.has_move = false;
         }
         return Ok(graph);
@@ -1730,7 +1745,7 @@ impl Input {
             out.origins.clear();
             out.next = 0;
             while i < self.definitions && pending.len() < 32 * workers {
-                let decoded = self.read_graph(i, out.spec, optimize, debug);
+                let decoded = self.read_graph(i, out.spec.unaligned_integers(), optimize, debug);
                 if let Err(reason) = decoded {
                     // Earlier definitions can still fail during lowering.
                     failure = Some(reason);
@@ -1795,6 +1810,29 @@ impl Input {
         }
     }
 
+    // Keep the wire decoder, ownership checks and optional scalar passes
+    // common. A finished Wasm module needs no native image or frame ABI.
+    pub fn emit_wasm(bool optimize, bool memory) -> Result<Output, string> {
+        let n = self.header(None, memory, false, None)?;
+        self.definitions = n;
+        let writer = open_object("wasm32", false)?;
+        self.install_tables(writer.data)?;
+        for i in 0..n {
+            let g = self.read_graph(i, true, optimize, false)?;
+            let ready = prepare_with_slots(g, optimize, (self.features & 64) != 0)?;
+            if let Err(error) = writer.code.graph(self.function, ready) {
+                raise "cannot emit wasm32 function: " + error.show();
+            }
+        }
+        if self.at != self.size {
+            raise "trailing typed input";
+        }
+        return match writer.code.finish() {
+            Ok(bytes) => Ok(Output::Object(bytes)),
+            Err(error) => Err("cannot link wasm32 module: " + error.show()),
+        };
+    }
+
     pub fn emit(
         TargetSpec spec,
         bool optimize,
@@ -1806,7 +1844,7 @@ impl Input {
         int workers,
         Option<TypedCache> cache,
     ) -> Result<Output, string> {
-        let definitions = self.header(spec, memory, tables, image)?;
+        let definitions = self.header(Some(spec), memory, tables, image)?;
         self.definitions = definitions;
         if self.literals.len() > 0 {
             if destination == Destination::Text ||
@@ -1847,7 +1885,7 @@ impl Input {
             let local: Vec<int> = Vec::with_capacity(definitions);
             let calls: Vec<Vec<int>> = Vec::with_capacity(definitions);
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, false)?;
+                let graph = self.read_graph(i, spec.unaligned_integers(), optimize, false)?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let (body, stack) = emit_member(cpu, spec.riscv_v, ready)?;
                 // Count the actual calls retained by the emitter. Their order
@@ -1894,7 +1932,7 @@ impl Input {
             let entries: Vec<int> = Vec::with_capacity(definitions);
             let stacks: Vec<int> = Vec::with_capacity(definitions);
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, false)?;
+                let graph = self.read_graph(i, spec.unaligned_integers(), optimize, false)?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let (body, stack) = emit_leaf(cpu, spec.riscv_v, ready)?;
                 entries.push(bytes.len());
@@ -1952,7 +1990,12 @@ impl Input {
                 object = Some(writer.code);
             }
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, locations.is_some())?;
+                let graph = self.read_graph(
+                    i,
+                    spec.unaligned_integers(),
+                    optimize,
+                    locations.is_some(),
+                )?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let actions: Vec<ReleaseValue> = Vec::new();
                 if let Some(cleanups) = self.cleanups {
@@ -2221,26 +2264,12 @@ fn compile_output(
     Destination destination,
     Option<TypedCache> cache,
 ) -> Result<Output, string> {
-    let spec = TargetSpec::parse(target)?;
     if (flags & ~0xff0007) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
     }
     let data = input as ptr<int>;
     if data.is_null() || count <= 0 {
         raise "expected a nonempty typed word array";
-    }
-    let image: Option<Session<Image>> = None;
-    if destination != Destination::Object && destination != Destination::Leaves {
-        if let Destination::Image(size) = destination {
-            if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
-                raise "invalid image page size";
-            }
-        }
-        if destination == Destination::Text && spec.linux_abi().is_none() {
-            raise "closed text requires a Linux target";
-        }
-        let writer = Image::for_target(spec, (flags & 2) != 0)?;
-        image = Some(new Session(writer));
     }
     let reader = new Input(
         data,
@@ -2265,18 +2294,43 @@ fn compile_output(
         false,
         None,
     );
-    return match reader
-        .emit(
-            spec,
-            (flags & 1) != 0,
-            (flags & 2) != 0,
-            (flags & 4) != 0,
-            locations,
-            image,
-            destination,
-            flags >> 16,
-            cache,
-        ) {
+    let output = if target == "wasm32" {
+        if destination != Destination::Object ||
+           cache.is_some() ||
+           locations.is_some() ||
+           (flags & 2) != 0 {
+            raise "wasm32 supports plain typed module output without caching, debug rows or unwind tables";
+        }
+        reader.emit_wasm((flags & 1) != 0, (flags & 4) != 0)
+    } else {
+        let spec = TargetSpec::parse(target)?;
+        let image: Option<Session<Image>> = None;
+        if destination != Destination::Object && destination != Destination::Leaves {
+            if let Destination::Image(size) = destination {
+                if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
+                    raise "invalid image page size";
+                }
+            }
+            if destination == Destination::Text && spec.linux_abi().is_none() {
+                raise "closed text requires a Linux target";
+            }
+            let writer = Image::for_target(spec, (flags & 2) != 0)?;
+            image = Some(new Session(writer));
+        }
+        reader
+            .emit(
+                spec,
+                (flags & 1) != 0,
+                (flags & 2) != 0,
+                (flags & 4) != 0,
+                locations,
+                image,
+                destination,
+                flags >> 16,
+                cache,
+            )
+    };
+    return match output {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run after build-library.sh on Linux.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_wasm.c \
+    -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm
+for flags in 0 1; do
+    target/typed-wasm "$flags" | node tests/typed_wasm.mjs
+done
