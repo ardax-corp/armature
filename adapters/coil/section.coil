@@ -6759,6 +6759,8 @@ impl Reader {
             let arm_call = false;
             let payload_start = -1;
             let payload_count = 0;
+            let local_owner = -1;
+            let local_slot = -1;
             let consumed = 0;
             let field_result = -1;
             let first_owner = -1;
@@ -6881,7 +6883,31 @@ impl Reader {
                 if i < consumed {
                     continue;
                 }
+                // A conditional field update can establish uniqueness
+                // inside its own block. Permit scalar preparation, then
+                // consume the exact reload/store pair without publishing
+                // the vector as a borrow on any outgoing edge.
+                if local_owner >= 0 &&
+                   i + 1 < count &&
+                   self.at + 13 < self.data.len() &&
+                   self.data[self.at] as int == 11 &&
+                   self.data[self.at + 13] as int == 55 {
+                    let vector = self.vector_field(block, handler, trace, local_owner, local_slot)?;
+                    products = true;
+                    self.expect(55)?;
+                    let dst = self.word()?;
+                    let width = self.width(dst)?;
+                    self.pad_word(vector)?;
+                    self.runtime_index(vector, block, handler, context, trace, true, dst, width)?;
+                    writes = true;
+                    consumed = i + 2;
+                    local_owner = -1;
+                    continue;
+                }
                 let tag = self.octet()?;
+                if tag > 5 {
+                    local_owner = -1;
+                }
                 // Only scalar preparation may separate the row borrow
                 // from its one append. Never carry it over a call or edge.
                 if tag > 6 && tag != 47 {
@@ -8396,6 +8422,9 @@ impl Reader {
                     if index == 0 && mutations == 0 && tag == 14 {
                         field_owner = object;
                         field_slot = slot;
+                    } else if index != 0 && tag == 14 && self.is_borrowed_argument(entry, object) {
+                        local_owner = object;
+                        local_slot = slot;
                     }
                     consumed = i + 1;
                     if tag != 13 &&

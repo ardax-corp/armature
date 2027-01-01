@@ -54,7 +54,7 @@ python3 -B testing/shared_object.py "$work/new.cnmir" "$work/new-own.cnmir"
 target/archive-build/debug/armature-select "$work/driver.ccoil" --closure \
     armature::wide_div::needs_loop "$work/handoff.cnmir" >/dev/null
 python3 -B testing/payload_handoff.py "$work/handoff.cnmir"
-scripts/check-self-rv.sh "$work" "${targets[@]}"
+scripts/check-self-kernels.sh "$work" "${targets[@]}"
 emit=armature::Code::offset,armature::Code::emit,armature::Code::arm_constant,armature::Code::x86_constant,armature::Code::patch_x86,armature::Code::patch_arm,armature::Code::x86_rr
 widths=test_single_result,test_buffer_result,test_mixed64,test_two_fields,test_record_width,test_floating,test_signature_only,test_width_bytes
 for arch in "${targets[@]}"; do

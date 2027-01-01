@@ -538,7 +538,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Cover runtime calls, data, JIT loading, AOT packaging, debug info and
    unwind requirements. Run the existing Coil corpus and benchmarks with
    an opt-in backend. The [partial bootstrap](docs/coil.md#recompile-the-backends-emitters)
-   runs RV64 code produced by Armature's recompiled instruction emitters.
+   runs integer and mixed-precision code produced by Armature's recompiled
+   x86-64, AArch64 and RV64 instruction emitters.
    Verify Armature can compile the entire driver. Switch defaults
    only after correctness, platform coverage, compilation cost, generated
    memory use and execution performance are measured and accepted. Remove

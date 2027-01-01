@@ -8,7 +8,6 @@ extern void constant(word *, word *, word, word) RV("constant");
 extern word jump(word *, word *, word) RV("jump");
 extern _Bool patch(word *, word *, word, word) RV("patch");
 extern void ret(word *, word *) RV("ret");
-extern long write_report(const unsigned char *);
 
 int main(void) {
     enum { A0 = 10, A1 = 11, FRAME = 8208, SLOT = FRAME / 8 - 1 };
@@ -26,13 +25,5 @@ int main(void) {
     if (*context || panics || stores != 8 || !length || length % 4 ||
         instruction(length - 4) != 0x8067) return 3;
 
-    // Reuse the freestanding Linux report writer. Only the last record
-    // can have padding, and that padding is after the return instruction.
-    for (word i = 0; i < length; i += 24) {
-        unsigned char record[24];
-        for (word j = 0; j < sizeof record; ++j)
-            record[j] = i + j < length ? bytes[i + j] : 0;
-        if (write_report(record) != 24) return 4;
-    }
-    return 0;
+    return report_code();
 }

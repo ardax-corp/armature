@@ -5249,21 +5249,32 @@ Add `--cross` with Clang, LLD and QEMU user mode installed to
 run the same checks on AArch64 and RV64. This is a partial bootstrap.
 Building the complete driver still requires Coil's existing backend.
 
-The [RV64 check](../scripts/check-self-rv.sh) recompiles the driver's
-constant, stack, jump, branch and return emitters. It decodes generated
-constants, checks every aligned short branch distance, and interrupts
-recursive emission at each byte to verify the surviving prefix. The
-[generator](../tests/self_rvemit.c) then builds a callable function
-with an 8,208-byte probed frame. Depending on its first argument, it
-returns a 64-bit constant or reloads the second argument from a stack
-slot beyond the signed 12-bit addressing range.
+The [kernel check](../scripts/check-self-kernels.sh) recompiles parts
+of all three instruction emitters from the driver archive. The runtime
+double supplies the buffer operations. Each recompiled emitter generates
+two standalone Linux functions that need no runtime calls.
 
-With `--cross`, the script runs both ordinary and optimized emitters on
-x86-64, AArch64 and RV64. It compares all six outputs byte for byte.
-It then links the bytes produced on RV64 into a fresh RV64 executable
-and [tests both paths](../tests/self_rvrun.c) under QEMU. The small
-runtime double supplies the driver's buffer operations. The generated
-function itself needs no runtime calls.
+- [`select_word`](../tests/self_select_word.c) returns a wide constant
+  for every nonzero input and reloads the second argument from a probed
+  stack frame for zero. The [x86-64 generator](../tests/self_x86emit.c)
+  checks three probes, all 128 short forward displacements, failed
+  uniqueness and bounds checks, and near branches. The
+  [AArch64 generator](../tests/self_a64emit.c) keeps the selector in X16
+  across a distant X17 spill in a 32,784-byte frame. The
+  [RV64 generator](../tests/self_rvemit.c) uses an 8,208-byte frame
+  and a slot beyond the signed 12-bit addressing range. Separate RV64
+  tests decode constants, check every aligned short branch distance and
+  interrupt recursive emission at each byte to verify the surviving prefix.
+- [`mixed_scale`](../tests/self_fpemit.c) subtracts in F64, narrows
+  to F32 for separate multiply and add operations, then widens to F64
+  for division. A [C reference](../tests/self_fprun.c) checks rounding
+  boundaries, cancellation, infinities and NaN.
+
+By default the script runs ordinary and optimized emitters on x86-64,
+compares the bytes for each target and executes both x86-64 functions.
+With `--cross`, it also runs the emitters on AArch64 and RV64 under
+QEMU. All six ways of generating each function for a given target must
+agree byte for byte. Each target executes its own optimized output.
 
 ### Update a vector field in a loop
 
@@ -5290,6 +5301,12 @@ handle for that marker. Scalar stores can reuse the loaded vector
 across loop iterations. A second uniqueness operation, an append or
 a managed call in the same function rules out this cross-block borrow.
 The check covers all blocks, including paths that return to the loop.
+
+A conditional block may also make a borrowed parameter's vector field
+unique for one local store. After optional scalar preparation, reload
+the same slot from the same parameter and immediately store through that
+reload. The permission ends at the store and cannot cross a call or
+block edge. The short branch path in `x64::patch` uses this form.
 General GC stack maps and stores of managed elements remain separate work.
 
 ### Read a vector length

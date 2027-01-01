@@ -73,4 +73,19 @@ word panic(word *ctx, word reason, word site) {
     return 0;
 }
 
+extern long write_report(const unsigned char *);
+
+static inline int report_code(void) {
+    if (!length || length > sizeof bytes / sizeof *bytes) return 5;
+    // Reuse the freestanding Linux report writer. Only the last record
+    // can have padding, and that padding is after the return instruction.
+    for (word i = 0; i < length; i += 24) {
+        unsigned char record[24];
+        for (word j = 0; j < sizeof record; ++j)
+            record[j] = i + j < length ? bytes[i + j] : 0;
+        if (write_report(record) != 24) return 4;
+    }
+    return 0;
+}
+
 #endif
