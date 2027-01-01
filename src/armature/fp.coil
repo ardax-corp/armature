@@ -47,7 +47,8 @@ use armature::registers::Guide;
 use armature::registers::SpillPolicy;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
-use armature::preserve::save_frame;
+use armature::preserve::open_frame;
+use armature::preserve::save_kept;
 
 use armature::branches::MoveSink;
 use armature::branches::copy_reg;
@@ -655,7 +656,7 @@ fn emit_classified(
         plan.aligned_bytes + bytes,
         f.output,
     )?;
-    scalar_entry(code, m, t, sig, f.params, plan, frame, 0, None);
+    scalar_entry(code, m, t, sig, f.params, plan, frame, 0, false, None);
     scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
     if let Some(fields) = direct {
         let i = 0;
@@ -740,8 +741,18 @@ fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
 // Optional target notification at the first instruction after all saves.
 // The first preserved register is stored 'distance' bytes below the
 // caller's pre-call SP. Subsequent words have increasing addresses.
+// The second callback says that the registers hold the caller's values
+// again from this instruction on.
 class SaveMap {
     pub record: fn(int, Vec<int>, int, int) -> unit,
+    pub forget: fn(int, Vec<int>, int) -> unit,
+}
+
+fn record_saves(Code code, Machine m, int frame, int kept, Option<SaveMap> saves) {
+    if let Some(map) = saves {
+        let total = m.abi.aligned(frame + kept * 8);
+        map.record(code.offset(), m.abi.preserved, kept, m.abi.entry_bytes + total - frame);
+    }
 }
 
 fn scalar_entry(
@@ -753,6 +764,7 @@ fn scalar_entry(
     ScalarPlan plan,
     int frame,
     int kept,
+    bool held,
     Option<SaveMap> saves,
 ) {
     let regs = plan.regs;
@@ -760,11 +772,10 @@ fn scalar_entry(
     if let Some(setup) = t.abi.setup {
         setup(code);
     }
-    let total = save_frame(code, m, frame, kept);
-    if kept > 0 {
-        if let Some(map) = saves {
-            map.record(code.offset(), m.abi.preserved, kept, m.abi.entry_bytes + total - frame);
-        }
+    let total = open_frame(code, m, frame, kept);
+    if held && kept > 0 {
+        save_kept(code, m, frame, kept);
+        record_saves(code, m, frame, kept, saves);
     }
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {

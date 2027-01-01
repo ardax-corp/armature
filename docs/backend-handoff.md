@@ -231,7 +231,7 @@ check, and add it to `scripts/check-cpu-features.sh`.
 **Audit before tuning.** Run `scripts/bench-costs.sh` on the same host
 before and after a change. The [cost baseline](costs.md) covers each stage,
 each graph pass on and off, memory, code size, stack traffic and run time
-for fourteen workloads, and `scripts/bench-compare.sh`
+for fifteen workloads, and `scripts/bench-compare.sh`
 [compares them](costs.md#compare-with-other-compilers) with Cranelift, GCC
 and Clang. Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)

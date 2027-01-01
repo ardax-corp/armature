@@ -16,6 +16,7 @@ pub fn workload(name: &str, config: TargetFrontendConfig) -> Workload {
         "large" => large(&mut w, config, 160),
         "pressure" => pressure(&mut w, config),
         "calls" => calls(&mut w, config),
+        "recursion" => recursion(&mut w, config),
         "locals" => locals(&mut w, config),
         "probe" => probe(&mut w, config),
         "interpreter" => interpreter(&mut w, config),
@@ -267,6 +268,31 @@ fn calls(w: &mut Workload, config: TargetFrontendConfig) {
             values.iter().fold(s.to_vec(), |sum, value| f.call("mix", &[sum[0], *value, count]))
         });
         f.give(&end);
+    });
+}
+
+fn recursion(w: &mut Workload, config: TargetFrontendConfig) {
+    w.define("walk", &[I64, I64], &[I64], config, |f, args| {
+        let end = f.block(&[]);
+        let more = f.block(&[]);
+        let small = f.b.ins().icmp_imm_s(IntCC::SignedLessThan, args[1], 2);
+        f.branch(small, end, &[], more, &[]);
+        f.enter(end);
+        let one = f.int(1);
+        f.give(&[one]);
+        f.enter(more);
+        let before = f.add(args[1], -1);
+        let left = f.call("walk", &[args[0], before])[0];
+        let before = f.add(args[1], -2);
+        let right = f.call("walk", &[args[0], before])[0];
+        let word = f.word(args[0], args[1]);
+        let both = f.b.ins().iadd(left, right);
+        let sum = f.b.ins().iadd(both, word);
+        f.give(&[sum]);
+    });
+    w.define("run", &[I64, I64], &[I64], config, |f, args| {
+        let result = f.call("walk", args);
+        f.give(&result);
     });
 }
 

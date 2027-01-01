@@ -438,7 +438,7 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", choices=TARGETS,
                         help="time compilation for this target. Programs are timed on a matching host")
-    parser.add_argument("--case", choices=CASES, action="append", help="default: all fourteen workloads")
+    parser.add_argument("--case", choices=CASES, action="append", help="default: all fifteen workloads")
     parser.add_argument("--samples", type=int, default=5, help="fresh processes per measurement")
     parser.add_argument("--instructions", action="store_true",
                         help="count host instructions with Callgrind instead of taking timings")

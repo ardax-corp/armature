@@ -21,16 +21,17 @@ from ratios import RATIOS, Reference, compare, load, means, save
 
 CRANELIFT = "target/cranelift/release/compare-cranelift"
 CONFIGS = {"standard": STANDARD, "full": FULL}
-KERNELS, PROGRAMS = list(CASES)[:8], list(CASES)[8:]
+KERNELS, PROGRAMS = list(CASES)[:9], list(CASES)[9:]
 
 # Calls keep their ABI, and loops and copies stay scalar, as in the graphs.
 # Ubuntu turns on hardening that no other compiler here emits.
 GCC = ("-O2", "-ffp-contract=off", "-fno-tree-vectorize", "-fno-tree-loop-distribute-patterns",
-       "-fno-ipa-cp", "-fno-ipa-sra", "-fno-ipa-ra", "-fno-stack-protector")
+       "-fno-ipa-cp", "-fno-ipa-sra", "-fno-ipa-ra", "-fno-stack-protector",
+       "-fno-optimize-sibling-calls")
 COMPILERS = {
     ("x86_64", "gcc"): ("gcc", *GCC, "-fcf-protection=none"),
     ("x86_64", "clang"): ("clang", "-O2", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize",
-                          "-mllvm", "-disable-loop-idiom-all"),
+                          "-fno-optimize-sibling-calls", "-mllvm", "-disable-loop-idiom-all"),
     ("aarch64", "gcc"): ("aarch64-linux-gnu-gcc", *GCC, "-mbranch-protection=none"),
     # Armature does not emit compressed instructions.
     ("riscv64", "gcc"): ("riscv64-linux-gnu-gcc", *GCC, "-march=rv64imafd", "-mabi=lp64d"),
@@ -176,7 +177,7 @@ def versions():
 def ratio_table(title, cases, columns, value, base, form="{:,}"):
     """Print values and, below them, geometric means against `base`."""
     body = [[case, *(form.format(value(case, c)) for c in columns)] for case in cases]
-    for name, group in (("eight kernels", KERNELS), ("six programs", PROGRAMS), ("all", cases)):
+    for name, group in (("nine kernels", KERNELS), ("six programs", PROGRAMS), ("all", cases)):
         if set(group) <= set(cases):
             body.append([f"**{name} against {base}**", *(
                 f"{geometric_mean(value(case, c) / value(case, base) for case in group):.2f}" for c in columns)])

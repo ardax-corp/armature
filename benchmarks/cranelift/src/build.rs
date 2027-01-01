@@ -21,6 +21,7 @@ pub struct Workload {
 
 pub struct Body<'a> {
     pub b: FunctionBuilder<'a>,
+    name: &'a str,
     earlier: &'a [Definition],
 }
 
@@ -32,7 +33,7 @@ fn signature(params: &[Type], results: &[Type]) -> Signature {
 }
 
 impl Workload {
-    /// Define a function. It can call only functions defined before it.
+    /// Define a function. It can call itself and functions defined before it.
     pub fn define(
         &mut self,
         name: &str,
@@ -44,7 +45,7 @@ impl Workload {
         let id = UserFuncName::user(0, self.functions.len() as u32);
         let mut body = Function::with_name_signature(id, signature(params, results));
         let mut context = FunctionBuilderContext::new();
-        let mut f = Body { b: FunctionBuilder::new(&mut body, &mut context), earlier: &self.functions };
+        let mut f = Body { b: FunctionBuilder::new(&mut body, &mut context), name, earlier: &self.functions };
         let entry = f.b.create_block();
         f.b.append_block_params_for_function_params(entry);
         f.b.switch_to_block(entry);
@@ -125,8 +126,13 @@ impl Body<'_> {
     }
 
     pub fn call(&mut self, name: &str, args: &[Value]) -> Vec<Value> {
-        let index = self.earlier.iter().position(|d| d.name == name).expect("call an earlier function");
-        let signature = self.b.import_signature(self.earlier[index].body.signature.clone());
+        let (index, signature) = if name == self.name {
+            (self.earlier.len(), self.b.func.signature.clone())
+        } else {
+            let index = self.earlier.iter().position(|d| d.name == name).expect("call an earlier function");
+            (index, self.earlier[index].body.signature.clone())
+        };
+        let signature = self.b.import_signature(signature);
         let id = UserExternalName { namespace: 0, index: index as u32 };
         let id = self.b.func.declare_imported_user_function(id);
         let callee = self.b.import_function(ExtFuncData {

@@ -158,6 +158,17 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
     }
 }
 
+// Code that runs before the saves can follow the saving path in the
+// final layout.
+fn forget_saves(Profile p, int pc, Vec<int> regs, int count) {
+    p.trace.advance(pc);
+    for i in 0..count {
+        p.trace.rules.emit(0x08); // DW_CFA_same_value
+        p.trace.rules.emit(regs[i]);
+    }
+    p.saved = 0;
+}
+
 fn exit_frame(Profile p, Code code, Code -> unit last) {
     // Restore the active frame rules at the next block in layout order.
     p.trace.advance(code.offset());
@@ -202,6 +213,7 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
             count,
             distance,
         ),
+        fn (int pc, Vec<int> regs, int count) use (p) => forget_saves(p, pc, regs, count),
     );
     return (m, saves);
 }

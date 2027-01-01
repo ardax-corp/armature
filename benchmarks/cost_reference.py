@@ -149,6 +149,13 @@ def calls(data, n):
     return acc
 
 
+def recursion(data, n):
+    results = [1, 1]
+    for word in words(data, n + 1)[2:]:
+        results.append(results[-1] + results[-2] + word & MASK)
+    return results[n]
+
+
 def locals(data, n):  # noqa: A001
     fields = [0, 8, 16, 24]
     for word in words(data, n):
@@ -260,6 +267,7 @@ CASES = {
     "large": (large, 2, 20),
     "pressure": (pressure, 8, 200),
     "calls": (calls, 4, 50),
+    "recursion": (recursion, 9, 18),
     "locals": (locals, 16, 512),
     "probe": (probe, 32, 256),
     "interpreter": (interpreter, 8, 100),

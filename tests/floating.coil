@@ -1,3 +1,6 @@
+use armature::fp::FloatTarget;
+use armature::fp::ScalarPlan;
+use armature::machine::Machine;
 use armature::scalar_graph::preserve_loop_inputs;
 use armature::scalar_graph::plan_blocks;
 use armature::graph::verify_graph;
@@ -636,10 +639,21 @@ test("mixed loops rename live integer inputs but keep float saves and fixed fram
     assert!(saved != 0 && fp != 0);
     let fixed = x86(m);
     fixed.abi.setup = Some(fn (Code c) => c.emit(0));
-    assert!(preserve_loop_inputs(m, fixed, g, plans, frame, false)? == 0);
-    assert!(preserve_loop_inputs(m, t, g, plans, m.abi.frame_limit, false)? == 0);
+    assert!(saved_registers(m, fixed, g, plans, frame)? == 0);
+    assert!(saved_registers(m, t, g, plans, m.abi.frame_limit)? == 0);
     assert!(plans[0].gp_live[0] == saved);
-    assert!(preserve_loop_inputs(m, t, g, plans, frame, false)? == 2);
+    assert!(saved_registers(m, t, g, plans, frame)? == 2);
     assert!(plans[0].gp_live[0] == 0 && plans[0].fp_live[0] == fp);
     assert!(plans[0].gp[0] == m.abi.preserved[1] && plans[0].gp[1] == m.abi.preserved[0]);
+}
+
+fn saved_registers(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<ScalarPlan> plans,
+    int frame,
+) -> Result<int, Error> {
+    let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
+    return Ok(kept);
 }
