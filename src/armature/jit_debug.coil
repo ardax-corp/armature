@@ -232,25 +232,18 @@ fn load_debug_with_data(
     Vec<string> data,
     Option<(Vec<Line>, Vec<Scope>, Vec<InlineSite>)> source,
 ) -> Result<Loaded, LoadError> {
-    let (locations, sites) = match source {
-        Some(details) => {
-            let (rows, scopes, inline_sites) = details;
-            (Some((rows, scopes)), inline_sites)
-        },
-        None => (None, Vec::new()),
-    };
+    if let Some(details) = source {
+        let (rows, scopes, sites) = details;
+        let parameters: Vec<Parameters> = Vec::new();
+        let info = DebugInfo::with_parameters(rows, None, parameters, scopes, sites);
+        return load_debug_info(plan, imports, exports, data, info);
+    }
     return Loaded::observe_with_data(
         plan,
         imports,
         exports,
         data,
-        fn (int base) use (plan, data, locations, sites) => register_exports(
-            plan,
-            base,
-            data,
-            locations,
-            sites,
-        ),
+        fn (int base) use (plan, data) => register_info(plan, base, data, None),
         fn (int handle) => armature_jit_debug_remove(handle),
     );
 }
