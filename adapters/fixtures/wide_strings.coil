@@ -1,0 +1,30 @@
+use io::sync::println;
+use text::Text;
+
+shared class Table {
+    pub rows: Vec<Vec<(int, string, bool)>>,
+}
+
+#[inline(never)]
+fn set_row(Vec<Vec<(int, string, bool)>> rows, int i, int j, string s) {
+    rows[i][j] = (i, s, false);
+}
+
+#[inline(never)]
+fn set_field(Table t, int i, int j, string s) {
+    t.rows[i][j] = (i, s, false);
+}
+
+fn main() {
+    let row: Vec<(int, string, bool)> = [(10, "original", true)];
+    let rows: Vec<Vec<(int, string, bool)>> = [row, row];
+    let buffer = "a long backing string for a short view " + 123.show();
+    let text = buffer.slice(2, 6).ok() ?? "";
+    set_row(rows, 1, 0, text);
+    let t = new Table(rows);
+    set_field(t, 1, 0, 456.show());
+    println(t.rows.show())?;
+    println(rows.show())?;
+    println(row.show())?;
+    println(text)?;
+}

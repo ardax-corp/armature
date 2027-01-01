@@ -5358,9 +5358,41 @@ scripts/run-linux-fixture.sh x86_64 target/check-nested tests/wide_nested.c targ
   Success releases the temporary owner and leaves the new item in the row.
 
 Check the context panic flag after every call. Write payloads must
-come from borrowed parameters distinct from the parent. Updates that
-require a separate temporary payload owner, including some string
-replacements, are still unsupported.
+come from borrowed parameters distinct from the parent.
+
+### Replace a string in a nested tuple vector
+
+Use the [string example](../adapters/fixtures/wide_strings.coil) when
+the replacement can be a short view into a larger buffer. It calls
+`set_row(ctx, rows, i, j, text)` on a vector and
+`set_field(ctx, table, i, j, text)` through a class field. Both store
+`(i, text, false)`. Keep the parent and original string live through the
+call and check the panic flag on return.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_strings.coil -o target/wide_strings.ccoil
+scripts/archive-object.sh target/wide_strings.ccoil set_row,set_field \
+    x86_64 target/wide-strings.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-strings tests/wide_strings.c target/wide-strings.o
+```
+
+Link `coil_native_host` for `string_keep` (host 245, layout zero,
+one argument). It consumes a temporary reference to the input and
+can return a compact copy. The store acquires its own reference to
+the returned string. Success releases the temporary row first and
+then the temporary string. On failure, the cleanup callback receives
+two words in that same order.
+
+| Failure | Word 0 | Word 1 |
+| --- | --- | --- |
+| Field access, row detachment or reload | Zero | String returned by `string_keep` |
+| Column bounds check or store | Retained row | String returned by `string_keep` |
+
+Release each nonzero cleanup word once. The caller still owns its
+original string. This path supports a single temporary string owner
+in a flat tuple of three to sixteen fields. Multiple independent
+temporary payloads in one replacement remain unsupported.
 
 ### Return a vector of wide scalar tuples
 

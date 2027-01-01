@@ -41,6 +41,9 @@ bridge SET_ROW, set_row
 bridge GET_ROW, get_row
 bridge PUSH_FIELD, push_field
 bridge SET_FIELD, set_field
+#elif defined(SET_ROW)
+bridge SET_ROW, set_row
+bridge SET_FIELD, set_field
 #elif defined(BUILD_TEXT)
 bridge BUILD_TEXT, build_text
 bridge BUILD_ALIAS, build_alias

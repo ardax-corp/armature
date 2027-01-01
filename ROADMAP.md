@@ -236,6 +236,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    preserve the allocation mask and count repeated references per field.
    [Managed row updates](docs/coil.md#update-nested-rows-with-managed-tuple-fields)
    accept borrowed objects and keep returned items alive across replacement.
+   [Nested string replacements](docs/coil.md#replace-a-string-in-a-nested-tuple-vector)
+   track compacted strings separately from the detached row through cleanup.
    [Nested updates](docs/coil.md#update-a-wide-tuple-in-a-nested-vector)
    detach shared rows and reload class fields before retaining a row.
    [Nested tuple appends](docs/coil.md#append-a-tuple-to-a-nested-vector)

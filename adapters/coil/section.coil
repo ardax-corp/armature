@@ -3983,6 +3983,18 @@ impl Reader {
             size += 1;
         }
         let row = self.reload_cell(block, context, handler, trace, object, slot, index)?;
+        let home = self.retain_row(block, context, handler, elements, builder, row)?;
+        return Ok((size, row, home, object));
+    }
+
+    fn retain_row(
+        Source block,
+        int context,
+        string handler,
+        HashMap<int, int> elements,
+        bool builder,
+        int row,
+    ) -> Result<int, string> {
         self.expect(52)?;
         let token = self.value(Width::Bool)?;
         self.pad_word(row)?;
@@ -4002,7 +4014,44 @@ impl Reader {
             raise "duplicate MIR cell owner";
         }
         self.runtime_count(block, handler, context, row, 0);
-        return Ok((size, row, home, object));
+        return Ok(home);
+    }
+
+    // string_keep consumes the extra owner and may compact the string.
+    // Only the returned handle survives into the row detachment.
+    fn keep_lane_text(
+        Source entry,
+        Source block,
+        int context,
+        HashMap<int, int> elements,
+    ) -> Result<(int, int), string> {
+        let token = self.value(Width::Bool)?;
+        let input = self.word()?;
+        self.borrowed_argument(entry, input)?;
+        self.expect(0)?;
+        self.expect(28)?;
+        let share = self.builder_handle()?;
+        self.expect(0)?;
+        self.pad_word(245)?;
+        self.expect(0)?;
+        self.pad_word(1)?;
+        self.pad_word(input)?;
+        self.expect(6)?;
+        let home = self.builder_home(block, share)?;
+        if home != 1 || position(entry.inputs, share) >= 0 || !elements.insert(share, home) {
+            raise "invalid MIR string payload owner";
+        }
+        let _ = self.home_words.insert(token);
+        let w = Width::I64;
+        self.reserve_words(1);
+        let zero = self.temporary(block, Node::Const(w, 0));
+        let one = self.temporary(block, Node::Const(w, 1));
+        let host = self.temporary(block, Node::Const(w, 245));
+        let _ = self.temporary(block, Node::StoreAt(self.word_slot, 0, input));
+        let _ = self.temporary(block, Node::Direct("!keep_input", [context, input, zero], w));
+        block.nodes.push(Node::Direct("!keep_text", [context, host, zero, self.word_slot, one], w));
+        block.outputs.push(share);
+        return Ok((input, share));
     }
 
     // The first complete row fixes the scalar layout for every append,
@@ -4069,9 +4118,9 @@ impl Reader {
         bool builder,
         int payload,
         int presence,
-        (int, int) destination,
+        (int, int, int) destination,
     ) -> Result<bool, string> {
-        let (detached, parent) = destination;
+        let (detached, parent, kept) = destination;
         let dst = self.word()?;
         if store {
             if self.width(dst)? != Width::Bool {
@@ -4109,7 +4158,12 @@ impl Reader {
         let mask = 0;
         for i in 0..2 {
             let value = self.word()?;
-            if borrowed && self.lane_reference(entry, root, value)? {
+            if kept >= 0 && value == kept {
+                mask |= 1 << i;
+                args.push(value);
+                continue;
+            }
+            if borrowed && kept < 0 && self.lane_reference(entry, root, value)? {
                 mask |= 1 << i;
                 if builder {
                     self.lane_column(i, Width::I64)?;
@@ -4144,7 +4198,10 @@ impl Reader {
                     args[start + i]
                 } else {
                     let id = self.word()?;
-                    if borrowed && self.lane_reference(entry, root, id)? {
+                    if kept >= 0 && id == kept {
+                        mask |= 1 << i;
+                        id
+                    } else if borrowed && kept < 0 && self.lane_reference(entry, root, id)? {
                         mask |= 1 << i;
                         if builder {
                             self.lane_column(i, Width::I64)?;
@@ -4159,6 +4216,9 @@ impl Reader {
                     }
                 };
                 let _ = self.temporary(block, Node::StoreAt(self.word_slot, i * 8, value));
+            }
+            if kept >= 0 && mask == 0 {
+                raise "missing MIR kept string field";
             }
             // A packed vector uses its allocation mask even if a push
             // supplies another valid shape for the boxed fallback.
@@ -4181,7 +4241,7 @@ impl Reader {
             self.check_bail(block, handler, context, trace, dst);
             return Ok(true);
         }
-        if mask != 0 {
+        if mask != 0 || kept >= 0 {
             raise "unsupported MIR pair reference";
         }
         let option = payload >= 0;
@@ -7513,7 +7573,7 @@ impl Reader {
                         true,
                         lo,
                         hi,
-                        (-1, -1),
+                        (-1, -1, -1),
                     )?;
                     let one = self.temporary(block, Node::Const(Width::I64, 1));
                     for word in [lo, hi] {
@@ -7531,21 +7591,64 @@ impl Reader {
                     consumed = i + 4;
                     continue;
                 }
-                if tag == 14 &&
-                   scalar_return &&
+                // Consume the complete transfer here so no other operation
+                // can observe the temporary string or bypass either release.
+                let keep_text = tag == 52 &&
+                                self.at + 9 < self.data.len() &&
+                                self.data[self.at + 9] as int == 28 &&
+                                n == 1 &&
+                                !builder &&
+                                elements.len() == 0;
+                if scalar_return &&
                    !owned &&
                    retention == Retention::Cleanup &&
-                   i + 12 <= count &&
-                   self.cell_update() {
-                    let (size, row, home, parent) = self.retain_cell(
-                        entry,
-                        block,
-                        context,
-                        handler,
-                        trace,
-                        elements,
-                        builder,
-                    )?;
+                   ((tag == 14 && i + 12 <= count && self.cell_update()) || keep_text) {
+                    let kept = -1;
+                    let input = -1;
+                    let update = tag;
+                    if keep_text {
+                        let (original, share) = self.keep_lane_text(
+                            entry,
+                            block,
+                            context,
+                            elements,
+                        )?;
+                        kept = share;
+                        input = original;
+                        update = self.octet()?;
+                    }
+                    let (size, row, home, parent) = if update == 14 {
+                        self.retain_cell(entry, block, context, handler, trace, elements, builder)?
+                    } else if update == 58 {
+                        let (target, outer, _) = self.mutate(
+                            entry,
+                            block,
+                            rows,
+                            context,
+                            handler,
+                            trace,
+                            update,
+                        )?;
+                        self.borrowed_argument(entry, outer)?;
+                        self.safepoint(block, target)?;
+                        let slot = self.retain_row(
+                            block,
+                            context,
+                            handler,
+                            elements,
+                            false,
+                            target,
+                        )?;
+                        (9, target, slot, outer)
+                    } else {
+                        raise "expected MIR nested string update";
+                    };
+                    if keep_text {
+                        if input == parent || home != 0 {
+                            raise "invalid MIR nested string destination";
+                        }
+                        size += 7;
+                    }
                     if i + size > count {
                         raise "incomplete MIR cell update";
                     }
@@ -7560,14 +7663,17 @@ impl Reader {
                         false,
                         -1,
                         -1,
-                        (row, parent),
+                        (row, parent, kept),
                     )?;
                     self.release_builder_word(block, handler, context, row, home)?;
+                    if keep_text {
+                        self.release_builder_word(block, handler, context, kept, 1)?;
+                    }
                     consumed = i + size;
                     rows.fresh = false;
                     rows.clear();
-                    destination_field = true;
-                    products = true;
+                    destination_field = destination_field || update == 14;
+                    products = products || update == 14;
                     indexed = true;
                     wide_stores = wide_stores || wide;
                     lane_stores = lane_stores || !wide;
@@ -7707,7 +7813,7 @@ impl Reader {
                         true,
                         -1,
                         -1,
-                        (-1, -1),
+                        (-1, -1, -1),
                     )?;
                     continue;
                 }
@@ -7741,7 +7847,7 @@ impl Reader {
                         false,
                         -1,
                         -1,
-                        (append_row, row_parent),
+                        (append_row, row_parent, -1),
                     )?;
                     append_row = -1;
                     if tag == 46 {
@@ -7937,7 +8043,7 @@ impl Reader {
                                 false,
                                 -1,
                                 -1,
-                                (detached, row_parent),
+                                (detached, row_parent, -1),
                             )?;
                             wide_stores = wide_stores || wide;
                             lane_stores = lane_stores || !wide;
