@@ -26,13 +26,17 @@ use armature::ir::transform_many;
 use armature::builtins::Native;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
+use armature::pair_args::plan_pairs;
+use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
 use armature::pipeline::scalar_graphs;
+use armature::records::compact_bits;
 use armature::slp::vectorize_graph;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::lower_many;
 use armature::targets::Emitter;
+use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use conv::parse_int;
 use env::args;
@@ -52,6 +56,13 @@ fn width(int code) -> Width {
         3 => Width::Bool,
         4 => Width::F32,
         5 => Width::F64,
+        7 => Width::F32Pair,
+        8 => Width::I32F32,
+        9 => Width::F32I32,
+        10 => Width::I64Pair,
+        11 => Width::F64Pair,
+        12 => Width::I64F64,
+        13 => Width::F64I64,
         default => Width::Void,
     };
 }
@@ -163,6 +174,7 @@ fn conversion(int code) -> Conversion {
 class Reader {
     tokens: Vec<int>,
     index: int,
+    abi: PlatformAbi,
 }
 
 impl Reader {
@@ -188,9 +200,35 @@ impl Reader {
         return widths;
     }
 
-    fn edge() -> Edge {
+    fn edge(Vec<int> ids) -> Edge {
         let target = self.take();
-        return new Edge(target, self.ids(self.take()));
+        let args: Vec<int> = Vec::new();
+        for id in self.ids(self.take()) {
+            args.push(ids[id]);
+        }
+        return new Edge(target, args);
+    }
+
+    // Struct arguments become the registers and stack words of the target
+    // ABI, as a frontend would do it. The result maps original value IDs.
+    fn lower_calls(Block b) -> (Block, Vec<int>) {
+        let out = Block::new(b.params);
+        let ids: Vec<int> = Vec::new();
+        for i in 0..b.params.len() {
+            ids.push(i);
+        }
+        for node in b.nodes {
+            let moved = remap_node(node, ids);
+            if let Node::Indirect(_, _, sig) = moved {
+                if let Ok(Some(plan)) = plan_pairs(self.abi, sig.params) {
+                    if let Ok(lowered) = plan.lower_call(out, moved) {
+                        moved = lowered;
+                    }
+                }
+            }
+            ids.push(out.push(moved));
+        }
+        return (out, ids);
     }
 
     fn call() -> Node {
@@ -198,7 +236,13 @@ impl Reader {
         let count = self.take();
         let values = self.ids(count);
         let params = self.widths(count);
-        return Node::Indirect(pointer, values, new Prototype(params, width(self.take())));
+        let sig = new Prototype(params, width(self.take()));
+        let named = self.take();
+        return if named < 0 {
+            Node::Indirect(pointer, values, sig)
+        } else {
+            sig.variadic_indirect(pointer, values, named)
+        };
     }
 
     fn node() -> Node {
@@ -210,7 +254,7 @@ impl Reader {
             let args = self.ids(self.take());
             return Node::Direct("inner", args, width(self.take()));
         }
-        let sizes = [2, 2, 3, 3, 3, 2, 2, 3, 3, 3, 5, 4, 0, 2, 2, 2];
+        let sizes = [2, 2, 3, 3, 3, 2, 2, 3, 3, 3, 5, 4, 0, 2, 2, 2, 0, 2, 2, 2];
         let a = self.ids(sizes[kind]);
         return match kind {
             0 => Node::Const(width(a[0]), a[1]),
@@ -247,6 +291,10 @@ impl Reader {
             },
             13 => Node::Join(a[0], a[1]),
             14 => Node::Word(a[0], a[1]),
+            17 => Node::Words(a[0], a[1]),
+            // The same conversion builds and takes apart an 8-byte struct.
+            18 => Node::Convert(compact_bits(width(a[0])), a[1]),
+            19 => Node::Convert(compact_bits(width(a[0])), a[1]),
             default => Node::AlignedSlot(a[0], a[1]),
         };
     }
@@ -262,29 +310,31 @@ impl Reader {
             while b.nodes.len() < n {
                 b.nodes.push(self.node());
             }
+            let (lowered, ids) = self.lower_calls(b);
+            b = lowered;
             let kind = self.take();
             if kind == 0 {
-                b.exit = Exit::Return(self.take());
+                b.exit = Exit::Return(ids[self.take()]);
             } else if kind == 1 {
-                let reason = self.take();
-                b.exit = Exit::Trap(reason, self.take());
+                let reason = ids[self.take()];
+                b.exit = Exit::Trap(reason, ids[self.take()]);
             } else if kind == 2 {
-                b.exit = Exit::Jump(self.edge());
+                b.exit = Exit::Jump(self.edge(ids));
             } else if kind == 4 {
-                let selector = self.take();
+                let selector = ids[self.take()];
                 let unsigned = self.take() == 1;
                 let arms = self.take();
-                let fallback = self.edge();
+                let fallback = self.edge(ids);
                 let cases: Vec<Case> = Vec::new();
                 while cases.len() < arms {
                     let key = self.take();
-                    cases.push(new Case(key, self.edge()));
+                    cases.push(new Case(key, self.edge(ids)));
                 }
                 sites.push(new Dispatch(blocks.len(), selector, cases, fallback, unsigned));
             } else {
-                let cond = self.take();
-                let yes = self.edge();
-                b.exit = Exit::Branch(cond, yes, self.edge());
+                let cond = ids[self.take()];
+                let yes = self.edge(ids);
+                b.exit = Exit::Branch(cond, yes, self.edge(ids));
             }
             blocks.push(b);
         }
@@ -294,6 +344,9 @@ impl Reader {
                 raise Error::Unsupported("invalid switch");
             },
         };
+        if let Ok(Some(plan)) = plan_pairs(self.abi, g.blocks[0].params) {
+            g = plan.lower_entry(g);
+        }
         if self.take() == 0 {
             return Ok(g);
         }
@@ -352,6 +405,7 @@ fn main() {
             raise "expected a Linux target";
         },
     };
+    let abi = spec.abi;
     let out = spec.open(true)?;
     let at = 0;
     for line in read_text(argv[2]).unwrap_or("").split("\n") {
@@ -362,7 +416,7 @@ fn main() {
         for token in line.split(" ") {
             tokens.push(parse_int(token)?);
         }
-        let g = match new Reader(tokens, 0).graph() {
+        let g = match new Reader(tokens, 0, abi).graph() {
             Ok(graph) => graph,
             Err(e) => {
                 raise "case " + at.show() + " " + e.show();

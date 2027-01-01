@@ -13,13 +13,16 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 from elf_functions import functions
 import matrix_cases as m
+import rv64_isa
 import rv64_optional as optional
 from matrix_cases import (BITS, BOOL, CALLBACK, DATA, F32, FLOATS, I32, I128, SHARED,
-                          edges_of, encode, generate, has_nan, inputs, interpret, map_exit, operand_ids, reply,
+                          edges_of, encode, generate, has_nan, inputs, interpret, joined, map_exit,
+                          operand_ids, parted, reply,
                           reply_value, types_of)
 
 TOP, BASE, STOP = 0x80000, 0x100000, 0x200000
 MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
+FIELD = "field"
 VARIANTS = ("as written", "scalar passes", "all passes")
 
 
@@ -75,44 +78,89 @@ class Machine:
         self.rounding_mask = 7
         return rv.UC_RISCV_REG_FRM, {"nearest": 0, "zero": 1, "down": 2, "up": 3}[mode]
 
-    def places(self, types):
-        """One list of 64-bit locations per argument, and the stack size."""
-        ints, floats, stack, out = 0, 0, 0, []
-        for t in types:
-            words = 1
-            if t in FLOATS:
-                if floats < 8:
-                    out.append([self.floats[floats]])
-                    floats += 1
-                    continue
-                if self.arch != "riscv64":
-                    out.append([("stack", stack)])
-                    stack += 8
-                    continue
-            if t == I128:
-                words = 2
-                if self.arch == "aarch64":
-                    ints += ints & 1
-            free = len(self.ints) - ints
-            if free >= words:
-                out.append(self.ints[ints:ints + words])
-                ints += words
-                continue
-            if words == 2 and free == 1 and self.arch == "riscv64":
-                out.append([self.ints[ints], ("stack", stack)])
-                ints += 1
-                stack += 8
-                continue
-            if words == 2:
-                if self.arch == "aarch64":
-                    ints = len(self.ints)
-                stack += stack & 8
-            out.append([("stack", stack + 8 * i) for i in range(words)])
+    def places(self, types, named=-1, result=False):
+        """Pieces of each argument and the size of the stack area.
+
+        A piece is a location, the type it holds there and its first bit. Packed
+        struct words are I64. FIELD is an I32 whose upper half the ABI ignores.
+        """
+        ints = self.results if result else self.ints
+        floats = self.floats[:2] if result else self.floats
+        used, taken, stack, out = 0, 0, 0, []
+        riscv, arm64 = self.arch == "riscv64", self.arch == "aarch64"
+
+        def memory(words, kind):
+            nonlocal stack
             stack += 8 * words
+            return [(("stack", stack - 8 * (words - k)), kind, 64 * k) for k in range(words)]
+
+        def integers(words, kind, pair=False):
+            """Integer registers, or the stack once they cannot hold every word."""
+            nonlocal used, stack
+            if arm64 and pair:
+                used += used & 1
+            free = len(ints) - used
+            if free < words:
+                if riscv and free:  # Only LP64D splits a value.
+                    used += 1
+                    return [(ints[-1], kind, 0), *((p, kind, 64) for p, _, _ in memory(1, kind))]
+                if arm64:
+                    used = len(ints)
+                if pair:
+                    stack += stack & 8
+                return memory(words, kind)
+            used += words
+            return [(ints[used - words + k], kind, 64 * k) for k in range(words)]
+
+        def fieldwise(kinds, at):
+            """One register of the right file per field."""
+            nonlocal used, taken
+            pieces = []
+            for kind, sse, bit in zip(kinds, in_floats, at):
+                pieces.append((floats[taken] if sse else ints[used], kind, bit))
+                taken, used = taken + sse, used + (not sse)
+            return pieces
+
+        for i, t in enumerate(types):
+            # LP64D passes unnamed floats like integers.
+            free = 0 if riscv and 0 <= named <= i else len(floats) - taken
+            words = (BITS[t] + 63) // 64
+            if t not in m.FIELDS:
+                if t not in FLOATS:
+                    out.append(integers(words, m.I64 if t == I128 else t, t == I128))
+                elif free:
+                    out.append([(floats[taken], t, 0)])
+                    taken += 1
+                else:
+                    out.append(integers(1, t) if riscv else memory(1, t))
+                continue
+            kinds = m.FIELDS[t]
+            in_floats = [f in FLOATS for f in kinds]
+            at = 0, BITS[kinds[0]]
+            if arm64 and not all(in_floats):
+                out.append(integers(words, m.I64))
+                continue
+            if riscv:
+                kinds = [FIELD if f == I32 else f for f in kinds]
+            elif not arm64:
+                # Each eightbyte has one class. An integer field makes it INTEGER.
+                in_floats = [all(in_floats)] if words == 1 else in_floats
+                kinds, at = [m.I64] * words, range(0, 64 * words, 64)
+            if sum(in_floats) <= free and len(kinds) - sum(in_floats) <= len(ints) - used:
+                out.append(fieldwise(kinds, at))
+            elif riscv:
+                out.append(integers(words, m.I64))
+            else:
+                # AAPCS64 stops using vector registers once a struct misses them.
+                taken = len(floats) if arm64 else taken
+                out.append(memory(words, m.I64))
+        self.vectors = taken
         return out, stack
 
     def extended(self, t, place, value, rng):
         """Fill unused high bits with what the ABI guarantees, or with noise."""
+        if t == FIELD:
+            return value | rng.getrandbits(32) << 32
         if t == I32:
             if self.arch == "riscv64":
                 return m.unsigned(m.signed(value, 32), 64)
@@ -129,6 +177,8 @@ class Machine:
 
     def narrowed(self, t, place, word):
         """Read a value produced by compiled code, checking its extension."""
+        if t == FIELD:
+            return word & 0xffffffff
         if t == I32 and self.arch == "riscv64" and word != m.unsigned(m.signed(word & 0xffffffff, 32), 64):
             raise ValueError("I32 is not sign extended")
         if self.boxed(t, place) and word >> 32 != 0xffffffff:
@@ -197,7 +247,8 @@ def box_singles(cpu, code, failures):
         cpu.hook_add(u.UC_HOOK_CODE, step, begin=BASE, end=BASE + len(code) - 1)
 
 
-def execute(machine, code, case, args, memory, mode, seed):
+def execute(machine, code, case, args, memory, mode, seed, calls):
+    """Run compiled code. Callbacks take their signatures from the expected calls."""
     rng = random.Random(seed)
     cpu = u.Uc(*machine.setup)
     if machine.arch == "x86_64" and machine.features:
@@ -223,27 +274,32 @@ def execute(machine, code, case, args, memory, mode, seed):
     cpu.reg_write(control, value)
     value_of_mode = value & machine.rounding_mask
 
-    def put(place, sp, word):
-        if isinstance(place, tuple):
-            cpu.mem_write(sp + place[1], word.to_bytes(8, "little"))
-        else:
-            cpu.reg_write(place, word)
+    def put(t, pieces, sp, value):
+        value = joined(t, value)
+        for place, kind, bit in pieces:
+            part = value >> bit & (1 << (32 if kind == FIELD else BITS[kind])) - 1
+            word = machine.extended(kind, place, part, rng)
+            if isinstance(place, tuple):
+                cpu.mem_write(sp + place[1], word.to_bytes(8, "little"))
+            else:
+                cpu.reg_write(place, word)
 
-    def get(place, sp):
-        if isinstance(place, tuple):
-            return int.from_bytes(cpu.mem_read(sp + place[1], 8), "little")
-        return cpu.reg_read(place) & (1 << 64) - 1
+    def get(t, pieces, sp):
+        value = 0
+        for place, kind, bit in pieces:
+            if isinstance(place, tuple):
+                word = int.from_bytes(cpu.mem_read(sp + place[1], 8), "little")
+            else:
+                word = cpu.reg_read(place) & (1 << 64) - 1
+            value |= machine.narrowed(kind, place, word) << bit
+        return has_nan(t, parted(t, value))
 
     types = case.blocks[0].params
     places, size = machine.places(types)
     # The entry stack pointer leaves the caller's arguments above it.
     sp = TOP - 0x400 - ((size + 15) & ~15) - machine.pushed
     for t, where, value in zip(types, places, args):
-        if t == I128:
-            put(where[0], sp + machine.pushed, value & (1 << 64) - 1)
-            put(where[1], sp + machine.pushed, value >> 64)
-        else:
-            put(where[0], sp + machine.pushed, machine.extended(t, where[0], value, rng))
+        put(t, where, sp + machine.pushed, value)
     cpu.reg_write(machine.sp, sp)
     if machine.pushed:
         cpu.mem_write(sp, STOP.to_bytes(8, "little"))
@@ -259,42 +315,35 @@ def execute(machine, code, case, args, memory, mode, seed):
         try:
             index = (address - CALLBACK) // 16
             # The interpreter says which signature the next call has.
-            if len(events) >= len(expected_calls):
+            if len(events) >= len(calls):
                 raise ValueError("unexpected call")
-            want, params, result = expected_calls[len(events)]
+            want, expected, _, result, named = calls[len(events)]
+            params = [t for t, _ in expected]
             if want != index:
                 raise ValueError(f"called {index}, expected {want}")
             at = cpu.reg_read(machine.sp)
             if (at + machine.pushed) % 16:
                 raise ValueError("misaligned call")
-            values = []
-            where, _ = machine.places(params)
-            for t, spots in zip(params, where):
-                words = [get(p, at + machine.pushed) for p in spots]
-                v = words[0] | words[1] << 64 if t == I128 else machine.narrowed(t, spots[0], words[0])
-                values.append((t, has_nan(t, v)))
+            where, _ = machine.places(params, named)
+            if wide and named >= 0 and not machine.vectors <= cpu.reg_read(x86.UC_X86_REG_AL) <= 8:
+                raise ValueError("AL does not count the vector registers")
+            values = [(t, get(t, spots, at + machine.pushed)) for t, spots in zip(params, where)]
             shared = bytes(cpu.mem_read(DATA, SHARED))
-            events.append((index, values, shared))
+            events.append((index, values, shared, result, named))
             for reg in machine.volatile:
                 cpu.reg_write(reg, rng.getrandbits(64))
             for reg in machine.volatile_floats:
                 cpu.reg_write(reg, rng.getrandbits(128 if wide else 64))
             n, touched = reply(index, values, shared)
             cpu.mem_write(DATA + touched, bytes([shared[touched] ^ 0xff]))
-            value = reply_value(n, result)
-            if result == I128:
-                for reg, word in zip(machine.results, (value & (1 << 64) - 1, value >> 64)):
-                    cpu.reg_write(reg, word)
-            elif result != m.VOID:
-                place = (machine.floats if result in FLOATS else machine.results)[0]
-                cpu.reg_write(place, machine.extended(result, place, value, rng))
+            if result != m.VOID:
+                put(result, machine.places([result], result=True)[0][0], 0, reply_value(n, result))
         except ValueError as error:
             failures.append(str(error))
             uc.emu_stop()
 
     if machine.arch == "riscv64":
         box_singles(cpu, code, failures)
-    expected_calls = trace(case, args, memory, mode)
     cpu.hook_add(u.UC_HOOK_CODE, callback, begin=CALLBACK, end=CALLBACK + 255)
     trapped = []
 
@@ -324,31 +373,8 @@ def execute(machine, code, case, args, memory, mode, seed):
         outcome = ("trap", *(cpu.reg_read(r) for r in machine.ints[:2]))
     else:
         t = case.result
-        if t == I128:
-            value = cpu.reg_read(machine.results[0]) | cpu.reg_read(machine.results[1]) << 64
-        else:
-            place = (machine.floats if t in FLOATS else machine.results)[0]
-            value = machine.narrowed(t, place, get(place, sp))
-        outcome = ("return", has_nan(t, value))
+        outcome = "return", get(t, machine.places([t], result=True)[0][0], sp)
     return outcome, bytes(cpu.mem_read(DATA, SHARED)), events
-
-
-def trace(case, args, memory, mode):
-    """Signatures of the calls in execution order."""
-    found = []
-    original = m.reply_value
-
-    def record(n, t):
-        found.append(t)
-        return original(n, t)
-
-    m.reply_value = record
-    try:
-        _, _, events = interpret(case, args, memory, mode)
-    finally:
-        m.reply_value = original
-    return [(index, [t for t, _ in values], t)
-            for (index, values, _), t in zip(events, found)]
 
 
 def compile_cases(target, cases, directory):
@@ -375,6 +401,8 @@ def compile_cases(target, cases, directory):
         return symbols, errors
     obj = Path(directory) / f"{arch}.o"
     obj.write_bytes(run.stdout)
+    if arch == "riscv64":
+        rv64_isa.check(obj)
     errors = dict(line.split(" ", 1) for line in run.stderr.decode().splitlines())
     return functions(obj, MACHINES[arch]), errors
 
@@ -384,7 +412,7 @@ def check_code(machine, code, case, seed, runs):
         args, memory, mode = inputs(case, seed, run)
         want = interpret(case, args, memory, mode)
         try:
-            got = execute(machine, code, case, args, memory, mode, seed * 31 + run)
+            got = execute(machine, code, case, args, memory, mode, seed * 31 + run, want[2])
         except ValueError as error:
             return run, "execution", str(error)
         # Report the earliest visible difference: calls see memory as it was.
@@ -561,7 +589,7 @@ def probe_boxing(machine):
     added = m.Block([F32])
     added.exit = ("return", added.push("float", "add", 0, 0))
     called = m.Block([F32, m.I64])
-    called.exit = ("return", called.push("call", 1, (0,), (F32,), F32))
+    called.exit = ("return", called.push("call", 1, (0,), (F32,), F32, -1))
     args = [0x3f800000, CALLBACK]
     ret, fadd, jump = 0x00008067, 0x00a57553, 0x00050067  # fadd.s fa0, fa0, fa0 and jr a0
     boxed = "F32 is not NaN-boxed"

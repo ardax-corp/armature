@@ -73,9 +73,9 @@ An object that parses successfully proves only the first step.
 
 | Destination | Existing path | High-value checks |
 | --- | --- | --- |
-| Linux x86-64 System V | ELF64, SSE2, Linux JIT | Short and long branches, mixed register banks, variadic calls, DWARF and live GDB registrations |
-| Linux AArch64 AAPCS64 | ELF64, NEON, Linux JIT | Branch reach, frame offsets, indirect results, instruction cache synchronization |
-| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, A and V paths | I32 sign extension even for unsigned ABI values, ELF flags, floating argument exhaustion, far branches, baseline execution without extensions |
+| Linux x86-64 System V | ELF64, SSE2, Linux JIT | Mixed register banks, variadic calls, DWARF and live GDB registrations |
+| Linux AArch64 AAPCS64 | ELF64, NEON, Linux JIT | Indirect results, instruction cache synchronization |
+| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
 | macOS Intel and Apple Silicon | Two Mach-O ABIs, native loaders, compact unwind and DWARF | Exercise each ABI separately, especially variadics, unwind fallback, debugger visibility and executable memory policy |
 | Windows x64, experimental | COFF, CodeView, dynamic function tables | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks |
 
@@ -95,16 +95,18 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+
+The [limit checks](differential.md#representable-limits) cover branch reach
+and frame sizes just inside and outside each encodable range, with the
+source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Check frame and branch limits just inside and outside representable
-  ranges. Validate emitted instructions independently.
-- Add records, variadic calls and atomics to random graphs, or record why the
-  dedicated tests are enough.
-- Document assumptions before allowing floating-point reassociation, or folding
-  that would fix a rounding mode at compile time.
+- Add by-value vector signatures and structs returned through a buffer to
+  random graphs, or record why the dedicated tests are enough.
+- Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
+  Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,
   folding, legality of deletion, lowering, cache identity, source locations
   and negative tests. Add it to the matrix generator and interpreter. Document
@@ -127,11 +129,14 @@ Windows, enable register vectors with natural stack packing for Apple
 Arm64, and run the same C fixture natively. Unwind cleanup still needs a
 packed call node to protect a call that takes or returns a vector.
 
-**Audit.** Keep ELF, Mach-O and COFF relocation tests for local, external,
-read-only and writable symbols, multiple functions, addends and overflow.
-For RV64 include all five research topics below. Check baseline objects
-and extension-enabled objects separately. Exercise a large frame with
-stack arguments and a far branch in the same graph.
+**Covered.** The [object checks](differential.md#representable-limits) link
+all three formats with local, external, read-only and writable symbols at the
+addend, count and ELF call limits. They also compare RV64 instructions with
+declared features. Run them after changing a writer or adding an extension.
+
+**Gaps.** No test reaches the 2 GiB text and 4 GiB file limits of Mach-O and
+COFF, because the output would be as large as the limit. RV64 functions stop
+at the 1 MiB reach of `JAL`. Add a longer jump only when a client needs one.
 
 ### 3. Make runtime boundaries explicit
 
@@ -293,6 +298,7 @@ host and toolchain prerequisites.
 
 | Change | Representative checks under `scripts/` |
 | --- | --- |
+| Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |

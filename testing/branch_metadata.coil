@@ -1,0 +1,185 @@
+// Emit a function whose branches outgrow their short form, followed by a
+// second function. Print every recorded position so that a separate decoder
+// can compare it with the instructions, frame rows and line table.
+use armature::CallLog;
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::image::Module as Image;
+use armature::inline_debug::FramedOutput;
+use armature::inline_debug::Source;
+use armature::inline_debug::Stop;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::pc_map::PcMap;
+use armature::targets::TargetSpec;
+use conv::parse_int;
+use env::args;
+use io::stdout;
+use io::sync::println;
+use io::sync::write_all;
+
+fn edge(int index) -> Edge {
+    return new Edge(index, Vec::new());
+}
+
+// The entry and check conditions stay short. The second condition and the
+// plain jump cross the padding. Calls, a trap and a watched value sit on
+// both sides of them.
+fn mixed(int padding, CallLog calls, TrapLog traps) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let cond = entry.push(Node::Apply(Binary::LtU, 0, 1));
+    entry.exit = Exit::Branch(cond, edge(2), edge(1));
+    let prepare = Block::new(Vec::new());
+    let _ = prepare.push(Node::Direct("prepare", [], w));
+    prepare.exit = Exit::Jump(edge(3));
+    let indirect = Block::new(Vec::new());
+    let pointer = indirect.push(Node::Address("callback"));
+    let x = indirect.push(Node::IndirectAt(pointer, [], new Prototype([], w), 11, calls));
+    let zero = indirect.push(Node::Const(w, 0));
+    let skip = indirect.push(Node::Apply(Binary::Ne, x, zero));
+    indirect.exit = Exit::Branch(skip, edge(6), edge(3));
+    let check = Block::new(Vec::new());
+    let ok = check.push(Node::Direct("check", [], Width::I32));
+    check.exit = Exit::Branch(ok, edge(4), edge(5));
+    let jump = Block::new(Vec::new());
+    jump.exit = Exit::Jump(edge(6));
+    let gap = Block::new(Vec::new());
+    let reason = gap.push(Node::Const(w, 1));
+    let site = reason;
+    for _ in 0..padding {
+        site = gap.push(Node::Apply(Binary::Add, site, site));
+    }
+    gap.exit = Exit::TrapAt(reason, site, 23, traps);
+    let done = Block::new(Vec::new());
+    let addr = done.push(Node::Address("data"));
+    done.exit = Exit::Return(done.push(Node::Direct("finish", [addr], w)));
+    return new Graph([entry, prepare, indirect, check, jump, gap, done], w);
+}
+
+// Each block is one source line.
+fn compile(Native cpu, Graph g, int line, Vec<Stop> stops) -> Result<FramedOutput, string> {
+    let positions: Vec<Source> = Vec::new();
+    for i in 0..g.blocks.len() {
+        for _ in 0..(g.blocks[i].nodes.len() + 1) {
+            positions.push(new Source("grown.coil", line + i, 1));
+        }
+    }
+    return compile_unwind(cpu, watched(g, positions, stops)?);
+}
+
+fn checked<T>(Result<T, Error> result) -> Result<T, string> {
+    return match result {
+        Ok(value) => Ok(value),
+        Err(_) => {
+            raise "emission failed";
+        },
+    };
+}
+
+fn show(PcMap map, int pc) {
+    let text = "lookup " + pc.show();
+    if let Some(found) = map.lookup(pc) {
+        let (name, offset, source) = found;
+        text = text + " " + name + " " + offset.show();
+        if let Some(row) = source {
+            text = text + " " + row.line.show();
+        }
+    }
+    let _ = println(text);
+}
+
+fn run(Native cpu, int padding, bool object) -> Result<unit, string> {
+    let calls = new CallLog([]);
+    let traps = new TrapLog([]);
+    let first = compile(
+        cpu,
+        mixed(padding, calls, traps),
+        1,
+        [new Stop(6, 1, [new Watch(0, "address", Scalar::I64)])],
+    )?;
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(b.push(Node::Direct("finish", [0], Width::I64)));
+    let second = compile(cpu, new Graph([b], Width::I64), 21, Vec::new())?;
+    let rows = first.rows(0);
+    for row in second.rows(1) {
+        rows.push(row);
+    }
+    let scopes: Vec<Scope> = first.scopes(0);
+    if object {
+        let m = Module::unwind(cpu);
+        let _ = checked(m.define_framed("grown", first.body))?;
+        let _ = checked(m.define_framed("after", second.body))?;
+        if write_all(stdout(), m.finish_debug_locals(rows, scopes)?).is_err() {
+            raise "write failed";
+        }
+        return Ok(());
+    }
+    for row in rows {
+        let _ = println("row " + row.id.show() + " " + row.offset.show() + " " + row.line.show());
+    }
+    for scope in scopes {
+        let _ = println("scope " + scope.start.show() + " " + scope.end.show());
+    }
+    for site in calls.sites {
+        let (key, pc) = site;
+        let _ = println("call " + key.show() + " " + pc.show());
+    }
+    for site in traps.sites {
+        let (key, pc) = site;
+        let _ = println("trap " + key.show() + " " + pc.show());
+    }
+    let m = Image::unwind(cpu);
+    let _ = checked(m.define_framed("grown", first.body))?;
+    let _ = checked(m.define_framed("after", second.body))?;
+    for site in m.symbol_sites(0)? {
+        let (pc, name) = site;
+        let _ = println("symbol " + name + " " + pc.show());
+    }
+    let plan = checked(m.debug_plan(4096))?;
+    let map = PcMap::build(plan, rows)?;
+    for name in ["grown", "after"] {
+        let start = checked(plan.offset(name))?;
+        let _ = println("start " + name + " " + start.show());
+        let id = if name == "grown" {
+            0
+        } else {
+            1
+        };
+        for row in rows {
+            if row.id == id {
+                show(map, start + row.offset - 1);
+                show(map, start + row.offset);
+            }
+        }
+    }
+    return Ok(());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 4 {
+        raise "expected architecture, padding and object or positions";
+    }
+    let cpu = match (TargetSpec::parse(argv[1])?).linux_abi() {
+        Some(cpu) => cpu,
+        None => {
+            raise "expected a Linux target";
+        },
+    };
+    run(cpu, parse_int(argv[2])?, argv[3] == "object")?;
+}

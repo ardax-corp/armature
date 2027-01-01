@@ -207,7 +207,8 @@ recursion, callees or temporary call storage. Size the thread stack for
 the deepest call chain. Enable unwind tables on the object writer to
 walk through generated frames.
 
-See [the large-frame example](../testing/large_frames.coil). Run
+The [limit checks](differential.md#representable-limits) cover every frame
+size around the immediate boundaries. See [the large-frame example](../testing/large_frames.coil). Run
 `scripts/check-graph-runtime.sh large_frames --cross` on Linux to test
 a stack walk, a protected page and a spill-heavy call on all three CPUs.
 

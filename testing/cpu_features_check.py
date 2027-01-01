@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 from elf_functions import functions
+import rv64_isa
 
 WORK = Path(sys.argv[1])
 MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
@@ -121,6 +122,8 @@ def mnemonics(target, modes):
     for mode in modes:
         path = WORK / f"{target}-{mode}.o"
         path.write_bytes(emit(target, mode))
+        if arch == "riscv64":
+            rv64_isa.check(path)
         attributes = {"x86_64": "+popcnt,+lzcnt,+bmi,+bmi2,+movbe,+crc32,+adx",
                       "aarch64": "+lse,+sve,+rcpc,+cssc",
                       "riscv64": "+m,+f,+d,+v,+zba,+zbb"}[arch]
