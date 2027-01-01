@@ -1,0 +1,102 @@
+// Cache symbolic bodies only. Module indices, data addresses and debug
+// offsets are assigned again for every link, including on a cache hit.
+use armature::Code;
+use armature::cache::checksum;
+use armature::cache_codec::Reader;
+use armature::cache_codec::write_blob;
+use armature::cache_codec::write_name;
+use armature::cache_codec::write_number;
+use armature::cache_codec::write_signature;
+
+use armature::wasm_body::{Body, Fixup};
+
+fn record(string id, Body body) -> Vec<byte> {
+    let out = Code::reserve(body.code.offset() + 32);
+    write_blob(out, body.code.finish());
+    out.emit(if body.memory {
+        1
+    } else {
+        0
+    });
+    out.word(body.frame);
+    out.word(body.entry);
+    out.word(body.calls.len());
+    for (offset, fix) in body.calls {
+        out.word(offset);
+        match fix {
+            Fixup::Location(key) => {
+                out.emit(0);
+                write_number(out, key);
+            },
+            Fixup::Direct(name) => {
+                out.emit(1);
+                write_name(out, name);
+            },
+            Fixup::Address(name) => {
+                out.emit(2);
+                write_name(out, name);
+            },
+            Fixup::Indirect(params, result) => {
+                out.emit(3);
+                write_signature(out, params, result, false);
+            },
+        }
+    }
+    let bytes = out.finish();
+    for b in checksum(id, bytes, bytes.len()) {
+        bytes.push(b);
+    }
+    return bytes;
+}
+
+fn restore(string id, Vec<byte> bytes) -> Option<Body> {
+    let size = bytes.len() - 64;
+    if size <= 0 {
+        return None;
+    }
+    let expected = checksum(id, bytes, size);
+    for i in 0..64 {
+        if bytes[size + i] != expected[i] {
+            return None;
+        }
+    }
+    let r = new Reader(bytes, 0, size);
+    let data = r.blob()?;
+    let memory = r.number(1)?;
+    let frame = r.number(4)?;
+    let entry = r.number(4)?;
+    if memory > 1 || entry >= data.len() || data[data.len() - 1] as int != 11 {
+        return None;
+    }
+    let code = Code::reserve(data.len());
+    for b in data {
+        code.emit(b as int);
+    }
+    let n = r.count(5)?;
+    let calls: Vec<(int, Fixup)> = Vec::with_capacity(n);
+    let last = entry;
+    for _ in 0..n {
+        let offset = r.number(4)?;
+        if offset < last || offset >= data.len() {
+            return None;
+        }
+        last = offset;
+        let fix = match r.number(1)? {
+            0 => Fixup::Location(r.number(8)?),
+            1 => Fixup::Direct(r.name(true)?),
+            2 => Fixup::Address(r.name(true)?),
+            3 => {
+                let (proto, _) = r.signature(false)?;
+                Fixup::Indirect(proto.params, proto.result)
+            },
+            default => {
+                return None;
+            },
+        };
+        calls.push((offset, fix));
+    }
+    if r.at != size {
+        return None;
+    }
+    return Some(new Body(code, calls, memory == 1, frame, entry));
+}

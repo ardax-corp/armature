@@ -43,7 +43,12 @@ The same decoder checks version bits, types, ownership, conditional
 transfers and guards before emission. Set bit 0 for scalar optimization
 and pass `ARM_ALLOW_MEMORY` for the memory extension, including word
 tables. Compilation is serial regardless of the requested worker budget.
-The target rejects native unwind tables, cached output, images, bounded
+Use `armature_compile_typed_cached_v1` for repeated builds. The cache
+stores verified function bodies with symbolic references. Each build
+reassigns function indices and data addresses and installs the current
+tables, even when every body hits. Native and Wasm keys are distinct.
+
+The target rejects native unwind tables, images, bounded
 groups and closed native text. Use explicit failure returns or guard
 status for recoverable failures. A host exception cannot run Armature's
 native cleanup landing pads.

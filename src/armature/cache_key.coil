@@ -577,6 +577,22 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
         },
     );
     text(out, pipeline);
+    return graph_digest(out, g);
+}
+
+fn wasm_key(Graph g, bool debug) -> string {
+    let out = Code::reserve(40 + g.blocks.len() * 16);
+    text(out, "armature.wasm32.v1");
+    number(out, CODEGEN_VERSION);
+    out.emit(if debug {
+        1
+    } else {
+        0
+    });
+    return graph_digest(out, g);
+}
+
+fn graph_digest(Code out, Graph g) -> string {
     out.emit(width_tag(g.result));
     number(out, g.blocks.len());
     for b in g.blocks {

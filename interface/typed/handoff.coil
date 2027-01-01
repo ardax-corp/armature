@@ -1,3 +1,9 @@
+use armature::wasm::BodyCache;
+use armature::wasm_body::Body as WasmBody;
+use armature::wasm_cache::restore as restore_wasm;
+use armature::wasm_cache::record as record_wasm;
+use armature::cache_key::wasm_key;
+
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use armature::leaves::emit_leaf;
@@ -290,6 +296,29 @@ shared class TypedCache {
 }
 
 impl TypedCache {
+    pub fn wasm(string id) -> BodyCache {
+        let cache = self;
+        return new BodyCache(
+            fn () use (cache, id) {
+                if let Some(bytes) = cache.store.lookup(id) {
+                    if let Some(body) = restore_wasm(id, bytes) {
+                        cache.hits += 1;
+                        return Some(body);
+                    }
+                }
+                cache.misses += 1;
+                return None;
+            },
+            fn (WasmBody body) use (cache, id) {
+                if !cache.store.publish(id, record_wasm(id, body)) {
+                    cache.write_failures += 1;
+                    return false;
+                }
+                return true;
+            },
+        );
+    }
+
     pub static fn new(Store store) -> TypedCache {
         return new TypedCache(store, 0, 0, 0);
     }
@@ -1815,6 +1844,7 @@ impl Input {
     // Keep the wire decoder, ownership checks and optional scalar passes
     // common. A finished Wasm module needs no native image or frame ABI.
     pub fn emit_wasm(
+        Option<TypedCache> cache,
         bool optimize,
         bool memory,
         Option<string> locations,
@@ -1845,7 +1875,12 @@ impl Input {
                     orders.push(resolve_symbols(ready, origins));
                 }
             }
-            if let Err(error) = writer.writer.graph(self.function, ready) {
+            let bodies = if let Some(store) = cache {
+                Some(store.wasm(wasm_key(ready, locations.is_some())))
+            } else {
+                None
+            };
+            if let Err(error) = writer.writer.graph_cached(self.function, ready, bodies) {
                 raise "cannot emit wasm32 function: " + error.show();
             }
         }
@@ -2333,10 +2368,10 @@ fn compile_output(
         None,
     );
     let output = if target == "wasm32" {
-        if destination != Destination::Object || cache.is_some() || (flags & 2) != 0 {
-            raise "wasm32 supports typed module output without caching or unwind tables";
+        if destination != Destination::Object || (flags & 2) != 0 {
+            raise "wasm32 supports typed module output without unwind tables";
         }
-        reader.emit_wasm((flags & 1) != 0, (flags & 4) != 0, locations)
+        reader.emit_wasm(cache, (flags & 1) != 0, (flags & 4) != 0, locations)
     } else {
         let spec = TargetSpec::parse(target)?;
         let image: Option<Session<Image>> = None;

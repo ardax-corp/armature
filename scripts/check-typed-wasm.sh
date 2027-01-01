@@ -8,6 +8,8 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-host
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_varargs.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-varargs
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_tables.c \
+    -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-tables
 # Compile the other existing typed producer groups and validate every
 # resulting module. The cases below also instantiate and run the code.
 groups=(plain managed_stack managed_pairs widths checked acquire fallible-plain
@@ -25,4 +27,5 @@ for flags in 0 1; do
     target/typed-wasm-host wasm32 "$flags" debug | node tests/typed_debug_wasm.mjs
     target/typed-wasm-host wasm32 "$flags" fallible | node tests/typed_handles_wasm.mjs
     target/typed-wasm-varargs wasm32 "$flags" | node tests/typed_varargs_wasm.mjs
+    target/typed-wasm-tables wasm32 "$flags" | node tests/typed_tables_wasm.mjs
 done

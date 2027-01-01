@@ -81,6 +81,11 @@ fn signature(Vec<Width> params, Width result) -> Result<Vec<byte>, Error> {
     return Ok(c.finish());
 }
 
+class BodyCache {
+    pub lookup: fn() -> Option<Body>,
+    pub publish: fn(Body) -> bool,
+}
+
 class Module {
     signatures: Signatures,
     names: Vec<string>,
@@ -184,15 +189,24 @@ impl Module {
     pub fn function(string name, Function f) -> Result<int, Error> {
         let widths = verify(f)?;
         let block = new Block(f.params, f.nodes, Exit::Return(f.output));
-        return self.define(name, new Graph([block], f.result), [widths]);
+        return self.define(name, new Graph([block], f.result), [widths], None);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
-        let types = verify_graph(g)?;
-        return self.define(name, g, types);
+        return self.graph_cached(name, g, None);
     }
 
-    fn define(string name, Graph g, Vec<Vec<Width>> types) -> Result<int, Error> {
+    pub fn graph_cached(string name, Graph g, Option<BodyCache> cache) -> Result<int, Error> {
+        let types = verify_graph(g)?;
+        return self.define(name, g, types, cache);
+    }
+
+    fn define(
+        string name,
+        Graph g,
+        Vec<Vec<Width>> types,
+        Option<BodyCache> cache,
+    ) -> Result<int, Error> {
         if symbol_bytes(name).is_err() {
             raise Error::BadSymbol;
         }
@@ -206,20 +220,7 @@ impl Module {
             let b = g.blocks[i];
             let _ = self.signatures.calls_with_widths(pending, b.params, b.nodes, types[i])?;
         }
-        // Stage logical signatures before splitting wide arguments, so
-        // an I128 declaration cannot accidentally match two I64 parameters.
-        for row in types {
-            if has_wide(row) {
-                g = expand_flat(g, types)?;
-                types = verify_graph(g)?;
-                break;
-            }
-        }
-        if let Some(lowered) = lower_graph(g, Packing::Custom(packed), true)? {
-            g = lowered;
-            types = verify_graph(g)?;
-        }
-        let body = encode(g, types, self.trace.is_some())?;
+        let body = self.lower_cached(g, types, cache)?;
         for (_, fix) in body.calls {
             if let Fixup::Direct(target) = fix {
                 if self.offsets.contains(target) {
@@ -236,6 +237,23 @@ impl Module {
         self.names.push(name);
         let _ = self.bodies.insert(name, body);
         return Ok(id);
+    }
+
+    fn lower_cached(
+        Graph g,
+        Vec<Vec<Width>> types,
+        Option<BodyCache> cache,
+    ) -> Result<Body, Error> {
+        let debug = self.trace.is_some();
+        if let Some(store) = cache {
+            if let Some(body) = store.lookup() {
+                return Ok(body);
+            }
+            let body = lower(g, types, debug)?;
+            let _ = store.publish(body);
+            return Ok(body);
+        }
+        return lower(g, types, debug);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
@@ -544,4 +562,21 @@ fn required<T>(Option<T> item) -> Result<T, Error> {
         return Ok(value);
     }
     raise Error::UnresolvedRelocations;
+}
+
+fn lower(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
+    // Stage logical signatures before splitting wide arguments, so
+    // an I128 declaration cannot accidentally match two I64 parameters.
+    for row in types {
+        if has_wide(row) {
+            g = expand_flat(g, types)?;
+            types = verify_graph(g)?;
+            break;
+        }
+    }
+    if let Some(lowered) = lower_graph(g, Packing::Custom(packed), true)? {
+        g = lowered;
+        types = verify_graph(g)?;
+    }
+    return encode(g, types, debug);
 }

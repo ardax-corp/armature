@@ -42,10 +42,10 @@ and its archive format are unchanged.
 
 ## WebAssembly output
 
-Pass `"wasm32"` to the ordinary or debug typed entry point to receive
+Pass `"wasm32"` to the ordinary, cached or debug typed entry point to receive
 a complete WebAssembly module. See the [Wasm host contract](wasm.md)
 for imports, pair and I128 layouts, callbacks, memory and source maps.
-The native worker, cache and unwind options below apply to native targets.
+Wasm uses the same cache API and compiles serially. Native unwind tables are unavailable.
 
 ## Compile several functions in parallel
 
