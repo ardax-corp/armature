@@ -202,6 +202,53 @@ test("nested control flow is limited, a long sequence is not") {
     assert!(generate_graph(shader(), routes(chain)).is_ok());
 }
 
+// A shader that reads `count` push constants and does nothing else.
+fn pushes(int count) -> Result<Vec<byte>, Error> {
+    let params: Vec<Width> = Vec::with_capacity(count);
+    let inputs: Vec<Input> = Vec::with_capacity(count);
+    for _ in 0..count {
+        params.push(Width::I32);
+        inputs.push(Input::Push);
+    }
+    let b = Block::new(params);
+    finish(b);
+    return generate_graph(new ComputeShader((1, 1, 1), inputs), new Graph([b], Width::Void));
+}
+
+// A loop whose body may break `count` times without nesting.
+fn breaks(int count) -> Result<Vec<byte>, Error> {
+    let table: Vec<(int, int)> = Vec::new();
+    for i in 0..count {
+        table.push((2 * i + 2, 2 * i + 3));
+        table.push((2 * count + 2, 2 * i + 3));
+    }
+    table.push((1, 1));
+    table.push((0, 0));
+    return generate_graph(shader(), routes(table));
+}
+
+// Whether the instruction lengths cover the module exactly.
+fn well_formed(Vec<byte> bytes) -> bool {
+    let at = 5;
+    while at < bytes.len() / 4 {
+        let count = word(bytes, at) >> 16;
+        if count == 0 {
+            return false;
+        }
+        at += count;
+    }
+    return at == bytes.len() / 4;
+}
+
+test("an instruction never outgrows its length field") {
+    assert!(well_formed(pushes(16383)?));
+    for count in [16384, 65534] {
+        assert!(matches!(Err(Error::Unsupported(_)), pushes(count)));
+    }
+    assert!(well_formed(breaks(30000)?));
+    assert!(matches!(Err(Error::Unsupported(_)), breaks(30001)));
+}
+
 test("the interface must fit the graph") {
     let g = block([Node::Store(1, 0)]);
     let inputs = shader().inputs;

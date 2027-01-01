@@ -61,6 +61,10 @@ impl GraphBackend for ComputeShader {
     }
 }
 
+// The most members that SPIR-V allows in a struct. It also keeps the type
+// far below the 16-bit length of an instruction.
+const MAX_PUSHED = 16383;
+
 fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
     let (x, y, z) = shader.size;
     for n in [x, y, z] {
@@ -75,9 +79,14 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
     if shader.inputs.len() != params.len() {
         raise Error::Unsupported("a compute shader needs one input per parameter");
     }
+    let pushed = 0;
     for i in 0..params.len() {
         match shader.inputs[i] {
             Input::Push => {
+                pushed += 1;
+                if pushed > MAX_PUSHED {
+                    raise Error::Unsupported("too many push constants in a compute shader");
+                }
                 if params[i] != Width::I32 && params[i] != Width::I64 {
                     raise Error::Unsupported("a push constant is I32 or I64");
                 }
@@ -755,6 +764,7 @@ impl Structure {
     }
 
     fn phis(Join j) -> Result<unit, Error> {
+        // Two words per source must fit the 16-bit length of the instruction.
         if j.sources.len() > 30000 {
             raise Error::Unsupported("too many branches to one shader block");
         }

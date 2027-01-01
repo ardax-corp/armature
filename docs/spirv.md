@@ -68,7 +68,8 @@ struct Push { uint64_t data; uint32_t count; uint32_t base; };
 `data` is an address from `vkGetBufferDeviceAddress`. Enable the device
 features `shaderInt64` and `bufferDeviceAddress`. Vulkan guarantees only
 128 bytes of push constants, and devices limit the workgroup size. Check
-both against the device, because the compiler does not.
+both against the device, because the compiler does not. It rejects only
+more than 16383 push constants, the limit of SPIR-V itself.
 
 ## What a shader can contain
 
