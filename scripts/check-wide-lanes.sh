@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Read and write heterogeneous scalar tuples through Coil's wide lane runtime ABI.
+# Read and write flat tuples with scalar and managed fields through Coil's wide lane runtime ABI.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
@@ -74,3 +74,4 @@ check_wide wide_alloc make3 make16 empty3
 check_wide wide_builder build3 build16 build_twice collect3
 check_wide wide_rows weight_at change_at flag_at mark_at change_field
 check_wide wide_append_rows append_at append_field append_pair_at
+check_wide wide_managed text_at number_at append_text replace_text append_alias first_of_two last_of_two value_of_two push16 tail16

@@ -230,6 +230,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Wide tuple reads](docs/coil.md#read-wide-scalar-tuples-from-a-vector)
    and [borrowed writes](docs/coil.md#append-and-replace-wide-scalar-tuples)
    share one stack buffer for flat elements of three to sixteen scalar words.
+   [Managed tuple fields](docs/coil.md#use-managed-fields-in-wide-tuples)
+   support borrowed writes and checked reference transfers on return.
    [Nested updates](docs/coil.md#update-a-wide-tuple-in-a-nested-vector)
    detach shared rows and reload class fields before retaining a row.
    [Nested tuple appends](docs/coil.md#append-a-tuple-to-a-nested-vector)

@@ -1080,8 +1080,9 @@ def lane_writes(header, bodies):
             bad = bytearray(shape)
             bad[offset] = 1
             # A count of one consumes the next zero as an extra field ID.
-            # v0 is the borrowed vector and cannot be a scalar field.
-            error = "unsupported MIR type 3" if offset == 0 else "unsupported MIR lane write shape"
+            # v0 is the destination and cannot be its own managed field.
+            error = ("expected independent borrowed MIR lane reference" if offset == 0
+                     else "unsupported MIR lane write shape")
             reject(data.replace(inst + shape, inst + bad), error, name, *args)
         reject(data.replace(inst, inst[:5] + struct.pack("<I", 1) + inst[9:]),
                "borrowed MIR reference", name, *args)

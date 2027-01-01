@@ -14,6 +14,17 @@
 bridge WEIGHT3, weight3
 bridge MIX4, mix4
 bridge FLAG16, flag16
+#elif defined(TEXT_AT)
+bridge TEXT_AT, text_at
+bridge NUMBER_AT, number_at
+bridge APPEND_TEXT, append_text
+bridge REPLACE_TEXT, replace_text
+bridge APPEND_ALIAS, append_alias
+bridge FIRST_OF_TWO, first_of_two
+bridge LAST_OF_TWO, last_of_two
+bridge VALUE_OF_TWO, value_of_two
+bridge PUSH16, push16
+bridge TAIL16, tail16
 #elif defined(APPEND_AT)
 bridge APPEND_AT, append_at
 bridge APPEND_FIELD, append_field

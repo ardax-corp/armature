@@ -1,0 +1,86 @@
+use io::sync::println;
+
+#[inline(never)]
+fn text_at(Vec<(int, string, bool)> rows, int i) -> string {
+    let (_, text, _) = rows[i];
+    return text;
+}
+
+#[inline(never)]
+fn number_at(Vec<(int, string, bool)> rows, int i) -> int {
+    let (x, _, _) = rows[i];
+    return x;
+}
+
+#[inline(never)]
+fn append_text(Vec<(int, string, bool)> rows, string text) {
+    rows.push((1, text, false));
+}
+
+#[inline(never)]
+fn replace_text(Vec<(int, string, bool)> rows, int i, string text) {
+    rows[i] = (i, text, true);
+}
+
+#[inline(never)]
+fn append_alias(Vec<(string, int, string)> rows, string text, int value) {
+    rows.push((text, value, text));
+}
+
+#[inline(never)]
+fn first_of_two(Vec<(string, int, string)> xs, int i) -> string {
+    let (a, _, _) = xs[i];
+    return a;
+}
+
+#[inline(never)]
+fn last_of_two(Vec<(string, int, string)> xs, int i) -> string {
+    let (_, _, b) = xs[i];
+    return b;
+}
+
+#[inline(never)]
+fn value_of_two(Vec<(string, int, string)> xs, int i) -> int {
+    let (_, x, _) = xs[i];
+    return x;
+}
+
+#[inline(never)]
+fn push16(
+    Vec<(string, int, int, int, int, int, int, int, int, int, int, int, int, int, int, string)> xs,
+    string s,
+    int n,
+) {
+    xs.push((s, n, n, n, n, n, n, n, n, n, n, n, n, n, n, s));
+}
+
+#[inline(never)]
+fn tail16(
+    Vec<(string, int, int, int, int, int, int, int, int, int, int, int, int, int, int, string)> xs,
+    int i,
+) -> string {
+    let (_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, s) = xs[i];
+    return s;
+}
+
+fn main() {
+    let rows: Vec<(int, string, bool)> = [(12, "foo", false)];
+    append_text(rows, (rows.len() + 1).show());
+    println(number_at(rows, 0).show())?;
+    println(text_at(rows, 1))?;
+    let saved = text_at(rows, 1);
+    replace_text(rows, 1, "other");
+    println(saved)?;
+    let pairs: Vec<(string, int, string)> = [];
+    append_alias(pairs, saved, 31);
+    println(pairs.show())?;
+    println(first_of_two(pairs, 0))?;
+    println(last_of_two(pairs, 0))?;
+    println(value_of_two(pairs, 0).show())?;
+    println(rows.show())?;
+    let large: Vec<
+        (string, int, int, int, int, int, int, int, int, int, int, int, int, int, int, string),
+    > = [];
+    push16(large, saved, 17);
+    println(tail16(large, 0))?;
+}

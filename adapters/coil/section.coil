@@ -4014,6 +4014,48 @@ impl Reader {
         }
     }
 
+    // Flat wide tuples use one reference bit per column. The runtime
+    // needs the shape for boxed fallback even for a packed destination.
+    // A read consumes the shape before overwriting the same buffer.
+    fn wide_shape(Source block, int count, int mask, bool writing) -> Result<int, string> {
+        if self.word()? != mask {
+            raise "wrong MIR wide lane reference mask";
+        }
+        for i in 0..5 {
+            if self.word()? != 0 {
+                raise "unsupported MIR wide lane shape";
+            }
+        }
+        self.reserve_words(count);
+        if mask == 0 {
+            return Ok(count);
+        }
+        let start = if writing {
+            count
+        } else {
+            0
+        };
+        self.reserve_words(start + 3);
+        let bits = self.temporary(block, Node::Const(Width::I64, mask));
+        let zero = self.temporary(block, Node::Const(Width::I64, 0));
+        let _ = self.temporary(block, Node::StoreAt(self.word_slot, start * 8, bits));
+        let _ = self.temporary(block, Node::StoreAt(self.word_slot, start * 8 + 8, zero));
+        let _ = self.temporary(block, Node::StoreAt(self.word_slot, start * 8 + 16, zero));
+        return Ok(count | 0x100);
+    }
+
+    // The caller keeps each argument live while the helper takes the
+    // vector's reference. A local heap ID alone is no proof of ownership.
+    fn lane_reference(Source entry, int source, int id) -> Result<bool, string> {
+        if id >= self.count || self.data[self.types + id] as int != 3 {
+            return Ok(false);
+        }
+        if id == source || !self.is_borrowed_argument(entry, id) {
+            raise "expected independent borrowed MIR lane reference";
+        }
+        return Ok(true);
+    }
+
     // Option pushes must immediately consume both transferred call
     // results. The runtime needs the payload mask for boxed fallback.
     fn lane_write(
@@ -4052,8 +4094,15 @@ impl Reader {
             args.push(self.temporary(block, Node::Const(Width::I64, trace.record(dst))));
         }
         let integers = true;
+        let borrowed = !builder && detached < 0 && payload < 0;
+        let mask = 0;
         for i in 0..2 {
             let value = self.word()?;
+            if borrowed && self.lane_reference(entry, source, value)? {
+                mask |= 1 << i;
+                args.push(value);
+                continue;
+            }
             let width = self.width(value)?;
             integers = integers && width == Width::I64;
             if builder && self.lane_columns > 2 {
@@ -4081,21 +4130,22 @@ impl Reader {
                     args[start + i]
                 } else {
                     let id = self.word()?;
-                    let width = self.width(id)?;
-                    if builder {
-                        self.lane_column(i, width)?;
+                    if borrowed && self.lane_reference(entry, source, id)? {
+                        mask |= 1 << i;
+                        id
+                    } else {
+                        let width = self.width(id)?;
+                        if builder {
+                            self.lane_column(i, width)?;
+                        }
+                        self.scalar_word(block, id, width)
                     }
-                    self.scalar_word(block, id, width)
                 };
                 let _ = self.temporary(block, Node::StoreAt(self.word_slot, i * 8, value));
             }
-            for i in 0..6 {
-                if self.word()? != 0 {
-                    raise "unsupported MIR lane write shape";
-                }
-            }
+            let shape = self.wide_shape(block, count, mask, true)?;
             args[start] = self.word_slot;
-            args[start + 1] = self.temporary(block, Node::Const(Width::I64, count));
+            args[start + 1] = self.temporary(block, Node::Const(Width::I64, shape));
             if store {
                 let raw = self.temporary(
                     block,
@@ -4108,6 +4158,9 @@ impl Reader {
             block.outputs.push(dst);
             self.check_bail(block, handler, context, trace, dst);
             return Ok(true);
+        }
+        if mask != 0 {
+            raise "unsupported MIR pair reference";
         }
         let option = payload >= 0;
         for i in 1..7 {
@@ -4169,11 +4222,9 @@ impl Reader {
         string handler,
         int context,
         Trace trace,
-    ) -> Result<(int, int), string> {
+    ) -> Result<(int, int, Option<(Vec<int>, int)>), string> {
         let lo = self.word()?;
         let hi = self.word()?;
-        let first = self.width(lo)?;
-        let second = self.width(hi)?;
         let more = self.word()?;
         if lo == hi || more > 14 {
             raise "invalid MIR lane result list";
@@ -4198,27 +4249,44 @@ impl Reader {
             self.borrowed_argument(entry, source)?;
         }
         let index = self.value(Width::I64)?;
-        for i in 0..6 {
-            if self.word()? != 0 {
-                raise "unsupported MIR lane shape";
-            }
-        }
         let site = self.temporary(block, Node::Const(Width::I64, trace.record(lo)));
         if more != 0 {
-            // Flat scalar tuples use the unshaped helper ABI. Its output
-            // is valid only after the context reports a successful read.
-            self.reserve_words(fields.len());
-            let count = self.temporary(block, Node::Const(Width::I64, fields.len()));
+            let mask = 0;
+            for i in 0..fields.len() {
+                let id = fields[i];
+                if id < self.count && self.data[self.types + id] as int == 3 {
+                    if row >= 0 || position(entry.inputs, id) >= 0 {
+                        raise "unsupported MIR wide lane reference";
+                    }
+                    mask |= 1 << i;
+                }
+            }
+            let shape = self.wide_shape(block, fields.len(), mask, false)?;
+            let count = self.temporary(block, Node::Const(Width::I64, shape));
             let args: Vec<int> = [context, source, index, site, count, self.word_slot];
             let _ = self.temporary(block, Node::Direct(handler + "!wide_lanes", args, Width::I64));
             self.check_bail(block, handler, context, trace, lo);
             for i in 0..fields.len() {
-                let width = self.width(fields[i])?;
+                let width = if (mask & (1 << i)) != 0 {
+                    Width::I64
+                } else {
+                    self.width(fields[i])?
+                };
                 self.load_word(block, width, self.word_slot, i * 8);
                 block.outputs.push(fields[i]);
             }
             // Only a two-word read can transfer an option pair.
-            return Ok((lo, -1));
+            if mask != 0 {
+                return Ok((lo, -1, Some((fields, mask))));
+            }
+            return Ok((lo, -1, None));
+        }
+        let first = self.width(lo)?;
+        let second = self.width(hi)?;
+        for i in 0..6 {
+            if self.word()? != 0 {
+                raise "unsupported MIR lane shape";
+            }
         }
         let read = Node::Direct(handler + "!lanes", [context, source, index, site], Width::I64);
         if first == Width::I64 {
@@ -4239,7 +4307,65 @@ impl Reader {
         self.check_bail(block, handler, context, trace, lo);
         self.load_word(block, second, context, 32);
         block.outputs.push(hi);
-        return Ok((lo, hi));
+        return Ok((lo, hi, None));
+    }
+
+    // Each projection starts borrowed. Track ownership by column, even
+    // when two columns contain the same runtime handle. Only the retained
+    // return value can leave the block, after the last possible failure.
+    fn lane_transfer(
+        Source entry,
+        Source block,
+        string handler,
+        int context,
+        Vec<int> fields,
+        int mask,
+        int steps,
+        bool returns_heap,
+    ) -> Result<int, string> {
+        if steps < 1 || steps > fields.len() * 2 {
+            raise "expected MIR wide lane reference operations";
+        }
+        let acquired = 0;
+        let live = 0;
+        for i in 0..steps {
+            let action = self.octet()? - 52;
+            let token = self.value(Width::Bool)?;
+            let source = self.word()?;
+            self.expect(0)?;
+            let column = position(fields, source);
+            if column < 0 ||
+               (mask & (1 << column)) == 0 ||
+               position(entry.inputs, token) >= 0 ||
+               position(block.inputs, token) >= 0 ||
+               position(block.outputs, token) >= 0 ||
+               !self.home_words.insert(token) {
+                raise "invalid MIR wide lane reference operation";
+            }
+            let bit = 1 << column;
+            if action == 0 && (acquired & bit) == 0 {
+                acquired |= bit;
+                live |= bit;
+            } else if action == 1 && (live & bit) != 0 {
+                live ^= bit;
+            } else {
+                raise "unbalanced MIR wide lane reference";
+            }
+            self.runtime_count(block, handler, context, source, action);
+        }
+        if self.at >= self.data.len() || self.data[self.at] as int != 2 {
+            raise "expected MIR return after managed lane read";
+        }
+        if returns_heap {
+            for i in 0..fields.len() {
+                if live == (1 << i) {
+                    return Ok(fields[i]);
+                }
+            }
+        } else if live == 0 {
+            return Ok(-1);
+        }
+        raise "wrong MIR wide lane transfer";
     }
 
     fn runtime_index(
@@ -7593,13 +7719,41 @@ impl Reader {
                     mutations += 1;
                     continue;
                 }
-                if tag == 45 && scalar_return && !owned && pending < 0 {
+                if tag == 45 && runtime && (scalar_return || kind == 3) && !owned && pending < 0 {
                     let row = if rows.fresh {
                         rows.latest
                     } else {
                         -1
                     };
-                    let (lo, hi) = self.lane_index(row, entry, block, handler, context, trace)?;
+                    let (lo, hi, managed_fields) = self.lane_index(
+                        row,
+                        entry,
+                        block,
+                        handler,
+                        context,
+                        trace,
+                    )?;
+                    if let Some(layout) = managed_fields {
+                        if high != 255 || builder || retained >= 0 {
+                            raise "unsupported managed MIR lane result";
+                        }
+                        let (fields, mask) = layout;
+                        retained = self.lane_transfer(
+                            entry,
+                            block,
+                            handler,
+                            context,
+                            fields,
+                            mask,
+                            count - i - 1,
+                            kind == 3,
+                        )?;
+                        // lane_transfer already emitted the successful retain.
+                        constructed = kind == 3;
+                        consumed = count;
+                    } else if !scalar_return {
+                        raise "expected managed MIR lane result";
+                    }
                     rows.fresh = false;
                     rows.clear();
                     checked_helpers = true;

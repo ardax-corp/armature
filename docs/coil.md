@@ -5212,8 +5212,8 @@ Pass a live context, a borrowed vector and the index or indices. Keep
 the vector alive throughout the call. In the [fixture](../adapters/fixtures/wide_lanes.coil),
 `weight3` reads an integer, a boolean and a float, `mix4` combines two
 four-word elements and `flag16` reads the last boolean in a sixteen-word
-element. The importer requires zero tag, payload and unit masks. It
-rejects heap references even in unused fields.
+element. Scalar tuples require three zero shape words. For a tuple
+containing heap references, see [managed fields](#use-managed-fields-in-wide-tuples).
 
 Armature checks the index against `coil_native_len(handle)` and reports
 reason five for a negative or out-of-range index. It then calls
@@ -5255,8 +5255,53 @@ five before calling the store helper. Both fixture mutators return unit
 (an I64 zero). Indexed writes accept a borrowed vector parameter or a
 [detached row](#store-and-read-rows-of-pairs-or-numeric-options).
 Reads can also use a freshly borrowed row.
-The borrowed tuple mutators require zero shape masks. Managed fields
-are unsupported.
+The two-word tuple mutators require zero shape masks. For three or
+more fields see [managed fields](#use-managed-fields-in-wide-tuples).
+
+### Use managed fields in wide tuples
+
+Use a borrowed vector parameter for flat tuples of three to sixteen
+words. The [worked example](../adapters/fixtures/wide_managed.coil)
+reads a string, replaces its tuple and prints the saved string after
+replacement. It also appends the same string twice in a single tuple.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_managed.coil -o target/wide_managed.ccoil
+scripts/archive-object.sh target/wide_managed.ccoil \
+    text_at,number_at,append_text,replace_text,append_alias,first_of_two,last_of_two,value_of_two,push16,tail16 \
+    x86_64 target/wide-managed.o --coil-unwind panic --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-managed tests/wide_managed.c target/wide-managed.o
+```
+
+Pass the live context first. Keep all borrowed handles alive through
+the call and check the context panic flag before using its result.
+
+| Call | Ownership on success |
+| --- | --- |
+| `text_at(ctx, rows, i)` | The caller receives one retained string. Release it once. |
+| `number_at(ctx, rows, i)` | The integer is a plain value. No reference escapes. |
+| `append_text(ctx, rows, text)` | The vector acquires a reference to `text`. The caller keeps its own. |
+| `replace_text(ctx, rows, i, text)` | The runtime acquires the new reference and drops the previous one. |
+| `append_alias(ctx, pairs, text, value)` | Each of the two string fields owns one reference, even when both point to the same object. |
+
+For writes, use borrowed heap parameters distinct from the destination.
+For reads, the importer accepts a terminal projection followed by
+reference-count operations and a return. An unused field can stay
+borrowed. Every retain must be balanced by a release except for the
+one transferred by a heap return. The adapter rejects duplicate retains,
+unmatched releases and a return of the wrong field. A failed read
+transfers nothing, even if the helper filled its output buffer.
+
+When implementing the runtime helpers, set bit `0x100` of the width
+argument for a managed tuple. The three shape words are the reference
+mask followed by two zeros. Bit zero describes the first field, so
+`(int, string, bool)` uses mask 2 and `(string, int, string)` uses mask 5.
+On a read, consume the shape at the start of the output buffer before
+writing the result. On an append or store, read it immediately after
+the tuple. The adapter reuses a single stack buffer of up to 152 bytes
+for these operations. Nested tuple shapes, vector builders and detached
+row writes still require separate handling for managed elements.
 
 ### Return a vector of wide scalar tuples
 
@@ -5318,9 +5363,9 @@ Runtime helpers consume the scratch buffer during the call.
 | Replace | `coil_native_lane_store_wide(ctx, handle, index, words, width)` | One |
 
 An invalid index reports reason five before invoking the store helper.
-A helper failure must set the context panic flag. As with
-[wide reads](#read-wide-scalar-tuples-from-a-vector), all three shape
-masks must be zero. Managed fields are unsupported. For a shared row
+A helper failure must set the context panic flag. Scalar tuples require
+three zero shape words. For heap references, use the
+[managed field convention](#use-managed-fields-in-wide-tuples). For a shared row
 use a [nested update](#update-a-wide-tuple-in-a-nested-vector).
 For a fresh vector, use a
 [wide tuple builder](#build-a-wide-tuple-vector-in-a-loop).
