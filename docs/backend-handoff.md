@@ -135,13 +135,14 @@ stack arguments and a far branch in the same graph.
 
 ### 3. Make runtime boundaries explicit
 
-**Audit.** Use the [typed C profile](handoff.md) to test opaque handles,
-borrowed views, retained owners, transfers, callbacks and failure exits.
-Use a counting host to prove exactly one release for each acquired owner
-on every applicable path. Cover early return, failed call, nested owners
-and cleanup order. Check that rejected input invokes no user callback.
-Compare object and JIT results. Keep object layout, allocation and
-collector policy in the embedding runtime.
+[Every exit of an owner](modules.md#check-every-exit-of-an-owner) is covered
+on the three Linux targets for objects and JIT images, as are the
+[atomic helpers](memory.md#atomic-word-operations) under contention.
+Keep object layout, allocation and collector policy in the embedding runtime.
+
+**Audit.** Apply the same counting host to the [typed C profile](handoff.md)
+for borrowed views, retained owners and transfers. Check that rejected
+input invokes no user callback.
 
 **Gap.** The [live-word guarantee](calls.md#finding-live-values-during-a-call)
 covers live nonconstant I64 words at synchronous calls on the documented
@@ -153,19 +154,17 @@ precise root list, moving-GC update protocol or arbitrary-PC guarantee.
 annotations, base/derived pairs, safepoint PCs and register recovery first.
 Then carry them through optimization and allocation, serialize maps for
 objects and images and test with a mock relocating collector. Do not
-infer roots from integer width. Separately audit [atomic helpers](atomic-bits.md)
-for alignment, ordering, returned old values and missing target features
-with contended native tests.
+infer roots from integer width.
 
 ### 4. Complete debugger, unwind and exception coverage
 
-**Audit.** Track one source value through folding, inlining, a spill,
-a call and a join. Use `places.coil`, `inline_debug.coil`, `local_range.coil`,
-`dwarf.coil` and `codeview_locals.coil`. Validate final offsets after branch
-sizing. Inspect actual breakpoints, parameters, moving locals, unavailable
-values, inline frames and line stepping in the platform debugger. Compare
-object and live-image PCs. Check prologues, epilogues and multiple exits
-against `cfi.coil` and the platform frame writer.
+On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
+through folding, inlining, a spill, a call and a join on all three targets.
+
+**Audit.** Repeat that trace in the debuggers for macOS and Windows. Use
+`codeview_locals.coil` and the platform frame writers. Inspect actual
+breakpoints, parameters, moving locals, unavailable values, inline frames
+and line stepping. Check prologues, epilogues and multiple exits.
 
 **Gap.** [Linux cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
 already handle explicit owners. Extend protected calls to other ABIs one
@@ -178,19 +177,16 @@ walks and system exception cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
 
+The Linux loader has tests for two copies, failed loads, retried removal
+and repeated use. The JIT guide states
+[who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
+
 **Gaps.** Add macOS hardened-runtime support and native debugger registration
 for macOS and Windows. Start with a platform fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
-and Linux GDB tests as lifecycle references.
-
-**Audit.** Exercise unresolved imports, incompatible machine or page size,
-failed registration, retryable removal, live entry/data borrows and
-repeated load/close. Keep mappings alive while callbacks or frames can
-refer to them. Test saved [PC maps](jit.md#recover-inlined-calls) after
-unload. Document who synchronizes entry, execution and close before
-expanding concurrent use.
+and the Linux tests as lifecycle references.
 
 **Limits.** [Flat images](images.md#relocations-and-limits) require trusted
 artifacts, built-in relocation encodings and a padded size below 2 GiB.
@@ -295,8 +291,8 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-cleanup-unwind.sh --cross` |
-| Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross` |
+| Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

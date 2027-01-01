@@ -1412,6 +1412,24 @@ to check the other object targets. Use GDB or `llvm-addr2line -fi`
 for the full chain. GNU `addr2line` 2.44 can print the physical symbol
 for the innermost frame even when it reports the correct source line.
 
+### Follow one value to every instruction
+
+`scripts/check-value-trace.sh --cross` steps through one
+[graph](../testing/value_trace.coil) in GDB and reads the same source
+variables after each instruction. The values pass through a folded constant,
+an inlined call, a spill, a retained call and a join. The script compares
+each reading with a separate model and checks these points.
+
+- The variable is right wherever its range covers the address. Each home
+  appears at least once: constant, register and stack.
+- The backtrace reaches the caller and its preserved registers are right
+  at every address, including the prologue and each epilogue.
+- A caller suspended in a call that overwrites the preserved registers
+  still shows its values.
+- An object and two JIT images report equal offsets on x86-64.
+
+The cross targets run under QEMU with `gdb-multiarch`.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
@@ -1845,6 +1863,24 @@ caller's destination to a named function and uses a local stack slot
 for a callback. Run `scripts/check-buffer-cleanup.sh --cross` to check
 both calls on x86-64, AArch64 and RV64 and all four homogeneous returns
 on AArch64.
+
+### Check every exit of an owner
+
+`scripts/check-owner-paths.sh --cross` proves one release per owner for
+three graphs on x86-64, AArch64 and RV64. The [graphs](../testing/owner_paths.coil)
+show these patterns.
+
+- Two nested owners with an early return, acquired and released around
+  borrowing calls.
+- A call that takes ownership of its argument. The caller lists the owner
+  in the cleanup of earlier calls only.
+- A loop that replaces its owner on each iteration.
+
+The [C++ host](../tests/owner_paths.cpp) counts its rows and makes each call
+fail in turn, once with an error result and once with an exception. It
+compares the order of acquires, reads and releases with a C++ version that
+uses destructors. Each graph runs from an object file and from two copies
+of a [JIT image](jit.md#release-owners-during-native-unwinding).
 
 ### Supply a landing pad in machine code
 
