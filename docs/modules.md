@@ -2334,7 +2334,7 @@ a final `types` byte vector. Use `[]` for an untyped object.
 
 ### Windows x64 data and function pointers
 
-Set `DebugInfo.types` to a table of `Type::Pointer` and
+Set `DebugInfo.types` to a table of `Type::Pointer`, `Type::Array` and
 `Type::FunctionPointer` entries from `armature::dwarf`. Reference them
 by zero-based index with `Scalar::Type(i)`. The same table applies to
 locals, parameters, return types and inline frames. Use
@@ -2343,19 +2343,24 @@ or `finish_debug_functions` for [inline signatures](#windows-x64-inline-frames)
 as well. Use `finish_debug_info` when only variable types are known.
 
 In [windows_callbacks.coil](../examples/windows_callbacks.coil),
-`select_callback` takes two callback pointers and a sample address.
+`select_callback` takes two callback pointers, a sample address and a pointer
+to a fixed array.
 It returns the first callback unchanged.
 
 ```coil excerpt
 let score = Scalar::Type(0);
 let report = Scalar::Type(1);
 let sample = Scalar::Type(2);
+let buffer = Scalar::Type(3);
+let samples = Scalar::Type(4);
 info.types = [
     Type::FunctionPointer([sample, Scalar::F64], Some(Scalar::I64), false),
     Type::FunctionPointer([Scalar::U32], None, true),
     Type::Pointer(Scalar::U16),
+    Type::Pointer(samples),
+    Type::Array(Scalar::U16, 16384),
 ];
-let signature = new Signature(id, [score, report, sample], Some(score), false);
+let signature = new Signature(id, [score, report, sample, buffer], Some(score), false);
 let bytes = m.finish_typed_debug_info(info, [signature])?;
 ```
 
@@ -2370,6 +2375,27 @@ local `selected` is in RAX at the return instruction. Pointer constants
 and split locations are unsupported. The Windows type table accepts
 forward references and nested pointers. Cycles, missing entries and
 other declarations such as records or unions are rejected.
+
+### Windows x64 fixed arrays
+
+Use `Type::Array(element, count)` for contiguous, zero-based elements.
+The count must be positive and the total byte size must fit a signed
+64-bit integer. Nest arrays by referencing the inner array with
+`Scalar::Type`. For example, an array of three rows of four floats
+uses `[Type::Array(Scalar::F32, 4), Type::Array(Scalar::Type(0), 3)]`.
+
+In the example above, `buffer` holds the address in R9. To inspect the
+32,768 bytes it points to, add the following local to a scope where R9
+still holds the address.
+
+```coil excerpt
+let view = new Variable("samples", samples, Location::Relative(9, 0));
+```
+
+Use `Location::Relative` for an array or `Location::Ranges` with a
+relative location in every interval. For a 16-byte value held in an
+XMM register, use `Scalar::Vector`. Both forms can share an `LF_ARRAY`
+record when the element type and byte length match.
 
 Run `scripts/check-windows-callbacks.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil`. The test follows each `LF_POINTER` to the referenced

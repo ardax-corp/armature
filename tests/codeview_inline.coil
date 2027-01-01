@@ -187,7 +187,7 @@ test("CodeView rejects unhandled DWARF descriptor fields") {
     info.metadata = Some(new CompilationUnit("f.coil", ".", "compiler", 12));
     assert!(encode(info).is_err());
     info.metadata = None;
-    info.types = [Type::Array(Scalar::I32, 2)];
+    info.types = [Type::Record("Object", 8, [])];
     assert!(encode(info).is_err());
     info.types = [];
     info.subprograms = [new Subprogram(0, "original", true)];
@@ -421,4 +421,40 @@ test("CodeView rejects mismatched callback types and invalid inline pointer loca
     }
     info.inline_parameters = [new Parameters(0, [new Variable("cb", Scalar::Type(3), reg)])];
     assert!(encode(info).is_err());
+}
+
+test("CodeView inline fixed array arguments can move between memory locations only") {
+    let info = nested();
+    info.types = [Type::Array(Scalar::F32, 4)];
+    let kind = Scalar::Type(0);
+    let sig = new Signature(0, [kind], None, false);
+    let first = new LocationRange(2, 4, Location::Relative(7, 48));
+    let last = new LocationRange(5, 7, Location::Relative(6, -16));
+    let arg = new Variable("v", kind, Location::Ranges([first, last]));
+    info.inline_parameters = [new Parameters(0, [arg])];
+    let output = encode_functions(functions(), info, [], [sig])?;
+    let types = output.types;
+    let inlinee = record(types, inline_ids(output)[0], 0x1601)?;
+    let proc = record(types, read(types, inlinee + 8, 4), 0x1008)?;
+    let list = record(types, read(types, proc + 12, 4), 0x1201)?;
+    let index = read(types, list + 8, 4);
+    let array = record(types, index, 0x1503)?;
+    assert!(read(types, array + 4, 4) == 0x40 && read(types, array + 12, 2) == 16);
+    let data = output.bytes;
+    let (start, _) = output.sites[1];
+    assert!(read(data, start - 20, 4) == index && read(data, start - 16, 2) == 1);
+    for (i, lo, base, delta) in [(1, 2, 335, 48), (2, 5, 334, 0xfffffff0)] {
+        let (at, _) = output.sites[i];
+        assert!(read(data, at - 10, 2) == 0x1145 && read(data, at - 8, 4) == base);
+        assert!(read(data, at - 4, 4) == delta && read(data, at, 4) == lo);
+        assert!(read(data, at + 6, 2) == 2);
+    }
+
+    for reg in [Location::Register(2), Location::Register(17)] {
+        let mixed = Location::Ranges([first, new LocationRange(5, 7, reg)]);
+        for bad in [reg, mixed] {
+            info.inline_parameters = [new Parameters(0, [new Variable("v", kind, bad)])];
+            assert!(encode_functions(functions(), info, [], [sig]).is_err());
+        }
+    }
 }

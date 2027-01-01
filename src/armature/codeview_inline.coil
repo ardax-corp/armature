@@ -223,7 +223,7 @@ impl Frames {
             validate_values(values, names, key)?;
             for value in values {
                 let type_id = match types {
-                    Some(table) => table.resolve(value.kind)?,
+                    Some(table) => table.resolve_value(value)?,
                     None => primitive(value.kind)?,
                 };
                 emit_typed_value(out, sites, site.id, value, site.start, site.end, true, type_id)?;

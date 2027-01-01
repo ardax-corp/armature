@@ -32,21 +32,28 @@ fn object() -> Result<Vec<byte>, string> {
     let score = Scalar::Type(0);
     let report = Scalar::Type(1);
     let sample = Scalar::Type(2);
+    let buffer = Scalar::Type(3);
+    let samples = Scalar::Type(4);
     info.types = [
         Type::FunctionPointer([sample, Scalar::F64], Some(Scalar::I64), false),
         Type::FunctionPointer([Scalar::U32], None, true),
         Type::Pointer(Scalar::U16),
+        Type::Pointer(samples),
+        Type::Array(Scalar::U16, 16384),
     ];
-    let signature = new Signature(id, [score, report, sample], Some(score), false);
-    // RCX, RDX, R8 and RAX in the shared source register numbering.
+    let signature = new Signature(id, [score, report, sample, buffer], Some(score), false);
+    // RCX, RDX, R8, R9 and RAX in the shared source register numbering.
     let args: Vec<Variable> = [
         new Variable("score", score, Location::Register(2)),
         new Variable("report", report, Location::Register(1)),
         new Variable("sample", sample, Location::Register(8)),
+        new Variable("buffer", buffer, Location::Register(9)),
     ];
     info.parameters = [new Parameters(id, args)];
     let selected = new Variable("selected", score, Location::Register(0));
-    info.scopes = [new Scope(id, 3, 4, [selected])];
+    // Expose the entire caller-owned array through the live pointer in R9.
+    let view = new Variable("samples", samples, Location::Relative(9, 0));
+    info.scopes = [new Scope(id, 3, 4, [selected, view])];
     return m.finish_typed_debug_info(info, [signature]);
 }
 

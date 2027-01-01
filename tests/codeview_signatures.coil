@@ -239,7 +239,7 @@ test("CodeView rejects unresolved, unsupported and cyclic callback dependencies"
     let callback = Type::FunctionPointer([child], None, false);
     for bad in [
         Type::Record("Header", 8, []),
-        Type::Array(Scalar::U32, 2),
+        Type::Array(root, 2),
         Type::Pointer(root),
         Type::FunctionPointer([], Some(root), false),
         Type::FunctionPointer([Scalar::U32, child], None, true),
@@ -270,4 +270,72 @@ test("CodeView preserves full type indices in deep shared callback signatures") 
     assert!(data.len() == 4 + 12 + 4096 * (16 + 16 + 12) + 12 + 16);
     types[4096] = Type::Pointer(Scalar::Type(0));
     assert!(typed(types, [sig]).is_err());
+}
+
+test("CodeView shares nested arrays across forward pointer targets and procedure arguments") {
+    let types: Vec<Type> = [
+        Type::Pointer(Scalar::Type(1)),
+        Type::Array(Scalar::Type(2), 3),
+        Type::Array(Scalar::I16, 5),
+        Type::Array(Scalar::Type(4), 3),
+        Type::Array(Scalar::I16, 5),
+    ];
+    let sig = new Signature(0, [Scalar::Type(3), Scalar::Type(4)], Some(Scalar::Type(0)), false);
+    let cv = typed(types, [sig])?;
+    let data = cv.types;
+    // One pointer, two arrays, one argument list and one procedure.
+    assert!(data.len() == 4 + 12 + 4 * 16);
+    let (symbol, _) = cv.sites[0];
+    let id = word(cv.bytes, symbol - 4);
+    let proc = dependency(data, 0x1005, id, 0x1008)?;
+    let pointer = word(data, proc + 4);
+    let matrix = pointee(data, id, pointer)?;
+    let outer = dependency(data, pointer, matrix, 0x1503)?;
+    assert!(word(data, outer + 12) == 0xf100001e); // 3 rows of 10 bytes
+    let row = word(data, outer + 4);
+    let inner = dependency(data, matrix, row, 0x1503)?;
+    assert!(word(data, inner + 4) == 0x72 && word(data, inner + 12) == 0xf100000a);
+    let list = dependency(data, id, word(data, proc + 12), 0x1201)?;
+    assert!(word(data, list + 8) == matrix && word(data, list + 12) == row);
+}
+
+test("CodeView rejects unresolved, cyclic and overflowing array layouts") {
+    let root = Scalar::Type(0);
+    let child = Scalar::Type(1);
+    let sig = new Signature(0, [root], None, false);
+    let invalid: Vec<Vec<Type>> = [
+        [Type::Array(Scalar::U8, -1)],
+        [Type::Array(Scalar::I32, 0)],
+        [Type::Array(Scalar::Type(-1), 2)],
+        [Type::Array(child, 2)],
+        [Type::Array(root, 1)],
+        [Type::Array(child, 1), Type::Array(root, 1)],
+        [Type::Array(child, 1), Type::Pointer(root)],
+        [Type::Array(Scalar::U16, 0x4000000000000000)],
+        [Type::Array(child, 1 << 31), Type::Array(Scalar::I32, 1 << 30)],
+    ];
+    for bad in invalid {
+        assert!(typed(bad, [sig]).is_err());
+    }
+}
+
+test("CodeView arrays of callbacks use pointer width through deep forward chains") {
+    let types: Vec<Type> = Vec::new();
+    for i in 0..4096 {
+        types.push(Type::Array(Scalar::Type(i + 1), 1));
+    }
+    types.push(Type::Array(Scalar::Type(4097), 3));
+    types.push(Type::FunctionPointer([], None, false));
+    let sig = new Signature(0, [Scalar::Type(0)], None, false);
+    let cv = typed(types, [sig])?;
+    let data = cv.types;
+    // The innermost array holds three x64 pointers, irrespective of
+    // the number of parameters in their shared procedure type.
+    let first = dependency(data, 0x1004, 0x1003, 0x1503)?;
+    assert!(pointee(data, 0x1003, word(data, first + 4))? == 0x1001);
+    for i in 0..4097 {
+        let at = first + 16 * i;
+        assert!(word(data, at) == 0x1503000e && word(data, at + 4) == 0x1002 + i);
+        assert!(word(data, at + 12) == 0xf1000018);
+    }
 }

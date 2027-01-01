@@ -88,7 +88,7 @@ fn procedure(
                     0,
                     f.body.len(),
                     true,
-                    types.resolve(value.kind)?,
+                    types.resolve_value(value)?,
                 )?;
             }
         }
@@ -168,7 +168,7 @@ fn procedure(
                     scope.start,
                     scope.end,
                     false,
-                    types.resolve(variable.kind)?,
+                    types.resolve_value(variable)?,
                 )?;
             }
             index += 1;

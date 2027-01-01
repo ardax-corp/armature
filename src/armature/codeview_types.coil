@@ -3,6 +3,10 @@ use armature::Code;
 use armature::codeview_locals::primitive;
 use armature::codeview_locals::half;
 use armature::dwarf::Scalar;
+use armature::dwarf::Variable;
+use armature::dwarf::Location;
+use armature::dwarf_layout::scalar_bytes;
+use armature::dwarf_layout::array_size;
 use armature::dwarf::Type;
 use armature::dwarf::Lane;
 use armature::dwarf::Parameters;
@@ -42,7 +46,9 @@ shared class Types {
     lists: HashMap<string, int>,
     procedures: HashMap<int, int>,
     inlinees: int,
-    arrays: HashMap<int, int>,
+    vectors: HashMap<int, int>,
+    arrays: HashMap<string, int>,
+    array_bytes: Vec<int>,
     pointers: HashMap<int, int>,
     indices: Vec<int>,
 }
@@ -57,33 +63,87 @@ impl Types {
             HashMap::new(),
             HashMap::new(),
             Vec::new(),
+            HashMap::new(),
+            Vec::new(),
         );
     }
 
     fn next_index() -> int {
         return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees + self.arrays.len() +
-               self.pointers.len();
+               self.pointers.len() + self.vectors.len();
     }
 
-    // Use a 16-byte LF_ARRAY with a typed element, as in Clang CodeView.
-    // Intern it on first use, even in a module without function signatures.
-    fn array(int element) -> int {
-        let index = self.arrays.get_or(element, 0);
-        if index == 0 {
-            if self.data.offset() == 0 {
-                self.data.word(4);
+    // Keep the common SIMD case allocation-free on lookup. A fixed
+    // array with the same element and byte length shares its record.
+    fn array(int element, int bytes) -> Result<int, string> {
+        let key = "";
+        let index = 0;
+        if bytes == 16 {
+            index = self.vectors.get_or(element, 0);
+        } else {
+            // Fixed-width ASCII digits preserve both the full type index
+            // and all 63 positive size bits without a decimal conversion.
+            let digits: Vec<byte> = Vec::with_capacity(14);
+            for i in 0..5 {
+                digits.push(((element >> (7 * i)) & 127) as byte);
             }
-            index = self.next_index();
-            let _ = self.arrays.insert(element, index);
-            half(self.data, 14);
-            half(self.data, 0x1503); // LF_ARRAY
-            self.data.word(element);
-            self.data.word(0x23); // unsigned 64-bit index
-            half(self.data, 16);
-            self.data.emit(0); // empty name
-            self.data.emit(0xf1); // LF_PAD1
+            for i in 0..9 {
+                digits.push(((bytes >> (7 * i)) & 127) as byte);
+            }
+            key = match from_bytes(digits) {
+                Ok(s) => s,
+                Err(_) => {
+                    raise "invalid CodeView array key";
+                },
+            };
+            index = self.arrays.get_or(key, 0);
         }
-        return index;
+        if index != 0 {
+            return Ok(index);
+        }
+        if self.data.offset() == 0 {
+            self.data.word(4);
+        }
+        index = self.next_index();
+        if bytes == 16 {
+            let _ = self.vectors.insert(element, index);
+        } else {
+            let _ = self.arrays.insert(key, index);
+        }
+        // LF_ARRAY stores a numeric leaf byte length, then a NUL name.
+        let size = if bytes < 0x8000 {
+            2
+        } else if bytes <= 0xffff {
+            4
+        } else if bytes <= 0xffffffff {
+            6
+        } else {
+            10
+        };
+        let pad = (4 - ((13 + size) & 3)) & 3;
+        half(self.data, 11 + size + pad);
+        half(self.data, 0x1503);
+        self.data.word(element);
+        self.data.word(0x23); // unsigned 64-bit index
+        if size == 2 {
+            half(self.data, bytes);
+        } else if size == 4 {
+            half(self.data, 0x8002); // LF_USHORT
+            half(self.data, bytes);
+        } else if size == 6 {
+            half(self.data, 0x8004); // LF_ULONG
+            self.data.word(bytes);
+        } else {
+            half(self.data, 0x800a); // LF_UQUADWORD
+            self.data.word(bytes);
+            self.data.word(bytes >> 32);
+        }
+        self.data.emit(0);
+        while pad > 0 {
+            self.data.emit(0xf0 + pad);
+            pad -= 1;
+        }
+        return Ok(index);
     }
 
     fn pointer(int target) -> int {
@@ -107,7 +167,9 @@ impl Types {
     // Zero means unseen, -1 active, and a positive index means emitted.
     pub fn declare(Vec<Type> types) -> Result<(), string> {
         self.indices = Vec::with_capacity(types.len());
+        self.array_bytes = Vec::with_capacity(types.len());
         for _ in 0..types.len() {
+            self.array_bytes.push(0);
             self.indices.push(0);
         }
         let pending: Vec<(int, int)> = Vec::new();
@@ -124,6 +186,12 @@ impl Types {
                 let cursor = start;
                 match item {
                     Type::Pointer(inner) => {
+                        if start == 0 {
+                            dependency = self.dependency(inner)?;
+                            cursor = 1;
+                        }
+                    },
+                    Type::Array(inner, _) => {
                         if start == 0 {
                             dependency = self.dependency(inner)?;
                             cursor = 1;
@@ -153,16 +221,38 @@ impl Types {
                     pending.push((dependency, 0));
                     continue;
                 }
-                let target = match item {
-                    Type::Pointer(inner) => self.resolve(inner)?,
+                let index = match item {
+                    Type::Pointer(inner) => self.pointer(self.resolve(inner)?),
+                    Type::Array(inner, count) => {
+                        let element = self.resolve(inner)?;
+                        let width = match inner {
+                            Scalar::Type(child) => {
+                                let bytes = self.array_bytes[child];
+                                if bytes == 0 {
+                                    8
+                                } else {
+                                    bytes
+                                }
+                            },
+                            default => scalar_bytes(inner)?,
+                        };
+                        let bytes = match array_size(width, count) {
+                            Ok(n) => n,
+                            Err(_) => {
+                                raise "invalid CodeView array count or size";
+                            },
+                        };
+                        self.array_bytes[id] = bytes;
+                        self.array(element, bytes)?
+                    },
                     Type::FunctionPointer(args, result, variadic) => {
-                        self.add(new Signature(id, args, result, variadic), None)?
+                        self.pointer(self.add(new Signature(id, args, result, variadic), None)?)
                     },
                     default => {
                         raise "unsupported CodeView type declaration";
                     },
                 };
-                self.indices[id] = self.pointer(target);
+                self.indices[id] = index;
             }
         }
         return Ok(());
@@ -174,7 +264,7 @@ impl Types {
                 raise "unknown CodeView type reference";
             }
             if self.indices[id] < 0 {
-                raise "cyclic CodeView pointer or callback signature";
+                raise "cyclic CodeView type declaration";
             }
             if self.indices[id] == 0 {
                 return Ok(id);
@@ -185,7 +275,7 @@ impl Types {
 
     pub fn resolve(Scalar kind) -> Result<int, string> {
         if let Scalar::Vector(lane) = kind {
-            return Ok(self.array(element_type(lane)));
+            return self.array(element_type(lane), 16);
         }
         if let Scalar::Type(id) = kind {
             if id < 0 || id >= self.indices.len() || self.indices[id] <= 0 {
@@ -194,6 +284,31 @@ impl Types {
             return Ok(self.indices[id]);
         }
         return primitive(kind);
+    }
+
+    // Source arrays and SIMD vectors may share a TPI record, but only
+    // the latter have register and split-word location conventions.
+    pub fn resolve_value(Variable value) -> Result<int, string> {
+        let index = self.resolve(value.kind)?;
+        if let Scalar::Type(id) = value.kind {
+            if self.array_bytes[id] > 0 {
+                match value.location {
+                    Location::Relative(_, _) => {},
+                    Location::Ranges(ranges) => {
+                        for part in ranges {
+                            if let Location::Relative(_, _) = part.location {
+                                continue;
+                            }
+                            raise "CodeView arrays require memory locations";
+                        }
+                    },
+                    default => {
+                        raise "CodeView arrays require memory locations";
+                    },
+                }
+            }
+        }
+        return Ok(index);
     }
 
     pub fn inlinee(string name) -> Result<int, string> {

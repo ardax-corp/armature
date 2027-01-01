@@ -8,6 +8,7 @@ use armature::dwarf::LocationRange;
 use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
+use armature::dwarf::Type;
 use armature::dwarf::Variable;
 use armature::object::Definition;
 use tests::assert;
@@ -147,5 +148,68 @@ test("a vector can move from one XMM register to two general registers") {
     for i in 0..2 {
         let (part, _) = cv.sites[2 + i];
         assert!(read(cv.bytes, part - 10, 2) == 0x1143 && read(cv.bytes, part - 4, 4) == 8 * i);
+    }
+}
+
+test("fixed arrays and vectors share records only for equal element types and byte sizes") {
+    let types = Types::new();
+    let vector = types.resolve(Scalar::Vector(Lane::F32))?;
+    types
+        .declare(
+            [
+                Type::Array(Scalar::F32, 4),
+                Type::Array(Scalar::U32, 4),
+                Type::Array(Scalar::F32, 8),
+                Type::Array(Scalar::Vector(Lane::F32), 2),
+            ],
+        )?;
+    assert!(types.resolve(Scalar::Type(0))? == vector);
+    let unsigned = types.resolve(Scalar::Type(1))?;
+    assert!(types.resolve(Scalar::Vector(Lane::U32))? == unsigned);
+    let flat = types.resolve(Scalar::Type(2))?;
+    let pair = types.resolve(Scalar::Type(3))?;
+    let data = types.finish();
+    assert!(data.len() == 4 + 4 * 16);
+    check_array(data, vector, 0x40)?;
+    check_array(data, unsigned, 0x75)?;
+    for (id, element) in [(flat, 0x40), (pair, vector)] {
+        let at = record(data, id, 0x1503)?;
+        assert!(read(data, at + 4, 4) == element && read(data, at + 12, 4) == 0xf1000020);
+    }
+}
+
+test("fixed array sizes use full unsigned numeric leaves and aligned CodeView records") {
+    // Each size is in bytes. Include two distinct lengths with equal low 32 bits.
+    let cases = [
+        (0x7fff, 0x7fff, 0),
+        (0x8000, 0x8002, 2),
+        (0xffff, 0x8002, 2),
+        (0x10000, 0x8004, 4),
+        (0xffffffff, 0x8004, 4),
+        (0x100000000, 0x800a, 8),
+        (0x7fffffffffffffff, 0x800a, 8),
+    ];
+    let declarations: Vec<Type> = Vec::new();
+    for (size, _, _) in cases {
+        declarations.push(Type::Array(Scalar::U8, size));
+    }
+    let types = Types::new();
+    types.declare(declarations)?;
+    let data = types.finish();
+    for i in 0..cases.len() {
+        let (size, leaf, width) = cases[i];
+        let at = record(data, types.resolve(Scalar::Type(i))?, 0x1503)?;
+        assert!(read(data, at + 4, 4) == 0x69 && read(data, at + 8, 4) == 0x23);
+        assert!(read(data, at + 12, 2) == leaf);
+        if width != 0 {
+            assert!(read(data, at + 14, width) == size);
+        }
+        // Empty name followed by LF_PAD1 or LF_PAD3, LF_PAD2, LF_PAD1.
+        let end = at + 14 + width;
+        if width == 2 {
+            assert!(read(data, at, 2) == 18 && read(data, end, 4) == 0xf1f2f300);
+        } else {
+            assert!(read(data, at, 2) == 14 + width && read(data, end, 2) == 0xf100);
+        }
     }
 }

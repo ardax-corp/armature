@@ -1,5 +1,10 @@
 use armature::Code;
+use armature::codeview::Signature;
 use armature::codeview::Symbols;
+use armature::codeview::encode_info;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Parameters;
+use armature::dwarf::Type;
 use armature::codeview::encode_locals;
 use armature::dwarf::Line;
 use armature::dwarf::LocationRange;
@@ -346,5 +351,49 @@ test("CodeView narrow ranges use subregisters and full-width frame bases") {
         assert!(read(output.bytes, local + 4, 4) == primitive);
         assert!(read(output.bytes, local + 16, 4) == cv);
         assert!(read(output.bytes, local + 32, 4) == 335);
+    }
+}
+
+test("CodeView keeps fixed array parameters and lexical locals in contiguous memory") {
+    let f = new Definition("f", [], [0x66], [0x90, 0x90, 0x90, 0xc3]);
+    let info = DebugInfo::new([new Line(0, 0, "f.coil", 1, 1)]);
+    // Even an array the size of a pointer is not a pointer.
+    info.types = [Type::Array(Scalar::U16, 4)];
+    let kind = Scalar::Type(0);
+    let sig = new Signature(0, [kind], None, false);
+    let memory = Location::Relative(7, 40);
+    let parameter = new Parameters(0, [new Variable("a", kind, memory)]);
+    info.parameters = [parameter];
+    info.scopes = [new Scope(0, 1, 4, [new Variable("b", kind, Location::Relative(6, -8))])];
+    let output = encode_info([f], info, [sig])?;
+    let data = output.bytes;
+    let (arg, _) = output.sites[1];
+    let (block, _) = output.sites[2];
+    let array = read(data, arg - 20, 4);
+    assert!(array >= 0x1000 && read(data, arg - 22, 2) == 0x113e); // S_LOCAL
+    assert!(read(data, arg - 16, 2) == 1 && read(data, arg - 10, 2) == 0x1145);
+    assert!(read(data, arg - 8, 4) == 335 && read(data, arg - 4, 4) == 40);
+    assert!(read(data, arg, 4) == 0 && read(data, arg + 6, 2) == 4);
+    let local = block + 8;
+    assert!(read(data, local + 2, 2) == 0x1111); // S_REGREL32
+    assert!(read(data, local + 4, 4) == 0xfffffff8 && read(data, local + 8, 4) == array);
+    assert!(read(data, local + 12, 2) == 334);
+
+    let reg = Location::Register(2);
+    let mixed = Location::Ranges([new LocationRange(1, 2, memory), new LocationRange(2, 4, reg)]);
+    for bad in [
+        reg,
+        Location::Register(17),
+        Location::Constant(0),
+        Location::Words([memory, memory]),
+        mixed,
+    ] {
+        let variable = new Variable("x", kind, bad);
+        info.parameters = [parameter];
+        info.scopes = [new Scope(0, 1, 4, [variable])];
+        assert!(encode_info([f], info, [sig]).is_err());
+        info.scopes = [];
+        info.parameters = [new Parameters(0, [variable])];
+        assert!(encode_info([f], info, [sig]).is_err());
     }
 }
