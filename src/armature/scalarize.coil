@@ -355,7 +355,15 @@ fn rebuild_tracked(Block b, Plan plan, int index, Option<Places> places) -> Opti
 }
 
 fn rewrite(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Block> {
+    if !may_promote(b, saved, index) {
+        return None;
+    }
     return rewrite_tracked(b, saved, index, None);
+}
+
+// Ask first. The caller copies the block that it passes to a rewrite.
+fn may_promote(Block b, Vec<Option<Vec<Width>>> saved, int index) -> bool {
+    return (saved.len() == 0 || saved[index].is_some()) && has_slot(b);
 }
 
 fn rewrite_tracked(
@@ -364,19 +372,12 @@ fn rewrite_tracked(
     int index,
     Option<Places> places,
 ) -> Option<Block> {
-    if saved.len() > 0 && saved[index].is_none() {
-        return None;
+    let plan = start_plan(b, saved, index)?;
+    plan.scan(b);
+    for id in exit_inputs(b.exit) {
+        plan.escape(id);
     }
-    if has_slot(b) {
-        if let Some(plan) = start_plan(b, saved, index) {
-            plan.scan(b);
-            for id in exit_inputs(b.exit) {
-                plan.escape(id);
-            }
-            return rebuild_tracked(b, plan, index, places);
-        }
-    }
-    return None;
+    return rebuild_tracked(b, plan, index, places);
 }
 
 fn promote_slots(Function f) -> Function {
@@ -400,9 +401,11 @@ fn local_graph_tracked(
     Option<Places> places,
 ) -> (Graph, bool) {
     for i in start..g.blocks.len() {
-        if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
-            g.blocks[i] = b;
-            changed = true;
+        if may_promote(g.blocks[i], saved, i) {
+            if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
+                g.blocks[i] = b;
+                changed = true;
+            }
         }
     }
     return (g, changed);
@@ -601,9 +604,11 @@ fn promote_tracked(Graph g, Vec<Option<Vec<Width>>> saved, Option<Places> places
                 g.blocks[i] = b;
                 changed = true;
             }
-        } else if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
-            g.blocks[i] = b;
-            changed = true;
+        } else if may_promote(g.blocks[i], saved, i) {
+            if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
+                g.blocks[i] = b;
+                changed = true;
+            }
         }
     }
     return (g, changed);

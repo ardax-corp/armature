@@ -13,7 +13,7 @@ fn address_delta(Binary op, int n) -> bool {
     return (op == Binary::Add || op == Binary::Sub) && n >= -4294967295 && n <= 4294967295;
 }
 
-fn fold_access(int params, Vec<Node> nodes, Node node) -> Node {
+fn fold_access(int params, Vec<Node> nodes, Node node) -> Option<Node> {
     let (ptr, offset) = match node {
         Node::Load(_, p) => (p, 0),
         Node::Store(p, _) => (p, 0),
@@ -30,16 +30,16 @@ fn fold_access(int params, Vec<Node> nodes, Node node) -> Node {
         ) => (p, d),
         Node::StoreNarrowAt(_, p, d, _) => (p, d),
         default => {
-            return node;
+            return None;
         },
     };
     if ptr < params {
-        return node;
+        return None;
     }
     if let Node::Apply(op, a, b) = nodes[ptr - params] {
         let (base, id) = select(address_delta, nodes, params, op, a, b);
         if id < 0 {
-            return node;
+            return None;
         }
         let delta = literal(nodes[id - params]);
         let off = if op == Binary::Sub {
@@ -48,49 +48,72 @@ fn fold_access(int params, Vec<Node> nodes, Node node) -> Node {
             offset + delta
         };
         if off < -2147483648 || off > 2147483647 {
-            return node;
+            return None;
         }
-        return match node {
-            Node::Load(w, _) => Node::LoadAt(w, base, off),
-            Node::Store(_, v) => Node::StoreAt(base, off, v),
-            Node::LoadNarrow(s, e, w, _) => Node::LoadNarrowAt(s, e, w, base, off),
-            Node::StoreNarrow(s, _, v) => Node::StoreNarrowAt(s, base, off, v),
-            Node::LoadAt(w, _, _) => Node::LoadAt(w, base, off),
-            Node::StoreAt(_, _, v) => Node::StoreAt(base, off, v),
-            Node::LoadNarrowAt(
-                s,
-                e,
-                w,
-                _,
-                _,
-            ) => Node::LoadNarrowAt(s, e, w, base, off),
-            Node::StoreNarrowAt(s, _, _, v) => Node::StoreNarrowAt(s, base, off, v),
-            default => node,
-        };
+        return Some(
+            match node {
+                Node::Load(w, _) => Node::LoadAt(w, base, off),
+                Node::Store(_, v) => Node::StoreAt(base, off, v),
+                Node::LoadNarrow(s, e, w, _) => Node::LoadNarrowAt(s, e, w, base, off),
+                Node::StoreNarrow(s, _, v) => Node::StoreNarrowAt(s, base, off, v),
+                Node::LoadAt(w, _, _) => Node::LoadAt(w, base, off),
+                Node::StoreAt(_, _, v) => Node::StoreAt(base, off, v),
+                Node::LoadNarrowAt(
+                    s,
+                    e,
+                    w,
+                    _,
+                    _,
+                ) => Node::LoadNarrowAt(s, e, w, base, off),
+                Node::StoreNarrowAt(s, _, _, v) => Node::StoreNarrowAt(s, base, off, v),
+                default => node,
+            },
+        );
     }
-    return node;
+    return None;
 }
 
-fn fold_nodes(int params, Vec<Node> nodes) -> Vec<Node> {
-    let out: Vec<Node> = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        out.push(fold_access(params, nodes, node));
+// Allocate only once an access folds. Addresses still refer to the
+// original list, and every node keeps its position.
+fn fold_nodes(int params, Vec<Node> nodes) -> Option<Vec<Node>> {
+    let out: Vec<Node> = Vec::new();
+    for i in 0..nodes.len() {
+        let node = nodes[i];
+        if let Some(folded) = fold_access(params, nodes, node) {
+            if out.len() == 0 {
+                out = Vec::with_capacity(nodes.len());
+                for j in 0..i {
+                    out.push(nodes[j]);
+                }
+            }
+            out.push(folded);
+        } else if out.len() > 0 {
+            out.push(node);
+        }
     }
-    return out;
+    if out.len() == 0 {
+        return None;
+    }
+    return Some(out);
 }
 
 /// Fold one address operation per access, preserving all value IDs.
 fn fold_offsets(Function f) -> Function {
-    return new Function(f.params, f.result, fold_nodes(f.params.len(), f.nodes), f.output);
+    if let Some(nodes) = fold_nodes(f.params.len(), f.nodes) {
+        return new Function(f.params, f.result, nodes, f.output);
+    }
+    return f;
 }
 
 /// Only inspect definitions within the current block. Edge IDs stay valid.
 fn fold_graph_offsets(Graph g) -> Graph {
-    let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
-    for b in g.blocks {
-        blocks.push(new Block(b.params, fold_nodes(b.params.len(), b.nodes), b.exit));
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Some(nodes) = fold_nodes(b.params.len(), b.nodes) {
+            g.blocks[i] = new Block(b.params, nodes, b.exit);
+        }
     }
-    return new Graph(blocks, g.result);
+    return g;
 }
 
 /// Each folded access replaces one node in place, keeping its own source

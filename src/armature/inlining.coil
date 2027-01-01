@@ -1,13 +1,15 @@
 use armature::ir::buffer_result;
 
 // Expand selected named calls once. SSA localization carries the caller's
-// live values through branches and loops without copying dead arguments.
+// live values through branches and loops. inline_calls removes dead values
+// first so that no expanded block passes them on.
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::graph::validate_graph;
+use armature::dead::remove_dead_values;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -134,8 +136,9 @@ fn append_traced(
 
 /// Replace every direct call to name in the original caller. The driver
 /// guarantees the named definition is fixed and cannot be interposed.
+/// Values and block parameters that nothing uses are removed as well.
 fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
-    return inline_recorded(caller, name, body, None);
+    return expand(caller, name, body, None, None, true);
 }
 
 // Optional (block, node ordinal) pairs in expansion order. These refer
@@ -144,6 +147,8 @@ shared class Expansions {
     pub calls: Vec<(int, int)>,
 }
 
+/// Keep every value and block parameter, used or not. Call this instead
+/// of inline_calls when a later step refers to them.
 fn inline_recorded(
     Graph caller,
     string name,
@@ -159,6 +164,17 @@ fn inline_values(
     Graph body,
     Option<Expansions> calls,
     Option<ValueMap> values,
+) -> Result<Graph, Error> {
+    return expand(caller, name, body, calls, values, false);
+}
+
+fn expand(
+    Graph caller,
+    string name,
+    Graph body,
+    Option<Expansions> calls,
+    Option<ValueMap> values,
+    bool prune,
 ) -> Result<Graph, Error> {
     let types = verify_graph(caller)?;
     validate_graph(body)?;
@@ -207,7 +223,12 @@ fn inline_values(
         if calls.is_some() || values.is_some() {
             raise Error::Unsupported("stale mapped graph reachability");
         }
-        return inline_calls(live, name, callee);
+        return expand(live, name, callee, None, None, prune);
+    }
+    // Values nobody uses would cross every expanded block below.
+    if prune {
+        caller = remove_dead_values(caller);
+        body = remove_dead_values(body);
     }
     let returns = false;
     for block in body.blocks {
@@ -275,6 +296,10 @@ fn inline_values(
         Some(map) => localize_values(procedure, map.result)?,
         None => localize(procedure)?,
     };
+    if prune {
+        // The body may ignore an argument, or the caller its result.
+        result = remove_dead_values(result);
+    }
     validate_graph(result)?;
     if let Some(map) = values {
         if let Some(trace) = pending {

@@ -141,6 +141,11 @@ reaches the underlying emitter. The caller can correct and retry the
 definition. A custom pass must preserve observable effects and semantics.
 Validation checks structure and types. It cannot prove behavioral equivalence.
 
+A block that comes back as the same object keeps its earlier result. Only
+new or modified blocks, and blocks with an edge into changed parameters,
+are validated again. Return the input graph when a pass finds nothing to
+do, and reuse the `Block` objects that it leaves alone.
+
 The wrapper and the original emitter share declarations, symbol IDs,
 source line callbacks, and the same output object. This lets you compile
 individual definitions with different policies. Finish the module once.

@@ -587,7 +587,10 @@ or [void result](calls.md#calling-and-defining-void-functions) and no local
 stack slots. Inlining a void call preserves the effects and replaces its
 ID with an I64 zero. Inlining a local slot would change its
 lifetime. Values live across the call become extra block parameters where
-needed. The usual target limits on block parameters still apply.
+needed. Values that nothing uses are removed first, so the expanded blocks
+do not pass them on. Use `inline_recorded(caller, name, body, None)?`
+instead if you attach uses to existing values after the expansion. The
+usual target limits on block parameters still apply.
 
 Each site duplicates the body. Prefer a shared definition for large or
 frequently repeated routines when code size matters. Keep the original
@@ -612,6 +615,8 @@ see all three logical functions in GDB.
    calls in the callee first or expand them in the combined graph later.
    Each occurrence gets a separate range. The source of the original
    direct call supplies the caller location for its inline frame.
+   Unused values keep their positions here. Optimize the mapped graphs in
+   the first step to drop them.
 3. Pass the resulting map to `compile(spec, input)?`. Keep the map and
    graph together. Independent edits or passes that reorder nodes require
    rebuilding the map. The compiler resolves addresses after branch layout.
