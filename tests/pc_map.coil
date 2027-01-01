@@ -1,0 +1,142 @@
+use armature::targets::TargetSpec;
+use armature::dwarf::Line;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::pc_map::PcMap;
+use tests::assert;
+
+fn targets() -> Vec<(string, int)> {
+    return [
+        ("x86_64", 1),
+        ("aarch64", 4),
+        ("riscv64", 4),
+        ("riscv64+v", 4),
+        ("x86_64-windows", 1),
+        ("x86_64-macos", 1),
+        ("aarch64-macos", 4),
+    ];
+}
+
+fn add() -> Function {
+    let f = Function::new([Width::I64, Width::I64], Width::I64);
+    f.output = f.push(Node::Apply(Binary::Add, 0, 1));
+    return f;
+}
+
+test("PC lookup respects exact function lengths, gaps and sparse source rows") {
+    for (arch, step) in targets() {
+        let m = Module::for_target(TargetSpec::parse(arch)?, false)?;
+        for name in ["first", "unmapped", "last"] {
+            let _ = m.function(name, add())?;
+        }
+        let _ = m.zeroed("data", 8, 8)?;
+        let plan = m.debug_plan(4096)?;
+        let (names, starts, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing debug ranges";
+            },
+        };
+        let second = sizes[0] - step;
+        let late = sizes[2] - step;
+        assert!(second > 0 && late > 0);
+        let rows: Vec<Line> = [
+            new Line(0, 0, "a.coil", 15, 1),
+            new Line(0, second, "b.coil", 2, 6),
+            new Line(2, late, "c.coil", 38, 0),
+        ];
+        let map = PcMap::build(plan, rows)?;
+        let plain = PcMap::build(plan, Vec::new())?;
+        // A return address adjusted by one byte can land inside an instruction.
+        for id in 0..3 {
+            for offset in 0..sizes[id] {
+                let pc = starts[id] + offset;
+                let (name, delta, source) = match map.lookup(pc) {
+                    Some(found) => found,
+                    None => {
+                        panic "missing function";
+                    },
+                };
+                assert!(name == names[id] && delta == offset);
+                if id == 1 || (id == 2 && offset < late) {
+                    assert!(source.is_none());
+                } else {
+                    let expected = if id == 2 {
+                        2
+                    } else if offset < second {
+                        0
+                    } else {
+                        1
+                    };
+                    let row = match source {
+                        Some(line) => line,
+                        None => {
+                            panic "missing source row";
+                        },
+                    };
+                    assert!(row.id == id && row.offset == rows[expected].offset);
+                    assert!(row.path == rows[expected].path);
+                    assert!(row.line == rows[expected].line && row.column == rows[expected].column);
+                }
+                if let Some(found) = plain.lookup(pc) {
+                    let (symbol, relative, line) = found;
+                    assert!(symbol == name && relative == offset && line.is_none());
+                } else {
+                    panic "missing symbol without source rows";
+                }
+            }
+            let end = starts[id] + sizes[id];
+            let limit = if id < 2 {
+                starts[id + 1]
+            } else {
+                plan.readonly
+            };
+            for pc in end..limit {
+                assert!(map.lookup(pc).is_none());
+            }
+        }
+        for pc in [-1, plan.offset("data")?, plan.size, 0x7fffffffffffffff] {
+            assert!(map.lookup(pc).is_none());
+        }
+    }
+}
+
+test("PC map rejects missing ranges, bad offsets and ambiguous row order") {
+    for (arch, step) in targets() {
+        let m = Module::for_target(TargetSpec::parse(arch)?, false)?;
+        let _ = m.function("first", add())?;
+        let _ = m.function("second", add())?;
+        assert!(PcMap::build(m.plan(4096)?, Vec::new()).is_err());
+        let plan = m.debug_plan(4096)?;
+        let (_, _, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing debug ranges";
+            },
+        };
+        let start = new Line(0, 0, "a", 1, 1);
+        let next = new Line(0, step, "a", 2, 1);
+        let other = new Line(1, 0, "b", 3, 1);
+        assert!(PcMap::build(plan, [start, next, other]).is_ok());
+        assert!(PcMap::build(plan, [start, new Line(0, 0, "b", 3, 1)]).is_err());
+        assert!(PcMap::build(plan, [next, start]).is_err());
+        assert!(PcMap::build(plan, [other, start]).is_err());
+        for (id, offset) in [(-1, 0), (2, 0), (0, -step), (1, sizes[1]), (0, 0x7fffffffffffffff)] {
+            assert!(PcMap::build(plan, [new Line(id, offset, "a", 1, 1)]).is_err());
+        }
+        for bad in [
+            new Line(0, 0, "", 1, 1),
+            new Line(0, 0, "a\0b", 1, 1),
+            new Line(0, 0, "a", 0, 1),
+            new Line(0, 0, "a", 1, -1),
+        ] {
+            assert!(PcMap::build(plan, [bad]).is_err());
+        }
+        if step > 1 {
+            assert!(PcMap::build(plan, [new Line(0, 1, "a", 1, 1)]).is_err());
+        }
+    }
+}

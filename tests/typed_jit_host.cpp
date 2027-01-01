@@ -15,13 +15,13 @@ using Word = std::int64_t;
 // Outer owns the parent throughout. It lends it to make_child, then
 // transfers the new child unconditionally to the generated inner function.
 static constexpr Word program[] = {
-    0x41524d54, 1, 32, ARM_FEATURE_BORROW_PAIRS | ARM_FEATURE_PAIR_TRANSFERS | ARM_FEATURE_MANAGED_PAIRS |
+    0x41524d54, 1, 33, ARM_FEATURE_BORROW_RESULTS | ARM_FEATURE_BORROW_PAIRS | ARM_FEATURE_PAIR_TRANSFERS | ARM_FEATURE_MANAGED_PAIRS |
         ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_VARIADIC | ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES |
         ARM_FEATURE_CLEANUP | ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS,
     0, 3, 4, 5,
     ARM_I64, 3, ARM_OWNER, ARM_I64, ARM_I64, // outer
     ARM_I64, 3, ARM_OWNER, ARM_I64, ARM_I64, // inner
-    ARM_BORROW, 1, ARM_BORROW,         // view
+    ARM_PAIR(ARM_BORROW, ARM_I64), 2, ARM_BORROW, ARM_I64, // view
     ARM_OWNER, 2, ARM_BORROW, ARM_I64, // make_child
     ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_I64), // inspect
     ARM_VOID, 1, ARM_OWNER,            // release
@@ -33,26 +33,28 @@ static constexpr Word program[] = {
     ARM_CALL, 5, 1, 0,
     ARM_RETURN, 6,
     // The view is borrowed, even on throw. Only inner owns the child.
-    1, 5,
-    ARM_CALL, 2, 1, 0,
-    ARM_MAKE_PAIR, 3, 1,
-    ARM_CALL, 4, 1, 4,
-    ARM_VARIADIC, -1, 6, 2, 1, 5,
+    1, 7,
+    ARM_CALL, 2, 2, 0, 1,
+    ARM_FIELD, 3, 0,
+    ARM_FIELD, 3, 1,
+    ARM_MAKE_PAIR, 4, 5,
+    ARM_CALL, 4, 1, 6,
+    ARM_VARIADIC, -1, 6, 2, 5, 7,
     ARM_CALL, 5, 1, 0,
-    ARM_RETURN, 6,
-    1, 0, ARM_RETURN, 0,
+    ARM_RETURN, 8,
+    1, 1, ARM_MAKE_PAIR, 0, 1, ARM_RETURN, 2,
 };
-static_assert(program[44] == ARM_CALL && program[49] == ARM_CALL && program[55] == ARM_CALL);
-static_assert(program[63] == ARM_CALL && program[70] == ARM_CALL && program[58] == 0);
-static_assert(program[74] == ARM_VARIADIC && program[80] == ARM_CALL);
+static_assert(program[47] == ARM_CALL && program[52] == ARM_CALL && program[58] == ARM_CALL);
+static_assert(program[66] == ARM_CALL && program[80] == ARM_CALL && program[61] == 0);
+static_assert(program[84] == ARM_VARIADIC && program[90] == ARM_CALL);
 
 extern "C" Word typed_count() { return sizeof(program) / sizeof(Word); }
 extern "C" const Word *typed_words(Word mode) {
     if (!mode) return program;
     static Word variant[sizeof(program) / sizeof(Word)];
     std::memcpy(variant, program, sizeof(program));
-    if (mode == 1) variant[58] = 5; // release the child again after moving it into inner
-    if (mode == 2) variant[75] = 2; // call through inner's pointer parameter
+    if (mode == 1) variant[61] = 5; // release the child again after moving it into inner
+    if (mode == 2) variant[85] = 2; // call through inner's pointer parameter
     return variant;
 }
 
@@ -60,8 +62,21 @@ struct Handle { Word value; };
 struct Failure { int site; Word value; };
 static Handle *parent, *child;
 static int throwing, calls, drops;
+// Store offsets only. The mapping may already be gone when Coil reads them.
+static Word entry_address, sites[3];
+extern "C" Word typed_site(Word index) {
+    assert(index >= 0 && index < 3);
+    return sites[index];
+}
+static void record_site(int index, void *address) {
+    Word offset = (intptr_t)__builtin_extract_return_addr(address) - entry_address - 1;
+    // Each path must reach the same instruction, including the throwing run.
+    if (throwing) assert(sites[index] == offset);
+    sites[index] = offset;
+}
 
-static Word make_child(Word owner, Word input) {
+__attribute__((noinline)) static Word make_child(Word owner, Word input) {
+    record_site(0, __builtin_return_address(0));
     assert(owner == (intptr_t)parent && !child && !calls && !drops);
     ++calls;
     if (throwing == 1) throw Failure{1, input};
@@ -70,7 +85,8 @@ static Word make_child(Word owner, Word input) {
 }
 
 struct View { Word owner, input; };
-static Word inspect(View view) {
+__attribute__((noinline)) static Word inspect(View view) {
+    record_site(1, __builtin_return_address(0));
     const auto [owner, input] = view;
     assert(child && owner == (intptr_t)child && calls == 1 && !drops);
     ++calls;
@@ -78,7 +94,8 @@ static Word inspect(View view) {
     return child->value + input;
 }
 
-static Word combine(Word input, ...) {
+__attribute__((noinline)) static Word combine(Word input, ...) {
+    record_site(2, __builtin_return_address(0));
     assert(child && calls == 2 && !drops);
     va_list args;
     va_start(args, input);
@@ -114,6 +131,7 @@ extern "C" Word typed_resume() { return (intptr_t)_Unwind_Resume; }
 // Keep the catch boundary inside C++. Exceptions never cross the Coil
 // callback which borrows this entry from the live JIT mapping.
 extern "C" Word typed_run(Word address) noexcept {
+    entry_address = address;
     using Entry = Word (*)(Word, Word, Word);
     const auto entry = (Entry)(intptr_t)address;
     for (int site : {0, 1, 2, 3, 0}) {
@@ -131,5 +149,6 @@ extern "C" Word typed_run(Word address) noexcept {
         }
         assert(!parent && !child && drops == (site == 1 ? 1 : 2) && calls == (site ? site : 3));
     }
+    entry_address = 0;
     return 1;
 }

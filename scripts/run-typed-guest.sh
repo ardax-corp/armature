@@ -8,12 +8,14 @@ flags=(-O2 -Wall -Wextra -Werror -fPIC -fomit-frame-pointer -fasynchronous-unwin
 case $mode in
     typed)
         emit="$work/typed-jit"
+        variants=(direct indirect)
         options=(--image)
         defines=(-DTYPED_JIT)
         source_file=tests/typed_jit_host.cpp
         ;;
     graph)
         emit="$work/emit"
+        variants=(direct)
         options=()
         defines=()
         source_file=examples/jit_cleanup_host.cpp
@@ -37,18 +39,26 @@ for arch in "${targets[@]}"; do
             run+=(-cpu max,vlen=128)
         fi
     fi
-    "$emit" "$arch" "${options[@]}" >"$work/image"
-    layout=$("$emit" "$arch" --layout)
-    if [[ $mode == typed ]]; then
-        [[ ${layout##* } == "$profile" ]] || { echo "wrong guest ISA for $arch" >&2; exit 1; }
-        layout=${layout% *}
-    fi
-    printf 'static const Layout layout = {%s};\n' "${layout// /,}" >"$work/cleanup_layout.h"
+    images=()
+    echo 'static constexpr Layout layouts[] = {' >"$work/cleanup_layout.h"
+    for variant in "${variants[@]}"; do
+        extra=()
+        if [[ $variant == indirect ]]; then extra=(--indirect); fi
+        images+=("$work/$variant.image")
+        "$emit" "$arch" "${options[@]}" "${extra[@]}" >"$work/$variant.image"
+        layout=$("$emit" "$arch" --layout "${extra[@]}")
+        if [[ $mode == typed ]]; then
+            [[ ${layout##* } == "$profile" ]] || { echo "wrong guest ISA for $arch" >&2; exit 1; }
+            layout=${layout% *}
+        fi
+        printf '    {%s},\n' "${layout// /,}" >>"$work/cleanup_layout.h"
+    done
+    echo '};' >>"$work/cleanup_layout.h"
     for source in linux_jit linux_frames; do
         "$cc" -std=c11 "${flags[@]}" -c "runtime/$source.c" -o "$work/$source.o"
     done
     "${compiler[@]}" -std=c++17 "${flags[@]}" -I"$work" -Iruntime -Iadapters "${defines[@]}" tests/jit_cleanup_image.cpp \
         "$source_file" "$work/linux_jit.o" "$work/linux_frames.o" -o "$work/throw"
-    "${run[@]}" "$work/throw" "$work/image"
-    echo "$arch Linux $mode JIT cleanup and resume passed"
+    "${run[@]}" "$work/throw" "${images[@]}"
+    echo "$arch Linux $mode JIT cleanup and resume passed (${variants[*]})"
 done

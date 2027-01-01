@@ -23,9 +23,7 @@ extern "C" Word check_cleanup(Word, Word, Word);
 struct Layout { Word ro, rw, size, frames, entry; };
 #include "cleanup_layout.h"
 
-int main(int argc, char **argv) {
-    assert(argc == 2 && armature_jit_page() == 4096);
-    const Layout &l = layout;
+static void run(const char *path, const Layout &l, bool indirect) {
     assert(l.frames < l.rw && l.rw == l.size);
     assert(l.entry >= 0 && l.entry < l.ro);
     const Word addresses[] = {
@@ -35,9 +33,11 @@ int main(int argc, char **argv) {
         probe_address(7), release_address(), resume_address(), personality_address(),
 #endif
     };
-    constexpr Word count = sizeof(addresses) / sizeof(Word);
+    // The indirect call receives combine from typed_run, so that image
+    // omits the final import marker and starts its frame table earlier.
+    const Word count = sizeof(addresses) / sizeof(Word) - indirect;
     assert(l.frames == l.ro + count * 8);
-    FILE *in = fopen(argv[1], "rb");
+    FILE *in = fopen(path, "rb");
     assert(in);
     Word base = armature_jit_reserve(l.size);
     assert(base > 0);
@@ -65,4 +65,10 @@ int main(int argc, char **argv) {
     }
     assert(armature_jit_deregister_frames(base + l.frames) == 0);
     assert(armature_jit_release(base, l.size) == 0);
+}
+
+int main(int argc, char **argv) {
+    constexpr int count = sizeof(layouts) / sizeof(Layout);
+    assert(argc == count + 1 && armature_jit_page() == 4096);
+    for (int i = 0; i < count; ++i) run(argv[i + 1], layouts[i], i == 1);
 }

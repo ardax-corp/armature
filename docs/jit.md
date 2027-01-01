@@ -256,6 +256,47 @@ and their C caller. It also walks through a hand-written forwarding
 stub with both forward and backward calls. The [Coil example](../examples/jit_unwind.coil)
 shows how to obtain the function offsets used to verify the walk.
 
+## Resolve a program counter
+
+Use `armature::pc_map::PcMap` to turn sampled instruction offsets or
+saved stack frames into function names and source positions. Build it
+once per debug plan. The same map works for multiple loads at different
+addresses and for offline reporting after the mapping closes. It keeps
+the function ranges and source rows without retaining the image bytes.
+
+```coil
+use armature::pc_map::PcMap;
+use io::sync::println;
+
+// image comes from compile_typed_image with source locations enabled.
+let map = PcMap::build(image.plan, image.rows)?;
+if let Some(location) = map.lookup(image_offset) {
+    let (name, byte_offset, source) = location;
+    if let Some(row) = source {
+        let _ = println(name + " at " + row.path + ":" + row.line.show());
+    }
+}
+```
+
+For a module, pass `module.debug_plan(page)?` and a `Vec<Line>` in
+function and offset order. Use `Vec::new()` for names alone. Rows use
+function-relative instruction offsets. Lookup takes a byte offset
+relative to the **image**. Subtract the mapping base from a sampled PC.
+If you have a callable entry address instead, subtract it and add
+`plan.entry(name)?`. Save the offset and the corresponding map before
+closing the mapping. An address can be reused by a later load.
+
+For a saved return address pointing just past a call, subtract one more
+byte to select the call's last byte. Leave instruction PCs unchanged.
+The [typed JIT example](../testing/typed_jit.coil) checks this with
+[real return addresses](../tests/typed_jit_host.cpp) for both direct
+and indirect calls.
+
+Lookup uses two binary searches. It returns the definition name, byte
+offset within that function, and the last source row at or before that
+offset in the same function. The row is optional even when the function
+is known. Alignment gaps, import stubs and data return `None`.
+
 ## Release owners during native unwinding
 
 On Linux, start with `armature::image::Module::unwind(host()?)`. The

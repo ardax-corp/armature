@@ -3,6 +3,7 @@
 use armature::builtins::Native;
 use armature::jit::has_rvv;
 use armature::jit::host;
+use armature::pc_map::PcMap;
 use armature::jit::LoadError;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug_lines;
@@ -22,13 +23,21 @@ extern "typed_jit_host" {
     fn typed_release() -> int;
     fn typed_personality() -> int;
     fn typed_resume() -> int;
+    fn typed_site(int index) -> int;
     fn typed_run(int address) -> int;
 }
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    if argv.len() == 3 {
-        if let Err(message) = emit_guest(argv[1], argv[2], typed_words(0), typed_count()) {
+    if argv.len() == 3 || argv.len() == 4 {
+        let variant = if argv.len() == 3 {
+            0
+        } else if argv[3] == "--indirect" {
+            2
+        } else {
+            panic "expected --indirect";
+        };
+        if let Err(message) = emit_guest(argv[1], argv[2], typed_words(variant), typed_count()) {
             panic message;
         }
         return Ok(());
@@ -42,11 +51,11 @@ fn main() {
     let page = page_size()?;
     let symbols = "outer,inner,view,make_child,inspect,release,combine";
     // Keys are word indices of the original calls, before optimization.
-    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t44\t11\t3\tmanaged.coil\n" +
-                 "0\t49\t12\t3\tmanaged.coil\n" + "0\t55\t13\t3\tmanaged.coil\n" +
-                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t63\t21\t3\tmanaged.coil\n" +
-                 "1\t70\t22\t3\tmanaged.coil\n" + "1\t74\t23\t3\tmanaged.coil\n" +
-                 "1\t80\t24\t3\tmanaged.coil\n" + "2\t-1\t30\t1\tmanaged.coil\n";
+    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t47\t11\t3\tmanaged.coil\n" +
+                 "0\t52\t12\t3\tmanaged.coil\n" + "0\t58\t13\t3\tmanaged.coil\n" +
+                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t66\t21\t3\tmanaged.coil\n" +
+                 "1\t80\t22\t3\tmanaged.coil\n" + "1\t84\t23\t3\tmanaged.coil\n" +
+                 "1\t90\t24\t3\tmanaged.coil\n" + "2\t-1\t30\t1\tmanaged.coil\n";
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("make_child", typed_make());
     let _ = imports.insert("combine", typed_combine());
@@ -141,11 +150,35 @@ fn main() {
             }
             continue;
         }
+        let map = match PcMap::build(image.plan, image.rows) {
+            Ok(value) => value,
+            Err(message) => {
+                panic message;
+            },
+        };
+        let start = match image.plan.entry("outer") {
+            Ok(value) => value,
+            Err(_) => {
+                panic "missing outer entry";
+            },
+        };
         let code = opened?;
         let passed = code.with_entry("outer", fn (int entry) => typed_run(entry))?;
         code.close()?;
         if passed != 1 {
             panic "typed JIT cleanup failed";
+        }
+        // Resolve actual native return sites after unmapping the image.
+        for (site, name, line) in [(0, "outer", 11), (1, "inner", 22), (2, "inner", 23)] {
+            if let Some(location) = map.lookup(start + typed_site(site)) {
+                let (symbol, offset, source_row) = location;
+                if let Some(row) = source_row {
+                    if symbol == name && row.line == line && row.offset <= offset {
+                        continue;
+                    }
+                }
+            }
+            panic "wrong JIT call site at source line " + line.show();
         }
     }
     let _ = println("typed JIT ownership, cleanup and source maps passed");

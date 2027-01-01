@@ -1,0 +1,83 @@
+// Keep function ranges and rows without retaining code, data or linker tables.
+use armature::dwarf::Line;
+use armature::dwarf::check_position;
+use armature::image::Plan;
+use armature::macho::CPU_ARM64;
+use text::Searchable;
+
+class PcMap {
+    names: Vec<string>,
+    starts: Vec<int>,
+    sizes: Vec<int>,
+    rows: Vec<Line>,
+}
+
+impl PcMap {
+    /// Validate once using the same order and instruction boundaries as DWARF.
+    pub static fn build(Plan plan, Vec<Line> rows) -> Result<PcMap, string> {
+        let (names, starts, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                raise "PC lookup requires a debug plan";
+            },
+        };
+        let machine = plan.machine();
+        let stride = if machine == 183 || machine == 243 || machine == CPU_ARM64 {
+            4
+        } else {
+            1
+        };
+        let last = -1;
+        let offset = 0;
+        for row in rows {
+            if row.id < 0 || row.id >= sizes.len() {
+                raise "invalid source function";
+            }
+            check_position(row, sizes[row.id], stride, last, offset)?;
+            if row.path == "" || row.path.contains("\0") {
+                raise "invalid source path";
+            }
+            last = row.id;
+            offset = row.offset;
+        }
+        return Ok(new PcMap(names, starts, sizes, rows));
+    }
+
+    /// Look up an image-relative byte offset. Exclude gaps, stubs and data.
+    pub fn lookup(int pc) -> Option<(string, int, Option<Line>)> {
+        let lo = 0;
+        let hi = self.starts.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.starts[mid] <= pc {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        if lo == 0 {
+            return None;
+        }
+        let id = lo - 1;
+        let offset = pc - self.starts[id];
+        if offset >= self.sizes[id] {
+            return None;
+        }
+        lo = 0;
+        hi = self.rows.len();
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let row = self.rows[mid];
+            if row.id < id || (row.id == id && row.offset <= offset) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let source: Option<Line> = None;
+        if lo > 0 && self.rows[lo - 1].id == id {
+            source = Some(self.rows[lo - 1]);
+        }
+        return Some((self.names[id], offset, source));
+    }
+}

@@ -234,10 +234,13 @@ native bridge must catch the exception before returning to Coil. See the
 [typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
 and after transferring an owner to a nested call. The nested function
-packs a view returned by a generated helper with a number in a
-[borrowed pair](#borrowed-pair-parameters-132). It passes the integer that the inspector
-returns to a variadic function. The test checks the same source line for
-a named call and a call through a function pointer. If either call throws,
+extracts a view and a number from a generated helper's
+[borrowed pair result](#borrowed-pair-results-133) and passes them to
+the inspector as a [pair argument](#borrowed-pair-parameters-132). It passes the integer that the inspector
+returns to a variadic function. After unloading the code, the host
+[resolves the saved call sites](jit.md#resolve-a-program-counter) and
+checks that a named call and a call through a function pointer map to
+the same source line. If either call throws,
 the unwinder releases the child and then its parent exactly once each.
 The view has no destructor. Add `--cross` on x86-64
 Linux to execute the same program under QEMU on AArch64, baseline RV64

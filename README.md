@@ -201,6 +201,7 @@ to run Armature’s optional optimization passes after MIR import.
 - [Compile a typed image](docs/handoff.md#compile-a-typed-image) with managed handles and optional source maps.
 - [Run a macOS JIT function](docs/jit.md#macos) on Intel and Apple Silicon.
 - [Run a Windows x64 JIT function](docs/jit.md#windows-x64) with native stack walking.
+- [Resolve a JIT program counter](docs/jit.md#resolve-a-program-counter) to a function and source line after unloading code.
 - [Run a Linux JIT function](docs/jit.md) with host imports and [access named data](docs/jit.md#access-named-data) in each mapping.
   [Select RISC-V vectors](docs/jit.md#select-risc-v-vectors-on-linux) when the host and calling thread support them.
 - See [adding a native target](docs/targets.md) to reuse the allocator and graph lowering.
