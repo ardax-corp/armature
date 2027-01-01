@@ -9,7 +9,7 @@ work=$(mktemp -d "$PWD/target/wine.XXXXXXXX")
 export WINEPREFIX=$work/prefix
 cleanup() {
     # The server keeps writing to the prefix for some seconds after the last program.
-    WINE=/usr/lib/wine/wineserver "$RUNNER" -k || true
+    "$RUNNER" --stop || true
     rm -rf -- "$work"
 }
 export CC="x86_64-w64-mingw32-gcc -static" CXX="x86_64-w64-mingw32-g++-posix -static"
@@ -33,3 +33,4 @@ check atomics $CXX -std=c++17 -O2 tests/platform_atomics.cpp \
     target/graph-fixtures/x86_64-windows-atomic{-calls,s}.o
 scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
 scripts/run-typed-records.sh x86_64-windows target/typed-fixtures
+echo "typed fixtures passed under Wine"
