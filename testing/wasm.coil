@@ -108,6 +108,26 @@ fn build(ObjectWriter writer) -> Result<Vec<byte>, Error> {
     let _ = outer.push(Node::Direct("local", [1], w));
     outer.output = outer.push(Node::Load(w, slot));
     let _ = m.function("outer", outer)?;
+    let big = Width::I128;
+    for item in [("wideAdd", Binary::Add), ("wideMul", Binary::Mul), ("wideDiv", Binary::DivS)] {
+        let (name, op) = item;
+        let wide = Function::new([big, big], big);
+        wide.output = wide.push(Node::Apply(op, 0, 1));
+        let _ = m.function(name, wide)?;
+    }
+    let use_wide = Function::new([big], big);
+    use_wide.output = use_wide.push(Node::Direct("wideAdd", [0, 0], big));
+    let _ = m.function("wideTwice", use_wide)?;
+    let pair = Function::new([w, Width::F64], Width::I64F64);
+    pair.output = pair.push(Node::Words(0, 1));
+    let _ = m.function("pair", pair)?;
+    let forward = Block::new([w, Width::F64]);
+    let fields = forward.push(Node::Direct("pair", [0, 1], Width::I64F64));
+    forward.exit = Exit::Jump(new Edge(1, [fields]));
+    let project = Block::new([Width::I64F64]);
+    let field = project.push(Node::Word(0, 1));
+    project.exit = Exit::Return(field);
+    let _ = m.graph("project", new Graph([forward, project], Width::F64))?;
     let fail = Block::new([w, w]);
     fail.exit = Exit::Trap(0, 1);
     let _ = m.graph("fail", new Graph([fail], w))?;

@@ -9,6 +9,10 @@ use armature::ir::Width;
 use armature::ir::Narrow;
 use armature::ir::Extension;
 use armature::wasm_ops::tag;
+use armature::wasm_ops::low;
+use armature::wasm_ops::high;
+use armature::ir::two_fields;
+use armature::ir::record_width;
 use armature::wasm_ops::get;
 use armature::wasm_ops::put;
 use armature::wasm_ops::constant;
@@ -86,9 +90,9 @@ fn load(Code c, Body body, int base, int offset, Width w, Option<Narrow> size, E
             c,
             match w {
                 Width::I32 => 0x28,
-                Width::I64 => 0x29,
+                Width::F64 => 0x2b,
                 Width::F32 => 0x2a,
-                default => 0x2b,
+                default => 0x29,
             },
         );
     }
@@ -117,10 +121,10 @@ fn store(Code c, Body body, int base, int offset, Width w, Option<Narrow> size, 
             c,
             match w {
                 Width::I32 => 0x36,
-                Width::I64 => 0x37,
+                Width::Bool => 0x3a,
                 Width::F32 => 0x38,
                 Width::F64 => 0x39,
-                default => 0x3a,
+                default => 0x37,
             },
         );
     }
@@ -131,7 +135,7 @@ fn call_result(Code c, Width result) -> Result<unit, Error> {
     if result == Width::Void {
         constant(c, Width::I64, 0);
     } else {
-        let _ = tag(result)?;
+        let _ = tag(low(result))?;
         if result == Width::Bool {
             c.emit(0x45);
             c.emit(0x45);
@@ -168,9 +172,30 @@ fn instruction(
     Vec<Width> types,
     Node node,
     int dest,
+    Vec<int> upper,
 ) -> Result<unit, Error> {
     match node {
-        Node::Const(w, n) => constant(c, w, n),
+        Node::Words(a, b) => {
+            get(c, base + a);
+            get(c, base + b);
+        },
+        Node::Word(v, field) => get(
+            c,
+            if field == 0 {
+                base + v
+            } else {
+                upper[base + v]
+            },
+        ),
+        Node::Const(w, n) => constant(
+            c,
+            if record_width(w) {
+                Width::I64
+            } else {
+                w
+            },
+            n,
+        ),
         Node::Apply(op, a, b) => binary(c, types[a], op, base + a, base + b, dest)?,
         Node::Unary(op, a) => unary(c, types[a], op, base + a),
         Node::Float(op, a, b) => arithmetic(c, types[a], op, base + a, base + b),
@@ -233,15 +258,22 @@ fn instruction(
     return Ok(());
 }
 
-fn transfer(Code c, int base, Vec<int> bases, Edge edge, int pc) {
+fn transfer(Code c, int base, Vec<int> bases, Edge edge, int pc, Vec<int> upper) {
     // Capture every source before writing a destination, including self edges.
     for arg in edge.args {
         get(c, base + arg);
+        if upper[base + arg] >= 0 {
+            get(c, upper[base + arg]);
+        }
     }
     let i = edge.args.len();
     while i > 0 {
         i = i - 1;
-        put(c, bases[edge.target] + i);
+        let dest = bases[edge.target] + i;
+        if upper[dest] >= 0 {
+            put(c, upper[dest]);
+        }
+        put(c, dest);
     }
     constant(c, Width::I32, edge.target);
     put(c, pc);
@@ -311,26 +343,44 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
         bases.push(count);
         count = count + row.len();
     }
-    let pc = count;
+    // Preserve block-local numbering for the low half. Extra locals
+    // hold second fields, including across simultaneous block transfers.
+    let upper: Vec<int> = Vec::with_capacity(count);
+    let extra: Vec<Width> = Vec::new();
+    for row in types {
+        for w in row {
+            if two_fields(w) {
+                upper.push(count + extra.len());
+                extra.push(high(w));
+            } else {
+                upper.push(-1);
+            }
+        }
+    }
+    let pc = count + extra.len();
     let params = g.blocks[0].params;
     let dispatch = g.blocks.len() > 1 ||
                    match g.blocks[0].exit {
         Exit::Return(_) => false,
         default => true,
     };
-    uleb(c, count - params.len() + if dispatch {
+    uleb(c, pc - params.len() + if dispatch {
         1
     } else {
         0
     });
     for i in 0..types.len() {
         for j in 0..types[i].len() {
-            let t = tag(types[i][j])?;
+            let t = tag(low(types[i][j]))?;
             if i != 0 || j >= params.len() {
                 c.emit(1);
                 c.emit(t);
             }
         }
+    }
+    for w in extra {
+        c.emit(1);
+        c.emit(tag(w)?);
     }
     if dispatch {
         c.emit(1);
@@ -378,7 +428,10 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                 c.emit(0xad);
                 offset = offset + size;
             } else {
-                instruction(c, body, base, types[i], node, next)?;
+                instruction(c, body, base, types[i], node, next, upper)?;
+            }
+            if upper[next] >= 0 {
+                put(c, upper[next]);
             }
             put(c, next);
             next = next + 1;
@@ -388,6 +441,9 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                 adjust_stack(c, body.frame, false);
                 if g.result != Width::Void {
                     get(c, base + v);
+                    if upper[base + v] >= 0 {
+                        get(c, upper[base + v]);
+                    }
                 }
                 c.emit(0x0f);
                 continue;
@@ -396,14 +452,14 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                 c.emit(0x00);
                 continue;
             },
-            Exit::Jump(e) => transfer(c, base, bases, e, pc),
+            Exit::Jump(e) => transfer(c, base, bases, e, pc, upper),
             Exit::Branch(cond, yes, no) => {
                 get(c, base + cond);
                 c.emit(0x04);
                 c.emit(0x40);
-                transfer(c, base, bases, yes, pc);
+                transfer(c, base, bases, yes, pc, upper);
                 c.emit(0x05);
-                transfer(c, base, bases, no, pc);
+                transfer(c, base, bases, no, pc, upper);
                 c.emit(0x0b);
             },
             default => {

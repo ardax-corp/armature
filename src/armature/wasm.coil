@@ -22,6 +22,11 @@ use armature::wasm_body::Body;
 use armature::wasm_body::STACK_PAGES;
 use armature::wasm_body::encode;
 use armature::wasm_ops::tag;
+use armature::wasm_ops::low;
+use armature::wasm_ops::high;
+use armature::ir::two_fields;
+use armature::wide::has_wide;
+use armature::wide::expand_flat;
 use collections::map::HashMap;
 use string::to_bytes;
 
@@ -44,11 +49,26 @@ fn section(Code out, int id, Code payload) {
 fn signature(Vec<Width> params, Width result) -> Result<Vec<byte>, Error> {
     let c = Code::reserve(4 + params.len());
     c.emit(0x60);
-    uleb(c, params.len());
+    let arity = params.len();
     for w in params {
-        c.emit(tag(w)?);
+        if w == Width::I128 {
+            arity += 1;
+        }
     }
-    if result == Width::Void {
+    uleb(c, arity);
+    for w in params {
+        if w == Width::I128 {
+            c.emit(0x7e);
+            c.emit(0x7e);
+        } else {
+            c.emit(tag(w)?);
+        }
+    }
+    if two_fields(result) || result == Width::I128 {
+        c.emit(2);
+        c.emit(tag(low(result))?);
+        c.emit(tag(high(result))?);
+    } else if result == Width::Void {
         c.emit(0);
     } else {
         c.emit(1);
@@ -175,6 +195,15 @@ impl Module {
         for i in 0..g.blocks.len() {
             let b = g.blocks[i];
             let _ = self.signatures.calls_with_widths(pending, b.params, b.nodes, types[i])?;
+        }
+        // Stage logical signatures before splitting wide arguments, so
+        // an I128 declaration cannot accidentally match two I64 parameters.
+        for row in types {
+            if has_wide(row) {
+                g = expand_flat(g, types)?;
+                types = verify_graph(g)?;
+                break;
+            }
         }
         let body = encode(g, types)?;
         for (_, fix) in body.calls {

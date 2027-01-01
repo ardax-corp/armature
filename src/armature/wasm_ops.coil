@@ -13,11 +13,35 @@ use armature::ir::FloatCmp;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
 
+// Two-word results use Wasm multi-value. Compact record bits travel
+// as i64 so a host never canonicalizes a payload as a floating NaN.
+fn low(Width w) -> Width {
+    return match w {
+        Width::I64Pair => Width::I64,
+        Width::I64F64 => Width::I64,
+        Width::F64Pair => Width::F64,
+        Width::F64I64 => Width::F64,
+        Width::I128 => Width::I64,
+        default => w,
+    };
+}
+
+fn high(Width w) -> Width {
+    return if w == Width::F64Pair || w == Width::I64F64 {
+        Width::F64
+    } else {
+        Width::I64
+    };
+}
+
 fn tag(Width w) -> Result<int, Error> {
     return match w {
         Width::Bool => Ok(0x7f),
         Width::I32 => Ok(0x7f),
         Width::I64 => Ok(0x7e),
+        Width::F32Pair => Ok(0x7e),
+        Width::F32I32 => Ok(0x7e),
+        Width::I32F32 => Ok(0x7e),
         Width::F32 => Ok(0x7d),
         Width::F64 => Ok(0x7c),
         default => Err(Error::Unsupported("wasm32 requires scalar values")),
@@ -324,6 +348,20 @@ fn convert(Code c, Width w, Conversion op, int a) -> Result<unit, Error> {
         0
     };
     match op {
+        Conversion::PairBits => c.emit(
+            if w == Width::F64 {
+                0xbd
+            } else {
+                0xbf
+            },
+        ),
+        Conversion::MixedBits(_) => c.emit(
+            if w == Width::F64 {
+                0xbd
+            } else {
+                0xbf
+            },
+        ),
         Conversion::Truncate => c.emit(0xa7),
         Conversion::SignExtend => c.emit(0xac),
         Conversion::ZeroExtend => c.emit(0xad),

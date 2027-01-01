@@ -19,7 +19,7 @@ test("wasm rejects invalid or unsupported definitions without retaining their si
     assert!(m.function("id", f).is_err());
     assert!(m.function("future", f)? == 1);
     assert!(m.declare("id", [Width::I32], w).is_err());
-    assert!(m.declare("wide", [Width::I128], w).is_err());
+    assert!(m.declare("vector", [Width::I32x4], w).is_err());
     assert!(m.finish()? == m.finish()?);
 }
 

@@ -49,3 +49,16 @@ assert.equal(view.getUint8(Number(f.bytes.value) + 2), 17);
 assert.equal(view.getBigUint64(Number(f.links.value), true), f.bytes.value + 2n);
 assert.equal(f.invoke(view.getBigUint64(Number(f.links.value) + 8, true), 7), 14);
 assert.equal(view.getBigUint64(Number(f.pool.value) + 69992, true), 0n);
+assert.deepEqual(f.pair(42n, -1.5), [42n, -1.5]);
+assert.equal(f.project(42n, -1.5), -1.5);
+const words = x => [signed(x), signed(x >> 64n)];
+const wideValues = [-(1n << 127n), -1n, 0n, 1n, (1n << 64n) - 1n, (1n << 127n) - 1n];
+for (const x of wideValues) {
+    assert.deepEqual(f.wideTwice(...words(x)), words(2n * x));
+    for (const y of wideValues) {
+        const args = [...words(x), ...words(y)];
+        assert.deepEqual(f.wideAdd(...args), words(x + y));
+        assert.deepEqual(f.wideMul(...args), words(x * y));
+        assert.deepEqual(f.wideDiv(...args), words(y ? x / y : -1n));
+    }
+}
