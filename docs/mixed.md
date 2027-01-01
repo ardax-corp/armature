@@ -476,6 +476,46 @@ actual installation. The optional trailing function names used by the
 test script emit unchecked tag implementations to standard output as ELF
 assembly with labels `tag_0`, `tag_1` and so on in argument order.
 
+## Bootstrap the command-line driver in a mixed package
+
+After [building the mixed compiler](#run-the-example), build the ordinary
+archive tools from the same Armature sources. Package the complete driver
+with automatic selection. Keep the build log to check which implementations
+were installed. Allow an hour or more with the default debug compiler.
+The [optimized compiler](mixed-build.md) retains the debug checks and
+is recommended for this build.
+
+```sh
+scripts/build-archive.sh
+scripts/build-mixed.sh --optimized
+LD_LIBRARY_PATH="$PWD/target" RUST_MIN_STACK=16777216 \
+  COIL_ARMATURE_LEAVES='*' COIL_ARMATURE_AUDIT=1 \
+  target/mixed-build/ci-debug/coil package --no-build-cache --fold-calls off \
+    --auto-par off --root src --root adapters --root "$COIL_STDLIB" --allow-read \
+    adapters/native.coil -o target/mixed-driver 2>target/mixed-driver.log
+scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross
+```
+
+Keep one package build per log. The check requires an installed Armature
+function and verifies that the installed count matches the selection.
+It compares region allocator and atomic helper objects, including
+diagnostics when RISC-V atomics are unavailable. Both drivers then recompile
+the instruction emitters. The check runs the resulting integer and floating
+point kernels and compares their machine code byte for byte. Omit `--cross`
+to run the recompiled emitters on x86-64 only. Use `ARMATURE_DRIVER_ARCHIVE`
+to reuse the input archive from the same sources. For individual object
+comparisons, `scripts/archive-object.sh` accepts `ARMATURE_EMITTER` as the
+path of the driver under test.
+
+This is a partial bootstrap. The package still uses Coil's ordinary backend
+for entry wrappers, runtime code and any rejected implementation. With
+the pinned compiler and these flags, the driver at `5bfa1f4` installed
+16 of 1,890 package bodies, including eight enum classifiers and the
+scalar part of `machine::Abi::reserved`. The two drivers produced identical
+bytes for 36 kernels across three hosts, three output architectures, two
+optimization settings and two computations. The macOS and Windows checks
+compare object bytes only.
+
 ## Compile functions that call each other
 
 Use `armature_select::compile_package_group` when every direct callee can

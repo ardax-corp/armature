@@ -3,7 +3,7 @@
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 selector=$root/target/archive-build/debug/armature-select
-emitter=$root/target/armature-emit
+emitter=${ARMATURE_EMITTER:-$root/target/armature-emit}
 if [[ ! -x $selector || ! -x $emitter ]]; then
     echo "Run scripts/build-archive.sh first" >&2
     exit 1

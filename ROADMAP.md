@@ -546,7 +546,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    x86-64, AArch64 and RV64 instruction emitters.
    The [package provider](docs/mixed.md#measure-driver-coverage) also runs
    recompiled enum classifiers from the driver, with the original runtime
-   responsible for validating boxed tags. Verify Armature can compile the entire driver. Switch defaults
+   responsible for validating boxed tags. The
+   [mixed driver](docs/mixed.md#bootstrap-the-command-line-driver-in-a-mixed-package)
+   now recompiles the emitters and checks their output against stock Coil.
+   Extend coverage until Armature can compile the entire driver. Switch defaults
    only after correctness, platform coverage, compilation cost, generated
    memory use and execution performance are measured and accepted. Remove
    Cranelift once the bootstrap and release paths no longer depend on it.
