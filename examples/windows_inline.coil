@@ -1,0 +1,75 @@
+// Three logical functions share one Win64 leaf.
+//   double_input(x): current = x
+//       result = combine(current, x)
+//       return result
+//   combine(current, original): current += 1
+//       current = accumulate(current, original)
+//       return current - 4
+//   accumulate(current, term): part = current + term
+//       return part + 3
+use armature::Code;
+use armature::coff::Module;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use io::stdout;
+use io::sync::write_all;
+
+fn object() -> Result<Vec<byte>, string> {
+    let m = Module::x86_64();
+    let code = Code::reserve(19);
+    code.emit(0x48); // mov rax, rcx
+    code.emit(0x89);
+    code.emit(0xc8);
+    code.word(0x01c08348); // add rax, 1
+    code.emit(0x48); // add rax, rcx
+    code.emit(0x01);
+    code.emit(0xc8);
+    code.word(0x03c08348); // add rax, 3
+    code.word(0x04e88348); // sub rax, 4
+    code.emit(0xc3); // ret
+    let id = match m.define("double_input", code.finish()) {
+        Ok(value) => value,
+        Err(_) => {
+            raise "cannot define inline leaf";
+        },
+    };
+
+    // Rows name the innermost executing statement. Each site carries
+    // the caller's source position and its final function-relative PCs.
+    let path = "examples/windows_inline.coil";
+    let rows: Vec<Line> = [
+        new Line(id, 0, path, 2, 6),
+        new Line(id, 3, path, 5, 6),
+        new Line(id, 7, path, 8, 6),
+        new Line(id, 10, path, 9, 10),
+        new Line(id, 14, path, 7, 10),
+        new Line(id, 18, path, 4, 10),
+    ];
+    let info = DebugInfo::new(rows);
+    info.sites = [
+        new InlineSite(id, 3, 18, "combine", path, 3, 19),
+        new InlineSite(id, 7, 14, "accumulate", path, 6, 20),
+    ];
+    // Both helpers retain their second argument in RCX. The argument
+    // groups use site indices, even though both sites share a function.
+    let rcx = Location::Register(2);
+    info.inline_parameters = [
+        new Parameters(0, [new Variable("original", Scalar::I64, rcx)]),
+        new Parameters(1, [new Variable("term", Scalar::I64, rcx)]),
+    ];
+    let part = new Variable("part", Scalar::I64, Location::Register(0));
+    info.scopes = [new Scope(id, 10, 14, [part])];
+    return m.finish_debug_info(info);
+}
+
+fn main() {
+    if write_all(stdout(), object()?).is_err() {
+        raise "cannot write inline object";
+    }
+}

@@ -1,4 +1,7 @@
 use armature::dwarf::encode_jit_inline;
+use armature::coff::Module as Coff;
+use armature::codeview::Signature;
+use armature::dwarf::DebugInfo;
 use armature::dwarf::Scalar;
 use armature::dwarf::Location;
 use armature::inline_debug::Stop;
@@ -250,7 +253,23 @@ test("inline mappings reject malformed positions, invalid graphs and unsafe subs
     stack.exit = Exit::Return(0);
     let local = mapped(new Graph([stack], Width::F64), [a, a])?;
     assert!(expand(caller, "leaf", local).is_err());
-    assert!(compile(TargetSpec::parse("x86_64-windows")?, caller).is_err());
+}
+
+test("Windows repeated inline expansions retain frame records and CodeView source ancestry") {
+    let root = mapped(function("wrapper", true), positions("root.coil", true))?;
+    let middle = mapped(function("leaf", false), positions("wrapper.coil", false))?;
+    let inner = mapped(function("probe", false), positions("leaf.coil", false))?;
+    let input = expand(root, "wrapper", expand(middle, "leaf", inner)?)?;
+    let out = compile(TargetSpec::parse("x86_64-windows")?, input)?;
+    let module = Coff::x86_64();
+    let id = module.define_frame_artifact("root", out.artifact)?;
+    let info = DebugInfo::new(out.rows(id));
+    info.sites = out.sites(id);
+    info.scopes = out.scopes(id);
+    assert!(info.sites.len() == 4);
+    let signatures: Vec<Signature> = [new Signature(id, [Scalar::F64], Some(Scalar::F64), false)];
+    let object = module.finish_typed_debug_info(info, signatures)?;
+    assert!(object[2] == 5); // .text, .xdata, .pdata and both CodeView sections
 }
 
 test("long branch replay replaces rather than appends the inline block offsets") {

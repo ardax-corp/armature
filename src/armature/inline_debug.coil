@@ -51,7 +51,6 @@ use armature::inspect::StackSlot;
 use armature::inspect::find_slot;
 use armature::inspect::describe_slots;
 use armature::targets::TargetSpec;
-use armature::targets::ObjectFormat;
 use armature::ir::Error;
 use armature::ir::Width;
 use text::Searchable;
@@ -524,9 +523,6 @@ impl Output {
 /// Resolve source positions after branch relaxation. A folded node has
 /// no address of its own and yields to the next emitting node.
 fn compile(TargetSpec spec, Mapped input) -> Result<Output, string> {
-    if spec.format() == ObjectFormat::Coff {
-        raise "inline debugging requires a DWARF target";
-    }
     return compile_with_kernels(graph_profile(spec, input.graph)?, input, kernels(spec));
 }
 
@@ -535,7 +531,7 @@ fn compile_with_kernels(Profile target, Mapped input, Kernels policy) -> Result<
     return compile_ranges(target, input, checked_types(input.graph)?, None, policy);
 }
 
-/// Supply the scalar profile for a custom DWARF target. It must support
+/// Supply the scalar profile for a custom target. It must support
 /// any calls still present after expansion, including indirect calls.
 fn compile_with(Profile target, Mapped input) -> Result<Output, string> {
     return compile_body(target, input, checked_types(input.graph)?, None);

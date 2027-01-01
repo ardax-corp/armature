@@ -1,0 +1,190 @@
+// CodeView line tables name the outermost caller. Each inline site
+// carries its own line program, including the call positions of children.
+use armature::Code;
+use armature::codeview_types::Types;
+use armature::codeview_annotations::emit_site_from;
+use armature::codeview_locals::emit_value;
+use armature::dwarf::Line;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Parameters;
+use armature::dwarf::check_row;
+use armature::dwarf::validate_values;
+use armature::object::Definition;
+use collections::map::HashMap;
+use string::to_bytes;
+use text::Searchable;
+
+class Files {
+    pub offsets: HashMap<string, int>,
+    pub names: Code,
+    pub checks: Code,
+}
+
+impl Files {
+    pub static fn new() -> Files {
+        let names = Code::reserve(32);
+        names.emit(0);
+        return new Files(HashMap::new(), names, Code::reserve(8));
+    }
+
+    pub fn add(Line row) -> Result<(), string> {
+        if row.line < 1 ||
+           row.line > 0xffffff ||
+           row.line == 0xfeefee ||
+           row.line == 0xf00f00 ||
+           row.column < 0 ||
+           row.column > 65535 {
+            raise "source position cannot be represented in CodeView";
+        }
+        let path = row.path;
+        if !self.offsets.contains(path) {
+            if path == "" || path.contains("\0") {
+                raise "invalid CodeView source path";
+            }
+            let _ = self.offsets.insert(path, self.checks.offset());
+            self.checks.word(self.names.offset());
+            self.checks.word(0); // No source checksum supplied.
+            for b in to_bytes(path) {
+                self.names.emit(b as int);
+            }
+            self.names.emit(0);
+        }
+        return Ok(());
+    }
+}
+
+class Origin {
+    pub index: int,
+    pub base: Line,
+}
+
+class Frames {
+    pub calls: Vec<InlineSite>,
+    pub arguments: Vec<Parameters>,
+    pub cursor: int,
+    pub group: int,
+    pub rows: Vec<Vec<Line>>,
+    pub origins: Vec<Origin>,
+}
+
+impl Frames {
+    pub static fn new(DebugInfo info) -> Frames {
+        return new Frames(info.sites, info.inline_parameters, 0, 0, [], []);
+    }
+
+    // Sweep the rows once. Equal starts open the outermost frame first.
+    // The innermost statement belongs to exactly one annotation stream.
+    pub fn project(
+        Vec<Line> input,
+        Vec<Definition> functions,
+        Files files,
+    ) -> Result<Vec<Line>, string> {
+        if self.calls.len() == 0 {
+            return Ok(input);
+        }
+        let result: Vec<Line> = Vec::new();
+        let stack: Vec<int> = Vec::new();
+        let next = 0;
+        let last = -1;
+        let previous = -1;
+        for row in input {
+            check_row(row, functions, 1, last, previous)?;
+            files.add(row)?;
+            last = row.id;
+            previous = row.offset;
+            while stack.len() > 0 {
+                let top = self.calls[stack[stack.len() - 1]];
+                if top.id == row.id && row.offset < top.end {
+                    break;
+                }
+                let _ = stack.pop();
+            }
+            while next < self.calls.len() &&
+                  self.calls[next].id == row.id &&
+                  self.calls[next].start == row.offset {
+                let site = self.calls[next];
+                if site.name == "" ||
+                   site.name.contains("\0") ||
+                   site.end <= site.start ||
+                   site.end > functions[row.id].body.len() {
+                    raise "invalid CodeView inline site";
+                }
+                let caller = new Line(row.id, row.offset, site.path, site.line, site.column);
+                files.add(caller)?;
+                if stack.len() == 0 {
+                    result.push(caller);
+                } else {
+                    let parent = stack[stack.len() - 1];
+                    if site.end > self.calls[parent].end {
+                        raise "crossing CodeView inline sites";
+                    }
+                    self.rows[parent].push(caller);
+                }
+                self.rows.push(Vec::new());
+                stack.push(next);
+                next += 1;
+            }
+            if stack.len() == 0 {
+                result.push(row);
+            } else {
+                self.rows[stack[stack.len() - 1]].push(row);
+            }
+        }
+        if next != self.calls.len() {
+            raise "CodeView inline sites require ordered source rows at their starts";
+        }
+        return Ok(result);
+    }
+
+    pub fn declare(Code out, Types types, Files files) -> Result<(), string> {
+        if self.calls.len() == 0 {
+            return Ok(());
+        }
+        let names: HashMap<string, int> = HashMap::new();
+        out.word(0xf6); // DEBUG_S_INLINEELINES
+        let size = out.offset();
+        out.word(0);
+        out.word(0); // normal inlinee source lines
+        for i in 0..self.calls.len() {
+            let name = self.calls[i].name;
+            let existing = names.get_or(name, -1);
+            if existing >= 0 {
+                self.origins.push(self.origins[existing]);
+                continue;
+            }
+            let base = self.rows[i][0];
+            let index = types.inlinee(name)?;
+            let _ = names.insert(name, i);
+            self.origins.push(new Origin(index, base));
+            out.word(index);
+            out.word(files.offsets.get_or(base.path, 0));
+            out.word(base.line);
+        }
+        out.replace_word(size, out.offset() - size - 4);
+        return Ok(());
+    }
+
+    pub fn emit(
+        Code out,
+        Vec<(int, int)> sites,
+        Files files,
+        HashMap<string, int> names,
+        int key,
+    ) -> Result<(), string> {
+        let i = self.cursor;
+        let site = self.calls[i];
+        let origin = self.origins[i];
+        emit_site_from(out, origin.index, self.rows[i], site.end, files.offsets, origin.base)?;
+        if self.group < self.arguments.len() && self.arguments[self.group].id == i {
+            let values = self.arguments[self.group].values;
+            validate_values(values, names, key)?;
+            for value in values {
+                emit_value(out, sites, site.id, value, site.start, site.end, true)?;
+            }
+            self.group += 1;
+        }
+        self.cursor += 1;
+        return Ok(());
+    }
+}

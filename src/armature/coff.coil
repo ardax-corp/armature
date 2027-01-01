@@ -7,7 +7,8 @@ use armature::dwarf::Scope;
 use armature::codeview::Symbols;
 use armature::dwarf::Parameters;
 use armature::codeview::Signature;
-use armature::codeview::encode_signatures as codeview;
+use armature::codeview::encode_info as codeview;
+use armature::dwarf::DebugInfo;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -163,7 +164,19 @@ impl Module {
         Vec<Parameters> parameters,
         Vec<Scope> scopes,
     ) -> Result<Vec<byte>, string> {
-        let debug = codeview(self.unit.functions, rows, signatures, parameters, scopes)?;
+        let info = DebugInfo::with_parameters(rows, None, parameters, scopes, Vec::new());
+        return self.finish_typed_debug_info(info, signatures);
+    }
+
+    pub fn finish_debug_info(DebugInfo info) -> Result<Vec<byte>, string> {
+        return self.finish_typed_debug_info(info, Vec::new());
+    }
+
+    pub fn finish_typed_debug_info(
+        DebugInfo info,
+        Vec<Signature> signatures,
+    ) -> Result<Vec<byte>, string> {
+        let debug = codeview(self.unit.functions, info, signatures)?;
         return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
             Ok(bytes) => Ok(bytes),
             Err(_) => {

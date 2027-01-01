@@ -585,7 +585,7 @@ caller available if you want to fall back to a normal call.
 
 ### Preserve source locations through inlining
 
-For graphs on Linux and macOS, use `armature::inline_debug`.
+For graphs on Linux, macOS and Windows x64, use `armature::inline_debug`.
 The [worked example](../examples/inline_graph.coil) expands two calls,
 including a callee with two returns. You can stop in either branch and
 see all three logical functions in GDB.
@@ -607,14 +607,16 @@ see all three logical functions in GDB.
    rebuilding the map. The compiler resolves addresses after branch layout.
    Folded nodes and empty inline bodies have no separate instruction to
    break on. A fused branch uses the exit position.
-4. Define `output.artifact` in your ELF or Mach-O module. Use the returned
+4. Define `output.artifact` in your object module. Use the returned
    function ID for `output.rows(id)`, `output.scopes(id)` and
-   `output.sites(id)`. Pass those vectors in that order to
+   `output.sites(id)`. On ELF and Mach-O, pass those vectors in that order to
    [`finish_debug_inline`](modules.md#inspect-inline-calls). For a Linux
    JIT image, pass the same tables to
    [`load_debug_inline`](jit.md#inspect-suspended-jit-callers).
+   On Windows x64, use the [COFF inline frame API](modules.md#windows-x64-inline-frames)
+   with the same rows, scopes and sites.
 
-For a custom DWARF target, use `compile_with(profile, input)?` with
+For a custom target, use `compile_with(profile, input)?` with
 an `armature::inspect_target::Profile` whose machine and scalar calling
 convention cover any remaining calls. This entry point lowers vector
 kernels to scalar operations. For a target with a packed emitter, use

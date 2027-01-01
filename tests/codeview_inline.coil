@@ -1,0 +1,202 @@
+use armature::codeview::Symbols;
+use armature::codeview::encode_info;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Subprogram;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use armature::object::Definition;
+use tests::assert;
+
+fn encode(DebugInfo info) -> Result<Symbols, string> {
+    let f = new Definition("f", [], [0x66], [0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3]);
+    let g = new Definition("g", [], [0x67], [0xc3]);
+    return encode_info([f, g], info, []);
+}
+
+fn site(int start, int end) -> InlineSite {
+    return new InlineSite(0, start, end, "middle", "f.coil", 11, 3);
+}
+
+fn nested() -> DebugInfo {
+    let info = DebugInfo::new(
+        [
+            new Line(0, 0, "f.coil", 10, 1),
+            new Line(0, 2, "middle.coil", 20, 1),
+            new Line(0, 4, "inner.coil", 30, 1),
+            new Line(0, 6, "middle.coil", 22, 1),
+            new Line(0, 7, "f.coil", 12, 1),
+        ],
+    );
+    info.sites = [site(2, 7), new InlineSite(0, 4, 6, "inner", "middle.coil", 21, 2)];
+    return info;
+}
+
+fn read(Vec<byte> data, int at, int size) -> int {
+    let result = 0;
+    for i in 0..size {
+        result |= (data[at + i] as int) << (8 * i);
+    }
+    return result;
+}
+
+test("CodeView nests parameter records and coextensive lexical blocks inside inline sites") {
+    let info = nested();
+    let x = new Variable("x", Scalar::I64, Location::Register(2));
+    info.inline_parameters = [new Parameters(0, [x]), new Parameters(1, [x])];
+    info.scopes = [new Scope(0, 4, 6, [x])];
+    let output = encode(info)?;
+    let data = output.bytes;
+    // Walk the symbol subsection using record lengths, independent of the
+    // variable-size binary annotations in each S_INLINESITE.
+    let offset = 4;
+    while offset < data.len() && read(data, offset, 4) != 0xf1 {
+        offset += 8 + ((read(data, offset + 4, 4) + 3) & -4);
+    }
+    assert!(offset < data.len());
+    let end = offset + 8 + read(data, offset + 4, 4);
+    offset += 8;
+    let tags: Vec<int> = [
+        0x1110, // S_GPROC32
+        0x114d,
+        0x113e,
+        0x1141, // middle, parameter and range
+        0x114d,
+        0x113e,
+        0x1141, // inner, parameter and range
+        0x1103,
+        0x1106,
+        6, // block and shadowing register variable
+        0x114e,
+        0x114e,
+        6,
+    ];
+    for tag in tags {
+        assert!(offset < end && read(data, offset + 2, 2) == tag);
+        offset += 2 + read(data, offset, 2);
+    }
+    assert!(offset == end);
+    // Each parameter covers only its own inline interval.
+    for (i, lo, length) in [(1, 2, 5), (2, 4, 2)] {
+        let (at, id) = output.sites[i];
+        assert!(id == 0 && read(data, at, 4) == lo && read(data, at + 6, 2) == length);
+    }
+}
+
+test("CodeView requires mapped inline starts and a joint lexical and inline tree") {
+    let info = nested();
+    let x = new Variable("x", Scalar::I64, Location::Register(0));
+    for (lo, hi) in [(0, 3), (3, 5), (5, 7), (6, 8)] {
+        info.scopes = [new Scope(0, lo, hi, [x])];
+        assert!(encode(info).is_err());
+    }
+    info.scopes = [];
+    let invalid: Vec<Vec<InlineSite>> = [
+        [site(-1, 4)],
+        [site(2, 2)],
+        [site(4, 2)],
+        [site(2, 9)],
+        [site(1, 6)], // No executing row at offset 1.
+        [site(2, 7), site(3, 6)],
+        [site(2, 5), site(4, 7)],
+        [site(4, 6), site(2, 4)],
+        [site(2, 4), site(2, 6)],
+        [new InlineSite(1, 0, 1, "g", "f", 1, 1)], // No row for function g.
+    ];
+    for sites in invalid {
+        info.sites = sites;
+        assert!(encode(info).is_err());
+    }
+    // A nested chain can have identical bounds and end at the function boundary.
+    info.sites = [site(2, 8), site(2, 8)];
+    assert!(encode(info).is_ok());
+}
+
+test("CodeView validates both caller coordinates and hidden executing rows") {
+    let info = nested();
+    for bad in ["", "bad\0name"] {
+        info.sites[1] = new InlineSite(0, 4, 6, bad, "a", 1, 1);
+        assert!(encode(info).is_err());
+        info.sites[1] = new InlineSite(0, 4, 6, "inner", bad, 1, 1);
+        assert!(encode(info).is_err());
+        let other = nested();
+        other.rows[2] = new Line(0, 4, bad, 1, 1);
+        assert!(encode(other).is_err());
+    }
+    for (line, col) in [
+        (0, 1),
+        (0xffffff + 1, 0),
+        (0xfeefee, 1),
+        (0xf00f00, 1),
+        (1, -1),
+        (1, 65536),
+    ] {
+        info.sites[1] = new InlineSite(0, 4, 6, "inner", "a", line, col);
+        assert!(encode(info).is_err());
+        let other = nested();
+        other.rows[2] = new Line(0, 4, "inner.coil", line, col);
+        assert!(encode(other).is_err());
+    }
+}
+
+test("CodeView inline arguments use ordered site indices and stay within the selected site") {
+    let info = nested();
+    let x = new Variable("x", Scalar::I64, Location::Register(1));
+    let escaped = new Variable(
+        "x",
+        Scalar::I64,
+        Location::Ranges([new LocationRange(2, 6, Location::Register(1))]),
+    );
+    let first = new Parameters(0, [x]);
+    let last = new Parameters(1, [x]);
+    let invalid: Vec<Vec<Parameters>> = [
+        [new Parameters(-1, [x])],
+        [new Parameters(2, [x])],
+        [new Parameters(0, [])],
+        [new Parameters(1, [x, x])],
+        [new Parameters(1, [escaped])],
+        [last, first],
+        [last, last],
+    ];
+    for group in invalid {
+        info.inline_parameters = group;
+        assert!(encode(info).is_err());
+    }
+    info.inline_parameters = [last];
+    assert!(encode(info).is_ok());
+    info.sites = [];
+    assert!(encode(info).is_err());
+}
+
+test("CodeView rejects unhandled DWARF descriptor fields") {
+    let info = nested();
+    info.metadata = Some(new CompilationUnit("f.coil", ".", "compiler", 12));
+    assert!(encode(info).is_err());
+    info.metadata = None;
+    info.types = [Type::Pointer(Scalar::I32)];
+    assert!(encode(info).is_err());
+    info.types = [];
+    info.subprograms = [new Subprogram(0, "original", true)];
+    assert!(encode(info).is_err());
+}
+
+test("site indices span procedures even when multiple calls share the same callee") {
+    let info = nested();
+    info.rows.push(new Line(1, 0, "middle.coil", 23, 1));
+    info.sites.push(new InlineSite(1, 0, 1, "middle", "g.coil", 31, 2));
+    let arg = new Variable("y", Scalar::I64, Location::Register(1));
+    info.inline_parameters = [new Parameters(2, [arg])];
+    let output = encode(info)?;
+    // The only argument belongs to the second physical procedure.
+    // Each procedure also relocates its code start and line table.
+    assert!(output.sites.len() == 5);
+    let (at, id) = output.sites[3];
+    assert!(id == 1 && read(output.bytes, at, 4) == 0 && read(output.bytes, at + 6, 2) == 1);
+}

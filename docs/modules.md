@@ -1187,12 +1187,12 @@ caller. The same metadata works for [Linux JIT images](jit.md#inspect-suspended-
    wider enclosing scope. Pass an empty scope vector if no locals are
    available.
 
-Sites without argument metadata share one abstract function per callee
+In DWARF, sites without argument metadata share one abstract function per callee
 name. Qualify names when distinct callees would otherwise collide.
 Sites with [arguments](#show-arguments-in-inline-frames) get individual
 declarations. The client supplies the
 inline history explicitly. These records leave machine code and unwind
-tables unchanged. Windows CodeView inline records remain unsupported.
+tables unchanged. For COFF, see [Windows x64 inline frames](#windows-x64-inline-frames).
 
 Run `scripts/check-debug-inline.sh` on Linux x86-64 or add `--cross`
 to check the other object targets. Use GDB or `llvm-addr2line -fi`
@@ -2002,7 +2002,7 @@ Parameters and range entries accept registers and register-relative
 memory. Integer and Boolean constants are supported as single-location
 lexical locals. Add a [function signature](#windows-x64-function-signatures)
 to describe the return type and arguments whose locations are unknown.
-Inline scopes remain unsupported.
+For expanded calls, use [inline frames](#windows-x64-inline-frames).
 Run `scripts/check-windows-locals.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil` to check both the object and linked PDB.
 
@@ -2039,13 +2039,59 @@ writer keeps their existing untyped procedure records.
   debug metadata. The API leaves machine code and calling conventions
   unchanged.
 
-The writer emits a `.debug$T` section only when signatures are present.
+The writer emits `.debug$T` for signatures and inline function IDs.
 Functions with the same argument types share a list. Matching results
 also share the procedure type. To inspect the linked records, run
 `llvm-pdbutil dump --types --symbols app.pdb` and follow the procedure's
 type index to `LF_PROCEDURE` and its parameter list to `LF_ARGLIST`.
 Low-level callers constructing `codeview::Symbols` directly must supply
 a final `types` byte vector. Use `[]` for an untyped object.
+
+### Windows x64 inline frames
+
+Use `finish_debug_info(info)?` to retain logical calls in a linked PDB.
+The [nested example](../examples/windows_inline.coil) emits one machine
+function, `double_input`. At byte 7 a debugger can show `accumulate`
+at line 8, called by `combine` at line 6 and `double_input` at line 3.
+
+For [source-aware graph expansion](blocks.md#preserve-source-locations-through-inlining),
+compile with `TargetSpec::parse("x86_64-windows")?`. Given the resulting
+`output` and a COFF module `m`, register the generated Win64 frame
+and attach the source tables.
+
+```coil
+let id = m.define_frame_artifact("root", output.artifact)?;
+let info = DebugInfo::new(output.rows(id));
+info.sites = output.sites(id);
+info.scopes = output.scopes(id);
+let object = m.finish_debug_info(info)?;
+```
+
+Import `DebugInfo` from `armature::dwarf`. For hand-written leaves
+without the Win64 frame prologue use `m.define` or `m.define_artifact`.
+Use `m.finish_typed_debug_info(info, signatures)?` to include
+[physical function signatures](#windows-x64-function-signatures).
+
+- Follow the [inline range ordering rules](#inspect-inline-calls).
+  Each site needs a source row at its first byte. Rows describe the
+  innermost executing statement. The site supplies the caller's file,
+  line and column. Add a row where the caller resumes to identify its
+  next statement. CodeView position limits apply at every depth.
+- Repeated calls with the same name share an inline function ID.
+  Qualify names to distinguish unrelated callees. The writer records
+  each occurrence's file, line and byte offsets separately.
+- Put physical arguments in `info.parameters` and use zero-based site
+  indices for `info.inline_parameters`. Both accept [register and memory
+  ranges](#windows-x64-arguments-and-moving-locals). A lexical block
+  matching an inline interval belongs to its innermost call.
+- Leave `info.metadata`, `info.subprograms` and `info.types` at their
+  defaults. The COFF writer rejects these DWARF-specific fields.
+  Each inline annotation record must fit in 61,440 bytes.
+
+Run `scripts/check-windows-inline.sh` with LLVM and LLD. The script
+checks the COFF records and links a PDB. With `llvm-pdbutil` and
+`llvm-symbolizer` installed it also checks the frame nesting and
+resolves all six example instructions back to their source lines.
 
 ### Windows x64 stack walking
 

@@ -1,0 +1,119 @@
+// CodeView binary annotations use big-endian payloads with a prefix
+// indicating one, two or four bytes. This is distinct from DWARF LEB128.
+use armature::Code;
+use armature::dwarf::Line;
+use collections::map::HashMap;
+
+fn compressed(Code out, int value) -> Result<(), string> {
+    if value < 0 || value > 0x1fffffff {
+        raise "CodeView annotation operand out of range";
+    }
+    if value < 0x80 {
+        out.emit(value);
+    } else if value < 0x4000 {
+        out.emit(0x80 | (value >> 8));
+        out.emit(value);
+    } else {
+        out.emit(0xc0 | (value >> 24));
+        out.emit(value >> 16);
+        out.emit(value >> 8);
+        out.emit(value);
+    }
+    return Ok(());
+}
+
+// Put the sign in the low bit, with the magnitude in the remaining bits.
+// A code offset commits the current source position and starts its range.
+fn advance(Code out, int distance, int delta) -> Result<(), string> {
+    let signed = if delta < 0 {
+        ((-delta) << 1) | 1
+    } else {
+        delta << 1
+    };
+    // An explicit zero line delta is significant. Without it LLVM's PDB
+    // reader can apply the next row's line change to the initial range.
+    if signed < 0x400 && distance < 16 {
+        // The low nibble holds the PC delta. Use the combined form only
+        // when the packed operand fits in one or two bytes.
+        out.emit(11); // ChangeCodeOffsetAndLineOffset
+        compressed(out, (signed << 4) | distance)?;
+    } else {
+        out.emit(6); // ChangeLineOffset
+        compressed(out, signed)?;
+        out.emit(3); // ChangeCodeOffset
+        compressed(out, distance)?;
+    }
+    return Ok(());
+}
+
+fn emit_site(
+    Code out,
+    int inlinee,
+    Vec<Line> rows,
+    int end,
+    HashMap<string, int> files,
+) -> Result<(), string> {
+    if rows.len() == 0 {
+        raise "empty CodeView inline site";
+    }
+    return emit_site_from(out, inlinee, rows, end, files, rows[0]);
+}
+
+// The inlinee line table establishes the initial file and line. Each
+// instance starts its code offset at the physical procedure's address,
+// even for a nested site. The caller writes S_INLINESITE_END after children.
+fn emit_site_from(
+    Code out,
+    int inlinee,
+    Vec<Line> rows,
+    int end,
+    HashMap<string, int> files,
+    Line base,
+) -> Result<(), string> {
+    if rows.len() == 0 {
+        raise "empty CodeView inline site";
+    }
+    let start = out.offset();
+    out.word(0); // record length and kind
+    out.word(0); // parent and end are assigned by the linker
+    out.word(0);
+    out.word(inlinee);
+    let path = base.path;
+    let line = base.line;
+    let column = 0;
+    let pc = 0;
+    let first = true;
+    for row in rows {
+        if row.offset < pc || (!first && row.offset == pc) || row.offset >= end {
+            raise "invalid CodeView inline row offset";
+        }
+        if row.path != path {
+            out.emit(5); // ChangeFile, relative to DEBUG_S_FILECHKSMS
+            compressed(out, files.get_or(row.path, -1))?;
+            path = row.path;
+        }
+        if row.column != column {
+            out.emit(9); // ChangeColumnStart
+            compressed(out, row.column)?;
+            column = row.column;
+        }
+        advance(out, row.offset - pc, row.line - line)?;
+        pc = row.offset;
+        line = row.line;
+        first = false;
+        if out.offset() - start > 0xff00 - 2 {
+            raise "CodeView inline site too large";
+        }
+    }
+    out.emit(4); // ChangeCodeLength closes the last range.
+    compressed(out, end - pc)?;
+    while ((out.offset() - start) & 3) != 0 {
+        out.emit(0);
+    }
+    let size = out.offset() - start;
+    if size > 0xff00 {
+        raise "CodeView inline site too large";
+    }
+    out.replace_word(start, 0x114d0000 | (size - 2)); // S_INLINESITE
+    return Ok(());
+}

@@ -5,7 +5,7 @@ use armature::codeview_locals::half;
 use armature::dwarf::Scalar;
 use armature::dwarf::Parameters;
 use collections::map::HashMap;
-use string::from_bytes;
+use string::{from_bytes, to_bytes};
 
 /// Complete source signature. None means void. Only named parameters
 /// belong in args, including those with no known machine location.
@@ -22,15 +22,43 @@ class Types {
     data: Code,
     lists: HashMap<string, int>,
     procedures: HashMap<int, int>,
+    inlinees: int,
 }
 
 impl Types {
     pub static fn new() -> Types {
-        return new Types(Code::reserve(0), HashMap::new(), HashMap::new());
+        return new Types(Code::reserve(0), HashMap::new(), HashMap::new(), 0);
     }
 
     fn next_index() -> int {
-        return 0x1000 + self.lists.len() + self.procedures.len();
+        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees;
+    }
+
+    pub fn inlinee(string name) -> Result<int, string> {
+        let bytes = to_bytes(name);
+        let length = (12 + bytes.len() + 1 + 3) & -4;
+        if length > 0xff00 {
+            raise "CodeView inline function name too long";
+        }
+        if self.data.offset() == 0 {
+            self.data.word(4);
+        }
+        let index = self.next_index();
+        self.inlinees += 1;
+        half(self.data, length - 2);
+        half(self.data, 0x1601); // LF_FUNC_ID
+        self.data.word(0); // no parent scope
+        self.data.word(0); // no declared inline function type
+        for b in bytes {
+            self.data.emit(b as int);
+        }
+        self.data.emit(0);
+        let pad = length - 13 - bytes.len();
+        while pad > 0 {
+            self.data.emit(0xf0 + pad);
+            pad -= 1;
+        }
+        return Ok(index);
     }
 
     pub fn add(Signature signature, Option<Parameters> known) -> Result<int, string> {

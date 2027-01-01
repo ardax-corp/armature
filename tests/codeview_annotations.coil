@@ -1,0 +1,83 @@
+use armature::Code;
+use armature::codeview_annotations::compressed;
+use armature::codeview_annotations::emit_site;
+use armature::codeview_annotations::emit_site_from;
+use armature::dwarf::Line;
+use collections::map::HashMap;
+use tests::assert;
+
+fn files() -> HashMap<string, int> {
+    let table: HashMap<string, int> = HashMap::new();
+    let _ = table.insert("first", 0);
+    let _ = table.insert("second", 0x108);
+    return table;
+}
+
+test("CodeView annotation integers change width at the format boundaries") {
+    let out = Code::reserve(32);
+    for value in [0, 0x7f, 0x80, 0x3fff, 0x4000, 0x1fffffff] {
+        compressed(out, value)?;
+    }
+    let expected: Vec<byte> = [0, 0x7f, 0x80, 0x80, 0xbf, 0xff, 0xc0, 0, 0x40, 0, 0xdf, 0xff, 0xff, 0xff];
+    assert!(compressed(out, -1).is_err());
+    assert!(compressed(out, 0x20000000).is_err());
+    assert!(out.finish() == expected);
+}
+
+test("CodeView inline site leaves parent and end for the linker and pads its record") {
+    let rows: Vec<Line> = [
+        new Line(1, 16, "first", 27, 5),
+        new Line(1, 19, "first", 26, 5),
+        new Line(1, 24, "second", 29, 0),
+    ];
+    let out = Code::reserve(64);
+    out.word(0x04030201);
+    emit_site(out, 0x1002, rows, 27, files())?;
+    let expected: Vec<byte> = [
+        1, 2, 3, 4, 34, 0, 0x4d, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0x10, 0, 0, 9, 5, 6, 0, 3, 16, 11, 0x33,
+        5, 0x81, 8, 9, 0, 11, 0x65, 4, 3, 0, 0, 0,
+    ];
+    assert!(out.finish() == expected);
+}
+
+test("CodeView repeated inline sites start at the same source origin with independent PCs") {
+    let base = new Line(0, 91, "first", 3, 4);
+    let rows: Vec<Line> = [new Line(1, 0, "second", 60000, 0), new Line(1, 3, "first", 32, 0)];
+    let out = Code::reserve(64);
+    emit_site_from(out, 0x1012, rows, 131, files(), base)?;
+    // Match the CodeView line changes +59997, -59968. Zero file
+    // and PC offsets are real operands, not stream terminators.
+    let expected: Vec<byte> = [
+        38, 0, 0x4d, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0x12, 0x10, 0, 0, 5, 0x81, 8, 6, 0xc0, 1, 0xd4, 0xba, 3, 0,
+        5, 0, 6, 0xc0, 1, 0xd4, 0x81, 3, 3, 4, 0x80, 0x80, 0, 0,
+    ];
+    assert!(out.finish() == expected);
+}
+
+test("CodeView inline sites reject malformed intervals and missing checksum offsets") {
+    let a = new Line(0, 1, "first", 1, 0);
+    let b = new Line(0, 2, "first", 2, 0);
+    let c = new Line(0, 2, "missing", 1, 0);
+    let huge = new Line(0, 0x20000000, "first", 1, 0);
+    let invalid: Vec<Vec<Line>> = [[], [a, a], [b, a], [a, c], [huge]];
+    for rows in invalid {
+        assert!(emit_site(Code::reserve(0), 0x1002, rows, 0x20000001, files()).is_err());
+    }
+    assert!(emit_site(Code::reserve(0), 0x1002, [a], 1, files()).is_err());
+    assert!(emit_site(Code::reserve(0), 0x1002, [a], 0x20000001, files()).is_err());
+}
+
+test("CodeView inline annotations enforce the record limit including padding") {
+    let rows: Vec<Line> = Vec::new();
+    // Two bytes per row, plus 16 header bytes and two bytes for length.
+    let count = (0xff00 - 18) / 2;
+    for i in 0..count {
+        rows.push(new Line(0, i, "first", i + 1, 0));
+    }
+    let out = Code::reserve(0);
+    emit_site(out, 0x1002, rows, count, files())?;
+    assert!(out.offset() == 0xff00);
+    assert!(emit_site(Code::reserve(0), 0x1002, rows, count + 127, files()).is_err());
+    rows.push(new Line(0, count, "first", count + 1, 0));
+    assert!(emit_site(Code::reserve(0), 0x1002, rows, count + 1, files()).is_err());
+}

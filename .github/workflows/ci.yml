@@ -84,6 +84,7 @@ jobs:
           scripts/check-inspect-statements.sh --cross
           scripts/check-inspect-calls.sh --cross
           scripts/check-windows-locals.sh
+          scripts/check-windows-inline.sh
       - name: Verify JIT symbols, suspended locals and stack walks
         run: |
           scripts/check-jit-debug.sh
