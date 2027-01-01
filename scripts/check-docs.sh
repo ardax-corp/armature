@@ -12,6 +12,4 @@ for doc in README.md docs/*.md; do
         path { print > path }
     ' "$doc"
 done
-for file in "$dir"/*.coil; do
-    coil --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" "$file"
-done
+printf "coil --root src --root '${COIL_STDLIB:-../coil-stdlib/src}' %s\n" "$dir"/*.coil | scripts/run-checks.py
