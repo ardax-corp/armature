@@ -14,7 +14,7 @@ if [[ -z ${ARMATURE_DRIVER_ARCHIVE:-} ]]; then
     "${COIL:-coil}" compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
         --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$archive"
 fi
-names=(armature::ir::buffer_result armature::ir::floating armature::ir::is_shift
+names=(armature::ir::is_vector armature::ir::floating armature::ir::is_shift
        armature::ir::is_comparison armature::ir::lanes armature::x64::fits armature::dwarf::lane_index
        armature::simplify::compare)
 targets=(x86_64)
