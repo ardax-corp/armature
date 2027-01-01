@@ -61,18 +61,29 @@ fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
     if name.is_empty() || name != &mir.name || name.contains(',') || name.chars().any(char::is_control)
         || name.contains('$')
         || mir.emit_refusal.is_some() || mir.opaque_words || !mir.region_allocs.is_empty()
-        || mir.ret_hi_ty.is_some() || !mir.ret_more_tys.is_empty()
-        || mir.ret_ty.is_none_or(|ty| mir.ret_layout != ty.layout())
+        || !mir.ret_more_tys.is_empty()
     {
-        return Err(format!("expected a borrowed scalar entry, got {name:?}"));
+        return Err(format!("expected a borrowed entry, got {name:?}"));
     }
-    let result = match mir.ret_ty {
-        Some(MirTy::I64) => "i64",
-        Some(MirTy::F64) => "f64",
-        Some(MirTy::Bool) => "bool",
-        _ => return Err(format!("expected a scalar result in {name:?}")),
+    let field = |ty| match ty {
+        Some(MirTy::I64) => Ok("i64"),
+        Some(MirTy::F64) => Ok("f64"),
+        Some(MirTy::Bool) => Ok("bool"),
+        _ => Err(format!("expected scalar result fields in {name:?}")),
     };
-    let mut descriptor = format!("{label},{name},{result}");
+    let first = field(mir.ret_ty)?;
+    let mut descriptor = format!("{label},{name},{first}");
+    if let Some(high) = mir.ret_hi_ty {
+        // Format 35 has three layouts. The compiler exposes the two
+        // single-word layouts via MirTy, but keeps TwoSlot private.
+        if mir.ret_layout == MirTy::I64.layout() || mir.ret_layout == MirTy::NicheOpt.layout() {
+            return Err(format!("expected a two-slot result in {name:?}"));
+        }
+        descriptor.push('+');
+        descriptor.push_str(field(Some(high))?);
+    } else if mir.ret_layout != MirTy::I64.layout() {
+        return Err(format!("expected a one-word result in {name:?}"));
+    }
     for param in &mir.params {
         descriptor.push_str(match mir.types.get(param.index()) {
             Some(MirTy::I64) => ",i64",

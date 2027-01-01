@@ -4900,10 +4900,10 @@ own panic site table. In the [test host](../tests/borrowed.c),
 `product_bail` records the call in `pick` without replacing the reason.
 Keep the borrowed objects alive through the entire call.
 
-Imports support ordinary entries with a single `int`, `float` or `bool`
-result and any mix of those scalars and borrowed heap parameters.
-Generated names containing `$`, owning parameters, niche types and
-multiple results are excluded. The importer distinguishes a heap
+Imports support ordinary entries returning one or two scalars
+(`int`, `float` or `bool`) with any mix of those scalars and borrowed
+heap parameters. Generated names containing `$`, owning parameters
+and niche types are excluded. The importer distinguishes a heap
 reference from an integer, but a reference carries no class identity.
 The host must link the actual provider for the declared function.
 
@@ -4916,6 +4916,44 @@ The corresponding low-level emitter argument is
 the entry label from this archive. Omit the implicit runtime context.
 The importer checks each declaration against the calls and rejects
 duplicate and unused imports.
+
+#### Return two scalars across objects
+
+The same `--import-borrowed` flag works for pairs. List each provider
+once per importing object. The two objects below call each other.
+Use the [product archive](#read-fields-from-borrowed-objects) from
+the previous example.
+
+```bash
+scripts/archive-object.sh target/products.ccoil --closure point_words,both_scaled,active_words \
+    x86_64 target/fields.o --coil-unwind provider_bail --import-borrowed flipped_words \
+    --debug-lines --unwind-tables
+scripts/archive-object.sh target/products.ccoil --closure flipped_words,point_sum,active_or \
+    x86_64 target/readers.o --coil-unwind product_bail --import-borrowed point_words \
+    --import-borrowed both_scaled --import-borrowed active_words --debug-lines --unwind-tables
+```
+
+Link both objects into the same program. A call to `point_sum`
+crosses the object boundary three times. On success, `point_words`
+returns `(int, float)`, `flipped_words` reverses the fields and
+`both_scaled` converts the integer to return two floats. On failure,
+each caller checks the context before using either field. Run
+`scripts/check-borrowed.sh --cross` to exercise this chain, verify
+all four panic frames and test Boolean fields on the three Linux targets.
+
+For in-process compilation, `import_runtime_group` takes the same
+arguments as `import_runtime_entries` with a final vector of
+`BorrowedEntry` declarations in place of the scalar bindings.
+Supply one or two widths in MIR result order. For example,
+`new BorrowedEntry(label, "active_words", [Width::I64, Width::Bool], [BorrowedParam::Reference])`
+corresponds to `--import-borrowed LABEL,active_words,i64+bool,ref`
+in the low-level emitter. Keep the Boolean width even though it
+occupies a full word in the pair.
+
+A declaration alone cannot prove that a returned word is safe to
+release. Keep [numeric option calls](#read-a-two-word-vector-element)
+that release a tag or transfer a retained pair in the same group as
+their producers. The importer rejects such transfers across objects.
 
 ### Append scalar values to vectors
 

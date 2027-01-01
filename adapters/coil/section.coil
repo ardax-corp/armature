@@ -8977,6 +8977,14 @@ class BorrowedBinding {
     pub params: Vec<BorrowedParam>,
 }
 
+/// Result fields in MIR order, before packing into the target ABI.
+class BorrowedEntry {
+    pub label: int,
+    pub symbol: string,
+    pub results: Vec<Width>,
+    pub params: Vec<BorrowedParam>,
+}
+
 fn import_tag(Width w) -> Result<byte, string> {
     return match w {
         Width::I64 => Ok(0 as byte),
@@ -9465,8 +9473,9 @@ fn decode_group(
             raise "MIR capture dispatcher aliases import";
         }
         if two_fields(item.signature.result) || i >= options.bindings.len() {
-            // A plain pair binding declares two numeric fields.
-            if i < options.bindings.len() {
+            // Runtime shapes check both original field types, including
+            // Boolean fields that share their native carrier with I64.
+            if shapes.len() == 0 && i < options.bindings.len() {
                 reader.pair_contract(item.label, Width::I64, Width::I64)?;
             }
             for w in item.signature.params {
@@ -9933,6 +9942,35 @@ fn import_runtime_entries(
     Vec<RegionBinding> regions,
     Vec<BorrowedBinding> borrowed,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let entries: Vec<BorrowedEntry> = Vec::with_capacity(borrowed.len());
+    for item in borrowed {
+        entries.push(new BorrowedEntry(item.label, item.symbol, [item.result], item.params));
+    }
+    return import_runtime_group(
+        section,
+        names,
+        symbol,
+        queue,
+        slots,
+        plan,
+        calls,
+        regions,
+        entries,
+    );
+}
+
+/// Import runtime calls with one or two scalar results per borrowed entry.
+fn import_runtime_group(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Option<CallOrigins> calls,
+    Vec<RegionBinding> regions,
+    Vec<BorrowedEntry> borrowed,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     if plan.sources.len() != 0 {
         raise "invalid MIR pair plan";
     }
@@ -9970,7 +10008,16 @@ fn import_runtime_entries(
             raise "invalid or duplicate MIR borrowed import";
         }
         let params: Vec<Width> = [Width::I64];
-        let shape: Vec<byte> = [import_tag(item.result)?, 255 as byte];
+        let fields = item.results;
+        if fields.len() < 1 || fields.len() > 2 {
+            raise "expected one or two borrowed MIR results";
+        }
+        let result = fields[0];
+        let shape: Vec<byte> = [import_tag(result)?, 255 as byte];
+        if fields.len() == 2 {
+            shape[1] = import_tag(fields[1])?;
+            result = pair_result(pair_field(result), pair_field(fields[1]))?;
+        }
         for param in item.params {
             match param {
                 BorrowedParam::Reference => {
@@ -9984,7 +10031,7 @@ fn import_runtime_entries(
             }
         }
         shapes.push(shape);
-        bindings.push(new Binding(item.label, name, new Prototype(params, item.result)));
+        bindings.push(new Binding(item.label, name, new Prototype(params, result)));
     }
     if regions.len() > 0 {
         if queue == "" {
