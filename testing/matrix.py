@@ -454,12 +454,13 @@ def compile_cases(target, cases, directory):
     path = Path(directory) / f"{arch}.txt"
     path.write_text("\n".join(map(encode, cases)) + "\n")
     try:
-        run = subprocess.run(["target/test-matrix", target, path], capture_output=True, timeout=300)
+        run = subprocess.run(["target/test-matrix", target, path], capture_output=True, timeout=60 + len(cases))
+        failure = run.returncode and "compiler failed: " + run.stderr.decode(errors="replace")[-600:]
     except subprocess.TimeoutExpired:
-        return {}, {"c0_0": "compiler timeout"}
-    if run.returncode:
+        failure = "compiler timeout"
+    if failure:
         if len(cases) == 1:
-            return {}, {"c0_0": "compiler failed: " + run.stderr.decode(errors="replace")[-600:]}
+            return {}, {f"c0_{kind}": failure for kind in range(len(VARIANTS))}
         symbols, errors = {}, {}
         # Separate the failing case from the rest of the batch.
         half = len(cases) // 2

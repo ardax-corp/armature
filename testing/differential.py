@@ -598,14 +598,18 @@ def main():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--count", type=int, default=48)
     parser.add_argument("--replay", type=Path, help="reduced case, use with its original --seed")
+    parser.add_argument("--arch", choices=TARGETS, action="append", help="check only this target")
+    parser.add_argument("--random-only", action="store_true", help="skip probes and fixed cases")
+    parser.add_argument("--keep-going", action="store_true", help="list every failing seed")
     opts = parser.parse_args()
     if opts.replay:
         opts.count = 1
     if opts.count < 1:
         parser.error("count must be positive")
+    targets, failed = opts.arch or TARGETS, 0
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "case.txt"
-        for arch in TARGETS:
+        for arch in () if opts.random_only else targets:
             probe(arch, path)
             constant_chain(arch, path)
             folded_arithmetic(arch, path)
@@ -626,17 +630,22 @@ def main():
         for seed in range(opts.seed, opts.seed + opts.count):
             blocks = decode(opts.replay.read_text()) if opts.replay else generate(seed)
             args = inputs(seed)
-            for arch in TARGETS:
+            for arch in targets:
                 failure = check(arch, blocks, args, path)
                 if failure:
+                    failed += 1
                     label, reason = failure
                     print(f"{arch} seed {seed} {label}: {reason}", flush=True)
+                    if opts.keep_going:
+                        continue
                     reduced = blocks if label == "timeout" else shrink(arch, blocks, args, path, label)
                     out = Path(f"target/reduced-{arch}-{seed}.txt")
                     out.write_text(encode(reduced))
                     raise SystemExit(f"Replay with scripts/differential.sh --seed {seed} --replay {out}")
-    print(f"Seeds {opts.seed}..{opts.seed + opts.count - 1} passed on all targets."
-          " All broken swaps detected.")
+    if failed:
+        raise SystemExit(f"{failed} failures")
+    print(f"Seeds {opts.seed}..{opts.seed + opts.count - 1} passed on {', '.join(targets)}."
+          + ("" if opts.random_only else " All broken swaps detected."))
 
 
 if __name__ == "__main__":
