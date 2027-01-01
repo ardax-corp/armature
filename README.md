@@ -306,7 +306,9 @@ or predict overall application performance.
 
 On Linux, run `scripts/bench-costs.sh` to see what each graph pass costs
 to run and what it saves in code size, stack traffic and run time. See the
-[workloads, baseline and limits](docs/costs.md).
+[workloads, baseline and limits](docs/costs.md). On Linux x86-64, run
+`scripts/bench-compare.sh` to [compare Armature with Cranelift, GCC and
+Clang](docs/costs.md#compare-with-other-compilers) on the same workloads.
 
 On Linux x86-64, run `scripts/bench-precision.py` to measure private field
 promotion and direct call specialization. See the [baseline and measurement
