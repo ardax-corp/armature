@@ -1,7 +1,8 @@
-// Linux host integration. Cross compilation and image planning remain
+// Native host integration. Cross compilation and image planning remain
 // independent of this module, its memory grant and the native library.
 use armature::builtins::Native;
 use armature::image::Plan;
+use armature::compiled::Platform;
 use armature::image::data_symbol;
 use armature::image::unpack_data;
 use armature::image_memory::link_into;
@@ -39,6 +40,15 @@ enum LoadError {
     Closed,
 }
 
+/// Baseline code generation platform for this process, including its ABI.
+fn host_platform() -> Result<Platform, LoadError> {
+    if armature_jit_machine() == 0x8664 {
+        return Ok(Platform::WindowsX64);
+    }
+    return Ok(Platform::Linux(host()?, false));
+}
+
+/// Linux ABI selector for Module::new and Module::unwind.
 fn host() -> Result<Native, LoadError> {
     return match armature_jit_machine() {
         62 => Ok(Native::SystemV64),

@@ -168,7 +168,7 @@ import addresses and source file coordinates are outside the key.
 Debug builds rebind surviving call and trap IDs to the current source map.
 A later input or finalization error may leave valid earlier entries cached.
 
-## Compile a typed Linux image
+## Compile a typed image
 
 A Coil host can send the same [typed words](../adapters/typed.h) to
 `coil::handoff::compile_typed_image` and load the result in memory.
@@ -183,7 +183,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 
 | Input | Contract |
 | --- | --- |
-| `target` | Linux `x86_64`, `aarch64`, `riscv64` or [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux). |
+| `target` | Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux) or [`x86_64-windows`](jit.md#windows-x64). |
 | `symbols` | Comma-separated definition names followed by import names, in signature order. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
@@ -198,8 +198,9 @@ bind the result for an explicit target address.
 
 For local execution, enumerate `image.plan.imports()`, build a
 `HashMap<string, int>` of native addresses and choose the local entries to
-expose. With no locations use `armature::jit::load(image.plan, imports, exports)`.
-With locations use
+expose. Windows always emits typed frame records, including when flags are zero.
+For ordinary loading use `armature::jit::load(image.plan, imports, exports)`.
+On Linux with locations use
 `armature::jit_debug::load_debug_lines(image.plan, imports, exports, image.rows)`.
 See [the Linux JIT guide](jit.md) for linking the native runtime, borrowing
 an entry with the right signature and closing its mapping. Each load can

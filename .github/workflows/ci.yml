@@ -25,11 +25,13 @@ jobs:
       - run: scripts/check-precision.sh
       - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
       - run: scripts/check-coff.sh --adapter
+      - run: scripts/check-windows-jit.sh
       - uses: actions/upload-artifact@v4
         with:
           name: win64-fixture
           path: |
             target/win64.dll
+            target/windows-jit.bin
             target/x86_64-windows-data.o
             target/x86_64-windows-precision.o
             target/win64-atomics.o
@@ -239,6 +241,8 @@ jobs:
       - run: ./target/windows-debug.exe
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
+      - run: clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -o target/windows-jit.exe
+      - run: ./target/windows-jit.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
       - run: ./target/check-data.exe
       - run: clang -O2 tests/precision.c target/x86_64-windows-precision.o -o target/precision.exe

@@ -1,6 +1,6 @@
-# Run generated functions on Linux
+# Run generated functions on Linux and Windows x64
 
-Start with [the Coil example](../examples/jit.coil) and its
+On Linux, start with [the Coil example](../examples/jit.coil) and its
 [typed C bridge](../examples/jit_host.c). From the repository root run
 `scripts/check-jit.sh` with Coil, a C compiler and `ar` on PATH.
 Set `COIL_STDLIB` if your standard library lives outside
@@ -8,7 +8,7 @@ Set `COIL_STDLIB` if your standard library lives outside
 implementations of `scale` and checks that each mapping has its own counter.
 
 For a frontend that already emits typed words, use
-[compile_typed_image](handoff.md#compile-a-typed-linux-image) to prepare
+[compile_typed_image](handoff.md#compile-a-typed-image) to prepare
 a plan and optional source rows. The same [ownership rules](handoff.md#opaque-handles-18)
 apply to object files and JIT images.
 
@@ -33,6 +33,48 @@ Run `scripts/check-parallel-image.sh --cross` on x86-64 Linux with GCC
 cross compilers and QEMU. It compares direct and scheduled code, import
 locations and unwind data, then runs a stack walk through generated code
 on x86-64, AArch64 and RV64.
+
+## Windows x64
+
+Cross-compile with [the Windows example](../examples/windows_jit.coil).
+Run `scripts/check-windows-jit.sh` with Coil and Python Unicorn installed.
+Copy `target/windows-jit.bin` to the same path in a Windows x64 checkout.
+From the repository root in a developer shell with Clang and the Windows SDK, run
+
+```powershell
+clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -o target/windows-jit.exe
+./target/windows-jit.exe
+```
+
+The [native test](../tests/windows_jit.c) calls the generated function,
+walks back through it from a Win64 callback and checks each region's
+permissions. Its seven-word header and single callback slot are specific
+to this fixture. For general images, link at the actual allocation address
+with the import addresses from the destination process.
+
+For a native embedding, build [windows_jit.c](../runtime/windows_jit.c)
+as the `armature_jit` library. The Coil API uses `host_platform()?` to
+identify `Platform::WindowsX64`. The older `host()?` selects Linux ABIs only.
+Use `Module::windows_x64()`, `module.plan(page_size()?)?`, then
+`load(plan, imports, exports)?`. Use the Win64 calling convention for
+both imports and entries. The loader rejects a System V image even on
+the same CPU. Windows errors from the [C API](../runtime/windows_jit.h)
+are negative Win32 codes.
+
+A custom host reserves zeroed writable memory, links the image, then
+calls `armature_jit_publish(base, plan.readonly, plan.writable, plan.size)`.
+This flushes the instruction cache and leaves RX text, read-only constants
+and writable data. When `plan.frame_offset()` is nonzero, pass
+`base + plan.frame_offset()` to `armature_jit_register_frames` before
+calling any entry. The header stores a 32-bit record count and header
+RVA, eight bytes of shared unwind information and sorted image-relative
+function records. Leaf tail jumps need no record. After the last call
+and stack walk, deregister with the same header address before releasing
+the mapping. Keep the mapping alive if deregistration fails.
+The Coil loader manages this lifetime through `close()?`.
+
+Windows supports native stack walking. The cleanup landing pads and
+GDB registration described below are Linux features.
 
 ## Embed the loader
 
@@ -160,7 +202,7 @@ shows how to obtain the function offsets used to verify the walk.
 
 ## Release owners during native unwinding
 
-Start with `armature::image::Module::unwind(host()?)`. The
+On Linux, start with `armature::image::Module::unwind(host()?)`. The
 [example graph](../examples/cleanup_image.coil) protects two nested
 calls and a second call in the outer function. The
 [Coil host](../examples/jit_cleanup.coil) loads two copies with different

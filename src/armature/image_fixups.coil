@@ -1,9 +1,10 @@
 // Patch the exact zero-immediate instruction templates emitted by the
-// built-in Linux backends. Validate a whole pair before writing either word.
+// built-in backends. Validate a whole pair before writing either word.
 use armature::Code;
 use armature::RelocKind;
 use armature::builtins::Native;
 use armature::ir::Error;
+use armature::targets::Isa;
 
 /// ADRP computes a page difference, even for an instruction at page end.
 /// Both offsets use the same 4096-aligned image base.
@@ -117,10 +118,14 @@ fn rv(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
     return Ok(());
 }
 
-/// Offset is the relocated field (instruction start on ARM and RV).
-/// Target is the GOT slot for GOT accesses, otherwise the destination.
-/// The caller owns the image layout, including any forward targets beyond
-/// the bytes already emitted. This function checks the field and its reach.
+fn linux_isa(Native cpu) -> Isa {
+    return match cpu {
+        Native::SystemV64 => Isa::X86_64,
+        Native::Aapcs64 => Isa::Aarch64,
+        Native::Lp64d => Isa::Riscv64,
+    };
+}
+
 fn patch(
     Code out,
     Native cpu,
@@ -129,20 +134,35 @@ fn patch(
     int addend,
     int target,
 ) -> Result<unit, Error> {
+    return patch_isa(out, linux_isa(cpu), offset, kind, addend, target);
+}
+
+/// Offset is the relocated field (instruction start on ARM and RV).
+/// Target is the GOT slot for GOT accesses, otherwise the destination.
+/// The caller owns the image layout, including any forward targets beyond
+/// the bytes already emitted. This function checks the field and its reach.
+fn patch_isa(
+    Code out,
+    Isa isa,
+    int offset,
+    RelocKind kind,
+    int addend,
+    int target,
+) -> Result<unit, Error> {
     if offset < 0 || offset > out.offset() - 4 || target < 0 {
         raise Error::BadRelocation;
     }
-    if cpu == Native::SystemV64 {
-        if addend != -4 {
-            raise Error::BadRelocation;
-        }
-        return x86(out, offset, kind, target);
-    }
-    if addend != 0 {
+    let expected = if isa == Isa::X86_64 {
+        -4
+    } else {
+        0
+    };
+    if addend != expected {
         raise Error::BadRelocation;
     }
-    if cpu == Native::Aapcs64 {
-        return arm(out, offset, kind, target);
-    }
-    return rv(out, offset, kind, target);
+    return match isa {
+        Isa::X86_64 => x86(out, offset, kind, target),
+        Isa::Aarch64 => arm(out, offset, kind, target),
+        Isa::Riscv64 => rv(out, offset, kind, target),
+    };
 }

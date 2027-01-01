@@ -1,0 +1,171 @@
+use armature::Artifact;
+use armature::builtins::Native;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use armature::win64::function_body;
+use collections::map::HashMap;
+use tests::assert;
+
+fn read(Vec<byte> bytes, int at, int size) -> int {
+    let value = 0;
+    for i in 0..size {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn caller() -> Function {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let value = f.push(Node::Direct("callback", [0], w));
+    f.output = f.push(Node::Apply(Binary::Add, 0, value));
+    return f;
+}
+
+fn identity() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], w);
+}
+
+test("Win64 JIT frames are sorted image-relative ranges with one shared unwind record") {
+    let m = Module::windows_x64();
+    let f = caller();
+    let actual = function_body(f)?;
+    let win = compile(TargetSpec::parse("x86_64-windows")?, false, identity())?;
+    let _ = m.function("run", f)?;
+    let _ = m.graph("second", identity())?;
+    let _ = m.define_compiled("third", win)?;
+    let _ = m.zeroed("counter", 8, 8)?;
+    let plan = m.plan(4096)?;
+    assert!(plan.machine() == 0x8664 && !plan.requires_rvv());
+    assert!(plan.readonly == 4096 && plan.writable == 8192 && plan.size == 12288);
+    assert!(plan.imports().len() == 1 && plan.imports()[0] == "callback");
+    let imports: HashMap<string, int> = HashMap::new();
+    assert!(plan.link(0, imports).is_err());
+    let _ = imports.insert("callback", 0x200000000);
+    let bytes = plan.link(0x10000000, imports)?;
+    assert!(bytes == plan.link(0x50000000, imports)?);
+    assert!(read(bytes, plan.readonly, 8) == 0x200000000);
+    let (data, size, writable) = plan.data_range("counter")?;
+    assert!(writable && data == plan.writable && size == 8 && read(bytes, data, 8) == 0);
+    let table = plan.frame_offset();
+    assert!(table >= plan.readonly + 8 && table + 16 + 3 * 12 <= plan.writable);
+    assert!(read(bytes, table, 4) == 3 && read(bytes, table + 4, 4) == table);
+    assert!(read(bytes, table + 8, 4) == 0x05020401);
+    assert!(read(bytes, table + 12, 4) == 0x50010304);
+    let body = win.artifact();
+    let expected = [actual.bytes.len(), body.bytes.len(), body.bytes.len()];
+    let previous = 0;
+    let i = 0;
+    for name in ["run", "second", "third"] {
+        let record = table + 16 + i * 12;
+        let start = read(bytes, record, 4);
+        let end = read(bytes, record + 4, 4);
+        assert!(start == plan.entry(name)? && start >= previous && start % 16 == 0);
+        assert!(end == start + expected[i] && end <= plan.readonly);
+        assert!(read(bytes, record + 8, 4) == table + 8);
+        assert!(read(bytes, start, 4) == 0xe5894855); // push rbp; mov rbp, rsp
+        previous = end;
+        i += 1;
+    }
+    // The import thunk tail-jumps without creating a frame.
+    let stub = (previous + 15) & -16;
+    assert!(read(bytes, stub, 2) == 0x25ff);
+    assert!(stub + 6 + read(bytes, stub + 2, 4) == plan.readonly);
+    let _ = imports.insert("callback", 0x300000000);
+    let rebound = plan.link(0x10000000, imports)?;
+    assert!(read(rebound, plan.readonly, 8) == 0x300000000);
+    for j in 0..bytes.len() {
+        if j < plan.readonly || j >= plan.readonly + 8 {
+            assert!(rebound[j] == bytes[j]);
+        }
+    }
+}
+
+test("JIT installation distinguishes Win64 and System V even for the same CPU") {
+    let m = Module::windows_x64();
+    let linux = Module::new(Native::SystemV64);
+    let windows_body = compile(TargetSpec::parse("x86_64-windows")?, true, identity())?;
+    let linux_body = compile(TargetSpec::parse("x86_64")?, false, identity())?;
+    assert!(m.define_compiled("id", linux_body).is_err());
+    assert!(linux.define_compiled("id", windows_body).is_err());
+    assert!(m.define_compiled("id", windows_body)? == 0);
+    assert!(linux.define_compiled("id", linux_body)? == 0);
+    let plan = m.plan(4096)?;
+    let sysv = linux.plan(4096)?;
+    assert!(plan.machine() != sysv.machine());
+    assert!(plan.frame_offset() == plan.readonly && sysv.frame_offset() == 0);
+    let imports: HashMap<string, int> = HashMap::new();
+    let bytes = plan.link(0, imports)?;
+    assert!(read(bytes, plan.frame_offset(), 4) == 1);
+    assert!(m.define_compiled("id", windows_body).is_err());
+    let again = m.plan(4096)?;
+    assert!(again.link(0, imports)? == bytes);
+}
+
+test("Win64 debug ranges include raw leaves while only RBP bodies enter the unwind table") {
+    let m = Module::windows_x64();
+    let leaf = new Artifact([0xc3], Vec::new());
+    let _ = m.define_artifact("leaf", leaf)?;
+    let before = m.plan(4096)?;
+    assert!(before.frame_offset() == 0);
+    assert!(m.define_frame_artifact("framed", leaf).is_err());
+    let body = function_body(caller())?;
+    assert!(m.define_frame_artifact("framed", body)? == 1);
+    let _ = m.define_artifact("last", leaf)?;
+    let plan = m.debug_plan(4096)?;
+    let plain = m.plan(4096)?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("callback", 0x200000000);
+    let bytes = plan.link(0, imports)?;
+    assert!(plain.link(0, imports)? == bytes && plain.function_ranges().is_none());
+    assert!(plan.debug_frames().is_none()); // No DWARF frame section.
+    let table = plan.frame_offset();
+    assert!(table > 0 && read(bytes, table, 4) == 1);
+    if let Some(ranges) = plan.function_ranges() {
+        let (names, starts, sizes) = ranges;
+        assert!(
+            names.len() == 3 && names[0] == "leaf" && names[1] == "framed" && names[2] == "last",
+        );
+        assert!(sizes[0] == 1 && sizes[1] == body.bytes.len() && sizes[2] == 1);
+        assert!(starts[0] == 0 && starts[1] == 16 && starts[2] == plan.entry("last")?);
+        assert!(read(bytes, table + 16, 4) == starts[1]);
+        assert!(read(bytes, table + 20, 4) == starts[1] + sizes[1]);
+    } else {
+        panic "missing Win64 function ranges";
+    }
+    assert!(before.frame_offset() == 0 && before.entry("framed").is_err());
+}
+
+test("image targets select their own ABI, vector requirements and frame policy") {
+    for tables in [false, true] {
+        for (name, machine) in [
+            ("x86_64", 62),
+            ("aarch64", 183),
+            ("riscv64", 243),
+            ("riscv64+v", 243),
+            ("x86_64-windows", 0x8664),
+        ] {
+            let target = TargetSpec::parse(name)?;
+            let module = Module::for_target(target, tables)?;
+            let _ = module.graph("value", identity())?;
+            let plan = module.plan(4096)?;
+            assert!(plan.machine() == machine && plan.requires_rvv() == (name == "riscv64+v"));
+            assert!((plan.frame_offset() != 0) == (tables || machine == 0x8664));
+            assert!(plan.debug_frames().is_some() == (tables && machine != 0x8664));
+        }
+        for name in ["x86_64-macos", "aarch64-macos"] {
+            assert!(Module::for_target(TargetSpec::parse(name)?, tables).is_err());
+        }
+    }
+}

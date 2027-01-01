@@ -9,6 +9,11 @@ use armature::call_relocation;
 use armature::builtins::Native;
 use armature::compiled::Body;
 use armature::compiled::Platform;
+use armature::coff::windows_unit;
+use armature::coff::check_frame;
+use armature::coff::unwind_info;
+use armature::targets::TargetSpec;
+use armature::targets::PlatformAbi;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::cfi::Step;
@@ -31,8 +36,10 @@ use armature::data::Pointer;
 use armature::data::Storage;
 use armature::elf::patch_size;
 use armature::graph::Graph;
-use armature::image_fixups::patch;
-use armature::image_stubs::stub;
+use armature::image_fixups::patch_isa;
+use armature::image_fixups::linux_isa;
+use armature::targets::Isa;
+use armature::image_stubs::stub_isa;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -105,7 +112,7 @@ class Plan {
     page: int,
     unwind_at: int,
     unwind_size: int,
-    cpu: Native,
+    machine_id: int,
     riscv_v: bool,
     symbols: HashMap<string, int>,
     template: Vec<byte>,
@@ -142,7 +149,7 @@ impl Plan {
         return self.debug_info;
     }
 
-    /// Start of the read-only .eh_frame table, or zero for plain images.
+    /// Read-only platform registration data, or zero for unframed images.
     pub fn frame_offset() -> int {
         return self.unwind_at;
     }
@@ -160,13 +167,10 @@ impl Plan {
         return Some((self.unwind_at, bytes));
     }
 
-    /// ELF e_machine number for the Linux target used to build the image.
+    /// ELF e_machine on Linux or IMAGE_FILE_MACHINE_AMD64 on Windows.
+    /// The loader must distinguish both x86-64 calling conventions.
     pub fn machine() -> int {
-        return match self.cpu {
-            Native::SystemV64 => 62,
-            Native::Aapcs64 => 183,
-            Native::Lp64d => 243,
-        };
+        return self.machine_id;
     }
 
     /// The profile is a module-wide execution requirement, even when a
@@ -283,8 +287,8 @@ impl Plan {
                 raise Error::InvalidAddress(address);
             }
             if self.calls.contains(fix.symbol) {
-                if (self.cpu == Native::Aapcs64 && (address & 3) != 0) ||
-                   (self.cpu == Native::Lp64d && (address & 1) != 0) {
+                if (self.machine_id == 183 && (address & 3) != 0) ||
+                   (self.machine_id == 243 && (address & 1) != 0) {
                     raise Error::InvalidAddress(address);
                 }
             }
@@ -336,9 +340,9 @@ impl Plan {
 }
 
 class Module {
-    cpu: Native,
+    platform: Platform,
     unit: Unit,
-    riscv_v: bool,
+    win_frames: Vec<int>,
     frames: Option<Frames>,
     profile: Option<Profile>,
 }
@@ -351,6 +355,35 @@ impl Module {
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
         return Module::create(cpu, false, target, None);
+    }
+
+    /// Typed definitions always use the Win64 RBP prologue. Unframed
+    /// leaf artifacts and import tail jumps use Windows leaf unwinding.
+    pub static fn windows_x64() -> Module {
+        return new Module(Platform::WindowsX64, windows_unit(), [], None, None);
+    }
+
+    /// Select an image backend independently of the compilation host.
+    pub static fn for_target(TargetSpec spec, bool unwind) -> Result<Module, string> {
+        if spec.abi == PlatformAbi::WindowsX64 && !spec.riscv_v {
+            return Ok(Module::windows_x64());
+        }
+        if let Some(cpu) = spec.linux_abi() {
+            if spec.riscv_v {
+                if cpu != Native::Lp64d {
+                    raise "RVV requires a RISC-V target";
+                }
+                if unwind {
+                    return Ok(Module::rvv_unwind());
+                }
+                return Ok(Module::rvv());
+            }
+            if unwind {
+                return Ok(Module::unwind(cpu));
+            }
+            return Ok(Module::new(cpu));
+        }
+        raise "unsupported image target";
     }
 
     /// Explicit RV64+V code generation, with the same LP64D calling convention.
@@ -387,10 +420,13 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(cpu, unit, vector, frames, None);
+        return new Module(Platform::Linux(cpu, vector), unit, [], frames, None);
     }
 
     fn record(int id) -> int {
+        if self.platform == Platform::WindowsX64 {
+            self.win_frames.push(id);
+        }
         if let Some(frames) = self.frames {
             self.frames = None;
             frames.commit(id, self.unit.functions[id].body.len());
@@ -466,7 +502,11 @@ impl Module {
 
     /// Compiled bodies must match the selected ISA, including RVV.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        let platform = Platform::Linux(self.cpu, self.riscv_v);
+        let platform = self.platform;
+        if platform == Platform::WindowsX64 {
+            let id = body.install(self.unit, name, platform, true)?;
+            return Ok(self.record(id));
+        }
         if let Some(frames) = self.frames {
             self.frames = None;
             let result = body.install_dwarf(self.unit, frames, name, platform);
@@ -505,6 +545,17 @@ impl Module {
         raise Error::Unsupported("artifact frame requires an unwind table");
     }
 
+    /// The caller guarantees the Win64 frame contract for the entire body.
+    pub fn define_frame_artifact(string name, Artifact artifact) -> Result<int, Error> {
+        if self.platform != Platform::WindowsX64 {
+            raise Error::Unsupported("expected a Windows x64 image");
+        }
+        check_frame(artifact)?;
+        let id = self.unit.define_artifact(name, artifact)?;
+        return Ok(self.record(id));
+    }
+
+    /// Raw Windows artifacts must be leaf functions with no stack changes.
     pub fn define_artifact(string name, Artifact artifact) -> Result<int, Error> {
         if let Some(_) = self.frames {
             raise Error::Unsupported("raw artifacts lack unwind rules");
@@ -581,6 +632,22 @@ impl Module {
         if self.unit.functions.len() == 0 {
             raise Error::EmptyGraph;
         }
+        // Fixups and tail stubs depend only on instruction encoding. Keep
+        // their shared x86 selector separate from ABI and loader identity.
+        let (encoding, machine_id, vector) = match self.platform {
+            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
+            Platform::Linux(cpu, rvv) => {
+                let machine = match cpu {
+                    Native::SystemV64 => 62,
+                    Native::Aapcs64 => 183,
+                    Native::Lp64d => 243,
+                };
+                (linux_isa(cpu), machine, rvv)
+            },
+            default => {
+                raise Error::Unsupported("unsupported image platform");
+            },
+        };
         let symbols: HashMap<string, int> = HashMap::new();
         let cursor = 0;
         for f in self.unit.functions {
@@ -643,6 +710,14 @@ impl Module {
         let unwind_at = 0;
         let unwind_size = 0;
         let table: Vec<byte> = Vec::new();
+        if self.win_frames.len() > 0 {
+            // The runtime receives one address. Store the count and the
+            // header RVA before shared UNWIND_INFO and sorted .pdata entries.
+            // Windows accepts image-relative offsets, so rebasing costs nothing.
+            unwind_at = cursor;
+            cursor = advance(cursor, 16 + 12 * self.win_frames.len(), 1)?;
+            initialized = cursor;
+        }
         let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
         if debug || self.frames.is_some() {
             let functions: Vec<string> = Vec::new();
@@ -723,7 +798,7 @@ impl Module {
             for r in f.relocations {
                 // x86 fixups address a displacement. Its opcode may not
                 // overlap a preceding patch or cross a function boundary.
-                if self.cpu == Native::SystemV64 {
+                if encoding == Isa::X86_64 {
                     let prefix = if r.kind == RelocKind::X86Call32 {
                         1
                     } else {
@@ -744,16 +819,29 @@ impl Module {
                 if target < 0 {
                     raise Error::UnresolvedRelocations;
                 }
-                patch(out, self.cpu, start + r.offset, r.kind, r.addend, target)?;
+                patch_isa(out, encoding, start + r.offset, r.kind, r.addend, target)?;
             }
         }
         pad(out, (out.offset() + 15) & -16);
         for index in stubs {
-            stub(out, self.cpu, ro_base + index * 8)?;
+            stub_isa(out, encoding, ro_base + index * 8)?;
         }
         if unwind_at != 0 {
             pad(out, unwind_at);
-            append(out, table);
+            if self.win_frames.len() > 0 {
+                out.word(self.win_frames.len());
+                out.word(unwind_at);
+                unwind_info(out);
+                for id in self.win_frames {
+                    let f = self.unit.functions[id];
+                    let start = symbols.get_or(f.symbol, -1);
+                    out.word(start);
+                    out.word(start + f.body.len());
+                    out.word(unwind_at + 8);
+                }
+            } else {
+                append(out, table);
+            }
         }
         let bindings: Vec<Pointer> = Vec::new();
         for i in 0..names.len() {
@@ -790,8 +878,8 @@ impl Module {
                 page,
                 unwind_at,
                 unwind_size,
-                self.cpu,
-                self.riscv_v,
+                machine_id,
+                vector,
                 symbols,
                 out.finish(),
                 bindings,

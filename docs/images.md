@@ -1,7 +1,8 @@
 # Link a flat image
 
-Use `armature::image::Module` to place generated Linux code and data at a
-known address. It supports System V x86-64, AAPCS64 and RV64 LP64D with or without V.
+Use `armature::image::Module` to place generated code and data at a known
+address. Targets include Windows x64 and Linux System V x86-64, AAPCS64
+and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
 with a system loader, use the
@@ -15,6 +16,16 @@ artifacts supplied by the host must match the selected profile.
 `define_compiled` checks the profile of a compiled body automatically.
 The [Linux JIT](jit.md#select-risc-v-vectors-on-linux) checks the plan
 against the current thread. Cross-compilation and linking need no probe.
+
+For Windows x64, choose `Module::windows_x64()`. To select a backend by
+name, pass `TargetSpec::parse("x86_64-windows")?` and an unwind flag to
+`Module::for_target(spec, unwind)?`. The flag controls Linux DWARF tables.
+Windows always includes unwind data for typed functions, graphs and
+compiled bodies. Use `define_artifact` only for genuine Win64 leaves that
+leave the stack and nonvolatile registers unchanged. For an artifact
+using Armature's Win64 RBP frame, use `define_frame_artifact`. It checks
+the prologue. The caller guarantees the rest of the frame contract.
+See [Windows x64 loading](jit.md#windows-x64) for registration and retirement.
 
 ## Compile and bind
 
@@ -89,7 +100,7 @@ For static placement, split the bytes at the two boundaries. The
 [test assembly](../tests/image.S) uses three `.incbin` directives.
 The image contains no file headers, symbol table, entry trampoline or
 unwind registration. Keep the plan or export a list of offsets alongside
-the bytes. For native execution, the [Linux JIT loader](jit.md) handles
+the bytes. For native execution, the [JIT loader](jit.md) handles
 permissions and instruction cache synchronization.
 
 ## Bind into existing storage
@@ -103,8 +114,9 @@ size of zero-filled storage even when `link_prefix` omits those bytes.
 The lookup rejects functions, imports and missing names. To access the
 contents of a live mapping, use [a scoped data borrow](jit.md#access-named-data).
 
-`plan.machine()` returns the ELF machine
-number and `plan.page_size()` returns the alignment used for layout.
+`plan.machine()` returns the Linux ELF machine number or the Windows x64
+COFF value `0x8664`. The loader checks this before reserving memory.
+`plan.page_size()` returns the alignment used for layout.
 Leave the published boundaries unchanged. `plan.validate()` rejects edits.
 
 With `--allow-memory`, call

@@ -473,7 +473,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** The [flat image linker](docs/images.md) resolves local and imported
-   symbols on Linux and can rebind a layout without recompiling functions.
+   symbols on Linux and Windows x64 and can rebind a layout without recompiling functions.
    The [Linux loader](docs/jit.md) enforces write-then-execute permissions
    and synchronizes instruction caches. Repeated loads exercise separate
    imports and data. Optional libgcc registration enables stack walks
@@ -481,7 +481,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    tracks functions and source lines for each live mapping. Protected
    calls support [native exception cleanup](docs/jit.md#release-owners-during-native-unwinding).
    [JIT locals](docs/jit.md#inspect-jit-locals) use the same scopes as objects.
-   Add support for other operating systems.
+   The [Windows x64 loader](docs/jit.md#windows-x64) publishes protected
+   mappings and registers dynamic function tables for native stack walks.
+   Add macOS support and Windows JIT symbol registration.
 7. **Managed objects and runtime.** The [typed JIT](docs/handoff.md#exercise-managed-calls)
    runs borrowed and retained handles through Coil's public embedding API.
    Extend the Coil adapter to the remaining

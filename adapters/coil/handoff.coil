@@ -2012,7 +2012,7 @@ fn compile_typed_text(
     };
 }
 
-/// Compile for a named Linux target without loading code or binding imports.
+/// Compile for a named image target without loading code or binding imports.
 fn compile_typed_image(
     string target,
     string symbols,
@@ -2111,23 +2111,10 @@ fn compile_output(
                 raise "invalid image page size";
             }
         }
-        let cpu = match spec.linux_abi() {
-            Some(value) => value,
-            None => {
-                raise "typed images require a Linux target";
-            },
-        };
-        let writer = if spec.riscv_v {
-            if (flags & 2) != 0 {
-                Image::rvv_unwind()
-            } else {
-                Image::rvv()
-            }
-        } else if (flags & 2) != 0 {
-            Image::unwind(cpu)
-        } else {
-            Image::new(cpu)
-        };
+        if destination == Destination::Text && spec.linux_abi().is_none() {
+            raise "closed text requires a Linux target";
+        }
+        let writer = Image::for_target(spec, (flags & 2) != 0)?;
         image = Some(new Session(writer));
     }
     let reader = new Input(

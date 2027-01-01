@@ -2,6 +2,7 @@
 use armature::builtins::Native;
 use armature::cache_memory::Memory;
 use armature::jit::host;
+use armature::jit::LoadError;
 use armature::jit::load;
 use armature::jit::page_size;
 use coil::handoff::{compile_typed_cached, compile_typed, compile_typed_image, compile_typed_image_cached, TypedCache, TypedImage};
@@ -144,7 +145,7 @@ fn main() {
     }
     let exports: Vec<string> = ["update"];
     // Reject invalid destinations before producing or loading any code.
-    for rejected in ["x86_64-windows", "aarch64-macos"] {
+    for rejected in ["aarch64-macos", "x86_64-macos"] {
         if compile_typed_image(rejected, names, history_program(), history_words(), 0, None, page)
             .is_ok() {
             panic "accepted an unsupported JIT target";
@@ -164,6 +165,25 @@ fn main() {
     let bindings: HashMap<string, int> = HashMap::new();
     for i in 2..symbols.len() {
         let _ = bindings.insert(symbols[i], 8 * i);
+    }
+    for flags in [0, 3] {
+        let cache = TypedCache::new(Memory::new(1048576).store());
+        let win = "x86_64-windows";
+        let windows = compile_history(win, names, page, flags, Some(source));
+        let parallel = cached_history(cache, win, names, page, flags | (2 << 16), Some(source));
+        let reused = cached_history(cache, win, names, page, flags, Some(source));
+        // Windows always needs registration data, including with flags zero.
+        compare(windows, parallel, page, bindings, flags | 2, true);
+        compare(windows, reused, page, bindings, flags | 2, true);
+        match load(windows.plan, imports, exports) {
+            Err(LoadError::WrongMachine(0x8664, _)) => {},
+            default => {
+                panic "expected a Win64 ABI mismatch on Linux";
+            },
+        }
+        if cache.hits != 2 || cache.misses != 2 {
+            panic "Windows image cache mismatch";
+        }
     }
     for flags in [0, 3] {
         let cache = TypedCache::new(Memory::new(1048576).store());

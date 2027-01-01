@@ -1,0 +1,39 @@
+// Cross-build the fixture consumed by tests/windows_jit.c. All references
+// except the callback slot are image-relative, including the unwind table.
+use armature::Code;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use collections::map::HashMap;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let module = Module::windows_x64();
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let result = f.push(Node::Direct("callback", [0], w));
+    f.output = f.push(Node::Apply(Binary::Add, 0, result));
+    let _ = module.function("run", f)?;
+    let _ = module.zeroed("counter", 8, 8)?;
+    let plan = module.plan(4096)?;
+    // The Windows host supplies the real address before publication.
+    // With just one import, its slot starts the read-only region.
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("callback", 0x200000000);
+    let bytes = plan.link(0x10000000, imports)?;
+    let header = Code::reserve(28);
+    header.word(plan.size);
+    header.word(plan.readonly);
+    header.word(plan.writable);
+    header.word(plan.frame_offset());
+    header.word(plan.entry("run")?);
+    header.word(plan.readonly);
+    header.word(plan.offset("counter")?);
+    if write_all(stdout(), header.finish()).is_err() || write_all(stdout(), bytes).is_err() {
+        raise Error::Unsupported("cannot write Windows JIT fixture");
+    }
+}

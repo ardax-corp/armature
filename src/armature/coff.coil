@@ -41,6 +41,19 @@ fn patch_size(int cpu, Relocation r) -> int {
     return 0;
 }
 
+// Object and in-memory Windows writers use the same ABI and relocation checks.
+fn windows_unit() -> Unit {
+    return Unit::new(1, AMD64, function_body, graph_body, patch_size);
+}
+
+fn check_frame(Artifact output) -> Result<(), Error> {
+    let b = output.bytes;
+    if b.len() <= 4 || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5 {
+        raise Error::BadBody;
+    }
+    return Ok(());
+}
+
 class Module {
     unit: Unit,
     framed: Vec<int>,
@@ -48,7 +61,7 @@ class Module {
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(Unit::new(1, AMD64, function_body, graph_body, patch_size), Vec::new());
+        return new Module(windows_unit(), Vec::new());
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -100,10 +113,7 @@ impl Module {
     /// The caller guarantees the Win64 RBP frame contract throughout the
     /// body. Reject an incompatible prologue before publishing the function.
     pub fn define_frame_artifact(string name, Artifact output) -> Result<int, Error> {
-        let b = output.bytes;
-        if b.len() <= 4 || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5 {
-            raise Error::BadBody;
-        }
+        check_frame(output)?;
         let id = self.unit.define_artifact(name, output)?;
         return Ok(self.record(id));
     }
@@ -281,10 +291,14 @@ fn rva(Code out, int offset, int index) {
     short(out, ADDR32NB);
 }
 
-fn unwind(Code out, Vec<Definition> functions, Vec<int> framed, int index) {
+fn unwind_info(Code out) {
     // UNWIND_INFO v1. Reverse prologue order, offsets after each instruction.
     out.word(0x05020401); // RBP, two codes, prologue length four
     out.word(0x50010304); // SET_FPREG at 4, PUSH_NONVOL RBP at 1
+}
+
+fn unwind(Code out, Vec<Definition> functions, Vec<int> framed, int index) {
+    unwind_info(out);
     for id in framed {
         out.word(0);
         out.word(functions[id].body.len());
