@@ -127,8 +127,7 @@ record layouts and exercise rejection before expanding classification.
 on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
 guide lists both mappings. Extend `VectorRule` with private copies for
 Windows, enable register vectors with natural stack packing for Apple
-Arm64, and run the same C fixture natively. Unwind cleanup still needs a
-packed call node to protect a call that takes or returns a vector.
+Arm64, and run the same C fixture natively.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -311,7 +310,7 @@ host and toolchain prerequisites.
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |

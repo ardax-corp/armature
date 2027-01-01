@@ -105,15 +105,15 @@ test("variadic cleanup restores the original prototype after synthetic owner use
     let extended = new Prototype([w, d, w, w], w);
     assert!(same_call(alloc.blocks[0].nodes[2], -1, "report", [low, 2, 1, 3], extended));
     assert!(same_call(alloc.blocks[0].nodes[3], 0, "", [direct, 2, 1, 3], extended));
-    let (restored, mapped) = restore_calls(g, types, alloc, alloc, sites)?;
+    let (restored, mapped) = restore_calls(g, types, alloc, alloc, sites, None)?;
     assert!(mapped == sites);
     assert!(same_call(restored.blocks[0].nodes[2], -1, "report", [low, 2, 1], sig));
     assert!(same_call(restored.blocks[0].nodes[3], 0, "", [direct, 2, 1], sig));
     let broken = alloc;
     broken.blocks[0].nodes[2] = Node::Direct("report", [low, 2, 1, 3], w);
-    assert!(restore_calls(g, types, alloc, broken, sites).is_err());
+    assert!(restore_calls(g, types, alloc, broken, sites, None).is_err());
     broken.blocks[0].nodes[2] = Node::Variadic(-1, "report", [low, 2, 1, 3], extended, 2);
-    assert!(restore_calls(g, types, alloc, broken, sites).is_err());
+    assert!(restore_calls(g, types, alloc, broken, sites, None).is_err());
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         let m = Module::unwind(cpu);
         let id = m.graph_cleanup_values("invoke", g, actions)?;

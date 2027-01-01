@@ -1726,8 +1726,9 @@ fn main() {
 ```
 
 The caller must supply a valid function pointer matching the prototype.
-Protected calls accept I32, I64, F32, F64 and Bool argument slots.
-They can return any of those scalars, Void, a register pair or a
+Protected calls accept I32, I64, F32, F64 and Bool argument slots and
+[vectors by value](#protect-a-call-that-takes-or-returns-a-vector).
+They can return any of those types, Void, a register pair or a
 [buffered result](#protect-a-call-with-a-result-buffer).
 Only I64 arguments can own resources. The frontend supplies the owners
 explicitly. An empty action list works like `Module.graph`.
@@ -1816,6 +1817,43 @@ integer arguments. Run `scripts/check-pair-cleanup.sh --cross` to verify
 both the normal return and the original exception on all three Linux
 targets.
 
+### Protect a call that takes or returns a vector
+
+All three action types accept an
+[ordinary call with vectors](vectors.md#vectors-in-ordinary-signatures)
+on the three Linux targets, direct or through a pointer. This function
+releases its handle if `blend` throws.
+
+```coil
+use armature::builtins::Native;
+use armature::elf::{Module, ReleaseArg};
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Width};
+
+fn main() {
+    let m = Module::unwind(Native::Lp64d);
+    let w = Width::I64;
+    let v = Width::F32x4;
+    let b = Block::new([v, v, w]);
+    let call = b.push(Node::Direct("blend", [0, 1, 2], v));
+    b.exit = Exit::Return(call);
+    let id = m.graph_cleanup_args("blend_row", new Graph([b], v), [
+        new ReleaseArg(0, call, 2, "release_row"),
+    ])?;
+    let object = m.finish();
+}
+```
+
+A vector counts as one argument position on every target, even on RV64
+where the C ABI passes it in two words. Owners must be separate I64
+values. To release part of a vector, extract the word first and name it
+with `ReleaseValue`. I128 arguments and results are still rejected.
+
+The [vector example](../examples/vector_cleanup.coil) fills both register
+banks, puts one owner on the stack after a vector and keeps another out of
+the argument list. Run `scripts/check-vector-cleanup.sh --cross` to throw
+through its direct and indirect calls.
+
 ### Protect a packed SIMD call
 
 On Linux x86-64 and AArch64, use `graph_cleanup_values` with
@@ -1830,9 +1868,8 @@ callee's arguments. The caller retains it on success.
 The two words of a vector describe one ABI argument. Neither
 `ReleaseArg` nor `OnUnwind` can select a word at a packed call.
 You can still use them at scalar calls in a graph that also calls SIMD
-routines. All three action types reject an
-[ordinary call with a vector](vectors.md#vectors-in-ordinary-signatures)
-argument or result. Use one of the packed nodes for a protected call.
+routines, and at
+[ordinary calls with vectors](#protect-a-call-that-takes-or-returns-a-vector).
 
 The [packed example](../examples/packed_cleanup.coil) passes nine vectors
 and a double, then forwards the result to a function pointer. Its C++
