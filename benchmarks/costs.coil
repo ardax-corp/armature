@@ -17,6 +17,8 @@ use armature::dead::remove_dead_values;
 use armature::dead_stores::remove_dead_graph_stores;
 use armature::division::reduce_graph_divisions;
 use armature::fold::fold_graph_constants;
+use armature::graph::Block;
+use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::graph::validate_graph;
@@ -24,6 +26,7 @@ use armature::graph::verify_graph;
 use armature::graph_forward::forward_graph_loads;
 use armature::image::Module;
 use armature::ir::Error;
+use armature::ir::Width;
 use armature::jumps::bypass_jumps;
 use armature::loops::reorder;
 use armature::merge::merge_blocks;
@@ -253,10 +256,12 @@ fn stages(
     return Ok((bytes, report.lines));
 }
 
+/// Short functions in front move the program without changing its code.
 fn image(
     TargetSpec spec,
     Vec<(string, Graph)> functions,
     Vec<Graph -> Graph> passes,
+    int fillers,
 ) -> Result<(Vec<byte>, int), Error> {
     let m = match Module::for_target(spec, true) {
         Ok(out) => out,
@@ -264,6 +269,11 @@ fn image(
             raise Error::Unsupported(message);
         },
     };
+    let empty = Block::new([Width::I64]);
+    empty.exit = Exit::Return(0);
+    for i in 0..fillers {
+        let _ = m.graph("filler" + i.show(), new Graph([empty], Width::I64))?;
+    }
     for (name, g) in functions {
         let _ = m.graph(name, transform_graph_many(g, passes)?)?;
     }
@@ -312,7 +322,7 @@ fn main() {
     let bytes: Vec<byte> = Vec::new();
     let lines: Vec<string> = Vec::new();
     if mode == "image" {
-        let (code, entry) = match image(spec, functions, passes) {
+        let (code, entry) = match image(spec, functions, passes, rounds) {
             Ok(result) => result,
             Err(_) => {
                 raise "image failed";

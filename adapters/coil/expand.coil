@@ -1,0 +1,9 @@
+use armature::graph::Graph;
+use armature::inlining::inline_recorded;
+use armature::ir::Error;
+
+/// Cleanup is attached after expansion and reads owners from parameters of
+/// the failure block that nothing uses until then. Keep unused values.
+fn inline_calls(Graph caller, string name, Graph body) -> Result<Graph, Error> {
+    return inline_recorded(caller, name, body, None);
+}

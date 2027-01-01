@@ -1,6 +1,6 @@
 // Algebraic identities with an existing result operand. No width table,
 // new literals or backwards searches are needed on the CSE path.
-use armature::ir::{Binary, Node, Width, is_comparison, is_shift};
+use armature::ir::{Binary, Node, Width, is_comparison};
 
 const OTHER = 0;
 
@@ -31,22 +31,28 @@ fn literal(Node node) -> int {
         };
     }
     if let Node::Const(w, n) = node {
-        if w == Width::Bool {
-            return if n == 0 {
-                ZERO
-            } else {
-                ONES
-            };
-        }
+        // Matching a tag is several times cheaper than comparing enums.
         let mask = 63;
-        if w == Width::I32 {
-            n = (n << 32) >> 32;
-            mask = 31;
-        } else if w == Width::I128 {
+        match w {
+            Width::I64 => {},
+            Width::I32 => {
+                n = (n << 32) >> 32;
+                mask = 31;
+            },
             // A single-limb I128 constant is sign extended.
-            mask = 127;
-        } else if w != Width::I64 {
-            return OTHER;
+            Width::I128 => {
+                mask = 127;
+            },
+            Width::Bool => {
+                return if n == 0 {
+                    ZERO
+                } else {
+                    ONES
+                };
+            },
+            default => {
+                return OTHER;
+            },
         }
         if n == 0 {
             return ZERO;
@@ -76,22 +82,6 @@ fn identity(Vec<Node> nodes, int params, int start, Binary op, int a, int b) -> 
     } else {
         OTHER
     };
-    // The total remainder of x by zero is x. Division by zero yields
-    // all ones, so even a zero dividend cannot be discarded in general.
-    if op == Binary::Sub {
-        return if right == ZERO {
-            a
-        } else {
-            -1
-        };
-    }
-    if op == Binary::DivS || op == Binary::DivU {
-        return if right == ONE {
-            a
-        } else {
-            -1
-        };
-    }
     let left = if a >= start {
         literal(nodes[a - params])
     } else {
@@ -100,41 +90,41 @@ fn identity(Vec<Node> nodes, int params, int start, Binary op, int a, int b) -> 
     if left == OTHER && right == OTHER {
         return -1;
     }
-    if is_shift(op) {
-        if right == ZERO || right == MASKED_ZERO || left == ZERO {
-            return a;
-        }
-        if left == ONES && (op == Binary::ShrS || op == Binary::RotL || op == Binary::RotR) {
-            return a;
-        }
-    } else if op == Binary::RemS || op == Binary::RemU {
-        if right == ZERO || left == ZERO {
-            return a;
-        }
-    } else if op == Binary::Add || op == Binary::Xor || op == Binary::Or {
-        if right == ZERO || (op == Binary::Or && left == ONES) {
-            return a;
-        }
-        if left == ZERO || (op == Binary::Or && right == ONES) {
-            return b;
-        }
-    } else if op == Binary::And ||
-              op == Binary::Mul ||
-              op == Binary::MulHighS ||
-              op == Binary::MulHighU {
-        let neutral = if op == Binary::And {
-            ONES
-        } else if op == Binary::Mul {
-            ONE
-        } else {
-            -1
-        };
-        if left == ZERO || right == neutral {
-            return a;
-        }
-        if right == ZERO || left == neutral {
-            return b;
-        }
-    }
-    return -1;
+    return match op {
+        Binary::Add => neutral(a, b, left == ZERO, right == ZERO),
+        Binary::Xor => neutral(a, b, left == ZERO, right == ZERO),
+        Binary::Or => neutral(a, b, left == ZERO || right == ONES, right == ZERO || left == ONES),
+        Binary::And => neutral(a, b, left == ONES || right == ZERO, right == ONES || left == ZERO),
+        Binary::Mul => neutral(a, b, left == ONE || right == ZERO, right == ONE || left == ZERO),
+        Binary::MulHighS => neutral(a, b, right == ZERO, left == ZERO),
+        Binary::MulHighU => neutral(a, b, right == ZERO, left == ZERO),
+        Binary::Sub => neutral(a, b, false, right == ZERO),
+        // Division by zero yields all ones, so even a zero dividend cannot
+        // be discarded in general. The total remainder of x by zero is x.
+        Binary::DivS => neutral(a, b, false, right == ONE),
+        Binary::DivU => neutral(a, b, false, right == ONE),
+        Binary::RemS => neutral(a, b, false, right == ZERO || left == ZERO),
+        Binary::RemU => neutral(a, b, false, right == ZERO || left == ZERO),
+        Binary::Shl => neutral(a, b, false, unshifted(left, right)),
+        Binary::ShrU => neutral(a, b, false, unshifted(left, right)),
+        Binary::ShrS => neutral(a, b, false, unshifted(left, right) || left == ONES),
+        Binary::RotL => neutral(a, b, false, unshifted(left, right) || left == ONES),
+        Binary::RotR => neutral(a, b, false, unshifted(left, right) || left == ONES),
+        default => -1,
+    };
+}
+
+fn unshifted(int left, int right) -> bool {
+    return left == ZERO || right == ZERO || right == MASKED_ZERO;
+}
+
+// Prefer the left operand if the result equals both.
+fn neutral(int a, int b, bool use_right, bool use_left) -> int {
+    return if use_left {
+        a
+    } else if use_right {
+        b
+    } else {
+        -1
+    };
 }

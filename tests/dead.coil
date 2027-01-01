@@ -1,7 +1,4 @@
-use armature::dead::all_used;
-use armature::vector::Kernel;
-use armature::vector::Shape;
-use armature::vector::Step;
+use armature::vector::{Kernel, Shape, Step};
 use tests::{assert, matches};
 use armature::graph::Graph;
 use armature::graph::TrapLog;
@@ -11,8 +8,21 @@ use armature::graph::Edge;
 use armature::graph::transform_graph;
 use armature::ir::Node;
 use armature::ir::Binary;
+use armature::ir::Conversion;
 use armature::ir::Width;
 use armature::dead::remove_dead_values;
+
+// A fully live graph must come back as the same block objects. Blocks
+// have no Eq instance, so this compares identity.
+fn untouched(Graph g) -> bool {
+    let out = remove_dead_values(g);
+    for i in 0..g.blocks.len() {
+        if out.blocks[i] != g.blocks[i] {
+            return false;
+        }
+    }
+    return out.blocks.len() == g.blocks.len();
+}
 
 test("dead cycles disappear while both arms to one successor supply its live parameter") {
     let w = Width::I32;
@@ -154,18 +164,18 @@ test("live loop arguments reach their latch without making a forwarding cycle li
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
     let g = new Graph([entry, head, body, done], w);
-    assert!(all_used(g));
+    assert!(untouched(g));
     let out = transform_graph(g, remove_dead_values)?;
     assert!(out.blocks[2].nodes == body.nodes);
 
     body.exit = Exit::Jump(new Edge(1, [0]));
     let unused = new Graph([entry, head, body, done], w);
-    assert!(!all_used(unused));
+    assert!(!untouched(unused));
     let reduced = transform_graph(unused, remove_dead_values)?;
     assert!(reduced.blocks[2].nodes.len() == 0);
 }
 
-test("dead-value tracing handles both sides of the small block mask boundary") {
+test("long chains stay whole or disappear whole") {
     let w = Width::I64;
     for count in [63, 64, 65] {
         let b = Block::new([w]);
@@ -175,7 +185,7 @@ test("dead-value tracing handles both sides of the small block mask boundary") {
         }
         b.exit = Exit::Return(value);
         let g = new Graph([b], w);
-        assert!(all_used(g) == (count == 63));
+        assert!(untouched(g));
         let out = transform_graph(g, remove_dead_values)?;
         assert!(out.blocks[0].nodes.len() == count - 1);
 
@@ -202,12 +212,12 @@ test("an accumulator can expose a second loop-carried input") {
     let done = Block::new([w]);
     done.exit = Exit::Return(0);
     let g = new Graph([entry, head, body, done], w);
-    assert!(all_used(g));
+    assert!(untouched(g));
     let out = transform_graph(g, remove_dead_values)?;
     assert!(out.blocks[2].nodes.len() == 4);
 }
 
-test("both trap operands propagate through incoming edges in the small block mask") {
+test("both trap operands propagate through incoming edges") {
     let w = Width::I64;
     let log = new TrapLog([]);
     let entry = Block::new([w]);
@@ -218,14 +228,14 @@ test("both trap operands propagate through incoming edges in the small block mas
     for exit in [Exit::Trap(0, 1), Exit::TrapAt(0, 1, 73, log)] {
         failure.exit = exit;
         let g = new Graph([entry, failure], w);
-        assert!(all_used(g));
+        assert!(untouched(g));
         let kept = transform_graph(g, remove_dead_values)?;
         assert!(kept.blocks[0].nodes.len() == 2);
     }
 
     failure.exit = Exit::TrapAt(1, 1, 73, log);
     let unused = new Graph([entry, failure], w);
-    assert!(!all_used(unused));
+    assert!(!untouched(unused));
     let reduced = transform_graph(unused, remove_dead_values)?;
     assert!(reduced.blocks[0].nodes.len() == 1);
     assert!(reduced.blocks[0].nodes[0] == Node::Const(w, 42));
@@ -233,7 +243,7 @@ test("both trap operands propagate through incoming edges in the small block mas
     assert!(matches!(Exit::TrapAt(0, 0, 73, _), reduced.blocks[1].exit));
 }
 
-test("unused call and store results keep their own operands live in the small block mask") {
+test("unused call and store results keep their own operands live") {
     let w = Width::I64;
     let b = Block::new([w]);
     let pointer = b.push(Node::Load(w, 0));
@@ -246,7 +256,7 @@ test("unused call and store results keep their own operands live in the small bl
     let _ = b.push(Node::StoreAt(address, 16, value));
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    assert!(all_used(g));
+    assert!(untouched(g));
     let kept = transform_graph(g, remove_dead_values)?;
     assert!(kept.blocks[0].nodes.len() == 8);
 }
@@ -260,13 +270,73 @@ test("a vector map is live only when its result is consumed") {
     let swapped = b.push(Node::Map(k, [x]));
     b.exit = Exit::Return(0);
     let unused = new Graph([b], w);
-    assert!(!all_used(unused));
+    assert!(!untouched(unused));
     let reduced = transform_graph(unused, remove_dead_values)?;
     assert!(reduced.blocks[0].nodes.len() == 0);
 
     let _ = b.push(Node::Store(0, swapped));
     let used = new Graph([b], w);
-    assert!(all_used(used));
+    assert!(untouched(used));
     let kept = transform_graph(used, remove_dead_values)?;
     assert!(kept.blocks[0].nodes.len() == 3);
+}
+
+test("only blocks that lose a value or an argument are rebuilt") {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Branch(
+        entry.push(Node::Convert(Conversion::ToBool, 0)),
+        new Edge(1, [0]),
+        new Edge(3, [0]),
+    );
+    let first = Block::new([w]);
+    let unused = first.push(Node::Load(w, 0));
+    first.exit = Exit::Jump(new Edge(2, [0, unused]));
+    let second = Block::new([w, w]);
+    second.exit = Exit::Jump(new Edge(3, [0]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, first, second, end], w);
+    let out = transform_graph(g, remove_dead_values)?;
+    assert!(out.blocks[0] == g.blocks[0] && out.blocks[3] == g.blocks[3]);
+    assert!(out.blocks[1].nodes.len() == 0 && out.blocks[2].params.len() == 1);
+    if let Exit::Jump(e) = out.blocks[1].exit {
+        assert!(e.target == 2 && e.args.len() == 1 && e.args[0] == 0);
+    } else {
+        raise "missing jump";
+    }
+}
+
+test("a use in a later iteration reaches values through several backward edges") {
+    // The blocks are laid out against the direction of the data flow, so
+    // no single sweep sees a parameter before the edges that supply it.
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let seed = entry.push(Node::Load(w, 0));
+    let dead = entry.push(Node::LoadAt(w, 0, 8));
+    entry.exit = Exit::Jump(new Edge(4, [seed, dead]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let blocks: Vec<Block> = [entry, done];
+    for target in [1, 2, 3] {
+        let b = Block::new([w, w]);
+        let next = b.push(Node::Apply(Binary::Add, 0, 0));
+        b.exit = Exit::Jump(
+            new Edge(
+                target,
+                if target == 1 {
+                    [next]
+                } else {
+                    [next, 1]
+                },
+            ),
+        );
+        blocks.push(b);
+    }
+    let out = transform_graph(new Graph(blocks, w), remove_dead_values)?;
+    assert!(out.blocks[0].nodes.len() == 1 && out.blocks[0].nodes[0] == Node::Load(w, 0));
+    for i in 2..5 {
+        assert!(out.blocks[i].params.len() == 1 && out.blocks[i].nodes.len() == 1);
+        assert!(out.blocks[i].nodes[0] == Node::Apply(Binary::Add, 0, 0));
+    }
 }

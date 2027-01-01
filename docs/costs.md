@@ -54,7 +54,8 @@ return the result and leave the memory computed by an
   relocations, symbols and headers
 - stack accesses, deepest stack use and instructions executed by the
   program under emulation
-- native run time of the program on a matching host
+- native run time of the program on a matching host, as the mean of four
+  [code placements](#code-placement-changes-run-time)
 - allocator calls and requested bytes per build
 
 Timings are medians over fresh processes with the first and third
@@ -63,8 +64,8 @@ timed build must produce the same object as the checked one.
 
 ## Baseline
 
-These results are from revision `a885838` on a shared Intel Xeon host at
-2.30 GHz with four CPUs and Linux 6.18.44. The tools were Coil
+These results are from revision `eb368e2` on a shared Intel Xeon host at
+2.10 GHz with four CPUs and Linux 6.18.44. The tools were Coil
 `0.1.0-a798e38240454edc10440a55feb22b78`, the standard library at
 `0181c4a`, GCC 13.3.0, Python 3.13.18, Unicorn 2.1.4, Capstone 5.0.6 and
 Valgrind 3.22.0. The commands were
@@ -77,14 +78,14 @@ Compile time per module for x86-64 in microseconds.
 
 | Workload | none | standard | full |
 | --- | ---: | ---: | ---: |
-| arrays | 321 [316–331] | 532 [529–535] | 1,038 [1,020–1,043] |
-| tuples | 278 [275–279] | 440 [430–443] | 516 [502–523] |
-| tagged | 230 [225–233] | 407 [397–409] | 479 [474–482] |
-| tiny | 1,485 [1,471–1,490] | 2,137 [2,120–2,153] | 2,486 [2,472–2,506] |
-| large | 6,409 [6,384–6,427] | 7,125 [7,038–7,169] | 8,312 [8,252–8,348] |
-| pressure | 318 [312–320] | 534 [529–542] | 612 [602–619] |
-| calls | 358 [353–366] | 551 [538–553] | 620 [615–628] |
-| locals | 157 [155–159] | 339 [337–339] | 415 [414–418] |
+| arrays | 472 [463–492] | 754 [719–800] | 1,305 [1,261–1,331] |
+| tuples | 393 [379–407] | 538 [482–580] | 564 [560–617] |
+| tagged | 301 [276–320] | 503 [483–593] | 533 [481–550] |
+| tiny | 1,863 [1,771–1,960] | 2,382 [2,343–2,558] | 2,625 [2,469–2,643] |
+| large | 7,545 [6,984–7,656] | 7,524 [6,618–8,447] | 7,802 [7,136–7,814] |
+| pressure | 472 [430–514] | 618 [600–623] | 616 [584–644] |
+| calls | 501 [463–545] | 726 [660–903] | 744 [709–760] |
+| locals | 225 [222–232] | 466 [404–586] | 487 [434–499] |
 
 Code bytes and executed instructions for the same three configurations.
 
@@ -109,25 +110,44 @@ added analysis should cost under 5% in development and under 15% in
 release. The Callgrind counts do not support either number as a threshold
 for the whole pipeline.
 
-- `standard` takes 19% more host instructions than `none` on `large` and
-  35% to 84% more on the other workloads. These percentages cover the
-  backend alone. A frontend's own work would make them smaller.
-- `full` takes 14% to 23% more than `standard`, except 90% on `arrays`,
-  where the vectorizer also creates more code to compile.
-- Removing a pass that changes nothing in a workload still saves about 2%
-  to 3% of the `standard` build, mostly the validation around the pass.
-  Two such passes use up a 5% budget.
+- `standard` takes 14% to 31% more host instructions than `none`. On
+  `large` it takes slightly fewer, because the smaller graph is cheaper to
+  compile. These percentages cover the backend alone. A frontend's own
+  work would make them smaller.
+- `full` takes up to 14% more than `standard` and sometimes less, except
+  71% more on `arrays`, where the vectorizer also creates more code to
+  compile.
+- Removing a pass that changes nothing in a workload saves at most 2% of
+  the `standard` build. Passes return the blocks they leave alone, and
+  only other blocks are [validated again](pipeline.md#validation-and-module-state).
+  Load forwarding is the exception at 1% to 7%. It examines every memory
+  access, so it costs most on `locals`.
+- Time grows more than the instruction count on small modules. In a build
+  of `tagged`, the passes add 19% more instructions and, in Callgrind's
+  cache model, 20% more instruction cache misses and 29% more branch
+  mispredictions. No single function accounts for them. Each pass runs
+  its own code once over a few blocks.
 
 A limit per pass is more useful. Compare its row in the report with the
 bytes, stack accesses and instructions it saves on the same workload.
 
 ### Where to look next
 
-- On `tagged`, value reuse removes 44 executed instructions but the
-  program runs about 15% slower on this host, with separate quartiles.
-  The cause is not known.
 - Native run time differs by less than the spread on `pressure` and
   `calls`.
+
+### Code placement changes run time
+
+An earlier baseline showed `tagged` about 15% slower with value reuse,
+although it executes 44 fewer instructions. Reuse is not the cause. Moving
+the same bytes of either program to another offset within 64 bytes changed
+its run time by up to 40% between the best and the worst offset. Over all
+64 offsets, the medians with and without reuse were within 2% of each
+other. The 15% came from the single offset at which each image was loaded.
+
+The report therefore runs every program at four offsets, 16 bytes apart,
+and each sample is their mean. Do not draw conclusions from the run time of
+one image, here or in another benchmark.
 
 ## Limits
 
