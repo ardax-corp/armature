@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <string>
 #include <utility>
@@ -815,12 +816,14 @@ int main(int argc, char **argv) {
     const char *number = argv[2];
     std::vector<Function> group = generate(argv + 1);
     unsigned runs = 0, throws = 0, zeros = 0;
+    Word calls = 0, failed = 0, longest = 0;
     for (int index = 0; index < FUNCTIONS; ++index) {
         const Function &f = group[index];
         for (Fault fault : {Fault::Zero, Fault::Large, Fault::Throw}) {
             if (fault == Fault::Throw && !unwind) break;
-            // at = 0 fails nothing. Stop once the failing call is not reached.
-            for (Word at = 0;; ++at) {
+            // at = 0 fails nothing and counts the calls. Fail each of them.
+            Word total = 0;
+            for (Word at = 0; at <= total; ++at) {
                 Host start;
                 start.at = at, start.fault = fault;
                 std::vector<Word> words = {3, (Word)(std::intptr_t)host_take};
@@ -863,12 +866,23 @@ int main(int argc, char **argv) {
                 ++runs;
                 throws += got.threw;
                 zeros += !got.threw && kind == ARM_TRY_OWNER && !got.first;
-                // Calls inside nested loops repeat, so their first ones suffice.
-                if (at > real.calls || at == (real.calls > 200 ? 16 : 100)) break;
+                if (!at) {
+                    total = real.calls;
+                    if (fault == Fault::Zero) calls += total, longest = std::max(longest, total);
+                }
+                if (fault == Fault::Throw && at) {
+                    // Nothing catches an exception, so call at was the last one.
+                    assert(got.threw && got.second == at);
+                    ++failed;
+                }
             }
         }
     }
     assert(!throws == !unwind && zeros);
+    assert(failed == (unwind ? calls : 0));
+    // This group has a function with more than 100 calls. Its last ones have
+    // other live owners than the first 100.
+    if (unwind && !strcmp(number, "1")) assert(longest > 100);
     printf("seed %s: %u runs, %u exceptions and %u zero results match\n", number, runs, throws, zeros);
 }
 #endif
