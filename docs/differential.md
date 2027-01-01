@@ -109,6 +109,11 @@ offset folding, dead store removal and instruction reordering.
   F32 and F64. The [runner](../testing/matrix.py) assigns registers and stack
   words from the three platform ABIs. It fills the unused upper bits of
   narrow arguments with noise wherever the ABI leaves them undefined.
+- On RV64 an F32 in a floating register must be NaN-boxed, with ones in the
+  upper half. The runner checks this for callback arguments, results and every
+  operand of a single-precision instruction. Unicorn 2.1.4 neither writes nor
+  checks the boxing, so the runner applies the ISA rule after each such
+  instruction. F32 values in integer registers or on the stack have no such rule.
 - Callbacks take up to 14 arguments and return any type. They overwrite all
   volatile registers and change one shared byte, so a load forwarded
   across a call fails.

@@ -108,7 +108,7 @@ class Machine:
             stack += 8 * words
         return out, stack
 
-    def extended(self, t, value, rng):
+    def extended(self, t, place, value, rng):
         """Fill unused high bits with what the ABI guarantees, or with noise."""
         if t == I32:
             if self.arch == "riscv64":
@@ -117,13 +117,19 @@ class Machine:
         if t == BOOL:
             return value if self.arch == "riscv64" else value | rng.getrandbits(56) << 8
         if t == F32:
-            return value | (0xffffffff if self.arch == "riscv64" else rng.getrandbits(32)) << 32
+            return value | (0xffffffff if self.boxed(t, place) else rng.getrandbits(32)) << 32
         return value
 
-    def narrowed(self, t, word):
+    def boxed(self, t, place):
+        """RV64 treats an F32 as NaN unless its floating register has ones above it."""
+        return self.arch == "riscv64" and t == F32 and place in self.floats
+
+    def narrowed(self, t, place, word):
         """Read a value produced by compiled code, checking its extension."""
         if t == I32 and self.arch == "riscv64" and word != m.unsigned(m.signed(word & 0xffffffff, 32), 64):
             raise ValueError("I32 is not sign extended")
+        if self.boxed(t, place) and word >> 32 != 0xffffffff:
+            raise ValueError("F32 is not NaN-boxed")
         if t == BOOL:
             # Callers may declare an existing 32-bit integer type.
             value = word if self.arch == "riscv64" else word & 0xffffffff
@@ -131,6 +137,61 @@ class Machine:
                 raise ValueError(f"Bool is {value:#x}")
             return value
         return word & ((1 << BITS[t]) - 1)
+
+
+def singles(code):
+    """Registers that RV64 single-precision instructions read and write, by offset."""
+    found = {}
+    for at in range(0, len(code) - 3, 4):
+        word = int.from_bytes(code[at:at + 4], "little")
+        opcode, rd, rs1, rs2 = word & 127, word >> 7 & 31, word >> 15 & 31, word >> 20 & 31
+        function, kind = word >> 27, word >> 12 & 7
+        single = word >> 25 & 3 == 0
+        if opcode == 0x07 and kind == 2:  # FLW
+            found[at] = (), rd
+        elif opcode in (0x43, 0x47, 0x4b, 0x4f) and single:  # fused
+            found[at] = (rs1, rs2, word >> 27), rd
+        elif opcode != 0x53:
+            continue
+        elif function == 0x08:  # FCVT between formats, named by rs2 and fmt
+            found[at] = (rs1,) if rs2 == 0 else (), rd if single else None
+        elif not single:
+            continue
+        elif function in (0x00, 0x01, 0x02, 0x03, 0x04, 0x05):  # arithmetic, sign, min and max
+            found[at] = (rs1, rs2), rd
+        elif function == 0x0b:  # FSQRT
+            found[at] = (rs1,), rd
+        elif function == 0x14:  # comparisons
+            found[at] = (rs1, rs2), None
+        elif function == 0x18 or function == 0x1c and kind == 1:  # to integer, FCLASS
+            found[at] = (rs1,), None
+        elif function in (0x1a, 0x1e):  # from integer, FMV.W.X
+            found[at] = (), rd
+    return found
+
+
+def box_singles(cpu, code, failures):
+    """Apply the NaN-boxing rules of the ISA, which Unicorn 2.1.4 leaves out.
+
+    It clears the upper half of a single-precision result and ignores the
+    upper half of an operand. Hardware fills it and reads a NaN instead.
+    """
+    table, written = singles(code), []
+
+    def step(uc, address, length, data):
+        if written:
+            reg = written.pop()
+            uc.reg_write(reg, uc.reg_read(reg) | 0xffffffff << 32)
+        sources, result = table.get(address - BASE, ((), None))
+        for i in sources:
+            if uc.reg_read(rv.UC_RISCV_REG_F0 + i) >> 32 != 0xffffffff:
+                failures.append(f"F32 operand f{i} is not NaN-boxed at {address - BASE:#x}")
+                uc.emu_stop()
+        if result is not None:
+            written.append(rv.UC_RISCV_REG_F0 + result)
+
+    if table:
+        cpu.hook_add(u.UC_HOOK_CODE, step, begin=BASE, end=BASE + len(code) - 1)
 
 
 def execute(machine, code, case, args, memory, mode, seed):
@@ -175,7 +236,7 @@ def execute(machine, code, case, args, memory, mode, seed):
             put(where[0], sp + machine.pushed, value & (1 << 64) - 1)
             put(where[1], sp + machine.pushed, value >> 64)
         else:
-            put(where[0], sp + machine.pushed, machine.extended(t, value, rng))
+            put(where[0], sp + machine.pushed, machine.extended(t, where[0], value, rng))
     cpu.reg_write(machine.sp, sp)
     if machine.pushed:
         cpu.mem_write(sp, STOP.to_bytes(8, "little"))
@@ -203,7 +264,7 @@ def execute(machine, code, case, args, memory, mode, seed):
             where, _ = machine.places(params)
             for t, spots in zip(params, where):
                 words = [get(p, at + machine.pushed) for p in spots]
-                v = words[0] | words[1] << 64 if t == I128 else machine.narrowed(t, words[0])
+                v = words[0] | words[1] << 64 if t == I128 else machine.narrowed(t, spots[0], words[0])
                 values.append((t, has_nan(t, v)))
             shared = bytes(cpu.mem_read(DATA, SHARED))
             events.append((index, values, shared))
@@ -214,17 +275,18 @@ def execute(machine, code, case, args, memory, mode, seed):
             n, touched = reply(index, values, shared)
             cpu.mem_write(DATA + touched, bytes([shared[touched] ^ 0xff]))
             value = reply_value(n, result)
-            if result in FLOATS:
-                cpu.reg_write(machine.floats[0], machine.extended(result, value, rng))
-            elif result == I128:
+            if result == I128:
                 for reg, word in zip(machine.results, (value & (1 << 64) - 1, value >> 64)):
                     cpu.reg_write(reg, word)
             elif result != m.VOID:
-                cpu.reg_write(machine.results[0], machine.extended(result, value, rng))
+                place = (machine.floats if result in FLOATS else machine.results)[0]
+                cpu.reg_write(place, machine.extended(result, place, value, rng))
         except ValueError as error:
             failures.append(str(error))
             uc.emu_stop()
 
+    if machine.arch == "riscv64":
+        box_singles(cpu, code, failures)
     expected_calls = trace(case, args, memory, mode)
     cpu.hook_add(u.UC_HOOK_CODE, callback, begin=CALLBACK, end=CALLBACK + 255)
     trapped = []
@@ -255,12 +317,11 @@ def execute(machine, code, case, args, memory, mode, seed):
         outcome = ("trap", *(cpu.reg_read(r) for r in machine.ints[:2]))
     else:
         t = case.result
-        if t in FLOATS:
-            value = cpu.reg_read(machine.floats[0]) & ((1 << BITS[t]) - 1)
-        elif t == I128:
+        if t == I128:
             value = cpu.reg_read(machine.results[0]) | cpu.reg_read(machine.results[1]) << 64
         else:
-            value = machine.narrowed(t, cpu.reg_read(machine.results[0]))
+            place = (machine.floats if t in FLOATS else machine.results)[0]
+            value = machine.narrowed(t, place, get(place, sp))
         outcome = ("return", has_nan(t, value))
     return outcome, bytes(cpu.mem_read(DATA, SHARED)), events
 
@@ -481,8 +542,34 @@ PROBES = {
 }
 
 
+def probe_boxing(machine):
+    """Hand-written RV64 code that clears the upper half of an F32 register."""
+    clear = (0xe00502d3,  # fmv.x.w t0, fa0
+             0x02029293,  # slli t0, t0, 32
+             0x0202d293,  # srli t0, t0, 32
+             0xf2028553)  # fmv.d.x fa0, t0
+    returned = m.Block([F32])
+    returned.exit = ("return", 0)
+    added = m.Block([F32])
+    added.exit = ("return", added.push("float", "add", 0, 0))
+    called = m.Block([F32, m.I64])
+    called.exit = ("return", called.push("call", 1, (0,), (F32,), F32))
+    args = [0x3f800000, CALLBACK]
+    ret, fadd, jump = 0x00008067, 0x00a57553, 0x00050067  # fadd.s fa0, fa0, fa0 and jr a0
+    boxed = "F32 is not NaN-boxed"
+    for b, body, reason in ((returned, (ret,), boxed), (called, (jump,), boxed),
+                            (added, (fadd, ret), "F32 operand f10 is not NaN-boxed at 0x10")):
+        case = m.Case([b], F32, [(args[:len(b.params)], bytes(SHARED), "nearest")])
+        intact, damaged = (check_code(machine, struct.pack(f"<{len(c)}I", *c), case, 0, (0,))
+                           for c in (body, clear + body))
+        if intact or damaged != (0, "execution", reason):
+            raise RuntimeError(f"riscv64 missed the boxing probe: {intact}, {damaged}")
+
+
 def probe(machine, directory):
     """Prove that the comparison notices damage and that reduction keeps it."""
+    if machine.arch == "riscv64":
+        probe_boxing(machine)
     good = m.checked_join(m.I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
         spoil = spoiled(change)
