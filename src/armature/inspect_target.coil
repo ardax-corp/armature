@@ -1,6 +1,7 @@
 // Scalar ABI and physical-to-DWARF register mapping for inspection points.
 // Markers are single, flag-preserving instructions with no memory accesses.
 use armature::Code;
+use armature::wide_args::PairRule;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::vector_packed::Packing;
@@ -42,6 +43,17 @@ class Kernels {
     pub unshared: Option<
         fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     >,
+}
+
+fn pair_rule(TargetSpec spec) -> Option<PairRule> {
+    return match spec.abi {
+        PlatformAbi::LinuxSystemV => Some(PairRule::Consecutive),
+        PlatformAbi::MacX86_64 => Some(PairRule::Consecutive),
+        PlatformAbi::LinuxAapcs64 => Some(PairRule::Even),
+        PlatformAbi::AppleArm64 => Some(PairRule::Whole),
+        PlatformAbi::LinuxLp64d => Some(PairRule::Split),
+        PlatformAbi::WindowsX64 => None,
+    };
 }
 
 fn kernels(TargetSpec spec) -> Kernels {

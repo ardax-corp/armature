@@ -1,0 +1,49 @@
+// Source model for the exported function, using unsigned 128-bit operands.
+// adjusted(bias, x, y):
+//   quotient = x / y
+//   result = adjust(bias, quotient)
+//   return result
+use armature::builtins::linux_target;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::mapped;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64, aarch64 or riscv64";
+    }
+    let cpu = linux_target(argv[1])?;
+    let wide = Width::I128;
+    let b = Block::new([Width::I64, wide, wide]);
+    let q = b.push(Node::Apply(Binary::DivU, 1, 2));
+    let result = b.push(Node::Direct("adjust", [0, q], wide));
+    b.exit = Exit::Return(result);
+    let positions: Vec<Source> = [];
+    for line in [3, 4, 5] {
+        positions.push(new Source("examples/debug_wide.coil", line, 6));
+    }
+    let input = mapped(new Graph([b], wide), positions)?;
+    let frame = compile_unwind(cpu, input)?;
+    let m = Module::unwind(cpu);
+    let id = match m.define_framed("adjusted", frame.body) {
+        Ok(id) => id,
+        Err(_) => {
+            raise "cannot define adjusted";
+        },
+    };
+    let bytes = m.finish_debug(frame.rows(id))?;
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

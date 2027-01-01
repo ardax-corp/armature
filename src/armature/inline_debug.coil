@@ -32,6 +32,10 @@ use armature::inspect_target::Profile;
 use armature::inspect::checked_types;
 use armature::inspect::graph_profile;
 use armature::wide::has_wide;
+use armature::wide::expand_graph_tracked;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
+use armature::inspect_target::pair_rule;
 use armature::vector_lower::ExpansionMap;
 use armature::vector_lower::expand_tracked;
 use armature::vector_lower::first_kernel;
@@ -245,14 +249,7 @@ fn optimize(
     if input.spans.len() != 0 || input.stops.len() != 0 {
         raise "optimize before inlining and attaching watch stops";
     }
-    let tokens: Vec<Vec<int>> = Vec::with_capacity(input.positions.len());
-    for i in 0..input.positions.len() {
-        let row: Vec<int> = Vec::with_capacity(input.positions[i].len());
-        for j in 0..input.positions[i].len() {
-            row.push((i << 32) | j);
-        }
-        tokens.push(row);
-    }
+    let tokens = source_tokens(input);
     let (g, origins) = match transform_places(input.graph, tokens, passes) {
         Ok(out) => out,
         Err(Error::ChangedSignature) => {
@@ -265,6 +262,22 @@ fn optimize(
             raise "invalid graph in mapped optimization";
         },
     };
+    return Ok(new Mapped(g, source_rows(input, origins)?, [], []));
+}
+
+fn source_tokens(Mapped input) -> Vec<Vec<int>> {
+    let tokens: Vec<Vec<int>> = Vec::with_capacity(input.positions.len());
+    for i in 0..input.positions.len() {
+        let row: Vec<int> = Vec::with_capacity(input.positions[i].len());
+        for j in 0..input.positions[i].len() {
+            row.push((i << 32) | j);
+        }
+        tokens.push(row);
+    }
+    return tokens;
+}
+
+fn source_rows(Mapped input, Vec<Vec<int>> origins) -> Result<Vec<Vec<Source>>, string> {
     let positions: Vec<Vec<Source>> = Vec::with_capacity(origins.len());
     for row in origins {
         let next: Vec<Source> = Vec::with_capacity(row.len());
@@ -278,7 +291,7 @@ fn optimize(
         }
         positions.push(next);
     }
-    return Ok(new Mapped(g, positions, [], []));
+    return Ok(positions);
 }
 
 fn queries(Mapped input) -> Result<Vec<(int, int, int)>, string> {
@@ -523,7 +536,30 @@ impl Output {
 /// Resolve source positions after branch relaxation. A folded node has
 /// no address of its own and yields to the next emitting node.
 fn compile(TargetSpec spec, Mapped input) -> Result<Output, string> {
-    return compile_with_kernels(graph_profile(spec, input.graph)?, input, kernels(spec));
+    return compile_with_pairs(
+        graph_profile(spec, input.graph)?,
+        input,
+        kernels(spec),
+        pair_rule(spec),
+    );
+}
+
+/// Custom targets select their own argument classification for wide calls.
+fn compile_with_pairs(
+    Profile target,
+    Mapped input,
+    Kernels policy,
+    Option<PairRule> pairs,
+) -> Result<Output, string> {
+    return compile_classified(
+        target,
+        input,
+        checked_types(input.graph)?,
+        None,
+        policy,
+        None,
+        pairs,
+    );
 }
 
 /// Supply a target's packed kernel policy and optional full-bank emitter.
@@ -574,7 +610,15 @@ fn compile_unwind(Native cpu, Mapped input) -> Result<FramedOutput, string> {
     let (m, saves) = prepare_frame(p, p.machine());
     let target = linux_profile(cpu, m, scalar(p, m));
     let policy = new Kernels(p.packing, Some(p.unshared));
-    let output = compile_layout(target, input, types, Some(saves), policy, Some(cpu))?;
+    let output = compile_classified(
+        target,
+        input,
+        types,
+        Some(saves),
+        policy,
+        Some(cpu),
+        Some(p.pairs),
+    )?;
     let body = Framed::capture(frames, output.artifact, input.graph, pending);
     return Ok(new FramedOutput(body, output));
 }
@@ -604,13 +648,26 @@ fn expand_slots(
     Packing packing,
     Vec<(int, int, int)> renames,
 ) -> Result<(Mapped, Vec<Vec<Width>>), string> {
+    for row in types {
+        if has_wide(row) {
+            raise "expand wide values before scalarizing vector kernels";
+        }
+    }
+    return expand_physical_slots(input, types, packing, renames);
+}
+
+// compile_classified has already scanned the widths or split every wide
+// operand. Avoid another full width-table walk on ordinary scalar graphs.
+fn expand_physical_slots(
+    Mapped input,
+    Vec<Vec<Width>> types,
+    Packing packing,
+    Vec<(int, int, int)> renames,
+) -> Result<(Mapped, Vec<Vec<Width>>), string> {
     let changed = false;
     let cursor = 0;
     for i in 0..input.graph.blocks.len() {
         let b = input.graph.blocks[i];
-        if has_wide(types[i]) {
-            raise "map I128 and first-class vector values after wide legalization";
-        }
         let first = first_kernel(b.nodes);
         if first < 0 {
             continue;
@@ -685,6 +742,109 @@ fn compile_layout(
     Kernels policy,
     Option<Native> framed,
 ) -> Result<Output, string> {
+    return compile_classified(target, source, original, saves, policy, framed, None);
+}
+
+// Wide division can insert loops between original blocks. All descendants
+// of a block remain consecutive, including its final continuation.
+fn wide_spans(Vec<Expansion> spans, Vec<Vec<int>> rows, int count) -> Vec<Expansion> {
+    if spans.len() == 0 {
+        return spans;
+    }
+    let starts: Vec<int> = Vec::with_capacity(count + 1);
+    let next = 0;
+    for i in 0..(count + 1) {
+        while next < rows.len() && (rows[next][0] >> 32) < i {
+            next += 1;
+        }
+        starts.push(next);
+    }
+    let result: Vec<Expansion> = Vec::with_capacity(spans.len());
+    for span in spans {
+        let first = starts[span.first];
+        let end = starts[span.end];
+        if first < end {
+            result.push(new Expansion(first, end, span.name, span.call));
+        }
+    }
+    return result;
+}
+
+// Remap after physical slot lookup so scalar kernel expansion and wide
+// legalization can each use their own ID space. Omit compiler temporaries.
+fn wide_slots(Graph g, Graph lowered, Vec<Vec<int>> rows, Vec<StackSlot> slots) -> Vec<StackSlot> {
+    let result: Vec<StackSlot> = Vec::with_capacity(slots.len());
+    for slot in slots {
+        let key = rows[slot.block][slot.id - lowered.blocks[slot.block].params.len()];
+        let block = key >> 32;
+        let index = key & 0xffffffff;
+        let b = g.blocks[block];
+        if index < b.nodes.len() && local_slot(b.nodes[index]).is_some() {
+            slot.block = block;
+            slot.id = b.params.len() + index;
+            result.push(slot);
+        }
+    }
+    return result;
+}
+
+fn compile_classified(
+    Profile target,
+    Mapped source,
+    Vec<Vec<Width>> original,
+    Option<SaveMap> saves,
+    Kernels policy,
+    Option<Native> framed,
+    Option<PairRule> pairs,
+) -> Result<Output, string> {
+    for widths in original {
+        if !has_wide(widths) {
+            continue;
+        }
+        check_layout(source)?;
+        if source.stops.len() > 0 {
+            raise "attach watch stops after wide legalization";
+        }
+        let abi: Option<Policy> = None;
+        if let Some(rule) = pairs {
+            abi = Some(new Policy(target.scalar.abi, rule));
+        }
+        let places = new Places(source_tokens(source));
+        let g = match expand_graph_tracked(source.graph, original, abi, Some(places)) {
+            Ok(lowered) => lowered,
+            Err(Error::Unsupported(reason)) => {
+                raise reason;
+            },
+            Err(_) => {
+                raise "cannot legalize mapped wide graph";
+            },
+        };
+        let rows = places.rows;
+        let positions = source_rows(source, rows)?;
+        let spans = wide_spans(source.spans, rows, source.graph.blocks.len());
+        let mapped = new Mapped(g, positions, spans, []);
+        return compile_physical(
+            target,
+            mapped,
+            checked_types(g)?,
+            saves,
+            policy,
+            framed,
+            Some((source.graph, rows)),
+        );
+    }
+    return compile_physical(target, source, original, saves, policy, framed, None);
+}
+
+fn compile_physical(
+    Profile target,
+    Mapped source,
+    Vec<Vec<Width>> original,
+    Option<SaveMap> saves,
+    Kernels policy,
+    Option<Native> framed,
+    Option<(Graph, Vec<Vec<int>>)> origins,
+) -> Result<Output, string> {
     check_layout(source)?;
     validate_stops(source.graph, source.stops, original, true)?;
     // A caller may compile the same map for several target profiles.
@@ -692,7 +852,7 @@ fn compile_layout(
     let work = source;
     let widths = original;
     let renames: Vec<(int, int, int)> = [];
-    let (input, types) = expand_slots(work, widths, policy.packing, renames)?;
+    let (input, types) = expand_physical_slots(work, widths, policy.packing, renames)?;
     let g = input.graph;
     let stops = input.stops;
     let cursor = 0;
@@ -836,5 +996,9 @@ fn compile_layout(
         raise "missing inline watch marker";
     }
     let slots = describe_slots(source.graph, layout, target.stack, framed, renames)?;
+    if let Some(pair) = origins {
+        let (logical, rows) = pair;
+        slots = wide_slots(logical, source.graph, rows, slots);
+    }
     return Ok(new Output(artifact, lines, sites, scopes, slots));
 }

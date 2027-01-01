@@ -82,6 +82,7 @@ jobs:
           scripts/check-debug-unit.sh --cross
           scripts/check-debug-parameters.sh --cross
           scripts/check-debug-types.sh --cross
+          CHECK_GDB=1 scripts/check-debug-wide.sh --cross
           scripts/check-inline-graph.sh --cross
           scripts/check-inspect-values.sh --cross
           scripts/check-inspect-graph.sh --cross

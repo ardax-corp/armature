@@ -154,6 +154,16 @@ registers and exhausts the integer bank when a pair cannot fit. See [register an
 The planner creates ordinary scalar slots for the physical signature.
 Only pass those slots to `Convention.classify`.
 
+For [source-mapped compilation](blocks.md#debug-wide-integers-and-first-class-vectors),
+use `inline_debug::compile_with_pairs(profile, input, kernels, Some(rule))?`.
+Pass `None` when the target supports only scalar arguments. For an
+existing frontend source table, create `let places = new Places(rows);`
+with [one key per node and exit](pipeline.md#preserve-source-positions-through-optimization).
+Call `wide::expand_graph_tracked(g, types, Some(policy), Some(places))?`
+directly on verified IR and read `places.rows` after success. This step
+can change the physical signature, so run it after the ordinary
+signature-preserving pass pipeline.
+
 [Wide division](typed.md#i128-division) needs control flow. If
 `wide_div::needs_loop(f.nodes, widths)` is true, convert the verified
 function with `wide_div::as_graph(f)` and pass `[widths]` as the graph's

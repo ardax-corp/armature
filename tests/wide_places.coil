@@ -1,0 +1,114 @@
+use armature::a64::float_target;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::places::Places;
+use armature::places::check_rows;
+use armature::wide::expand_graph_for;
+use armature::wide::expand_graph_tracked;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
+use tests::assert;
+
+fn even() -> Policy {
+    return new Policy(float_target(native_machine(Native::Aapcs64)).abi, PairRule::Even);
+}
+
+test("wide call padding and projections inherit the call but return assembly uses the exit") {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let b = Block::new([w, wide]);
+    let call = b.push(Node::Direct("f", [0, 1], wide));
+    let high = b.push(Node::Word(call, 1));
+    b.exit = Exit::Return(b.push(Node::Join(0, high)));
+    let input = new Graph([b], wide);
+    let types = verify_graph(input)?;
+    let rows: Vec<Vec<int>> = [[-10, 11, 12, 13]];
+    let places = new Places(rows);
+    let out = expand_graph_tracked(input, types, Some(even()), Some(places))?;
+    let _ = verify_graph(out)?;
+    let plain = expand_graph_for(input, types, Some(even()))?;
+    assert!(plain.blocks[0].nodes == out.blocks[0].nodes);
+    assert!(out.blocks[0].nodes[0] == Node::Const(w, 0));
+    let expected: Vec<Vec<int>> = [[-10, -10, -10, -10, 13, 13]];
+    assert!(places.rows == expected && rows[0].len() == 4);
+    let bad = new Places([[0]]);
+    assert!(expand_graph_tracked(input, types, Some(even()), Some(bad)).is_err());
+}
+
+test("backedge padding inherits the jump even in a block without nodes") {
+    let b = Block::new([Width::I64, Width::I128]);
+    b.exit = Exit::Jump(new Edge(0, [0, 1]));
+    let g = new Graph([b], Width::I64);
+    let places = new Places([[31]]);
+    let out = expand_graph_tracked(g, verify_graph(g)?, Some(even()), Some(places))?;
+    let _ = verify_graph(out)?;
+    let expected: Vec<Vec<int>> = [[31, 31]];
+    assert!(places.rows == expected);
+}
+
+test("a fused vector snapshot uses the first load key and leaves following slots intact") {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let a = b.push(Node::Load(Width::I32x4, 1));
+    let c = b.push(Node::Load(Width::I32x4, 2));
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let sum = b.push(Node::Map(k, [a, c]));
+    let _ = b.push(Node::Store(0, sum));
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 1));
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], w);
+    let places = new Places([[7, 8, 9, 10, 11, 12, -1]]);
+    let out = expand_graph_tracked(g, verify_graph(g)?, None, Some(places))?;
+    let _ = verify_graph(out)?;
+    let expected: Vec<Vec<int>> = [[7, 11, 12, -1]];
+    assert!(places.rows == expected && out.blocks[0].nodes[1] == Node::StackSlot(8));
+}
+
+test("low and high halves of a shared I128 product each retain their source") {
+    let w = Width::I128;
+    let b = Block::new([w, w]);
+    let low = b.push(Node::Apply(Binary::Mul, 0, 1));
+    let high = b.push(Node::Apply(Binary::MulHighU, 0, 1));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, low, high)));
+    let g = new Graph([b], w);
+    let places = new Places([[10, 20, 30, 40]]);
+    let out = expand_graph_tracked(g, verify_graph(g)?, Some(even()), Some(places))?;
+    let _ = verify_graph(out)?;
+    check_rows(out, places.rows)?;
+    let previous = 0;
+    for key in places.rows[0] {
+        assert!(key == previous || key == previous + 10);
+        previous = key;
+    }
+    assert!(previous == 40);
+}
+
+test("wide legalization preserves the source of a generated division loop") {
+    let w = Width::I128;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::DivU, 0, 1)));
+    let g = new Graph([b], w);
+    let places = new Places([[42, 93]]);
+    let out = expand_graph_tracked(g, verify_graph(g)?, Some(even()), Some(places))?;
+    let _ = verify_graph(out)?;
+    check_rows(out, places.rows)?;
+    assert!(out.blocks.len() == 3);
+    for key in places.rows[1] {
+        assert!(key == 42);
+    }
+    let last = places.rows[2];
+    assert!(last[last.len() - 2] == 93 && last[last.len() - 1] == 93);
+}

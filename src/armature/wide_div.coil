@@ -18,7 +18,9 @@ use armature::graph::Graph;
 use armature::passes::live_until;
 use armature::graph::verify_graph;
 use armature::reachability::mapped;
-use armature::reachability::remove_unreachable;
+use armature::reachability::remove_unreachable_tracked;
+use armature::places::Places;
+use armature::places::check_rows;
 use armature::passes::remap_node;
 use armature::ssa::Builder;
 use armature::ssa::localize;
@@ -187,11 +189,50 @@ fn signed_op(Binary op) -> bool {
 // The source graph is verified. Reachability matters because new loop
 // blocks capture dominating values through implicit SSA inputs.
 fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
-    let reachable = remove_unreachable(g);
+    return expand_tracked(g, types, None);
+}
+
+// The builder can emit a literal specialization in the current block or
+// split it into a preheader, loop and continuation. Fill only new positions.
+// The continuation exit belongs to a later operation or the source exit.
+shared class DivisionPlaces {
+    pub input: Vec<Vec<int>>,
+    pub rows: Vec<Vec<int>>,
+}
+
+impl DivisionPlaces {
+    pub fn division(Builder out, int key) {
+        let blocks = out.finish(Width::Void).blocks;
+        let i = self.rows.len() - 1;
+        while i < blocks.len() {
+            let count = blocks[i].nodes.len();
+            if i + 1 < blocks.len() {
+                count += 1;
+            }
+            if i == self.rows.len() {
+                self.rows.push(Vec::with_capacity(count + 1));
+            }
+            while self.rows[i].len() < count {
+                self.rows[i].push(key);
+            }
+            i += 1;
+        }
+    }
+}
+
+fn expand_tracked(Graph g, Vec<Vec<Width>> types, Option<Places> places) -> Result<Graph, Error> {
+    if let Some(map) = places {
+        check_rows(g, map.rows)?;
+    }
+    let reachable = remove_unreachable_tracked(g, places);
     if reachable.blocks.len() != g.blocks.len() {
         g = reachable;
         types = verify_graph(g)?;
     }
+    let trace: Option<DivisionPlaces> = match places {
+        Some(map) => Some(new DivisionPlaces(map.rows, Vec::with_capacity(g.blocks.len()))),
+        None => None,
+    };
     let starts: Vec<int> = Vec::with_capacity(g.blocks.len() + 1);
     let total = 0;
     let out = Builder::new(g.blocks[0].params);
@@ -206,6 +247,9 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
         let ids: Vec<int> = Vec::with_capacity(widths.len());
         while ids.len() < block.params.len() {
             ids.push(first + ids.len());
+        }
+        if let Some(t) = trace {
+            t.rows.push(Vec::with_capacity(block.nodes.len() + 1));
         }
         starts.push(total);
         let loop_id = total + 1;
@@ -242,6 +286,9 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
                                 pair
                             },
                         };
+                        if let Some(t) = trace {
+                            t.division(out, t.input[index][ids.len() - block.params.len()]);
+                        }
                         quotient = q;
                         remainder = r;
                     }
@@ -255,7 +302,13 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
                     continue;
                 }
             }
+            if let Some(t) = trace {
+                t.rows[loop_id - 1].push(t.input[index][ids.len() - block.params.len()]);
+            }
             ids.push(out.push(remap_node(node, ids)));
+        }
+        if let Some(t) = trace {
+            t.rows[loop_id - 1].push(t.input[index][block.nodes.len()]);
         }
         out.end(remap_exit(block.exit, ids));
         total = loop_id;
@@ -276,5 +329,14 @@ fn expand(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
         };
         i = i + 1;
     }
-    return localize(proc);
+    // Localization adds only parameters and edge arguments, neither of
+    // which occupies a source position. All input blocks were reachable.
+    let result = localize(proc)?;
+    if let Some(t) = trace {
+        check_rows(result, t.rows)?;
+        if let Some(map) = places {
+            map.rows = t.rows;
+        }
+    }
+    return Ok(result);
 }

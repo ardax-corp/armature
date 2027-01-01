@@ -1,0 +1,209 @@
+use armature::inline_debug::compile_with_pairs;
+use armature::inline_debug::watched;
+use armature::inline_debug::Stop;
+use armature::inspect::Watch;
+use armature::dwarf::Scalar;
+use armature::inspect_target::profile;
+use armature::inspect_target::kernels;
+use armature::wide_args::PairRule;
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::ir::Binary;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn source(Block b, Width result) -> Result<Mapped, string> {
+    let positions: Vec<Source> = [];
+    for i in 0..(b.nodes.len() + 1) {
+        positions.push(new Source("wide.coil", i + 10, i + 1));
+    }
+    return mapped(new Graph([b], result), positions);
+}
+
+fn check_rows(Vec<Line> rows, int last, int operation, int after) {
+    let found = false;
+    let resumed = false;
+    let previous = -1;
+    for row in rows {
+        assert!(row.offset > previous && row.path == "wide.coil");
+        assert!(row.line >= 10 && row.line <= last && row.column == row.line - 9);
+        if row.line == operation {
+            found = true;
+        }
+        if row.line == after && found {
+            resumed = true;
+        }
+        previous = row.offset;
+    }
+    assert!(found && resumed);
+}
+
+test("dynamic I128 division preserves positions and a slot in its continuation") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let x = b.push(Node::Load(Width::I128, 0));
+    let y = b.push(Node::Load(Width::I128, 1));
+    let q = b.push(Node::Apply(Binary::DivU, x, y));
+    let high = b.push(Node::Word(q, 1));
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, high));
+    b.exit = Exit::Return(b.push(Node::Load(w, slot)));
+    let input = source(b, w)?;
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let spec = TargetSpec::parse(arch)?;
+        let plain = compile(spec, input)?;
+        check_rows(plain.rows(0), 17, 12, 15)?;
+        assert!(plain.stack_slots().len() == 1 && plain.slot(0, slot).is_some());
+        if let Some(cpu) = spec.linux_abi() {
+            let framed = compile_unwind(cpu, input)?;
+            check_rows(framed.rows(0), 17, 12, 15)?;
+            assert!(framed.stack_slots().len() == 1 && framed.slot(0, slot).is_some());
+            let m = Module::unwind(cpu);
+            let id = m.define_framed("quotient", framed.body)?;
+            assert!(m.finish_debug(framed.rows(id)).is_ok());
+        } else {
+            panic "missing Linux ABI";
+        }
+        assert!(input.positions.len() == 1 && input.positions[0].len() == 8);
+        assert!(input.graph.blocks.len() == 1 && input.graph.blocks[0].nodes == b.nodes);
+    }
+}
+
+test("first-class vector scratch storage stays private in the mapped slot table") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 1));
+    let x = b.push(Node::Load(Width::I32x4, 0));
+    let y = b.push(Node::Load(Width::I32x4, 1));
+    let sum = b.push(Node::Map(k, [x, y]));
+    // The result escapes as words, forcing the materialized map path.
+    let bits = b.push(Node::Reinterpret(Width::I128, sum));
+    let slot = b.push(Node::AlignedSlot(16, 16));
+    let _ = b.push(Node::Store(slot, bits));
+    b.exit = Exit::Return(b.push(Node::LoadAt(w, slot, 8)));
+    let input = source(b, w)?;
+    for arch in [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ] {
+        let spec = TargetSpec::parse(arch)?;
+        let plain = compile(spec, input)?;
+        check_rows(plain.rows(0), 17, 12, 15)?;
+        assert!(plain.stack_slots().len() == 1 && plain.slot(0, slot).is_some());
+        if let Some(cpu) = spec.linux_abi() {
+            let framed = compile_unwind(cpu, input)?;
+            check_rows(framed.rows(0), 17, 12, 15)?;
+            assert!(framed.stack_slots().len() == 1 && framed.slot(0, slot).is_some());
+        }
+        assert!(input.positions[0].len() == 8 && input.graph.blocks[0].nodes.len() == 7);
+    }
+}
+
+test("wide debug calls retain logical signatures and target-specific argument padding") {
+    let w = Width::I64;
+    let wide = Width::I128;
+    let b = Block::new([w, w, w, w, w, wide, w]);
+    let call = b.push(Node::Direct("step", [0, 1, 2, 3, 4, 5, 6], wide));
+    let adjusted = b.push(Node::Apply(Binary::Add, call, 5));
+    b.exit = Exit::Return(adjusted);
+    let input = source(b, wide)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let expected = Module::unwind(cpu);
+        let _ = expected.graph("entry", input.graph)?;
+        let compiled = compile_unwind(cpu, input)?;
+        let m = Module::unwind(cpu);
+        let _ = m.declare("entry", b.params, wide)?;
+        let _ = m.declare("step", b.params, wide)?;
+        let id = m.define_framed("entry", compiled.body)?;
+        assert!(m.finish() == expected.finish());
+        let rows = compiled.rows(id);
+        check_rows(rows, 12, 10, 11)?;
+        let (pc, name) = m.call_sites(id)?[0];
+        assert!(name == "step" && rows[0].offset <= pc && pc < rows[1].offset);
+        assert!(m.finish_debug(rows).is_ok());
+    }
+}
+
+test("a division loop stays within its inline site and excludes the caller continuation") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let x = b.push(Node::Load(Width::I128, 0));
+    let y = b.push(Node::Load(Width::I128, 1));
+    let q = b.push(Node::Apply(Binary::DivU, x, y));
+    b.exit = Exit::Return(b.push(Node::Word(q, 0)));
+    let outer = Block::new([w, w]);
+    let value = outer.push(Node::Direct("divide", [0, 1], w));
+    outer.exit = Exit::Return(outer.push(Node::Apply(Binary::Add, value, 1)));
+    let p = new Source("caller.coil", 40, 3);
+    let next = new Source("caller.coil", 41, 5);
+    let caller = mapped(new Graph([outer], w), [p, next, next])?;
+    let input = expand(caller, "divide", source(b, w)?)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let frame = compile_unwind(cpu, input)?;
+        let m = Module::unwind(cpu);
+        let id = m.define_framed("entry", frame.body)?;
+        let sites = frame.sites(id);
+        assert!(sites.len() == 1 && sites[0].name == "divide" && sites[0].line == 40);
+        let site = sites[0];
+        let rows = frame.rows(id);
+        let division = false;
+        let resumed = false;
+        for row in rows {
+            if row.path == "wide.coil" {
+                assert!(site.start <= row.offset && row.offset < site.end);
+                division = division || row.line == 12;
+            } else if row.line == 41 {
+                assert!(site.end <= row.offset);
+                resumed = true;
+            }
+        }
+        assert!(division && resumed);
+        assert!(m.finish_debug_inline(rows, frame.scopes(id), sites).is_ok());
+    }
+}
+
+test("custom mapped targets supply a pair rule for wide signatures") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let target = profile(spec, false)?;
+    let wide = Width::I128;
+    let b = Block::new([Width::I64, wide]);
+    b.exit = Exit::Return(b.push(Node::Word(1, 1)));
+    let input = source(b, Width::I64)?;
+    assert!(compile_with_pairs(target, input, kernels(spec), None).is_err());
+    let out = compile_with_pairs(target, input, kernels(spec), Some(PairRule::Even))?;
+    let expected = compile(spec, input)?;
+    assert!(out.artifact.bytes == expected.artifact.bytes);
+    assert!(out.rows(0).len() > 0);
+}
+
+test("a scalar watch on a wide graph cannot silently follow a stale local ID") {
+    let w = Width::I64;
+    let b = Block::new([Width::I128, w]);
+    let low = b.push(Node::Word(0, 0));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, low, 1)));
+    let p = new Source("wide.coil", 5, 1);
+    let stop = new Stop(0, low + 1, [new Watch(1, "bias", Scalar::I64)]);
+    let input = watched(new Graph([b], w), [p, p, p], [stop])?;
+    assert!(compile_unwind(Native::SystemV64, input).is_err());
+}

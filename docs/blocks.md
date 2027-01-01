@@ -659,10 +659,35 @@ on both sides of a kernel. You can reuse the input map across targets.
 On x86-64 and AArch64 the compiler selects SSE2 or NEON when the kernel
 and available registers allow it. For plain compilation, use
 `TargetSpec::parse("riscv64+v")?` to enable RVV. Baseline RV64 and
-`compile_unwind(Native::Lp64d, input)` use scalar fallback. Graphs
-with I128 or first-class vector values still require wide legalization
-before assigning positions. The mapping API accepts memory-based
-kernels directly.
+`compile_unwind(Native::Lp64d, input)` use scalar fallback.
+
+### Debug wide integers and first-class vectors
+
+Supply positions on the original graph, including one for each I128
+or vector operation and one for each block exit. Use `mapped`, then
+`compile` or `compile_unwind` as above. Armature splits values into
+words for the selected ABI and tracks the source through those rewrites.
+The same map can be compiled for several targets. The target must
+support the requested [I128 calling convention](calls.md#128-bit-integer-arguments).
+Windows x64 requires explicit ABI adaptation for wide arguments.
+
+The [division example](../examples/debug_wide.coil) supplies just three
+positions for a division, a call and the return. Instructions in the
+generated division loop point to the division. The continuation resumes
+at the call's position. If the division was inlined, its new blocks
+remain inside that inline frame. Instructions that assemble a return
+value or pad an outgoing edge use the exit position. A fused vector
+load, map and store take the first load's position.
+
+Use `output.slot(block, id)` with IDs from the mapped graph, even when
+division splits that block. Compiler scratch slots are omitted.
+Explicit watch stops on graphs containing wide values require
+[manual legalization](targets.md#lowering-i128) first. Attach watches
+to the resulting scalar IDs. A source-only map needs no such step.
+
+Run `scripts/check-debug-wide.sh --cross` to link the example with its
+[C callback](../tests/debug_wide.c) on Linux x86-64, AArch64 and RV64.
+Set `CHECK_GDB=1` to verify the x86-64 backtrace at the callback.
 
 ### Watch variables through inlining
 
