@@ -75,7 +75,7 @@ and optional [failure propagation](docs/handoff.md#propagating-check-failures-12
 The [C example](examples/closed_text.c) installs the group in two JIT mappings.
 For groups of functions, use `--typed --jobs 2` or set a
 [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
-when compiling typed words to an object or a Linux or Windows x64 JIT image.
+when compiling typed words to an object or a JIT image.
 Repeated compilations can [reuse typed functions](docs/handoff.md#reuse-typed-functions)
 through a bounded in-memory cache or a Coil host's own storage.
 Use [`--typed`](docs/coil.md#send-coil-scalars-directly-to-the-typed-interface)
@@ -176,11 +176,12 @@ to run Armature’s optional optimization passes after MIR import.
 - [Reuse compiled functions](docs/cache.md) between builds with a local
   directory or a caller-provided store.
 - [Compile functions independently](docs/modules.md#compile-functions-independently)
-  and assemble worker results in source order for object files or Linux and Windows x64 JIT images.
+  and assemble worker results in source order for object files or JIT images.
 - Use [object modules](docs/modules.md) to export several functions and
   [static data](docs/modules.md#export-static-data) in one object.
 - [Link a flat image](docs/images.md) at an explicit base with separate code, constants and writable data.
 - [Compile a typed image](docs/handoff.md#compile-a-typed-image) with managed handles and optional source maps.
+- [Run a macOS JIT function](docs/jit.md#macos) on Intel and Apple Silicon.
 - [Run a Windows x64 JIT function](docs/jit.md#windows-x64) with native stack walking.
 - [Run a Linux JIT function](docs/jit.md) with host imports and [access named data](docs/jit.md#access-named-data) in each mapping.
   [Select RISC-V vectors](docs/jit.md#select-risc-v-vectors-on-linux) when the host and calling thread support them.

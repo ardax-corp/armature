@@ -1,4 +1,4 @@
-# Run generated functions on Linux and Windows x64
+# Run generated functions on Linux, macOS and Windows x64
 
 On Linux, start with [the Coil example](../examples/jit.coil) and its
 [typed C bridge](../examples/jit_host.c). From the repository root run
@@ -11,6 +11,21 @@ For a frontend that already emits typed words, use
 [compile_typed_image](handoff.md#compile-a-typed-image) to prepare
 a plan and optional source rows. The same [ownership rules](handoff.md#opaque-handles-18)
 apply to object files and JIT images.
+
+## Choose a host or cross target
+
+For local execution, `armature::jit::host_target()?` returns a baseline
+`TargetSpec` for the process ABI. Pass it to
+`armature::image::Module::for_target(spec, true)?` and plan with
+`armature::jit::page_size()?`. Use the same spec and unwind flag when
+compiling worker jobs. Compare `body.platform()` with `spec.platform()`
+to check the ABI and features before installing an existing body.
+The writer also checks the unwind mode when it accepts the body.
+
+For cross-compilation, parse the destination name with
+`armature::targets::TargetSpec::parse(name)?` and pass the destination
+page size. The [image planner](images.md) runs without a native runtime.
+Only load the result in a matching process.
 
 ## Compile an image in parallel
 
@@ -33,6 +48,47 @@ Run `scripts/check-parallel-image.sh --cross` on x86-64 Linux with GCC
 cross compilers and QEMU. It compares direct and scheduled code, import
 locations and unwind data, then runs a stack walk through generated code
 on x86-64, AArch64 and RV64.
+
+## macOS
+
+For an Intel process select `x86_64-macos`. For an Apple Silicon process
+select `aarch64-macos`. Use the architecture and page size of the process
+that will execute the image, including when running under Rosetta.
+The [cross-build example](../examples/macos_jit.coil) uses 4 KiB for Intel
+and 16 KiB for Apple Silicon. Run `scripts/check-macos-jit.sh` with Coil and
+Python Unicorn installed. Copy the matching `target/<arch>-jit.bin` to the
+same path on the Mac. From the checkout root, run
+
+```sh
+clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
+target/check-macos-jit
+```
+
+The [native test](../tests/macos_jit.c) binds a callback, checks the Mach
+page protections and walks back through a generated caller. The fixture
+has one known import and no absolute pointers to local storage. For a
+general image, link at the final address using the target's import map.
+
+Build [macos_jit.c](../runtime/macos_jit.c) as the `armature_jit` library.
+Use `host_platform()?` to distinguish `Platform::MacX86_64` and
+`Platform::AppleArm64`. After parsing the corresponding target name,
+use `Module::for_target(spec, true)?` for native stack walks, then
+`module.plan(page_size()?)?` and `load(plan, imports, exports)?`.
+Supply Apple ABI functions for imports. Use `close()?` after the last
+call and stack walk. The Linux cleanup and GDB APIs remain Linux-only.
+
+The [C API](../runtime/macos_jit.h) requires a process permitted to change
+anonymous writable pages to executable pages. Publication removes write
+access, synchronizes the instruction cache and enables execution only for
+text. A host policy that denies this transition causes publication to fail.
+Hosts requiring hardened-runtime `MAP_JIT` or arm64e are unsupported.
+
+For a custom loader, publish before registering frames. If
+`plan.frame_offset()` is nonzero, pass `base + plan.frame_offset()` to
+`armature_jit_register_frames`. Darwin registers each function description
+entry separately, using the shared common information entry for initial
+rules. Keep the whole mapping live through deregistration at the same
+address. Release it only after deregistration succeeds.
 
 ## Windows x64
 

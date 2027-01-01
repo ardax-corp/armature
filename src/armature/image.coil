@@ -8,6 +8,13 @@ use armature::Target;
 use armature::call_relocation;
 use armature::builtins::Native;
 use armature::compiled::Body;
+use armature::darwin_frames::new_frames;
+use armature::darwin_frames::function_body;
+use armature::darwin_frames::graph_body;
+use armature::macho::CPU_X86_64;
+use armature::macho::CPU_ARM64;
+use armature::macho::plain_unit;
+use armature::macho::patch_size as mac_patch_size;
 use armature::compiled::Platform;
 use armature::coff::windows_unit;
 use armature::coff::check_frame;
@@ -167,7 +174,7 @@ impl Plan {
         return Some((self.unwind_at, bytes));
     }
 
-    /// ELF e_machine on Linux or IMAGE_FILE_MACHINE_AMD64 on Windows.
+    /// ELF e_machine, Mach CPU type or Windows IMAGE_FILE_MACHINE_AMD64.
     /// The loader must distinguish both x86-64 calling conventions.
     pub fn machine() -> int {
         return self.machine_id;
@@ -287,7 +294,7 @@ impl Plan {
                 raise Error::InvalidAddress(address);
             }
             if self.calls.contains(fix.symbol) {
-                if (self.machine_id == 183 && (address & 3) != 0) ||
+                if ((self.machine_id == 183 || self.machine_id == CPU_ARM64) && (address & 3) != 0) ||
                    (self.machine_id == 243 && (address & 1) != 0) {
                     raise Error::InvalidAddress(address);
                 }
@@ -363,8 +370,41 @@ impl Module {
         return new Module(Platform::WindowsX64, windows_unit(), [], None, None);
     }
 
+    static fn macos(bool arm, bool unwind) -> Module {
+        let platform = if arm {
+            Platform::AppleArm64
+        } else {
+            Platform::MacX86_64
+        };
+        if !unwind {
+            return new Module(platform, plain_unit(arm), [], None, None);
+        }
+        let frames = new_frames(arm);
+        let trace = frames.trace;
+        let unit = Unit::new(
+            if arm {
+                4
+            } else {
+                1
+            },
+            if arm {
+                CPU_ARM64
+            } else {
+                CPU_X86_64
+            },
+            fn (Function f) use (trace, arm) => function_body(trace, arm, f),
+            fn (Graph g) use (trace, arm) => graph_body(trace, arm, g),
+            mac_patch_size,
+        );
+        return new Module(platform, unit, [], Some(frames), None);
+    }
+
     /// Select an image backend independently of the compilation host.
     pub static fn for_target(TargetSpec spec, bool unwind) -> Result<Module, string> {
+        if !spec.riscv_v &&
+           (spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64) {
+            return Ok(Module::macos(spec.abi == PlatformAbi::AppleArm64, unwind));
+        }
         if spec.abi == PlatformAbi::WindowsX64 && !spec.riscv_v {
             return Ok(Module::windows_x64());
         }
@@ -635,6 +675,8 @@ impl Module {
         // Fixups and tail stubs depend only on instruction encoding. Keep
         // their shared x86 selector separate from ABI and loader identity.
         let (encoding, machine_id, vector) = match self.platform {
+            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
+            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
             Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
             Platform::Linux(cpu, rvv) => {
                 let machine = match cpu {

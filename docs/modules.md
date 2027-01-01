@@ -195,10 +195,13 @@ preserve malformed inputs for ordinary compiler diagnostics.
    Finish with `writer.object.code.finish()?`. Join every worker even
    if an earlier function failed.
 
-ELF, Mach-O, COFF and Linux `image::Module` also expose
+ELF, Mach-O, COFF and `image::Module` also expose
 `define_compiled(name, body)` directly. Match the ABI, features and
-unwind mode at both ends. Windows always emits unwind records. Linux
-flat images accept baseline profiles only. An incompatible body, duplicate
+unwind mode at both ends. Windows always emits unwind records. Darwin
+workers return `Unwind::CompactCfi(rules)` for framed bodies. Mach-O uses
+the fixed compact frame and the JIT uses the per-instruction DWARF rules.
+Linux flat images support the RV64 V profile with explicit opt-in.
+An incompatible body, duplicate
 definition or signature conflict does not consume an ID. The module checks
 both the function signature and its named calls. Reuse a body in multiple
 modules or under multiple names. Giving the definition a new name leaves

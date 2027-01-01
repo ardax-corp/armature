@@ -545,11 +545,16 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
     } else {
         0
     });
-    out.emit(if tables {
-        1
-    } else {
-        0
-    });
+    // Older compact-only Darwin bodies cannot supply JIT unwind rules.
+    out.emit(
+        if tables && (spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64) {
+            2
+        } else if tables {
+            1
+        } else {
+            0
+        },
+    );
     text(out, pipeline);
     out.emit(width_tag(g.result));
     number(out, g.blocks.len());

@@ -26,6 +26,8 @@ enum Platform {
 enum Unwind {
     Plain,
     Compact,
+    // Fixed Darwin frame for objects, with per-PC rules for in-memory use.
+    CompactCfi(Vec<byte>),
     Win64,
     Dwarf(int, Vec<byte>),
 }
@@ -128,6 +130,9 @@ impl Body {
             Unwind::Plain => !tables && platform != Platform::WindowsX64,
             Unwind::Compact => tables &&
                                (platform == Platform::MacX86_64 || platform == Platform::AppleArm64),
+            Unwind::CompactCfi(_) => tables &&
+                                     (platform == Platform::MacX86_64 ||
+                                      platform == Platform::AppleArm64),
             Unwind::Win64 => tables && platform == Platform::WindowsX64,
             Unwind::Dwarf(_, _) => false,
         };
@@ -145,6 +150,15 @@ impl Body {
     ) -> Result<int, Error> {
         if self.target != platform {
             raise Error::Unsupported("compiled target mismatch");
+        }
+        if let Unwind::CompactCfi(rules) = self.frame {
+            if !((platform == Platform::MacX86_64 && frames.relocation == 2) ||
+                 (platform == Platform::AppleArm64 && frames.relocation == 261)) {
+                raise Error::Unsupported("compiled Darwin unwind target mismatch");
+            }
+            let id = self.commit(unit, name)?;
+            frames.commit_rules(id, self.code.bytes.len(), rules);
+            return Ok(id);
         }
         if let Unwind::Dwarf(relocation, rules) = self.frame {
             if frames.relocation != relocation {

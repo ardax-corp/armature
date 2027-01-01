@@ -6,9 +6,14 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::load;
+use armature::jit::host;
+use armature::jit::host_target;
+use armature::jit::host_platform;
+use armature::targets::TargetSpec;
 use collections::map::HashMap;
 
 extern "armature_jit" {
+    fn test_machine(int id) -> int;
     fn test_rvv_state(int state) -> int;
 }
 
@@ -29,6 +34,43 @@ fn forbidden(int address) -> int {
 }
 
 fn main() {
+    let _ = test_machine(0);
+    if host_target().is_ok() || host_platform().is_ok() || host().is_ok() {
+        panic "accepted an unsupported host";
+    }
+    for (id, arch) in [
+        (62, "x86_64"),
+        (183, "aarch64"),
+        (0x8664, "x86_64-windows"),
+        (0x01000007, "x86_64-macos"),
+        (0x0100000c, "aarch64-macos"),
+        (243, "riscv64"),
+    ] {
+        let _ = test_machine(id);
+        let spec = host_target()?;
+        let expected = match TargetSpec::parse(arch) {
+            Ok(value) => value,
+            Err(message) => {
+                panic message;
+            },
+        };
+        if spec.abi != expected.abi ||
+           spec.riscv_v ||
+           host_platform()? != expected.platform() ||
+           host().is_ok() != expected.linux_abi().is_some() {
+            panic "wrong baseline host ABI";
+        }
+        let writer = match Module::for_target(spec, true) {
+            Ok(value) => value,
+            Err(message) => {
+                panic message;
+            },
+        };
+        let plan = build(writer)?;
+        if plan.machine() != id {
+            panic "host image machine mismatch";
+        }
+    }
     let imports: HashMap<string, int> = HashMap::new();
     let exports: Vec<string> = ["identity"];
     let vector = build(Module::rvv())?;

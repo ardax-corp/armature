@@ -1,0 +1,121 @@
+// A Mach-O file uses compact unwind. JIT code needs a DWARF trace of
+// the same instructions, including every return in a multi-exit graph.
+use armature::Artifact;
+use armature::Code;
+use armature::a64::machine as arm_machine;
+use armature::a64::full_range as arm_range;
+use armature::cfi::Frames;
+use armature::cfi::Trace;
+use armature::darwin::scalar_target;
+use armature::darwin::return_frame as arm_return;
+use armature::darwin::setup_frame as arm_setup_frame;
+use armature::x64::setup_frame;
+use armature::x64::return_frame;
+use armature::elf_unwind::arm_setup;
+use armature::elf_unwind::arm_leave;
+use armature::elf_unwind::arm_table;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::scalar_graph::lower_classified;
+use armature::vector_packed::Packing;
+use armature::wide_args::PairRule;
+use armature::wide_div::as_graph;
+use armature::x64::machine;
+use armature::x64::float_target;
+use armature::x64::full_range;
+use armature::x64_unwind::table;
+use armature::x64_unwind::setup;
+use armature::x64_unwind::finish_frame;
+
+fn new_frames(bool arm) -> Frames {
+    if arm {
+        return arm_table();
+    }
+    return table();
+}
+
+fn enter(Trace trace, bool arm, Code code) {
+    trace.begin();
+    if arm {
+        arm_setup(trace, code);
+    } else {
+        setup(trace, code);
+    }
+}
+
+fn leave(Trace trace, bool arm, Code code, Code -> unit ret) {
+    trace.advance(code.offset());
+    trace.rules.emit(0x0a); // remember the frame for the next block
+    if arm {
+        arm_leave(trace, code);
+    } else {
+        finish_frame(trace, code);
+    }
+    ret(code);
+    trace.advance(code.offset());
+    trace.rules.emit(0x0b);
+}
+
+fn lower(
+    Option<Trace> capture,
+    bool arm,
+    Graph g,
+    Vec<Vec<Width>> types,
+) -> Result<Artifact, Error> {
+    let m = if arm {
+        arm_machine()
+    } else {
+        machine()
+    };
+    m.abi.entry_bytes = 16;
+    m.abi.link = -1;
+    // As with compact unwind, traps retain the caller's frame record.
+    let target = if arm {
+        scalar_target(m)
+    } else {
+        float_target(m)
+    };
+    if let Some(trace) = capture {
+        let ret = m.ret;
+        m.ret = fn (Code code) use (trace, arm, ret) => leave(trace, arm, code, ret);
+        target.abi.setup = Some(fn (Code code) use (trace, arm) => enter(trace, arm, code));
+    } else if arm {
+        m.ret = arm_return;
+        target.abi.setup = Some(arm_setup_frame);
+    } else {
+        m.ret = return_frame;
+        target.abi.setup = Some(setup_frame);
+    }
+    if arm {
+        return lower_classified(
+            m,
+            g,
+            types,
+            target,
+            arm_range,
+            Some(PairRule::Whole),
+            Packing::Neon,
+        );
+    }
+    return lower_classified(
+        m,
+        g,
+        types,
+        target,
+        full_range,
+        Some(PairRule::Consecutive),
+        Packing::Sse2,
+    );
+}
+
+fn function_body(Trace trace, bool arm, Function f) -> Result<Artifact, Error> {
+    return lower(Some(trace), arm, as_graph(f), [verify(f)?]);
+}
+
+fn graph_body(Trace trace, bool arm, Graph g) -> Result<Artifact, Error> {
+    return lower(Some(trace), arm, g, verify_graph(g)?);
+}

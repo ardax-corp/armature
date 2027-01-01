@@ -155,6 +155,8 @@ test("image targets select their own ABI, vector requirements and frame policy")
             ("riscv64", 243),
             ("riscv64+v", 243),
             ("x86_64-windows", 0x8664),
+            ("x86_64-macos", 0x01000007),
+            ("aarch64-macos", 0x0100000c),
         ] {
             let target = TargetSpec::parse(name)?;
             let module = Module::for_target(target, tables)?;
@@ -163,9 +165,6 @@ test("image targets select their own ABI, vector requirements and frame policy")
             assert!(plan.machine() == machine && plan.requires_rvv() == (name == "riscv64+v"));
             assert!((plan.frame_offset() != 0) == (tables || machine == 0x8664));
             assert!(plan.debug_frames().is_some() == (tables && machine != 0x8664));
-        }
-        for name in ["x86_64-macos", "aarch64-macos"] {
-            assert!(Module::for_target(TargetSpec::parse(name)?, tables).is_err());
         }
     }
 }

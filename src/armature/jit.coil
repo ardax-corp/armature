@@ -3,6 +3,10 @@
 use armature::builtins::Native;
 use armature::image::Plan;
 use armature::compiled::Platform;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use armature::macho::CPU_X86_64;
+use armature::macho::CPU_ARM64;
 use armature::image::data_symbol;
 use armature::image::unpack_data;
 use armature::image_memory::link_into;
@@ -40,21 +44,35 @@ enum LoadError {
     Closed,
 }
 
+/// Baseline target for Module::for_target, parallel jobs and the cache.
+/// Do not silently enable optional extensions on the compilation thread.
+fn host_target() -> Result<TargetSpec, LoadError> {
+    let abi = match armature_jit_machine() {
+        62 => PlatformAbi::LinuxSystemV,
+        183 => PlatformAbi::LinuxAapcs64,
+        243 => PlatformAbi::LinuxLp64d,
+        0x8664 => PlatformAbi::WindowsX64,
+        CPU_X86_64 => PlatformAbi::MacX86_64,
+        CPU_ARM64 => PlatformAbi::AppleArm64,
+        default => {
+            raise LoadError::UnsupportedHost;
+        },
+    };
+    return Ok(new TargetSpec(abi, false));
+}
+
 /// Baseline code generation platform for this process, including its ABI.
 fn host_platform() -> Result<Platform, LoadError> {
-    if armature_jit_machine() == 0x8664 {
-        return Ok(Platform::WindowsX64);
-    }
-    return Ok(Platform::Linux(host()?, false));
+    let spec = host_target()?;
+    return Ok(spec.platform());
 }
 
 /// Linux ABI selector for Module::new and Module::unwind.
 fn host() -> Result<Native, LoadError> {
-    return match armature_jit_machine() {
-        62 => Ok(Native::SystemV64),
-        183 => Ok(Native::Aapcs64),
-        243 => Ok(Native::Lp64d),
-        default => Err(LoadError::UnsupportedHost),
+    let spec = host_target()?;
+    return match spec.linux_abi() {
+        Some(cpu) => Ok(cpu),
+        None => Err(LoadError::UnsupportedHost),
     };
 }
 

@@ -13,8 +13,9 @@ use armature::compiled::Unwind;
 use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::darwin::arm_graph;
-use armature::darwin_unwind::arm_graph as framed_arm;
-use armature::darwin_unwind::x86_graph as framed_x86;
+use armature::cfi::Trace;
+use armature::Code;
+use armature::darwin_frames::graph_body as darwin_graph;
 use armature::elf_unwind::target as framed;
 use armature::elf_unwind::riscv64_target;
 use armature::graph::Graph;
@@ -36,15 +37,21 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
     if spec.riscv_v && spec.abi != PlatformAbi::LinuxLp64d {
         raise Error::Unsupported("V requires a RISC-V target");
     }
+    let platform = spec.platform();
     if let Some(cpu) = spec.linux_abi() {
-        let platform = Platform::Linux(cpu, spec.riscv_v);
         if tables {
             let (format, frames) = if spec.riscv_v {
                 riscv64_target(Rv64::with_v())
             } else {
                 framed(cpu)
             };
-            return emit(platform, format.graph, Unwind::Plain, Some(frames), input);
+            return emit(
+                platform,
+                format.graph,
+                Unwind::Plain,
+                Some((frames.relocation, frames.trace)),
+                input,
+            );
         }
         let format = match cpu {
             Native::SystemV64 => elf_target(Target::SystemV64),
@@ -53,29 +60,24 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         };
         return emit(platform, format.graph, Unwind::Plain, None, input);
     }
-    let rules = if tables {
-        Unwind::Compact
-    } else {
-        Unwind::Plain
-    };
-    if spec.abi == PlatformAbi::MacX86_64 {
-        let lower = if tables {
-            framed_x86
+    if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
+        let arm = spec.abi == PlatformAbi::AppleArm64;
+        if tables {
+            // Workers need only the per-function rule stream. The final
+            // destination owns the CIE and all record placement.
+            let trace = new Trace(Code::reserve(0), 0);
+            let lower = fn (Graph g) use (trace, arm) => darwin_graph(trace, arm, g);
+            return emit(platform, lower, Unwind::Compact, Some((0, trace)), input);
+        }
+        let lower = if arm {
+            arm_graph
         } else {
             x86_graph
         };
-        return emit(Platform::MacX86_64, lower, rules, None, input);
-    }
-    if spec.abi == PlatformAbi::AppleArm64 {
-        let lower = if tables {
-            framed_arm
-        } else {
-            arm_graph
-        };
-        return emit(Platform::AppleArm64, lower, rules, None, input);
+        return emit(platform, lower, Unwind::Plain, None, input);
     }
     if spec.abi == PlatformAbi::WindowsX64 {
-        return emit(Platform::WindowsX64, graph_body, Unwind::Win64, None, input);
+        return emit(platform, graph_body, Unwind::Win64, None, input);
     }
     raise Error::Unsupported("unknown compilation target");
 }
@@ -99,14 +101,20 @@ fn compile_dwarf(
     Frames frames,
     Graph g,
 ) -> Result<Body, Error> {
-    return emit(platform, lower, Unwind::Plain, Some(frames), isolate(g));
+    return emit(
+        platform,
+        lower,
+        Unwind::Plain,
+        Some((frames.relocation, frames.trace)),
+        isolate(g),
+    );
 }
 
 fn emit(
     Platform platform,
     fn(Graph) -> Result<Artifact, Error> lower,
     Unwind mode,
-    Option<Frames> frames,
+    Option<(int, Trace)> frames,
     Isolated isolated,
 ) -> Result<Body, Error> {
     let g = isolated.graph;
@@ -120,7 +128,13 @@ fn emit(
     }
     let code = lower(isolated.graph)?;
     if let Some(table) = frames {
-        mode = Unwind::Dwarf(table.relocation, table.trace.rules.finish());
+        let (relocation, trace) = table;
+        let rules = trace.rules.finish();
+        mode = if mode == Unwind::Compact {
+            Unwind::CompactCfi(rules)
+        } else {
+            Unwind::Dwarf(relocation, rules)
+        };
     }
     return Ok(
         new Body(

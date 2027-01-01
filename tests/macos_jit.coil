@@ -1,0 +1,171 @@
+use armature::compiled::Unwind;
+use armature::graph::Edge;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use tests::assert;
+
+fn word(Vec<byte> bytes, int at) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+// The tenth I32 is four bytes past the ninth on Apple arm64, eight on Linux.
+fn stacked() -> Graph {
+    let w = Width::I32;
+    let block = Block::new([w, w, w, w, w, w, w, w, w, w]);
+    block.exit = Exit::Return(9);
+    return new Graph([block], w);
+}
+
+test("macOS image installation checks both ABI and frame mode before committing a body") {
+    for (arch, linux) in [("x86_64-macos", "x86_64"), ("aarch64-macos", "aarch64")] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            let module = Module::for_target(spec, tables)?;
+            let wrong = compile(TargetSpec::parse(linux)?, tables, stacked())?;
+            let other = compile(spec, !tables, stacked())?;
+            let body = compile(spec, tables, stacked())?;
+            assert!(module.define_compiled("value", wrong).is_err());
+            assert!(module.define_compiled("value", other).is_err());
+            if tables {
+                assert!(module.define_artifact("value", body.artifact()).is_err());
+            }
+            assert!(module.define_compiled("value", body)? == 0);
+            assert!(module.graph("direct", stacked())? == 1);
+            let plan = module.plan(16384)?;
+            let imports: HashMap<string, int> = HashMap::new();
+            let bytes = plan.link(0, imports)?;
+            let code = body.artifact().bytes;
+            if arch == "aarch64-macos" {
+                assert!(code != wrong.artifact().bytes);
+            }
+            for name in ["value", "direct"] {
+                let start = plan.entry(name)?;
+                for i in 0..code.len() {
+                    assert!(bytes[start + i] == code[i]);
+                }
+            }
+            assert!(plan.debug_frames().is_some() == tables);
+        }
+    }
+}
+
+test("macOS JIT frame records describe generated callers, compiled bodies and import jumps") {
+    for (arch, page) in [("x86_64-macos", 4096), ("aarch64-macos", 16384)] {
+        let spec = TargetSpec::parse(arch)?;
+        let module = Module::for_target(spec, true)?;
+        let w = Width::I64;
+        let f = Function::new([w], w);
+        let result = f.push(Node::Direct("callback", [0], w));
+        f.output = f.push(Node::Apply(Binary::Add, result, 0));
+        let _ = module.function("outer", f)?;
+        let _ = module.define_compiled("value", compile(spec, true, stacked())?)?;
+        let plan = module.debug_plan(page)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        if arch == "aarch64-macos" {
+            let _ = imports.insert("callback", 0x200000002);
+            assert!(plan.link(0, imports).is_err());
+        }
+        let _ = imports.insert("callback", 0x200000000);
+        let bytes = plan.link(0, imports)?;
+        assert!(plan.link(0x40000000, imports)? == bytes);
+        let (_, starts, sizes) = match plan.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing macOS function ranges";
+            },
+        };
+        assert!(starts.len() == 2 && sizes.len() == 2);
+        let stub = (starts[1] + sizes[1] + 15) & -16;
+        let (at, frames) = match plan.debug_frames() {
+            Some(records) => records,
+            None => {
+                panic "missing macOS DWARF frame table";
+            },
+        };
+        assert!(at == plan.frame_offset() && at >= plan.readonly + 8);
+        assert!(at + frames.len() + 4 <= plan.writable);
+        for i in 0..frames.len() {
+            assert!(frames[i] == bytes[at + i]);
+        }
+        // Darwin registers each FDE separately. Check the CIE back pointers,
+        // field-relative signed PCs and exact lengths before the terminator.
+        assert!(word(frames, 4) == 0);
+        let pos = word(frames, 0) + 4;
+        for (start, size) in [(starts[0], sizes[0]), (starts[1], sizes[1]), (stub, 16)] {
+            assert!(word(frames, pos + 4) == pos + 4);
+            let delta = word(frames, pos + 8) - 0x100000000;
+            assert!(at + pos + 8 + delta == start && word(frames, pos + 12) == size);
+            pos += word(frames, pos) + 4;
+        }
+        assert!(pos == frames.len() && word(bytes, at + pos) == 0);
+    }
+}
+
+test("Darwin unwind rules bracket each return and restore the frame for later blocks") {
+    let w = Width::I64;
+    let entry = Block::new([Width::I32, w, w]);
+    entry.exit = Exit::Branch(0, new Edge(1, [1]), new Edge(2, [2]));
+    let yes = Block::new([w]);
+    yes.exit = Exit::Return(0);
+    let no = Block::new([w]);
+    no.exit = Exit::Return(no.push(Node::Apply(Binary::Add, 0, 0)));
+    let graph = new Graph([entry, yes, no], w);
+    for arch in ["x86_64-macos", "aarch64-macos"] {
+        let body = compile(TargetSpec::parse(arch)?, true, graph)?;
+        let rules = match body.unwind() {
+            Unwind::CompactCfi(bytes) => bytes,
+            default => {
+                panic "missing Darwin JIT unwind rules";
+            },
+        };
+        // Small functions use a one-byte advance before each epilogue.
+        let arm = arch == "aarch64-macos";
+        let at = if arm {
+            10
+        } else {
+            8
+        };
+        let restore: Vec<byte> = if arm {
+            [0x0a, 0x44, 0x0c, 31, 0, 0xdd, 0xde, 0x44, 0x0b]
+        } else {
+            [0x0a, 0x41, 0x0c, 7, 8, 0xc6, 0x41, 0x0b]
+        };
+        let pc = if arm {
+            8
+        } else {
+            4
+        };
+        for i in 0..2 {
+            let advance = rules[at] as int;
+            assert!(advance > 0x40 && advance < 0x80);
+            pc += advance - 0x40;
+            at += 1;
+            for opcode in restore {
+                assert!(rules[at] == opcode);
+                at += 1;
+            }
+            let code = body.artifact().bytes;
+            if arm {
+                assert!(word(code, pc) == 0xa8c17bfd && word(code, pc + 4) == 0xd65f03c0);
+                pc += 8;
+            } else {
+                assert!(code[pc] == 0x5d && code[pc + 1] == 0xc3);
+                pc += 2;
+            }
+        }
+        assert!(at == rules.len());
+    }
+}

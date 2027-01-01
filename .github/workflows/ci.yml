@@ -39,11 +39,13 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - run: scripts/check-macho.sh --adapter
+      - run: scripts/check-macos-jit.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos-fixtures
           path: |
             target/macho-arm64.o
+            target/*-macos-jit.bin
             target/aarch64-macos-data.o
             target/*-macos-precision.o
             target/x86_64-macos-data.o
@@ -288,6 +290,8 @@ jobs:
           scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
+      - run: clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
+      - run: target/check-macos-jit
       - name: Check fixed vector calls with native Clang
         run: |
           clang -O2 -DVECTOR_MAIN -x c tests/platform_vectors.h -x none "target/macho-$(uname -m)-vectors.o" -o target/check-vectors

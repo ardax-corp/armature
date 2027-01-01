@@ -59,6 +59,13 @@ fn patch_size(int cpu, Relocation r) -> int {
     return 0;
 }
 
+fn plain_unit(bool arm) -> Unit {
+    if arm {
+        return Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size);
+    }
+    return Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size);
+}
+
 class Module {
     cpu: int,
     unit: Unit,
@@ -68,21 +75,11 @@ class Module {
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(
-            CPU_X86_64,
-            Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size),
-            false,
-            Vec::new(),
-        );
+        return new Module(CPU_X86_64, plain_unit(false), false, Vec::new());
     }
 
     pub static fn arm64() -> Module {
-        return new Module(
-            CPU_ARM64,
-            Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size),
-            false,
-            Vec::new(),
-        );
+        return new Module(CPU_ARM64, plain_unit(true), false, Vec::new());
     }
 
     pub static fn unwind_x86_64() -> Module {

@@ -1,8 +1,8 @@
 # Link a flat image
 
 Use `armature::image::Module` to place generated code and data at a known
-address. Targets include Windows x64 and Linux System V x86-64, AAPCS64
-and RV64 LP64D with or without V.
+address. Targets include macOS on Intel and Apple Silicon, Windows x64,
+and Linux System V x86-64, AAPCS64 and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
 with a system loader, use the
@@ -19,7 +19,9 @@ against the current thread. Cross-compilation and linking need no probe.
 
 For Windows x64, choose `Module::windows_x64()`. To select a backend by
 name, pass `TargetSpec::parse("x86_64-windows")?` and an unwind flag to
-`Module::for_target(spec, unwind)?`. The flag controls Linux DWARF tables.
+`Module::for_target(spec, unwind)?`. The flag controls Linux and macOS
+DWARF tables. For [macOS loading](jit.md#macos), choose `x86_64-macos` or
+`aarch64-macos` and use the destination page size.
 Windows always includes unwind data for typed functions, graphs and
 compiled bodies. Use `define_artifact` only for genuine Win64 leaves that
 leave the stack and nonvolatile registers unchanged. For an artifact
@@ -114,7 +116,8 @@ size of zero-filled storage even when `link_prefix` omits those bytes.
 The lookup rejects functions, imports and missing names. To access the
 contents of a live mapping, use [a scoped data borrow](jit.md#access-named-data).
 
-`plan.machine()` returns the Linux ELF machine number or the Windows x64
+`plan.machine()` returns the Linux ELF machine number, the Mach CPU type
+(`0x01000007` for Intel or `0x0100000c` for Apple Silicon), or the Windows x64
 COFF value `0x8664`. The loader checks this before reserving memory.
 `plan.page_size()` returns the alignment used for layout.
 Leave the published boundaries unchanged. `plan.validate()` rejects edits.
@@ -126,7 +129,8 @@ storage of at least `plan.size` bytes disjoint from the inputs. Addresses
 are bound for the final `base`, which may differ from the staging address
 `destination`. All bindings are checked before the first write. Trailing
 zero pages remain untouched. Custom loaders must enforce page permissions,
-synchronize caches and keep imports alive. For `Module::unwind` the offset of a terminated DWARF
+synchronize caches and keep imports alive. For Linux and macOS unwind plans,
+the offset of a terminated DWARF
 frame table is available from `plan.frame_offset()`. A zero offset means
 there is no table. Custom loaders own registration and deregistration.
 Use [explicit frame rules](modules.md#unwind-through-hand-written-code)

@@ -23,9 +23,13 @@ one callee and many callers.
    directly. The destination assigns IDs, checks signatures, resolves
    named references and places unwind information. Attach current source
    and variable information using the new IDs and body site offsets.
-5. Finish with `writer.object.code.finish()?` or link a Linux image as
-   usual. Inspect `cache.hits`, `cache.misses` and `cache.write_failures`
+5. Finish with `writer.object.code.finish()?` or [link an image](images.md).
+   Inspect `cache.hits`, `cache.misses` and `cache.write_failures`
    on the handle. Failed compilations count as misses and produce no entry.
+
+Darwin builds with unwind tables use a separate cache key from older
+compact-only records. New framed bodies can be shared across Mach-O and
+JIT builds. The image linker assigns the final frame addresses.
 
 The cache stores executable code. **Only use stores whose writers you
 trust.** SHA-256 detects accidental changes and entries returned for the

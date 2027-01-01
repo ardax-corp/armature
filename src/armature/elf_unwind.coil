@@ -68,6 +68,11 @@ shared class Profile {
     pub saved: int,
 }
 
+fn arm_table() -> Frames {
+    let initial: Vec<byte> = [0x0c, 31, 0, 0x08, 29, 0x08, 30];
+    return Frames::new(261, 30, initial); // R_AARCH64_PREL32
+}
+
 fn arm_setup(Trace trace, Code code) {
     code.word(0xa9bf7bfd); // STP X29, X30, [SP, #-16]!
     trace.advance(code.offset());
@@ -456,8 +461,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
         return configure(elf_target(Target::SystemV64), frames, p);
     }
     if cpu == Native::Aapcs64 {
-        let initial: Vec<byte> = [0x0c, 31, 0, 0x08, 29, 0x08, 30];
-        let frames = Frames::new(261, 30, initial); // R_AARCH64_PREL32
+        let frames = arm_table();
         let p = new Profile(
             a_machine,
             frames.trace,

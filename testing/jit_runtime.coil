@@ -145,7 +145,7 @@ fn main() {
     }
     let exports: Vec<string> = ["update"];
     // Reject invalid destinations before producing or loading any code.
-    for rejected in ["aarch64-macos", "x86_64-macos"] {
+    for rejected in ["aarch64-unknown", "x86_64-unknown"] {
         if compile_typed_image(rejected, names, history_program(), history_words(), 0, None, page)
             .is_ok() {
             panic "accepted an unsupported JIT target";
@@ -165,6 +165,30 @@ fn main() {
     let bindings: HashMap<string, int> = HashMap::new();
     for i in 2..symbols.len() {
         let _ = bindings.insert(symbols[i], 8 * i);
+    }
+    for arch in ["x86_64-macos", "aarch64-macos"] {
+        let cache = TypedCache::new(Memory::new(1048576).store());
+        let align = if arch == "aarch64-macos" {
+            16384
+        } else {
+            4096
+        };
+        for flags in [0, 3] {
+            let direct = compile_history(arch, names, align, flags, Some(source));
+            let cold = cached_history(cache, arch, names, align, flags | (2 << 16), Some(source));
+            let warm = cached_history(cache, arch, names, align, flags, Some(source));
+            compare(direct, cold, align, bindings, flags, true);
+            compare(direct, warm, align, bindings, flags, true);
+            match load(direct.plan, imports, exports) {
+                Err(LoadError::WrongMachine(_, _)) => {},
+                default => {
+                    panic "expected a Darwin ABI mismatch on Linux";
+                },
+            }
+        }
+        if cache.hits != 4 || cache.misses != 4 {
+            panic "Darwin image cache mismatch";
+        }
     }
     for flags in [0, 3] {
         let cache = TypedCache::new(Memory::new(1048576).store());

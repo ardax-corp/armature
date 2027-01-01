@@ -1,60 +1,26 @@
 // Fixed frame records for Darwin compact unwind. Force the scalar
 // allocator so no additional nonvolatile registers require save rules.
 use armature::Artifact;
-use armature::a64::trap as arm_trap;
-use armature::darwin::lower_with_trap as lower_arm;
-use armature::fp::FloatTarget;
+use armature::darwin_frames::lower;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Error;
 use armature::ir::Function;
-use armature::ir::Width;
 use armature::ir::verify;
-use armature::machine::Machine;
-use armature::scalar_graph::lower_classified;
-use armature::vector_packed::Packing;
-use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::x64::full_range;
-use armature::x64::float_target;
-use armature::x64::machine;
-use armature::x64::setup_frame;
-use armature::x64::return_frame;
-
-fn framed(Machine m) -> FloatTarget {
-    let t = float_target(m);
-    t.abi.setup = Some(setup_frame);
-    return t;
-}
-
-fn lower_x86(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-    let m = machine();
-    m.abi.entry_bytes = 16;
-    m.ret = return_frame;
-    // Compact unwind applies throughout the body. Keep RBP live at UD2.
-    return lower_classified(
-        m,
-        g,
-        types,
-        framed(m),
-        full_range,
-        Some(PairRule::Consecutive),
-        Packing::Sse2,
-    );
-}
 
 fn x86_function(Function f) -> Result<Artifact, Error> {
-    return lower_x86(as_graph(f), [verify(f)?]);
+    return lower(None, false, as_graph(f), [verify(f)?]);
 }
 
 fn x86_graph(Graph g) -> Result<Artifact, Error> {
-    return lower_x86(g, verify_graph(g)?);
+    return lower(None, false, g, verify_graph(g)?);
 }
 
 fn arm_function(Function f) -> Result<Artifact, Error> {
-    return lower_arm(as_graph(f), [verify(f)?], true, arm_trap);
+    return lower(None, true, as_graph(f), [verify(f)?]);
 }
 
 fn arm_graph(Graph g) -> Result<Artifact, Error> {
-    return lower_arm(g, verify_graph(g)?, true, arm_trap);
+    return lower(None, true, g, verify_graph(g)?);
 }

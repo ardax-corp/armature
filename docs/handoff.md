@@ -158,7 +158,7 @@ private directory with read and write permissions.
 Pass the resulting cache first to `coil::handoff::compile_typed_cached`
 or `coil::handoff::compile_typed_image_cached`, then use the ordinary
 arguments in their original order. Observe `cache.hits`, `cache.misses`
-and `cache.write_failures`. An object writer and a Linux image builder
+and `cache.write_failures`. An object writer and an image builder
 can share entries for the same ABI. The [JIT fixture](../testing/jit_runtime.coil)
 checks reuse across page sizes and output formats.
 
@@ -183,7 +183,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 
 | Input | Contract |
 | --- | --- |
-| `target` | Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux) or [`x86_64-windows`](jit.md#windows-x64). |
+| `target` | Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
 | `symbols` | Comma-separated definition names followed by import names, in signature order. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
@@ -202,7 +202,7 @@ expose. Windows always emits typed frame records, including when flags are zero.
 For ordinary loading use `armature::jit::load(image.plan, imports, exports)`.
 On Linux with locations use
 `armature::jit_debug::load_debug_lines(image.plan, imports, exports, image.rows)`.
-See [the Linux JIT guide](jit.md) for linking the native runtime, borrowing
+See [the JIT guide](jit.md) for linking the native runtime, borrowing
 an entry with the right signature and closing its mapping. Each load can
 bind different imports. Keep the corresponding runtime alive through
 the last use of any returned owner.

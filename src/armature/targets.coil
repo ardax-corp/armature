@@ -2,6 +2,7 @@
 // independent of the platform writer. The callbacks share one module.
 use armature::Artifact;
 use armature::compiled::Body;
+use armature::compiled::Platform;
 use armature::cfi::Trace;
 use armature::data::Pointer;
 use armature::ir::Function;
@@ -250,6 +251,18 @@ impl TargetSpec {
             return Ok(new TargetSpec(PlatformAbi::WindowsX64, false));
         }
         raise "unknown architecture";
+    }
+
+    /// Compare with Body::platform() before installing or reusing a body.
+    pub fn platform() -> Platform {
+        return match self.abi {
+            PlatformAbi::LinuxSystemV => Platform::Linux(Native::SystemV64, false),
+            PlatformAbi::LinuxAapcs64 => Platform::Linux(Native::Aapcs64, false),
+            PlatformAbi::LinuxLp64d => Platform::Linux(Native::Lp64d, self.riscv_v),
+            PlatformAbi::MacX86_64 => Platform::MacX86_64,
+            PlatformAbi::AppleArm64 => Platform::AppleArm64,
+            PlatformAbi::WindowsX64 => Platform::WindowsX64,
+        };
     }
 
     pub fn isa() -> Isa {
