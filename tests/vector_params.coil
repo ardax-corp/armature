@@ -48,6 +48,7 @@ use armature::wide_args::plan;
 use armature::win64::scalar_target as windows;
 use armature::word_args::Argument;
 use armature::x64::float_target as x86;
+use banked::check_case;
 use tests::{assert, matches};
 
 fn linux() -> Vec<string> {
@@ -380,4 +381,32 @@ test("inlining a body with vector parameters and results keeps its lane types") 
     }
     body.blocks[0].params[0] = Width::I8x16;
     assert!(matches!(Err(Error::SignatureMismatch(_)), inline_calls(caller, "last", body)));
+}
+
+test("the allocation checker follows both halves of vectors across calls") {
+    let v = Width::F32x4;
+    let d = Width::F64;
+    let w = Width::I64;
+    let lists: Vec<Vec<Width>> = [
+        [v],
+        [w, v, d, v, Width::F32, w],
+        [v, v, v, v, v, v, v, v, v, d, w],
+        [w, w, w, w, w, w, w, v, w, v, d],
+        [d, v, d, v, d, v, d, v, d, v, w, w, w, w, w, w, w, w],
+    ];
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        for params in lists {
+            for indirect in [false, true] {
+                for result in [v, d, w] {
+                    let g = forward(params, result, indirect);
+                    assert!(check_case(cpu, g)?);
+                    // Keep every argument live across a second call.
+                    let last = g.blocks[0].nodes[g.blocks[0].nodes.len() - 1];
+                    let out = g.blocks[0].push(last);
+                    g.blocks[0].exit = Exit::Return(out);
+                    assert!(check_case(cpu, g)?);
+                }
+            }
+        }
+    }
 }
