@@ -176,6 +176,15 @@ with clean builds. The timer includes graph construction, cache I/O and
 object assembly. It excludes process startup and writing the final object.
 Use `scripts/check-cache-files.sh` to race publishers and exercise pruning.
 
+`scripts/check-cache-stress.sh` runs builds for several targets in one
+directory while other processes prune it, damage its entries and get
+killed. Pass a number of seconds to extend the default of eight. Every
+build must match a clean object. `tests/cache_stress.coil` compares direct,
+threaded, cold and warm builds on every target, including relocations,
+debug rows and linked images. It also changes one input at a time and
+covers small memory budgets, unreliable stores, old and damaged records
+and failures at each position in a batch.
+
 One sample on a shared Linux x86-64 AMD EPYC 9V74 host with Coil 0.1.0
 in release mode produced the following results. Each row was a fresh
 process. The warm and edited objects matched the corresponding direct

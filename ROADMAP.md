@@ -53,7 +53,7 @@ order of analysis, correctness checks and allocator changes.
   memory, spills and mixed scalar calls in functions and graphs. Comparisons
   return Bool and can drive [branches and loops](docs/blocks.md#floating-point-branches).
   The standalone and direct Coil adapters bind [floating power and remainder](docs/coil.md#floating-power-and-remainder)
-  to the destination math library. Extend MIR coverage and test nondefault rounding modes.
+  to the destination math library. Extend MIR coverage.
 
 ## Milestones
 

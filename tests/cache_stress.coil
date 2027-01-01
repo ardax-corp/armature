@@ -1,0 +1,566 @@
+// Every route from one list of graphs to an object must produce the same
+// bytes, whatever the worker count and whatever the store forgets or damages.
+use cost_cases::workload;
+use armature::CallLog;
+use armature::cache::Cache;
+use armature::cache_codec::decode;
+use armature::cache_codec::encode;
+use armature::cache_codec::FORMAT_VERSION;
+use armature::cache_digest::Sha256;
+use armature::cache_memory::Memory;
+use armature::cache_store::Store;
+use armature::compile_unit::compile;
+use armature::compiled::Body;
+use armature::compiled::Platform;
+use armature::dwarf::Line;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::TrapLog;
+use armature::graph::transform_graph_many;
+use armature::image::Module as Image;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::parallel::define_all;
+use armature::parallel::define_scalar;
+use armature::pipeline::scalar_graphs;
+use armature::targets::CompiledWriter;
+use armature::targets::LineWriter;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use collections::sort_by;
+use string::to_bytes;
+use tests::{assert, matches};
+
+fn targets() -> Vec<string> {
+    return [
+        "x86_64",
+        "aarch64",
+        "riscv64",
+        "riscv64+v",
+        "x86_64-macos",
+        "aarch64-macos",
+        "x86_64-windows",
+    ];
+}
+
+/// Call a local function, an import and a pointer, take two addresses and
+/// trap on one of two paths. Every call and trap carries a source key.
+fn annotated(string external, int key, CallLog calls, TrapLog traps) -> Graph {
+    let w = Width::I64;
+    let head = Block::new([w, w]);
+    let x = head.push(Node::Direct("leaf0", [0], w));
+    let y = head.push(Node::Direct("imported", [x], w));
+    let local = head.push(Node::Address("leaf1"));
+    let z = head.push(Node::IndirectAt(local, [y], new Prototype([w], w), key, calls));
+    let global = head.push(Node::Address(external));
+    let sum = head.push(Node::Apply(Binary::Add, z, global));
+    let bad = head.push(Node::Apply(Binary::Eq, sum, 1));
+    head.exit = Exit::Branch(bad, new Edge(1, [sum]), new Edge(2, [sum]));
+    let trap = Block::new([w]);
+    trap.exit = Exit::TrapAt(0, 0, key + 1, traps);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([head, trap, done], w);
+}
+
+fn leaf(int value) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let x = b.push(Node::Load(w, slot));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, x, b.push(Node::Const(w, value)))));
+    return new Graph([b], w);
+}
+
+fn malformed() -> Graph {
+    return new Graph([Block::new([Width::I64])], Width::I64);
+}
+
+/// Annotated callers between leaves, including repeated bodies.
+fn program(string external, int leaves, CallLog calls, TrapLog traps) -> Vec<(string, Graph)> {
+    let jobs: Vec<(string, Graph)> = Vec::new();
+    for i in 0..leaves {
+        jobs.push(("leaf" + i.show(), leaf(i % (leaves - 2))));
+        if i % 8 == 1 {
+            jobs.push(("caller" + i.show(), annotated(external, i * 2, calls, traps)));
+        }
+    }
+    return jobs;
+}
+
+class Product {
+    pub object: Vec<byte>,
+    pub debug: Vec<byte>,
+    pub image: Vec<byte>,
+    pub rows: int,
+}
+
+// Install one sequence of bodies in an object and in an image. Collect a
+// debug row for every annotated, named-call and address site.
+shared class Session {
+    pub writer: CompiledWriter,
+    pub image: Image,
+    pub rows: Vec<Line>,
+}
+
+impl Session {
+    pub static fn open(TargetSpec spec, bool tables) -> Result<Session, string> {
+        return Ok(
+            new Session(spec.open_compiled(tables)?, Image::for_target(spec, tables)?, Vec::new()),
+        );
+    }
+
+    fn lines() -> Result<LineWriter, Error> {
+        if let Some(lines) = self.writer.object.code.lines {
+            return Ok(lines);
+        }
+        raise Error::Unsupported("expected a line writer");
+    }
+
+    /// Add the rows of one function in code order.
+    pub fn record(
+        TargetSpec spec,
+        int id,
+        Vec<(int, int)> calls,
+        Vec<(int, int)> traps,
+    ) -> Result<int, Error> {
+        let found: Vec<Line> = Vec::new();
+        for (key, pc) in calls {
+            found.push(new Line(id, pc, "/calls", key + 1, 2));
+        }
+        for (key, end) in traps {
+            found.push(new Line(id, spec.trap_offset(end), "/traps", key + 1, 3));
+        }
+        let lines = self.lines()?;
+        let symbols = lines.symbol_sites;
+        match symbols(id) {
+            Ok(sites) => {
+                for (pc, name) in sites {
+                    found.push(new Line(id, pc, "/" + name, id + 1, 1));
+                }
+            },
+            Err(message) => {
+                raise Error::Unsupported(message);
+            },
+        }
+        for row in sort_by(found, fn (Line row) => row.offset) {
+            self.rows.push(row);
+        }
+        return Ok(id);
+    }
+
+    pub fn define(TargetSpec spec, string name, Body body) -> Result<int, Error> {
+        let install = self.writer.define_compiled;
+        let id = install(name, body)?;
+        if self.image.define_compiled(name, body)? != id {
+            raise Error::Unsupported("image and object indices differ");
+        }
+        return self.record(spec, id, body.indirect_sites(), body.trap_sites());
+    }
+
+    pub fn finish() -> Result<Product, Error> {
+        let plan = self.image.plan(4096)?;
+        let imports: HashMap<string, int> = HashMap::new();
+        for name in plan.imports() {
+            let _ = imports.insert(name, 1073741824 + 16 * (imports.len() + 1));
+        }
+        let debug: Vec<byte> = Vec::new();
+        // A writer rejects an empty line table.
+        if self.rows.len() > 0 {
+            let lines = self.lines()?;
+            let finish_debug = lines.finish_debug;
+            debug = match finish_debug(self.rows) {
+                Ok(bytes) => bytes,
+                Err(message) => {
+                    raise Error::Unsupported(message);
+                },
+            };
+        }
+        let finish = self.writer.object.code.finish;
+        return Ok(new Product(finish()?, debug, plan.link(1074790400, imports)?, self.rows.len()));
+    }
+}
+
+fn optimized(Graph g, bool slots, bool schedule) -> Result<Graph, Error> {
+    let passes = scalar_graphs(slots);
+    if schedule {
+        passes.push(reorder);
+    }
+    return transform_graph_many(g, passes);
+}
+
+/// Emit into the object and image without a compiled body, a thread or a cache.
+fn direct(
+    TargetSpec spec,
+    bool tables,
+    Vec<(string, Graph)> jobs,
+    CallLog calls,
+    TrapLog traps,
+) -> Result<Product, Error> {
+    let s = match Session::open(spec, tables) {
+        Ok(session) => session,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (name, g) in jobs {
+        calls.sites = Vec::new();
+        traps.sites = Vec::new();
+        let emit = s.writer.object.code.graph;
+        let id = emit(name, g)?;
+        let _ = s.record(spec, id, calls.sites, traps.sites)?;
+        let _ = s.image.graph(name, g)?;
+    }
+    return s.finish();
+}
+
+fn same(Product a, Product b) -> bool {
+    return a.object == b.object && a.debug == b.debug && a.image == b.image && a.rows == b.rows;
+}
+
+fn through(TargetSpec spec, Session s) -> fn(string, Body) -> Result<int, Error> {
+    return fn (string name, Body body) use (spec, s) => s.define(spec, name, body);
+}
+
+test("serial, parallel, cold and warm builds agree on relocations, debug rows and images") {
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    for arch in targets() {
+        let spec = TargetSpec::parse(arch)?;
+        // Windows images cannot address imported data.
+        let external = if spec.platform() == Platform::WindowsX64 {
+            "leaf2"
+        } else {
+            "external"
+        };
+        let jobs = program(external, 20, calls, traps);
+        for tables in [true, false] {
+            let memory = Memory::new(4194304);
+            let plain = direct(spec, tables, jobs, calls, traps)?;
+            assert!(plain.rows > 15 && plain.debug.len() > plain.object.len());
+            for workers in [1, 3] {
+                let s = Session::open(spec, tables)?;
+                assert!(define_all(spec, tables, workers, jobs, through(spec, s))? == jobs.len());
+                assert!(same(s.finish()?, plain));
+                // The first worker count fills the store for the second one.
+                let cache = Cache::new(memory.store(), "stress");
+                let cached = Session::open(spec, tables)?;
+                let _ = cache.define_all(spec, tables, workers, jobs, through(spec, cached))?;
+                assert!(same(cached.finish()?, plain));
+                assert!((cache.misses == 0) == (workers == 3));
+            }
+        }
+    }
+}
+
+test("optimized workloads agree for raw and scalar caches at every worker count") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let logs = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    for name in ["arrays", "tuples", "tagged", "tiny", "pressure", "calls", "locals"] {
+        let jobs = workload(name)?;
+        let final: Vec<(string, Graph)> = Vec::new();
+        for (symbol, g) in jobs {
+            final.push((symbol, optimized(g, true, true)?));
+        }
+        let plain = direct(spec, true, final, logs, traps)?;
+        let memory = Memory::new(4194304);
+        for workers in [4, 1, 2] {
+            let s = Session::open(spec, true)?;
+            let _ = define_scalar(spec, true, workers, jobs, true, true, through(spec, s))?;
+            assert!(same(s.finish()?, plain));
+            let cache = Cache::new(memory.store(), "workloads");
+            let raw = Session::open(spec, true)?;
+            let _ = cache.define_all(spec, true, workers, final, through(spec, raw))?;
+            let scalar = Session::open(spec, true)?;
+            let _ = cache
+                .define_scalar(spec, true, workers, jobs, true, true, through(spec, scalar))?;
+            assert!(same(raw.finish()?, plain) && same(scalar.finish()?, plain));
+            assert!(cache.hits + cache.misses == 2 * jobs.len());
+            assert!((cache.misses == 0) == (workers != 4));
+        }
+    }
+}
+
+/// One build that differs from the first one in a single input.
+class Input {
+    pub spec: TargetSpec,
+    pub tables: bool,
+    pub pipeline: string,
+    pub graph: Graph,
+}
+
+test("a change to any single input misses and then matches a clean build") {
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    let w = Width::I64;
+    let rv = TargetSpec::parse("riscv64")?;
+    let g = annotated("external", 10, calls, traps);
+    let first = new Input(rv, true, "a", g);
+    let inputs: Vec<Input> = [first];
+    for arch in targets() {
+        if arch != "riscv64" {
+            inputs.push(new Input(TargetSpec::parse(arch)?, true, "a", g));
+        }
+    }
+    inputs.push(new Input(rv, false, "a", g));
+    inputs.push(new Input(rv, true, "b", g));
+    // A different import, source key, callee, operand, trap and path.
+    inputs.push(new Input(rv, true, "a", annotated("other", 10, calls, traps)));
+    inputs.push(new Input(rv, true, "a", annotated("external", 11, calls, traps)));
+    let callee = g;
+    callee.blocks[0].nodes[0] = Node::Direct("leaf2", [0], w);
+    let operand = g;
+    operand.blocks[0].nodes[0] = Node::Direct("leaf0", [1], w);
+    let reason = g;
+    reason.blocks[1].exit = Exit::TrapAt(0, 0, 12, traps);
+    let swapped = g;
+    if let Exit::Branch(condition, yes, no) = g.blocks[0].exit {
+        swapped.blocks[0].exit = Exit::Branch(condition, no, yes);
+    }
+    for changed in [callee, operand, reason, swapped] {
+        inputs.push(new Input(rv, true, "a", changed));
+    }
+    let memory = Memory::new(4194304);
+    let records: Vec<Vec<byte>> = Vec::new();
+    for i in 0..inputs.len() {
+        let input = inputs[i];
+        let clean = encode(compile(input.spec, input.tables, input.graph)?);
+        for step in 0..2 {
+            let cache = Cache::new(memory.store(), input.pipeline);
+            let body = cache.compile(input.spec, input.tables, input.graph)?;
+            assert!(cache.misses == 1 - step && cache.hits == step);
+            assert!(encode(body) == clean);
+        }
+        records.push(clean);
+    }
+    // The new entries did not replace the old ones.
+    for i in 0..inputs.len() {
+        let input = inputs[i];
+        let cache = Cache::new(memory.store(), input.pipeline);
+        assert!(encode(cache.compile(input.spec, input.tables, input.graph)?) == records[i]);
+        assert!(cache.hits == 1);
+    }
+}
+
+test("slot promotion and scheduling settings select separate entries") {
+    let spec = TargetSpec::parse("aarch64")?;
+    let memory = Memory::new(4194304);
+    let jobs = workload("locals")?;
+    for step in 0..2 {
+        for slots in [false, true] {
+            for schedule in [false, true] {
+                let clean = spec.open_object(true)?;
+                let writer = spec.open_compiled(true)?;
+                let emit = clean.code.graph;
+                for (name, g) in jobs {
+                    let _ = emit(name, optimized(g, slots, schedule)?)?;
+                }
+                let cache = Cache::new(memory.store(), "settings");
+                let define = writer.define_compiled;
+                let _ = cache.define_scalar(spec, true, 1, jobs, slots, schedule, define)?;
+                let (finish, expected) = (writer.object.code.finish, clean.code.finish);
+                assert!(finish()? == expected()?);
+                assert!(cache.misses == (1 - step) * jobs.len());
+            }
+        }
+    }
+}
+
+test("eviction at any point leaves the output and the byte budget intact") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    let jobs = program("external", 72, calls, traps);
+    let plain = direct(spec, true, jobs, calls, traps)?;
+    let full = Memory::new(4194304);
+    let _ = Cache::new(full.store(), "evict")
+        .define_all(spec, true, 1, jobs, fn (string _name, Body _body) => Ok(0))?;
+    for budget in [0, 64, 400, full.size() / 7, full.size() / 2, full.size() - 1, full.size()] {
+        for workers in [1, 2] {
+            let memory = Memory::new(budget);
+            for step in 0..2 {
+                let cache = Cache::new(memory.store(), "evict");
+                let s = Session::open(spec, true)?;
+                let _ = cache.define_all(spec, true, workers, jobs, through(spec, s))?;
+                assert!(same(s.finish()?, plain));
+                assert!(memory.size() <= budget && cache.hits + cache.misses == jobs.len());
+                if budget == full.size() {
+                    assert!(cache.write_failures == 0 && (step == 0 || cache.misses == 0));
+                } else if budget <= 64 {
+                    assert!(cache.hits == 0 && cache.write_failures == jobs.len());
+                }
+            }
+        }
+    }
+}
+
+/// A store that misbehaves on a fixed schedule.
+shared class Faults {
+    pub entries: HashMap<string, Vec<byte>>,
+    pub last: Vec<byte>,
+    pub step: int,
+}
+
+fn faulty_lookup(Faults f, string id) -> Option<Vec<byte>> {
+    f.step += 1;
+    let record = f.entries.get(id)?;
+    return match f.step % 7 {
+        0 => None,
+        1 => Some(f.last),
+        2 => Some(Vec::new()),
+        3 => Some(prefix(record, record.len() - 1)),
+        default => Some(record),
+    };
+}
+
+fn faulty_publish(Faults f, string id, Vec<byte> record) -> bool {
+    f.step += 1;
+    f.last = record;
+    // Report success without storing anything, store but report a failure,
+    // store half a record or behave.
+    let kept = if f.step % 5 == 2 {
+        prefix(record, record.len() / 2)
+    } else {
+        record
+    };
+    if f.step % 5 != 0 {
+        let _ = f.entries.insert(id, kept);
+    }
+    return f.step % 5 != 1;
+}
+
+fn prefix(Vec<byte> bytes, int size) -> Vec<byte> {
+    let out: Vec<byte> = Vec::with_capacity(size);
+    for i in 0..size {
+        out.push(bytes[i]);
+    }
+    return out;
+}
+
+test("lost, swapped, cut and unconfirmed records never reach the output") {
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    let jobs = program("external", 40, calls, traps);
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let spec = TargetSpec::parse(arch)?;
+        let plain = direct(spec, true, jobs, calls, traps)?;
+        let f = new Faults(HashMap::new(), Vec::new(), 0);
+        let store = new Store(
+            fn (string id) use (f) => faulty_lookup(f, id),
+            fn (string id, Vec<byte> record) use (f) => faulty_publish(f, id, record),
+        );
+        let hits = 0;
+        for workers in [1, 2, 3, 1, 4] {
+            let cache = Cache::new(store, "faults");
+            let s = Session::open(spec, true)?;
+            let _ = cache.define_all(spec, true, workers, jobs, through(spec, s))?;
+            assert!(same(s.finish()?, plain));
+            assert!(cache.hits + cache.misses == jobs.len());
+            hits += cache.hits;
+        }
+        assert!(hits > jobs.len());
+    }
+}
+
+fn sealed(string id, Vec<byte> record) -> Vec<byte> {
+    let hash = Sha256::new();
+    hash.update(to_bytes(id), id.len());
+    hash.update(record, record.len());
+    let out = record;
+    for b in to_bytes(hash.hex()) {
+        out.push(b);
+    }
+    return out;
+}
+
+test("records from other format versions, cut short or altered fall back to compilation") {
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    let g = annotated("external", 4, calls, traps);
+    for arch in ["x86_64", "aarch64", "riscv64+v", "aarch64-macos", "x86_64-windows"] {
+        let spec = TargetSpec::parse(arch)?;
+        let f = new Faults(HashMap::new(), Vec::new(), 0);
+        let store = new Store(
+            fn (string id) use (f) => f.entries.get(id),
+            fn (string id, Vec<byte> record) use (f) => f.entries.insert(id, record),
+        );
+        let clean = encode(Cache::new(store, "old").compile(spec, true, g)?);
+        let id = f.entries.keys()[0];
+        let good = f.entries.get_or(id, Vec::new());
+        assert!(good == sealed(id, clean));
+        let damaged: Vec<Vec<byte>> = Vec::new();
+        // The checksum is valid, so only the version rejects these records.
+        for version in [0, FORMAT_VERSION + 1, 255] {
+            let old = clean;
+            old[4] = version as byte;
+            damaged.push(sealed(id, old));
+        }
+        for size in [0, 1, 63, 64, 65, good.len() / 2, good.len() - 1] {
+            damaged.push(prefix(good, size));
+        }
+        for at in [0, 4, 8, clean.len() / 2, clean.len() - 1, clean.len(), good.len() - 1] {
+            let flipped = good;
+            flipped[at] = ((flipped[at] as int) ^ 1) as byte;
+            damaged.push(flipped);
+        }
+        for record in damaged {
+            let _ = f.entries.insert(id, record);
+            let cache = Cache::new(store, "old");
+            assert!(encode(cache.compile(spec, true, g)?) == clean);
+            assert!(cache.misses == 1 && f.entries.get_or(id, Vec::new()) == good);
+        }
+        // Without the checksum the decoder alone must reject every short
+        // record. An altered byte may decode, but reading it must be safe.
+        for size in 0..clean.len() {
+            assert!(decode(prefix(clean, size)).is_none());
+            for value in [0, 1, 127, 255] {
+                let altered = clean;
+                altered[size] = value as byte;
+                if let Some(body) = decode(altered) {
+                    assert!(encode(body) == altered);
+                }
+            }
+        }
+    }
+}
+
+test("a failure at any position installs its prefix and a retry completes the build") {
+    let spec = TargetSpec::parse("x86_64")?;
+    let calls = new CallLog(Vec::new());
+    let traps = new TrapLog(Vec::new());
+    let jobs = program("external", 70, calls, traps);
+    let plain = direct(spec, true, jobs, calls, traps)?;
+    // Positions in the first and last function and around a 64-job window.
+    for position in [0, 1, 31, 63, 64, jobs.len() - 1] {
+        let broken = jobs;
+        let (name, _) = jobs[position];
+        broken[position] = (name, malformed());
+        for workers in [1, 2] {
+            let memory = Memory::new(4194304);
+            let cache = Cache::new(memory.store(), "partial");
+            let s = Session::open(spec, true)?;
+            let result = cache.define_all(spec, true, workers, broken, through(spec, s));
+            assert!(matches!(Err(Error::MissingExit(0)), result));
+            assert!(cache.hits + cache.misses == position + 1);
+            // Continue the same object with the corrected function.
+            let rest: Vec<(string, Graph)> = Vec::new();
+            for i in position..jobs.len() {
+                rest.push(jobs[i]);
+            }
+            let _ = cache.define_all(spec, true, workers, rest, through(spec, s))?;
+            assert!(same(s.finish()?, plain) && cache.write_failures == 0);
+            let warm = Cache::new(memory.store(), "partial");
+            let again = Session::open(spec, true)?;
+            let _ = warm.define_all(spec, true, workers, jobs, through(spec, again))?;
+            assert!(warm.misses == 0 && same(again.finish()?, plain));
+        }
+    }
+}
