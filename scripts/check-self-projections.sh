@@ -15,7 +15,8 @@ if [[ -z ${ARMATURE_DRIVER_ARCHIVE:-} ]]; then
         --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$archive"
 fi
 names=(armature::ir::buffer_result armature::ir::floating armature::ir::is_shift
-       armature::ir::is_comparison armature::ir::lanes armature::x64::fits armature::dwarf::lane_index)
+       armature::ir::is_comparison armature::ir::lanes armature::x64::fits armature::dwarf::lane_index
+       armature::simplify::compare)
 targets=(x86_64)
 if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64 riscv64+v); fi
 for arch in "${targets[@]}"; do

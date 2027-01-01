@@ -17,7 +17,11 @@ pub(super) fn prepare(body: &NativeBody, input: ValueId) -> Result<(NativeBody, 
     f.verify()?;
     // The host reads the tag immediately after entry checks. Never move it
     // ahead of a failure, a call or a branch that could bypass the match.
-    if f.blocks[0].insts.iter().any(|op| !matches!(op, MirInst::Const { .. })) {
+    if f.blocks[0].insts.iter().any(|op| {
+        !matches!(op, MirInst::Const { .. } | MirInst::Cmp { .. } | MirInst::Cast { .. }
+            | MirInst::Select { .. } | MirInst::Unary { .. } | MirInst::Bin { .. })
+            || !crate::typed::live_calls::safe_inst(f, op)
+    }) {
         return Err("work before enum tag check".into());
     }
     for block in &f.blocks {
@@ -90,6 +94,27 @@ mod tests {
             let selected = batch[0].as_ref().unwrap();
             assert_eq!(selected.enum_tag, Some(id));
             assert!(selected.inputs.is_none());
+        }
+    }
+
+    #[test]
+    fn only_total_scalar_work_can_move_past_the_tag_check() {
+        use compiler::native_mir::MirBinOp;
+        let mut body = classifier();
+        let id = candidate(&body).unwrap();
+        let x = ValueId(3);
+        body.mir.params.push(x);
+        body.mir.types.extend([MirTy::I64, MirTy::I64]);
+        for op in [MirBinOp::Xor, MirBinOp::Add, MirBinOp::Div] {
+            body.mir.blocks[0].insts = vec![MirInst::Bin {
+                dest: ValueId(4), ty: MirTy::I64, op, lhs: x, rhs: x,
+            }];
+            let result = prepare(&body, id);
+            if op == MirBinOp::Xor {
+                assert!(result.is_ok());
+            } else {
+                assert!(matches!(result, Err(s) if s == "work before enum tag check"));
+            }
         }
     }
 

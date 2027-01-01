@@ -403,7 +403,11 @@ The mixed compiler calls
 It accepts the same scalar bodies and continuations as
 `compile_selected_bodies` and also recognizes functions that inspect a
 single borrowed boxed enum exclusively through payload-free tag tests.
-The first test must end the entry block and only constants may precede it.
+The first test must end the entry block. Only scalar work that cannot
+fail or cause side effects may precede it. For example, the simplifier
+compares the signs of two integers before matching the operation. A
+checked addition before the match would require preserving its failure
+order, so the provider declines it.
 A payload binding, an escaping reference or a niche representation
 requires the original implementation.
 
@@ -425,9 +429,10 @@ fallback for a payload read and a checked overflow with its caller trace.
 
 After building the shared library, run `scripts/check-self-projections.sh --cross`
 to compile the native Armature driver to an archive and try its functions
-through the package provider. The script runs seven recompiled classifiers
+through the package provider. The script runs eight recompiled classifiers
 for IR widths, shifts, comparisons, vector lanes, x86 immediates and DWARF
-types. Omit `--cross` for native x86-64 only. To reuse a trusted driver
+types, including 675 signed and unsigned comparison cases per target.
+Omit `--cross` for native x86-64 only. To reuse a trusted driver
 archive set `ARMATURE_DRIVER_ARCHIVE` to its path.
 
 For an arbitrary trusted archive, inspect the provider without linking

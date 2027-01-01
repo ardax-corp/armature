@@ -216,7 +216,10 @@ impl Lower<'_> {
         }
         for (arg, &id) in args.iter_mut().zip(inputs) {
             if selected.enum_tag == Some(id) {
-                self.at(Some(f.term_loc(f.entry)));
+                // Match the normal terminator's line without assigning a
+                // runtime instruction site to a failed tag validation.
+                self.at(None);
+                self.src_at(f.term_loc(f.entry));
                 *arg = self.enum_tag(*arg);
             } else if f.ty(id) == MirTy::Bool {
                 let truth = self.b.ins().icmp_imm_u(IntCC::NotEqual, *arg, 0);
