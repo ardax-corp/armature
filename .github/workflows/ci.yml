@@ -1,5 +1,14 @@
 name: Armature
-on: [push, pull_request]
+# Branches run through their pull request; start a run by hand for one without.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+# A newer push to main or to a pull request replaces the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

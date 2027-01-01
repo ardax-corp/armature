@@ -143,14 +143,15 @@ tests of the component that caused it.
 
 ## Symbolic allocation checks
 
-Every case of the first harness and each integer-only graph of the second
-also run through the [allocation checker](../testing/symbolic.coil)
-before native execution. It uses each target's actual allocation routine
-and tracks which local ID occupies each register and frame slot. Two
-values with identical bits still have different IDs. Each emitted use
-must find its own ID. At a call the checker invalidates every volatile
-register outside the save mask and checks that restoration leaves the
-result intact. It also checks the scheduled pointer, argument registers
+Every case of both harnesses also runs through an allocation checker
+before native execution. [One checker](../testing/symbolic.coil) covers functions
+that use integer registers only. [Another](../testing/banked.coil) covers
+functions with floating-point, I128 or vector values. Both use each
+target's actual allocation routine and track which local ID occupies each
+register and frame slot. Two values with identical bits still have
+different IDs. Each emitted use must find its own ID. At a call the checker
+invalidates every volatile register outside the save mask and checks that
+restoration leaves the result intact. It also checks the scheduled pointer, argument registers
 and outgoing stack words against the call's original input IDs.
 
 For a branch, the checker starts each edge with a separate copy of the
@@ -160,22 +161,38 @@ slots with the original edge arguments at each live successor location. This cov
 if the chosen input can only reach one. Independently checking each
 destination block's incoming parameters closes the check across loops.
 
-The checker models allocation and scheduled transfers. It assumes verified
-IR and correct instruction encodings. Execution tests still check the
-actual ABI, stack offsets and emitted bytes. The checker lives under
-`testing/` and adds no analysis pass to library builds.
+The second checker tracks both register files and the spill slots they
+share. A value that occupies one register in each file has a separate ID
+for each half, so swapped or stale halves are reported. Graphs go through the
+same lowering as in a real compilation, which splits I128 values into words
+and rewrites vectors on RV64. Each block must use its parameters from
+distinct locations, and restoring a saved register may not overwrite either
+half of a call result. Function entry and floating arguments passed in
+integer registers or on the stack are checked too.
 
-Run the dedicated [negative tests](../tests/symbolic.coil) without Python
-or an emulator from the repository root with the toolkit on PATH.
+Two things are outside its model. Functions that return through a caller's
+buffer are not accepted. Registers used inside one instruction's own
+sequence are left to the execution tests.
+
+The checkers model allocation and scheduled transfers. They assume verified
+IR and correct instruction encodings. Execution tests still check the
+actual ABI, stack offsets and emitted bytes. The checkers live under
+`testing/` and add no analysis pass to library builds.
+
+Run the dedicated negative tests for the [first](../tests/symbolic.coil) and
+[second](../tests/banked.coil) checker without Python or an emulator. Use the
+repository root and have the toolkit on PATH.
 
 ```sh
-coil test --root testing --root src --root ../coil-stdlib/src tests/symbolic.coil
+coil test --root testing --root src --root ../coil-stdlib/src tests/symbolic.coil tests/banked.coil
 ```
 
 These tests inject a wrong input register, live values sharing a register
 or spill slot, an out-of-frame slot, missing saves and a restore that
 overwrites the result. They also exercise discarded effects and a
-32-parameter transfer with cyclic copies.
+32-parameter transfer with cyclic copies. The second file repeats these for
+floating registers, slots shared by the two files and both halves of an
+I128 result, and rotates up to 70 mixed values around a loop.
 
 ## Isolate a failure
 
