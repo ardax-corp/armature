@@ -18,6 +18,7 @@ use armature::ir::Unary;
 use armature::ir::FloatOp;
 use armature::scalar_graph::bank_usage;
 use armature::convention::Variadic;
+use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
 use armature::fp::FloatTarget;
@@ -1280,6 +1281,7 @@ fn float_target(Machine m) -> FloatTarget {
         ArgumentStack::Words,
         None,
         Variadic::Aapcs,
+        VectorRule::Registers,
     );
     return new FloatTarget(
         abi,

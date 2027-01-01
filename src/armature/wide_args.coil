@@ -3,8 +3,10 @@
 use armature::ir::Width;
 use armature::ir::Node;
 use armature::ir::floating;
+use armature::ir::is_vector;
 use armature::convention::Buffer;
 use armature::convention::Convention;
+use armature::convention::VectorRule;
 use armature::graph::Block;
 
 enum PairRule {
@@ -20,6 +22,8 @@ class Policy {
     pub pairs: PairRule,
 }
 
+// A vector in a register slot keeps its width and has a single position.
+// Every other 16-byte value takes two consecutive word positions.
 class Slots {
     pub widths: Vec<Width>,
     pub positions: Vec<int>,
@@ -38,8 +42,14 @@ impl Slots {
         }
         let i = 0;
         for id in ids {
-            values[self.positions[i]] = lo[id];
+            let slot = self.positions[i];
             i = i + 1;
+            if is_vector(self.widths[slot]) {
+                let pair = out.push(Node::Words(lo[id], hi[id]));
+                values[slot] = out.push(Node::Reinterpret(self.widths[slot], pair));
+                continue;
+            }
+            values[slot] = lo[id];
             if hi[id] >= 0 {
                 values[self.positions[i]] = hi[id];
                 i = i + 1;
@@ -59,8 +69,10 @@ fn dedicated(Buffer buffer) -> bool {
     return false;
 }
 
+/// The caller has rejected vectors when the convention does not pass them.
 fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
     let abi = policy.abi;
+    let split = abi.vectors == VectorRule::Words;
     let limit = abi.integer.args.len();
     let gp = 0;
     let fp = 0;
@@ -69,7 +81,8 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
     let widths: Vec<Width> = Vec::with_capacity(params.len());
     let positions: Vec<int> = Vec::with_capacity(params.len());
     for w in params {
-        if w == Width::I128 {
+        let vector = is_vector(w);
+        if w == Width::I128 || (vector && split) {
             if policy.pairs == PairRule::Even && gp < limit && gp % 2 != 0 {
                 widths.push(Width::I64);
                 gp = gp + 1;
@@ -105,8 +118,10 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
             widths.push(w);
             continue;
         }
-        if floating(w) && fp < abi.floats.len() {
+        if (vector || floating(w)) && fp < abi.floats.len() {
             fp = fp + 1;
+        } else if vector {
+            stack = abi.stack_end(stack, w);
         } else if !floating(w) || abi.float_overflow_to_integer {
             if spare >= 0 {
                 widths[spare] = w;

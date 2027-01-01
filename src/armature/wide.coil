@@ -7,7 +7,8 @@ use armature::ir::buffer_result;
 // Legalize wide integers before physical liveness. Internal edges pass two
 // independent words. Only the ABI boundary needs the paired return registers.
 use armature::ir::call_inputs;
-use armature::ir::indirect_call;
+use armature::ir::call_result;
+use armature::convention::VectorRule;
 use armature::wide_args::Policy;
 use armature::wide_args::Slots;
 use armature::wide_args::plan;
@@ -53,8 +54,10 @@ fn has_wide(Vec<Width> widths) -> bool {
     return false;
 }
 
-fn result_type(Width w) -> Width {
-    return if w == Width::I128 {
+// LP64D returns a vector exactly like I128. Elsewhere it keeps its width
+// so the convention can place the whole value in one FP register.
+fn result_type(Width w, bool words) -> Width {
+    return if w == Width::I128 || (words && is_vector(w)) {
         Width::I64Pair
     } else {
         w
@@ -200,10 +203,9 @@ fn constant(Block out, int lo, int hi) -> (int, int) {
     return (a, out.push(Node::Const(Width::I64, hi)));
 }
 
-fn unpack(Block out, Node call) -> (int, int) {
-    let pair = out.push(call);
-    let lo = out.push(Node::Word(pair, 0));
-    return (lo, out.push(Node::Word(pair, 1)));
+fn halves(Block out, int value) -> (int, int) {
+    let lo = out.push(Node::Word(value, 0));
+    return (lo, out.push(Node::Word(value, 1)));
 }
 
 // Keep the mutating block builder infallible. A negative low ID reports
@@ -259,6 +261,11 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
         }
     }
     if let Node::Reinterpret(_, v) = node {
+        if hi[v] < 0 {
+            // An I64 pair holds both halves in a single register record.
+            let low = out.push(Node::Word(lo[v], 0));
+            return (low, out.push(Node::Word(lo[v], 1)));
+        }
         return (lo[v], hi[v]);
     }
     if w != Width::I128 && !is_vector(w) {
@@ -307,9 +314,33 @@ fn expand_node(Block out, Node node, Vec<Width> widths, Vec<int> lo, Vec<int> hi
     return (-1, -1);
 }
 
-fn slots_for(Option<Policy> policy, Vec<Width> params, bool indirect) -> Result<Slots, Error> {
+fn vector_words(Option<Policy> policy) -> bool {
     if let Some(target) = policy {
-        return Ok(plan(target, params, indirect));
+        return target.abi.vectors == VectorRule::Words;
+    }
+    return false;
+}
+
+fn has_vector(Vec<Width> widths) -> bool {
+    for w in widths {
+        if is_vector(w) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Plan one signature, either of the function itself or of a call.
+fn slots_for(Option<Policy> policy, Vec<Width> params, Width result) -> Result<Slots, Error> {
+    let vectors = match policy {
+        Some(target) => target.abi.vectors,
+        None => VectorRule::Unsupported,
+    };
+    if vectors == VectorRule::Unsupported && (is_vector(result) || has_vector(params)) {
+        raise Error::Unsupported("vector values in this calling convention");
+    }
+    if let Some(target) = policy {
+        return Ok(plan(target, params, buffer_result(result)));
     }
     if has_wide(params) {
         raise Error::Unsupported("I128 arguments need a target pair rule");
@@ -321,7 +352,7 @@ fn slots_for(Option<Policy> policy, Vec<Width> params, bool indirect) -> Result<
     return Ok(new Slots(params, indices));
 }
 
-fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Node {
+fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params, bool words) -> Node {
     return match node {
         Node::PackedDirect(name, _, proto) => Node::PackedDirect(name, args, proto),
         Node::PackedCallAt(_, _, key, log) => Node::PackedCallAt(pointer, args, key, log),
@@ -333,12 +364,12 @@ fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Nod
             proto,
             fixed,
         ) => Node::Variadic(pointer, name, args, proto, fixed),
-        Node::Direct(name, _, w) => Node::Direct(name, args, result_type(w)),
-        Node::Call(_, _, w) => Node::Call(pointer, args, result_type(w)),
+        Node::Direct(name, _, w) => Node::Direct(name, args, result_type(w, words)),
+        Node::Call(_, _, w) => Node::Call(pointer, args, result_type(w, words)),
         Node::Indirect(_, _, proto) => Node::Indirect(
             pointer,
             args,
-            new Prototype(params, result_type(proto.result)),
+            new Prototype(params, result_type(proto.result, words)),
         ),
         Node::VariadicAt(
             _,
@@ -357,7 +388,7 @@ fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params) -> Nod
         ) => Node::IndirectAt(
             pointer,
             args,
-            new Prototype(params, result_type(proto.result)),
+            new Prototype(params, result_type(proto.result, words)),
             key,
             log,
         ),
@@ -418,11 +449,21 @@ fn expand_block_tracked(
     let params: Vec<Width> = Vec::new();
     if first {
         params = entry.widths;
+    }
+    let out = Block::new(params);
+    if first {
         let pos = 0;
         for w in source.params {
-            lo.push(entry.positions[pos]);
+            let slot = entry.positions[pos];
             pos = pos + 1;
-            if w == Width::I128 {
+            if is_vector(params[slot]) {
+                let (low, high) = halves(out, slot);
+                lo.push(low);
+                hi.push(high);
+                continue;
+            }
+            lo.push(slot);
+            if w == Width::I128 || is_vector(w) {
                 hi.push(entry.positions[pos]);
                 pos = pos + 1;
             } else {
@@ -441,8 +482,13 @@ fn expand_block_tracked(
                 params.push(w);
             }
         }
+        out = Block::new(params);
     }
-    let out = Block::new(params);
+    if let Some(keys) = origins {
+        // Splitting register vectors belongs to the first source boundary.
+        keys.finish(0, out.nodes.len());
+    }
+    let words = vector_words(policy);
     let slots: Vec<int> = [];
     let last: Vec<int> = [];
     for i in 0..source.nodes.len() {
@@ -512,16 +558,17 @@ fn expand_block_tracked(
             for id in inputs {
                 source_types.push(widths[id]);
             }
-            let slots = slots_for(policy, source_types, indirect_call(node))?;
+            let result = widths[lo.len()];
+            let slots = slots_for(policy, source_types, call_result(node))?;
             let args = slots.arguments(out, inputs, lo, hi);
             let ptr = if pointer < 0 {
                 -1
             } else {
                 lo[pointer]
             };
-            let next = lowered_call(node, ptr, args, slots.widths);
-            if widths[lo.len()] == Width::I128 {
-                let (low, high) = unpack(out, next);
+            let next = lowered_call(node, ptr, args, slots.widths, words);
+            if result == Width::I128 || is_vector(result) {
+                let (low, high) = halves(out, out.push(next));
                 lo.push(low);
                 hi.push(high);
             } else {
@@ -551,6 +598,9 @@ fn expand_block_tracked(
             let value = lo[v];
             if hi[v] >= 0 {
                 value = out.push(Node::Words(value, hi[v]));
+                if is_vector(widths[v]) && !words {
+                    value = out.push(Node::Reinterpret(widths[v], value));
+                }
             }
             Exit::Return(value)
         },
@@ -614,7 +664,7 @@ fn expand_graph_watched(
         }
         i = i + 1;
     }
-    let entry = slots_for(policy, g.blocks[0].params, buffer_result(g.result))?;
+    let entry = slots_for(policy, g.blocks[0].params, g.result)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let widths = types[blocks.len()];
@@ -647,7 +697,7 @@ fn expand_graph_watched(
             blocks.push(block);
         }
     }
-    return Ok(new Graph(blocks, result_type(g.result)));
+    return Ok(new Graph(blocks, result_type(g.result, vector_words(policy))));
 }
 
 fn expand_function(Function f, Vec<Width> widths) -> Result<Function, Error> {
@@ -659,7 +709,7 @@ fn expand_function_for(
     Vec<Width> widths,
     Option<Policy> policy,
 ) -> Result<Function, Error> {
-    let entry = slots_for(policy, f.params, buffer_result(f.result))?;
+    let entry = slots_for(policy, f.params, f.result)?;
     let block = expand_block(
         new Block(f.params, f.nodes, Exit::Return(f.output)),
         widths,
@@ -668,7 +718,9 @@ fn expand_function_for(
         true,
     )?;
     if let Exit::Return(v) = block.exit {
-        return Ok(new Function(block.params, result_type(f.result), block.nodes, v));
+        return Ok(
+            new Function(block.params, result_type(f.result, vector_words(policy)), block.nodes, v),
+        );
     }
     raise Error::WrongResult;
 }
