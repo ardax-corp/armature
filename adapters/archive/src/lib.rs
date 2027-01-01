@@ -5,7 +5,7 @@
 mod cleanup;
 mod continuation;
 mod tag_input;
-pub use continuation::{continuation_prefix, package_continuation, selected_prefix};
+pub use continuation::{continuation_prefix, package_continuation, projected_prefix, selected_prefix};
 mod leaf_batch;
 mod package_group;
 pub use package_group::{
@@ -217,7 +217,8 @@ pub fn compile_package_continuations(
 pub struct SelectedBody {
     pub leaf: PackageLeaf,
     /// None uses the original parameters. Some (including an empty list)
-    /// requires executing [selected_prefix] and passing exactly these
+    /// requires executing [projected_prefix] for projected bodies or
+    /// [selected_prefix] otherwise and passing exactly these
     /// original MIR values in order, before any trailing output pointer.
     pub inputs: Option<Vec<ValueId>>,
     /// For projected bodies only, replace this borrowed enum parameter
@@ -244,6 +245,9 @@ pub fn compile_selected_bodies(
 /// As [compile_selected_bodies], also accepting classifiers of one boxed
 /// enum parameter. The host must implement [SelectedBody::enum_tag] with
 /// its ordinary checked tag operation and preserve the original trap site.
+/// For [SelectedBody::inputs] use [projected_prefix] instead of [selected_prefix].
+/// Keep every product field check and load in order in the wrapper. Only
+/// scalar results enter the private implementation.
 pub fn compile_projected_bodies(
     bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
 ) -> Result<Vec<Result<SelectedBody, String>>, String> {
@@ -306,9 +310,17 @@ fn compile<T>(
                         return Ok((sites, Some(index), Some(input)));
                     }
                     let selected = matches!(mode, Mode::Selected | Mode::Projected);
-                    let compact = selected && !selected_prefix(&body.mir).is_empty();
+                    let compact = match mode {
+                        Mode::Projected => !projected_prefix(&body.mir).is_empty(),
+                        Mode::Selected => !selected_prefix(&body.mir).is_empty(),
+                        _ => false,
+                    };
                     if mode == Mode::Continuations || compact {
-                        let prepare = if compact { continuation::prepare_compact } else { continuation::prepare };
+                        let prepare = match mode {
+                            Mode::Projected => continuation::prepare_projected,
+                            Mode::Selected => continuation::prepare_compact,
+                            _ => continuation::prepare,
+                        };
                         let (suffix, sites) = prepare(body)?;
                         let index = continuations.len();
                         continuations.push(suffix);

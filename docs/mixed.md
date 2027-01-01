@@ -396,6 +396,26 @@ original. The input body is unchanged.
    `code.stack_bytes` for the continuation independently of the leading
    calls and the wrapper's outgoing arguments.
 
+## Read fields of a borrowed object
+
+Use `compile_projected_bodies` to compile the scalar work after a series
+of field reads. When `SelectedBody::inputs` is present, execute
+`armature_select::projected_prefix(&body.mir)` once, in order, in the
+wrapper. This replaces the `selected_prefix` lookup for this API. A prefix
+can contain direct calls or field reads. The provider rejects a mixture.
+
+For field reads the host keeps the original object parameters. Use the
+ordinary checked loads with the original locations, including the host's
+Boolean decoding and floating-point conversion. Preserve any intervening
+arithmetic and its failure paths. On success pass only the listed scalar
+values to the private implementation in order. A reference-valued field,
+a later object use or an ownership operation requires fallback.
+
+Run `scripts/check-mixed-fields.sh` or `scripts/check-mixed-fields.sh --aarch64`.
+The [fixture](../adapters/fixtures/mixed_fields.coil) compares integer,
+Boolean and floating-point reads, an array field that must fall back,
+and overflow traces on both sides of the last load against stock Coil.
+
 ## Match an enum through its tag
 
 The mixed compiler calls
@@ -418,7 +438,9 @@ and preserve the normal failure path. Pass the zero-extended 32-bit tag
 as I64 in place of that argument. Keep the remaining parameters, result
 convention and arithmetic failure sites unchanged. No object address
 crosses the private ABI and `inputs` is `None`. When `enum_tag` is
-`None`, follow the [scalar wrapper rules](#compile-continuations-from-rust).
+`None`, use the [projected prefix](#read-fields-of-a-borrowed-object)
+for continuations and the [scalar wrapper rules](#compile-continuations-from-rust)
+for the private call.
 
 Run `scripts/check-mixed-tags.sh` or `scripts/check-mixed-tags.sh --aarch64`
 to compare [the enum fixture](../adapters/fixtures/mixed_tags.coil) with

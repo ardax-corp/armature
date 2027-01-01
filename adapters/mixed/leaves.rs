@@ -1,6 +1,6 @@
 //! Experimental package-only integration, built in an isolated compiler tree.
 use super::*;
-use armature_select::selected_prefix as prefix;
+use armature_select::projected_prefix as prefix;
 
 // The Coil wrapper checks SP after reserving its frame and outgoing args.
 // Keep at least half the 64 KiB between its stack limit and the guard free.
@@ -187,7 +187,7 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, selected: &armature_s
 }
 
 impl Lower<'_> {
-    // Keep every leading call, even if the private body ignores its result.
+    // Keep every leading call or field read, even if the private body ignores its result.
     pub(super) fn call_leaf(&mut self, f: &MirFunc, leaf: cranelift_codegen::ir::FuncRef, selected: &armature_select::SelectedBody) -> Result<(), String> {
         let sites = &selected.leaf.sites;
         // The wrapper has no array views. Reuse its aligned scratch slot

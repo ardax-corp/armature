@@ -6,7 +6,7 @@ use compiler::native_mir::{MirFunc, MirInst, NativeBody, Terminator, ValueId};
 /// The wrapper emits these in order. The slice ends at the last call, so
 /// trailing literals stay entirely in the continuation.
 pub fn continuation_prefix(f: &MirFunc) -> &[MirInst] {
-    prefix_through_call(f, false)
+    scan_prefix(f, false, false)
 }
 
 /// Candidate instructions retained in the wrapper for a compact continuation.
@@ -14,16 +14,27 @@ pub fn continuation_prefix(f: &MirFunc) -> &[MirInst] {
 /// This is a syntactic scan. The producer verifies the MIR and checks each
 /// operation before admitting the split.
 pub fn selected_prefix(f: &MirFunc) -> &[MirInst] {
-    prefix_through_call(f, true)
+    scan_prefix(f, true, false)
 }
 
-fn prefix_through_call(f: &MirFunc, compact: bool) -> &[MirInst] {
+/// As [selected_prefix], also accepting checked scalar field reads from
+/// borrowed parameters. A field prefix never includes a call.
+pub fn projected_prefix(f: &MirFunc) -> &[MirInst] {
+    scan_prefix(f, true, true)
+}
+
+fn scan_prefix(f: &MirFunc, compact: bool, fields: bool) -> &[MirInst] {
     let Some(entry) = f.blocks.first() else { return &[] };
     if f.entry.index() != 0 { return &[]; }
     let mut end = 0;
+    let mut reading = false;
     for (i, op) in entry.insts.iter().enumerate() {
         match op {
-            MirInst::Call { .. } => end = i + 1,
+            MirInst::Call { .. } if !reading => end = i + 1,
+            MirInst::ProductLoad { .. } if fields && (reading || end == 0) => {
+                reading = true;
+                end = i + 1;
+            }
             MirInst::Const { dest, c } if f.types.get(dest.index()) == Some(&c.ty()) => {}
             MirInst::Cast { dest, kind, src, to } if compact
                 && f.types.get(dest.index()) == Some(to)
@@ -48,11 +59,15 @@ pub fn package_continuation(body: &NativeBody) -> Result<NativeBody, String> {
 }
 
 pub(super) fn prepare(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), String> {
-    split(body, false)
+    split(body, continuation_prefix(&body.mir), false)
 }
 
 pub(super) fn prepare_compact(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), String> {
-    split(body, true)
+    split(body, selected_prefix(&body.mir), true)
+}
+
+pub(super) fn prepare_projected(body: &NativeBody) -> Result<(NativeBody, Vec<ValueId>), String> {
+    split(body, projected_prefix(&body.mir), true)
 }
 
 // Only the wrapper reads prefix operands. Mark uses in the remaining
@@ -86,16 +101,16 @@ fn compact_params(
     Ok(params)
 }
 
-fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>), String> {
+fn split(body: &NativeBody, prefix: &[MirInst], compact: bool) -> Result<(NativeBody, Vec<ValueId>), String> {
     let f = &body.mir;
     let entry = f.blocks.first().ok_or("missing continuation entry")?;
     let direct = |op: &MirInst| matches!(op, MirInst::Call { .. });
-    let prefix = if compact { selected_prefix(f) } else { continuation_prefix(f) };
+    let fields = matches!(prefix.last(), Some(MirInst::ProductLoad { .. }));
     if prefix.is_empty() {
         return Err("expected leading direct calls in block zero".into());
     }
     if prefix.len() == entry.insts.len() && matches!(entry.term, Some(Terminator::Return { .. })) {
-        return Err("no work after leading calls".into());
+        return Err(if fields { "no work after field reads" } else { "no work after leading calls" }.into());
     }
     // Reject ineligible callers before copying their MIR.
     if f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
@@ -119,7 +134,8 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
     // (parameters included) participate in the caller's scalar dataflow.
     if !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some_and(|t| !scalar(t))
         || !f.ret_more_tys.iter().copied().all(scalar)
-        || f.params.iter().any(|&v| !scalar(f.ty(v)))
+        || f.params.iter().any(|&v| !scalar(f.ty(v))
+            && !(fields && f.ty(v) == compiler::native_mir::MirTy::HeapRef))
         || f.blocks.iter().flat_map(|b| &b.insts).flat_map(MirInst::dests).any(|v| !scalar(f.ty(v)))
     {
         return Err("continuation requires scalar arguments, results and locals".into());
@@ -130,6 +146,12 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
         // These computations will no longer be visible to the ordinary
         // leaf verifier. Apply the same scalar and checked operation rules.
         for op in prefix {
+            if fields && let MirInst::ProductLoad { object, .. } = op {
+                if !f.params.contains(object) || f.ty(*object) != compiler::native_mir::MirTy::HeapRef {
+                    return Err("field read requires a borrowed product parameter".into());
+                }
+                continue;
+            }
             if !direct(op) && !crate::typed::live_calls::safe_inst(f, op)
                 && crate::checked_site(f, op).is_none()
             {
@@ -168,6 +190,34 @@ fn split(body: &NativeBody, compact: bool) -> Result<(NativeBody, Vec<ValueId>),
 mod tests {
     use super::*;
     use compiler::native_mir::{Label, MirBinOp, MirConst, MirTy};
+
+    #[test]
+    fn only_scalar_fields_cross_the_private_abi() {
+        let mut f = MirFunc::new("fields");
+        f.params = vec![ValueId(0), ValueId(1)];
+        f.types = vec![MirTy::HeapRef, MirTy::I64, MirTy::I64, MirTy::I64];
+        f.ret_ty = Some(MirTy::I64);
+        f.blocks[0].insts = vec![
+            MirInst::ProductLoad { object: ValueId(0), slot: 1, dest: ValueId(2) },
+            MirInst::Bin { dest: ValueId(3), op: MirBinOp::Add, ty: MirTy::I64, lhs: ValueId(2), rhs: ValueId(1) },
+        ];
+        f.blocks[0].term = Some(Terminator::Return { lo: Some(ValueId(3)), hi: None, more: vec![] });
+        let mut body = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        assert!(selected_prefix(&body.mir).is_empty());
+        assert_eq!(projected_prefix(&body.mir).len(), 1);
+        let (tail, sites) = prepare_projected(&body).unwrap();
+        assert_eq!(tail.mir.params, [ValueId(1), ValueId(2)]);
+        assert_eq!(sites, [ValueId(3)]);
+        assert!(prepare_compact(&body).is_err());
+        body.mir.types[2] = MirTy::HeapRef;
+        assert!(prepare_projected(&body).is_err());
+        body.mir.types[2] = MirTy::I64;
+        body.mir.blocks[0].insts.insert(1, MirInst::Call {
+            target: Label(4), args: vec![], dest: ValueId(4), dest_hi: None, dest_more: vec![],
+        });
+        body.mir.types.push(MirTy::I64);
+        assert!(prepare_projected(&body).is_err());
+    }
 
     fn caller() -> NativeBody {
         let mut f = MirFunc::new("caller");
