@@ -3620,8 +3620,74 @@ One arm returns zeros. The other constructs 2 to 15 children with
 consecutive boxed calls and transfers them in order, followed by tag 1.
 The final child needs no cleanup slot because no further call can fail.
 The Linux x86-64 test bridge adapts the struct return to Coil’s private
-register convention for the original benchmark. Region-specific
-constructors still run in Coil.
+register convention for the original benchmark. To include the temporary
+trees that use region storage, select the [region constructors](#build-trees-in-a-region)
+as well.
+
+### Build trees in a region
+
+Coil can generate a second constructor for temporary trees whose lifetime
+ends together. Select `bottom_up$region` for a boxed root and
+`bottom_up$region$words` for separate child handles and a tag. Include
+the boxed function whenever you select its split entry. The two forms
+use the same C signatures as their ordinary counterparts.
+
+The first example runs a fixed-capacity arena through every allocation
+failure up to depth five. Change both occurrences of `x86_64` to
+`aarch64` or `riscv64` to run under QEMU.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    ../coil-lang/examples/perf/binary_trees.coil -o target/region_tree.ccoil
+scripts/archive-object.sh target/region_tree.ccoil \
+    'bottom_up$region,item_check,item_check$words,bottom_up$region$words' \
+    x86_64 target/region_tree.o --coil-unwind report_panic --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-region-tree \
+    tests/region_trees.c target/region_tree.o
+```
+
+Supply a host function named `coil_native_region_alloc`. This is an
+Armature adapter hook. The stock Coil runtime does not export it.
+It receives the same arguments as `coil_native_alloc` for enums.
+
+```c
+#include <stdint.h>
+void *coil_native_region_alloc(void *context, uintptr_t kind,
+                               const uintptr_t *words, uintptr_t count,
+                               uintptr_t extra);
+```
+
+* `kind` is 2. The low 32 bits of `extra` hold the tag and the upper
+  32 bits hold two tracing bits per field. A unit variant has zero
+  words and may use a shared immortal handle.
+* Copy the words before returning. For arena storage, return a valid
+  immortal enum handle. The reference-count hooks must leave its storage
+  intact. On allocation failure set the context panic state and return
+  zero. The same [cleanup rules](#build-a-recursive-enum) apply.
+* The host controls when the region opens and resets. Finish all reads
+  and drain any cleanup queue before resetting. Never let a region
+  handle escape into a longer-lived object.
+
+The importer accepts recursive enum constructors with scalar arguments.
+It checks the boxed allocation IDs against the archive’s region metadata
+and matches the split entry to the same boxed function. Heap and region
+constructors cannot be substituted for each other in child calls.
+
+For a Linux x86-64 integration test, link both allocation strategies
+into Coil’s original driver. The [test host](../tests/region_runtime.c)
+resets its arena at the next temporary build because this driver has
+finished reading the previous tree by then. Its long-lived tree stays
+on Coil’s heap. The test checks that both constructors and the reader
+ran and compares the output with Coil’s native checksum.
+
+```bash
+scripts/archive-object.sh target/region_tree.ccoil \
+    'bottom_up$region$words,bottom_up$words,item_check$words,item_check,bottom_up,bottom_up$region' \
+    x86_64 target/both_trees.o --coil-unwind report_panic --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+scripts/check-expression-runtime.sh --region-words target/both_trees.o
+```
 
 ### Match a borrowed enum
 

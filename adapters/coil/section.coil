@@ -1,3 +1,4 @@
+use coil::regions::Regions;
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use coil::children::ChildBranch;
 use coil::children::child_prefix;
@@ -506,6 +507,7 @@ class Reader {
     // HeapRef alone cannot prove storage or exclusive ownership.
     vector_constructors: HashMap<string, int>,
     vector_builders: Vec<(string, int)>,
+    pub regions: Regions,
 }
 
 impl Reader {
@@ -2250,7 +2252,7 @@ impl Reader {
         }
     }
 
-    fn metadata(Trace trace, bool has_sites) {
+    fn metadata(Trace trace, bool has_sites, string region) {
         if has_sites {
             self.locations(trace)?;
             self.locations(trace)?;
@@ -2269,7 +2271,26 @@ impl Reader {
         self.expect(255)?; // No native emission refusal.
         let _ = self.octet()?;
         for i in 0..8 {
-            self.table(4)?;
+            // Tail targets and four analysis sets precede region_allocs.
+            if i == 5 && region != "" {
+                let n = self.word()?;
+                if n > self.count {
+                    raise "invalid MIR region allocation count";
+                }
+                let ids: Vec<int> = Vec::with_capacity(n);
+                let last = -1;
+                for j in 0..n {
+                    let id = self.word()?;
+                    if id <= last || id >= self.count {
+                        raise "invalid MIR region allocation ID";
+                    }
+                    ids.push(id);
+                    last = id;
+                }
+                self.regions.finish(region, ids)?;
+            } else {
+                self.table(4)?;
+            }
         }
         // Every home must be accounted for by a borrowed function root.
         // A defer home base is unsupported.
@@ -2338,7 +2359,7 @@ impl Reader {
         self.pad_word(1)?;
         self.expect(0)?;
         self.pad_word(0)?;
-        self.metadata(trace, false)?;
+        self.metadata(trace, false, "")?;
         self.expect(0)?;
         self.pad_word(0xffffffff)?;
     }
@@ -3658,6 +3679,10 @@ impl Reader {
             shape.push(self.data[self.types + id]);
             args.push(id);
         }
+        if self.regions.active && result_kind == 3 {
+            self.regions.call(target)?;
+            shape[1] = 253 as byte;
+        }
         self.contract(target, shape)?;
         let key = trace.call_key(handler + "#" + target.show(), dst);
         let call = Node::Direct(key, args, result);
@@ -4668,6 +4693,14 @@ impl Reader {
         return Ok(bindings);
     }
 
+    fn enum_allocator(string handler, int dst) -> Result<string, string> {
+        if self.regions.active {
+            self.regions.allocation(dst)?;
+            return Ok(handler + "!region_alloc");
+        }
+        return Ok(handler + "!alloc");
+    }
+
     // A unit variant can be interned by the runtime. Never infer
     // equality from its address or acquire a temporary owner.
     fn frozen_enum(Source block, string handler, int context, Trace trace, int dst, int tag) {
@@ -4675,7 +4708,15 @@ impl Reader {
         let kind = self.temporary(block, Node::Const(w, 2));
         let zero = self.temporary(block, Node::Const(w, 0));
         let extra = self.temporary(block, Node::Const(w, tag));
-        block.nodes.push(Node::Direct(handler + "!alloc", [context, kind, zero, zero, extra], w));
+        block
+            .nodes
+            .push(
+                Node::Direct(
+                    self.enum_allocator(handler, dst)?,
+                    [context, kind, zero, zero, extra],
+                    w,
+                ),
+            );
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
     }
@@ -4719,7 +4760,7 @@ impl Reader {
                 raise "expected MIR unit variant";
             }
             self.expect(21)?;
-            self.frozen_enum(block, handler, context, trace, frozen, tag);
+            self.frozen_enum(block, handler, context, trace, frozen, tag)?;
         }
         let dst = self.value(Width::Bool)?;
         let left = self.word()?;
@@ -4911,7 +4952,7 @@ impl Reader {
             if self.word()? != 0 {
                 raise "invalid MIR enum payload layout";
             }
-            self.frozen_enum(block, handler, context, trace, dst, tag);
+            self.frozen_enum(block, handler, context, trace, dst, tag)?;
             return Ok(dst);
         }
         let words = self.temporary(block, Node::StackSlot(8 * count));
@@ -4967,7 +5008,13 @@ impl Reader {
         let extra = self.temporary(block, Node::Const(w, (kinds << 32) | tag));
         block
             .nodes
-            .push(Node::Direct(handler + "!alloc", [context, kind, words, length, extra], w));
+            .push(
+                Node::Direct(
+                    self.enum_allocator(handler, dst)?,
+                    [context, kind, words, length, extra],
+                    w,
+                ),
+            );
         block.outputs.push(dst);
         self.check_bail(block, handler, context, trace, dst);
         self.runtime_count(block, handler, context, dst, 0);
@@ -5075,7 +5122,7 @@ impl Reader {
         let tag = self.word()?;
         self.pad_word(0)?;
         self.pad_word(0)?;
-        self.frozen_enum(block, handler, context, trace, unit, tag);
+        self.frozen_enum(block, handler, context, trace, unit, tag)?;
 
         // Seven instructions precede the parent, six clear and release
         // the temporaries after its ordered field stores.
@@ -5506,6 +5553,19 @@ impl Reader {
         // function's inner MIR name. Require both parts of that contract.
         let runtime = retention == Retention::CoilRc || retention == Retention::Cleanup;
         let owned = runtime && name.ends_with("$own");
+        self.regions.begin(name);
+        if self.regions.active {
+            if retention != Retention::Cleanup || label_id == 0xffffffff {
+                raise "region constructor requires cleanup and a function label";
+            }
+            // The boxed clone keeps the original inner name and pad.
+            // Its split twin has its own full name, including both suffixes.
+            if !self.regions.split {
+                for i in 0..7 {
+                    let _ = bytes.pop();
+                }
+            }
+        }
         if owned {
             for i in 0..4 {
                 let _ = bytes.pop();
@@ -5520,7 +5580,7 @@ impl Reader {
         let inner = self.word()?;
         let overload = -1;
         if inner != bytes.len() {
-            if initializer || inner == 0 || inner >= bytes.len() {
+            if self.regions.active || initializer || inner == 0 || inner >= bytes.len() {
                 raise "wrong MIR function name";
             }
             if bytes[inner] as int == 35 {
@@ -5589,7 +5649,11 @@ impl Reader {
         let split_words = 0;
         for i in 0..arity {
             let id = self.word()?;
-            if runtime && !owned && id < self.count && self.data[self.types + id] as int == 8 {
+            if self.regions.active {
+                // A region tree can own other region allocations, but
+                // retaining arbitrary incoming handles needs a drop list.
+                entry.params.push(self.width(id)?);
+            } else if runtime && !owned && id < self.count && self.data[self.types + id] as int == 8 {
                 if i != split_words {
                     raise "expected leading MIR split enum payload";
                 }
@@ -5648,6 +5712,10 @@ impl Reader {
             // Owning twins consume their arguments. A borrowed call must
             // never resolve to one, even with identical native carriers.
             let shape: Vec<byte> = [kind as byte, high as byte];
+            if self.regions.active && kind == 3 {
+                // A region handle cannot escape through a heap call.
+                shape[1] = 253 as byte;
+            }
             if owned {
                 // Owning entries have a single result. Preserve its type.
                 shape[1] = 254 as byte;
@@ -5737,6 +5805,12 @@ impl Reader {
         let n = self.word()?;
         if n == 0 {
             raise "missing MIR entry";
+        }
+        if self.regions.active &&
+           (n < 3 ||
+            (self.regions.split && !split_result) ||
+            (!self.regions.split && (kind != 3 || high != 255))) {
+            raise "expected recursive MIR region constructor";
         }
         let active_arm = -1;
         if split_words > 0 &&
@@ -5933,7 +6007,7 @@ impl Reader {
                     Sharing::BorrowRow
                 };
                 let graph = self.reference_store(entry, kind, handler, trace)?;
-                self.metadata(trace, trace.sites.len() > start)?;
+                self.metadata(trace, trace.sites.len() > start, "")?;
                 self.cleanup(bytes, trace)?;
                 self.pad_word(0xffffffff)?;
                 return Ok(graph);
@@ -7804,7 +7878,7 @@ impl Reader {
                         handler,
                         trace.record(read.dst),
                     )?;
-                    self.metadata(trace, trace.sites.len() > start)?;
+                    self.metadata(trace, trace.sites.len() > start, "")?;
                     self.cleanup(bytes, trace)?;
                     self.pad_word(0xffffffff)?;
                     return Ok(graph);
@@ -8279,6 +8353,9 @@ impl Reader {
             // each call once even when it takes several borrowed arguments.
             mutations += recursive_calls;
         }
+        if self.regions.active && enum_homes == 0 {
+            raise "missing recursive MIR region constructor";
+        }
         if split_result && (enum_homes != more || self.homes.len() != more) {
             raise "missing MIR split constructor homes";
         }
@@ -8567,7 +8644,15 @@ impl Reader {
         if self.has_capture && n > 1 {
             graph = plan_captures(graph);
         }
-        self.metadata(trace, trace.sites.len() > start)?;
+        self.metadata(
+            trace,
+            trace.sites.len() > start,
+            if self.regions.active {
+                name
+            } else {
+                ""
+            },
+        )?;
         if self.homes.len() > 0 {
             self.cleanup(bytes, trace)?;
         } else {
@@ -9035,6 +9120,7 @@ fn decode_group(
         Vec::new(),
         HashMap::new(),
         Vec::new(),
+        Regions::new(),
     );
     reader.header(names.len())?;
     let symbols: HashMap<string, string> = HashMap::new();
@@ -9153,6 +9239,13 @@ fn decode_group(
         declare_import(
             "coil_native_len",
             new Prototype([Width::I64], Width::I64),
+            handler,
+            signatures,
+        )?;
+        let _ = symbols.insert(handler + "!region_alloc", "coil_native_region_alloc");
+        declare_import(
+            "coil_native_region_alloc",
+            new Prototype([Width::I64, Width::I64, Width::I64, Width::I64, Width::I64], Width::I64),
             handler,
             signatures,
         )?;
@@ -9344,6 +9437,7 @@ fn decode_group(
             raise "missing or incompatible MIR function target";
         }
     }
+    reader.regions.verify(symbols, handler)?;
     reader.verify_callbacks(bindings, options.hosts)?;
     if !reader.done() {
         raise "trailing MIR bytes";
@@ -9566,6 +9660,7 @@ fn check_hook(Vec<string> names, string symbol) {
        symbol == "coil_native_eq" ||
        symbol == "coil_native_str_eq" ||
        symbol == "coil_native_len" ||
+       symbol == "coil_native_region_alloc" ||
        symbol == "coil_native_alloc" ||
        symbol == "coil_native_rc" {
         raise "invalid MIR unwind symbol";

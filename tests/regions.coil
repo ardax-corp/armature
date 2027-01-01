@@ -1,0 +1,48 @@
+use coil::regions::Regions;
+use collections::map::HashMap;
+use tests::assert;
+
+test("region twins resolve forward calls through the matching boxed entry") {
+    let regions = Regions::new();
+    let symbols: HashMap<string, string> = HashMap::new();
+    regions.begin("make$region$words");
+    assert!(regions.active && regions.split);
+    regions.call(21)?;
+    regions.call(21)?;
+    assert!(regions.call(22).is_err());
+    assert!(regions.allocation(7).is_err());
+    regions.finish("make$region$words", [3, 7])?;
+    regions.begin("make");
+    assert!(!regions.active && !regions.split);
+    regions.begin("make$region");
+    assert!(regions.active && !regions.split);
+    regions.allocation(7)?;
+    regions.allocation(3)?;
+    regions.finish("make$region", [3, 7])?;
+    assert!(regions.verify(symbols, "p").is_err());
+    let _ = symbols.insert("p#21", "make");
+    assert!(regions.verify(symbols, "p").is_err());
+    let _ = symbols.insert("p#21", "make$region");
+    regions.verify(symbols, "p")?;
+}
+
+test("region tables require the exact allocations of this body") {
+    let regions = Regions::new();
+    regions.begin("make$region");
+    regions.allocation(3)?;
+    assert!(regions.allocation(3).is_err());
+    let empty: Vec<int> = Vec::new();
+    assert!(regions.finish("make$region", empty).is_err());
+    assert!(regions.finish("make$region", [4]).is_err());
+    regions.finish("make$region", [3])?;
+    regions.begin("other$region");
+    regions.allocation(7)?;
+    assert!(regions.finish("other$region", [3, 7]).is_err());
+    regions.finish("other$region", [7])?;
+    regions.begin("make$region$words");
+    regions.call(9)?;
+    regions.finish("make$region$words", [7])?;
+    let symbols: HashMap<string, string> = HashMap::new();
+    let _ = symbols.insert("p#9", "make$region");
+    assert!(regions.verify(symbols, "p").is_err());
+}

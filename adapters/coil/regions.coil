@@ -1,0 +1,74 @@
+// Format 35 stores region placement by allocation result ID. A split
+// twin keeps its boxed body's table even after replacing the allocations
+// with word returns. Check the two tables together, in either body order.
+use collections::map::HashMap;
+use collections::set::HashSet;
+use text::{Searchable, Text};
+
+class Regions {
+    pub active: bool,
+    pub split: bool,
+    allocations: HashSet<int>,
+    boxed: HashMap<string, Vec<int>>,
+    twins: Vec<(string, int, Vec<int>)>,
+    target: int,
+}
+
+impl Regions {
+    pub static fn new() -> Regions {
+        return new Regions(false, false, HashSet::new(), HashMap::new(), Vec::new(), -1);
+    }
+
+    pub fn begin(string name) {
+        self.split = name.ends_with("$region$words");
+        self.active = self.split || name.ends_with("$region");
+        if self.active {
+            self.allocations.clear();
+            self.target = -1;
+        }
+    }
+
+    pub fn allocation(int dst) {
+        if self.split || !self.allocations.insert(dst) {
+            raise "invalid MIR region allocation";
+        }
+    }
+
+    pub fn call(int target) {
+        if self.split {
+            if self.target >= 0 && self.target != target {
+                raise "inconsistent MIR region child target";
+            }
+            self.target = target;
+        }
+    }
+
+    pub fn finish(string name, Vec<int> ids) {
+        if ids.len() == 0 {
+            raise "missing MIR region allocations";
+        }
+        if self.split {
+            self.twins.push((name, self.target, ids));
+        } else {
+            if ids.len() != self.allocations.len() {
+                raise "incomplete MIR region allocations";
+            }
+            for id in ids {
+                if !self.allocations.contains(id) {
+                    raise "unknown MIR region allocation";
+                }
+            }
+            let _ = self.boxed.insert(name, ids);
+        }
+    }
+
+    pub fn verify(HashMap<string, string> symbols, string handler) {
+        for twin in self.twins {
+            let (name, target, ids) = twin;
+            let callee = symbols.get_or(handler + "#" + target.show(), "");
+            if name != callee + "$words" || self.boxed.get_or(callee, Vec::new()) != ids {
+                raise "incompatible MIR region constructor";
+            }
+        }
+    }
+}

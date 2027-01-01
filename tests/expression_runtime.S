@@ -3,21 +3,31 @@
 .bss
 .Lbuilt: .byte 0
 .Levaluated: .byte 0
+#ifdef REGION_WORDS
+.Lheap: .byte 0
+#endif
 .text
-.globl BUILD_BODY
-.type BUILD_BODY,@function
-BUILD_BODY:
+// System V passes a hidden pointer for the 24-byte result. Coil expects
+// the two child handles and the tag in registers.
+.macro tree_constructor entry, target, marker, region
+.globl \entry
+.type \entry,@function
+\entry:
     .cfi_startproc
-    movb $1, .Lbuilt(%rip)
+    movb $1, \marker(%rip)
 #ifdef BUILD_WORDS
-    // System V returns a 24-byte struct via a hidden first argument.
-    // The toolkit expects the two owned children and the tag in registers.
     sub $24, %rsp
     .cfi_adjust_cfa_offset 24
+    .if \region
+    mov %rdi, (%rsp)
+    call begin_tree_region
+    mov (%rsp), %rdx
+    .else
     mov %rdi, %rdx
+    .endif
     mov %r15, %rsi
     mov %rsp, %rdi
-    call CONSTRUCTOR
+    call \target
     mov (%rsp), %rax
     mov 8(%rsp), %rcx
     mov 16(%rsp), %rdx
@@ -28,10 +38,18 @@ BUILD_BODY:
     mov %rsi, %rdx
     mov %rdi, %rsi
     mov %r15, %rdi
-    jmp CONSTRUCTOR
+    jmp \target
 #endif
     .cfi_endproc
-.size BUILD_BODY, .-BUILD_BODY
+.size \entry, .-\entry
+.endm
+
+#ifdef REGION_WORDS
+tree_constructor BUILD_BODY, CONSTRUCTOR, .Lbuilt, 1
+tree_constructor HEAP_BODY, bottom_up$words, .Lheap, 0
+#else
+tree_constructor BUILD_BODY, CONSTRUCTOR, .Lbuilt, 0
+#endif
 
 .globl EVAL_BODY
 .type EVAL_BODY,@function
@@ -46,6 +64,10 @@ EVAL_BODY:
 
 // A matching checksum alone would also accept the unmodified benchmark.
 .Lcheck_entries:
+#ifdef REGION_WORDS
+    cmpb $1, .Lheap(%rip)
+    jne report_panic
+#endif
     cmpb $1, .Lbuilt(%rip)
     jne report_panic
     cmpb $1, .Levaluated(%rip)
