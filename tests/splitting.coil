@@ -2,6 +2,7 @@ use armature::builtins::Native;
 use armature::builtins::native_machine;
 use armature::branches::LocalAllocator;
 use armature::branches::plan_for;
+use armature::flags::fused;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -17,6 +18,8 @@ use armature::ir::Width;
 use armature::ir::infer;
 use armature::registers::saves_registers;
 use armature::split_homes::improve;
+use armature::split_homes::split_graph;
+use armature::splitting::Budget;
 use armature::stack::FIRST_SLOT;
 use armature::targets::open_target;
 use splits::check_split;
@@ -301,6 +304,66 @@ test("live ranges split in code without integer values") {
             assert!(m.graph("caller", g).is_ok());
         } else {
             assert!(false);
+        }
+    }
+}
+
+// A block that runs out of registers around instructions that the encoder
+// combines. Sixteen other values stay live across them.
+fn crowded(Block b, fn(Block, int, int) -> int body) -> Graph {
+    let w = Width::I64;
+    let live: Vec<int> = Vec::new();
+    for i in 0..16 {
+        live.push(b.push(Node::LoadAt(w, 0, 64 + i * 8)));
+    }
+    let x = b.push(Node::Load(w, 0));
+    let y = b.push(Node::LoadAt(w, 0, 8));
+    let sum = body(b, x, y);
+    for v in live {
+        sum = b.push(Node::Apply(Binary::Add, sum, v));
+    }
+    sum = b.push(Node::Apply(Binary::Xor, sum, b.push(Node::Apply(Binary::Sub, x, y))));
+    b.exit = Exit::Return(sum);
+    return new Graph([b], w);
+}
+
+fn multiply(Block b, int x, int y) -> int {
+    let high = b.push(Node::Apply(Binary::MulHighU, x, y));
+    let low = b.push(Node::Apply(Binary::Mul, y, x));
+    let _ = b.push(Node::Store(1, low));
+    return b.push(Node::Apply(Binary::Xor, low, high));
+}
+
+fn carry(Block b, int x, int y) -> int {
+    let low = b.push(Node::Apply(Binary::Add, x, y));
+    let out = b.push(Node::Apply(Binary::LtU, low, x));
+    let _ = b.push(Node::Store(1, low));
+    return b.push(
+        Node::Apply(Binary::Add, low, b.push(Node::Convert(Conversion::ZeroExtend, out))),
+    );
+}
+
+test("instructions that an encoder combines stay together") {
+    let w = Width::I64;
+    for t in targets() {
+        for body in [multiply, carry] {
+            let g = crowded(Block::new([w, w]), body);
+            assert!(check_case(t, g).is_ok());
+            let m = native_machine(t);
+            let types = verify_graph(g)?;
+            // Few registers, so that every step has to move a value.
+            for size in 3..9 {
+                let split = split_graph(m, g, types, new Budget(size, 0, 0), [0]).graph;
+                assert!(check_split(g, split).is_ok());
+                let nodes = split.blocks[0].nodes;
+                let found = 0;
+                for i in 0..nodes.len() {
+                    if fused(nodes, 2, i) > 1 {
+                        found += 1;
+                    }
+                }
+                assert!(found == 1);
+            }
         }
     }
 }

@@ -5,6 +5,7 @@
 // allocation, edge scheduling and encoding need no second location model.
 use armature::addressing::FOLDED;
 use armature::addressing::match_address;
+use armature::flags::fused;
 use armature::flow::filled;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -279,6 +280,8 @@ class Search {
     pub pending: Vec<int>,
     // Values that left their register before the current instruction.
     moved: Vec<int>,
+    // The first instruction that is not emitted yet.
+    group: int,
     pub nodes: Vec<Node>,
     pub types: Vec<Width>,
     pub cold: Vec<bool>,
@@ -336,7 +339,10 @@ impl Search {
         let best = -1;
         for id in bank {
             let due = self.due[id];
-            if due <= limit || split_words(self.widths[id]) || (clean && !self.clean(id)) {
+            if due <= limit ||
+               id >= self.group ||
+               split_words(self.widths[id]) ||
+               (clean && !self.clean(id)) {
                 continue;
             }
             if best < 0 ||
@@ -539,19 +545,50 @@ impl Search {
         self.enter(id);
     }
 
-    pub fn step(int i) {
+    /// Rewrite instructions that the encoder combines. Every move that they
+    /// need comes before the first or after the last of them.
+    pub fn step(int i, int count) {
         let params = self.block.params.len();
-        let id = params + i;
-        let node = self.block.nodes[i];
-        let (start, end) = (self.uses.starts[i], self.uses.starts[i + 1]);
-        let call = call_inputs(node).is_some();
-        for k in start..end {
+        self.group = params + i;
+        for at in i..i + count {
+            self.take(at, self.uses.starts[i], self.uses.starts[i + count], count > 2);
+        }
+        for at in i..i + count {
+            self.compute(at);
+        }
+        for at in i..i + count {
+            self.ids[params + at] = self.flush(self.block.nodes[at], self.widths[params + at]);
+        }
+        self.settle();
+        for id in params + i..params + i + count {
+            if self.due[id] == NEVER || split_words(self.widths[id]) {
+                continue;
+            }
+            let fresh = self.ids[id];
+            if self.held[id] >= 0 {
+                self.held[id] = fresh;
+            } else if !self.constant(id) {
+                self.slot[id] = self.push(Node::Convert(Conversion::Spill, fresh), self.widths[id]);
+                self.ids[id] = self.slot[id];
+            }
+        }
+    }
+
+    // Bring back the operands that should be in registers.
+    fn take(int i, int start, int end, bool always) {
+        let call = call_inputs(self.block.nodes[i]).is_some();
+        for k in self.uses.starts[i]..self.uses.starts[i + 1] {
             let v = self.uses.ops[k];
+            if v >= self.group {
+                continue;
+            }
             if self.held[v] < 0 {
                 self.fetch(
                     v,
                     if call {
                         NEVER
+                    } else if always {
+                        self.group
                     } else {
                         self.uses.after[k]
                     },
@@ -563,6 +600,11 @@ impl Search {
                 self.touched[v] = true;
             }
         }
+    }
+
+    fn compute(int i) {
+        let id = self.block.params.len() + i;
+        let (start, end) = (self.uses.starts[i], self.uses.starts[i + 1]);
         let float = floating(self.widths[id]);
         let dying = 0;
         let reuse = false;
@@ -578,23 +620,11 @@ impl Search {
                 }
             }
         }
-        if call {
+        if call_inputs(self.block.nodes[i]).is_some() {
             self.shrink(self.budget.stable, 0);
             dying = 0;
         }
         self.define(id, dying, reuse);
-        let fresh = self.flush(node, self.widths[id]);
-        self.ids[id] = fresh;
-        self.settle();
-        if self.due[id] == NEVER || split_words(self.widths[id]) {
-            return;
-        }
-        if self.held[id] >= 0 {
-            self.held[id] = fresh;
-        } else if !self.constant(id) {
-            self.slot[id] = self.push(Node::Convert(Conversion::Spill, fresh), self.widths[id]);
-            self.ids[id] = self.slot[id];
-        }
     }
 
     fn leave_all(int id) {
@@ -672,6 +702,21 @@ fn drop_value(Vec<int> bank, int id) {
     }
 }
 
+// Dead and folded instructions have no home and end a group. So does a
+// checked operation that the end of the block reads.
+fn group_size(Vec<Node> nodes, int params, int i, Vec<int> last, int low) -> int {
+    let size = fused(nodes, params, i);
+    if low >= 0 && params + i + size - 1 > low {
+        return 1;
+    }
+    for at in i + 1..i + size {
+        if last[params + at] == -1 || last[params + at] == FOLDED {
+            return 1;
+        }
+    }
+    return size;
+}
+
 /// Rewrite one block. The first vector names the inputs of this block that
 /// start in memory, and the second those of every block.
 fn split_block(
@@ -715,21 +760,27 @@ fn split_block(
         touched,
         Vec::new(),
         Vec::new(),
+        count,
         Vec::with_capacity(b.nodes.len() + 8),
         types,
         cold,
         Vec::with_capacity(b.nodes.len()),
     );
     s.arrive(cold);
-    for i in 0..b.nodes.len() {
+    let i = 0;
+    while i < b.nodes.len() {
         let id = params + i;
         if last[id] == -1 || last[id] == FOLDED {
             s.pending.push(id);
         } else if uses.low >= 0 && id > uses.low {
             s.copy(i);
         } else {
-            s.step(i);
+            let size = group_size(b.nodes, params, i, last, uses.low);
+            s.step(i, size);
+            i += size;
+            continue;
         }
+        i += 1;
     }
     let exit = s.finish(targets);
     return (new Split(new Block(b.params, s.nodes, exit), s.types, s.placed), s.cold);
