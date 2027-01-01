@@ -103,8 +103,8 @@ source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Add by-value vector signatures and structs returned through a buffer to
-  random graphs, or record why the dedicated tests are enough.
+- Add structs returned through a buffer to random graphs, or record why the
+  dedicated tests are enough.
 - Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
   Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,

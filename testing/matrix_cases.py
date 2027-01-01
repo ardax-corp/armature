@@ -13,14 +13,16 @@ from floating_check import bits, number, saturated
 
 I32, I64, I128, BOOL, F32, F64 = range(6)
 VOID = 6
-# Two-field C structs. A value is the tuple of its fields in declaration order.
+# Two-field C structs and 16-byte vectors. A value is the tuple of its fields or lanes.
 FIELDS = {7: (F32, F32), 8: (I32, F32), 9: (F32, I32),
-          10: (I64, I64), 11: (F64, F64), 12: (I64, F64), 13: (F64, I64)}
-SMALL, LARGE = (7, 8, 9), (10, 11, 12, 13)
+          10: (I64, I64), 11: (F64, F64), 12: (I64, F64), 13: (F64, I64),
+          14: (I32,) * 4, 15: (F64,) * 2}
+SMALL, LARGE, VECTORS = (7, 8, 9), (10, 11, 12, 13), (14, 15)
 NAMES = ("I32", "I64", "I128", "Bool", "F32", "F64", "Void", "{F32, F32}", "{I32, F32}",
-         "{F32, I32}", "{I64, I64}", "{F64, F64}", "{I64, F64}", "{F64, I64}")
-SIZE = (4, 8, 16, 1, 4, 8, 0, 8, 8, 8, 16, 16, 16, 16)
-BITS = (32, 64, 128, 1, 32, 64, 0, 64, 64, 64, 128, 128, 128, 128)
+         "{F32, I32}", "{I64, I64}", "{F64, F64}", "{I64, F64}", "{F64, I64}",
+         "I32x4", "F64x2")
+SIZE = (4, 8, 16, 1, 4, 8, 0, 8, 8, 8, 16, 16, 16, 16, 16, 16)
+BITS = (32, 64, 128, 1, 32, 64, 0, 64, 64, 64, 128, 128, 128, 128, 128, 128)
 INTEGERS, FLOATS = (I32, I64, I128), (F32, F64)
 ANY_NAN = "nan"
 MODES = ("nearest", "zero", "down", "up")
@@ -35,7 +37,7 @@ CONVERT = ("trunc sext zext wides wideu tobool booltoi32 promote demote bitcast 
            "sat32s sat32u sat64s sat64u sat128s sat128u "
            "tof32s tof32u tof64s tof64u").split()
 KINDS = ("const wide apply float compare unary convert select load store loadn storen "
-         "call join word slot inline words pack unpack").split()
+         "call join word slot inline words pack unpack map cast").split()
 
 # Shared data, private slots and callbacks live at fixed interpreter addresses.
 # Only the shared and callback addresses reach the compiled code.
@@ -79,15 +81,18 @@ def unsigned(x, w):
 
 def joined(t, v):
     """The bits of a value as they appear in memory."""
-    return v[0] | v[1] << BITS[FIELDS[t][0]] if t in FIELDS else v
+    if t not in FIELDS:
+        return v
+    size = BITS[t] // len(v)
+    return sum(x << i * size for i, x in enumerate(v))
 
 
 def parted(t, v):
     """Inverse of joined."""
     if t not in FIELDS:
         return v
-    half = BITS[t] // 2
-    return v & (1 << half) - 1, v >> half
+    size = BITS[t] // len(FIELDS[t])
+    return tuple(unsigned(v >> at, size) for at in range(0, BITS[t], size))
 
 
 def width_of(types, node):
@@ -115,9 +120,9 @@ def width_of(types, node):
         return a[1]
     if kind == "words":
         return next(t for t in LARGE if FIELDS[t] == (types[a[0]], types[a[1]]))
-    if kind == "word" and types[a[0]] != I128:
+    if kind == "word" and types[a[0]] in LARGE:
         return FIELDS[types[a[0]]][a[1]]
-    if kind == "pack":
+    if kind in ("pack", "map", "cast"):
         return a[0]
     if kind == "unpack":
         return F64
@@ -171,7 +176,8 @@ def operand_ids(node):
     return {"apply": (2, 3), "float": (2, 3), "compare": (2, 3), "unary": (2,),
             "convert": (2,), "select": (1, 2, 3), "load": (2,), "store": (1, 3),
             "loadn": (4,), "storen": (2, 4), "call": (1,), "join": (1, 2),
-            "word": (1,), "words": (1, 2), "pack": (2,), "unpack": (2,)}.get(kind, ())
+            "word": (1,), "words": (1, 2), "pack": (2,), "unpack": (2,),
+            "map": (3, 4), "cast": (2,)}.get(kind, ())
 
 
 def encode(case):
@@ -191,6 +197,8 @@ def encode(case):
             if kind == "call":
                 pointer, args, params, result, named = a
                 out.extend([pointer, len(args), *args, *params, result, named])
+            elif kind == "map":
+                out.extend([a[0], (FLOAT if a[0] == 15 else APPLY).index(a[1]), *a[2:]])
             elif kind == "inline":
                 out.extend([len(a[0]), *a[0], a[1]])
             else:
@@ -358,7 +366,7 @@ def reply_value(n, t):
     if t == VOID:
         return 0
     if t in FIELDS:
-        return tuple(reply_value(x, f) for x, f in zip((n, n >> 40), FIELDS[t]))
+        return tuple(reply_value(x, f) for x, f in zip((n, n >> 20, n >> 40, n >> 60), FIELDS[t]))
     if t in FLOATS:
         special = (0., -0., math.inf, -math.inf, math.nan, 1e-310, 3e38, 0.1)
         x = special[n >> 3 & 7] if n & 7 == 0 else ((n >> 3) % 4001 - 2000) / 16
@@ -425,14 +433,22 @@ def run_graph(case, args, shared, events, mode, allocated):
                 r = v[a[0]] | v[a[1]] << 64
             elif kind == "words":
                 r = v[a[0]], v[a[1]]
-            elif kind == "word" and types[a[0]] != I128:
+            elif kind == "word" and types[a[0]] in LARGE:
                 r = v[a[0]][a[1]]
             elif kind == "pack":
                 r = parted(t, exact(v[a[1]]))
             elif kind == "unpack":
                 r = joined(a[0], v[a[1]])
             elif kind == "word":
-                r = unsigned(v[a[0]] >> 64 * a[1], 64)
+                r = unsigned(joined(types[a[0]], v[a[0]]) >> 64 * a[1], 64)
+            elif kind == "cast":
+                r = parted(t, joined(types[a[1]], v[a[1]]))
+            elif kind == "map":
+                lane, rows = FIELDS[t][0], zip(v[a[2]], v[a[3]])
+                if lane in FLOATS:
+                    r = tuple(real(a[1], *(floating(x, 64) for x in row), 64, mode) for row in rows)
+                else:
+                    r = tuple(arithmetic(a[1], *row, 32) for row in rows)
             elif kind == "apply":
                 r = arithmetic(a[0], v[a[1]], v[a[2]], BITS[types[a[1]]])
             elif kind == "float":
@@ -535,6 +551,11 @@ class Builder:
             return self.push(t, "wide", literal(self.rng, I64), literal(self.rng, I64))
         if t in LARGE:
             return self.push(t, "words", *map(self.value, FIELDS[t]))
+        if t in VECTORS:
+            if I128 in self.allowed and self.rng.randrange(2):
+                return self.push(t, "cast", t, self.value(I128), exact=True)
+            pair = self.b.push("words", self.value(I64), self.value(I64))
+            return self.push(t, "cast", t, pair, exact=True)
         if t in SMALL:
             return self.push(t, "pack", t, self.storable(F64), exact=True)
         return self.push(t, "const", t, literal(self.rng, t), exact=True)
@@ -552,6 +573,8 @@ class Builder:
     def storable(self, t):
         """A value with known bits, replacing any NaN made by arithmetic."""
         v = self.value(t)
+        if t in VECTORS and v not in self.exact:
+            return self.const(t)
         if t not in FLOATS or v in self.exact:
             return v
         ok = self.push(BOOL, "compare", "ordered", v, v)
@@ -599,7 +622,7 @@ class Builder:
         """Write and read back a private object, including partial reads."""
         rng, b = self.rng, self.b
         size = rng.choice((16, 32, 48))
-        p = b.push("slot", size, 16 if I128 in self.allowed else 8)
+        p = b.push("slot", size, 16 if {I128, *VECTORS} & set(self.allowed) else 8)
         known = []
         for _ in range(rng.randint(1, 4)):
             t = rng.choice([x for x in self.allowed if x != BOOL and x not in LARGE])
@@ -690,20 +713,28 @@ class Builder:
             self.push(I32 if op in COMPARE else t, "apply", op, self.value(t), self.value(t))
 
     def record(self, t, action):
-        """Build, take apart, load or store a struct."""
+        """Build, take apart, load or store a struct or vector."""
         rng = self.rng
         if action < 6:
             self.const(t)
+        elif t in VECTORS and action < 10:
+            op = rng.choice(FLOAT if t == 15 else ("add", "sub", "xor", "mul"))
+            self.push(t, "map", t, op, self.value(t), self.value(t), exact=t == 14)
+        elif t in VECTORS and action < 12:
+            self.push(I64, "word", self.storable(t), rng.randrange(2))
+        elif t in VECTORS and action < 14:
+            u = rng.choice([u for u in (I128, *VECTORS) if u != t and u in self.allowed])
+            self.push(u, "cast", u, self.storable(t), exact=True)
         elif t in LARGE:
             i = rng.randrange(2)
             self.push(FIELDS[t][i], "word", self.value(t), i)
         elif action < 12:
             self.push(F64, "unpack", t, self.value(t), exact=True)
         elif action < 16:
-            self.push(t, "load", t, *self.address(t, 8), exact=True)
+            self.push(t, "load", t, *self.address(t, SIZE[t]), exact=True)
         else:
-            value = self.value(t)
-            self.b.push("store", *self.address(t, 8), value)
+            value = self.storable(t)
+            self.b.push("store", *self.address(t, SIZE[t]), value)
 
     def lanes(self):
         """Adjacent integer updates that the SLP pass can pack."""
@@ -768,7 +799,8 @@ class Builder:
 
 PROFILES = ((I32, I64, BOOL), (I64, I32, BOOL, F32, F64), (I64, I32, I128, BOOL),
             (I64, I32, BOOL, I128, F32, F64), (I32, I64, F32),
-            (I64, I32, F64, F32, I64, F64, BOOL, *FIELDS))
+            (I64, I32, F64, F32, I64, F64, BOOL, *FIELDS),
+            (I64, I32, F64, F32, I128, BOOL, *VECTORS))
 
 
 def shape(rng, types, count):
@@ -828,6 +860,8 @@ def graph(rng, types, stages, steps, pressure, inner=None, slots=True):
                 g.push(FIELDS[t][1], "word", v, 1)
             elif t in SMALL:
                 g.push(F64, "unpack", t, v, exact=True)
+            elif t in VECTORS:
+                g.push(t, "map", t, "sub", v, g.value(t))
             else:
                 g.push(t, "float", rng.choice(FLOAT), v, g.value(t))
         if i == stages - 1:
@@ -1036,6 +1070,22 @@ def distant(count, taken):
                 [([DATA, 3, int(taken)], bytes(SHARED), "nearest")])
 
 
+def packed(t, op):
+    """Floats that stay live across a packed operation, after an integer block."""
+    entry = Block([I64, I64], roles={"base": 0})
+    entry.exit = ("jump", (1, [0, entry.push("apply", "add", 1, 1)]))
+    b = Block([I64, I64])
+    reals = [b.push("load", F64, 0, 8 * i) for i in range(12)]
+    vector = b.push("cast", t, b.push("words", 1, 1))
+    b.push("store", 0, 128, b.push("map", t, op, vector, vector))
+    total = reals[0]
+    for v in reals[1:]:
+        total = b.push("float", "add", total, v)
+    b.exit = ("return", total)
+    memory = b"".join(bits(i + .5, 64).to_bytes(8, "little") for i in range(12))
+    return Case([entry, b], F64, [([DATA, 0x3000000040000001], memory.ljust(SHARED, b"\0"), "nearest")])
+
+
 # Total frames around 2 KiB, 4 KiB and 32 KiB: immediate limits and the stack probe.
 FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *range(32000, 32800, 16))
 # Slots at 128, 2048 and 32760 bytes, the limits of x86-64, RV64 and AArch64.
@@ -1064,6 +1114,8 @@ def fixed():
         b.exit = ("return", got)
         fields = tuple(unsigned(n, 32) for n in (-5, 0x40490fdb))
         yield f"indexed {NAMES[t]}", Case([b], t, [([DATA, 8, fields, bits(2.5, 64)], bytes(SHARED), "nearest")])
+    for t in VECTORS:
+        yield f"floats across {NAMES[t]}", packed(t, "add")
     for size in FRAMES:
         yield f"frame {size}", framed(size)
     for count in SPILLS:

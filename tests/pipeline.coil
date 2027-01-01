@@ -4,6 +4,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::Error;
+use armature::ir::transform;
 use armature::ir::transform_many;
 use armature::ir::fill_widths;
 use armature::ir::infer_into;
@@ -11,6 +12,7 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::graph::transform_graph;
 use armature::graph::transform_graph_many;
 use armature::graph::validate_graph;
 use armature::graph::verify_graph;
@@ -36,6 +38,40 @@ fn other_graph(Graph g) -> Graph {
     let b = Block::new([Width::I32]);
     b.exit = Exit::Return(0);
     return new Graph([b], Width::I32);
+}
+
+fn narrow_in_place(Graph g) -> Graph {
+    g.blocks[0] = Block::new([Width::I32]);
+    g.blocks[0].exit = Exit::Return(0);
+    g.result = Width::I32;
+    return g;
+}
+
+fn clear_in_place(Graph g) -> Graph {
+    g.blocks[0].nodes.clear();
+    g.blocks[0].exit = Exit::Return(0);
+    return g;
+}
+
+fn narrow_function(Function f) -> Function {
+    f.params = [Width::I32];
+    f.result = Width::I32;
+    return f;
+}
+
+test("a pass that rewrites its argument leaves the caller's IR and cannot hide a signature change") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, 0, 0)));
+    let g = new Graph([b], w);
+    assert!(matches!(Err(Error::ChangedSignature), transform_graph(g, narrow_in_place)));
+    let one = transform_graph(g, clear_in_place)?;
+    let many = transform_graph_many(g, [clear_in_place])?;
+    assert!(one.blocks[0].nodes.len() == 0 && many.blocks[0].nodes.len() == 0);
+    assert!(g.result == w && g.blocks[0].params[0] == w && g.blocks[0].nodes.len() == 1);
+    let f = new Function([w], w, Vec::new(), 0);
+    assert!(matches!(Err(Error::ChangedSignature), transform(f, narrow_function)));
+    assert!(f.result == w && f.params[0] == w);
 }
 
 test("run function passes in order and stop before a later pass can repair bad IR") {

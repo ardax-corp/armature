@@ -21,7 +21,7 @@ from matrix_cases import (BITS, BOOL, CALLBACK, DATA, F32, FLOATS, I32, I128, SH
 
 TOP, BASE, STOP = 0x80000, 0x100000, 0x200000
 MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
-FIELD = "field"
+FIELD, VECTOR = "field", "vector"
 VARIANTS = ("as written", "scalar passes", "all passes")
 
 
@@ -40,6 +40,7 @@ class Machine:
             self.saved_floats = []
             self.volatile = [*self.ints, x86.UC_X86_REG_RAX, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
             self.volatile_floats = [x86.UC_X86_REG_XMM0 + i for i in range(16)]
+            self.wide = self.floats
             self.sp, self.pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
             self.ret, self.pushed = b"\xc3", 8
         elif arch == "aarch64":
@@ -49,7 +50,9 @@ class Machine:
             self.ints, self.floats, self.results = regs[:8], vectors[:8], regs[:2]
             self.saved, self.saved_floats = regs[19:30], vectors[8:16]
             self.volatile = regs[:18]
-            self.volatile_floats = vectors[:8] + vectors[16:]
+            # A callee keeps only the low half of V8 to V15.
+            self.volatile_floats = [getattr(arm, f"UC_ARM64_REG_Q{i}") for i in range(32)]
+            self.wide = self.volatile_floats[:8]
             self.sp, self.pc = arm.UC_ARM64_REG_SP, arm.UC_ARM64_REG_PC
             self.ret, self.pushed = struct.pack("<I", 0xd65f03c0), 0
         else:
@@ -80,6 +83,7 @@ class Machine:
 
         A piece is a location, the type it holds there and its first bit. Packed
         struct words are I64. FIELD is an I32 whose upper half the ABI ignores.
+        VECTOR fills one 16-byte register.
         """
         ints = self.results if result else self.ints
         floats = self.floats[:2] if result else self.floats
@@ -122,9 +126,19 @@ class Machine:
             # LP64D passes unnamed floats like integers.
             free = 0 if riscv and 0 <= named <= i else len(floats) - taken
             words = (BITS[t] + 63) // 64
-            if t not in m.FIELDS:
+            if t in m.VECTORS and not riscv:
+                if free:
+                    out.append([(self.wide[taken], VECTOR, 0)])
+                    taken += 1
+                else:
+                    stack += stack & 8
+                    out.append(memory(2, m.I64))
+                continue
+            if t not in m.FIELDS or t in m.VECTORS:
+                # LP64D passes a vector like a 128-bit integer.
+                wide = t == I128 or t in m.VECTORS
                 if t not in FLOATS:
-                    out.append(integers(words, m.I64 if t == I128 else t, t == I128))
+                    out.append(integers(words, m.I64 if wide else t, wide))
                 elif free:
                     out.append([(floats[taken], t, 0)])
                     taken += 1
@@ -158,6 +172,8 @@ class Machine:
         """Fill unused high bits with what the ABI guarantees, or with noise."""
         if t == FIELD:
             return value | rng.getrandbits(32) << 32
+        if t == VECTOR:
+            return value
         if t == I32:
             if self.arch == "riscv64":
                 return m.unsigned(m.signed(value, 32), 64)
@@ -176,6 +192,8 @@ class Machine:
         """Read a value produced by compiled code, checking its extension."""
         if t == FIELD:
             return word & 0xffffffff
+        if t == VECTOR:
+            return word
         if t == I32 and self.arch == "riscv64" and word != m.unsigned(m.signed(word & 0xffffffff, 32), 64):
             raise ValueError("I32 is not sign extended")
         if self.boxed(t, place) and word >> 32 != 0xffffffff:
@@ -270,7 +288,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     def put(t, pieces, sp, value):
         value = joined(t, value)
         for place, kind, bit in pieces:
-            part = value >> bit & (1 << (32 if kind == FIELD else BITS[kind])) - 1
+            size = {FIELD: 32, VECTOR: 128}.get(kind) or BITS[kind]
+            part = value >> bit & (1 << size) - 1
             word = machine.extended(kind, place, part, rng)
             if isinstance(place, tuple):
                 cpu.mem_write(sp + place[1], word.to_bytes(8, "little"))
@@ -283,7 +302,7 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             if isinstance(place, tuple):
                 word = int.from_bytes(cpu.mem_read(sp + place[1], 8), "little")
             else:
-                word = cpu.reg_read(place) & (1 << 64) - 1
+                word = cpu.reg_read(place) & (1 << (128 if kind == VECTOR else 64)) - 1
             value |= machine.narrowed(kind, place, word) << bit
         return has_nan(t, parted(t, value))
 
@@ -325,8 +344,12 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             events.append((index, values, shared, result, named))
             for reg in machine.volatile:
                 cpu.reg_write(reg, rng.getrandbits(64))
+            kept = {reg: cpu.reg_read(reg) for reg in machine.saved_floats}
             for reg in machine.volatile_floats:
-                cpu.reg_write(reg, rng.getrandbits(128 if wide else 64))
+                cpu.reg_write(reg, rng.getrandbits(64 if machine.arch == "riscv64" else 128))
+            for reg, value in kept.items() if machine.arch == "aarch64" else ():
+                quad = machine.volatile_floats[machine.saved_floats.index(reg) + 8]
+                cpu.reg_write(quad, value | rng.getrandbits(64) << 64)
             n, touched = reply(index, values, shared)
             cpu.mem_write(DATA + touched, bytes([shared[touched] ^ 0xff]))
             if result != m.VOID:
@@ -460,7 +483,10 @@ def reductions(case):
         used = set().union(exit_refs(b.exit), *map(refs, b.nodes))
         for i in reversed(range(len(b.nodes))):
             old = len(b.params) + i
-            earlier = [v for v in range(old) if types[v] == types[old]]
+            # An address must not leak into a value, since frames differ.
+            first = len(b.params)
+            earlier = [v for v in range(old) if types[v] == types[old]
+                       and (v < first or b.nodes[v - first][0] != "slot")]
             for replace in (earlier[-1:] + earlier[:1] if old in used else [old]):
                 def remap(v):
                     return replace if v == old else v - (v > old)

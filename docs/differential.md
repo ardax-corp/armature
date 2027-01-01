@@ -119,6 +119,11 @@ offset folding, dead store removal and instruction reordering.
   arguments and call arguments. The driver lowers them with
   `pair_args`, and the runner places their fields by its own reading of
   the ABIs. Structs of 8 bytes are also loaded and stored whole.
+- Two profiles add I32x4 and F64x2 vectors, one of them next to I128. They go
+  through the same places as the structs, and whole-vector arithmetic runs in
+  SIMD registers between them. On AArch64 a callback also overwrites the
+  upper halves of V8 to V15, which the ABI does not preserve. Variadic calls
+  take no vectors.
 - A quarter of the calls are variadic, with a random number of named arguments.
   The runner checks that AL covers the vector registers on x86-64 and that
   RV64 passes unnamed floats in integer registers.
@@ -130,7 +135,8 @@ offset folding, dead store removal and instruction reordering.
   values to the join, more than any target has registers. The 49 input pairs
   cover zero, one, −1 and both signed limits. Two more cases add a tiny
   value to one, so each rounding mode gives its own result. Three load and
-  store an 8-byte struct at an address with a scaled index.
+  store an 8-byte struct at an address with a scaled index. Two keep twelve
+  floats live across a vector add that follows a block of integers.
 - Further fixed cases cross the limits of short instruction forms one step at
   a time. Spill slots pass 128, 2048 and 32760 bytes, frames pass 2, 4 and
   32 KiB, and RV64 conditional branches pass 4 KiB in both directions.
@@ -145,9 +151,9 @@ offset folding, dead store removal and instruction reordering.
 
 Arithmetic may produce any NaN encoding. The interpreter accepts each of them
 in a result or argument and never stores one to compared memory.
-Both harnesses execute in Unicorn. Opt-in instruction sets, vector signatures
-and structs returned through a buffer stay with their own tests. So do
-[atomics](memory.md#atomic-word-operations), because they are separate helper
+Both harnesses execute in Unicorn. Opt-in instruction sets, the other four
+vector types and structs returned through a buffer stay with their own tests.
+So do [atomics](memory.md#atomic-word-operations), because they are separate helper
 functions reached by ordinary calls. Inlined bodies contain no slots or
 structs. The inliner rejects slots and struct results.
 

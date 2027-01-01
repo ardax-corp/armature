@@ -17,9 +17,12 @@ use armature::ir::Extension;
 use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
 use armature::ir::Function;
+use armature::ir::Kernel;
 use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Prototype;
+use armature::ir::Shape;
+use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::transform_many;
@@ -64,6 +67,8 @@ fn width(int code) -> Width {
         11 => Width::F64Pair,
         12 => Width::I64F64,
         13 => Width::F64I64,
+        14 => Width::I32x4,
+        15 => Width::F64x2,
         default => Width::Void,
     };
 }
@@ -114,6 +119,30 @@ fn binary(int code) -> Binary {
         Binary::MulHighS,
         Binary::MulHighU,
     ][code];
+}
+
+fn real(int code) -> FloatOp {
+    return [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div][code];
+}
+
+fn lanes(int shape, int op) -> Kernel {
+    let float = width(shape) == Width::F64x2;
+    let k = Kernel::new(
+        if float {
+            Shape::F64x2
+        } else {
+            Shape::I32x4
+        },
+        2,
+    );
+    k.output = k.push(
+        if float {
+            Step::Float(real(op), 0, 1)
+        } else {
+            Step::Apply(binary(op), 0, 1)
+        },
+    );
+    return k;
 }
 
 fn unary(int code) -> Unary {
@@ -250,17 +279,13 @@ impl Reader {
             let args = self.ids(self.take());
             return Node::Direct("inner", args, width(self.take()));
         }
-        let sizes = [2, 2, 3, 3, 3, 2, 2, 3, 3, 3, 5, 4, 0, 2, 2, 2, 0, 2, 2, 2];
+        let sizes = [2, 2, 3, 3, 3, 2, 2, 3, 3, 3, 5, 4, 0, 2, 2, 2, 0, 2, 2, 2, 4, 2];
         let a = self.ids(sizes[kind]);
         return match kind {
             0 => Node::Const(width(a[0]), a[1]),
             1 => Node::WideConst(a[0], a[1]),
             2 => Node::Apply(binary(a[0]), a[1], a[2]),
-            3 => Node::Float(
-                [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div][a[0]],
-                a[1],
-                a[2],
-            ),
+            3 => Node::Float(real(a[0]), a[1], a[2]),
             4 => Node::CompareFloat(relation(a[0]), a[1], a[2]),
             5 => Node::Unary(unary(a[0]), a[1]),
             6 => Node::Convert(conversion(a[0]), a[1]),
@@ -291,6 +316,8 @@ impl Reader {
             // The same conversion builds and takes apart an 8-byte struct.
             18 => Node::Convert(compact_bits(width(a[0])), a[1]),
             19 => Node::Convert(compact_bits(width(a[0])), a[1]),
+            20 => Node::Map(lanes(a[0], a[1]), [a[2], a[3]]),
+            21 => Node::Reinterpret(width(a[0]), a[1]),
             default => Node::AlignedSlot(a[0], a[1]),
         };
     }

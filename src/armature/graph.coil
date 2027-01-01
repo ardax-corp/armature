@@ -248,7 +248,10 @@ fn transform_graph_many(Graph g, Vec<Graph -> Graph> passes) -> Result<Graph, Er
 }
 
 fn checked_pass(Graph g, Graph -> Graph pass) -> Result<Graph, Error> {
-    let next = pass(g);
+    // A pass may rewrite its argument. Keep the caller's graph as it was,
+    // also to compare signatures below.
+    let input = g;
+    let next = pass(input);
     validate_graph(next)?;
     if next.result != g.result || next.blocks[0].params != g.blocks[0].params {
         raise Error::ChangedSignature;
