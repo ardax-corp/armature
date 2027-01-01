@@ -2,6 +2,7 @@ use armature::flow::Flow;
 use armature::flow::reverse_order;
 use armature::flow::complete_flow;
 use armature::loops::simple_region;
+use armature::loops::ordered_region;
 use armature::loop_homes::align_region;
 use armature::loop_homes::align_loop_homes;
 use armature::loop_homes::mismatch;
@@ -30,7 +31,8 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::TrapLog;
-use armature::registers::layout_native;
+use armature::registers::layout_live;
+use armature::passes::trace_selected;
 use armature::registers::MAX_ARGUMENTS;
 use armature::flow::successors;
 use armature::preserve::capacity;
@@ -123,29 +125,14 @@ fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             return edge.args;
         },
         Exit::Branch(cond, yes, no) => {
-            let count = if low >= 0 {
-                3
-            } else {
-                2
-            };
-            let ids: Vec<int> = Vec::with_capacity(count + yes.args.len() + no.args.len());
-            if low >= 0 {
-                if let Node::Apply(_, x, y) = block.nodes[low - block.params.len()] {
-                    ids.push(x);
-                    ids.push(y);
-                    ids.push(low);
-                }
-            } else if fuse && single_compare(block, cond, yes, no) {
-                let params = block.params.len();
-                if let Node::Apply(op, a, b) = block.nodes[cond - params] {
-                    let (lhs, imm) = select(target.branch_fits, block.nodes, params, op, a, b);
-                    ids.push(lhs);
-                    if imm < 0 {
-                        ids.push(b);
-                    }
-                }
-            } else {
-                ids.push(cond);
+            let (a, b, c) = branch_roots(target, block, fuse, low, cond, yes, no);
+            let ids: Vec<int> = Vec::with_capacity(3 + yes.args.len() + no.args.len());
+            ids.push(a);
+            if b >= 0 {
+                ids.push(b);
+            }
+            if c >= 0 {
+                ids.push(c);
             }
             for id in yes.args {
                 ids.push(id);
@@ -159,6 +146,89 @@ fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             return Vec::new();
         },
     }
+}
+
+// Both scalar and integer allocation must keep the same physical
+// operands live when the comparison or checked operation is deferred.
+fn branch_roots(
+    Machine target,
+    Block block,
+    bool fuse,
+    int low,
+    int cond,
+    Edge yes,
+    Edge no,
+) -> (int, int, int) {
+    let params = block.params.len();
+    if low >= 0 {
+        if let Node::Apply(_, x, y) = block.nodes[low - params] {
+            return (x, y, low);
+        }
+    } else if fuse && single_compare(block, cond, yes, no) {
+        if let Node::Apply(op, a, b) = block.nodes[cond - params] {
+            let (lhs, imm) = select(target.branch_fits, block.nodes, params, op, a, b);
+            return (
+                lhs,
+                if imm < 0 {
+                    b
+                } else {
+                    -1
+                },
+                -1,
+            );
+        }
+    }
+    return (cond, -1, -1);
+}
+
+// A graph exit can have many arguments and both arms can read the same
+// value. Mark their last uses directly, without copying an edge vector.
+fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
+    let params = block.params.len();
+    let end = params + block.nodes.len();
+    let last: Vec<int> = Vec::with_capacity(end);
+    for _ in 0..end {
+        last.push(-1);
+    }
+    match block.exit {
+        Exit::Return(id) => {
+            last[id] = end;
+        },
+        Exit::Trap(reason, site) => {
+            last[reason] = end;
+            last[site] = end;
+        },
+        Exit::TrapAt(reason, site, _, _) => {
+            last[reason] = end;
+            last[site] = end;
+        },
+        Exit::Jump(edge) => {
+            for id in edge.args {
+                last[id] = end;
+            }
+        },
+        Exit::Branch(cond, yes, no) => {
+            let (a, b, c) = branch_roots(target, block, fuse, low, cond, yes, no);
+            last[a] = end;
+            if b >= 0 {
+                last[b] = end;
+            }
+            if c >= 0 {
+                last[c] = end;
+            }
+            for id in yes.args {
+                last[id] = end;
+            }
+            for id in no.args {
+                last[id] = end;
+            }
+        },
+        Exit::Unset => {},
+    }
+    if block.nodes.len() > 0 {
+        trace_selected(target, params, block.nodes, last, target.indexed.is_some());
+    }
+    return last;
 }
 
 // Ordinary comparison fusion leaves at least one comparison operand
@@ -471,11 +541,24 @@ impl LocalAllocator {
         } else {
             1 << abi.pointer
         };
-        return layout_native(
-            self.target,
+        if block.params.len() > MAX_ARGUMENTS {
+            raise Error::TooManyParameters(block.params.len());
+        }
+        let last = block_uses(self.target, block, fuse, low);
+        // A pure transfer with a register for each parameter needs no
+        // spill search. Turn the exit marks into the location row in place.
+        if block.nodes.len() == 0 && last.len() <= args.len() {
+            for i in 0..last.len() {
+                if last[i] >= 0 {
+                    last[i] = args[i];
+                }
+            }
+            return Ok((last, 0, Vec::new()));
+        }
+        return layout_live(
             block.params.len(),
             block.nodes,
-            selected_roots(self.target, block, fuse, low),
+            last,
             args,
             abi.available & ~reserved,
             abi.reserved(),
@@ -487,7 +570,6 @@ impl LocalAllocator {
             abi.alignment,
             abi.frame_limit,
             outgoing,
-            self.target.indexed.is_some(),
         );
     }
 }
@@ -500,10 +582,10 @@ impl Locations for LocalAllocator {
         Vec<int> incoming,
         Vec<int> previous,
     ) -> Result<(Vec<int>, int, Vec<int>), Error> {
-        let abi = source.target.abi;
         if incoming.len() == 0 {
             return source.allocate(block);
         }
+        let abi = source.target.abi;
         // Keep distinct incoming registers where possible. Exclude both
         // scratch registers because this block may need the spill retry.
         // Preserve a dedicated result register for local definitions.
@@ -677,25 +759,37 @@ fn plan_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
     if limit == 0 && (!multiple || !needs_alignment(g, plan.regs)) {
         return Ok(());
     }
-    let (order, rank, starts) = reverse_order(g.blocks)?;
-    let (header, tail) = simple_region(g.blocks, order, rank);
-    if header >= 0 {
-        let count = 0;
-        if limit > 0 {
-            for i in header..tail + 1 {
-                count = needed_slots(plan, order[i], count, limit);
-                if count == limit {
-                    break;
-                }
+    // If every block is reachable in numeric RPO, order and rank
+    // coincide. No predecessor counts or DFS stack are needed.
+    let (head, end) = ordered_region(g.blocks);
+    let (header, tail, order, rank) = if head >= 0 {
+        let ids: Vec<int> = Vec::with_capacity(g.blocks.len());
+        for i in 0..g.blocks.len() {
+            ids.push(i);
+        }
+        (head, end, ids, ids)
+    } else {
+        let (order, rank, starts) = reverse_order(g.blocks)?;
+        let (h, t) = simple_region(g.blocks, order, rank);
+        if h < 0 {
+            return plan_leaf_full(plan, target, g, complete_flow(g.blocks, order, rank, starts));
+        }
+        (h, t, order, rank)
+    };
+    let count = 0;
+    if limit > 0 {
+        for i in header..tail + 1 {
+            count = needed_slots(plan, order[i], count, limit);
+            if count == limit {
+                break;
             }
-            promote_leaf(plan, target, count);
         }
-        if header < tail {
-            align_region(target, g, plan.regs, count, order, rank, header, tail);
-        }
-        return Ok(());
+        promote_leaf(plan, target, count);
     }
-    return plan_leaf_full(plan, target, g, complete_flow(g.blocks, order, rank, starts));
+    if header < tail {
+        align_region(target, g, plan.regs, count, order, rank, header, tail);
+    }
+    return Ok(());
 }
 
 fn needed_slots(Placements plan, int id, int count, int limit) -> int {

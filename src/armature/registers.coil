@@ -141,6 +141,35 @@ fn layout_native<T: Inputs>(
         raise Error::TooManyParameters(params);
     }
     let last = live_selected(policy, params, nodes, roots, indexed);
+    return layout_live(
+        params,
+        nodes,
+        last,
+        args,
+        available,
+        scratch,
+        return_id,
+        result_reg,
+        alignment,
+        frame_limit,
+        outgoing,
+    );
+}
+
+// Both allocation attempts use exactly the same target-selected last uses.
+fn layout_live(
+    int params,
+    Vec<Node> nodes,
+    Vec<int> last,
+    Vec<int> args,
+    int available,
+    int scratch,
+    int return_id,
+    int result_reg,
+    int alignment,
+    int frame_limit,
+    Vec<int> outgoing,
+) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let direct = place(
         params,
         nodes,

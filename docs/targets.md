@@ -444,6 +444,26 @@ consecutively from `FIRST_SLOT`. Supply a mask for every call, including
 a zero mask when no values cross the call. Use the final locations
 and frame size for debug information and stack offsets.
 
+For an integer block with a custom placement policy, use
+`branches::block_uses(machine, block, fuse, low)` to compute the last
+physical read of every local. Get `low` from
+`branches::checked_exit(machine, block, fuse)` with the same fusion
+setting. Pass a verified block. The returned vector is indexed by local
+ID. An exit read has position `block.params.len() + block.nodes.len()`.
+Repeated arguments on either branch arm need only one mark. Both the
+trap reason and site stay live. A folded address has the special
+`addressing::FOLDED` marker. Use `branches::roots` instead if you need
+an explicit list of exit operands.
+
+For a custom terminator, initialize a vector of that same length with
+`-1` and set every exit operand's entry to the end position. Call
+`passes::trace_selected(policy, params, nodes, last, indexed)` with the
+parameter count and the initialized vector. It fills in earlier reads in
+place. Enable `indexed` only when the encoder supports folded addressing.
+Use `registers::layout_live` for a completed last-use table with at most
+`MAX_ARGUMENTS` parameters. The usual `layout_native` entry point checks
+the parameter limit and builds the table from explicit roots.
+
 An instruction result can reuse the register of a dying right operand
 after slot promotion. Read that input before copying the left operand
 into the destination. On x86-64, commutative instructions can exchange

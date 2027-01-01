@@ -28,11 +28,12 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::loops::Layout;
 use armature::loops::apply_order;
+use armature::loops::ordered_region;
 use armature::loops::layout;
 use armature::stack::FIRST_SLOT;
 use leaf_cases::{mixed, optimize, pressure};
 use symbolic::check_case;
-use tests::assert;
+use tests::{assert, matches};
 
 // Each run must start from fresh rows: both planners change register
 // assignments and compact the spill slots in place.
@@ -83,6 +84,64 @@ test("integer leaf plans match full flow analysis with and without spill promoti
             assert!(spilled.kept == 0 && spilled.frame > promoted.frame);
         }
     }
+}
+
+test("numeric RPO proof stops at sixteen reachable blocks") {
+    let w = Width::I64;
+    for n in [16, 17] {
+        let blocks: Vec<Block> = Vec::new();
+        for id in 0..n {
+            let b = Block::new([w, w]);
+            if id == n - 1 {
+                b.exit = Exit::Return(0);
+            } else if id == 1 {
+                let flag = b.push(Node::Apply(Binary::LtS, 0, 1));
+                b.exit = Exit::Branch(flag, new Edge(2, [1, 0]), new Edge(n - 1, [0, 1]));
+            } else {
+                let next = if id == n - 2 {
+                    1
+                } else {
+                    id + 1
+                };
+                b.exit = Exit::Jump(new Edge(next, [1, 0]));
+            }
+            blocks.push(b);
+        }
+        let (header, tail) = ordered_region(blocks);
+        if n == 16 {
+            assert!(header == 1 && tail == n - 2);
+        } else {
+            assert!(header == -2);
+        }
+        let g = new Graph(blocks, w);
+        let _ = verify_graph(g)?;
+        let _ = compare_leaf(g, Native::SystemV64, true)?;
+    }
+}
+
+test("leaf planning preserves invalid exit errors beyond a backedge") {
+    let m = native_machine(Native::SystemV64);
+    let w = Width::I32;
+    let head = Block::new([w]);
+    head.exit = Exit::Branch(0, new Edge(0, [0]), new Edge(1, [0]));
+    let done = Block::new([w]);
+    // A nonzero frame selects spill analysis even for a self loop.
+    let plan = new Placements([[0], [0]], [[], []], [0, 0], 16, 0, false);
+    assert!(matches!(Err(Error::MissingExit(1)), plan_leaf(plan, m, new Graph([head, done], w))));
+    done.exit = Exit::Jump(new Edge(-1, [0]));
+    assert!(
+        matches!(Err(Error::InvalidTarget(1, -1)), plan_leaf(plan, m, new Graph([head, done], w))),
+    );
+    done.exit = Exit::Branch(0, new Edge(0, [0]), new Edge(2, [0]));
+    assert!(
+        matches!(Err(Error::InvalidTarget(1, 2)), plan_leaf(plan, m, new Graph([head, done], w))),
+    );
+    head.exit = Exit::Jump(new Edge(0, [0]));
+    let (header, _) = ordered_region([head, done]);
+    assert!(header == -2);
+    assert!(
+        matches!(Err(Error::InvalidTarget(1, 2)), plan_leaf(plan, m, new Graph([head, done], w))),
+    );
 }
 
 // Follow a single argument by its value ID, independently of allocation.

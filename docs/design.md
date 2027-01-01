@@ -154,6 +154,51 @@ traffic. Peak memory and elapsed time depend on the workload and host.
 The graph benchmark's `--compare-code` check matched all 120 bodies
 across x86-64, AArch64 and RV64 in both block orders.
 
+### Integer block allocation
+
+The integer allocator marks exit operands in its last-use table before
+walking the block backwards. This avoids copying both edge argument
+lists and keeps repeated reads at the same end position. The scalar path
+and the integer path share the choice of physical comparison operands.
+When a block contains no instructions and every parameter already has
+an incoming register, its last-use table becomes the result row. Dead
+parameters keep their `-1` entries. Partial register mappings still use
+the full allocation and spill policy.
+
+For a leaf graph of up to sixteen blocks, the allocator can prove that
+all blocks are reachable in reverse postorder and belong to a layout
+with one contiguous natural loop. The traversal uses a bit per block.
+A successful proof lets the loop planner share one identity vector for
+the order and its inverse. Other graphs use the general traversal.
+The bound only limits the shortcut.
+
+Compared with `d87ceb5` using the same compiler and Callgrind setup as
+above, the branching loop still emitted 90 bytes.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Allocator calls per verified emission | 173 | 155 |
+| Host instructions per verified emission | 392,203 | 372,564 |
+| Host instructions for block scheduling | 4,542 | 4,658 |
+| Host instructions across all nine stages | 464,933 | 445,411 |
+
+The bounded traversal now checks missing exits and negative targets
+before using a block number as a rank. This adds a small cost to
+scheduling. Verified emission uses 5.0% fewer host instructions overall.
+
+For a wider comparison, run `scripts/bench-graphs.sh --allocations`.
+The table sums the allocator calls for one direct compilation of each
+of the twenty cases on Linux, using 100 extra iterations per case to
+subtract startup. Every case used fewer allocator calls. The diamond
+chain accounted for most of the savings. All 120 generated bodies
+matched byte for byte, including the scheduled layouts.
+
+| Target | Before | After |
+| --- | ---: | ---: |
+| x86-64 | 5,348 | 4,939 |
+| AArch64 | 5,246 | 4,840 |
+| RV64 | 5,271 | 4,862 |
+
 ## Parallel compilation and reuse
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)

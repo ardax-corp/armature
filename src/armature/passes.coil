@@ -57,7 +57,14 @@ fn live_selected<T: Inputs>(
     for root in roots {
         last[root] = count;
     }
-    let id = count;
+    trace_selected(policy, params, nodes, last, indexed);
+    return last;
+}
+
+// The caller seeds each exit operand with the end position. Work
+// backwards in that same table to include the operands of live nodes.
+fn trace_selected<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> last, bool indexed) {
+    let id = params + nodes.len();
     while id > params {
         id = id - 1;
         let node = nodes[id - params];
@@ -118,7 +125,6 @@ fn live_selected<T: Inputs>(
             last[b] = id;
         }
     }
-    return last;
 }
 
 fn remap_args(Vec<int> args, Vec<int> ids) -> Vec<int> {

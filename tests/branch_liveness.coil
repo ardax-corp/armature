@@ -1,0 +1,144 @@
+use tests::assert;
+use armature::branches::LocalAllocator;
+use armature::branches::checked_exit;
+use armature::branches::roots;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::TrapLog;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::registers::layout_native;
+
+// The scalar path still materializes its exit operands. Use that list as
+// a reference for native allocation, including call saves and spill space.
+fn compare(Block b) -> Result<bool, Error> {
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let abi = m.abi;
+        let allocator = new LocalAllocator(m);
+        let reserved = if checked_exit(m, b, true) >= 0 {
+            abi.reserved()
+        } else {
+            1 << abi.pointer
+        };
+        let output = match b.exit {
+            Exit::Return(id) => id,
+            default => -1,
+        };
+        let swapped: Vec<int> = [abi.args[1], abi.args[0]];
+        for args in [abi.args, swapped] {
+            let (expected, size, masks) = layout_native(
+                m,
+                b.params.len(),
+                b.nodes,
+                roots(m, b, true),
+                args,
+                abi.available & ~reserved,
+                abi.reserved(),
+                output,
+                abi.result,
+                abi.alignment,
+                abi.frame_limit,
+                abi.args,
+                m.indexed.is_some(),
+            )?;
+            let (regs, frame, saved) = allocator.with_inputs(b, args)?;
+            if regs != expected || frame != size || saved != masks {
+                return Ok(false);
+            }
+        }
+    }
+    return Ok(true);
+}
+
+test("integer liveness matches explicit roots for empty, jump, return and trap exits") {
+    let empty = Block::new(Vec::new());
+    empty.exit = Exit::Jump(new Edge(1, []));
+    assert!(compare(empty)?);
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let total = b.push(Node::Apply(Binary::Add, 0, 1));
+    let _ = b.push(Node::Const(w, 12));
+    b.exit = Exit::Return(total);
+    assert!(compare(b)?);
+    b.exit = Exit::Jump(new Edge(1, [1, total, 1, 0, total]));
+    assert!(compare(b)?);
+    b.exit = Exit::Trap(total, 1);
+    assert!(compare(b)?);
+    let log = new TrapLog(Vec::new());
+    b.exit = Exit::TrapAt(0, total, 11, log);
+    assert!(compare(b)?);
+    assert!(log.sites.len() == 0);
+}
+
+test("integer branch liveness preserves deferred operands and materialized comparisons") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let zero = b.push(Node::Const(w, 0));
+    let immediate = b.push(Node::Apply(Binary::Eq, 0, zero));
+    b.exit = Exit::Branch(immediate, new Edge(1, [1]), new Edge(2, []));
+    assert!(compare(b)?);
+    let cond = b.push(Node::Apply(Binary::LtS, 0, 1));
+    let call = b.push(Node::Direct("work", [], w));
+    b.exit = Exit::Branch(cond, new Edge(1, [call, call]), new Edge(2, [call]));
+    assert!(compare(b)?);
+    b.exit = Exit::Branch(cond, new Edge(1, [call]), new Edge(2, [cond, cond]));
+    assert!(compare(b)?);
+    b.nodes[call - b.params.len()] = Node::Direct("consume", [cond], w);
+    b.exit = Exit::Branch(cond, new Edge(1, []), new Edge(2, [call]));
+    assert!(compare(b)?);
+}
+
+test("checked exits keep both arithmetic inputs and the wrapped result") {
+    let w = Width::I64;
+    for op in [Arithmetic::Add, Arithmetic::Mul] {
+        let b = Block::new([w, w]);
+        let (low, bad) = checked_arithmetic(b, w, Extension::Signed, op, 0, 1);
+        b.exit = Exit::Branch(bad, new Edge(1, []), new Edge(2, [low]));
+        assert!(compare(b)?);
+    }
+}
+
+test("a parameter branch keeps both large outgoing lists live across a call") {
+    let b = Block::new([Width::I32, Width::I64]);
+    let left: Vec<int> = [1];
+    let right: Vec<int> = [1];
+    for i in 0..40 {
+        let id = b.push(Node::Const(Width::I64, i));
+        if i < 24 {
+            left.push(id);
+        }
+        if i >= 16 {
+            right.push(id);
+        }
+    }
+    let _ = b.push(Node::Direct("work", [1], Width::I64));
+    b.exit = Exit::Branch(0, new Edge(1, left), new Edge(2, right));
+    assert!(compare(b)?);
+}
+
+test("pure transfers keep assigned registers only for live parameters") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    b.exit = Exit::Return(1);
+    assert!(compare(b)?);
+    b.exit = Exit::Jump(new Edge(1, [0, 0]));
+    assert!(compare(b)?);
+    b.exit = Exit::Trap(1, 0);
+    assert!(compare(b)?);
+    let choice = Block::new([Width::Bool, w]);
+    choice.exit = Exit::Branch(0, new Edge(1, [1]), new Edge(2, []));
+    assert!(compare(choice)?);
+    // The two-register mapping must still allocate the third input.
+    let partial = Block::new([w, w, w]);
+    partial.exit = Exit::Jump(new Edge(1, [2, 1, 0]));
+    assert!(compare(partial)?);
+}
