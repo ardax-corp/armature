@@ -2298,6 +2298,65 @@ exclude padding and include the scalar tail in each guarded function.
 | RV64 baseline | 84 | 180 | 292 |
 | RV64 with V | 84 | 160 | 176 |
 
+### Counted loops
+
+[Counted loop vectorization](counted-loops.md) accepts index variables,
+bounds checks, several arrays, narrow elements and totals. It proves
+a number of iterations once and leaves the original loop to finish.
+Time selected loops from its [fixtures](../testing/loop_shapes.coil) on a
+Linux host:
+
+```sh
+mkdir -p target
+coil package --fold-calls off --root testing --root src --root ../coil-stdlib/src \
+    testing/vector_counted.coil -o target/emit-counted
+target/emit-counted "$(uname -m)" > target/counted.o
+cc -std=c11 -O2 benchmarks/counted_loops.c target/counted.o -o target/bench-counted
+target/bench-counted
+```
+
+One run on a shared Xeon at 2.1 GHz gave these medians, in nanoseconds
+per call from scalar to packed. Code placement alone can move such
+figures, so treat small differences as noise.
+
+| Loop | 3 elements | 16 | 64 | 1024 |
+| --- | ---: | ---: | ---: | ---: |
+| `scale32`, I32 by a constant | 4.9 → 7.8 | 24 → 19 | 92 → 32 | 1446 → 343 |
+| `saxpy`, F32 `a * x + y` | 5.3 → 6.6 | 18 → 14 | 71 → 20 | 1081 → 194 |
+| `checked`, two bounds checks per element | 4.9 → 8.2 | 16 → 15 | 63 → 21 | 1041 → 197 |
+| `cipher`, XOR of bytes | 4.9 → 7.2 | 9.0 → 12.7 | 32 → 14 | 497 → 50 |
+| `upper`, bytes with a comparison | 5.8 → 6.6 | 22 → 13 | 114 → 19 | 2119 → 165 |
+| `dot32`, I32 sum of products | 5.3 → 6.2 | 19 → 14 | 71 → 27 | 1093 → 315 |
+| `dot64`, I64 sum of products | 6.2 → 7.2 | 20 → 17 | 74 → 47 | 1113 → 691 |
+| `conditional_sum`, ordered I64 | 6.3 → 7.1 | 21 → 39 | 89 → 124 | 1522 → 1814 |
+
+A call too short for the packed loop paid up to 3.4 ns for the guard.
+Requiring eight iterations keeps most other calls at or below their scalar
+time. The last row shows why the default policy rejects ordered
+comparisons of I64 elements. Totals take up to eight elements per
+iteration, because each iteration waits for the previous total to reload.
+
+Code grows by a guard, a setup block and the packed loop. These sizes in
+bytes exclude padding:
+
+| Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
+| --- | ---: | ---: | ---: | ---: |
+| `scale32` | 72 → 545 | 88 → 300 | 112 → 456 | 112 → 316 |
+| `checked` | 93 → 555 | 124 → 384 | 124 → 588 | 124 → 400 |
+| `dot32` | 69 → 394 | 80 → 312 | 108 → 564 | 108 → 336 |
+| `cipher` | 58 → 489 | 64 → 280 | 88 → 1060 | 88 → 296 |
+| `upper` | 69 → 489 | 84 → 324 | 108 → 3928 | 108 → 412 |
+| `fill` | 31 → 172 | 56 → 188 | 68 → 288 | 68 → 212 |
+
+Baseline RV64 expands every lane, so a byte loop grows thirtyfold for no
+gain. Leave the pass out there.
+
+The pass costs little where it finds nothing. Per function set of the
+[cost workloads](costs.md), it took between an eighth and two thirds of the
+time of `transform_graph` with an empty pass on those without array loops.
+On `arrays` it took 80 µs against 18 µs. Flattening a
+candidate is limited to 96 operations, so a large function stays linear.
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

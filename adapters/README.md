@@ -31,6 +31,7 @@ them. All belong to [SIMD and loop shapes](../docs/backend-handoff.md#6-extend-s
   `coil/paired.coil` test the whole index range before the loop, then read
   memory without a bounds check per element. If the test fails, the
   original loop runs from the start and reports the error.
+  [Counted loops](../docs/counted-loops.md) now cover this case.
 - **Stop before a failing element.** A loop combines all overflow flags of
   one element and commits its result only if none is set. The original
   loop continues at that element, so the error and its site stay the same.

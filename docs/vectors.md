@@ -993,6 +993,10 @@ multiply preserves the separate rounding of each product and addition.
 
 ## Automatic loop vectorization
 
+For loops with an index, bounds checks, narrow elements or several
+results, see [counted loops](counted-loops.md). This section describes an
+earlier pass for one fixed form, whose guard is smaller.
+
 Use `armature::vector_loops::vectorize_loops` to optimize a counted
 forward loop over one or more arrays. The pass generates a one-time
 overlap check, a loop over 16-byte groups and a scalar path for the
