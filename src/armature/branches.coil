@@ -186,6 +186,27 @@ fn branch_roots(
 // A graph exit can have many arguments and both arms can read the same
 // value. Mark their last uses directly, without copying an edge vector.
 fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
+    return wanted_uses(target, block, fuse, low, []);
+}
+
+fn mark_wanted(Edge e, Vec<Vec<bool>> wanted, Vec<int> last, int end) {
+    if wanted.len() == 0 {
+        for id in e.args {
+            last[id] = end;
+        }
+        return;
+    }
+    let row = wanted[e.target];
+    for i in 0..e.args.len() {
+        if row[i] {
+            last[e.args[i]] = end;
+        }
+    }
+}
+
+// Given a table of live block parameters, an argument for a dead one needs
+// no home. An empty table keeps every argument.
+fn wanted_uses(Machine target, Block block, bool fuse, int low, Vec<Vec<bool>> wanted) -> Vec<int> {
     let params = block.params.len();
     let end = params + block.nodes.len();
     let last: Vec<int> = Vec::with_capacity(end);
@@ -204,11 +225,7 @@ fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             last[reason] = end;
             last[site] = end;
         },
-        Exit::Jump(edge) => {
-            for id in edge.args {
-                last[id] = end;
-            }
-        },
+        Exit::Jump(edge) => mark_wanted(edge, wanted, last, end),
         Exit::Branch(cond, yes, no) => {
             let (a, b, c) = branch_roots(target, block, fuse, low, cond, yes, no);
             last[a] = end;
@@ -218,12 +235,8 @@ fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             if c >= 0 {
                 last[c] = end;
             }
-            for id in yes.args {
-                last[id] = end;
-            }
-            for id in no.args {
-                last[id] = end;
-            }
+            mark_wanted(yes, wanted, last, end);
+            mark_wanted(no, wanted, last, end);
         },
         Exit::Unset => {},
     }

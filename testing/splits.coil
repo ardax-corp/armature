@@ -1,0 +1,153 @@
+// Test-only proof that a graph with split live ranges computes the same
+// values as its source. Undo every move and compare node by node.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::moves_home;
+use armature::passes::remap_node;
+
+// Equal constants are interchangeable, so name each after the first one.
+fn first_constant(Vec<Node> nodes, int params, int end, Node node) -> int {
+    for i in 0..end {
+        if nodes[i] == node {
+            return params + i;
+        }
+    }
+    return -1;
+}
+
+fn is_constant(Node node) -> bool {
+    return match node {
+        Node::Const(_, _) => true,
+        default => false,
+    };
+}
+
+// Two equal constants in the source are two values with one name here.
+fn copies(Vec<Node> nodes, int index) -> int {
+    if index < 0 || !is_constant(nodes[index]) {
+        return 1;
+    }
+    let count = 0;
+    for node in nodes {
+        if node == nodes[index] {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn canonical(Block b) -> (Vec<Node>, Exit) {
+    let ids: Vec<int> = Vec::new();
+    for id in 0..b.params.len() {
+        ids.push(id);
+    }
+    let nodes: Vec<Node> = Vec::new();
+    for node in b.nodes {
+        let id = ids.len();
+        if is_constant(node) {
+            let found = first_constant(b.nodes, b.params.len(), nodes.len(), node);
+            if found >= 0 {
+                id = found;
+            }
+        }
+        nodes.push(remap_node(node, ids));
+        ids.push(id);
+    }
+    return (nodes, remap_exit(b.exit, ids));
+}
+
+fn same_edge(Edge a, Edge b) -> bool {
+    return a.target == b.target && a.args == b.args;
+}
+
+// Edges are objects, so compare what they hold.
+fn same_exit(Exit a, Exit b) -> bool {
+    return match a {
+        Exit::Jump(x) => match b {
+            Exit::Jump(y) => same_edge(x, y),
+            default => false,
+        },
+        Exit::Branch(c, yes, no) => match b {
+            Exit::Branch(d, t, f) => c == d && same_edge(yes, t) && same_edge(no, f),
+            default => false,
+        },
+        default => a == b,
+    };
+}
+
+fn same_block(Block source, Block split) {
+    let params = source.params.len();
+    if split.params != source.params {
+        raise "changed parameters";
+    }
+    let (nodes, exit) = canonical(source);
+    // The source value behind each new ID, and how often it was stored.
+    let origin: Vec<int> = Vec::new();
+    for id in 0..params {
+        origin.push(id);
+    }
+    let stored: Vec<int> = Vec::new();
+    for _ in 0..params + nodes.len() {
+        stored.push(0);
+    }
+    let next = 0;
+    for node in split.nodes {
+        if let Node::Convert(kind, v) = node {
+            if moves_home(kind) {
+                if kind == Conversion::Spill {
+                    if stored[origin[v]] == copies(source.nodes, origin[v] - params) {
+                        raise "stored value " + origin[v].show() + " again";
+                    }
+                    stored[origin[v]] += 1;
+                }
+                origin.push(origin[v]);
+                continue;
+            }
+        }
+        let expected = remap_node(node, origin);
+        if is_constant(node) {
+            // A constant may come back any number of times.
+            let found = first_constant(source.nodes, params, next, node);
+            if next < nodes.len() && nodes[next] == expected {
+                next = next + 1;
+                if found < 0 {
+                    found = params + next - 1;
+                }
+            }
+            if found < 0 {
+                raise "a constant that the source does not have yet";
+            }
+            origin.push(found);
+            continue;
+        }
+        if next >= nodes.len() || nodes[next] != expected {
+            raise "changed instruction " + next.show();
+        }
+        next = next + 1;
+        origin.push(params + next - 1);
+    }
+    if next != nodes.len() {
+        raise "lost instruction " + next.show();
+    }
+    if !same_exit(remap_exit(split.exit, origin), exit) {
+        raise "changed exit";
+    }
+}
+
+/// Check that the second graph only moves values of the first one, and
+/// stores each at most once per block.
+fn check_split(Graph source, Graph split) {
+    if split.result != source.result || split.blocks.len() != source.blocks.len() {
+        raise "changed shape";
+    }
+    for i in 0..source.blocks.len() {
+        if let Err(message) = same_block(source.blocks[i], split.blocks[i]) {
+            raise "block " + i.show() + " " + message;
+        }
+    }
+}

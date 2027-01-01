@@ -223,6 +223,20 @@ enum Conversion {
     SaturateI128(Extension),
     ToF32(Extension),
     ToF64(Extension),
+    // Identity at any one-register width. Live-range splitting inserts
+    // these to change where a value lives: Spill prefers a stack slot and
+    // Reload prefers a register. They have no other effect.
+    Spill,
+    Reload,
+}
+
+/// Whether a conversion only changes the location of a value.
+fn moves_home(Conversion kind) -> bool {
+    return match kind {
+        Conversion::Spill => true,
+        Conversion::Reload => true,
+        default => false,
+    };
 }
 
 /// Unary operations preserve type. Not requires Bool. Clz and Ctz of zero return the bit width.
@@ -1560,6 +1574,12 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
             if is_vector(source) {
                 raise Error::InvalidConversion(id);
             }
+            if moves_home(kind) {
+                if source == Width::I128 || split_words(source) {
+                    raise Error::InvalidConversion(id);
+                }
+                return Ok(source);
+            }
             if source == Width::I128 {
                 if let Conversion::ToF32(_) = kind {
                     return Ok(Width::F32);
@@ -1640,6 +1660,8 @@ fn node_width(Vec<Width> widths, int id, Node node) -> Result<Width, Error> {
                         default => Err(Error::InvalidConversion(id)),
                     };
                 },
+                Conversion::Spill => source,
+                Conversion::Reload => source,
                 Conversion::Promote => Width::F64,
                 Conversion::Demote => Width::F32,
                 Conversion::ToBool => Width::Bool,
