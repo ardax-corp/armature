@@ -3,6 +3,8 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::places::Places;
+use armature::places::rewrite_row;
 use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::passes::is_store;
@@ -222,6 +224,10 @@ fn all_used(Graph g) -> bool {
 
 /// Use with transform_graph. Keep block indices and entry parameters stable.
 fn remove_dead_values(Graph g) -> Graph {
+    return remove_dead_values_tracked(g, None);
+}
+
+fn remove_dead_values_tracked(Graph g, Option<Places> places) -> Graph {
     if all_used(g) {
         return g;
     }
@@ -258,6 +264,19 @@ fn remove_dead_values(Graph g) -> Graph {
             ),
             Exit::Unset => Exit::Unset,
         };
+        if let Some(map) = places {
+            // Removing only parameters preserves every node position.
+            if out.nodes.len() < block.nodes.len() {
+                let i = blocks.len();
+                map.rows[i] = rewrite_row(
+                    map.rows[i],
+                    ids,
+                    block.params.len(),
+                    out.params.len(),
+                    out.nodes.len(),
+                );
+            }
+        }
         blocks.push(out);
     }
     return new Graph(blocks, g.result);

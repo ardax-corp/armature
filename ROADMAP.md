@@ -417,7 +417,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    GDB distinguishes
    [scalar arguments](docs/modules.md#show-function-arguments-in-gdb)
    with stable locations from lexical locals. Extend argument tracking
-   to changing locations and inline frames. The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)
+   to changing locations and inline frames. The [scalar pipeline](docs/pipeline.md#preserve-source-positions-through-optimization)
+   preserves source positions through graph rewrites and loop scheduling
+   before inlining. The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)
    carries source history, [watch stops](docs/blocks.md#watch-variables-through-inlining)
    and [statement ranges](docs/blocks.md#step-through-an-inlined-statement)
    across nested expansions. [Framed inline graphs](docs/blocks.md#unwind-an-expanded-graph)

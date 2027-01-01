@@ -1,6 +1,15 @@
 // Passes are ordinary ordered lists. Construct them once per compilation
 // unit. A frontend can insert its own rewrites before binding the emitter.
 use armature::ir::Error;
+use armature::places::Places;
+use armature::fold::fold_graph_constants_tracked;
+use armature::simplify::propagate_branches_tracked;
+use armature::jumps::bypass_jumps_tracked;
+use armature::merge::merge_blocks_tracked;
+use armature::scalarize::promote_graph_slots_tracked;
+use armature::division::reduce_graph_divisions_tracked;
+use armature::cse::reuse_graph_values_tracked;
+use armature::dead::remove_dead_values_tracked;
 use armature::ir::Function;
 use armature::ir::transform_many;
 use armature::graph::Graph;
@@ -45,6 +54,24 @@ fn scalar_graphs(bool slots) -> Vec<Graph -> Graph> {
     passes.push(reduce_graph_divisions);
     passes.push(reuse_graph_values);
     passes.push(remove_dead_values);
+    return passes;
+}
+
+/// Same policy and order as scalar_graphs with source tracking enabled.
+/// Append loops::reorder_tracked to schedule the final blocks.
+fn tracked_graphs(bool slots) -> Vec<fn(Graph, Option<Places>) -> Graph> {
+    let passes: Vec<fn(Graph, Option<Places>) -> Graph> = [
+        fold_graph_constants_tracked,
+        propagate_branches_tracked,
+        bypass_jumps_tracked,
+        merge_blocks_tracked,
+    ];
+    if slots {
+        passes.push(promote_graph_slots_tracked);
+    }
+    passes.push(reduce_graph_divisions_tracked);
+    passes.push(reuse_graph_values_tracked);
+    passes.push(remove_dead_values_tracked);
     return passes;
 }
 

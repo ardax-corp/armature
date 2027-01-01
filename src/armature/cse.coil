@@ -12,6 +12,8 @@ use armature::simplify::select_operand;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::places::Places;
+use armature::places::rewrite_row;
 use armature::graph::remap_exit;
 use armature::passes::remap_node;
 
@@ -252,6 +254,16 @@ fn can_rewrite(Vec<Node> nodes, int params) -> bool {
 }
 
 fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
+    return rewrite_tracked(b, table, base, None, 0);
+}
+
+fn rewrite_tracked(
+    Block b,
+    Candidates table,
+    int base,
+    Option<Places> places,
+    int index,
+) -> Option<Block> {
     let params = b.params.len();
     let start = params;
     // A single bit per ID modulo 64 avoids inspecting operand nodes in
@@ -380,6 +392,9 @@ fn rewrite(Block b, Candidates table, int base) -> Option<Block> {
     if ids.len() == 0 {
         return None;
     }
+    if let Some(map) = places {
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, nodes.len());
+    }
     return Some(new Block(b.params, nodes, remap_exit(b.exit, ids)));
 }
 
@@ -396,6 +411,10 @@ fn reuse_values(Function f) -> Function {
 }
 
 fn reuse_graph_values(Graph g) -> Graph {
+    return reuse_graph_values_tracked(g, None);
+}
+
+fn reuse_graph_values_tracked(Graph g, Option<Places> places) -> Graph {
     let first = 0;
     while first < g.blocks.len() {
         let b = g.blocks[first];
@@ -414,7 +433,7 @@ fn reuse_graph_values(Graph g) -> Graph {
         if i != first && !can_rewrite(g.blocks[i].nodes, g.blocks[i].params.len()) {
             continue;
         }
-        if let Some(b) = rewrite(g.blocks[i], table, base) {
+        if let Some(b) = rewrite_tracked(g.blocks[i], table, base, places, i) {
             g.blocks[i] = b;
         }
         base += g.blocks[i].params.len() + g.blocks[i].nodes.len();

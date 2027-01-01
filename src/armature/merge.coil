@@ -4,7 +4,9 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::passes::remap_args;
 use armature::passes::remap_node;
-use armature::reachability::remove_unreachable;
+use armature::places::Places;
+use armature::reachability::reachable_ids;
+use armature::reachability::retain_reachable;
 
 fn redirect(Edge e, Vec<int> blocks, Vec<int> ids) -> Edge {
     return new Edge(blocks[e.target], remap_args(e.args, ids));
@@ -76,10 +78,48 @@ fn chain(Graph g, int head, Vec<int> blocks) -> Block {
     return out;
 }
 
+// Read the same single-predecessor chains as the graph rewrite. Only
+// the last exit survives. Existing rows can be shared for singleton heads.
+fn chain_row(Graph g, int head, Vec<int> blocks, Places map, int size) -> Vec<int> {
+    let row: Vec<int> = Vec::new();
+    let id = head;
+    while true {
+        let source = map.rows[id];
+        if let Exit::Jump(e) = g.blocks[id].exit {
+            if blocks[e.target] < 0 {
+                if id == head {
+                    row = Vec::with_capacity(size + 1);
+                }
+                for j in 0..(source.len() - 1) {
+                    row.push(source[j]);
+                }
+                id = e.target;
+                continue;
+            }
+        }
+        if id == head {
+            return source;
+        }
+        for place in source {
+            row.push(place);
+        }
+        return row;
+    }
+}
+
 /// Use with transform_graph. Remove unreachable cycles first so every
 /// chain starts at entry, a branch destination or a join.
 fn merge_blocks(Graph input) -> Graph {
-    let g = remove_unreachable(input);
+    return merge_blocks_tracked(input, None);
+}
+
+/// Compact the source table before following edges in the compacted graph.
+fn merge_blocks_tracked(Graph input, Option<Places> places) -> Graph {
+    let (ids, reachable) = reachable_ids(input);
+    let g = retain_reachable(input, ids, reachable);
+    if let Some(map) = places {
+        map.retain(ids, reachable);
+    }
     // 0 unseen, -1 reached by a single jump, 1 must start a block.
     let blocks: Vec<int> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
@@ -117,6 +157,15 @@ fn merge_blocks(Graph input) -> Graph {
         if blocks[i] >= 0 {
             out.push(chain(g, i, blocks));
         }
+    }
+    if let Some(map) = places {
+        let rows: Vec<Vec<int>> = Vec::with_capacity(count);
+        for i in 0..blocks.len() {
+            if blocks[i] >= 0 {
+                rows.push(chain_row(g, i, blocks, map, out[blocks[i]].nodes.len()));
+            }
+        }
+        map.rows = rows;
     }
     return new Graph(out, g.result);
 }

@@ -1,0 +1,90 @@
+use armature::graph::Graph;
+use armature::graph::validation_row;
+use armature::graph::validate_into;
+use armature::ir::Error;
+
+// Source tracking is independent of the frontend's file and line model.
+// Each block has one opaque integer per operation followed by its exit.
+// Parameters occupy no entries. Passes update the table in graph order.
+shared class Places {
+    pub rows: Vec<Vec<int>>,
+}
+
+impl Places {
+    /// Keep reachable rows in their original order.
+    pub fn retain(Vec<int> ids, int count) {
+        if count == self.rows.len() {
+            return;
+        }
+        let kept: Vec<Vec<int>> = Vec::with_capacity(count);
+        for i in 0..ids.len() {
+            if ids[i] >= 0 {
+                kept.push(self.rows[i]);
+            }
+        }
+        self.rows = kept;
+    }
+
+    /// Apply a list of old block IDs in the desired layout order.
+    pub fn select(Vec<int> order) {
+        let result: Vec<Vec<int>> = Vec::with_capacity(order.len());
+        for id in order {
+            result.push(self.rows[id]);
+        }
+        self.rows = result;
+    }
+}
+
+// For ordered rewrites where a replacement is either an alias without
+// emitted code or the last value of its generated sequence. Dead IDs are
+// negative. Parameter renumbering never consumes a source position.
+fn rewrite_row(Vec<int> row, Vec<int> ids, int old_params, int new_params, int count) -> Vec<int> {
+    let result: Vec<int> = Vec::with_capacity(count + 1);
+    for i in old_params..(old_params + row.len() - 1) {
+        while new_params + result.len() <= ids[i] {
+            result.push(row[i - old_params]);
+        }
+    }
+    // Additional IDs can describe synthetic fields. Conversions emitted
+    // to satisfy outgoing edges belong to the original terminator.
+    while result.len() <= count {
+        result.push(row[row.len() - 1]);
+    }
+    return result;
+}
+
+fn check_rows(Graph g, Vec<Vec<int>> rows) -> Result<unit, Error> {
+    if rows.len() != g.blocks.len() {
+        raise Error::Unsupported("expected one source row per block");
+    }
+    for i in 0..rows.len() {
+        if rows[i].len() != g.blocks[i].nodes.len() + 1 {
+            raise Error::Unsupported("expected one source place per node and exit");
+        }
+    }
+    return Ok(());
+}
+
+/// Transform a verified graph and its opaque source IDs together. Validate
+/// intermediate pairs before another pass can consume stale indices.
+fn transform(
+    Graph g,
+    Vec<Vec<int>> rows,
+    Vec<fn(Graph, Option<Places>) -> Graph> passes,
+) -> Result<(Graph, Vec<Vec<int>>), Error> {
+    let widths = validation_row(g)?;
+    check_rows(g, rows)?;
+    let params = g.blocks[0].params;
+    let result = g.result;
+    let current = g;
+    let places = new Places(rows);
+    for pass in passes {
+        current = pass(current, Some(places));
+        widths = validate_into(current, widths)?;
+        if current.result != result || current.blocks[0].params != params {
+            raise Error::ChangedSignature;
+        }
+        check_rows(current, places.rows)?;
+    }
+    return Ok((current, places.rows));
+}

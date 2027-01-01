@@ -8,6 +8,8 @@ use armature::ir::Binary;
 use armature::ir::is_division;
 use armature::graph::Block;
 use armature::graph::Graph;
+use armature::places::Places;
+use armature::places::rewrite_row;
 use armature::graph::Exit;
 use armature::graph::remap_exit;
 use armature::passes::remap_node;
@@ -129,6 +131,10 @@ fn first_match(Vec<Node> nodes, int params) -> int {
 }
 
 fn rewrite(Block b, int first) -> Block {
+    return rewrite_tracked(b, first, None, 0);
+}
+
+fn rewrite_tracked(Block b, int first, Option<Places> places, int index) -> Block {
     let params = b.params.len();
     let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
     let out = new Block(b.params, Vec::with_capacity(b.nodes.len()), Exit::Unset);
@@ -151,6 +157,11 @@ fn rewrite(Block b, int first) -> Block {
         }
         ids.push(out.push(remap_node(node, ids)));
     }
+    if let Some(map) = places {
+        // lower emits no nodes for aliases. Other replacements end in
+        // their result, even for signed correction and negation.
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+    }
     out.exit = remap_exit(b.exit, ids);
     return out;
 }
@@ -168,11 +179,15 @@ fn reduce_divisions(Function f) -> Function {
 }
 
 fn reduce_graph_divisions(Graph g) -> Graph {
+    return reduce_graph_divisions_tracked(g, None);
+}
+
+fn reduce_graph_divisions_tracked(Graph g, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
         let first = first_match(b.nodes, b.params.len());
         if first >= 0 {
-            g.blocks[i] = rewrite(b, first);
+            g.blocks[i] = rewrite_tracked(b, first, places, i);
         }
     }
     return g;

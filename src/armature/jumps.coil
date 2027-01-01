@@ -3,6 +3,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::passes::remap_args;
+use armature::places::Places;
 use armature::simplify::same_edge;
 
 // Never expand the argument list on an incoming edge. In particular,
@@ -35,6 +36,11 @@ fn redirect(Edge e, Vec<int> ids, Vec<Edge> paths) -> Edge {
 /// Use with transform_graph. Bypass empty jumps even at joins and on
 /// branch edges. Keep entry and one representative of each empty cycle.
 fn bypass_jumps(Graph g) -> Graph {
+    return bypass_jumps_tracked(g, None);
+}
+
+/// Retained exits keep their own place even if both edges collapse to a jump.
+fn bypass_jumps_tracked(Graph g, Option<Places> places) -> Graph {
     let n = g.blocks.len();
     let start = 1;
     while start < n && !candidate(g.blocks[start]) {
@@ -117,6 +123,15 @@ fn bypass_jumps(Graph g) -> Graph {
             default => b.exit,
         };
         out.push(new Block(b.params, b.nodes, exit));
+    }
+    if let Some(map) = places {
+        let rows: Vec<Vec<int>> = Vec::with_capacity(count);
+        for i in 0..n {
+            if ids[i] < 0 {
+                rows.push(map.rows[i]);
+            }
+        }
+        map.rows = rows;
     }
     return new Graph(out, g.result);
 }

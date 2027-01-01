@@ -1,6 +1,8 @@
 // Side tables use node ordinals, independent of SSA value numbering.
 // The normal graph and inliner carry no per-node debugging fields.
 use armature::Artifact;
+use armature::places::Places;
+use armature::places::transform as transform_places;
 use armature::dwarf::Scope;
 use armature::builtins::Native;
 use armature::elf_unwind::Framed;
@@ -232,6 +234,52 @@ fn check_layout(Mapped input) -> Result<(), string> {
         }
     }
     return Ok(());
+}
+
+/// Optimize a source-mapped graph before attaching watches or expanding
+/// calls. Keep the actual paths and coordinates out of individual passes.
+fn optimize(
+    Mapped input,
+    Vec<fn(Graph, Option<Places>) -> Graph> passes,
+) -> Result<Mapped, string> {
+    check_layout(input)?;
+    if input.spans.len() != 0 || input.stops.len() != 0 {
+        raise "optimize before inlining and attaching watch stops";
+    }
+    let tokens: Vec<Vec<int>> = Vec::with_capacity(input.positions.len());
+    for i in 0..input.positions.len() {
+        let row: Vec<int> = Vec::with_capacity(input.positions[i].len());
+        for j in 0..input.positions[i].len() {
+            row.push((i << 32) | j);
+        }
+        tokens.push(row);
+    }
+    let (g, origins) = match transform_places(input.graph, tokens, passes) {
+        Ok(out) => out,
+        Err(Error::ChangedSignature) => {
+            raise "mapped pass changed the function signature";
+        },
+        Err(Error::Unsupported(message)) => {
+            raise message;
+        },
+        Err(_) => {
+            raise "invalid graph in mapped optimization";
+        },
+    };
+    let positions: Vec<Vec<Source>> = Vec::with_capacity(origins.len());
+    for row in origins {
+        let next: Vec<Source> = Vec::with_capacity(row.len());
+        for key in row {
+            let block = key >> 32;
+            let index = key & 0xffffffff;
+            if block < 0 || block >= input.positions.len() || index >= input.positions[block].len() {
+                raise "mapped pass introduced an unknown source position";
+            }
+            next.push(input.positions[block][index]);
+        }
+        positions.push(next);
+    }
+    return Ok(new Mapped(g, positions, [], []));
 }
 
 fn queries(Mapped input) -> Result<Vec<(int, int, int)>, string> {

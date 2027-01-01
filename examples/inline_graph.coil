@@ -27,6 +27,9 @@ use armature::inline_debug::Stop;
 use armature::inline_debug::compile;
 use armature::inline_debug::expand;
 use armature::inline_debug::mapped;
+use armature::inline_debug::optimize;
+use armature::pipeline::tracked_graphs;
+use armature::loops::reorder_tracked;
 use armature::inline_debug::statements;
 use armature::inline_debug::watched;
 use armature::inspect::Watch;
@@ -75,15 +78,29 @@ fn outer(bool lines_only) -> Result<Mapped, string> {
 fn middle(bool lines_only) -> Result<Mapped, string> {
     let w = Width::I64;
     let b = Block::new([w]);
-    let factor = b.push(Node::Const(w, 3));
+    // Folding 1 + 2 and removing the unused inputs changes every
+    // subsequent node ID, including the call at line 8.
+    let one = b.push(Node::Const(w, 1));
+    let two = b.push(Node::Const(w, 2));
+    let factor = b.push(Node::Apply(Binary::Add, one, two));
     let scaled = b.push(Node::Apply(Binary::Mul, 0, factor));
     let score = b.push(Node::Direct("adjust_score", [scaled], w));
     let sum = b.push(Node::Apply(Binary::Add, score, 0));
     b.exit = Exit::Return(sum);
     let graph = new Graph([b], w);
-    let source: Vec<Source> = [at(7, 42), at(7, 40), at(8, 14), at(9, 19), at(9, 6)];
+    let source: Vec<Source> = [
+        at(7, 42),
+        at(7, 42),
+        at(7, 42),
+        at(7, 40),
+        at(8, 14),
+        at(9, 19),
+        at(9, 6),
+    ];
     if lines_only {
-        return mapped(graph, source);
+        let passes = tracked_graphs(false);
+        passes.push(reorder_tracked);
+        return optimize(mapped(graph, source)?, passes);
     }
     return watched(graph, source, [new Stop(0, sum, [local(0, "input"), local(score, "score")])]);
 }

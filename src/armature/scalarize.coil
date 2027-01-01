@@ -27,6 +27,8 @@ use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
 use armature::passes::remap_node;
+use armature::places::Places;
+use armature::places::rewrite_row;
 
 class Slot {
     pub bytes: int,
@@ -237,6 +239,10 @@ fn load_bits(Block out, int value, Width from, Narrow size, Extension mode, Widt
 }
 
 fn rebuild(Block b, Plan plan) -> Option<Block> {
+    return rebuild_tracked(b, plan, 0, None);
+}
+
+fn rebuild_tracked(Block b, Plan plan, int index, Option<Places> places) -> Option<Block> {
     let count = plan.index.len();
     let params = b.params.len();
     let first = 0;
@@ -334,10 +340,30 @@ fn rebuild(Block b, Plan plan) -> Option<Block> {
         ),
         default => remap_exit(b.exit, ids),
     };
+    if let Some(map) = places {
+        // Replacements refer to existing values or the final operation
+        // of a narrow load. Resizes emitted by edge() inherit the exit.
+        map.rows[index] = rewrite_row(
+            map.rows[index],
+            ids,
+            params,
+            out.params.len(),
+            out.nodes.len(),
+        );
+    }
     return Some(out);
 }
 
 fn rewrite(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Block> {
+    return rewrite_tracked(b, saved, index, None);
+}
+
+fn rewrite_tracked(
+    Block b,
+    Vec<Option<Vec<Width>>> saved,
+    int index,
+    Option<Places> places,
+) -> Option<Block> {
     if saved.len() > 0 && saved[index].is_none() {
         return None;
     }
@@ -347,7 +373,7 @@ fn rewrite(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Block> {
             for id in exit_inputs(b.exit) {
                 plan.escape(id);
             }
-            return rebuild(b, plan);
+            return rebuild_tracked(b, plan, index, places);
         }
     }
     return None;
@@ -363,8 +389,18 @@ fn promote_slots(Function f) -> Function {
 }
 
 fn local_graph(Graph g, int start, Vec<Option<Vec<Width>>> saved, bool changed) -> (Graph, bool) {
+    return local_graph_tracked(g, start, saved, changed, None);
+}
+
+fn local_graph_tracked(
+    Graph g,
+    int start,
+    Vec<Option<Vec<Width>>> saved,
+    bool changed,
+    Option<Places> places,
+) -> (Graph, bool) {
     for i in start..g.blocks.len() {
-        if let Some(b) = rewrite(g.blocks[i], saved, i) {
+        if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
             g.blocks[i] = b;
             changed = true;
         }
@@ -495,10 +531,14 @@ impl Origins {
 }
 
 fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
+    return promote_tracked(g, saved, None);
+}
+
+fn promote_tracked(Graph g, Vec<Option<Vec<Width>>> saved, Option<Places> places) -> (Graph, bool) {
     let changed = false;
     let n = g.blocks.len();
     if n < 2 || !has_slot(g.blocks[0]) {
-        return local_graph(g, 0, saved, false);
+        return local_graph_tracked(g, 0, saved, false, places);
     }
     let entry = match start_plan(g.blocks[0], saved, 0) {
         Some(plan) => plan,
@@ -514,11 +554,11 @@ fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
         }
     }
     if !crosses {
-        if let Some(first) = rebuild(g.blocks[0], entry) {
+        if let Some(first) = rebuild_tracked(g.blocks[0], entry, 0, places) {
             g.blocks[0] = first;
             changed = true;
         }
-        return local_graph(g, 1, saved, changed);
+        return local_graph_tracked(g, 1, saved, changed, places);
     }
     let rows: Vec<Vec<int>> = Vec::with_capacity(n);
     let plans: Vec<Option<Plan>> = [Some(entry)];
@@ -527,7 +567,7 @@ fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
     }
     let origins = new Origins(entry, rows, [0], filled(entry.index.len(), -1), filled(n, -1));
     if !origins.trace(g) {
-        return local_graph(g, 0, saved, false);
+        return local_graph_tracked(g, 0, saved, false, places);
     }
     for i in 1..n {
         let needed = false;
@@ -557,11 +597,11 @@ fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
                     }
                 }
             }
-            if let Some(b) = rebuild(g.blocks[i], plan) {
+            if let Some(b) = rebuild_tracked(g.blocks[i], plan, i, places) {
                 g.blocks[i] = b;
                 changed = true;
             }
-        } else if let Some(b) = rewrite(g.blocks[i], saved, i) {
+        } else if let Some(b) = rewrite_tracked(g.blocks[i], saved, i, places) {
             g.blocks[i] = b;
             changed = true;
         }
@@ -571,6 +611,13 @@ fn promote(Graph g, Vec<Option<Vec<Width>>> saved) -> (Graph, bool) {
 
 fn promote_graph_slots(Graph g) -> Graph {
     let (out, _) = promote(g, Vec::new());
+    return out;
+}
+
+/// Supply the verified graph's node and exit labels. A promoted narrow
+/// load gives its label to each operation that reconstructs its bits.
+fn promote_graph_slots_tracked(Graph g, Option<Places> places) -> Graph {
+    let (out, _) = promote_tracked(g, Vec::new(), places);
     return out;
 }
 

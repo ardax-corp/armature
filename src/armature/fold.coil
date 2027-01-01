@@ -1,3 +1,5 @@
+use armature::places::Places;
+
 // Fold verified, block-local expressions in definition order. Keep the
 // original IDs so later guards and observable operations stay in place.
 use arith::{Wrapping, INT_MIN};
@@ -411,4 +413,10 @@ fn fold_graph_constants(Graph g) -> Graph {
         return g;
     }
     return new Graph(blocks, g.result);
+}
+
+/// Folding replaces operations in place. A folded literal keeps the
+/// source of the expression that produced it.
+fn fold_graph_constants_tracked(Graph g, Option<Places> places) -> Graph {
+    return fold_graph_constants(g);
 }

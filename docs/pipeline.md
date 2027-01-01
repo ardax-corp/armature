@@ -66,6 +66,44 @@ For fixed copy helpers with a known contract, [expand short moves](small-moves.m
 after folding lengths and before inlining the remaining calls. Handle
 the fallible graph transformation before passing the result to the emitter.
 
+## Preserve source positions through optimization
+
+Use `armature::inline_debug::optimize` to keep breakpoints and inline call
+sites attached to the operations that survive optimization. The
+[worked example](../examples/inline_graph.coil) uses this path in
+`--lines-only` mode. Folding the scale factor and deleting its inputs
+changes the call's node number, but the call still points to line 8.
+
+1. Build a [source map](blocks.md#preserve-source-locations-through-inlining)
+   with `mapped(graph, positions)?` for each function.
+2. Choose `armature::pipeline::tracked_graphs(false)` for the same pass
+   order as `scalar_graphs(false)`. Pass `true` to promote private slots.
+   Append `armature::loops::reorder_tracked` for loop scheduling.
+3. Call `optimize(input, passes)?` and use the returned map for inlining
+   and compilation. Plan watches using the optimized graph's value IDs.
+   Optimization rejects maps that already contain inline spans or watch
+   stops. The ordinary pipeline allocates no source tables.
+
+For a frontend with its own source database, use
+`armature::places::transform(graph, rows, passes)?`. It returns the new
+graph and rows together. Supply one row per block in graph order, including
+unreachable blocks. Each row holds one integer key per node followed by
+one for the exit. Skip block parameters. A block with no nodes still needs
+its exit key.
+
+Folding keeps the original operation's key. Expanding a division can give
+several instructions the same key. Eliminating a duplicate keeps the first
+definition's location. Merging blocks discards the connecting jump and
+keeps the final exit. Pruning and scheduling move whole rows with blocks.
+
+Custom passes have type `fn(Graph, Option<Places>) -> Graph`. When given
+`Some(places)`, update `places.rows` alongside the graph. Treat keys as
+opaque and copy an existing key to each replacement. Use
+`places.select(order)` for a list of old block IDs in new layout order.
+The driver checks graph validity, signature and row lengths after each
+pass. A swap of two same-sized rows can pass these checks, so test the
+actual source locations as well.
+
 ## Validation and module state
 
 Each nonempty list validates the input and every intermediate result.

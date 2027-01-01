@@ -1,0 +1,105 @@
+use armature::cse::reuse_graph_values;
+use armature::cse::reuse_graph_values_tracked;
+use armature::dead::remove_dead_values;
+use armature::dead::remove_dead_values_tracked;
+use armature::division::reduce_graph_divisions;
+use armature::division::reduce_graph_divisions_tracked;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::Places;
+use tests::assert;
+
+fn compare(Graph actual, Graph expected) {
+    assert!(actual.result == expected.result && actual.blocks.len() == expected.blocks.len());
+    for i in 0..actual.blocks.len() {
+        let a = actual.blocks[i];
+        let b = expected.blocks[i];
+        assert!(a.params == b.params && a.nodes == b.nodes);
+        if let Exit::Jump(edge) = a.exit {
+            if let Exit::Jump(other) = b.exit {
+                assert!(edge.target == other.target && edge.args == other.args);
+                continue;
+            }
+            panic "expected jump";
+        }
+        assert!(a.exit == b.exit);
+    }
+}
+
+test("CSE keeps the first expression's place and discards dependent aliases") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let first = entry.push(Node::Apply(Binary::Mul, 0, 1));
+    let alias = entry.push(Node::Apply(Binary::Mul, 1, 0));
+    let a = entry.push(Node::Apply(Binary::Sub, first, 1));
+    let b = entry.push(Node::Apply(Binary::Sub, alias, 1));
+    let sum = entry.push(Node::Apply(Binary::Add, a, b));
+    entry.exit = Exit::Jump(new Edge(1, [sum]));
+    let tail = Block::new([w]);
+    tail.exit = Exit::Return(tail.push(Node::Apply(Binary::And, 0, 0)));
+    let g = new Graph([entry, tail], w);
+    let places = new Places([[10, 20, -1, 40, 50, 60], [70, 80]]);
+    let expected = transform_graph(g, reuse_graph_values)?;
+    let actual = reuse_graph_values_tracked(g, Some(places));
+    compare(actual, expected)?;
+    let rows: Vec<Vec<int>> = [[10, -1, 50, 60], [80]];
+    assert!(places.rows == rows);
+}
+
+test("division replacements inherit their own place even alongside zero-node aliases") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let one = b.push(Node::Const(w, 1));
+    let x = b.push(Node::Apply(Binary::DivU, 0, one));
+    let d = b.push(Node::Const(w, -8));
+    let q = b.push(Node::Apply(Binary::DivS, x, d));
+    let zero = b.push(Node::Const(w, 0));
+    let r = b.push(Node::Apply(Binary::RemS, q, zero));
+    let result = b.push(Node::Direct("consume", [r, x], w));
+    b.exit = Exit::Return(result);
+    let g = new Graph([b], w);
+    let places = new Places([[11, 22, 33, 44, 55, 66, 77, 88]]);
+    let expected = transform_graph(g, reduce_graph_divisions)?;
+    let actual = reduce_graph_divisions_tracked(g, Some(places));
+    compare(actual, expected)?;
+    let row = places.rows[0];
+    assert!(row.len() == actual.blocks[0].nodes.len() + 1);
+    assert!(row[0] == 11 && row[1] == 33 && row.len() > 6);
+    for i in 2..(row.len() - 3) {
+        assert!(row[i] == 44);
+    }
+    assert!(row[row.len() - 3] == 55 && row[row.len() - 2] == 77 && row[row.len() - 1] == 88);
+    let live = remove_dead_values_tracked(actual, Some(places));
+    compare(live, transform_graph(expected, remove_dead_values)?)?;
+    assert!(places.rows[0].len() == row.len() - 3 && places.rows[0][0] == 44);
+}
+
+test("dead-value filtering separates parameter IDs from operations and retains effect places") {
+    let w = Width::I64;
+    let a = Block::new([w]);
+    let discarded = a.push(Node::Const(w, 4));
+    a.exit = Exit::Jump(new Edge(1, [discarded, 0]));
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Apply(Binary::Mul, 0, 1));
+    let live = b.push(Node::Const(w, 42));
+    let _ = b.push(Node::Store(1, live));
+    let _ = b.push(Node::Direct("notify", [1], w));
+    let _ = b.push(Node::Const(w, 9));
+    b.exit = Exit::Return(live);
+    let g = new Graph([a, b], w);
+    let places = new Places([[0, -7], [9, 10, 11, 12, 13, -7]]);
+    let expected = transform_graph(g, remove_dead_values)?;
+    let actual = remove_dead_values_tracked(g, Some(places));
+    compare(actual, expected)?;
+    assert!(actual.blocks[1].params.len() == 1);
+    let rows: Vec<Vec<int>> = [[-7], [10, 11, 12, -7]];
+    assert!(places.rows == rows);
+    compare(remove_dead_values_tracked(actual, Some(places)), expected)?;
+    assert!(places.rows == rows);
+}

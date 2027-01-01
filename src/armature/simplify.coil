@@ -1,3 +1,5 @@
+use armature::places::Places;
+
 // Examine only the branch and its immediate inputs. Leave effects and
 // numbering intact for passes that use block or value IDs.
 use armature::graph::Block;
@@ -360,4 +362,13 @@ fn rewrite(Graph g, Vec<Vec<Option<int>>> rows) -> Graph {
         return g;
     }
     return new Graph(out, g.result);
+}
+
+/// A simplified branch keeps the original terminator's source position.
+fn propagate_branches_tracked(Graph g, Option<Places> places) -> Graph {
+    return propagate_branches(g);
+}
+
+fn simplify_branches_tracked(Graph g, Option<Places> places) -> Graph {
+    return simplify_branches(g);
 }

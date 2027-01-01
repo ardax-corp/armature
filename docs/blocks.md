@@ -586,7 +586,8 @@ see all three logical functions in GDB.
    followed by one for the block exit. Skip parameters. Include unreachable
    blocks in this input. The mapper removes them together with their source
    positions. Use a nonempty path, one-based lines and column zero when
-   the column is unknown.
+   the column is unknown. Optionally [optimize each mapped graph](pipeline.md#preserve-source-positions-through-optimization)
+   before attaching watches or expanding calls.
 2. Call `expand(caller, "scaled_score", callee)?` for each fixed definition.
    The same [inlining rules](#inlining-direct-calls) apply. You can expand
    calls in the callee first or expand them in the combined graph later.

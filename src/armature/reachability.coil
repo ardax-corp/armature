@@ -1,4 +1,8 @@
-use armature::graph::{Graph, Block, Exit, Edge};
+use armature::places::Places;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Edge;
 
 fn mapped(Edge edge, Vec<int> ids) -> Edge {
     return new Edge(ids[edge.target], edge.args);
@@ -63,4 +67,12 @@ fn retain_reachable(Graph g, Vec<int> ids, int count) -> Graph {
         i = i + 1;
     }
     return new Graph(live, g.result);
+}
+
+fn remove_unreachable_tracked(Graph g, Option<Places> places) -> Graph {
+    let (ids, count) = reachable_ids(g);
+    if let Some(map) = places {
+        map.retain(ids, count);
+    }
+    return retain_reachable(g, ids, count);
 }

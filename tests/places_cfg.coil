@@ -1,0 +1,129 @@
+use armature::flow::successors;
+use armature::graph::exit_inputs;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::validate_graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::jumps::bypass_jumps;
+use armature::jumps::bypass_jumps_tracked;
+use armature::loops::reorder;
+use armature::loops::reorder_tracked;
+use armature::merge::merge_blocks;
+use armature::merge::merge_blocks_tracked;
+use armature::places::Places;
+use tests::assert;
+
+// These fixtures have only returns, jumps and branches. Successor IDs
+// distinguish the exit kinds, and exit_inputs preserves operand order.
+fn check(Graph actual, Graph expected) {
+    assert!(validate_graph(actual).is_ok());
+    assert!(actual.result == expected.result && actual.blocks.len() == expected.blocks.len());
+    for i in 0..actual.blocks.len() {
+        let a = actual.blocks[i];
+        let b = expected.blocks[i];
+        assert!(a.params == b.params && a.nodes == b.nodes);
+        assert!(successors(a.exit) == successors(b.exit));
+        assert!(exit_inputs(a.exit) == exit_inputs(b.exit));
+    }
+}
+
+fn block(int tag, int first, int second) -> Block {
+    let b = Block::new(Vec::new());
+    let id = b.push(Node::Const(Width::I32, tag));
+    b.exit = if first < 0 {
+        Exit::Return(id)
+    } else if second < 0 {
+        Exit::Jump(new Edge(first, []))
+    } else {
+        Exit::Branch(id, new Edge(first, []), new Edge(second, []))
+    };
+    return b;
+}
+
+fn jump(int to) -> Block {
+    let b = Block::new(Vec::new());
+    b.exit = Exit::Jump(new Edge(to, []));
+    return b;
+}
+
+test("merge drops unreachable rows and only the internal exits of each chain") {
+    let g = new Graph(
+        [
+            block(0, 4, 3),
+            jump(1), // unreachable cycle
+            block(2, 5, -1),
+            block(3, 5, -1),
+            block(4, 2, -1),
+            block(5, -1, -1),
+        ],
+        Width::I32,
+    );
+    let rows: Vec<Vec<int>> = [[0, -1], [11], [22, 23], [33, 34], [44, 45], [55, 56]];
+    let map = new Places(rows);
+    let out = merge_blocks_tracked(g, Some(map));
+    check(out, merge_blocks(g))?;
+    let expected: Vec<Vec<int>> = [[0, -1], [33, 34], [44, 22, 23], [55, 56]];
+    assert!(map.rows == expected);
+    assert!(rows.len() == 6 && rows[4].len() == 2);
+    let again = merge_blocks_tracked(out, Some(map));
+    check(again, out)?;
+    assert!(map.rows == expected);
+}
+
+test("an empty chain keeps the last exit and pruning also works without merging") {
+    let g = new Graph([jump(2), jump(1), jump(0)], Width::I64);
+    let map = new Places([[9], [10], [-7]]);
+    let out = merge_blocks_tracked(g, Some(map));
+    check(out, merge_blocks(g))?;
+    let only: Vec<Vec<int>> = [[-7]];
+    assert!(map.rows == only);
+    let direct = new Graph([block(0, -1, -1), jump(1)], Width::I32);
+    let dense = new Places([[2, 3], [4]]);
+    let pruned = merge_blocks_tracked(direct, Some(dense));
+    let kept: Vec<Vec<int>> = [[2, 3]];
+    check(pruned, merge_blocks(direct))?;
+    assert!(dense.rows == kept);
+}
+
+test("jump bypass keeps the branch place and the surviving cycle representative") {
+    let g = new Graph([block(0, 1, 2), jump(2), jump(3), jump(2)], Width::I32);
+    let map = new Places([[7, 8], [19], [29], [39]]);
+    let out = bypass_jumps_tracked(g, Some(map));
+    check(out, bypass_jumps(g))?;
+    let expected: Vec<Vec<int>> = [[7, 8], [29]];
+    assert!(map.rows == expected);
+    assert!(successors(out.blocks[0].exit) == (1, -1));
+    let again = bypass_jumps_tracked(out, Some(map));
+    check(again, out)?;
+    assert!(map.rows == expected);
+}
+
+fn check_order(Vec<Block> blocks) {
+    let g = new Graph(blocks, Width::I32);
+    let rows: Vec<Vec<int>> = [];
+    for i in 0..blocks.len() {
+        rows.push([i * 3, -i - 1]);
+    }
+    let map = new Places(rows);
+    let out = reorder_tracked(g, Some(map));
+    check(out, reorder(g))?;
+    assert!(map.rows.len() == out.blocks.len());
+    for i in 0..out.blocks.len() {
+        if let Node::Const(_, old) = out.blocks[i].nodes[0] {
+            assert!(map.rows[i] == rows[old]);
+        } else {
+            panic "lost block tag";
+        }
+    }
+}
+
+test("loop scheduling moves complete source rows using the final reachable order") {
+    // Already ordered, reordered with unreachable blocks, and a loop
+    // whose exit would otherwise split its header and latch.
+    check_order([block(0, 1, -1), block(1, -1, -1)])?;
+    check_order([block(0, 3, -1), block(1, -1, -1), block(2, 2, -1), block(3, 1, -1)])?;
+    check_order([block(0, 1, -1), block(1, 2, 3), block(2, -1, -1), block(3, 1, -1)])?;
+}
