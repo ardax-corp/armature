@@ -232,7 +232,7 @@ impl Module {
         Vec<Scope> scopes,
         Vec<InlineSite> sites,
     ) -> Result<Vec<byte>, string> {
-        let debug = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+        let debug = new DebugInfo(rows, metadata, parameters, scopes, sites, [], []);
         return self.finish_debug_info(debug);
     }
 

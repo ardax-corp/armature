@@ -676,6 +676,7 @@ you combine the following fields in one call to
 | --- | --- |
 | `metadata` | `Some(CompilationUnit)` to identify the primary source, otherwise the first row selects it |
 | `subprograms` | Source names and visibility for physical functions |
+| `types` | Shared [pointer and record layouts](#inspect-pointers-and-records) |
 | `parameters` | Groups of [function arguments](#show-function-arguments-in-gdb) |
 | `scopes` | Lexical blocks containing locals |
 | `sites` | [Inline calls](#inspect-inline-calls) |
@@ -723,6 +724,46 @@ preserves `input` in its incoming register and folds `bias` to zero.
 Run `scripts/check-debug-parameters.sh --cross` to verify all five
 object targets with LLVM. On x86-64 Linux, GDB shows both arguments
 under `info args` and only `scale` under `info locals`.
+
+## Inspect pointers and records
+
+Use `DebugInfo::new(rows)` and supply `info.types` when arguments or
+locals refer to objects. Import `Type`, `Field`, `Scalar`, `Variable` and
+`Location` from `armature::dwarf`. The [linked list example](../examples/debug_types.coil)
+uses two entries shared by an argument and a local.
+
+| Index | Entry | Meaning |
+| --- | --- | --- |
+| 0 | `Type::Pointer(Scalar::Type(1))` | An eight-byte pointer to a Node on the current 64-bit targets |
+| 1 | `Type::Record("Node", 16, fields)` | A Node occupying 16 bytes including any padding |
+
+Build `fields` as a `Vec<Field>` with `new Field("value", Scalar::I64, 0)`
+and `new Field("next", Scalar::Type(0), 8)`. Each `Scalar::Type(i)` refers
+to the zero-based entry in this compilation unit. Forward references
+let the list refer to itself. By-value containment and chains made up
+entirely of pointers must be acyclic.
+
+Supply the target ABI's size and byte offsets when cross-compiling.
+Records have positive size. List fields in byte order with unique names,
+without overlaps and entirely inside the record. Padding is allowed.
+Names must be nonempty and free of NUL bytes. All supplied entries are
+validated and emitted, so include only the layouts you need.
+
+Choose a location according to what the register contains. For example,
+if DWARF register 5 holds a Node address, use
+`new Variable("head", Scalar::Type(0), Location::Register(5))` to show
+the pointer. Use `new Variable("snapshot", Scalar::Type(1), Location::Relative(5, 0))`
+to show the record at that address. Records require a memory location.
+For a [stack slot](#locate-a-stack-variable), use
+`slot.typed_variable("snapshot", Scalar::Type(1), 0, info.types)?` to
+check that the complete record fits. Keep the same type indices through
+emission.
+
+Pass the descriptor to `finish_debug_info` on ELF or Mach-O, or to
+`load_debug_info` for Linux JIT images. CodeView accepts primitive
+scalars only. Run `scripts/check-debug-types.sh --cross` to verify five
+object targets with LLVM and inspect `head->next->value` and
+`snapshot.next->value` in GDB on x86-64 Linux.
 
 ## Inspect allocated values
 

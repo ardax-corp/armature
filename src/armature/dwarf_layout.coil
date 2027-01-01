@@ -1,0 +1,128 @@
+// Validate target layouts without following recursive pointers on the host stack.
+use collections::map::HashMap;
+use text::Searchable;
+
+/// Scalar value as presented by the debugger. Integer signedness belongs
+/// to the caller's source language, independently of the storage width.
+enum Scalar {
+    I32,
+    U32,
+    I64,
+    U64,
+    F32,
+    F64,
+    Bool,
+    // Zero-based index into DebugInfo.types.
+    Type(int),
+}
+
+/// Byte layout supplied by the frontend for the destination ABI.
+class Field {
+    pub name: string,
+    pub kind: Scalar,
+    pub offset: int,
+}
+
+enum Type {
+    Pointer(Scalar),
+    Record(string, int, Vec<Field>),
+}
+
+fn check_id(int id, int count) -> Result<(), string> {
+    if id < 0 || id >= count {
+        raise "invalid DWARF type reference";
+    }
+    return Ok(());
+}
+
+// Return the storage width and the embedded record, if any.
+fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
+    return match kind {
+        Scalar::Type(id) => {
+            check_id(id, types.len())?;
+            if let Type::Record(_, size, _) = types[id] {
+                return Ok((size, id));
+            }
+            Ok((8, -1))
+        },
+        Scalar::Bool => Ok((1, -1)),
+        Scalar::I32 => Ok((4, -1)),
+        Scalar::U32 => Ok((4, -1)),
+        Scalar::F32 => Ok((4, -1)),
+        Scalar::I64 => Ok((8, -1)),
+        Scalar::U64 => Ok((8, -1)),
+        Scalar::F64 => Ok((8, -1)),
+    };
+}
+
+fn check_record(
+    string name,
+    int size,
+    Vec<Field> fields,
+    Vec<Type> types,
+    HashMap<string, int> names,
+    int index,
+) -> Result<int, string> {
+    if name == "" || name.contains("\0") || size <= 0 {
+        raise "invalid DWARF record name or size";
+    }
+    let end = 0;
+    let child = -1;
+    for field in fields {
+        let key = field.name;
+        if key == "" || key.contains("\0") || names.get_or(key, -1) == index {
+            raise "invalid or duplicate DWARF field name";
+        }
+        let _ = names.insert(key, index);
+        let (width, record) = storage(field.kind, types)?;
+        if field.offset < end || width <= 0 || width > size - field.offset {
+            raise "overlapping, unordered or out-of-bounds DWARF field";
+        }
+        end = field.offset + width;
+        // Containment never increases size. A by-value cycle therefore
+        // requires a full-size field at offset zero in every record.
+        if width == size {
+            child = record;
+        }
+    }
+    return Ok(child);
+}
+
+fn validate(Vec<Type> types) -> Result<(), string> {
+    let next: Vec<int> = Vec::with_capacity(types.len());
+    let names: HashMap<string, int> = HashMap::new();
+    for i in 0..types.len() {
+        match types[i] {
+            Type::Pointer(kind) => {
+                // A named record breaks a pointer chain, allowing linked lists.
+                let link = -1;
+                if let Scalar::Type(id) = kind {
+                    check_id(id, types.len())?;
+                    if let Type::Pointer(_) = types[id] {
+                        link = id;
+                    }
+                }
+                next.push(link);
+            },
+            Type::Record(name, size, fields) => {
+                next.push(check_record(name, size, fields, types, names, i)?);
+            },
+        }
+    }
+
+    // Replace visited edges with a traversal marker. Reaching an older
+    // traversal is safe. Reaching the current one means a cycle.
+    for start in 0..next.len() {
+        let mark = -2 - start;
+        let id = start;
+        while next[id] >= 0 {
+            let target = next[id];
+            next[id] = mark;
+            id = target;
+        }
+        if next[id] == mark {
+            raise "cyclic DWARF pointer chain or by-value record";
+        }
+    }
+    return Ok(());
+}

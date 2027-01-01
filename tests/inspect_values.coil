@@ -1,4 +1,5 @@
 use armature::dwarf::Location;
+use armature::dwarf::Type;
 use armature::dwarf::Scalar;
 use armature::dwarf::encode_jit_locals;
 use armature::inspect::Point;
@@ -343,6 +344,11 @@ test("a stack variable uses the slot contents and excludes alignment padding") {
         assert!(slots.len() == 1 && out.slot(0, slot) == Some(slots[0]));
         let s = slots[0];
         assert!(s.bytes == 13 && s.alignment == 16);
+        let types: Vec<Type> = [Type::Record("Object", 12, []), Type::Pointer(Scalar::Type(0))];
+        assert!(s.typed_variable("obj", Scalar::Type(0), 1, types).is_ok());
+        assert!(s.typed_variable("obj", Scalar::Type(0), 2, types).is_err());
+        assert!(s.typed_variable("ptr", Scalar::Type(1), 5, types).is_ok());
+        assert!(s.variable("obj", Scalar::Type(0), 0).is_err());
         let value = s.variable("value", Scalar::I64, 0)?;
         assert!(value.location == s.location);
         let field = s.variable("field", Scalar::F32, 8)?;

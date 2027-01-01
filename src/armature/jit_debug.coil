@@ -67,7 +67,7 @@ fn register_parameters(
 ) -> Result<int, LoadError> {
     if let Some(locations) = source {
         let (rows, scopes) = locations;
-        let info = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+        let info = new DebugInfo(rows, metadata, parameters, scopes, sites, [], []);
         return register_info(plan, base, data, Some(info));
     }
     return register_info(plan, base, data, None);
@@ -200,7 +200,7 @@ fn load_debug_parameters(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Loaded, LoadError> {
-    let info = new DebugInfo(rows, Some(metadata), parameters, scopes, sites, []);
+    let info = new DebugInfo(rows, Some(metadata), parameters, scopes, sites, [], []);
     return load_debug_info(plan, imports, exports, [], info);
 }
 

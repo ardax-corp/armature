@@ -6,8 +6,8 @@ use armature::dwarf::Scalar;
 use armature::dwarf::Variable;
 use string::to_bytes;
 
-fn primitive(Scalar kind) -> int {
-    return match kind {
+fn primitive(Scalar kind) -> Result<int, string> {
+    let id = match kind {
         Scalar::I32 => 0x74,
         Scalar::U32 => 0x75,
         Scalar::I64 => 0x76,
@@ -15,7 +15,11 @@ fn primitive(Scalar kind) -> int {
         Scalar::F32 => 0x40,
         Scalar::F64 => 0x41,
         Scalar::Bool => 0x30,
+        Scalar::Type(_) => {
+            raise "CodeView requires primitive scalar types";
+        },
     };
+    return Ok(id);
 }
 
 // DWARF orders the first eight by RAX, RDX, RCX, RBX, RSI, RDI, RBP,
@@ -77,12 +81,13 @@ fn header(Code out, int tag, int payload, int name_size) -> Result<unit, string>
 fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let name = to_bytes(variable.name);
     let kind = variable.kind;
+    let type_id = primitive(kind)?;
     let start = out.offset();
     match variable.location {
         Location::Register(reg) => {
             let id = register(kind, reg)?;
             header(out, 0x1106, 6, name.len())?; // S_REGISTER
-            out.word(primitive(kind));
+            out.word(type_id);
             half(out, id);
         },
         Location::Relative(reg, displacement) => {
@@ -92,7 +97,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
             let id = register(Scalar::U64, reg)?;
             header(out, 0x1111, 10, name.len())?; // S_REGREL32
             out.word(displacement);
-            out.word(primitive(kind));
+            out.word(type_id);
             half(out, id);
         },
         Location::Constant(value) => {
@@ -117,7 +122,7 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
                 8
             };
             header(out, 0x1107, 6 + bytes, name.len())?; // S_CONSTANT
-            out.word(primitive(kind));
+            out.word(type_id);
             if bytes == 0 {
                 half(out, value);
             } else {

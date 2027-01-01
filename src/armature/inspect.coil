@@ -38,7 +38,8 @@ use armature::scalar_graph::GraphMarkers;
 use armature::scalar_graph::emit_mapped_slots;
 use armature::scalar_graph::SlotLayout;
 use armature::ir::local_slot;
-use armature::ir::width_bytes;
+use armature::dwarf::Type;
+use armature::dwarf_layout::storage as layout_storage;
 use armature::fp::Markers;
 use armature::fp::CallFrame;
 use armature::calls::count_live;
@@ -93,11 +94,21 @@ impl StackSlot {
     /// Describe initialized scalar storage at a byte offset within this
     /// slot. The caller supplies the lexical range where the value is live.
     pub fn variable(string name, Scalar kind, int field) -> Result<Variable, string> {
+        return self.typed_variable(name, kind, field, Vec::new());
+    }
+
+    /// Resolve the full target size against the same table used for emission.
+    pub fn typed_variable(
+        string name,
+        Scalar kind,
+        int field,
+        Vec<Type> types,
+    ) -> Result<Variable, string> {
         if name == "" || name.contains("\0") {
             raise "invalid stack variable name";
         }
-        let size = width_bytes(storage(kind));
-        if field < 0 || self.bytes < size || field > self.bytes - size {
+        let (size, _) = layout_storage(kind, types)?;
+        if size <= 0 || field < 0 || self.bytes < size || field > self.bytes - size {
             raise "stack variable exceeds its slot";
         }
         if let Location::Relative(reg, base) = self.location {
@@ -226,6 +237,7 @@ fn storage(Scalar kind) -> Width {
         Scalar::F32 => Width::F32,
         Scalar::F64 => Width::F64,
         Scalar::Bool => Width::Bool,
+        Scalar::Type(_) => Width::I64,
     };
 }
 

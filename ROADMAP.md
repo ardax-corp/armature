@@ -416,7 +416,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    records source names and visibility independently of linker symbols.
    GDB distinguishes
    [scalar arguments](docs/modules.md#show-function-arguments-in-gdb)
-   with stable locations from lexical locals. Extend argument tracking
+   with stable locations from lexical locals.
+   [Pointer and record types](docs/modules.md#inspect-pointers-and-records)
+   describe recursive objects in ELF, Mach-O and Linux JIT images.
+   Add tagged variant layouts and extend argument tracking
    to changing locations and inline frames. The [scalar pipeline](docs/pipeline.md#preserve-source-positions-through-optimization)
    preserves source positions through graph rewrites and loop scheduling
    before inlining. The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)

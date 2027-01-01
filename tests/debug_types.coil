@@ -1,0 +1,144 @@
+use armature::Target;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Field;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Type;
+use armature::dwarf::Variable;
+use armature::dwarf::encode_jit_info;
+use armature::elf::Module as Elf;
+use armature::macho::Module as Mach;
+use tests::assert;
+
+fn mapped(Vec<Type> types, Scalar kind, Location loc) -> DebugInfo {
+    let debug = DebugInfo::new([new Line(0, 0, "entry.coil", 1, 0)]);
+    debug.types = types;
+    debug.parameters = [new Parameters(0, [new Variable("p", kind, loc)])];
+    return debug;
+}
+
+fn read(Vec<byte> bytes, int at, int size) -> int {
+    let value = 0;
+    for i in 0..size {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+// Match a DIE with a one-character name and follow its DW_FORM_ref4.
+fn reference(Vec<byte> info, int abbreviation, int name) -> Result<int, string> {
+    for i in 0..(info.len() - 6) {
+        if read(info, i, 3) == (abbreviation | (name << 8)) {
+            return Ok(read(info, i + 3, 4));
+        }
+    }
+    raise "missing named DIE";
+}
+
+test("recursive DWARF references connect arguments, memory locals and members in both directions") {
+    let pointer = Scalar::Type(0);
+    let record = Scalar::Type(1);
+    // Padding makes both the record size and the second offset multi-byte ULEBs.
+    let fields: Vec<Field> = [new Field("v", Scalar::I64, 0), new Field("n", pointer, 128)];
+    let types: Vec<Type> = [Type::Pointer(record), Type::Record("Node", 136, fields)];
+    let debug = mapped(types, pointer, Location::Register(0));
+    let local = new Variable("r", record, Location::Relative(0, 0));
+    debug.scopes = [new Scope(0, 0, 4, [local])];
+    let out = encode_jit_info(4096, 4, ["entry"], [16], [4], debug)?;
+    let info = out.info;
+    let ptr = reference(info, 11, 0x70)?;
+    let node = reference(info, 6, 0x72)?;
+    assert!(read(info, ptr, 1) == 17 && read(info, ptr + 5, 1) == 8);
+    assert!(read(info, ptr + 1, 4) == node);
+    assert!(read(info, node, 6) == 0x0065646f4e12);
+    assert!(read(info, node + 6, 2) == 0x0188);
+    let value = reference(info, 19, 0x76)?;
+    assert!(read(info, value, 7) == 0x08050034366905);
+    assert!(read(info, node + 15, 1) == 0);
+    assert!(reference(info, 19, 0x6e)? == ptr);
+    assert!(read(info, node + 23, 3) == 0x000180);
+    assert!(out.info_rela.len() == 0);
+
+    let elf = Elf::new(Target::Aapcs64);
+    let mac = Mach::arm64();
+    let bytes: Vec<byte> = [0xc0, 0x03, 0x5f, 0xd6];
+    let _ = elf.define("entry", bytes)?;
+    let _ = mac.define("entry", bytes)?;
+    let e = elf.finish_debug_info(debug)?;
+    let m = mac.finish_debug_info(debug)?;
+    let bad = debug;
+    bad.types = [Type::Pointer(record)];
+    assert!(elf.finish_debug_info(bad).is_err());
+    assert!(mac.finish_debug_info(bad).is_err());
+    assert!(elf.finish_debug_info(debug)? == e);
+    assert!(mac.finish_debug_info(debug)? == m);
+}
+
+fn valid(Vec<Type> types, Scalar kind, Location loc) -> bool {
+    return encode_jit_info(4096, 4, ["entry"], [16], [4], mapped(types, kind, loc)).is_ok();
+}
+
+test("DWARF records need addressable storage and type indices must resolve") {
+    let first = Scalar::Type(0);
+    let record = Type::Record("Box", 8, [new Field("x", Scalar::F64, 0)]);
+    let ptr = Type::Pointer(Scalar::Bool);
+    let mem = Location::Relative(7, -8);
+    for loc in [Location::Register(1), Location::Constant(0)] {
+        assert!(valid([ptr], first, loc));
+        assert!(!valid([record], first, loc));
+    }
+    assert!(valid([record], first, mem));
+    assert!(valid([ptr], first, mem));
+    assert!(!valid([], first, mem));
+    for id in [-1, 1, 0x7fffffffffffffff] {
+        let bad = Scalar::Type(id);
+        assert!(!valid([ptr], bad, mem));
+        assert!(!valid([Type::Pointer(bad)], first, mem));
+        assert!(!valid([Type::Record("Box", 8, [new Field("x", bad, 0)])], first, mem));
+    }
+}
+
+test("DWARF permits nested records but rejects cycles through by-value members") {
+    let first = Scalar::Type(0);
+    let second = Scalar::Type(1);
+    let outer = Type::Record("Outer", 8, [new Field("inner", second, 0)]);
+    let inner = Type::Record("Inner", 8, [new Field("item", Scalar::Bool, 7)]);
+    let back = Type::Record("Back", 8, [new Field("item", first, 0)]);
+    let mem = Location::Relative(7, -8);
+    assert!(valid([outer, inner], first, mem));
+    assert!(!valid([outer, back], first, mem));
+    assert!(!valid([back], first, mem));
+    // A pointer chain must terminate at a named record or a scalar.
+    assert!(!valid([Type::Pointer(first)], first, mem));
+    assert!(!valid([Type::Pointer(second), Type::Pointer(first)], first, mem));
+    assert!(valid([Type::Pointer(second), Type::Pointer(Scalar::Bool)], first, mem));
+    let small = Type::Record("Small", 7, [new Field("inner", second, 0)]);
+    assert!(!valid([small, inner], first, mem));
+    assert!(!valid([small, Type::Pointer(Scalar::Bool)], first, mem));
+}
+
+test("DWARF validates byte bounds, field order and record and member names") {
+    let first = Scalar::Type(0);
+    let mem = Location::Relative(7, -8);
+    let x = new Field("x", Scalar::I32, 0);
+    let y = new Field("y", Scalar::U32, 4);
+    assert!(valid([Type::Record("Pair", 8, [x, y])], first, mem));
+    for name in ["", "bad\0name"] {
+        assert!(!valid([Type::Record(name, 8, [x, y])], first, mem));
+        let field = new Field(name, Scalar::U32, 4);
+        assert!(!valid([Type::Record("Pair", 8, [x, field])], first, mem));
+    }
+    for size in [-1, 0, 7] {
+        assert!(!valid([Type::Record("Pair", size, [x, y])], first, mem));
+    }
+    assert!(!valid([Type::Record("Pair", 8, [y, x])], first, mem));
+    let duplicate = new Field("x", Scalar::U32, 4);
+    assert!(!valid([Type::Record("Pair", 8, [x, duplicate])], first, mem));
+    for offset in [-1, 0, 3, 5, 0x7fffffffffffffff] {
+        let field = new Field("y", Scalar::U32, offset);
+        assert!(!valid([Type::Record("Pair", 8, [x, field])], first, mem));
+    }
+}
