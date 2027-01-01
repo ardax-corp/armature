@@ -84,6 +84,9 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let type_id = primitive(kind)?;
     let start = out.offset();
     match variable.location {
+        Location::Ranges(_) => {
+            raise "CodeView location lists are unsupported";
+        },
         Location::Register(reg) => {
             let id = register(kind, reg)?;
             header(out, 0x1106, 6, name.len())?; // S_REGISTER

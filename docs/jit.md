@@ -286,10 +286,9 @@ increasing function ID order. Construct each with the function ID and
 a vector of `Variable` records in declaration order. Keep lexical
 variables in `scopes` so they appear in `info locals`.
 
-Each parameter location must hold throughout the function. An incoming
-argument register that gets overwritten is only useful over its live
-range. Use a scoped variable for that range. The
-[JIT inspection example](../examples/jit_inspect.coil) specializes
+For a parameter that moves, supply a [location list](modules.md#track-a-moving-value)
+with physical function offsets. The loader binds each image independently.
+The [JIT inspection example](../examples/jit_inspect.coil) specializes
 the private `inspect_inner` function to one input, so it can describe
 `factor` as `Location::Constant(42)` even across a native call.
 
@@ -403,7 +402,8 @@ the value of the read-only byte `inspect_factor` in GDB.
    frame registration and debugger runtimes as shown in the script.
 4. Break inside the probe. Use `bt`, then `frame 1` and `info locals` to
    inspect `input_value` in the inlined `forward_probe`. Run `info args`
-   to see `forwarded_factor = 42` in that frame. Move up through
+   to see `forwarded_factor = 42` in that frame. Its location list comes
+   from the watch ranges for the probe statement. Move up through
    `inspect_inner`, where `info args` shows `factor = 42`, to
    `inspect_outer`. Run `info locals` there to see `snapshot = 1042`
    alongside the live integer and floating-point values. Only physical

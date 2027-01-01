@@ -10,6 +10,7 @@ use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
 use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
@@ -22,18 +23,40 @@ use io::stdout;
 use io::sync::write_all;
 
 fn object(string arch) -> Result<Vec<byte>, string> {
-    // These leaves preserve the argument register at every PC. Arm64 and
-    // RV64 use the same register for the argument and the return value.
+    // adjust preserves its argument register. identity saves the value
+    // before clearing the incoming register and restoring the result.
+    let identity = Code::reserve(16);
+    let saved = Location::Relative(7, 0); // x86-64 [rsp]
+    let result = 0;
+    let save_end = 1;
+    let restore_end = 4;
     let code = Code::reserve(4);
     let reg = 0;
     if arch == "x86_64" || arch == "x86_64-macos" {
         reg = 5; // rdi
+        identity.word(0x58ff3157); // push rdi, xor edi, edi, pop rax
+        identity.emit(0xc3); // ret
         code.word(0xc3f88948); // mov rax, rdi then ret
     } else if arch == "aarch64" || arch == "aarch64-macos" {
         reg = 0; // x0
+        saved = Location::Register(9);
+        save_end = 4;
+        restore_end = 12;
+        identity.word(0xaa0003e9); // mov x9, x0
+        identity.word(0xaa1f03e0); // mov x0, xzr
+        identity.word(0xaa0903e0); // mov x0, x9
+        identity.word(0xd65f03c0); // ret
         code.word(0xd65f03c0); // ret
     } else if arch == "riscv64" {
         reg = 10; // a0
+        result = 10;
+        saved = Location::Register(5);
+        save_end = 4;
+        restore_end = 12;
+        identity.word(0x00050293); // mv t0, a0
+        identity.word(0x00000513); // li a0, 0
+        identity.word(0x00028513); // mv a0, t0
+        identity.word(0x00008067); // ret
         code.word(0x00008067); // ret
     } else {
         raise "unsupported target";
@@ -49,6 +72,15 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     let input = new Variable("input", Scalar::I64, Location::Register(reg));
     let bias = new Variable("bias", Scalar::I64, Location::Constant(0));
     info.parameters.push(new Parameters(0, [input, bias]));
+    // Function-relative byte offsets refer to instruction boundaries.
+    let value = Location::Ranges(
+        [
+            new LocationRange(0, save_end, Location::Register(reg)),
+            new LocationRange(save_end, restore_end, saved),
+            new LocationRange(restore_end, identity.offset(), Location::Register(result)),
+        ],
+    );
+    info.parameters.push(new Parameters(1, [new Variable("value", Scalar::I64, value)]));
     let scale = new Variable("scale", Scalar::I64, Location::Constant(1));
     info.scopes.push(new Scope(0, 0, code.offset(), [scale]));
     let body = code.finish();
@@ -59,7 +91,8 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         } else {
             Mach::arm64()
         };
-        if m.define("__Z6adjustll", body).is_err() || m.define("__ZL8identityl", body).is_err() {
+        if m.define("__Z6adjustll", body).is_err() ||
+           m.define("__ZL8identityl", identity.finish()).is_err() {
             raise "cannot define Mach-O leaf";
         }
         return m.finish_debug_info(info);
@@ -70,7 +103,8 @@ fn object(string arch) -> Result<Vec<byte>, string> {
             raise "cannot create ELF module";
         },
     };
-    if m.define("_Z6adjustll", body).is_err() || m.define("_ZL8identityl", body).is_err() {
+    if m.define("_Z6adjustll", body).is_err() ||
+       m.define("_ZL8identityl", identity.finish()).is_err() {
         raise "cannot define ELF leaf";
     }
     return m.finish_debug_info(info);

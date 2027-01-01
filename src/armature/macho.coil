@@ -249,6 +249,9 @@ impl Module {
             new DebugPart("__debug_info", sections.info, sections.info_rela),
             new DebugPart("__debug_line", sections.lines, sections.line_rela),
         ];
+        if sections.locations.len() > 0 {
+            debug.push(new DebugPart("__debug_loc", sections.locations, Vec::new()));
+        }
         return match emit_object(
             self.cpu,
             self.unit.functions,

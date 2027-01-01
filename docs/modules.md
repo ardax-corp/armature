@@ -716,8 +716,8 @@ Keep lexical locals in `scopes`.
 
 Use a register, register-relative address, integer constant or boolean
 constant valid throughout the function. Check the prologue, calls and epilogue
-before using an incoming argument register. Omit arguments that move or
-become unavailable during the function.
+before using an incoming argument register. For a value that moves or
+becomes unavailable, supply a [location list](#track-a-moving-value).
 
 The [specialized function example](../examples/debug_parameters.coil)
 preserves `input` in its incoming register and folds `bias` to zero.
@@ -742,14 +742,55 @@ let bytes = module.finish_debug_info(info)?;
 ```
 
 Add at most one nonempty group per site, in increasing site order.
-Each location must be valid from the site's start up to its exclusive
-end. Omit unknown arguments. Separate invocations of the same callee
+A single location must be valid from the site's start up to its
+exclusive end. A location list may cover only part of that interval.
+Omit unknown arguments. Separate invocations of the same callee
 can have different values. If you reorder sites, update the indices too.
 
 In the [nested example](../examples/debug_inline.coil), break at
 `debug_inline.coil:7`. Run `info args` to see `delta = 4` and `tail = 3`
 in `plus_seven`. Run `up` and `info args` to see `factor = 3` in
 `scaled_sum`. Use `info locals` to see the variables in each frame.
+
+### Track a moving value
+
+Use `Location::Ranges` for an argument or local that changes location.
+The [parameter example](../examples/debug_parameters.coil) tracks
+`identity`'s input through a push, a write that clears the incoming
+register, a pop and a return on x86-64.
+
+```coil
+let home = Location::Ranges([
+    new LocationRange(0, 1, Location::Register(5)),
+    new LocationRange(1, 4, Location::Relative(7, 0)),
+    new LocationRange(4, 5, Location::Register(0)),
+]);
+let value = new Variable("value", Scalar::I64, home);
+info.parameters.push(new Parameters(1, [value]));
+```
+
+Import `LocationRange` from `armature::dwarf`. The example uses DWARF
+numbers for RDI, RSP and RAX. Each transition takes effect at the next
+instruction after the move. Use the final byte offsets in the physical
+function, even for inline calls and nested lexical scopes. No load address
+or section offset is needed.
+
+- Supply one or more nonempty, ordered, nonoverlapping intervals. Include
+  the start instruction and exclude the end. Both boundaries must be
+  instruction boundaries inside the enclosing function, site or scope.
+- Leave a gap when the value is unavailable. A debugger can show it as
+  optimized out there. Avoid extending the preceding location into the gap.
+- Use a register, memory location or constant in each interval. The type
+  rules for single locations apply to each entry. Never nest lists.
+- ELF, Mach-O and Linux JIT images emit DWARF 4 `.debug_loc` only when
+  used. For Windows CodeView locals, split the scopes at each transition.
+
+The same cross-target check also verifies the list boundaries. GDB
+recovers the value at three stops on Linux x86-64.
+
+If you build `dwarf::Sections` directly, supply the new final
+`locations` byte vector. Use `[]` for an image without lists.
+Code that matches every `Location` variant must handle `Ranges`.
 
 ## Inspect pointers and records
 
@@ -1084,15 +1125,15 @@ A value ID in a graph is insufficient to describe a register or a spill.
    Fixed-width targets check alignment. Supply at least one variable.
 4. Sort by function ID and start, outer scopes first. Ranges can nest or
    be disjoint. Combine identical ranges and split crossing lifetimes at
-   their boundaries. To describe a value that moves to a spill slot, use
-   adjacent ranges with the same name and different locations. Omit
-   ranges where its value is unavailable.
+   their boundaries. For DWARF, a single lexical variable can use a
+   [location list](#track-a-moving-value) across spills and reloads.
 
 | Location | Meaning |
 | --- | --- |
 | `Location::Register(reg)` | The value is in the named machine register. |
-| `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the scope when the stack pointer changes. |
+| `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
+| `Location::Ranges(entries)` | A DWARF location list with one entry per live interval. |
 
 Use `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
 Floating values require a register or memory location. Use **DWARF register

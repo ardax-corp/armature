@@ -150,7 +150,9 @@ fn encode_image(
     Vec<string> data,
     Vec<int> records,
 ) -> Result<Vec<byte>, Error> {
+    let location_size = 0;
     if let Some(sections) = debug {
+        location_size = sections.locations.len();
         if sections.line_rela.len() != 0 || sections.info_rela.len() != 0 {
             raise Error::UnresolvedRelocations;
         }
@@ -179,6 +181,9 @@ fn encode_image(
     } else {
         4
     };
+    if location_size > 0 {
+        headers += 1;
+    }
     let frame_address = 0;
     let frame_size = 0;
     if let Some(pair) = frames {
@@ -244,6 +249,11 @@ fn encode_image(
         strings += d.abbrev.len() + d.lines.len() + d.info.len();
         string_size += 38;
     }
+    let location_name = string_size;
+    if location_size > 0 {
+        strings += location_size;
+        string_size += 11;
+    }
     let frame_name = string_size;
     if frames.is_some() {
         string_size += 10;
@@ -285,6 +295,10 @@ fn encode_image(
         section(out, 23, 1, 0, 0, contents, d.abbrev.len(), 0, 0, 1, 0);
         section(out, 37, 1, 0, 0, line, d.lines.len(), 0, 0, 1, 0);
         section(out, 49, 1, 0, 0, info, d.info.len(), 0, 0, 1, 0);
+        if location_size > 0 {
+            let locations = info + d.info.len();
+            section(out, location_name, 1, 0, 0, locations, location_size, 0, 0, 1, 0);
+        }
     }
 
     if frames.is_some() {
@@ -340,7 +354,7 @@ fn encode_image(
         }
     }
     if let Some(d) = debug {
-        for bytes in [d.abbrev, d.lines, d.info] {
+        for bytes in [d.abbrev, d.lines, d.info, d.locations] {
             for b in bytes {
                 out.emit(b as int);
             }
@@ -349,6 +363,9 @@ fn encode_image(
     text(out, "\0.text\0.symtab\0.strtab");
     if debug.is_some() {
         text(out, ".debug_abbrev\0.debug_line\0.debug_info");
+    }
+    if location_size > 0 {
+        text(out, ".debug_loc");
     }
     if frames.is_some() {
         text(out, ".eh_frame");

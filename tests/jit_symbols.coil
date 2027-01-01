@@ -118,7 +118,7 @@ test("reject invalid symbol and range metadata before debugger registration") {
 }
 
 test("bound DWARF sections are nonallocating and need no relocation records") {
-    let debug = new Sections([1, 2, 3], [4, 5], [6, 7, 8, 9], [], []);
+    let debug = new Sections([1, 2, 3], [4, 5], [6, 7, 8, 9], [], [], []);
     let labels = [".debug_abbrev", ".debug_line", ".debug_info"];
     let payloads = [debug.abbrev, debug.lines, debug.info];
     for machine in [62, 183, 243] {
@@ -153,11 +153,11 @@ test("bound DWARF sections are nonallocating and need no relocation records") {
 
 test("reject unbound relocations and incomplete debug section sets") {
     for sections in [
-        new Sections([1], [2], [3], [4], []),
-        new Sections([1], [2], [3], [], [4]),
-        new Sections([], [2], [3], [], []),
-        new Sections([1], [], [3], [], []),
-        new Sections([1], [2], [], [], []),
+        new Sections([1], [2], [3], [4], [], []),
+        new Sections([1], [2], [3], [], [4], []),
+        new Sections([], [2], [3], [], [], []),
+        new Sections([1], [], [3], [], [], []),
+        new Sections([1], [2], [], [], [], []),
     ] {
         assert!(encode_debug(62, 4096, 64, ["run"], [0], [16], sections).is_err());
     }
@@ -260,7 +260,8 @@ test("selected objects follow functions in request order without copying mapped 
         let lines: Vec<Line> = [new Line(0, 0, "jit.coil", 7, 2)];
         let d = encode_jit(base, stride(plan.machine())?, names, starts, sizes, lines)?;
         let selected: Vec<string> = ["pool", "key", "count"];
-        let modes: Vec<Option<Sections>> = [None, Some(d)];
+        let extra = new Sections(d.abbrev, d.lines, d.info, [], [], [1, 2, 3, 4]);
+        let modes: Vec<Option<Sections>> = [None, Some(d), Some(extra)];
         for debug in modes {
             let bytes = build_plan(plan, base, selected, debug)?;
             assert!(bytes.len() < 4096);
@@ -287,6 +288,19 @@ test("selected objects follow functions in request order without copying mapped 
                 field(bytes, headers + frame * 64 + 16, 8) == base + plan.frame_offset(),
             );
             assert!((section_id(bytes, ".debug_info") != 0) == debug.is_some());
+            let loc = section_id(bytes, ".debug_loc");
+            if let Some(parts) = debug {
+                assert!((loc != 0) == (parts.locations.len() > 0));
+            } else {
+                assert!(loc == 0);
+            }
+            if loc != 0 {
+                let h = headers + loc * 64;
+                assert!(field(bytes, h + 4, 4) == 1 && field(bytes, h + 8, 8) == 0);
+                assert!(field(bytes, h + 16, 8) == 0 && field(bytes, h + 48, 8) == 1);
+                assert!(field(bytes, h + 32, 8) == 4);
+                assert!(field(bytes, field(bytes, h + 24, 8), 4) == 0x04030201);
+            }
             let symbols = headers + sym * 64;
             assert!(field(bytes, symbols + 32, 8) == 6 * 24);
             let strings = headers + field(bytes, symbols + 40, 4) * 64;

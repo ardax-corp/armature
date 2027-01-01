@@ -1,0 +1,93 @@
+use armature::codeview_locals::emit_local;
+use armature::Code;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::InlineSite;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Sections;
+use armature::dwarf::Variable;
+use armature::dwarf::encode_jit_info;
+use tests::assert;
+
+fn unit_map() -> DebugInfo {
+    let debug = DebugInfo::new([new Line(1, 0, "x", 1, 1)]);
+    debug.sites = [new InlineSite(1, 4, 20, "helper", "x", 1, 1)];
+    return debug;
+}
+
+fn encode(DebugInfo debug, int base) -> Result<Sections, string> {
+    return encode_jit_info(base, 4, ["first", "second"], [16, 80], [8, 24], debug);
+}
+
+fn read(Vec<byte> data, int start, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[start + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("location lists use CU-relative offsets and preserve gaps across JIT rebasing") {
+    let debug = unit_map();
+    let empty = encode(debug, 4096)?;
+    assert!(empty.locations.len() == 0);
+    let ranges: Vec<LocationRange> = [
+        new LocationRange(0, 4, Location::Register(128)),
+        new LocationRange(8, 16, Location::Relative(7, -65)),
+        new LocationRange(16, 24, Location::Constant(-8)),
+    ];
+    let value = new Variable("x", Scalar::I64, Location::Ranges(ranges));
+    debug.parameters = [new Parameters(1, [value])];
+    let original = encode(debug, 4096)?;
+    let moved = encode(debug, 8192)?;
+    let data = original.locations;
+    assert!(data == moved.locations && original.info != moved.info);
+    assert!(original.info_rela.len() == 0 && data.len() == 87);
+    assert!(read(data, 0, 8) == 64 && read(data, 8, 8) == 68);
+    assert!(read(data, 16, 5) == 0x0180900003);
+    assert!(read(data, 21, 8) == 72 && read(data, 29, 8) == 80);
+    assert!(read(data, 37, 6) == 0x7fbf07920004);
+    assert!(read(data, 43, 8) == 80 && read(data, 51, 8) == 88);
+    assert!(read(data, 59, 3) == 0x0e000a);
+    assert!(read(data, 62, 8) == -8 && data[70] == 0x9f);
+    assert!(read(data, 71, 8) == 0 && read(data, 79, 8) == 0);
+    assert!(emit_local(Code::reserve(0), value).is_err());
+}
+
+test("inline and lexical lists must stay in their owning range") {
+    let debug = unit_map();
+    let reg = Location::Register(7);
+    let live = new LocationRange(8, 16, reg);
+    let moved = new Variable("input", Scalar::I64, Location::Ranges([live]));
+    debug.inline_parameters = [new Parameters(0, [moved])];
+    debug.scopes = [new Scope(1, 8, 16, [moved])];
+    let encoded = encode(debug, 4096)?;
+    let data = encoded.locations;
+    assert!(data.len() == 72 && read(data, 0, 8) == 72 && read(data, 36, 8) == 72);
+    debug.scopes = [new Scope(1, 12, 16, [moved])];
+    assert!(encode(debug, 4096).is_err());
+    debug.scopes = [];
+    let bad: Vec<Vec<LocationRange>> = [
+        [],
+        [new LocationRange(0, 8, reg)],
+        [new LocationRange(16, 24, reg)],
+        [new LocationRange(8, 8, reg)],
+        [new LocationRange(6, 8, reg)],
+        [new LocationRange(8, 14, reg)],
+        [live, live],
+        [live, new LocationRange(12, 20, reg)],
+        [live, new LocationRange(4, 8, reg)],
+        [new LocationRange(8, 16, Location::Register(-1))],
+        [new LocationRange(8, 16, Location::Ranges([live]))],
+        [new LocationRange(8, 16, Location::Constant(2))],
+    ];
+    for list in bad {
+        let arg = new Variable("flag", Scalar::Bool, Location::Ranges(list));
+        debug.inline_parameters = [new Parameters(0, [arg])];
+        assert!(encode(debug, 4096).is_err());
+    }
+}

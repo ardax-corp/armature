@@ -32,6 +32,15 @@ enum Location {
     Register(int),
     Relative(int, int),
     Constant(int),
+    Ranges(Vec<LocationRange>),
+}
+
+/// One half-open PC interval relative to the physical function start.
+/// Gaps mark unavailable values. The location must be a single expression.
+class LocationRange {
+    pub start: int,
+    pub end: int,
+    pub location: Location,
 }
 
 class Variable {
@@ -40,8 +49,8 @@ class Variable {
     pub location: Location,
 }
 
-/// Arguments in declaration order. Locations must remain valid for
-/// the entire physical function or inline site identified by id.
+/// Arguments in declaration order. Single locations must remain valid for
+/// the entire function or inline site. Use Ranges for partial availability.
 class Parameters {
     pub id: int,
     pub values: Vec<Variable>,
@@ -112,6 +121,7 @@ class Sections {
     pub info: Vec<byte>,
     pub line_rela: Vec<byte>,
     pub info_rela: Vec<byte>,
+    pub locations: Vec<byte>,
 }
 
 fn uleb(Code out, int value) {
@@ -142,7 +152,7 @@ fn text(Code out, string s) {
     out.emit(0);
 }
 
-// Local section symbols in the ELF writer: text=1, abbrev=2, line=3.
+// Local section symbols in the ELF writer: text=1, abbrev=2, line=3, loc=4.
 // ELF needs explicit addends and relocations for both text and
 // section offsets. Darwin keeps the debug sections object-local and
 // relocates only text addresses, with addends in the address fields.
@@ -499,6 +509,14 @@ fn check_type(Vec<Type> types, Variable variable) -> Result<int, string> {
         } else {
             match variable.location {
                 Location::Relative(_, _) => {},
+                Location::Ranges(ranges) => {
+                    for range in ranges {
+                        if let Location::Relative(_, _) = range.location {
+                            continue;
+                        }
+                        raise "DWARF aggregate requires a memory location";
+                    }
+                },
                 default => {
                     raise "DWARF aggregate requires a memory location";
                 },
@@ -690,16 +708,28 @@ fn register_size(int reg) -> Result<int, string> {
     );
 }
 
-fn location(Code info, Variable variable) -> Result<unit, string> {
-    match variable.location {
+// DW_FORM_exprloc starts with a ULEB length. The same expression in
+// .debug_loc has a two-byte length. All supported expressions fit in 127 bytes.
+fn expression(Code out, Location loc, bool listed) -> Result<(), string> {
+    match loc {
         Location::Constant(n) => {
-            quad(info, n);
+            if listed {
+                out.emit(10);
+                out.emit(0);
+                out.emit(0x0e); // DW_OP_const8u
+            }
+            quad(out, n);
+            if listed {
+                out.emit(0x9f); // DW_OP_stack_value
+            }
         },
         Location::Register(reg) => {
-            let size = register_size(reg)?;
-            info.emit(1 + size);
-            info.emit(0x90); // DW_OP_regx
-            uleb(info, reg);
+            out.emit(1 + register_size(reg)?);
+            if listed {
+                out.emit(0);
+            }
+            out.emit(0x90); // DW_OP_regx
+            uleb(out, reg);
         },
         Location::Relative(reg, displacement) => {
             let size = register_size(reg)?;
@@ -708,13 +738,60 @@ fn location(Code info, Variable variable) -> Result<unit, string> {
                 size += 1;
                 n = n >> 7;
             }
-            info.emit(2 + size);
-            info.emit(0x92); // DW_OP_bregx
-            uleb(info, reg);
-            sleb(info, displacement);
+            out.emit(2 + size);
+            if listed {
+                out.emit(0);
+            }
+            out.emit(0x92); // DW_OP_bregx
+            uleb(out, reg);
+            sleb(out, displacement);
+        },
+        Location::Ranges(_) => {
+            raise "nested DWARF location list";
         },
     }
     return Ok(());
+}
+
+// Offsets are relative to the CU low PC. Relocate the reference in
+// .debug_info once, without a relocation for each range boundary.
+class Locations {
+    pub data: Code,
+    pub fixups: Fixups,
+    pub stride: int,
+    pub base: int,
+}
+
+impl Locations {
+    pub fn write(Code info, Variable value, int lo, int hi) -> Result<(), string> {
+        if let Location::Ranges(ranges) = value.location {
+            if ranges.len() == 0 {
+                raise "empty DWARF location list";
+            }
+            self.fixups.add(info, 4, self.data.offset());
+            let previous = lo;
+            for range in ranges {
+                if range.start < previous ||
+                   range.start >= range.end ||
+                   range.end > hi ||
+                   range.start % self.stride != 0 ||
+                   range.end % self.stride != 0 {
+                    raise "invalid or unordered DWARF location range";
+                }
+                if let Location::Constant(n) = range.location {
+                    validate_constant(value.kind, n)?;
+                }
+                quad(self.data, self.base + range.start);
+                quad(self.data, self.base + range.end);
+                expression(self.data, range.location, true)?;
+                previous = range.end;
+            }
+            quad(self.data, 0);
+            quad(self.data, 0);
+            return Ok(());
+        }
+        return expression(info, value.location, false);
+    }
 }
 
 // DWARF and CodeView use the same lexical ordering. Return the number
@@ -786,30 +863,50 @@ fn validate_values(
         }
         let _ = names.insert(name, index);
         if let Location::Constant(n) = variable.location {
-            let kind = variable.kind;
-            if kind == Scalar::F32 ||
-               kind == Scalar::F64 ||
-               (kind == Scalar::Bool && n != 0 && n != 1) ||
-               (kind == Scalar::U32 && (n < 0 || n > 0xffffffff)) ||
-               (kind == Scalar::I32 && (n < -2147483648 || n > 2147483647)) {
-                raise "invalid DWARF scalar constant";
-            }
+            validate_constant(variable.kind, n)?;
         }
     }
     return Ok(());
 }
 
-// Both locals and arguments have a location and a constant abbreviation.
-fn write_values(Code info, Vec<Variable> values, Vec<int> refs, int code) -> Result<(), string> {
+fn validate_constant(Scalar kind, int n) -> Result<(), string> {
+    if kind == Scalar::F32 ||
+       kind == Scalar::F64 ||
+       (kind == Scalar::Bool && n != 0 && n != 1) ||
+       (kind == Scalar::U32 && (n < 0 || n > 0xffffffff)) ||
+       (kind == Scalar::I32 && (n < -2147483648 || n > 2147483647)) {
+        raise "invalid DWARF scalar constant";
+    }
+    return Ok(());
+}
+
+// Locals and arguments support a single location, constant or list.
+fn write_values(
+    Code info,
+    Vec<Variable> values,
+    Vec<int> refs,
+    int code,
+    Locations locations,
+    int lo,
+    int hi,
+) -> Result<(), string> {
     for variable in values {
         if let Location::Constant(_) = variable.location {
             info.emit(code + 1);
+        } else if let Location::Ranges(_) = variable.location {
+            info.emit(
+                if code == 6 {
+                    29
+                } else {
+                    30
+                },
+            );
         } else {
             info.emit(code);
         }
         text(info, variable.name);
         info.word(refs[type_index(variable.kind)]);
-        location(info, variable)?;
+        locations.write(info, variable, lo, hi)?;
     }
     return Ok(());
 }
@@ -855,15 +952,17 @@ impl InlineArguments {
         return result;
     }
 
-    pub fn write(Code info) -> Result<(), string> {
+    pub fn write(Code info, Locations locations, int lo, int hi) -> Result<(), string> {
         for value in self.groups[self.group].values {
             if let Location::Constant(_) = value.location {
                 info.emit(28);
+            } else if let Location::Ranges(_) = value.location {
+                info.emit(31);
             } else {
                 info.emit(27);
             }
             info.word(self.take_ref());
-            location(info, value)?;
+            locations.write(info, value, lo, hi)?;
         }
         self.group += 1;
         return Ok(());
@@ -881,6 +980,7 @@ fn write_children(
     Vec<InlineSite> sites,
     HashMap<string, int> origins,
     InlineArguments inlined,
+    Locations locations,
     HashMap<string, int> files,
     int cursor,
     int id,
@@ -897,7 +997,7 @@ fn write_children(
     if group >= 0 {
         let values = parameters[group].values;
         validate_values(values, names, scopes.len())?;
-        write_values(info, values, refs, 11)?;
+        write_values(info, values, refs, 11, locations, 0, length)?;
     }
     while true {
         let local = index < scopes.len() && scopes[index].id == id;
@@ -954,7 +1054,7 @@ fn write_children(
             uleb(info, site.line);
             uleb(info, site.column);
             if args {
-                inlined.write(info)?;
+                inlined.write(info, locations, lo, hi)?;
             }
             cursor += 1;
             continue;
@@ -964,7 +1064,7 @@ fn write_children(
         info.emit(4);
         ir.add(info, 1, start + lo);
         quad(info, hi - lo);
-        write_values(info, scope.variables, refs, 6)?;
+        write_values(info, scope.variables, refs, 6, locations, lo, hi)?;
         index += 1;
     }
     for i in 0..(ends.len() + 1) {
@@ -1279,6 +1379,12 @@ fn write_info(
         refs = local_types(info, scopes, parameters, inline_groups, debug.types)?;
     }
     let origins: HashMap<string, int> = HashMap::new();
+    let locations = new Locations(Code::reserve(0), ir, stride, 0);
+    let unit_start = if let Some(layout) = image {
+        layout.base + layout.starts[0]
+    } else {
+        0
+    };
     let inlined = new InlineArguments(inline_groups, [], 0, 0);
     let described = 0;
     if inline_groups.len() > 0 {
@@ -1357,6 +1463,7 @@ fn write_info(
             ir.add(info, 1, start);
             quad(info, length);
             if children {
+                locations.base = start - unit_start;
                 let (next_scope, next_site) = write_children(
                     info,
                     ir,
@@ -1366,6 +1473,7 @@ fn write_info(
                     sites,
                     origins,
                     inlined,
+                    locations,
                     files,
                     cursor,
                     row.id,
@@ -1422,10 +1530,34 @@ fn write_info(
     }
     end_sequence(lines, length - offset);
     info.emit(0);
-    if lines.offset() >= 0xfffffff0 || info.offset() >= 0xfffffff0 {
+    if locations.data.offset() > 0 {
+        let _ = abbrev.pop();
+        // DW_AT_location with DW_FORM_sec_offset for a lexical local,
+        // physical argument or concrete argument of an inlined call.
+        let local: Vec<byte> = [29, 0x34, 0, 3, 8, 0x49, 0x13, 2, 0x17, 0, 0];
+        let formal: Vec<byte> = [30, 5, 0, 3, 8, 0x49, 0x13, 2, 0x17, 0, 0];
+        let concrete: Vec<byte> = [31, 5, 0, 0x31, 0x13, 2, 0x17, 0, 0, 0];
+        for entry in [local, formal, concrete] {
+            for b in entry {
+                abbrev.push(b);
+            }
+        }
+    }
+    if lines.offset() >= 0xfffffff0 ||
+       info.offset() >= 0xfffffff0 ||
+       locations.data.offset() >= 0xfffffff0 {
         raise "DWARF32 unit too large";
     }
     lines.replace_word(0, lines.offset() - 4);
     info.replace_word(0, info.offset() - 4);
-    return Ok(new Sections(abbrev, lines.finish(), info.finish(), lr.finish()?, ir.finish()?));
+    return Ok(
+        new Sections(
+            abbrev,
+            lines.finish(),
+            info.finish(),
+            lr.finish()?,
+            ir.finish()?,
+            locations.data.finish(),
+        ),
+    );
 }
