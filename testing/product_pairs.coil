@@ -1,0 +1,80 @@
+// Expose both halves separately. All loaded words, including the original
+// operands, also contribute to a checksum after the pair.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::open_target;
+use io::stdout;
+use io::sync::write_all;
+
+fn pair(Width w, Binary high, string mode) -> Function {
+    let f = Function::new([Width::I64, Width::I64], w);
+    let stride = if w == Width::I64 {
+        8
+    } else {
+        4
+    };
+    let live: Vec<int> = Vec::new();
+    if mode != "high" {
+        for i in 0..16 {
+            live.push(f.push(Node::LoadAt(w, 0, (i + 2) * stride)));
+        }
+    }
+    let x = f.push(Node::Load(w, 0));
+    let y = if mode == "square" {
+        x
+    } else if mode == "hash" {
+        f.push(Node::Const(w, 0x5851f42d4c957f2d))
+    } else {
+        f.push(Node::LoadAt(w, 0, stride))
+    };
+    let lo = -1;
+    let hi = -1;
+    if mode == "spill" || mode == "hash" {
+        lo = f.push(Node::Apply(Binary::Mul, x, y));
+        hi = f.push(Node::Apply(high, y, x));
+    } else {
+        hi = f.push(Node::Apply(high, x, y));
+        lo = f.push(Node::Apply(Binary::Mul, y, x));
+    }
+    let sum = -1;
+    if mode == "hash" {
+        sum = f.push(Node::Apply(Binary::Xor, lo, hi));
+    } else {
+        let _ = f.push(Node::Store(1, lo));
+        let _ = f.push(Node::StoreAt(1, stride, hi));
+        sum = f.push(Node::Apply(Binary::Add, x, y));
+        if mode == "reverse" {
+            // Keep the base register occupied so both operands spill.
+            let extra = f.push(Node::Load(w, 0));
+            sum = f.push(Node::Apply(Binary::Add, sum, extra));
+        }
+    }
+    for v in live {
+        sum = f.push(Node::Apply(Binary::Add, sum, v));
+    }
+    f.output = sum;
+    return f;
+}
+
+fn main() {
+    let m = match open_target("x86_64", false) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for mode in ["high", "spill", "reverse", "square"] {
+        for (size, width) in [("32", Width::I32), ("64", Width::I64)] {
+            let prefix = "pair_" + mode + "_";
+            let _ = m.function(prefix + "u" + size, pair(width, Binary::MulHighU, mode))?;
+            let _ = m.function(prefix + "s" + size, pair(width, Binary::MulHighS, mode))?;
+        }
+    }
+    let _ = m.function("pair_hash_u64", pair(Width::I64, Binary::MulHighU, "hash"))?;
+    if write_all(stdout(), m.finish()?).is_err() {
+        panic "cannot write object";
+    }
+}

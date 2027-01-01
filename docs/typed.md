@@ -481,10 +481,11 @@ comparison as a [branch to a trap block](blocks.md#runtime-traps).
 If you need both halves, emit `Mul` immediately before `MulHighS` or
 `MulHighU` with the same input IDs. Either operand order works. I128 lowering
 [shares the four partial products](design.md#full-width-i128-multiplication)
-across the two results. For I32 and I64 on x86-64, when the inputs are in registers and the two live results have
-distinct registers, Armature can compute both with one multiply.
-The emitter handles the implicit RAX and RDX results. No target
-registers appear in the IR. Spills and separate uses still work.
+across the two results. For I32 and I64 on x86-64, either result can
+come first. Armature can compute both halves with one multiply even
+if the inputs or results spill. Keep the two operations in the same
+block with no intervening calls or source markers. The emitter handles
+the implicit RAX and RDX results. No target registers appear in the IR.
 
 To store all 256 product bits, pass two I128 values to
 `armature::limbs::widening_mul`. The two returned IDs are each I128.

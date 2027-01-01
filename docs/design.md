@@ -1010,8 +1010,16 @@ used here. If an operation can fault on its own, branch before executing it.
 Signed multiplication uses [both halves of the product](typed.md#high-half-multiplication).
 The high half must match the sign extension of the low half. This avoids
 division on the success path and covers MIN times −1 without a special case.
-On x86-64, a register-resident `Mul` followed immediately by
-`MulHighS` or `MulHighU` on the same operands can use one full multiply.
+On x86-64, adjacent `Mul` and `MulHighS` or `MulHighU` on the same
+operands can use one full multiply in either order. The emitter reloads
+spilled inputs before saving registers and writes spilled results directly
+from RAX and RDX, adjusting slot offsets for those saves. This also handles
+an input slot reused for a result. Run `scripts/check-product-pairs.sh` on
+Linux x86-64 to check the instruction counts and execute the generated code.
+Across the 17 functions in `testing/product_pairs.coil`, this reduced
+the multiply count from 34 at `de048a6` to 17 and the ELF text size
+from 4,364 to 4,125 bytes.
+
 The emitter reads the right operand directly from RDX when available,
 or exchanges the input roles if the right operand is already in RAX.
 It copies both halves out before restoring live registers. Reversed

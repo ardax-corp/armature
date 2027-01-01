@@ -428,15 +428,19 @@ fn product(Code code, Binary op, bool wide, int lhs, int rhs, int low, int high,
     let save_a = low != 0 && high != 0 && (used & 1) != 0;
     let save_d = low != 2 && high != 2 && (used & 4) != 0;
     // Keep the common RAX pair stack-free if R11 is unused in the block.
-    let scratch = low == 0 && (used & (1 << 11)) == 0;
+    // R11 may hold a transient reload even when it has no assigned value.
+    let scratch = low == 0 && lhs != 11 && rhs != 11 && (used & (1 << 11)) == 0;
+    let pushed = 0;
     if save_a {
         code.emit(0x50);
+        pushed += 1;
     }
     if save_d {
         if scratch {
             code.x86_rr(0x8b, 11, 2, true);
         } else {
             code.emit(0x52);
+            pushed += 1;
         }
     }
     if rhs == 0 {
@@ -451,6 +455,16 @@ fn product(Code code, Binary op, bool wide, int lhs, int rhs, int low, int high,
     };
     code.x86_rr(0xf7, subcode, rhs, wide);
 
+    // Spill directly from the implicit outputs before either register
+    // is reused. Stack slots are relative to RSP before the saves.
+    if low >= FIRST_SLOT {
+        stack_word(code, 0, low - FIRST_SLOT + pushed, true);
+        low = -1;
+    }
+    if high >= FIRST_SLOT {
+        stack_word(code, 2, high - FIRST_SLOT + pushed, true);
+        high = 2;
+    }
     // Copy out both halves before restoring any unrelated live values.
     if low == 2 && high == 0 {
         code.x86_rr(0x87, 0, 2, wide);
@@ -1085,31 +1099,34 @@ fn emit_body(
             },
             Node::Const(_, _) => emit_constant(code, dst, node),
             Node::Apply(op, a, b) => {
-                if op == Binary::Mul && location < FIRST_SLOT && id < end {
+                if (op == Binary::Mul || is_high_product(op)) &&
+                   id < end &&
+                   regs[id] >= 0 &&
+                   regs[id] != location {
                     if let Node::Apply(next, x, y) = nodes[id - params] {
-                        let high = regs[id];
-                        if is_high_product(next) &&
+                        let low_first = op == Binary::Mul;
+                        if ((low_first && is_high_product(next)) ||
+                            (!low_first && next == Binary::Mul)) &&
                            ((x == a && y == b) || (x == b && y == a)) &&
-                           high >= 0 &&
-                           high < FIRST_SLOT &&
-                           high != dst &&
                            regs[a] >= 0 &&
-                           regs[a] < FIRST_SLOT &&
-                           regs[b] >= 0 &&
-                           regs[b] < FIRST_SLOT {
+                           regs[b] >= 0 {
                             if used < 0 {
                                 used = occupied(regs);
                             }
-                            product(
-                                code,
-                                next,
-                                widths[a] == Width::I64,
-                                regs[a],
-                                regs[b],
-                                dst,
-                                high,
-                                used,
-                            );
+                            // Reload before product changes RSP. A square
+                            // only needs one copy of the input.
+                            let lhs = reload(code, target, regs[a], 10);
+                            let rhs = if a == b {
+                                lhs
+                            } else {
+                                reload(code, target, regs[b], 11)
+                            };
+                            let (kind, low, high) = if low_first {
+                                (next, location, regs[id])
+                            } else {
+                                (op, regs[id], location)
+                            };
+                            product(code, kind, widths[a] == Width::I64, lhs, rhs, low, high, used);
                             paired = true;
                             continue;
                         }

@@ -106,6 +106,14 @@ def check(arch, ops):
         cases += [(36, w, a, b, high, op + 100 + swap + 1000 * low)
                   for w, op, swap in product((32, 64), HIGH, (0, 200))
                   for a, b, low, high in product(pair_regs, repeat=4) if low != high]
+        # Exercise one or both spills, recycled slots, and the transition
+        # to a 32-bit stack displacement after saving RAX and RDX.
+        spills = ((32, 33, 32, 33), (32, 32, 46, 47), (2, 33, 0, 32),
+                  (32, 0, 2, 33), (7, 2, 32, 0), (0, 7, 2, 32),
+                  (32, 33, 0, 2), (32, 33, 2, 0), (7, 9, 0, 33))
+        cases += [(36, w, a, b, high, op + 1000 * low)
+                  for w, op in product((32, 64), HIGH)
+                  for a, b, low, high in spills]
         # Check the free R11 path separately.
         cases += [(36, w, a, b, d, op + busy)
                   for w, op, busy in product((32, 64), HIGH, (0, 100))
@@ -153,7 +161,7 @@ def check(arch, ops):
             low = n // 1000
             instructions = [ins.mnemonic for ins in decoder.disasm(code, 0)]
             assert sum(i in ("mul", "imul") for i in instructions) == 1, (case, instructions)
-            if n < 100:
+            if n < 100 and b < 32:
                 assert "push" not in instructions and "pop" not in instructions, (case, instructions)
         if implicit_pair:
             minimum = -(1 << (w - 1))
@@ -184,9 +192,12 @@ def check(arch, ops):
                 x, y = read(a), read(b)
                 saved = {k: read(k) for k in regs if k != dst}
                 if kind == 36:
-                    del saved[low]
-                    if n < 100:
+                    saved.pop(low, None)
+                    if (n // 100) % 2 == 0:
                         del saved[11]
+                    for slot in (a, b):
+                        if slot >= 32 and slot not in (low, dst):
+                            saved[slot] = read(slot)
                 end = start + length
             else:
                 op, dst = a, result
