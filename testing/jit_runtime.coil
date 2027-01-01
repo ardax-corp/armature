@@ -13,6 +13,8 @@ use text::Searchable;
 extern "jit_runtime_host" {
     fn history_program() -> ptr;
     fn history_words() -> int;
+    fn projected_program() -> ptr;
+    fn projected_words() -> int;
     fn history_import(int index) -> int;
     fn check_history(int address) -> int;
 }
@@ -144,6 +146,31 @@ fn main() {
         let _ = imports.insert(symbols[i], history_import(i - 1));
     }
     let exports: Vec<string> = ["update"];
+    // Exercise borrowed helper results with the same lifetime, drop and
+    // heap checks as the original program, including parallel lowering.
+    for flags in [0, 3] {
+        for budget in [0, 2 << 16] {
+            let projected = match compile_typed_image(
+                target,
+                "update,view,retain,length,last,append,release",
+                projected_program(),
+                projected_words(),
+                flags | budget,
+                None,
+                page,
+            ) {
+                Ok(value) => value,
+                Err(message) => {
+                    panic message;
+                },
+            };
+            let code = load(projected.plan, imports, exports)?;
+            if code.with_entry("update", fn (int address) => check_history(address))? != 1 {
+                panic "projected history check failed";
+            }
+            code.close()?;
+        }
+    }
     // Reject invalid destinations before producing or loading any code.
     for rejected in ["aarch64-unknown", "x86_64-unknown"] {
         if compile_typed_image(rejected, names, history_program(), history_words(), 0, None, page)

@@ -30,6 +30,36 @@ static int64_t program[] = {
 void *history_program(void) { return program; }
 int64_t history_words(void) { return sizeof(program) / sizeof(*program); }
 
+// Same observable update as above. A generated helper returns its incoming
+// borrow through a block parameter. In the caller, both results depend on
+// the temporary owner, so retain the final view before releasing its root.
+static int64_t projected[] = {
+    ARM_LOCAL_PROJECTION_HEADER(2, 5),
+    ARM_OWNER, 2, ARM_BORROW, ARM_I64,  // update
+    ARM_BORROW, 2, ARM_BORROW, ARM_I64, // view
+    ARM_OWNER, 1, ARM_BORROW,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_I64, 1, ARM_BORROW,
+    ARM_VOID, 2, ARM_BORROW, ARM_I64,
+    ARM_VOID, 1, ARM_OWNER,
+    1, 10,
+    ARM_CALL, 2, 1, 0,             // 2: temporary owner
+    ARM_CALL, 1, 2, 2, 1,          // 3: borrow rooted in 2
+    ARM_CALL, 1, 2, 3, 1,          // 4: nested borrow rooted in 2
+    ARM_CALL, 3, 1, 4,             // 5: length
+    ARM_CALL, 4, 1, 3,             // 6: last element
+    ARM_ADD, 5, 6, ARM_ADD, 7, 1,  // 8: length + last + delta
+    ARM_CALL, 5, 2, 4, 8,
+    ARM_CALL, 2, 1, 4,             // 10: independent handle
+    ARM_CALL, 6, 1, 2,
+    ARM_RETURN, 10,
+    2, 0, ARM_JUMP, 1, 1, 0,
+    1, ARM_BORROW, 0, ARM_RETURN, 0,
+};
+
+void *projected_program(void) { return projected; }
+int64_t projected_words(void) { return sizeof(projected) / sizeof(*projected); }
+
 static void release(coil_handle handle) {
     assert(coil_handle_release(handle));
 }

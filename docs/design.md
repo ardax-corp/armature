@@ -557,10 +557,18 @@ maps both the reporter call and the machine trap to its own key.
 
 [Managed reads](coil.md#read-managed-elements-directly) carry the
 borrow role through block parameters, including loop backedges. A
-projection requires a borrowed source. This rule keeps the lifetime
-check local to each call. Every accepted projection ultimately depends
-on a caller borrow, so the verifier needs no parent tracking across
-branches. The host must preserve projected handles across calls.
+projection in the 1.14 profile requires a caller-backed borrow. The host
+must preserve projected handles across calls.
+
+[Local projections](handoff.md#local-projections-130) (1.30, bit 29)
+encode the original owner ID in the existing per-value role. A nested
+projection copies this ID. Each use checks the owner in constant time
+and temporarily marks it borrowed for the whole call. This catches
+conflicting transfers in either argument order. The verifier rejects
+owner-backed views at block edges, so it requires no additional dataflow
+pass. A definition returning a borrow has one possible caller-backed
+source, its first parameter. These checks run before optimization and
+apply equally to cached and freshly compiled functions.
 
 In the [mixed link test](../scripts/check-direct-handles.sh), the
 [12 nested access functions](../adapters/fixtures/elements.coil) make

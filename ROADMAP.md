@@ -488,6 +488,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    registration for macOS and Windows JIT images.
 7. **Managed objects and runtime.** The [typed JIT](docs/handoff.md#exercise-managed-calls)
    runs borrowed and retained handles through Coil's public embedding API.
+   [Local projections](docs/handoff.md#local-projections-130) track nested
+   views through generated helpers until the original owner is transferred.
    Extend the Coil adapter to the remaining
    allocation, ownership, collector and error paths. Test live references
    across calls, callbacks and unwinding with the real Coil runtime. Compare

@@ -14,32 +14,38 @@ using Word = std::int64_t;
 // Outer owns the parent throughout. It lends it to make_child, then
 // transfers the new child unconditionally to the generated inner function.
 static constexpr Word program[] = {
-    ARM_CLEANUP_HEADER(2, 3, 4),
+    0x41524d54, 1, 30, ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES |
+        ARM_FEATURE_CLEANUP | ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS,
+    0, 3, 3, 5,
     ARM_I64, 2, ARM_OWNER, ARM_I64,    // outer
     ARM_I64, 2, ARM_OWNER, ARM_I64,    // inner
+    ARM_BORROW, 1, ARM_BORROW,         // view
     ARM_OWNER, 2, ARM_BORROW, ARM_I64, // make_child
     ARM_I64, 2, ARM_BORROW, ARM_I64,   // inspect
     ARM_VOID, 1, ARM_OWNER,            // release
     1, 5,
     ARM_CONST, ARM_I64, 0, ARM_ADD, 1, 2, // removable without affecting the source keys
-    ARM_CALL, 2, 2, 0, 3,
+    ARM_CALL, 3, 2, 0, 3,
     ARM_CALL, 1, 2, 4, 3,
-    ARM_CALL, 4, 1, 0,
+    ARM_CALL, 5, 1, 0,
     ARM_RETURN, 5,
-    1, 2,
-    ARM_CALL, 3, 2, 0, 1,
-    ARM_CALL, 4, 1, 0,
-    ARM_RETURN, 2,
+    // The view is borrowed, even on throw. Only inner owns the child.
+    1, 3,
+    ARM_CALL, 2, 1, 0,
+    ARM_CALL, 4, 2, 2, 1,
+    ARM_CALL, 5, 1, 0,
+    ARM_RETURN, 3,
+    1, 0, ARM_RETURN, 0,
 };
-static_assert(program[35] == ARM_CALL && program[40] == ARM_CALL && program[45] == ARM_CALL);
-static_assert(program[53] == ARM_CALL && program[58] == ARM_CALL && program[48] == 0);
+static_assert(program[38] == ARM_CALL && program[43] == ARM_CALL && program[48] == ARM_CALL);
+static_assert(program[56] == ARM_CALL && program[60] == ARM_CALL && program[65] == ARM_CALL && program[51] == 0);
 
 extern "C" Word typed_count() { return sizeof(program) / sizeof(Word); }
 extern "C" const Word *typed_words(Word invalid) {
     if (!invalid) return program;
     static Word duplicate[sizeof(program) / sizeof(Word)];
     std::memcpy(duplicate, program, sizeof(program));
-    duplicate[48] = 4; // release the child again after moving it into inner
+    duplicate[51] = 4; // release the child again after moving it into inner
     return duplicate;
 }
 

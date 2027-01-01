@@ -197,6 +197,13 @@ enum arm_shape {
                        ARM_FEATURE_CHECKED | ARM_FEATURE_GUARD_STATUS | ARM_FEATURE_PROPAGATE), \
     0, (defs), (imports)
 
+/* v1.30: definitions may return a borrow rooted in their first borrow.
+ * A projection rooted in an owner stays in the block and expires on move. */
+#define ARM_FEATURE_LOCAL_PROJECTIONS 536870912
+#define ARM_LOCAL_PROJECTION_HEADER(defs, imports) \
+    0x41524d54, 1, 30, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_PROJECTIONS | ARM_FEATURE_LOCAL_PROJECTIONS), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

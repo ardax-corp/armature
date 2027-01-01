@@ -39,12 +39,13 @@ fn main() {
         Native::Lp64d => "riscv64",
     };
     let page = page_size()?;
-    let symbols = "outer,inner,make_child,inspect,release";
+    let symbols = "outer,inner,view,make_child,inspect,release";
     // Keys are word indices of the original calls, before optimization.
-    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t35\t11\t3\tmanaged.coil\n" +
-                 "0\t40\t12\t3\tmanaged.coil\n" + "0\t45\t13\t3\tmanaged.coil\n" +
-                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t53\t21\t3\tmanaged.coil\n" +
-                 "1\t58\t22\t3\tmanaged.coil\n";
+    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t38\t11\t3\tmanaged.coil\n" +
+                 "0\t43\t12\t3\tmanaged.coil\n" + "0\t48\t13\t3\tmanaged.coil\n" +
+                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t56\t21\t3\tmanaged.coil\n" +
+                 "1\t60\t22\t3\tmanaged.coil\n" + "1\t65\t23\t3\tmanaged.coil\n" +
+                 "2\t-1\t30\t1\tmanaged.coil\n";
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("make_child", typed_make());
     let _ = imports.insert("inspect", typed_inspect());
@@ -86,7 +87,7 @@ fn main() {
                 panic message;
             },
         };
-        let expected = [10, 11, 12, 13, 20, 21, 22];
+        let expected = [10, 11, 12, 13, 20, 21, 22, 23, 30];
         if image.rows.len() != expected.len() || image.plan.frame_offset() == 0 {
             panic "missing typed debug rows or frame table";
         }
@@ -94,10 +95,12 @@ fn main() {
             let row = image.rows[i];
             let id = if i < 4 {
                 0
-            } else {
+            } else if i < 8 {
                 1
+            } else {
+                2
             };
-            let entry = i == 0 || i == 4;
+            let entry = i == 0 || i == 4 || i == 8;
             if row.id != id ||
                row.line != expected[i] ||
                row.path != "managed.coil" ||

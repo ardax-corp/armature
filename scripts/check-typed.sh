@@ -10,6 +10,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
 scripts/check-typed-cache.sh
 scripts/check-typed-varargs.sh "$@"
 scripts/check-typed-status.sh "$@"
+scripts/check-typed-projection.sh "$@"
 scripts/check-typed-unwind.sh "$@"
 scripts/check-guard-cleanup.sh "$@"
 scripts/check-pair-guard.sh "$@"

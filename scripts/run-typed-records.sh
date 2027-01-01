@@ -11,6 +11,10 @@ for flags in 0 3; do
     clang -std=c11 -O2 -Wall -Wextra -Werror tests/typed_status_run.c \
         "$fixtures/$arch-status-$flags.o" -o "$output"
     "$output"
+    output="$fixtures/$arch-projection-$flags.exe"
+    clang -std=c11 -O2 -Wall -Wextra -Werror -DARM_PROJECTION_RUN tests/typed_projection.c \
+        "$fixtures/$arch-projection-$flags.o" -o "$output"
+    "$output"
     for group in "${groups[@]}"; do
         output="$fixtures/$arch-$group-$flags.exe"
         clang -std=c11 -O2 -Wall -Wextra -Werror "tests/typed_${group%s}_run.c" \

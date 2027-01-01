@@ -187,3 +187,65 @@ test("reordered conditional owners stay intact across a join and a back edge") {
     h.failure(entry)?;
     h.verify()?;
 }
+
+test("nested views borrow their root once and never add cleanup obligations") {
+    let h = Handles::new();
+    h.local_projections = true;
+    let entry = signature(h, [OWNER, OWNER], OWNER)?;
+    let child = signature(h, [BORROW], BORROW)?;
+    let read = signature(h, [BORROW, BORROW, BORROW, BORROW], 0)?;
+    let retain = signature(h, [BORROW], OWNER)?;
+    let drop = signature(h, [OWNER], 0)?;
+    h.begin(entry, 0);
+    let roots: Vec<int> = [1, 0];
+    assert!(after_call(h, child, [0])? == roots);
+    assert!(after_call(h, child, [2])? == roots);
+    assert!(after_call(h, read, [2, 0, 3, 3])? == roots);
+    assert!(after_call(h, read, [0, 3, 2, 0])? == roots);
+    assert!(after_call(h, retain, [3])? == roots);
+    let retained: Vec<int> = [6, 1, 0];
+    assert!(h.guard_owners() == retained);
+    let left: Vec<int> = [6, 0];
+    assert!(after_call(h, drop, [1])? == left);
+    assert!(after_call(h, read, [0, 2, 3, 2])? == left);
+    let last: Vec<int> = [6];
+    assert!(after_call(h, drop, [0])? == last);
+    h.finish(entry, 0, Exit::Return(6))?;
+}
+
+test("a view of a conditional input does not transfer the caller's cleanup responsibility") {
+    let h = Handles::new();
+    h.local_projections = true;
+    let entry = signature(h, [ON_SUCCESS], TRY_OWNER)?;
+    let child = signature(h, [BORROW], BORROW)?;
+    let read = signature(h, [BORROW, BORROW], 0)?;
+    h.begin(entry, 0);
+    assert!((after_call(h, child, [0])?).len() == 0);
+    assert!((after_call(h, read, [1, 0])?).len() == 0);
+    assert!(h.permits_unwind() && h.guard_owners().len() == 0);
+    h.failure(entry)?;
+}
+
+test("conditional transfer conflicts with an indirect borrow of the same owner's child") {
+    for first in [true, false] {
+        let h = Handles::new();
+        h.local_projections = true;
+        let entry = signature(h, [OWNER, 0], 0)?;
+        let child = signature(h, [BORROW], BORROW)?;
+        let params: Vec<int> = if first {
+            [ON_SUCCESS, BORROW]
+        } else {
+            [BORROW, ON_SUCCESS]
+        };
+        let attempt = signature(h, params, TRY_OWNER)?;
+        h.begin(entry, 0);
+        let _ = after_call(h, child, [0])?;
+        h.callee = attempt;
+        let args: Vec<int> = if first {
+            [0, 2]
+        } else {
+            [2, 0]
+        };
+        assert!(h.instruction(Node::Call(1, args, Width::I64)).is_err());
+    }
+}

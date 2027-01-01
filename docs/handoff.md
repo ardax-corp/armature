@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.29 profile to compile a group of
+Use this experimental version 1.30 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127), branches,
@@ -16,6 +16,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [fallible calls](#fallible-handle-calls-19),
 [failure returns](#failure-returns-110), [checked arithmetic](#checked-arithmetic-111),
 [bounds checks](#bounds-checks-113), [borrowed projections](#borrowed-projections-114),
+[local projections](#local-projections-130),
 [vector kernels](#vector-kernels-115), [128-bit integers](#128-bit-integers-116),
 [wide saturation](#wide-saturation-117), [checked integer widths](#checked-integer-widths-118),
 [vector values](#vector-values-119), [overlap-safe moves](#overlap-safe-moves-120) and hard traps.
@@ -217,14 +218,19 @@ retains it while reading and appending, returns a new owner and releases
 its temporary owner. Releasing the original handle leaves the returned
 one usable. The test checks the destructor count, live handles and heap
 usage after collection with optimization and unwind tables independently
-enabled and disabled.
+enabled and disabled. A second version passes a temporary owner through
+two calls to a [borrowed helper](#local-projections-130) and checks the
+same resource counts with serial and two-worker compilation.
 
 For throwing hooks, use the [cleanup extension](#handle-cleanup-on-unwind-122)
 and flag 2. Bind the release hook and both native unwinder imports. A
 native bridge must catch the exception before returning to Coil. See the
 [typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
-and after transferring an owner to a nested call. Add `--cross` on x86-64
+and after transferring an owner to a nested call. The nested function
+inspects a view returned by a generated helper. If inspection throws,
+the unwinder releases the child and then its parent exactly once each.
+The view has no destructor. Add `--cross` on x86-64
 Linux to execute the same program under QEMU on AArch64, baseline RV64
 and RV64 with V enabled. The launcher checks the image profile reported
 by the compiler before starting each guest. These checks use C++ hooks. The public Coil runtime test runs natively.
@@ -1001,10 +1007,12 @@ all outstanding owners before a trap, including before a reporting call
 that might never return.
 
 Declare handle roles again on block parameters. Transfer each live owner
-once on **each** outgoing edge, including backedges. A borrow can be
-omitted when dead or forwarded as a borrow. A branch may move the same
-owner down both alternatives because only one executes. Returning a
-borrow from a definition, forging a handle constant, using handles as raw memory addresses,
+once on **each** outgoing edge, including backedges. A caller-backed
+borrow can be omitted when dead or forwarded as a borrow. A branch may
+move the same owner down both alternatives because only one executes.
+Returning a borrow from a definition requires the
+[local projections extension](#local-projections-130).
+Forging a handle constant, using handles as raw memory addresses,
 packing them into ordinary scalar pairs and passing them as raw I64 values
 are rejected. Use [managed pairs](#managed-pair-transfers-124) to transfer
 multiple owners in one C struct. Use a host function to inspect or update the object. Reacquire
@@ -1362,7 +1370,7 @@ while keeping the parent live. Use `ARM_PROJECTION_HEADER(defs, imports)`
 or set `ARM_FEATURE_PROJECTIONS` (mask 8192) with `ARM_FEATURE_HANDLES`
 and its dependencies. The minimum minor version is 14.
 
-Only **imports** can declare an `ARM_BORROW` result. Their first argument
+With the 1.14 header, only imports can declare an `ARM_BORROW` result. Their first argument
 must be `ARM_BORROW` and every remaining argument must be a non-handle
 value. Pass a borrowed function input or another projection as the first
 argument. Passing a local owner is rejected because the function could
@@ -1395,6 +1403,63 @@ operations on aliases. Keep the parent and child relationship stable or
 pin the child for that duration. The verifier checks handle roles but
 cannot enforce the runtime's lifetime guarantee. If the host cannot
 provide it, use an owning import and explicit cleanup.
+
+## Local projections (1.30)
+
+Use `ARM_LOCAL_PROJECTION_HEADER(defs, imports)` when a generated helper
+returns a view of its input, or when the source of a projection is a
+locally owned handle. A custom header needs minor 30 or later,
+`ARM_FEATURE_LOCAL_PROJECTIONS` (536870912), `ARM_FEATURE_PROJECTIONS`
+and its dependencies. The feature adds no instructions or runtime calls.
+
+A function returning `ARM_BORROW` must take `ARM_BORROW` first and
+only non-handle arguments after it. The function can return that input
+or a projection of it. This includes a view selected by a branch.
+The caller determines the lifetime of the result.
+
+| Source at the call site | Where the result can be used |
+| --- | --- |
+| Borrowed parameter or a view derived from it | In this function, including across block edges. A helper with the signature above may return it. |
+| Owner, conditional owner or a view of either | As a borrow in the same block while the original owner is live. Nested projections have the same restriction. |
+
+For example, use the symbol list `"view,take,child,retain,release"` in
+the [C host](#build-a-host). The two generated functions use the same
+one-word calling convention as the three imports.
+
+```c
+int64_t words[] = {
+    ARM_LOCAL_PROJECTION_HEADER(2, 3),
+    ARM_BORROW, 1, ARM_BORROW, // view(parent)
+    ARM_OWNER,  1, ARM_OWNER,  // take(parent)
+    ARM_BORROW, 1, ARM_BORROW, // child(parent)
+    ARM_OWNER,  1, ARM_BORROW, // retain(value)
+    ARM_VOID,   1, ARM_OWNER,  // release(value)
+    1, 1,
+    ARM_CALL, 2, 1, 0, ARM_RETURN, 1,
+    1, 3,
+    ARM_CALL, 0, 1, 0, // 1 borrows from owner 0
+    ARM_CALL, 3, 1, 1, // 2 owns an independent reference
+    ARM_CALL, 4, 1, 0, // release 0, ending the borrow
+    ARM_RETURN, 2
+};
+```
+
+To keep a local view across a jump, transfer the owner and project again
+in the destination block, or retain the child first. A call cannot
+consume an owner and borrow its view in either argument order. This also
+applies to conditional transfers. Cleanup on a failed check or unwind
+accounts for the original owner and any independently retained references.
+A projection adds no release obligation.
+
+The host must keep a projected handle valid while its source is live,
+including across callbacks and mutations through aliases. For a borrowed
+return, that guarantee continues after the helper returns. Use an owning
+import when the runtime cannot preserve the relationship.
+
+After `scripts/build-library.sh`, run `scripts/check-typed-projection.sh`
+to test [a tree with distinct child handles](../tests/typed_projection.c).
+Add `--cross` on x86-64 Linux to execute the AArch64 and both RV64 profiles
+under QEMU. The script also produces macOS and Windows objects.
 
 ## Vector kernels (1.15)
 

@@ -815,6 +815,71 @@ static void invalid_projections(void) {
     reject("x,child", extra, COUNT(extra), "after the first");
 }
 
+static void invalid_local_projections(void) {
+    int64_t identity[] = {ARM_LOCAL_PROJECTION_HEADER(1, 0),
+                          ARM_BORROW, 1, ARM_BORROW, 1, 0, ARM_RETURN, 0};
+    identity[2] = 29;
+    reject("x", identity, COUNT(identity), "version 1.30");
+    identity[2] = 30;
+    identity[3] &= ~ARM_FEATURE_PROJECTIONS;
+    reject("x", identity, COUNT(identity), "ARM_FEATURE_PROJECTIONS");
+    identity[3] |= ARM_FEATURE_PROJECTIONS;
+    identity[3] &= ~ARM_FEATURE_LOCAL_PROJECTIONS;
+    reject("x", identity, COUNT(identity), "requires an import");
+    identity[3] |= ARM_FEATURE_LOCAL_PROJECTIONS;
+    identity[9] = ARM_OWNER;
+    reject("x", identity, COUNT(identity), "borrowed first argument");
+    int64_t ambiguous[] = {ARM_LOCAL_PROJECTION_HEADER(1, 0),
+                           ARM_BORROW, 2, ARM_BORROW, ARM_BORROW, 1, 0, ARM_RETURN, 1};
+    reject("x", ambiguous, COUNT(ambiguous), "after the first");
+
+    // A borrowed return must come from the caller, even if every local
+    // owner was released before the return.
+    int64_t escape[] = {
+        ARM_LOCAL_PROJECTION_HEADER(1, 3),
+        ARM_BORROW, 1, ARM_BORROW, ARM_OWNER, 0,
+        ARM_BORROW, 1, ARM_BORROW, ARM_VOID, 1, ARM_OWNER,
+        1, 3, ARM_CALL, 1, 0, ARM_CALL, 2, 1, 1, ARM_CALL, 3, 1, 1, ARM_RETURN, 2,
+    };
+    reject("x,make,child,release", escape, COUNT(escape), "ownership mismatch at return");
+
+    // A forward call to a generated projection must preserve the original
+    // owner dependency when another projection is taken from its result.
+    int64_t stale[] = {
+        ARM_LOCAL_PROJECTION_HEADER(2, 3),
+        ARM_I64, 1, ARM_OWNER, ARM_BORROW, 1, ARM_BORROW,
+        ARM_BORROW, 1, ARM_BORROW, ARM_VOID, 1, ARM_OWNER, ARM_I64, 1, ARM_BORROW,
+        1, 4, ARM_CALL, 1, 1, 0, ARM_CALL, 2, 1, 1,
+              ARM_CALL, 3, 1, 0, ARM_CALL, 4, 1, 2, ARM_RETURN, 4,
+        1, 1, ARM_CALL, 2, 1, 0, ARM_RETURN, 1,
+    };
+    reject("x,project,child,release,read", stale, COUNT(stale), "local projection");
+
+    // Even forwarding the original obligation alongside the child cannot
+    // give the child the lifetime of a caller-backed block parameter.
+    int64_t edge[] = {
+        ARM_LOCAL_PROJECTION_HEADER(1, 1),
+        ARM_OWNER, 1, ARM_OWNER, ARM_BORROW, 1, ARM_BORROW,
+        2, 1, ARM_CALL, 1, 1, 0, ARM_JUMP, 1, 2, 1, 0,
+           2, ARM_BORROW, ARM_OWNER, 0, ARM_RETURN, 1,
+    };
+    reject("x,child", edge, COUNT(edge), "local projection");
+
+    // Both orders consume the root in the call that observes its child.
+    int64_t alias[] = {
+        ARM_LOCAL_PROJECTION_HEADER(1, 3),
+        ARM_VOID, 1, ARM_OWNER, ARM_BORROW, 1, ARM_BORROW,
+        ARM_VOID, 2, ARM_BORROW, ARM_OWNER, ARM_VOID, 2, ARM_OWNER, ARM_BORROW,
+        1, 2, ARM_CALL, 1, 1, 0, ARM_CALL, 2, 2, 1, 0, ARM_RETURN_VOID,
+    };
+    const char *symbols = "x,child,borrow_first,consume_first";
+    reject(symbols, alias, COUNT(alias), "ownership mismatch at call");
+    alias[COUNT(alias) - 5] = 3;
+    alias[COUNT(alias) - 3] = 0;
+    alias[COUNT(alias) - 2] = 1;
+    reject(symbols, alias, COUNT(alias), "local projection");
+}
+
 static void invalid_handles(void) {
     int64_t identity[] = {ARM_HANDLE_HEADER(1, 0), ARM_OWNER, 1, ARM_OWNER, 1, 0, ARM_RETURN, 0};
     identity[2] = 7;
@@ -1472,6 +1537,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_fallible();
     invalid_handles();
     invalid_projections();
+    invalid_local_projections();
     invalid_slots();
     invalid_memory();
     invalid_moves();
@@ -1538,7 +1604,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 536870912;
+    tiny[3] = 1073741824;
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;

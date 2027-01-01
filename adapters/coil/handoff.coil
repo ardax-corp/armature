@@ -199,6 +199,8 @@ const GUARD_STATUS = 134217728;
 
 const PROPAGATE = 268435456;
 
+const LOCAL_PROJECTIONS = 536870912;
+
 const MOVE_SYMBOL = ",move";
 
 fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
@@ -537,8 +539,11 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~536870911) != 0 {
+        if (features & ~1073741823) != 0 {
             raise "unsupported required feature bits " + features.show();
+        }
+        if (features & LOCAL_PROJECTIONS) != 0 && (minor < 30 || (features & 8192) == 0) {
+            raise "local projections require typed version 1.30 and ARM_FEATURE_PROJECTIONS";
         }
         if (features & PROPAGATE) != 0 && (minor < 29 || (features & GUARD_STATUS) == 0) {
             raise "propagation requires typed version 1.29 and ARM_FEATURE_GUARD_STATUS";
@@ -625,6 +630,7 @@ impl Input {
                 raise "handles require typed version 1.8 and ARM_FEATURE_FFI";
             }
             let h = Handles::new();
+            h.local_projections = (features & LOCAL_PROJECTIONS) != 0;
             h.pair_transfers = (features & PAIR_TRANSFERS) != 0;
             self.handles = Some(h);
         }
