@@ -23,6 +23,10 @@ use armature::branches::LocalAllocator;
 use armature::branches::MoveSink;
 use armature::branches::transfer;
 use armature::branches::plan_for;
+use armature::split_homes::improve;
+use armature::branches::Placements;
+use armature::registers::saves_registers;
+use splits::check_split;
 use armature::registers::EFFECT_ONLY;
 use armature::stack::FIRST_SLOT;
 use armature::stack::REMATERIALIZE;
@@ -63,8 +67,12 @@ fn check_edge(Native t, Edge e, Vec<int> regs, Vec<int> cells, Vec<int> args, Ve
             state.cells.push(-1);
         }
     }
-    for id in e.args {
-        read(cells, regs, id)?;
+    // A parameter that its block never reads has no home, and neither does
+    // an argument that nothing else uses.
+    for i in 0..e.args.len() {
+        if homes[i] >= 0 {
+            read(cells, regs, e.args[i])?;
+        }
     }
     for id in homes {
         while state.cells.len() <= id {
@@ -670,6 +678,61 @@ fn check_with(
     return Ok(true);
 }
 
+fn check_plan(Native t, Graph g, Placements p) -> Result<bool, string> {
+    let i = 0;
+    for block in g.blocks {
+        if let Err(message) = check_with(
+            t,
+            block,
+            true,
+            p.regs[i],
+            p.sizes[i],
+            p.saves[i],
+            p.regs,
+            i == 0,
+            p.kept,
+        ) {
+            raise "block " + i.show() + " " + message;
+        }
+        i = i + 1;
+    }
+    return Ok(true);
+}
+
+/// Check the plan with split live ranges too, if the emitter prefers it.
+fn check_splits(Native t, Graph g, Placements p) -> Result<bool, string> {
+    let types = match verify_graph(g) {
+        Ok(rows) => rows,
+        Err(_) => {
+            raise "invalid input graph";
+        },
+    };
+    return match improve(machine(t), g, types, p) {
+        Ok(Some(better)) => {
+            let (next, split, widths) = better;
+            if let Err(message) = check_split(g, split) {
+                raise "splitting " + message;
+            }
+            match verify_graph(split) {
+                Ok(rows) => {
+                    if rows != widths {
+                        raise "split graph has the wrong types";
+                    }
+                },
+                Err(_) => {
+                    raise "splitting produced an invalid graph";
+                },
+            }
+            if let Err(message) = check_plan(t, split, next) {
+                raise "after splitting, " + message;
+            }
+            Ok(true)
+        },
+        Ok(None) => Ok(false),
+        Err(_) => Err("splitting failed"),
+    };
+}
+
 fn check_case(Native t, Graph g) -> Result<bool, string> {
     if verify_graph(g).is_err() {
         raise "invalid input graph";
@@ -682,29 +745,18 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
             let result = function_plan(alloc.target, f);
             if let Ok(p) = result {
                 let (regs, frame, saved, kept) = p;
-                return check_with(t, b, false, regs, frame, saved, [], true, kept);
+                check_with(t, b, false, regs, frame, saved, [], true, kept)?;
+                let live = saves_registers(saved);
+                let plan = new Placements([regs], [saved], [frame], frame, kept, live);
+                check_splits(t, g, plan)?;
+                return Ok(true);
             }
             raise "allocation failed";
         }
     }
     if let Ok(p) = plan_for(alloc, alloc.target, g) {
-        let i = 0;
-        for block in g.blocks {
-            if let Err(message) = check_with(
-                t,
-                block,
-                true,
-                p.regs[i],
-                p.sizes[i],
-                p.saves[i],
-                p.regs,
-                i == 0,
-                p.kept,
-            ) {
-                raise "block " + i.show() + " " + message;
-            }
-            i = i + 1;
-        }
+        check_plan(t, g, p)?;
+        check_splits(t, g, p)?;
         return Ok(true);
     }
     raise "allocation failed";

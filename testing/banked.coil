@@ -1,3 +1,4 @@
+use splits::check_split;
 use armature::addressing::FOLDED;
 use armature::addressing::match_address;
 use armature::branches::MoveSink;
@@ -32,6 +33,8 @@ use armature::ir::two_fields;
 use armature::machine::Machine;
 use armature::overflow::candidate;
 use armature::registers::EFFECT_ONLY;
+use armature::scalar_graph::improve_mixed;
+use armature::scalar_graph::plan_graph;
 use armature::scalar_graph::GraphMarkers;
 use armature::scalar_graph::emit_marked_graph;
 use armature::scalar_graph::legalize_ranges;
@@ -185,6 +188,26 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
     );
     let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;
     return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count))));
+}
+
+/// The plan with split live ranges, if the emitter would prefer it.
+fn plan_splits(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
+    let m = native_machine(t);
+    let target = scalar(t, m);
+    let g = from.graph;
+    let sig = target.abi.classify(g.blocks[0].params, g.result)?;
+    let plan = plan_graph(m, target, g, from.types, sig, false, true)?;
+    if let Some(better) = improve_mixed(m, target, g, from.types, sig, plan, true)? {
+        let (next, split, types) = better;
+        if verify_graph(split)? != types {
+            raise Error::Unsupported("split graph has the wrong types");
+        }
+        if let Err(message) = check_split(g, split) {
+            raise Error::Unsupported(message);
+        }
+        return Ok(Some(new Mixed(split, types, next.blocks, next.kept)));
+    }
+    return Ok(None);
 }
 
 /// The plan of a function without branches, which skips the graph emitter.
@@ -1033,6 +1056,20 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
     let (lowered, plan) = planned;
     if let Some(all) = plan {
         check_mixed(t, all)?;
+        match plan_splits(t, all) {
+            Ok(Some(better)) => {
+                if let Err(message) = check_mixed(t, better) {
+                    raise "after splitting, " + message;
+                }
+            },
+            Ok(None) => {},
+            Err(e) => {
+                raise "splitting failed: " + (match e {
+                    Error::Unsupported(text) => text,
+                    default => e.show(),
+                });
+            },
+        }
         return match plan_function(t, all) {
             Ok(Some(f)) => check_mixed(t, f),
             Ok(None) => Ok(true),
