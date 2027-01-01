@@ -24,7 +24,7 @@ use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
 // record format has its own independent revision.
-const CODEGEN_VERSION = 21;
+const CODEGEN_VERSION = 22;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.

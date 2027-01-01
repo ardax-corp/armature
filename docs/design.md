@@ -1920,10 +1920,10 @@ takes about five times as long to compile as with the first plan alone.
 
 The first plan is kept in these cases.
 
-- Code compiled with value markers, a slot layout or hooks that capture
-  values, because those name the values of the original graph. Compiling
-  the same function with a [value trace](modules.md) can therefore give
-  different code.
+- Code compiled with value ranges or with hooks that capture values,
+  because those name the values of the original graph. Compiling the same
+  function with a [value trace](modules.md) can therefore give different
+  code. A line table alone does not change the code.
 - Single-block functions that return an aggregate in floating registers.
 - I128 halves and vectors kept as a pair of registers never move on their
   own, although other values can make room for them.
