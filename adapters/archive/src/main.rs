@@ -347,9 +347,17 @@ fn main() -> ExitCode {
     }
 }
 
-// Keep adapters/coil/product.coil in sync with the linked runtime.
+// Keep the Coil product reader and region allocator in sync with the runtime.
 const _: () = {
-    let p = common::rt_layout::PRODUCT_SLOTS;
+    use common::memory_layout as layout;
+    use common::rt_layout::{COUNT_IMMORTAL, ENUM_INLINE_ARITY, PRODUCT_SLOTS, layout_value};
+    let p = PRODUCT_SLOTS;
+    assert!(COUNT_IMMORTAL == u32::MAX && ENUM_INLINE_ARITY == 4);
+    assert!(layout_value(layout::HEADER_COUNT) == 4);
+    assert!(layout_value(layout::ENUM_SIZE) == 72);
+    assert!(layout_value(layout::STORE_KINDS_AT) == 20);
+    assert!(layout_value(layout::STORE_SPILL_CAP_AT) == 40);
+    assert!(layout_value(layout::STORE_SPILL_KINDS_AT) == 48);
     assert!(common::native_alloc::ALLOC_LANES == 8);
     assert!(common::native_alloc::ALLOC_ENUM == 2);
     assert!(common::PACKED_KIND_WORDS == 16);

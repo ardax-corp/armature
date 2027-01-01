@@ -1,3 +1,4 @@
+use coil::arena::region_enum_allocator;
 use armature::compiled::Body;
 use armature::graph::Graph;
 use armature::ir::Error;
@@ -98,6 +99,19 @@ impl Progress {
 
 fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 3 && argv[2] == "--region-runtime" {
+        let spec = TargetSpec::parse(argv[1])?;
+        let writer = spec.open_object(true)?;
+        let module = writer.code;
+        let allocator = prepare(region_enum_allocator(), true)?;
+        if module.graph("arm_region_enum", allocator).is_err() {
+            raise "target cannot emit region allocator";
+        }
+        if write_all(stdout(), finish_object(module)?).is_err() {
+            raise "write failed";
+        }
+        return Ok(());
+    }
     if argv.len() == 3 && argv[2] == "--atomic-runtime" {
         let object = atomic_object(argv[1], "armature_cas64", "armature_fetch_add64")?;
         if write_all(stdout(), object).is_err() {

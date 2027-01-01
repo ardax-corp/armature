@@ -36,6 +36,10 @@ if [[ $(uname -sm) != "Linux x86_64" ]]; then
 fi
 work=$(mktemp -d target/expression-runtime-XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
+if [[ $constructor == 'bottom_up$region$words' ]]; then
+    "${ARMATURE_EMIT:-target/armature-emit}" x86_64 --region-runtime >"$work/arena.o"
+    helpers+=("$work/arena.o")
+fi
 source_file=${COIL_LANG:-../coil-lang}/examples/perf/$example.coil
 "${COIL:-coil}" package --release --emit obj --auto-par off --fold-calls off \
     --root "${COIL_STDLIB:-../coil-stdlib/src}" "$source_file" -o "$work/program.o"

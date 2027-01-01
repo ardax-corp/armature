@@ -21,7 +21,7 @@ host=$(uname -m)
 check_constructor() {
     local source=$1 selection=$2
     shift 2
-    local names arch mode flags base
+    local names arch mode flags base helpers
     local work="$root/$selection"
     local fixture=tests/binary_trees.c
     if [[ $selection == "$region" ]]; then fixture=tests/region_trees.c; fi
@@ -31,6 +31,17 @@ check_constructor() {
     names=$("$selector" --line-map "$work/lines" "$work/example.ccoil" --select "$selection" "$work/example.cnmir")
     [[ $names == "$selection" ]]
     for arch in x86_64 aarch64 riscv64; do
+        helpers=()
+        if [[ $selection == "$region" ]]; then
+            "$emitter" "$arch" --region-runtime >"$work/$arch-arena.o"
+            helpers+=("$work/$arch-arena.o")
+            if [[ $arch == "$host" ]]; then
+                cc -O2 -Wall -Wextra -Werror tests/region_allocator.c "${helpers[@]}" -o "$work/$arch-allocator"
+                "$work/$arch-allocator"
+            elif [[ $cross == --cross ]]; then
+                scripts/run-linux-fixture.sh "$arch" "$work/$arch-allocator" tests/region_allocator.c "${helpers[@]}"
+            fi
+        fi
         for mode in normal optimized; do
             flags=()
             if [[ $mode == optimized ]]; then flags+=(--optimize --unwind-tables --line-map "$work/lines"); fi
@@ -52,10 +63,10 @@ check_constructor() {
                 cmp "$work/x86_64-normal.sites" "$base.sites"
             fi
             if [[ $arch == "$host" ]]; then
-                cc -O2 -Wall -Wextra -Werror "$@" "$fixture" "$base.o" -o "$base"
+                cc -O2 -Wall -Wextra -Werror "$@" "$fixture" "$base.o" "${helpers[@]}" -o "$base"
                 "$base"
             elif [[ $cross == --cross ]]; then
-                scripts/run-linux-fixture.sh "$arch" "$base" "$@" "$fixture" "$base.o"
+                scripts/run-linux-fixture.sh "$arch" "$base" "$@" "$fixture" "$base.o" "${helpers[@]}"
             else
                 continue
             fi

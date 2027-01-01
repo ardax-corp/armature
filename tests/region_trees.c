@@ -1,6 +1,7 @@
 // The caller owns the entire region. Reference-count hooks observe
 // transfers but must never recycle individual slots within an epoch.
-typedef unsigned long word;
+#include "../adapters/region.h"
+typedef uintptr_t word;
 struct tree { word left, right, tag; };
 extern word *boxed(word *, long) __asm__("bottom_up$region");
 extern struct tree split(word *, long) __asm__("bottom_up$region$words");
@@ -9,7 +10,8 @@ extern long check_words(word *, word, word, word) __asm__("item_check$words");
 
 enum { depth = 5, capacity = (2 << depth) - 1, split_left = 15, split_sub = 17 };
 static const word immortal_enum = (0xffffffffUL << 32) | 3;
-static word arena[capacity][7], pending[depth + 1], context;
+static struct arm_region region;
+static word arena[capacity][9], pending[depth + 1], context;
 static word used, live, fail_at, reports, queues, site, next_rc;
 static word path[depth + 1], frames;
 
@@ -20,17 +22,19 @@ word *coil_native_region_alloc(word *ctx, word kind, word *args, word n, word ex
         if (n != 2 || extra != ((10UL << 32) | 1) || !args || live < 2 ||
             args[0] != pending[live - 2] || args[1] != pending[live - 1]) __builtin_trap();
     } else if (args || extra) __builtin_trap();
-    if (used + 1 == fail_at) {
+    word before = region.next;
+    word *p = arm_region_enum(&region, kind, args, n, extra);
+    if (!p) {
+        if (used + 1 != fail_at || before != region.end || region.next != before)
+            __builtin_trap();
         context = 2;
         return 0;
     }
-    word *p = arena[used++];
-    p[0] = immortal_enum;
-    p[1] = (unsigned)extra;
-    p[2] = n << 8;
+    if (used + 1 == fail_at || p != arena[used] || region.next != before + sizeof arena[0] ||
+        p[0] != immortal_enum || p[1] != (unsigned)extra) __builtin_trap();
+    ++used;
     if (n) {
-        p[3] = args[0];
-        p[4] = args[1];
+        if (p[3] != args[0] || p[4] != args[1]) __builtin_trap();
         live -= n;
         next_rc = 1;
     }
@@ -95,6 +99,10 @@ static int check(word unpacked, long h, word failure) {
         arena[i][0] = 0;
     }
     used = live = reports = queues = context = frames = next_rc = 0;
+    // Expose exactly the slots before the failing allocation. The
+    // generated allocator must report exhaustion without moving next.
+    region.next = (word)arena;
+    region.end = region.next + (failure ? (failure - 1) * sizeof arena[0] : sizeof arena);
     fail_at = failure;
     if (failure) failure_path(h, failure, unpacked);
     if (h < 0) path[frames++] = unpacked ? split_sub : 4;

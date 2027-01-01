@@ -1,0 +1,40 @@
+#ifndef ARMATURE_REGION_H
+#define ARMATURE_REGION_H
+
+#include <stdint.h>
+
+#if UINTPTR_MAX != UINT64_MAX
+#error "The Coil region ABI requires 64-bit pointers"
+#endif
+
+/* Cursor over a caller-owned buffer. Each live region needs its own
+ * cursor and storage. Reset only after all users and cleanups finish. */
+struct arm_region {
+    uintptr_t next, end;
+};
+
+/* A rejected buffer produces a disabled region. */
+static inline struct arm_region arm_region_init(void *storage, uintptr_t bytes) {
+    uintptr_t p = (uintptr_t)storage;
+    struct arm_region region = {0, 0};
+    if (p && !(p & 7) && bytes <= UINTPTR_MAX - p) {
+        region.next = p;
+        region.end = p + bytes;
+    }
+    return region;
+}
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Emitted by armature-emit ARCH --region-runtime. Copy up to 16 fields
+ * into a format 35 enum (kind 2). All referenced objects must live at
+ * least as long as this region. A null result leaves the cursor intact. */
+uintptr_t *arm_region_enum(struct arm_region *region, uintptr_t kind,
+                           const uintptr_t *words, uintptr_t count, uintptr_t extra);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

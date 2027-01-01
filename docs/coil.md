@@ -3633,7 +3633,7 @@ the boxed function whenever you select its split entry. The two forms
 use the same C signatures as their ordinary counterparts.
 
 The first example runs a fixed-capacity arena through every allocation
-failure up to depth five. Change both occurrences of `x86_64` to
+failure up to depth five. Change all occurrences of `x86_64` to
 `aarch64` or `riscv64` to run under QEMU.
 
 ```bash
@@ -3643,20 +3643,57 @@ scripts/archive-object.sh target/region_tree.ccoil \
     'bottom_up$region,item_check,item_check$words,bottom_up$region$words' \
     x86_64 target/region_tree.o --coil-unwind report_panic --defer queue_cleanup \
     --optimize --debug-lines --unwind-tables
+target/armature-emit x86_64 --region-runtime >target/region_allocator.o
 scripts/run-linux-fixture.sh x86_64 target/check-region-tree \
-    tests/region_trees.c target/region_tree.o
+    tests/region_trees.c target/region_tree.o target/region_allocator.o
 ```
 
-Supply a host function named `coil_native_region_alloc`. This is an
-Armature adapter hook. The stock Coil runtime does not export it.
-It receives the same arguments as `coil_native_alloc` for enums.
+The object emitted with `--region-runtime` provides `arm_region_enum`
+from [the host header](../adapters/region.h). It needs no external
+symbols. For an in-process compiler, import
+`coil::arena::region_enum_allocator` and add the returned graph to your
+module under that name.
+
+Implement the `coil_native_region_alloc` hook to select the current
+region and translate allocation failure into a runtime panic. This
+example uses a private host context with the panic word at offset zero.
+When embedding Coil, use a side table or a thread-local binding to find
+the region for Coil’s own context. Keep the underlying storage alive.
 
 ```c
-#include <stdint.h>
+#include "region.h"  // compile with -Iadapters
+
+struct host {
+    uintptr_t panic;
+    struct arm_region region;
+};
+
 void *coil_native_region_alloc(void *context, uintptr_t kind,
                                const uintptr_t *words, uintptr_t count,
-                               uintptr_t extra);
+                               uintptr_t extra) {
+    struct host *host = context;
+    uintptr_t *object = arm_region_enum(&host->region, kind, words, count, extra);
+    if (!object) host->panic = 2;
+    return object;
+}
 ```
+
+Initialize the host before use, for example with
+`uintptr_t storage[512];` and
+`struct host h = {0, arm_region_init(storage, sizeof storage)};`.
+Use separate buffers and cursors for concurrent builds. Reinitialize
+the cursor to reuse the buffer after all handles have expired.
+
+The allocator uses 72 bytes for zero to four fields and
+`72 + 8 * count` bytes for five to sixteen fields. The latter payload
+immediately follows its header, so the buffer must stay at a fixed
+address. The allocator checks alignment, count and remaining capacity
+before writing. On rejection it returns null and leaves the cursor
+unchanged. The host can retry with a fresh chunk while retaining earlier
+chunks. The input field array must be readable, aligned and disjoint
+from the destination. Supply trusted tracing metadata and keep referenced
+objects alive for the entire region. The allocator does no reference
+counting or destructor registration.
 
 * `kind` is 2. The low 32 bits of `extra` hold the tag and the upper
   32 bits hold two tracing bits per field. A unit variant has zero
