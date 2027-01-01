@@ -49,3 +49,25 @@ for target in x86_64 aarch64 riscv64 riscv64+v; do
     fi
     echo "$target fixed C vector and scalar calls passed"
 done
+# Ordinary signatures: vectors beside scalars and records, through direct and
+# indirect calls, callbacks, entry loops and a stack walk.
+"${COIL:-coil}" package --fold-calls off --root src \
+    --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/vector_signature.coil -o "$work/signatures"
+"$work/signatures" c >"$work/vector_signature.h"
+for target in x86_64 aarch64 riscv64 riscv64+v; do
+    arch=${target%+v}
+    if [[ $target != x86_64 && ${1:-} != --cross ]]; then continue; fi
+    "$work/signatures" "$target" >"$work/signatures.o"
+    flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
+    run=()
+    case "$target" in
+        x86_64) cc=cc ;;
+        aarch64) cc=aarch64-linux-gnu-gcc run=(qemu-aarch64) ;;
+        riscv64*)
+            cc=riscv64-linux-gnu-gcc run=(qemu-riscv64 -cpu max)
+            flags+=(-march=rv64gc -mabi=lp64d) ;;
+    esac
+    if [[ $target != x86_64 ]]; then flags+=(-static); fi
+    "$cc" "${flags[@]}" "-I$work" tests/vector_signature.c "$work/signatures.o" -o "$work/signature-run"
+    echo "$target $("${run[@]}" "$work/signature-run")"
+done
