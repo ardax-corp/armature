@@ -4985,8 +4985,8 @@ external bindings. It compares each name, entry label and full MIR
 signature, including the distinction between integers and references.
 It checks the provider graphs again when building the caller, without
 emitting their code or adding their sites to the caller's panic table.
-Keep functions that transfer ownership of both result words in the same
-group as their producers.
+For builders and comparisons, the importer also checks whether
+[both words can be transferred](#transfer-both-option-words-across-objects).
 
 For in-process use, call `coil::section::import_option_group` with
 the arguments of `import_runtime_group` and a final
@@ -5269,7 +5269,8 @@ expressions remain unsupported.
 
 ### Append numeric options from a call
 
-Compile the builder with the function that returns each option.
+Compile the builder with the function that returns each option or
+[import the producer separately](#transfer-both-option-words-across-objects).
 
 ```bash
 scripts/archive-object.sh target/lanes.ccoil --closure select_choices x86_64 target/selected.o \
@@ -5311,7 +5312,8 @@ Every return path must satisfy one of these conditions.
 - Return a literal pair for None, Some(0) or Some(1). Neither zero nor
   one identifies a runtime object. An arbitrary integer can alias one.
 - Return both words of the final direct call unchanged, in order.
-  Its definition must be in the same group and meet these conditions.
+  Its definition must meet these conditions. Keep the forwarding
+  function local when importing the original producer.
 
 The builder MIR must immediately push those same words with masks
 `0/2/0` (only tag one has a scalar payload), then release them in order.
@@ -5328,6 +5330,47 @@ The first is the current vector handle, or zero before acquisition.
 | --- | --- | --- |
 | Retained read or inert literals only | Release both words in order | Payload and tag on append failure, zeros on lookup failure |
 | Raw scalar, optionally with inert literals | Omit both releases | Always zero |
+
+#### Transfer both option words across objects
+
+Use `--import-option` for an `Option<int>` producer whose payload and
+tag are consumed together. With the [lane archive](#read-a-two-word-vector-element),
+compile the providers once and reuse them for appends and comparisons.
+
+```bash
+scripts/archive-object.sh target/lanes.ccoil choice,choice_or_none,positive_value,adjusted \
+    x86_64 target/option-providers.o --coil-unwind report_panic --defer queue_cleanup
+scripts/archive-object.sh target/lanes.ccoil --closure select_choices,gather_choices,collect_options,collect_adjusted,matches_choice \
+    x86_64 target/option-users.o --coil-unwind report_panic --defer queue_cleanup \
+    --import-option choice --import-option choice_or_none \
+    --import-option positive_value --import-option adjusted
+```
+
+Link both objects to the same runtime. Use the same archive revision
+and target for both builds. The caller's closure includes the forwarders
+`forward_choice` and `forward_positive`. Import the functions that
+produce the original words and keep forwarding calls with the consumer.
+The importer checks each provider body using the
+[option declaration and body section](#import-a-numeric-option-with-a-checked-tag).
+The same Coil API works for tag releases and two-word transfers.
+
+- `choice` and `choice_or_none` can return explicitly retained words
+  from a vector. The consumer releases those words or queues them for
+  cleanup when an append fails.
+- `positive_value` and `adjusted` return raw integers. The consumer
+  keeps these bits out of reference counting and panic cleanup even
+  when a payload equals a live object address.
+
+A provider must meet the return rules above and have a single ownership
+convention across all paths. Literal None, Some(0) and Some(1) work
+with either convention. A tag that is safe to release alone does not
+prove that the payload can be transferred. Keep producers that mix raw
+and retained words [in the same object](#mix-raw-and-retained-option-results)
+as their consumers. The public pair result has no ownership flag.
+
+Run `scripts/check-option-transfers.sh --cross` to exercise the split
+objects with the [lane host](../tests/lanes.c), including failed reads,
+checked arithmetic overflow, append failures and equality comparisons.
 
 ### Mix raw and retained option results
 
@@ -5413,7 +5456,8 @@ The last column counts both wrappers together in either build.
 ### Compare a numeric option returned by a call
 
 Use the [lane fixture](../adapters/fixtures/lanes.coil) with the matching
-runtime and include the producer definitions in the same object.
+runtime. Include the producer definitions in the same object or
+[import them separately](#transfer-both-option-words-across-objects).
 
 ```bash
 scripts/archive-object.sh target/lanes.ccoil --closure matches_choice,update_matches \

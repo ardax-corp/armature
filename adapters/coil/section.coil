@@ -3433,8 +3433,25 @@ impl Reader {
         }
     }
 
-    pub fn accept_tag_provider(string name) {
+    // A checked tag alone does not establish ownership of the payload.
+    // Only export a complete, uniform result from a leaf. A mixed producer
+    // needs a private mask argument that the public pair ABI cannot carry.
+    pub fn option_mode(string name) -> int {
+        if let Some(edges) = self.pair_producers.get(name) {
+            let mode = self.pair_modes.get_or(name, -1);
+            if edges.len() == 0 && mode != (PAIR_RAW | PAIR_KEPT) {
+                return mode;
+            }
+        }
+        return -1;
+    }
+
+    pub fn accept_tag_provider(string name, int mode) {
         let _ = self.tag_producers.insert(name);
+        if mode >= 0 {
+            // resolve_pairs treats an entry with no dependencies as a leaf.
+            let _ = self.pair_modes.insert(name, mode);
+        }
     }
 
     // Compare after reading all calls so unused declarations are errors.
@@ -9076,9 +9093,17 @@ class OptionBodies {
     pub entries: Vec<BorrowedEntry>,
 }
 
+// Shared only for the nested decode. Each mode corresponds to the
+// declaration at the same index and is consumed after all checks pass.
+shared class ProviderChecks {
+    pub expected: Vec<Binding>,
+    pub types: Vec<Vec<byte>>,
+    pub modes: Vec<int>,
+}
+
 enum TagChecks {
     Local,
-    Providers(Vec<Binding>, Vec<Vec<byte>>),
+    Providers(ProviderChecks),
     Imports(Vec<byte>, int),
 }
 
@@ -9646,18 +9671,20 @@ fn decode_group(
             let _ = symbols.insert(entry.key, origin.target);
         }
     }
-    if let TagChecks::Providers(expected, types) = tags {
+    if let TagChecks::Providers(checks) = tags {
         for i in 0..names.len() {
-            reader.check_tag_provider(expected[i], symbols)?;
-            reader.verify_runtime_import(expected[i].label, types[i])?;
+            reader.check_tag_provider(checks.expected[i], symbols)?;
+            reader.verify_runtime_import(checks.expected[i].label, checks.types[i])?;
+            checks.modes.push(reader.option_mode(names[i]));
         }
     } else if let TagChecks::Imports(bodies, count) = tags {
         let providers: Vec<string> = Vec::with_capacity(count);
+        let evidence = new ProviderChecks(options.bindings, shapes, Vec::with_capacity(count));
         for i in 0..count {
             providers.push(options.bindings[i].symbol);
         }
         // Decode the original definitions with no imports and an independent
-        // trace. Only their checked tag property crosses into this group.
+        // trace. Import only the facts proven for every return path.
         let _ = decode_group(
             bodies,
             providers,
@@ -9673,10 +9700,10 @@ fn decode_group(
             DoubleResults::Unspecified,
             PairEntries::new(""),
             Vec::new(),
-            TagChecks::Providers(options.bindings, shapes),
+            TagChecks::Providers(evidence),
         )?;
-        for name in providers {
-            reader.accept_tag_provider(name);
+        for i in 0..count {
+            reader.accept_tag_provider(providers[i], evidence.modes[i]);
         }
     }
     reader.verify_tags(symbols, plan)?;
