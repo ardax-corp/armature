@@ -10,6 +10,7 @@ use armature::ir::Error;
 use armature::ir::Binary;
 use armature::ir::Width;
 use armature::inlining::inline_calls;
+use armature::inlining::inline_recorded;
 use armature::x64::SystemV;
 use armature::rv64::Lp64d;
 use armature::a64::Aapcs;
@@ -108,7 +109,8 @@ test("inlined blocks carry only values that are used later") {
     b.exit = Exit::Jump(new Edge(1, [sum, second]));
     let last = Block::new([w, w]);
     last.exit = Exit::Return(0);
-    let g = inline_calls(new Graph([b, last], w), "inner", body)?;
+    let caller = new Graph([b, last], w);
+    let g = inline_calls(caller, "inner", body)?;
     assert!(g.blocks.len() == 10 && g.blocks[0].params == b.params);
     let params: Vec<int> = Vec::new();
     for block in g.blocks {
@@ -119,5 +121,9 @@ test("inlined blocks carry only values that are used later") {
     }
     let expected: Vec<int> = [4, 3, 1, 1, 1, 3, 1, 1, 1, 1];
     assert!(params == expected);
+    // A client that adds uses later keeps the block parameters it passed.
+    let kept = inline_recorded(caller, "inner", body, None)?;
+    assert!(kept.blocks[9].params == last.params);
+    assert!(generate_graph(new SystemV(), kept).is_ok());
     assert!(generate_graph(new SystemV(), g).is_ok());
 }

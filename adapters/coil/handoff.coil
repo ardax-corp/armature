@@ -11,7 +11,7 @@ use armature::switches::lower_many;
 use armature::small_moves::expand_small_moves;
 use armature::copy::Access;
 use armature::copy::move_bytes;
-use armature::inlining::inline_calls;
+use coil::expand::inline_calls;
 use coil::handles::Handles;
 use coil::handles::BORROW;
 use coil::handles::OWNER;

@@ -12,7 +12,7 @@ use armature::ssa::Builder;
 use armature::ssa::localize;
 use armature::ssa::rewrite_exit;
 use armature::passes::remap_node;
-use armature::inlining::inline_calls;
+use coil::expand::inline_calls;
 use collections::set::HashSet;
 use collections::map::HashMap;
 use coil::sites::CallOrigins;
