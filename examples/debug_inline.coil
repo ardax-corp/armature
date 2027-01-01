@@ -1,13 +1,15 @@
 // Three logical source functions share one emitted scalar leaf.
 //   calculate_total(input): base = input + 1
-//       return scaled_sum(base) + extra
-//   scaled_sum(base): scaled = base * 3
-//       return plus_seven(scaled) + adjustment
-//   plus_seven(scaled): part = scaled + 4
-//       return part + 3
+//       return scaled_sum(base, 3) + extra
+//   scaled_sum(base, factor): scaled = base * factor
+//       return plus_seven(scaled, 4, 3) + adjustment
+//   plus_seven(scaled, delta, tail): part = scaled + delta
+//       return part + tail
 use armature::builtins::linux_elf;
+use armature::dwarf::DebugInfo;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Location;
+use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
 use armature::dwarf::Variable;
@@ -84,6 +86,21 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     for i in 1..locals.len() {
         scopes.push(locals[i]);
     }
+    let debug = DebugInfo::new(rows);
+    debug.scopes = scopes;
+    debug.sites = sites;
+    // Parameter groups refer to site indices. Only the constant arguments
+    // stay available over the whole call. The watches cover shorter ranges.
+    debug.inline_parameters = [
+        new Parameters(0, [new Variable("factor", Scalar::I64, Location::Constant(3))]),
+        new Parameters(
+            1,
+            [
+                new Variable("delta", Scalar::I64, Location::Constant(4)),
+                new Variable("tail", Scalar::I64, Location::Constant(3)),
+            ],
+        ),
+    ];
     if arch == "x86_64-macos" || arch == "aarch64-macos" {
         let m = if arch == "x86_64-macos" {
             Mach::x86_64()
@@ -93,7 +110,7 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         if m.define_artifact("_calculate_total", inspected.artifact).is_err() {
             raise "cannot define Mach-O inline example";
         }
-        return m.finish_debug_inline(rows, scopes, sites);
+        return m.finish_debug_info(debug);
     }
     let m = match Elf::with_target(linux_elf(arch)?) {
         Ok(module) => module,
@@ -104,7 +121,7 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     if m.define_artifact("calculate_total", inspected.artifact).is_err() {
         raise "cannot define ELF inline example";
     }
-    return m.finish_debug_inline(rows, scopes, sites);
+    return m.finish_debug_info(debug);
 }
 
 fn main() {

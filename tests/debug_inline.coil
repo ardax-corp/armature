@@ -337,3 +337,78 @@ test("source names are sparse, ordered and independent of linkage names") {
     }
     assert!(elf.finish_debug(rows)? == plain);
 }
+
+test("recursive inline frames bind each concrete argument to the right caller range") {
+    let debug = DebugInfo::new([new Line(0, 0, "x", 1, 0)]);
+    debug.sites = [site(0, 0, 16), site(0, 4, 12)];
+    let outer = new Variable("n", Scalar::I32, Location::Constant(11));
+    let inner = new Variable("n", Scalar::I32, Location::Constant(10));
+    let x = new Variable("x", Scalar::I32, Location::Register(5));
+    debug.inline_parameters = [new Parameters(0, [outer, x]), new Parameters(1, [inner, x])];
+    let image = encode_jit_info(4096, 4, ["f"], [32], [16], debug)?;
+    let info = image.info;
+    // Each frame has a 24-byte call site, 13-byte constant and 8-byte register argument.
+    // Close both calls (including the leaf), physical function and unit.
+    let end = info.len() - 4;
+    assert!(read(info, end, 4) == 0);
+    let p = end - 90;
+    for (start, length, value) in [(0, 16, 11), (4, 8, 10)] {
+        assert!(info[p] == 9);
+        assert!(read(info, p + 5, 8) == 4096 + 32 + start);
+        assert!(read(info, p + 13, 8) == length);
+        assert!(info[p + 24] == 28 && read(info, p + 29, 8) == value);
+        let callee = read(info, p + 1, 4);
+        let arg = read(info, p + 25, 4);
+        assert!(info[callee] == 25 && arg == callee + 7);
+        assert!(read(info, arg, 3) == 0x006e1a);
+        let kind = read(info, arg + 3, 4);
+        assert!(read(info, kind, 7) == 0x04050032336905);
+        assert!(info[p + 37] == 27 && read(info, p + 38, 4) == arg + 7);
+        assert!(read(info, arg + 7, 3) == 0x00781a && read(info, arg + 10, 4) == kind);
+        assert!(read(info, p + 42, 3) == 0x059002); // DW_OP_regx 5
+        p += 45;
+    }
+}
+
+test("inline argument groups are sparse and ordered by site across physical functions") {
+    let elf = Elf::new(Target::Aapcs64);
+    let code: Vec<byte> = [0xc0, 0x03, 0x5f, 0xd6];
+    let _ = elf.define("first", code)?;
+    let _ = elf.define("last", code)?;
+    let debug = DebugInfo::new([new Line(0, 0, "x", 1, 0), new Line(1, 0, "x", 2, 0)]);
+    debug.sites = [site(0, 0, 4), site(0, 0, 4), site(1, 0, 4)];
+    let x = new Variable("x", Scalar::I64, Location::Register(0));
+    let first = new Parameters(0, [x]);
+    let last = new Parameters(2, [x]);
+    debug.parameters = [first];
+    debug.scopes = [scope(0, 4)];
+    debug.inline_parameters = [last];
+    assert!(elf.finish_debug_info(debug).is_ok());
+    debug.inline_parameters = [first, last];
+    let annotated = elf.finish_debug_info(debug)?;
+    let invalid: Vec<Vec<Parameters>> = [
+        [new Parameters(-1, [x])],
+        [new Parameters(3, [x])],
+        [new Parameters(1, Vec::new())],
+        [new Parameters(1, [x, x])],
+        [first, first],
+        [last, first],
+    ];
+    for bad in invalid {
+        debug.inline_parameters = bad;
+        assert!(elf.finish_debug_info(debug).is_err());
+    }
+    for bad in [
+        new Variable("", Scalar::I64, Location::Register(0)),
+        new Variable("x", Scalar::I64, Location::Register(-1)),
+        new Variable("x", Scalar::Bool, Location::Constant(2)),
+        new Variable("x", Scalar::Type(0), Location::Register(0)),
+    ] {
+        debug.inline_parameters = [new Parameters(2, [bad])];
+        assert!(elf.finish_debug_info(debug).is_err());
+    }
+    debug.inline_parameters = [first, last];
+    assert!(elf.finish_debug_info(debug)? == annotated);
+    debug.sites = [];
+    assert!(elf.finish_debug_info(debug).is_err());
+}

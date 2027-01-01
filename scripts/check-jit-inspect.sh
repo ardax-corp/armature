@@ -38,6 +38,9 @@ printf 'dump binary memory %s $start $stop\n' "$work/image.elf" >>"$work/check.g
 cat >>"$work/check.gdb" <<'GDB'
 maintenance info sections -all-objects .eh_frame
 frame 1
+echo BEGIN inline arguments\n
+info args
+echo END inline arguments\n
 info locals
 if input_value != 42
     quit 1
@@ -89,9 +92,10 @@ grep -Fx 'snapshot = 1042' "$work/log"
 grep -Fq 'Armature JIT example' "$work/log"
 grep -Fq 'Compilation directory is .' "$work/log"
 grep -Eq '^Source language is c[.]?$' "$work/log"
+sed -n '/^BEGIN inline arguments$/,/^END inline arguments$/p' "$work/log" | grep -Fx 'forwarded_factor = 42'
 sed -n '/^BEGIN arguments$/,/^END arguments$/p' "$work/log" | grep -Fx 'factor = 42'
 # The helper's local belongs only to the innermost inline frame.
-if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -Eq '^(input_value|factor) ='; then
+if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -Eq '^(input_value|factor|forwarded_factor) ='; then
     echo 'inline variable or formal argument listed as a physical local' >&2
     exit 1
 fi

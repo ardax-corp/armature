@@ -177,6 +177,11 @@ fn main() {
     info.parameters = parameters;
     info.scopes = scopes;
     info.sites = b.sites(second);
+    // forward_probe receives the same specialized input at each expansion.
+    for i in 0..info.sites.len() {
+        let input = new Variable("forwarded_factor", Scalar::I64, Location::Constant(42));
+        info.inline_parameters.push(new Parameters(i, [input]));
+    }
     info.subprograms.push(new Subprogram(second, "apply_factor", false));
     let image = load_debug_info(plan, imports, ["inspect_outer"], ["inspect_factor"], info)?;
     let result = image

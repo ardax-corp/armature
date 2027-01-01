@@ -300,6 +300,9 @@ To combine named data and source metadata, call
 Construct `info` with `armature::dwarf::DebugInfo::new(rows)`. Set
 `info.metadata = Some(unit)` for an explicit compilation unit and fill
 `info.parameters`, `info.scopes` and `info.sites` as needed.
+For [inline arguments](modules.md#show-arguments-in-inline-frames),
+set `info.inline_parameters` using indices into `info.sites`. The
+indices stay fixed when the loader binds the code to a new address.
 Use `info.types` for [pointers, records](modules.md#inspect-pointers-and-records)
 and [tagged variants](modules.md#inspect-tagged-variants). Type indices
 are local to this descriptor and stay the same when the image moves.
@@ -399,7 +402,8 @@ the value of the read-only byte `inspect_factor` in GDB.
    Link the Linux JIT,
    frame registration and debugger runtimes as shown in the script.
 4. Break inside the probe. Use `bt`, then `frame 1` and `info locals` to
-   inspect `input_value` in the inlined `forward_probe`. Move up through
+   inspect `input_value` in the inlined `forward_probe`. Run `info args`
+   to see `forwarded_factor = 42` in that frame. Move up through
    `inspect_inner`, where `info args` shows `factor = 42`, to
    `inspect_outer`. Run `info locals` there to see `snapshot = 1042`
    alongside the live integer and floating-point values. Only physical

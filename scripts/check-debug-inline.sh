@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Verify nested inline frames and lexical scopes in a single physical leaf.
+# Verify nested inline frames, arguments and lexical scopes in a single physical leaf.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -52,6 +52,8 @@ for file in sorted(work.glob("*.meta")):
     text = file.read_text()
     assert text.count("DW_TAG_inlined_subroutine") == 2, text
     assert text.count("DW_TAG_variable") == 8, text
+    # Three abstract declarations and three concrete argument locations.
+    assert text.count("DW_TAG_formal_parameter") == 6, text
     assert "scaled_sum" in text and "plus_seven" in text, text
     rows = [(int(pc, 16), int(line)) for pc, line in
             re.findall(r"^(0x\w+)\s+(\d+)\s+8\s+.*is_stmt(?! end_sequence)", text, re.M)]
@@ -93,10 +95,16 @@ set language c
 tbreak debug_inline.coil:7
 run
 bt 4
+echo BEGIN inner args\n
+info args
+echo END args\n
 echo BEGIN inner\n
 info locals
 echo END locals\n
 up
+echo BEGIN middle args\n
+info args
+echo END args\n
 echo BEGIN middle\n
 info locals
 echo END locals\n
@@ -123,5 +131,8 @@ assert re.search(r"^#3\s+.*\bmain\b", log, re.M), log
 for frame, expected in [("inner", "part = 31"), ("middle", "adjustment = 5"), ("outer", "extra = 3")]:
     match = re.search(rf"BEGIN {frame}\n(.*?)END locals\n", log, re.S)
     assert match and match[1].strip() == expected, log
-print("GDB recovered both inline frames, their call sites and frame-specific locals")
+for frame, expected in [("inner", ["delta = 4", "tail = 3"]), ("middle", ["factor = 3"])]:
+    match = re.search(rf"BEGIN {frame} args\n(.*?)END args\n", log, re.S)
+    assert match and match[1].strip().splitlines() == expected, log
+print("GDB recovered both inline frames, their call sites, arguments and locals")
 PYTHON

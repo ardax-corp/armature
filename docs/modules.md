@@ -717,13 +717,39 @@ Keep lexical locals in `scopes`.
 Use a register, register-relative address, integer constant or boolean
 constant valid throughout the function. Check the prologue, calls and epilogue
 before using an incoming argument register. Omit arguments that move or
-become unavailable, and arguments belonging to inlined calls.
+become unavailable during the function.
 
 The [specialized function example](../examples/debug_parameters.coil)
 preserves `input` in its incoming register and folds `bias` to zero.
 Run `scripts/check-debug-parameters.sh --cross` to verify all five
 object targets with LLVM. On x86-64 Linux, GDB shows both arguments
 under `info args` and only `scale` under `info locals`.
+
+### Show arguments in inline frames
+
+Use `DebugInfo::new(rows)` and populate `info.sites` in final
+[inline call order](#inspect-inline-calls). In `info.inline_parameters`,
+the ID is the **zero-based position in that list** across the entire
+unit. Keep physical function arguments in `info.parameters`.
+
+```coil
+let info = DebugInfo::new(rows);
+info.sites = sites;
+info.scopes = scopes;
+let factor = new Variable("factor", Scalar::I64, Location::Constant(3));
+info.inline_parameters = [new Parameters(0, [factor])];
+let bytes = module.finish_debug_info(info)?;
+```
+
+Add at most one nonempty group per site, in increasing site order.
+Each location must be valid from the site's start up to its exclusive
+end. Omit unknown arguments. Separate invocations of the same callee
+can have different values. If you reorder sites, update the indices too.
+
+In the [nested example](../examples/debug_inline.coil), break at
+`debug_inline.coil:7`. Run `info args` to see `delta = 4` and `tail = 3`
+in `plus_seven`. Run `up` and `info args` to see `factor = 3` in
+`scaled_sum`. Use `info locals` to see the variables in each frame.
 
 ## Inspect pointers and records
 
@@ -1119,8 +1145,10 @@ caller. The same metadata works for [Linux JIT images](jit.md#inspect-suspended-
    wider enclosing scope. Pass an empty scope vector if no locals are
    available.
 
-The encoder shares one abstract function per callee name. Qualify names
-when distinct callees would otherwise collide. The client supplies the
+Sites without argument metadata share one abstract function per callee
+name. Qualify names when distinct callees would otherwise collide.
+Sites with [arguments](#show-arguments-in-inline-frames) get individual
+declarations. The client supplies the
 inline history explicitly. These records leave machine code and unwind
 tables unchanged. Windows CodeView inline records remain unsupported.
 
