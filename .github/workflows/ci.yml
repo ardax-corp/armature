@@ -1,5 +1,6 @@
 name: Armature
 on: [push, pull_request]
+# A newer push to main or to a pull request replaces the run before it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
