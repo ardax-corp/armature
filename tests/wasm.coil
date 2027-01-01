@@ -1,0 +1,49 @@
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::wasm::Module;
+use tests::assert;
+
+test("wasm rejects invalid or unsupported definitions without retaining their signatures") {
+    let m = Module::new();
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    assert!(m.function("id", f).is_err());
+    f.output = 0;
+    assert!(m.function("", f).is_err());
+    let bad = Function::new([Width::I32], w);
+    let _ = bad.push(Node::Direct("future", [0], w));
+    bad.output = bad.push(Node::StackSlot(1048577));
+    assert!(m.function("id", bad).is_err());
+    assert!(m.function("id", f)? == 0);
+    assert!(m.function("id", f).is_err());
+    assert!(m.function("future", f)? == 1);
+    assert!(m.declare("id", [Width::I32], w).is_err());
+    assert!(m.declare("wide", [Width::I128], w).is_err());
+    assert!(m.finish()? == m.finish()?);
+}
+
+test("wasm distinguishes local function addresses from host imports") {
+    let m = Module::new();
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Address("later"));
+    let _ = m.function("get", f)?;
+    assert!(m.finish().is_err());
+    let g = Function::new([w], w);
+    g.output = 0;
+    let _ = m.function("later", g)?;
+    assert!(m.finish().is_ok());
+}
+
+test("wasm memory export cannot shadow a function") {
+    let m = Module::new();
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Load(w, 0));
+    assert!(m.function("memory", f).is_err());
+    let _ = m.function("read", f)?;
+    let id = Function::new([w], w);
+    id.output = 0;
+    assert!(m.function("memory", id).is_err());
+}

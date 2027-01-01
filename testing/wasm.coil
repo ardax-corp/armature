@@ -1,0 +1,109 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use io::stdout;
+use io::sync::write_all;
+
+fn build(Emitter m) -> Result<Vec<byte>, Error> {
+    let w = Width::I64;
+    let i = Width::I32;
+    for item in [
+        ("div", Binary::DivS),
+        ("rem", Binary::RemU),
+        ("high", Binary::MulHighS),
+        ("upper", Binary::MulHighU),
+        ("rol", Binary::RotL),
+    ] {
+        let (name, op) = item;
+        let f = Function::new([w, w], w);
+        f.output = f.push(Node::Apply(op, 0, 1));
+        let _ = m.function(name, f)?;
+    }
+    let entry = Block::new([i, i, i]);
+    let one = entry.push(Node::Const(i, 1));
+    let next = entry.push(Node::Apply(Binary::Sub, 0, one));
+    entry.exit = Exit::Branch(0, new Edge(0, [next, 2, 1]), new Edge(1, [1]));
+    let done = Block::new([i]);
+    done.exit = Exit::Return(0);
+    let _ = m.graph("swap", new Graph([entry, done], i))?;
+
+    let caller = Function::new([i], i);
+    let v = caller.push(Node::Direct("double", [0], i));
+    caller.output = caller.push(Node::Direct("increment", [v], i));
+    let _ = m.function("call", caller)?;
+    let twice = Function::new([i], i);
+    twice.output = twice.push(Node::Apply(Binary::Add, 0, 0));
+    let _ = m.function("double", twice)?;
+
+    let ptr = Function::new(Vec::new(), w);
+    ptr.output = ptr.push(Node::Address("double"));
+    let _ = m.function("pointer", ptr)?;
+    let invoke = Function::new([w, i], i);
+    invoke.output = invoke.push(Node::Call(0, [1], i));
+    let _ = m.function("invoke", invoke)?;
+    let mem = Function::new([w, i], w);
+    let _ = mem.push(Node::StoreNarrowAt(Narrow::Half, 0, -2, 1));
+    mem.output = mem.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, -2));
+    let _ = m.function("mem", mem)?;
+    let f = Function::new([Width::F32, Width::F32], i);
+    let sum = f.push(Node::Float(FloatOp::Add, 0, 1));
+    f.output = f.push(Node::Convert(Conversion::SaturateI32(Extension::Signed), sum));
+    let _ = m.function("sum", f)?;
+    let cmp = Function::new([Width::F64, Width::F64], Width::Bool);
+    cmp.output = cmp.push(Node::CompareFloat(FloatCmp::Unordered, 0, 1));
+    let _ = m.function("unordered", cmp)?;
+    let flag = Function::new([Width::Bool], Width::Bool);
+    flag.output = flag.push(Node::Unary(Unary::Not, 0));
+    let _ = m.function("negate", flag)?;
+    let chain = Function::new([i], i);
+    let minus = chain.push(Node::Const(i, 0xffffffff));
+    let x = 0;
+    for j in 0..150 {
+        x = chain.push(Node::Apply(Binary::Add, x, minus));
+    }
+    chain.output = x;
+    let _ = m.function("long", chain)?;
+    let local = Function::new([w], w);
+    let addr = local.push(Node::AlignedSlot(16, 16));
+    let _ = local.push(Node::Store(addr, 0));
+    local.output = local.push(Node::Load(w, addr));
+    let _ = m.function("local", local)?;
+    let outer = Function::new([w, w], w);
+    let slot = outer.push(Node::StackSlot(8));
+    let _ = outer.push(Node::Store(slot, 0));
+    let _ = outer.push(Node::Direct("local", [1], w));
+    outer.output = outer.push(Node::Load(w, slot));
+    let _ = m.function("outer", outer)?;
+    let fail = Block::new([w, w]);
+    fail.exit = Exit::Trap(0, 1);
+    let _ = m.graph("fail", new Graph([fail], w))?;
+    return m.finish();
+}
+
+fn main() {
+    let m = open_target("wasm32", false)?;
+    match build(m) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "wasm fixture failed";
+        },
+    }
+}

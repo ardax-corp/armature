@@ -30,6 +30,7 @@ jobs:
           python-version: '3.12'
       - run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
       - run: scripts/test.sh --cross
+      - run: scripts/check-wasm.sh
       - run: scripts/check-link.sh
       - run: scripts/check-precision.sh
       - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000

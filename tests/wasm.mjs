@@ -1,0 +1,44 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const module = new WebAssembly.Module(readFileSync(0));
+assert.deepEqual(WebAssembly.Module.imports(module), [
+    { module: "env", name: "increment", kind: "function" },
+]);
+const { exports: f } = new WebAssembly.Instance(module, { env: { increment: x => x + 1 } });
+assert.equal(f.call(20), 41);
+assert.equal(f.invoke(f.pointer(), 21), 42);
+for (const ptr of [0n, 1n, f.pointer() + 0x100000000n]) {
+    assert.throws(() => f.invoke(ptr, 1), WebAssembly.RuntimeError);
+}
+assert.equal(f.long(151), 1);
+for (let i = 0; i < 40000; i++) assert.equal(f.outer(17n, 42n), 17n);
+assert.equal(f.swap(100, 42, 17), 42);
+assert.equal(f.swap(101, 42, 17), 17);
+assert.equal(f.negate(0), 1);
+assert.equal(f.negate(4), 0);
+assert.equal(f.sum(16777216, 1), 16777216);
+assert.equal(f.sum(Infinity, 1), 2147483647);
+assert.equal(f.sum(NaN, 1), 0);
+assert.equal(f.unordered(NaN, 0), 1);
+assert.equal(f.unordered(2, 3), 0);
+assert.equal(f.mem(5n, 0xff80), -128n);
+assert.deepEqual([...new Uint8Array(f.memory.buffer, 3, 2)], [128, 255]);
+for (const address of [0n, BigInt(f.memory.buffer.byteLength + 1), 0x100000005n]) {
+    assert.throws(() => f.mem(address, 1), WebAssembly.RuntimeError);
+}
+assert.throws(() => f.fail(7n, 8n), WebAssembly.RuntimeError);
+const signed = x => BigInt.asIntN(64, x);
+const unsigned = x => BigInt.asUintN(64, x);
+const min = -(1n << 63n);
+const values = [min, min + 1n, -4294967297n, -1n, 0n, 1n, 63n, 65n, 4294967295n, ~min];
+for (const x of values) {
+    for (const y of values) {
+        assert.equal(f.div(x, y), y ? signed(x / y) : -1n);
+        assert.equal(f.rem(x, y), y ? signed(unsigned(x) % unsigned(y)) : x);
+        assert.equal(f.high(x, y), (x * y) >> 64n);
+        assert.equal(f.upper(x, y), signed((unsigned(x) * unsigned(y)) >> 64n));
+        const shift = y & 63n;
+        assert.equal(f.rol(x, y), signed((x << shift) | (unsigned(x) >> (64n - shift))));
+    }
+}
