@@ -21,6 +21,11 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::call_inputs;
 use armature::ir::moves_home;
+use armature::late_saves::LateSaves;
+use armature::late_saves::Region;
+use armature::late_saves::arrive;
+use armature::late_saves::call_region;
+use armature::late_saves::reaches;
 use armature::loop_homes::align_loop_homes;
 use armature::loops::Layout;
 use armature::loops::layout;
@@ -107,7 +112,10 @@ fn split_graph(
     Vec<Vec<Width>> types,
     Budget budget,
     Vec<int> depth,
+    Option<Region> region,
 ) -> SplitGraph {
+    // Blocks that run before the saves cannot use the saved registers.
+    let plain = new Budget(budget.integer - budget.stable, 0, budget.float);
     let n = g.blocks.len();
     // Treat every parameter as live first to find those that are not. Their
     // arguments need no home, so a second round leaves them out.
@@ -149,7 +157,11 @@ fn split_graph(
         placed = Vec::with_capacity(n);
         for i in 0..n {
             let (part, row) = split_block(
-                budget,
+                if reaches(region, i) {
+                    budget
+                } else {
+                    plain
+                },
                 g.blocks[i],
                 types[i],
                 marks[i],
@@ -256,6 +268,7 @@ class Homes {
     pub integer_saves: Vec<Vec<int>>,
     pub float_saves: Vec<Vec<int>>,
     pub kept: int,
+    pub late: Option<LateSaves>,
 }
 
 fn at(Vec<int> row, int id) -> int {
@@ -349,6 +362,13 @@ fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
                 cost += in_memory(gp, c);
             },
             Exit::Return(_) => {
+                if let Some(next) = homes.late {
+                    if !next.inside[i] {
+                        // Leaves before the saves.
+                        total += cost * block_weight(depth[i]);
+                        continue;
+                    }
+                }
                 cost += homes.kept * MEMORY_COST;
             },
             default => {},
@@ -359,7 +379,7 @@ fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
 }
 
 fn integer_homes(Placements plan) -> Homes {
-    return new Homes(plan.regs, Vec::new(), plan.saves, Vec::new(), plan.kept);
+    return new Homes(plan.regs, Vec::new(), plan.saves, Vec::new(), plan.kept, plan.late);
 }
 
 fn prefix_mask(Machine m, int count) -> int {
@@ -455,12 +475,12 @@ fn place_split(
     int kept,
     Flow flow,
     Layout loops,
+    Option<Region> region,
 ) -> Result<Placements, Error> {
     let g = s.graph;
     let n = g.blocks.len();
     let abi = m.abi;
-    let stable = prefix_mask(m, kept);
-    let usable = (abi.available & ~abi.reserved()) | stable;
+    let all = prefix_mask(m, kept);
     let rows: Vec<Vec<int>> = Vec::with_capacity(n);
     let saves: Vec<Vec<int>> = Vec::with_capacity(n);
     let sizes: Vec<int> = Vec::with_capacity(n);
@@ -470,6 +490,12 @@ fn place_split(
     let live_calls = false;
     for i in 0..n {
         let b = g.blocks[i];
+        let stable = if reaches(region, i) {
+            all
+        } else {
+            0
+        };
+        let usable = (abi.available & ~abi.reserved()) | stable;
         let args = if i == 0 {
             abi.args
         } else if nearest[i] >= 0 {
@@ -557,7 +583,13 @@ fn place_split(
             }
         }
     }
-    return Ok(new Placements(rows, saves, sizes, frame, kept, live_calls));
+    let late: Option<LateSaves> = None;
+    if let Some(part) = region {
+        if kept > 0 {
+            late = arrive(m, g, part, rows, kept);
+        }
+    }
+    return Ok(new Placements(rows, saves, sizes, frame, kept, late, live_calls));
 }
 
 /// Return a better plan with the graph it belongs to, or none.
@@ -579,19 +611,24 @@ fn improve(
     let best = plan_cost(m, g, integer_homes(plan), loops.depth);
     let result: Option<(Placements, Graph, Vec<Vec<Width>>)> = None;
     let most = capacity(m.abi, 0);
+    let region = call_region(g, flow);
     let free = count_live(m.abi.available & ~m.abi.reserved());
     // Try again without the extra preserved registers if they were used.
     let kept = most;
     while kept >= 0 {
         let smaller = most > plan.kept;
-        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0), loops.depth);
-        if let Ok(next) = place_split(m, s, kept, flow, loops) {
+        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0), loops.depth, region);
+        if let Ok(next) = place_split(m, s, kept, flow, loops, region) {
             smaller = next.kept > plan.kept;
             let cost = plan_cost(m, s.graph, integer_homes(next), loops.depth);
             if cost < best {
                 best = cost;
                 result = Some((next, s.graph, s.types));
             }
+        }
+        if region.is_some() && result.is_none() {
+            region = None;
+            continue;
         }
         kept = if kept == most && smaller {
             plan.kept

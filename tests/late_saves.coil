@@ -1,0 +1,124 @@
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::open_target;
+use banked::check_case as check_mixed;
+use symbolic::check_case;
+use tests::assert;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+// Issue #57: f(p, n) = n < 2 ? 1 : f(p, n-1) + f(p, n-2) + *p. A stack
+// slot selects the mixed path.
+fn recursive(bool slot) -> Graph {
+    let w = Width::I64;
+    let head = Block::new([w, w]);
+    if slot {
+        let place = head.push(Node::StackSlot(8));
+        let _ = head.push(Node::Store(place, 1));
+    }
+    let two = head.push(Node::Const(w, 2));
+    let less = head.push(Node::Apply(Binary::LtS, 1, two));
+    head.exit = Exit::Branch(less, new Edge(1, []), new Edge(2, [0, 1]));
+    let none: Vec<Width> = [];
+    let leaf = Block::new(none);
+    leaf.exit = Exit::Return(leaf.push(Node::Const(w, 1)));
+    let rest = Block::new([w, w]);
+    let one = rest.push(Node::Const(w, 1));
+    let a = rest.push(Node::Direct("f", [0, rest.push(Node::Apply(Binary::Sub, 1, one))], w));
+    let by = rest.push(Node::Const(w, 2));
+    let b = rest.push(Node::Direct("f", [0, rest.push(Node::Apply(Binary::Sub, 1, by))], w));
+    let sum = rest.push(Node::Apply(Binary::Add, a, b));
+    let last = rest.push(Node::Apply(Binary::Add, sum, rest.push(Node::Load(w, 0))));
+    rest.exit = Exit::Return(last);
+    return new Graph([head, leaf, rest], w);
+}
+
+test("an early return does not save registers that only the calls need") {
+    for t in targets() {
+        for slot in [false, true] {
+            assert!(check_mixed(t, recursive(slot)).is_ok());
+        }
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, recursive(false))?;
+        assert!(plan.kept > 0);
+        if let Some(late) = plan.late {
+            assert!(late.block == 2);
+            let inside: Vec<bool> = [false, false, true];
+            assert!(late.inside == inside);
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+// Both paths meet after the calls, so the saves stay on entry.
+fn joined() -> Graph {
+    let g = recursive(false);
+    let w = Width::I64;
+    let none: Vec<Width> = [];
+    let leaf = Block::new(none);
+    let one = leaf.push(Node::Const(w, 1));
+    leaf.exit = Exit::Jump(new Edge(3, [one]));
+    let rest = g.blocks[2];
+    if let Exit::Return(id) = rest.exit {
+        rest.exit = Exit::Jump(new Edge(3, [id]));
+    }
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([g.blocks[0], leaf, rest, done], w);
+}
+
+// The region starts at the block before the loop, never inside it.
+fn looping() -> Graph {
+    let w = Width::I64;
+    let head = Block::new([w, w]);
+    let zero = head.push(Node::Const(w, 0));
+    let stop = head.push(Node::Apply(Binary::LtS, 1, zero));
+    head.exit = Exit::Branch(stop, new Edge(1, [1]), new Edge(2, [0, 1]));
+    let early = Block::new([w]);
+    early.exit = Exit::Return(0);
+    let setup = Block::new([w, w]);
+    let start = setup.push(Node::Load(w, 0));
+    setup.exit = Exit::Jump(new Edge(3, [0, 1, start]));
+    let body = Block::new([w, w, w]);
+    let one = body.push(Node::Const(w, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 1, one));
+    let found = body.push(Node::Call(0, [left, 2], w));
+    let more = body.push(Node::Apply(Binary::GtS, left, one));
+    body.exit = Exit::Branch(more, new Edge(3, [0, left, found]), new Edge(4, [found, 0]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, 0, 1)));
+    return new Graph([head, early, setup, body, done], w);
+}
+
+test("saves move only to a block that runs once on its own path") {
+    for t in targets() {
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, joined())?;
+        assert!(plan.kept > 0 && plan.late.is_none());
+        assert!(check_mixed(t, joined()).is_ok());
+        let plan = plan_for(new LocalAllocator(m), m, looping())?;
+        assert!(plan.kept > 0);
+        if let Some(late) = plan.late {
+            assert!(late.block == 2);
+            let inside: Vec<bool> = [false, false, true, true, true];
+            assert!(late.inside == inside);
+        } else {
+            assert!(false);
+        }
+        assert!(check_case(t, looping()).is_ok());
+        assert!(check_mixed(t, looping()).is_ok());
+    }
+}

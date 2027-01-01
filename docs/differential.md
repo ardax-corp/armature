@@ -90,6 +90,10 @@ harness covers the operations and signatures it leaves out.
 scripts/check-matrix.sh --seed 0 --count 200
 ```
 
+Every program is compiled with unwind tables. In the emulator, the row for
+each executed instruction must recover the caller's stack pointer, return
+address and preserved registers. This needs `llvm-dwarfdump`.
+
 CI runs this command. It first corrupts one program per kind of observable and
 requires a report. Fixed cases and random seeds follow. For a longer local
 run choose another seed and skip the fixed part.

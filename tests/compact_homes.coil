@@ -115,7 +115,7 @@ test("mixed slot compaction preserves the floating bank and trims the integer su
             let (before, _, _, _, _) = plan_blocks(m, t, g, types, sig, true)?;
             let prefix = m.abi.aligned(spill_bytes(before[1].regs));
             assert!(prefix > 0 && frame == before[1].frame && before[0].frame == 0);
-            let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+            let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
             let after = plans[1];
             assert!(after.regs == before[1].regs && plans[0].frame == 0);
             assert!(after.frame > prefix && after.frame == m.abi.aligned(spill_bytes(after.gp)));

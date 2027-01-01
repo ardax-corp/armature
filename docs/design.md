@@ -1928,6 +1928,41 @@ The first plan is kept in these cases.
 - I128 halves and vectors kept as a pair of registers never move on their
   own, although other values can make room for them.
 
+### Saves after an early return
+
+A function can test its input and return before the code that needs
+callee-saved registers ([#57](https://github.com/ardax-corp/armature/issues/57)).
+Saving them on entry would make the short path pay for the long one.
+Armature [looks for a block](../src/armature/late_saves.coil) that every path
+to a call passes exactly once and saves the registers there instead. These
+conditions must hold.
+
+- No edge goes from the blocks after the save to a block before it or to
+  the saving block itself. The block is therefore never inside a loop.
+- Some path returns or traps without reaching it.
+
+Values live in volatile registers up to that block. Its parameters arrive
+in registers that need no save, and move to their preserved ones after the
+save. The frame is still reserved on entry with room for the saved words,
+so slots keep one address in the whole function.
+
+Unwind tables record the save where it happens. Blocks are emitted in
+graph order, so a block that runs without the save can follow one that
+runs with it. The tables then mark those registers as unchanged again.
+
+The `recursion` [cost workload](costs.md) makes two recursive calls behind
+an early return. With no graph passes, saving on entry compares as follows.
+
+| Target | Code bytes | Executed stack accesses | Executed instructions |
+| --- | ---: | ---: | ---: |
+| x86-64 | 139 → 139 | 983 → 763 | 2,396 → 2,282 |
+| AArch64 | 196 → 180 | 984 → 764 | 2,775 → 2,390 |
+| RV64 | 232 → 232 | 984 → 764 | 3,107 → 2,885 |
+
+Saves stay on entry when the two paths join again after the calls, in
+code compiled with value ranges or hooks that capture values, and for
+registers that hold loop inputs in functions without calls.
+
 ### Next-use spill decisions
 
 This section describes the first plan. The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)

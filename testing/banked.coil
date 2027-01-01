@@ -53,6 +53,8 @@ use armature::x64::full_range as x_range;
 use armature::a64::float_target as arm_scalar;
 use armature::a64::full_range as arm_range;
 use armature::rv64::float_target as rv_scalar;
+use armature::late_saves::LateSaves;
+use late::{check_late, held};
 use symbolic::check_case as check_integers;
 
 // Test-only checker for functions that use both register files. Like the
@@ -82,8 +84,10 @@ class Mixed {
     pub graph: Graph,
     pub types: Vec<Vec<Width>>,
     pub plans: Vec<ScalarPlan>,
-    // Leading callee-saved registers that the prologue stores.
+    // Leading callee-saved registers that the function stores.
     pub kept: int,
+    // None if the prologue stores them.
+    pub late: Option<LateSaves>,
 }
 
 class Moves {
@@ -182,18 +186,21 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
         fn (int pc, Vec<int> regs, int count, int distance) use (kept) {
             kept.count = count;
         },
+        fn (int pc, Vec<int> regs, int count) => (),
     );
     let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;
-    return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count))));
+    return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count, None))));
 }
 
-/// The plan with split live ranges, if the emitter would prefer it.
-fn plan_splits(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
+/// The plans without markers: the ordinary one, then the one with split
+/// live ranges if the emitter would prefer it.
+fn plan_splits(Native t, Mixed from) -> Result<Vec<Mixed>, Error> {
     let m = native_machine(t);
     let target = scalar(t, m);
     let g = from.graph;
     let sig = target.abi.classify(g.blocks[0].params, g.result)?;
-    let plan = plan_graph(m, target, g, from.types, sig, false, true)?;
+    let plan = plan_graph(m, target, g, from.types, sig, false, true, true)?;
+    let found: Vec<Mixed> = [new Mixed(g, from.types, plan.blocks, plan.kept, plan.late)];
     if let Some(better) = improve_mixed(m, target, g, from.types, sig, plan, true)? {
         let (next, rewritten) = better;
         let split = rewritten.graph;
@@ -204,9 +211,9 @@ fn plan_splits(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
         if let Err(message) = check_split(g, split) {
             raise Error::Unsupported(message);
         }
-        return Ok(Some(new Mixed(split, types, next.blocks, next.kept)));
+        found.push(new Mixed(split, types, next.blocks, next.kept, next.late));
     }
-    return Ok(None);
+    return Ok(found);
 }
 
 /// The plan of a function without branches, which skips the graph emitter.
@@ -219,7 +226,7 @@ fn plan_function(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
             let f = new Function(b.params, from.graph.result, b.nodes, id);
             let sig = target.abi.classify(b.params, from.graph.result)?;
             let plan = scalar_plan(m, target, f, from.types[0], sig.args, [id])?;
-            return Ok(Some(new Mixed(from.graph, from.types, [plan], 0)));
+            return Ok(Some(new Mixed(from.graph, from.types, [plan], 0, None)));
         }
     }
     return Ok(None);
@@ -972,7 +979,8 @@ fn check_block(Native t, Mixed all, int index, int base) {
        s.plan.frame % 8 != 0 {
         raise "invalid layout size";
     }
-    check_homes(s, all.kept)?;
+    let kept = held(all.late, all.kept, index);
+    check_homes(s, kept)?;
     arrive(s)?;
     let sig = match s.scalar.abi.classify(all.graph.blocks[0].params, all.graph.result) {
         Ok(found) => found,
@@ -988,7 +996,7 @@ fn check_block(Native t, Mixed all, int index, int base) {
     let calls = 0;
     for i in 0..block.nodes.len() {
         if n + i != low {
-            instruction(s, block.nodes[i], n + i, calls, all.kept)?;
+            instruction(s, block.nodes[i], n + i, calls, kept)?;
         }
         if is_call(block.nodes[i]) {
             calls += 1;
@@ -1029,6 +1037,11 @@ fn check_mixed(Native t, Mixed all) -> Result<bool, string> {
     if all.plans.len() != all.graph.blocks.len() {
         raise "missing register plan";
     }
+    let rows: Vec<Vec<int>> = Vec::new();
+    for plan in all.plans {
+        rows.push(plan.gp);
+    }
+    check_late(t, all.graph, rows, all.late)?;
     let base = FIRST_SLOT;
     for plan in all.plans {
         if FIRST_SLOT + plan.frame / 8 > base {
@@ -1056,12 +1069,13 @@ fn check_case(Native t, Graph g) -> Result<bool, string> {
     if let Some(all) = plan {
         check_mixed(t, all)?;
         match plan_splits(t, all) {
-            Ok(Some(better)) => {
-                if let Err(message) = check_mixed(t, better) {
-                    raise "after splitting, " + message;
+            Ok(plans) => {
+                for plan in plans {
+                    if let Err(message) = check_mixed(t, plan) {
+                        raise "without markers, " + message;
+                    }
                 }
             },
-            Ok(None) => {},
             Err(e) => {
                 raise "splitting failed: " + (match e {
                     Error::Unsupported(text) => text,

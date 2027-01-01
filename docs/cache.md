@@ -125,6 +125,11 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 23 [saves preserved registers later](design.md#saves-after-an-early-return)
+in functions that can return without them. Upgrading from revision 22
+repopulates both raw and scalar entries on every target. The record format
+stays at 1.
+
 Code generation revision 22 [splits live ranges](design.md#split-live-ranges)
 in functions that keep values on the stack. Upgrading from revision 21
 repopulates both raw and scalar entries on every target. The record format

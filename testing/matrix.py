@@ -1,9 +1,12 @@
 """Compare random typed graphs on three targets with the matrix_cases interpreter."""
 import argparse
+from bisect import bisect_right
 import copy
 from itertools import chain, islice
+import os
 from pathlib import Path
 import random
+import re
 import struct
 import subprocess
 import tempfile
@@ -70,6 +73,16 @@ class Machine:
             self.volatile_floats = [v for v in vectors if v not in self.saved_floats]
             self.sp, self.pc = rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC
             self.ret, self.pushed = struct.pack("<I", 0x8067), 0
+
+    def dwarf(self, name):
+        """The register that llvm-dwarfdump prints under this name."""
+        if self.arch == "x86_64":
+            return getattr(x86, "UC_X86_REG_" + name)
+        number = int(re.search(r"\d+", name)[0]) if name != "WSP" else 31
+        if self.arch == "aarch64":
+            kind = "X" if name[0] in "WX" else "D"
+            return self.sp if name == "WSP" else getattr(arm, f"UC_ARM64_REG_{kind}{number}")
+        return (rv.UC_RISCV_REG_X0 if name[0] == "X" else rv.UC_RISCV_REG_F0) + number
 
     def rounding(self, mode):
         """Control register and value. Each ABI lets the caller choose the mode."""
@@ -283,6 +296,58 @@ def box_singles(cpu, code, failures):
         cpu.hook_add(u.UC_HOOK_CODE, step, begin=BASE, end=BASE + len(code) - 1)
 
 
+def frame_rows(machine, path, bodies):
+    """The unwind rows of each function: address, CFA and saved registers."""
+    tool = os.getenv("LLVM_DWARFDUMP", "llvm-dwarfdump")
+    text = subprocess.check_output([tool, "--eh-frame", path], text=True)
+    found = {}
+    for entry in re.split(r"\n(?=[0-9a-f]{8} )", text):
+        bounds = re.search(r"FDE cie=.* pc=([0-9a-f]+)\.\.\.", entry)
+        if not bounds:
+            continue
+        start, rows = int(bounds[1], 16), []
+        for pc, base, offset, rules in re.findall(r"^  (0x[0-9a-f]+): CFA=(\w+?)([+-]\d+)?: (.*)$", entry, re.M):
+            places = {}
+            for name, rule in (r.split("=", 1) for r in rules.split(", ")):
+                at = re.fullmatch(r"\[CFA([+-]\d+)\]", rule)
+                if not at and rule != "same":
+                    raise ValueError(f"unwind rule {name}={rule}")
+                if at and name != "RIP":
+                    places[machine.dwarf(name)] = int(at[1])
+            rows.append((int(pc, 16) - start, machine.dwarf(base), int(offset or 0), places))
+        found[start] = rows
+    for body in bodies.values():
+        body.rows, body.seen = found[body.start], set()
+
+
+def check_unwind(machine, cpu, code, top, saved, failures):
+    """Recover the caller's registers from the unwind row of each instruction."""
+    starts, rows = [row[0] for row in code.rows], []
+    for _, base, offset, places in code.rows:
+        kept = [reg for reg in saved if reg not in places]
+        stored = sorted((at, saved[reg].to_bytes(8, "little")) for reg, at in places.items())
+        low = stored[0][0] if stored else 0
+        rows.append((offset, [base, *kept], [saved[reg] for reg in kept], low,
+                     [(at - low, word) for at, word in stored]))
+
+    def step(uc, address, length, data):
+        pc = address - BASE
+        if pc in code.seen:
+            return
+        code.seen.add(pc)
+        offset, regs, kept, low, stored = rows[bisect_right(starts, pc) - 1]
+        frame, *now = uc.reg_read_batch(regs)
+        right = frame + offset == top and now == kept
+        if right and stored:
+            words = uc.mem_read(top + low, -low)
+            right = all(words[at:at + 8] == word for at, word in stored)
+        if not right:
+            failures.append(f"unwind row at {pc:#x}")
+            uc.emu_stop()
+
+    cpu.hook_add(u.UC_HOOK_CODE, step, begin=BASE, end=BASE + len(code) - 1)
+
+
 def execute(machine, code, case, args, memory, mode, seed, calls):
     """Run compiled code. Callbacks take their signatures from the expected calls."""
     rng = random.Random(seed)
@@ -354,6 +419,11 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     for reg, value in saved.items():
         cpu.reg_write(reg, value)
     events, failures = [], []
+    if hasattr(code, "rows"):
+        caller = dict(saved)
+        if not machine.pushed:
+            caller[link] = STOP
+        check_unwind(machine, cpu, code, sp + machine.pushed, caller, failures)
 
     def callback(uc, address, length, data):
         try:
@@ -476,7 +546,9 @@ def compile_cases(target, cases, directory):
     if arch == "riscv64":
         rv64_isa.check(obj)
     errors = dict(line.split(" ", 1) for line in run.stderr.decode().splitlines())
-    return functions(obj, MACHINES[arch]), errors
+    bodies = functions(obj, MACHINES[arch])
+    frame_rows(Machine(arch), obj, bodies)
+    return bodies, errors
 
 
 def check_code(machine, code, case, seed, runs):
@@ -684,10 +756,26 @@ def probe_boxing(machine):
             raise RuntimeError(f"riscv64 missed the boxing probe: {intact}, {damaged}")
 
 
+def probe_unwind(machine, directory):
+    """Lose the saved registers, or every row after the first."""
+    case = m.early(True, False)
+    symbols, errors = compile_cases(machine.arch, [case], directory)
+    assert not errors, errors
+    code = symbols["c0_0"]
+    rows = code.rows
+    saves = next(i for i, row in enumerate(rows) if len(row[3]) == max(len(r[3]) for r in rows))
+    for damaged in (rows[:saves] + [(*rows[saves][:3], {}), *rows[saves + 1:]], rows[:1]):
+        code.rows, code.seen = damaged, set()
+        failures = [check_code(machine, code, case, 0, (run,)) for run in range(len(case.vectors))]
+        if not any(f and f[2].startswith("unwind row") for f in failures):
+            raise RuntimeError(f"{machine.arch} missed the unwind probe: {failures}")
+
+
 def probe(machine, directory):
     """Prove that the comparison notices damage and that reduction keeps it."""
     if machine.arch == "riscv64":
         probe_boxing(machine)
+    probe_unwind(machine, directory)
     good = m.checked_join(I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
         spoil = spoiled(change)

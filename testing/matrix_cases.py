@@ -1185,6 +1185,31 @@ FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *
 SPILLS = (*range(1, 24), *range(200, 260), *range(4075, 4096, 3))
 
 
+def early(loops, joins):
+    """Return early, or keep integers and a float across calls."""
+    w = I64, I64, I64, F64
+    head = Block([*w], roles={"base": 0, "callback": 1})
+    few = head.push("apply", "ltu", 2, head.push("const", I64, 2))
+    head.exit = ("branch", few, (1, [2]), (2, [0, 1, 2, 3]))
+    leaf = Block([I64])
+    leaf.exit = ("jump", (4, [0])) if joins else ("return", 0)
+    setup = Block([*w])
+    setup.exit = ("jump", (3, [0, 1, 2, 3]))
+    body = Block([*w])
+    less = body.push("apply", "sub", 2, body.push("const", I64, 1))
+    got = body.push("call", 1, (0, less), (I64, I64), I64, -1)
+    real = body.push("float", "add", 3, 3)
+    body.push("store", 0, 64, real)
+    body.push("store", 0, 72, got)
+    done = (4, [got])
+    again = body.push("apply", "ltu", body.push("const", I64, 1), less)
+    body.exit = ("branch", again, (3, [0, 1, less, real]), done) if loops else ("jump", done)
+    last = Block([I64])
+    last.exit = ("return", last.push("apply", "xor", 0, last.push("const", I64, 3)))
+    vectors = [([DATA, CALLBACK, n, bits(1.5, 64)], bytes(SHARED), "nearest") for n in (0, 4)]
+    return Case([head, leaf, setup, body, last], I64, vectors)
+
+
 def literal_counts(w, op):
     """Shift by constants whose low bits select the count, including the minimum."""
     b = Block([I64, w])
@@ -1221,6 +1246,9 @@ def fixed():
         b.exit = ("return", got)
         fields = tuple(unsigned(n, 32) for n in (-5, 0x40490fdb))
         yield f"indexed {NAMES[t]}", Case([b], t, [([DATA, 8, fields, bits(2.5, 64)], bytes(SHARED), "nearest")])
+    for loops in (False, True):
+        for joins in (False, True):
+            yield f"early return, loops {loops}, joins {joins}", early(loops, joins)
     for t in VECTORS:
         yield f"floats across {NAMES[t]}", packed(t, "add")
     for t in BUFFERS:

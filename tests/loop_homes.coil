@@ -126,7 +126,7 @@ test("leaf planning preserves invalid exit errors beyond a backedge") {
     head.exit = Exit::Branch(0, new Edge(0, [0]), new Edge(1, [0]));
     let done = Block::new([w]);
     // A nonzero frame selects spill analysis even for a self loop.
-    let plan = new Placements([[0], [0]], [[], []], [0, 0], 16, 0, false);
+    let plan = new Placements([[0], [0]], [[], []], [0, 0], 16, 0, None, false);
     assert!(matches!(Err(Error::MissingExit(1)), plan_leaf(plan, m, new Graph([head, done], w))));
     done.exit = Exit::Jump(new Edge(-1, [0]));
     assert!(
@@ -270,7 +270,7 @@ test("integer homes align in a mixed loop without extra saves or changes to the 
         let sig = t.abi.classify(entry.params, w)?;
         let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
         let fp = plans[2].regs;
-        let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+        let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
         assert!(kept == 0 && frame == 0 && plans[2].regs == fp);
         assert!(plans[1].gp[0] == plans[2].gp[1]);
         assert!(plans[1].gp[1] == plans[2].gp[0]);
@@ -346,7 +346,7 @@ test("reclaimed mixed loop homes remain separate from floating spills") {
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
     let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true)?;
-    let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+    let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
     assert!(kept > 0 && spills(old[2].regs) > 0);
     for id in 0..plans.len() {
         assert!(plans[id].regs == old[id].regs && plans[id].frame == old[id].frame);
@@ -460,7 +460,7 @@ test("mixed acyclic blocks reclaim GP slots only when repeated calls pay for sav
             let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true)?;
             assert!(old[3].gp_live.len() == count && old[3].gp_live[0] != 0);
             assert!(old[3].fp_live[0] != 0 && spills(old[1].regs) > 0);
-            let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+            let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
             assert!((kept > 0) == (count == 2));
             for id in 0..plans.len() {
                 assert!(plans[id].regs == old[id].regs && plans[id].frame == old[id].frame);
@@ -516,7 +516,7 @@ test("mixed call masks count twice only on a shared reachable path") {
         let (plans, _, _, frame, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true)?;
         let mask = plans[1].gp_live[0];
         assert!(mask != 0 && mask == plans[2].gp_live[0]);
-        let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+        let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
         assert!((kept > 0) == consecutive);
         for id in 1..3 {
             assert!(
