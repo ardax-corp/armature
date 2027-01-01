@@ -2,6 +2,8 @@
 // numbers are resolved by the linker when it builds the PDB.
 use text::Searchable;
 use armature::Code;
+pub use armature::codeview_types::Signature;
+use armature::codeview_types::Types;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::enter_scope;
@@ -16,6 +18,7 @@ use string::to_bytes;
 class Symbols {
     pub bytes: Vec<byte>,
     pub sites: Vec<(int, int)>,
+    pub types: Vec<byte>,
 }
 
 fn half(Code out, int value) {
@@ -34,6 +37,7 @@ fn procedure(
     Vec<(int, int)> sites,
     int id,
     Definition f,
+    int type_index,
     Option<Parameters> arguments,
     Vec<Scope> scopes,
     int index,
@@ -53,7 +57,7 @@ fn procedure(
     out.word(f.body.len());
     out.word(0); // debug start
     out.word(0); // debug end
-    out.word(0); // T_NOTYPE
+    out.word(type_index); // T_NOTYPE when the signature is unknown
     sites.push((out.offset(), id));
     out.word(0);
     half(out, 0);
@@ -122,6 +126,16 @@ fn encode_parameters(
     Vec<Parameters> parameters,
     Vec<Scope> scopes,
 ) -> Result<Symbols, string> {
+    return encode_signatures(functions, rows, [], parameters, scopes);
+}
+
+fn encode_signatures(
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Signature> signatures,
+    Vec<Parameters> parameters,
+    Vec<Scope> scopes,
+) -> Result<Symbols, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
@@ -137,6 +151,8 @@ fn encode_parameters(
     let previous = -1;
     let index = 0;
     let group = 0;
+    let signature = 0;
+    let types = Types::new();
     while i < rows.len() {
         let id = rows[i].id;
         if id < 0 || id >= functions.len() {
@@ -148,7 +164,12 @@ fn encode_parameters(
             arguments = Some(parameters[group]);
             group += 1;
         }
-        index = procedure(out, sites, id, f, arguments, scopes, index)?;
+        let type_index = 0;
+        if signature < signatures.len() && signatures[signature].id == id {
+            type_index = types.add(signatures[signature], arguments)?;
+            signature += 1;
+        }
+        index = procedure(out, sites, id, f, type_index, arguments, scopes, index)?;
         out.word(0xf2); // DEBUG_S_LINES
         let size = out.offset();
         out.word(0);
@@ -201,6 +222,9 @@ fn encode_parameters(
         }
         out.replace_word(size, out.offset() - size - 4);
     }
+    if signature != signatures.len() {
+        raise "CodeView signatures must follow source row function order";
+    }
     if group != parameters.len() {
         raise "CodeView parameters must follow source row function order";
     }
@@ -221,5 +245,5 @@ fn encode_parameters(
     if out.offset() > 0xffffffff {
         raise "CodeView section too large";
     }
-    return Ok(new Symbols(out.finish(), sites));
+    return Ok(new Symbols(out.finish(), sites, types.finish()));
 }

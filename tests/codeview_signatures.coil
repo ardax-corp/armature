@@ -1,0 +1,128 @@
+use armature::codeview::Signature;
+use armature::codeview::Symbols;
+use armature::codeview::encode_parameters;
+use armature::codeview::encode_signatures;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Variable;
+use armature::object::Definition;
+use tests::assert;
+
+fn functions() -> Vec<Definition> {
+    return [
+        new Definition("a", [], [0x61], [0xc3]),
+        new Definition("b", [], [0x62], [0xc3]),
+        new Definition("c", [], [0x63], [0xc3]),
+    ];
+}
+
+fn rows() -> Vec<Line> {
+    return [new Line(0, 0, "source", 1, 1), new Line(2, 0, "source", 3, 1)];
+}
+
+fn encode(Vec<Signature> signatures, Vec<Parameters> parameters) -> Result<Symbols, string> {
+    return encode_signatures(functions(), rows(), signatures, parameters, []);
+}
+
+fn word(Vec<byte> data, int offset) -> int {
+    let result = 0;
+    for i in 0..4 {
+        result |= (data[offset + i] as int) << (8 * i);
+    }
+    return result;
+}
+
+test("CodeView signatures reuse procedure indices and leave untyped functions unchanged") {
+    let a = new Signature(0, [], None, false);
+    let c = new Signature(2, [], None, false);
+    let omitted = encode([], [])?;
+    let original = encode_parameters(functions(), rows(), [], [])?;
+    assert!(omitted.types.len() == 0 && omitted.bytes == original.bytes);
+    assert!(omitted.sites == original.sites);
+    let sparse = encode([c], [])?;
+    let both = encode([a, c], [])?;
+    assert!(both.types == sparse.types && both.types.len() == 28);
+    let data = both.types;
+    assert!(word(data, 0) == 4); // C13
+    assert!(word(data, 4) == 0x12010006 && word(data, 8) == 0); // empty LF_ARGLIST
+    assert!(word(data, 12) == 0x1008000e && word(data, 16) == 3); // void LF_PROCEDURE
+    assert!(word(data, 20) == 0 && word(data, 24) == 0x1000);
+    // The type immediately precedes the relocated code address in S_GPROC32.
+    assert!(both.sites == omitted.sites && sparse.sites == omitted.sites);
+    let (first, _) = both.sites[0];
+    let (last, _) = both.sites[2];
+    assert!(word(sparse.bytes, first - 4) == 0 && word(sparse.bytes, last - 4) == 0x1001);
+    assert!(word(both.bytes, first - 4) == 0x1001 && word(both.bytes, last - 4) == 0x1001);
+}
+
+test("CodeView counts the variadic sentinel in both the argument list and procedure") {
+    let args: Vec<Scalar> = [Scalar::Bool, Scalar::F32, Scalar::U64];
+    let a = new Signature(0, args, Some(Scalar::F64), true);
+    let cv = encode([a], [])?;
+    let data = cv.types;
+    assert!(data.len() == 44 && word(data, 4) == 0x12010016);
+    assert!(word(data, 8) == 4);
+    assert!(word(data, 12) == 0x30 && word(data, 16) == 0x40);
+    assert!(word(data, 20) == 0x77 && word(data, 24) == 0);
+    assert!(word(data, 28) == 0x1008000e && word(data, 32) == 0x41);
+    assert!(word(data, 36) == 4 << 16 && word(data, 40) == 0x1000);
+    // A different result needs a new procedure but can share the argument list.
+    let shared = encode([a, new Signature(2, args, Some(Scalar::F32), true)], [])?;
+    assert!(shared.types.len() == 60 && word(shared.types, 44) == 0x1008000e);
+    assert!(word(shared.types, 48) == 0x40 && word(shared.types, 56) == 0x1000);
+    let (second, _) = shared.sites[2];
+    assert!(word(shared.bytes, second - 4) == 0x1002);
+    for other in [
+        new Signature(2, args, Some(Scalar::F64), false),
+        new Signature(2, [Scalar::U64, Scalar::F32, Scalar::Bool], Some(Scalar::F64), true),
+    ] {
+        let pair = encode([a, other], [])?;
+        let (first, _) = pair.sites[0];
+        let (last, _) = pair.sites[2];
+        assert!(word(pair.bytes, first - 4) != word(pair.bytes, last - 4));
+    }
+}
+
+test("CodeView accepts partial parameter locations in declaration order") {
+    let sig = new Signature(2, [Scalar::I32, Scalar::F64, Scalar::I64], None, true);
+    let first = new Variable("x", Scalar::I32, Location::Register(2));
+    let last = new Variable("z", Scalar::I64, Location::Register(8));
+    let extra = new Variable("y", Scalar::I32, Location::Register(1));
+    let independent = new Parameters(0, [last]);
+    let partial = new Parameters(2, [first, last]);
+    assert!(encode([sig], [independent, partial]).is_ok());
+    assert!(encode([sig], [new Parameters(2, [last])]).is_ok());
+    assert!(encode([sig], [new Parameters(2, [last, first])]).is_err());
+    assert!(encode([sig], [new Parameters(2, [first, extra])]).is_err());
+}
+
+test("CodeView rejects duplicate, unordered, unmapped or nonprimitive signatures") {
+    let a = new Signature(0, [], None, false);
+    let c = new Signature(2, [], None, false);
+    let invalid: Vec<Vec<Signature>> = [
+        [a, a],
+        [c, a],
+        [new Signature(-1, [], None, false)],
+        [new Signature(1, [], None, false)],
+        [new Signature(3, [], None, false)],
+        [new Signature(0, [Scalar::Type(0)], None, false)],
+        [new Signature(0, [], Some(Scalar::Type(0)), false)],
+    ];
+    for bad in invalid {
+        assert!(encode(bad, []).is_err());
+    }
+}
+
+test("CodeView argument record limit includes header and variadic sentinel") {
+    let args: Vec<Scalar> = Vec::with_capacity(16319);
+    for _ in 0..16318 {
+        args.push(Scalar::I32);
+    }
+    let limit = encode([new Signature(0, args, None, false)], [])?;
+    assert!(word(limit.types, 4) == 0x1201fefe);
+    assert!(encode([new Signature(0, args, None, true)], []).is_err());
+    args.push(Scalar::I32);
+    assert!(encode([new Signature(0, args, None, false)], []).is_err());
+}

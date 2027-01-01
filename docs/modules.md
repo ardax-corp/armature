@@ -2000,9 +2000,52 @@ most 61,440 bytes. The linker relocates each range when building the PDB.
 
 Parameters and range entries accept registers and register-relative
 memory. Integer and Boolean constants are supported as single-location
-lexical locals. Function types and inline scopes remain unsupported.
+lexical locals. Add a [function signature](#windows-x64-function-signatures)
+to describe the return type and arguments whose locations are unknown.
+Inline scopes remain unsupported.
 Run `scripts/check-windows-locals.sh` with `llvm-readobj`, `lld-link`
 and `llvm-pdbutil` to check both the object and linked PDB.
+
+### Windows x64 function signatures
+
+Use `armature::codeview::Signature` to describe the complete source
+signature of a mapped Windows x64 function. Location information is
+optional. For example, the [Windows leaf](../examples/windows_locals.coil)
+has five signed 64-bit arguments and a signed 64-bit result. Only the
+second argument has a formal parameter location in this example.
+
+```coil
+let w = Scalar::I64;
+let signatures: Vec<Signature> = [
+    new Signature(id, [w, w, w, w, w], Some(w), false),
+];
+let second = new Variable("second", w, Location::Register(1));
+let parameters: Vec<Parameters> = [new Parameters(id, [second])];
+let bytes = m.finish_debug_signatures(rows, signatures, parameters, scopes)?;
+```
+
+Use the same function ID as the source rows. List signatures in strictly
+increasing ID order. Omit functions whose signatures are unknown. The
+writer keeps their existing untyped procedure records.
+
+- Supply all fixed argument types in source order, including optimized-out
+  values. Known parameter locations must match those types in order.
+  Use `Vec::new()` for omitted parameter groups or scopes.
+- Pass `None` for a void result. Set the final flag to `true` for a
+  variadic function. Armature appends the ellipsis automatically.
+- Supported types are `I32`, `U32`, `I64`, `U64`, `F32`, `F64` and
+  `Bool` from `armature::dwarf::Scalar`. The CodeView argument record
+  fits 16,318 entries including the ellipsis. These limits apply to
+  debug metadata. The API leaves machine code and calling conventions
+  unchanged.
+
+The writer emits a `.debug$T` section only when signatures are present.
+Functions with the same argument types share a list. Matching results
+also share the procedure type. To inspect the linked records, run
+`llvm-pdbutil dump --types --symbols app.pdb` and follow the procedure's
+type index to `LF_PROCEDURE` and its parameter list to `LF_ARGLIST`.
+Low-level callers constructing `codeview::Symbols` directly must supply
+a final `types` byte vector. Use `[]` for an untyped object.
 
 ### Windows x64 stack walking
 

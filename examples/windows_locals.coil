@@ -4,6 +4,7 @@
 //   return result
 use armature::Code;
 use armature::coff::Module;
+use armature::codeview::Signature;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::LocationRange;
@@ -52,6 +53,9 @@ fn object() -> Result<Vec<byte>, string> {
     ];
     // The shared source API takes DWARF register numbers even for COFF.
     let w = Scalar::I64;
+    // Describe the full function type even when only one argument
+    // has a dedicated parameter record in the source map.
+    let signatures: Vec<Signature> = [new Signature(id, [w, w, w, w, w], Some(w), false)];
     let second = new Variable("second", w, Location::Register(1));
     let parameters: Vec<Parameters> = [new Parameters(id, [second])];
     let saved = Location::Ranges(
@@ -82,7 +86,7 @@ fn object() -> Result<Vec<byte>, string> {
         ),
         new Scope(id, 22, 23, [new Variable("result", w, Location::Register(0))]),
     ];
-    return m.finish_debug_parameters(rows, parameters, scopes);
+    return m.finish_debug_signatures(rows, signatures, parameters, scopes);
 }
 
 fn main() {

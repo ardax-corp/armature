@@ -1,0 +1,109 @@
+// CodeView C13 TPI records for scalar Windows x64 procedures.
+use armature::Code;
+use armature::codeview_locals::primitive;
+use armature::codeview_locals::half;
+use armature::dwarf::Scalar;
+use armature::dwarf::Parameters;
+use collections::map::HashMap;
+use string::from_bytes;
+
+/// Complete source signature. None means void. Only named parameters
+/// belong in args, including those with no known machine location.
+class Signature {
+    pub id: int,
+    pub args: Vec<Scalar>,
+    pub result: Option<Scalar>,
+    pub variadic: bool,
+}
+
+// Argument lists and procedures have separate keys but share the same
+// index space. No type records or section header for an untyped module.
+class Types {
+    data: Code,
+    lists: HashMap<string, int>,
+    procedures: HashMap<int, int>,
+}
+
+impl Types {
+    pub static fn new() -> Types {
+        return new Types(Code::reserve(0), HashMap::new(), HashMap::new());
+    }
+
+    fn next_index() -> int {
+        return 0x1000 + self.lists.len() + self.procedures.len();
+    }
+
+    pub fn add(Signature signature, Option<Parameters> known) -> Result<int, string> {
+        let count = signature.args.len();
+        if signature.variadic {
+            count += 1;
+        }
+        // LLVM's MaxRecordLength is 0xff00, including the prefix and count.
+        if count > 16318 {
+            raise "CodeView argument list too long";
+        }
+        // Named locations may be sparse. Match them in declaration order.
+        if let Some(group) = known {
+            let next = 0;
+            for value in group.values {
+                while next < signature.args.len() && signature.args[next] != value.kind {
+                    next += 1;
+                }
+                if next == signature.args.len() {
+                    raise "CodeView parameters disagree with signature";
+                }
+                next += 1;
+            }
+        }
+        let result = 3; // T_VOID
+        if let Some(kind) = signature.result {
+            result = primitive(kind)?;
+        }
+        // All supported primitive codes fit in one ASCII byte. An exact key
+        // keeps equality independent of hash collisions and source names.
+        let codes: Vec<byte> = Vec::with_capacity(count);
+        for kind in signature.args {
+            codes.push(primitive(kind)? as byte);
+        }
+        if signature.variadic {
+            codes.push(0); // T_NOTYPE marks the ellipsis and counts as an entry.
+        }
+        let key = match from_bytes(codes) {
+            Ok(s) => s,
+            Err(_) => {
+                raise "invalid CodeView primitive code";
+            },
+        };
+        let list = self.lists.get_or(key, 0);
+        if list == 0 {
+            if self.data.offset() == 0 {
+                self.data.word(4); // CV_SIGNATURE_C13
+            }
+            list = self.next_index();
+            let _ = self.lists.insert(key, list);
+            half(self.data, 6 + 4 * count);
+            half(self.data, 0x1201); // LF_ARGLIST
+            self.data.word(count);
+            for code in codes {
+                self.data.word(code as int);
+            }
+        }
+        let pair = (list << 8) | result;
+        let index = self.procedures.get_or(pair, 0);
+        if index == 0 {
+            index = self.next_index();
+            let _ = self.procedures.insert(pair, index);
+            half(self.data, 14);
+            half(self.data, 0x1008); // LF_PROCEDURE
+            self.data.word(result);
+            half(self.data, 0); // NearC, no function options
+            half(self.data, count);
+            self.data.word(list);
+        }
+        return Ok(index);
+    }
+
+    pub fn finish() -> Vec<byte> {
+        return self.data.finish();
+    }
+}

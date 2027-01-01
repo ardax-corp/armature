@@ -6,7 +6,8 @@ use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::codeview::Symbols;
 use armature::dwarf::Parameters;
-use armature::codeview::encode_parameters as codeview;
+use armature::codeview::Signature;
+use armature::codeview::encode_signatures as codeview;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -152,7 +153,17 @@ impl Module {
         Vec<Parameters> parameters,
         Vec<Scope> scopes,
     ) -> Result<Vec<byte>, string> {
-        let debug = codeview(self.unit.functions, rows, parameters, scopes)?;
+        return self.finish_debug_signatures(rows, Vec::new(), parameters, scopes);
+    }
+
+    /// Attach complete source signatures independently of available argument locations.
+    pub fn finish_debug_signatures(
+        Vec<Line> rows,
+        Vec<Signature> signatures,
+        Vec<Parameters> parameters,
+        Vec<Scope> scopes,
+    ) -> Result<Vec<byte>, string> {
+        let debug = codeview(self.unit.functions, rows, signatures, parameters, scopes)?;
         return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
             Ok(bytes) => Ok(bytes),
             Err(_) => {
@@ -328,8 +339,11 @@ fn emit_object(
     };
     let first_storage = sections + 1;
     sections += segments.len();
-    if debug.is_some() {
+    if let Some(cv) = debug {
         sections += 1;
+        if cv.types.len() > 0 {
+            sections += 1;
+        }
     }
     let start = 20 + 40 * sections;
     let xdata = start + text.size + reloc_bytes(text.count);
@@ -355,7 +369,7 @@ fn emit_object(
         }
     }
     if let Some(cv) = debug {
-        symbols += cv.bytes.len() + reloc_bytes(cv.sites.len() * 2);
+        symbols += cv.bytes.len() + reloc_bytes(cv.sites.len() * 2) + cv.types.len();
     }
     let end = symbols + 18 * total + strings;
     if end > 0xffffffff {
@@ -382,6 +396,10 @@ fn emit_object(
     }
     if let Some(cv) = debug {
         section(out, 0x6265642e, 0x53246775, cv.bytes.len(), raw, cv.sites.len() * 2, 0x42300040); // .debug$S
+        if cv.types.len() > 0 {
+            raw += cv.bytes.len() + reloc_bytes(cv.sites.len() * 2);
+            section(out, 0x6265642e, 0x54246775, cv.types.len(), raw, 0, 0x42300040); // .debug$T
+        }
     }
     let i = 0;
     for f in functions {
@@ -444,6 +462,9 @@ fn emit_object(
             out.word(at + 4);
             out.word(id);
             short(out, 10); // IMAGE_REL_AMD64_SECTION
+        }
+        for b in cv.types {
+            out.emit(b as int);
         }
     }
     let cursor = 4;

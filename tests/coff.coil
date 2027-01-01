@@ -4,6 +4,8 @@ use armature::ir::Kernel;
 use armature::ir::Step;
 use armature::ir::Shape;
 use armature::dwarf::Line;
+use armature::dwarf::Scalar;
+use armature::codeview::Signature;
 use armature::win64::Record;
 use armature::layout::Layout;
 use armature::layout::LayoutError;
@@ -207,4 +209,40 @@ test("Win64 explicit frame artifacts retain calls and reject invalid frames atom
     let typed = Module::x86_64();
     let _ = typed.function("run", f)?;
     assert!(typed.finish()? == m.finish()?);
+}
+
+fn field32(Vec<byte> bytes, int at) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("COFF places optional types after symbol relocations alongside data and unwind sections") {
+    let m = Module::x86_64();
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = f.push(Node::Direct("external_target", [0], Width::I64));
+    let id = m.function("typed_function", f)?;
+    let _ = m.data("long_data_name", [1 as byte], 1, true)?;
+    let rows: Vec<Line> = [new Line(id, 0, "a", 1, 1)];
+    let plain = m.finish_debug(rows)?;
+    let args: Vec<Signature> = [new Signature(id, [Scalar::I64], Some(Scalar::I64), false)];
+    let typed = m.finish_debug_signatures(rows, args, Vec::new(), Vec::new())?;
+    // .text, .xdata, .pdata, .data, .debug$S and .debug$T.
+    assert!(plain[2] == 5 && typed[2] == 6);
+    let symbols = field32(typed, 8);
+    let old = field32(plain, 8);
+    assert!(symbols == old + 40 + 32 && typed.len() == plain.len() + 72);
+    for i in old..plain.len() {
+        assert!(typed[i + 72] == plain[i]);
+    }
+    let s = 20 + 4 * 40;
+    let t = s + 40;
+    assert!(field32(typed, t) == 0x6265642e && field32(typed, t + 4) == 0x54246775);
+    let start = field32(typed, t + 20);
+    assert!(field32(typed, s + 24) + 40 == start);
+    assert!(field32(typed, t + 16) == 32 && start + 32 == symbols);
+    assert!(field32(typed, t + 24) == 0 && field32(typed, start) == 4);
+    assert!(m.finish_debug(rows)? == plain);
 }

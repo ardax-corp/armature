@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Cross-compile and inspect AMD64 CodeView locals before and after PDB linking.
+# Cross-compile and inspect AMD64 CodeView signatures and locals before and after PDB linking.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C
@@ -18,7 +18,7 @@ pdbutil=${LLVM_PDBUTIL:-llvm-pdbutil}
 test -s "$work/leaf.exe"
 test -s "$work/leaf.pdb"
 if command -v "$pdbutil" >/dev/null; then
-    "$pdbutil" dump --symbols -l "$work/leaf.pdb" > "$work/pdb"
+    "$pdbutil" dump --types --symbols -l "$work/leaf.pdb" > "$work/pdb"
 fi
 
 python3 - "$work" <<'PYTHON'
@@ -28,6 +28,19 @@ import sys
 
 work = Path(sys.argv[1])
 obj = (work / "coff").read_text()
+# Follow the procedure's type references independently in each output.
+# All five I64 parameters must survive even with one named parameter symbol.
+proc = re.search(r"Kind: S_GPROC32[^}]*FunctionType: .*\((0x\w+)\)[^}]*DisplayName: sum_fifth", obj)
+assert proc, obj
+sig = re.search(r"Procedure \(" + proc[1] + r"\) \{([^}]*)\}", obj)
+assert sig and "LF_PROCEDURE" in sig[1] and "NumParameters: 5" in sig[1], obj
+assert re.search(r"ReturnType: .*\(0x76\)", sig[1]) and "CallingConvention: NearC" in sig[1], obj
+args = re.search(r"ArgListType: .*\((0x\w+)\)", sig[1])
+assert args, obj
+params = re.search(r"ArgList \(" + args[1] + r"\) \{([^}]*)\}", obj)
+assert params and "LF_ARGLIST" in params[1] and "NumArgs: 5" in params[1], obj
+assert len(re.findall(r"ArgType: .*\(0x76\)", params[1])) == 5, obj
+
 # Procedure, three lexical blocks, three live ranges and lines.
 for kind in ("SECREL", "SECTION"):
     assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 8, obj
@@ -51,6 +64,11 @@ assert "BaseRegister: RSP" in obj and "BasePointerOffset: 8" in obj, obj
 if (work / "pdb").exists():
     pdb = (work / "pdb").read_text()
     assert "windows_locals.coil" in pdb and "sum_fifth" in pdb, pdb
+    proc = re.search(r"S_GPROC32 .*`sum_fifth`\n.*\n\s*type = `(0x\w+)\b", pdb)
+    assert proc, pdb
+    sig = re.search(proc[1] + r" \| LF_PROCEDURE .*\n.*return type = 0x0*76 .*# args = 5, param list = (0x\w+)", pdb)
+    assert sig, pdb
+    assert re.search(sig[1] + r" \| LF_ARGLIST .*(?:\n\s*0x0*76 .*){5}", pdb), pdb
     assert "register = RCX" in pdb and "register = RSP, offset = 40" in pdb, pdb
     assert pdb.count("register = RAX") == 3 and "value = -7" in pdb, pdb
     assert re.search(r"S_LOCAL .*`second`\n.*flags = param", pdb), pdb
@@ -72,6 +90,6 @@ if (work / "pdb").exists():
         elif kind == "S_END":
             assert stack.pop()[1] == pos, pdb
     assert not stack and sum(kind == "S_BLOCK32" for _, kind, _ in records) == 3, pdb
-    print("Linked PDB lexical scopes and variable locations passed")
+    print("Linked PDB function types, lexical scopes and variable locations passed")
 PYTHON
 echo "AMD64 CodeView local variables and PDB linking passed"
