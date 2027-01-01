@@ -43,6 +43,7 @@ jobs:
           python3 -m pip install unicorn==2.1.4 capstone==5.0.6
       - name: Compare and check the recorded ratios
         run: |
+          mkdir -p target
           status=0
           scripts/bench-compare.sh --check --json target/compare.json >target/compare.md || status=$?
           cat target/compare.md
