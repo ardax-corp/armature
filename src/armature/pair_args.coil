@@ -5,6 +5,7 @@ use armature::ir::variadic_signature;
 use armature::ir::is_packed_call;
 use armature::ir::Prototype;
 use armature::ir::Width;
+use armature::ir::buffer_result;
 use armature::ir::two_fields;
 use armature::ir::record_width;
 use armature::ir::mixed_record;
@@ -29,7 +30,9 @@ use armature::word_args::WordPlan;
 use armature::word_args::PlanError;
 use armature::records::MixedOrder;
 use armature::builtins::Native;
+use armature::builtins::indirect_word_plan;
 use armature::builtins::word_plan;
+use armature::darwin::indirect_word_plan as apple_indirect_plan;
 use armature::darwin::word_plan as apple_plan;
 
 class PairPlan {
@@ -39,6 +42,17 @@ class PairPlan {
 }
 
 fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, PlanError> {
+    return plan_signature(abi, params, Width::Void);
+}
+
+/// Also take the result. Parameter zero is then the result buffer if the
+/// C caller supplies one. Arm64 passes it outside the argument registers,
+/// so it must not use up one that a later pair needs.
+fn plan_signature(
+    PlatformAbi abi,
+    Vec<Width> params,
+    Width result,
+) -> Result<Option<PairPlan>, PlanError> {
     let found = false;
     for w in params {
         if record_width(w) {
@@ -77,6 +91,21 @@ fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, Pl
                 default => Argument::Scalar(w),
             },
         );
+    }
+    let separate = buffer_result(result) &&
+                   (abi == PlatformAbi::LinuxAapcs64 || abi == PlatformAbi::AppleArm64);
+    if separate {
+        if params.len() == 0 || params[0] != Width::I64 {
+            raise PlanError::InvalidScalar(0);
+        }
+        // Both planners put the buffer back in front.
+        let _ = args.remove(0);
+        let plan = if abi == PlatformAbi::AppleArm64 {
+            apple_indirect_plan(args)?
+        } else {
+            indirect_word_plan(Native::Aapcs64, args)?
+        };
+        return Ok(Some(new PairPlan(params, plan.slots(), Some(plan))));
     }
     let plan = match abi {
         PlatformAbi::LinuxSystemV => word_plan(Native::SystemV64, args)?,
