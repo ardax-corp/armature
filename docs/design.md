@@ -239,8 +239,9 @@ for byte across the original and scheduled block orders.
 An integer-only graph can still need ABI-specific argument placement
 for a variadic call, even with an empty tail. The same dispatch scan
 recognizes private stack objects and calls that use hidden result
-buffers. `needs_scalar_nodes` now matches the node kind once and
-inspects the result width only for calls that can return a buffer.
+buffers. `node_requirements` matches the node kind once and inspects
+the result width only for calls that can return a buffer.
+`needs_scalar_nodes` exposes the ABI decision alone.
 Recording a callback position does not change this decision.
 
 A focused Callgrind 3.24 test on x86-64 Linux measured 7,322 host
@@ -256,6 +257,35 @@ On the [branching loop](../benchmarks/stages.coil), verified emission
 went from 368,493 to 367,515 host instructions per function including
 the new callback support. This comparison used 100 extra iterations
 of stage 8. Both builds emitted the same 90 bytes of x86-64 code.
+
+### Sharing the kernel and calling convention scan
+
+After wide values are expanded, an integer graph can still contain a
+SIMD kernel that reads and writes memory through integer addresses.
+`graph_requirements` combines the decisions needed by native emission.
+
+| Result | Next step |
+| --- | --- |
+| `Plain` | Proceed directly to integer register allocation. |
+| `Kernel` | Check the kernels against the target's packing rules. |
+| `ScalarAbi` | Use scalar argument placement and check kernels with the appropriate register bank. |
+
+A kernel alone cannot end the scan. A later stack slot, variadic call
+or indirect result can change register availability, even in another
+block. A scalar ABI requirement can end it because that path already
+checks for kernels. If expansion changes the graph, verify the new
+widths and classify the result again. Target plugins still receive
+the same graph and width table.
+
+On the [branching loop](../benchmarks/stages.coil), verified emission
+(stage 9) used 368,862 host instructions per function, down from 370,935
+at `a902a73` (0.56%). Both builds produced the same 90 bytes.
+The twenty graph benchmarks also produced byte-identical bodies
+in both block orders on x86-64, AArch64 and RV64.
+
+This instruction count measures the integer path on x86-64 Linux with Coil 0.1.0,
+`--release --fold-calls off` and Callgrind 3.24. Subtract the count
+for one iteration from the count for 501 and divide by 500.
 
 ### Cost of load forwarding
 

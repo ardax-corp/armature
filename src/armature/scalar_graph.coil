@@ -22,7 +22,8 @@ use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
 use armature::ir::is_vector;
-use armature::ir::needs_scalar_nodes;
+use armature::ir::node_requirements;
+use armature::ir::NodeRequirements;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
 use armature::branches::LocalAllocator;
@@ -141,16 +142,30 @@ fn lower_banked(
         // Expansion can introduce pairs that use the floating bank.
         fp = needs_float(types);
     }
-    let mixed = scalar || fp || needs_scalar_abi(g);
+    let mixed = scalar || fp;
+    let check_kernels = true;
+    if !mixed {
+        match graph_requirements(g) {
+            NodeRequirements::Plain => {
+                check_kernels = false;
+            },
+            NodeRequirements::Kernel => {},
+            NodeRequirements::ScalarAbi => {
+                mixed = true;
+            },
+        }
+    }
     if mixed {
         if let Some(full) = unshared {
             return lower_ranges(target, g, types, make_float(target), full, packing, None);
         }
     }
-    if let Some(lowered) = lower_graph(g, packing, mixed)? {
-        g = lowered;
-        types = verify_graph(g)?;
-        mixed = scalar || needs_scalar_graph(g, types);
+    if check_kernels {
+        if let Some(lowered) = lower_graph(g, packing, mixed)? {
+            g = lowered;
+            types = verify_graph(g)?;
+            mixed = scalar || needs_scalar_graph(g, types);
+        }
     }
     if mixed {
         return emit_scalar_graph(target, make_float(target), g, types, None, None);
@@ -306,19 +321,35 @@ fn width_banks(Vec<Vec<Width>> types) -> (bool, bool) {
 }
 
 fn needs_scalar_graph(Graph g, Vec<Vec<Width>> types) -> bool {
-    return needs_float(types) || needs_scalar_abi(g);
-}
-
-fn needs_scalar_abi(Graph g) -> bool {
-    if buffer_result(g.result) {
+    if needs_float(types) {
         return true;
     }
+    return match graph_requirements(g) {
+        NodeRequirements::ScalarAbi => true,
+        default => false,
+    };
+}
+
+// A plain integer graph needs no second walk to search for kernels.
+// Keep scanning after a kernel since a later block can force the
+// scalar ABI and change which registers the kernel may use.
+fn graph_requirements(Graph g) -> NodeRequirements {
+    if buffer_result(g.result) {
+        return NodeRequirements::ScalarAbi;
+    }
+    let result = NodeRequirements::Plain;
     for block in g.blocks {
-        if needs_scalar_nodes(block.nodes) {
-            return true;
+        match node_requirements(block.nodes) {
+            NodeRequirements::Plain => {},
+            NodeRequirements::Kernel => {
+                result = NodeRequirements::Kernel;
+            },
+            NodeRequirements::ScalarAbi => {
+                return NodeRequirements::ScalarAbi;
+            },
         }
     }
-    return false;
+    return result;
 }
 
 fn needs_float(Vec<Vec<Width>> types) -> bool {

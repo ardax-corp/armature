@@ -1,4 +1,9 @@
 use armature::scalar_graph::bank_usage;
+use armature::scalar_graph::graph_requirements;
+use armature::ir::node_requirements;
+use armature::ir::NodeRequirements;
+use armature::ir::Prototype;
+use armature::graph::Graph;
 use armature::builtins::linux_elf;
 use armature::wide_div::as_graph;
 use armature::vector_packed::win_inline;
@@ -267,6 +272,56 @@ test("SSA localization carries vector source addresses and retains loop effects"
     let _ = verify_graph(scalar)?;
     for target in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
         assert!(check_case(target, graph).is_ok());
+    }
+}
+
+test("a vector kernel cannot mask an integer operation requiring scalar ABI lowering") {
+    let w = Width::I64;
+    let k = Kernel::new(Shape::I32x4, 1);
+    k.output = k.push(Step::Apply(Binary::Add, 0, 0));
+    let region = Node::Vector(k, [0, 0]);
+    let plain = Node::Const(w, 0);
+    assert!(node_requirements([plain]) == NodeRequirements::Plain);
+    assert!(node_requirements([region, plain]) == NodeRequirements::Kernel);
+    let target = linux_elf("riscv64")?;
+    let sig = new Prototype([w], w);
+    for op in [
+        Node::StackSlot(8),
+        sig.variadic_direct("probe", [0], 1),
+        Node::Direct("fill", [0], Width::IndirectResult),
+    ] {
+        assert!(node_requirements([region, op]) == NodeRequirements::ScalarAbi);
+        assert!(node_requirements([op, region]) == NodeRequirements::ScalarAbi);
+        let vector = Block::new([w]);
+        let _ = vector.push(region);
+        let other = Block::new([w]);
+        let id = other.push(op);
+        if let Node::StackSlot(_) = op {
+            let _ = other.push(Node::Store(id, 0));
+        }
+        for order in [(vector, other), (other, vector)] {
+            let (entry, tail) = order;
+            entry.exit = Exit::Jump(new Edge(1, [0]));
+            tail.exit = Exit::Return(0);
+            let g = new Graph([entry, tail], w);
+            // Baseline RV64 must expand the kernel as well as classify
+            // the stack slot or call, regardless of which block came first.
+            let actual = target.graph(g)?;
+            assert!(graph_requirements(g) == NodeRequirements::ScalarAbi);
+            let expected = target.graph(expand_graph(g)?)?;
+            assert!(actual.bytes == expected.bytes);
+            assert!(actual.relocations.len() == expected.relocations.len());
+            for i in 0..actual.relocations.len() {
+                let a = actual.relocations[i];
+                let b = expected.relocations[i];
+                assert!(
+                    a.offset == b.offset &&
+                    a.kind == b.kind &&
+                    a.symbol == b.symbol &&
+                    a.addend == b.addend,
+                );
+            }
+        }
     }
 }
 

@@ -909,11 +909,23 @@ fn is_flag_word(Vec<Node> nodes, int params, int id) -> bool {
     };
 }
 
-// Most integer blocks contain none of these nodes. Dispatch on the tag
-// once per node without building optional slot or prototype records.
-fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
+// A scalar ABI requirement takes priority even if a kernel appeared
+// earlier. Scalar lowering performs its own target-specific kernel checks.
+enum NodeRequirements {
+    Plain,
+    Kernel,
+    ScalarAbi,
+}
+
+// Dispatch once per node without building optional slot or prototype records.
+fn node_requirements(Vec<Node> nodes) -> NodeRequirements {
+    let result = NodeRequirements::Plain;
     for node in nodes {
         let required = match node {
+            Node::Vector(_, _) => {
+                result = NodeRequirements::Kernel;
+                false
+            },
             Node::StackSlot(_) => true,
             Node::AlignedSlot(_, _) => true,
             Node::Variadic(
@@ -944,10 +956,17 @@ fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
             default => false,
         };
         if required {
-            return true;
+            return NodeRequirements::ScalarAbi;
         }
     }
-    return false;
+    return result;
+}
+
+fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
+    return match node_requirements(nodes) {
+        NodeRequirements::ScalarAbi => true,
+        default => false,
+    };
 }
 
 /// Widths include the parameters. Comparisons always produce I32.
