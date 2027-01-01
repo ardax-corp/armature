@@ -159,6 +159,10 @@ impl Unit {
         return Ok(start);
     }
 
+    pub fn instruction_alignment() -> int {
+        return self.instruction_bytes;
+    }
+
     /// Append a relocation-free body produced for this module's ABI.
     pub fn define(string name, Vec<byte> body) -> Result<int, Error> {
         return self.define_artifact(name, new Artifact(body, Vec::new()));

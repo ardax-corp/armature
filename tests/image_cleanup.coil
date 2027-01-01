@@ -10,6 +10,14 @@ use armature::ir::Width;
 use collections::map::HashMap;
 use tests::assert;
 
+fn word(Vec<byte> bytes, int offset) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return value;
+}
+
 fn caller() -> Graph {
     let b = Block::new([Width::I64]);
     let result = b.push(Node::Direct("probe", [0], Width::I64));
@@ -74,6 +82,24 @@ test("plain and cleanup frames mix without invalidating prior plans") {
         assert!(offset == p.frame_offset());
         for i in 0..rules.len() {
             assert!(rules[i] == a[offset + i]);
+        }
+        // Calls from both cleanup functions share three import stubs.
+        // The indirect personality has a GOT cell only. Even after a
+        // cleanup FDE the final stub range inherits the plain CIE.
+        let (names, starts, sizes) = match p.function_ranges() {
+            Some(ranges) => ranges,
+            None => {
+                panic "missing debug ranges";
+            },
+        };
+        assert!(names.len() == 4 && starts.len() == 4 && sizes.len() == 4);
+        let stub = (starts[3] + sizes[3] + 15) & -16;
+        let at = rules.len() - 24;
+        assert!(word(rules, at) == 20 && word(rules, at + 4) == at + 4);
+        assert!(offset + at + 8 + word(rules, at + 8) - 0x100000000 == stub);
+        assert!(word(rules, at + 12) == 48);
+        for i in (at + 16)..rules.len() {
+            assert!(rules[i] == 0);
         }
         let end = offset + rules.len();
         for i in 0..8 {

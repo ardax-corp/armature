@@ -12,7 +12,7 @@ for source in runtime/linux_jit runtime/linux_frames examples/jit_unwind_host; d
 done
 ar rcs "$work/libarmature_jit.a" "$work/linux_jit.o" "$work/linux_frames.o"
 ar rcs "$work/libjit_unwind_host.a" "$work/jit_unwind_host.o"
-"${COIL:-coil}" package --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --allow-memory \
+"${COIL:-coil}" package --root examples --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --allow-memory \
     --allow-dload armature_jit --allow-dload jit_unwind_host \
     --link-static "armature_jit=$work/libarmature_jit.a" \
     --link-static "jit_unwind_host=$work/libjit_unwind_host.a" \

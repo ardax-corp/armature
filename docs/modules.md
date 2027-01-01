@@ -1084,12 +1084,49 @@ frames that depend on language cleanup.
 
 Run `scripts/check-unwind.sh` on Linux with Coil, binutils and C and
 C++ compilers. It generates [the example](../examples/unwind.coil) for
-all three targets and walks two generated frames with `_Unwind_Backtrace`.
+all three targets and walks two generated frames and a relocated
+[forwarding stub](../examples/forward_stub.coil) with `_Unwind_Backtrace`.
 The loop test also checks the caller's live register values with
 `_Unwind_GetGR` on each iteration. A host C++ test throws through both
 the branch and loop paths. On x86-64, add
 `--cross` with QEMU user mode and AArch64 and RISC-V Linux GCC cross
-toolchains (including static libc) to run both guest stack walks.
+toolchains (including static libc and libstdc++) to run the stack walks
+and C++ throws on both guest targets.
+
+### Unwind through hand-written code
+
+On an unwind-enabled ELF or Linux image module, use
+`m.define_artifact_frame(name, artifact, steps)?` to install a body,
+its relocations and its frame rules together. Import `Step` and `Rule`
+from `armature::cfi`. Start with an empty `Vec<Step>` for a leaf or
+tail jump that preserves the caller's frame throughout. Otherwise append
+`new Step(code.offset(), rule)` immediately after each instruction that
+changes the frame. Use the final code layout, including the epilogue.
+
+The canonical frame address (CFA) is the caller's stack pointer just
+before the call. Use the target's DWARF register numbers and byte
+offsets. A rule takes effect at its PC and persists until replaced.
+
+| Rule | Meaning |
+| --- | --- |
+| `Rule::Cfa(reg, bytes)` | Compute the CFA as register plus a nonnegative byte offset |
+| `Rule::Saved(reg, bytes)` | Recover the caller's register from memory at CFA plus a nonpositive multiple of eight |
+| `Rule::Restore(reg)` | Reapply the module's initial rule for this register |
+| `Rule::Same(reg)` | The register still holds its caller value |
+
+For example, after x86-64 `sub rsp, 8`, append
+`new Step(code.offset(), Rule::Cfa(7, 16))`. After `add rsp, 8`, append
+`new Step(code.offset(), Rule::Cfa(7, 8))` before emitting `ret`.
+The [three-target example](../examples/forward_stub.coil) also shows
+how to save and restore a link register around a relocated call.
+
+Steps use nondecreasing byte offsets from zero up to but excluding
+the body length. Several rules can start at the same instruction.
+Armature checks the target's instruction alignment, register numbers
+in 0–65535 and the displacement constraints above. Invalid steps or
+relocations leave the name available for a corrected definition.
+The emitter must check the actual instruction boundaries, ABI and
+register contents. Frame rules alone provide no cleanup handlers.
 
 ## Release a resource during Linux unwinding
 

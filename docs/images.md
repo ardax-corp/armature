@@ -4,7 +4,7 @@ Use `armature::image::Module` to place generated Linux code and data at a
 known address. It supports System V x86-64, AAPCS64 and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
-with a system loader, debug information or unwind tables, use the
+with a system loader, use the
 [object writers](modules.md).
 
 For RISC-V, choose `Module::new(Native::Lp64d)` for scalar code or
@@ -117,6 +117,10 @@ zero pages remain untouched. Custom loaders must enforce page permissions,
 synchronize caches and keep imports alive. For `Module::unwind` the offset of a terminated DWARF
 frame table is available from `plan.frame_offset()`. A zero offset means
 there is no table. Custom loaders own registration and deregistration.
+Use [explicit frame rules](modules.md#unwind-through-hand-written-code)
+for raw artifacts. When an unwind plan needs import stubs, one frame
+record covers their entire range. These tail jumps leave the stack and
+return address untouched and add no function IDs to the debug plan.
 
 ## Relocations and limits
 

@@ -138,8 +138,11 @@ simulate Linux vector-control responses and changes between calls.
 Choose `Module::unwind(host()?)` in place of `Module::new(host()?)` when
 native code needs a backtrace. Add functions with `function`, `graph` or
 [`define_framed`](#inspect-suspended-jit-callers).
-Raw artifacts lack frame rules and are rejected in this mode. The plain
-constructor skips frame collection and registration.
+For hand-written code use
+[`define_artifact_frame(name, artifact, steps)?`](modules.md#unwind-through-hand-written-code).
+An empty step list explicitly selects the initial frame rules.
+`define_artifact` still requires a plain module, which skips frame
+collection and registration.
 
 Each unwind plan contains a read-only, position-independent DWARF frame table.
 The loader registers it with libgcc after publishing code and removes it
@@ -151,7 +154,8 @@ propagation, mark protected calls as described below.
 
 Run `scripts/check-jit-unwind.sh` to exercise a native
 [backtrace](../examples/jit_unwind_host.c) through two generated functions
-and their C caller. The [Coil example](../examples/jit_unwind.coil)
+and their C caller. It also walks through a hand-written forwarding
+stub with both forward and backward calls. The [Coil example](../examples/jit_unwind.coil)
 shows how to obtain the function offsets used to verify the walk.
 
 ## Release owners during native unwinding

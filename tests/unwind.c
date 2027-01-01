@@ -5,6 +5,7 @@
 
 extern long call_if(int, long);
 extern long forward_value(long);
+extern long forward_stub(long);
 extern long repeat_value(int, long, long, long);
 
 #if defined(__x86_64__)
@@ -30,9 +31,12 @@ static _Unwind_Reason_Code visit(struct _Unwind_Context *context, void *data) {
     if (walked == 0 && start == (uintptr_t)forward_value) {
         ++walked;
     } else if (walked == 1) {
-        assert(start == (repeating ? (uintptr_t)repeat_value : (uintptr_t)call_if));
+        assert(start == (uintptr_t)forward_stub);
         ++walked;
     } else if (walked == 2) {
+        assert(start == (repeating ? (uintptr_t)repeat_value : (uintptr_t)call_if));
+        ++walked;
+    } else if (walked == 3) {
         if (repeating) {
             assert(_Unwind_GetGR(context, first) == 0x12345678);
             assert(_Unwind_GetGR(context, last) == 0x23456789);
@@ -49,17 +53,17 @@ long inspect_stack(long a, long b, long c, long d, long e, long f, long g, long 
     assert(((uintptr_t)slot & 15) == 0);
     walked = 0;
     _Unwind_Backtrace(visit, NULL);
-    assert(walked == 3);
+    assert(walked == 4);
     return *slot + 1;
 }
 
 int main(void) {
     assert(call_if(0, -7) == -7 && walked == 0);
-    assert(call_if(1, 41) == 42 && walked == 3);
+    assert(call_if(1, 41) == 42 && walked == 4);
     repeating = 1;
     assert(repeat_value(0, 7, 11, -9) == -9 && loops == 0);
     // Keep distinct caller values live at the call instruction. The
-    // stack walker must recover them through both generated frames.
+    // stack walker must recover them through both generated frames and the stub.
     register long a0 __asm__(FIRST) = 0x12345678;
     register long a2 __asm__(LAST) = 0x23456789;
     __asm__ volatile("" : "+r"(a0), "+r"(a2));
@@ -67,5 +71,5 @@ int main(void) {
     __asm__ volatile("" : "+r"(a0), "+r"(a2));
     assert(value == 97 && loops == 5);
     assert(a0 == 0x12345678 && a2 == 0x23456789);
-    puts("ELF stack walk and callee-saved register recovery passed");
+    puts("ELF stack walk through relocated stub and callee-saved register recovery passed");
 }

@@ -2,6 +2,7 @@ use armature::elf::Module;
 use armature::builtins::Native;
 use armature::builtins::linux_target;
 use env::args;
+use forward_stub::forward_stub;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
@@ -33,7 +34,7 @@ fn main() {
     let skip = Block::new([w]);
     skip.exit = Exit::Return(0);
     let invoke = Block::new([w]);
-    let result = invoke.push(Node::Direct("forward_value", [0], w));
+    let result = invoke.push(Node::Direct("forward_stub", [0], w));
     invoke.exit = Exit::Return(result);
     let _ = m.graph("call_if", new Graph([entry, skip, invoke], w))?;
 
@@ -47,7 +48,7 @@ fn main() {
     let step = Block::new(params);
     let local = step.push(Node::AlignedSlot(256, 16));
     let _ = step.push(Node::Store(local, 3));
-    let next = step.push(Node::Direct("forward_value", [3], w));
+    let next = step.push(Node::Direct("forward_stub", [3], w));
     let one = step.push(Node::Const(Width::I32, 1));
     let left = step.push(Node::Apply(Binary::Sub, 0, one));
     let sum = step.push(Node::Apply(Binary::Add, 1, next));
@@ -64,6 +65,12 @@ fn main() {
         Native::Lp64d => [0x67, 0x80, 0, 0],
     };
     let _ = m.define("empty_leaf", raw)?;
+
+    // Both generated callers pass through this hand-written wrapper.
+    // Its relocation names the next definition and its rules describe
+    // the return address and stack changes at each instruction boundary.
+    let (stub, steps) = forward_stub(cpu, "forward_value");
+    let _ = m.define_artifact_frame("forward_stub", stub, steps)?;
 
     let f = Function::new([w], w);
     let slot = f.push(Node::AlignedSlot(256, 16));

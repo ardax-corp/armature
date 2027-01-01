@@ -424,7 +424,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    preserve saved locals and unwind information at retained Linux calls
    in ELF objects and JIT images. Extend inline records to CodeView.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
-   Linux targets and the Windows test uses RtlVirtualUnwind.
+   Linux targets, including [relocated stubs](docs/modules.md#unwind-through-hand-written-code).
+   JIT plans cover import tail jumps with a single frame record.
+   The Windows test uses RtlVirtualUnwind.
    [Linux landing pads](docs/modules.md#release-a-resource-during-linux-unwinding)
    release explicit owners and resume system exceptions on x86-64,
    AArch64 and RV64. [Graph calls](docs/modules.md#stack-arguments-and-indirect-calls)

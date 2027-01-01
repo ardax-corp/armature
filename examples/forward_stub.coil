@@ -1,0 +1,53 @@
+// A non-leaf forwarding stub for register-only arguments. Keep the caller's
+// stack aligned and expose the return address at each instruction boundary.
+use armature::Artifact;
+use armature::Code;
+use armature::RelocKind;
+use armature::builtins::Native;
+use armature::cfi::Rule;
+use armature::cfi::Step;
+
+fn forward_stub(Native cpu, string symbol) -> (Artifact, Vec<Step>) {
+    let code = Code::reserve(28);
+    let steps: Vec<Step> = Vec::new();
+    match cpu {
+        Native::SystemV64 => {
+            code.word(0x08ec8348); // sub rsp, 8
+            steps.push(new Step(code.offset(), Rule::Cfa(7, 16)));
+            code.emit(0xe8);
+            code.relocate(RelocKind::X86Call32, symbol, -4);
+            code.word(0);
+            code.word(0x08c48348); // add rsp, 8
+            steps.push(new Step(code.offset(), Rule::Cfa(7, 8)));
+            code.emit(0xc3);
+        },
+        Native::Aapcs64 => {
+            code.word(0xa9bf7bfd); // stp x29, x30, [sp, #-16]!
+            steps.push(new Step(code.offset(), Rule::Cfa(31, 16)));
+            steps.push(new Step(code.offset(), Rule::Saved(29, -16)));
+            steps.push(new Step(code.offset(), Rule::Saved(30, -8)));
+            code.relocate(RelocKind::ArmCall26, symbol, 0);
+            code.word(0x94000000);
+            code.word(0xa8c17bfd); // ldp x29, x30, [sp], #16
+            steps.push(new Step(code.offset(), Rule::Cfa(31, 0)));
+            steps.push(new Step(code.offset(), Rule::Restore(29)));
+            steps.push(new Step(code.offset(), Rule::Restore(30)));
+            code.word(0xd65f03c0);
+        },
+        Native::Lp64d => {
+            code.word(0xff010113); // addi sp, sp, -16
+            steps.push(new Step(code.offset(), Rule::Cfa(2, 16)));
+            code.word(0x00113423); // sd ra, 8(sp)
+            steps.push(new Step(code.offset(), Rule::Saved(1, -8)));
+            code.relocate(RelocKind::RvCallPair, symbol, 0);
+            code.word(0x97);
+            code.word(0x80e7);
+            code.word(0x00813083); // ld ra, 8(sp)
+            steps.push(new Step(code.offset(), Rule::Restore(1)));
+            code.word(0x01010113); // addi sp, sp, 16
+            steps.push(new Step(code.offset(), Rule::Cfa(2, 0)));
+            code.word(0x8067);
+        },
+    }
+    return (code.artifact(), steps);
+}

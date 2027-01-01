@@ -6,6 +6,8 @@ use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
 use armature::cfi::Frames;
+use armature::cfi::Step;
+use armature::elf_unwind::install_frame;
 use armature::cfi::Cleanup;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
@@ -1061,6 +1063,22 @@ impl Module {
             }
         }
         raise Error::Unsupported("framed bodies require Module::unwind");
+    }
+
+    /// Install raw code with explicit function-relative unwind rules.
+    /// An empty step list is valid when the entry rules hold at every PC.
+    pub fn define_artifact_frame(
+        string name,
+        Artifact output,
+        Vec<Step> steps,
+    ) -> Result<int, Error> {
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = install_frame(self.unit, frames, name, output, steps);
+            self.frames = Some(frames);
+            return result;
+        }
+        raise Error::Unsupported("artifact frame requires an unwind table");
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {

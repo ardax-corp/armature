@@ -2,6 +2,7 @@
 // numbers and instruction boundaries. Each record uses a PC-relative
 // signed four-byte initial location and an unsigned byte range.
 use armature::Code;
+use armature::ir::Error;
 use armature::dwarf::uleb;
 
 class Cleanup {
@@ -119,6 +120,93 @@ impl Trace {
             rules.word(delta);
         }
     }
+}
+
+/// Target DWARF register numbers and byte displacements. Saved locations
+/// are relative to the CFA, with the table's data alignment factor of -8.
+enum Rule {
+    Cfa(int, int),
+    Saved(int, int),
+    Restore(int),
+    Same(int),
+}
+
+/// The rule applies starting at this function-relative byte offset.
+class Step {
+    pub pc: int,
+    pub rule: Rule,
+}
+
+fn check_register(int reg) -> Result<unit, Error> {
+    if reg < 0 || reg > 65535 {
+        raise Error::BadBody;
+    }
+    return Ok(());
+}
+
+fn write_rule(Code out, Rule rule) -> Result<unit, Error> {
+    match rule {
+        Rule::Cfa(reg, offset) => {
+            check_register(reg)?;
+            if offset < 0 {
+                raise Error::BadBody;
+            }
+            out.emit(0x0c); // DW_CFA_def_cfa
+            uleb(out, reg);
+            uleb(out, offset);
+        },
+        Rule::Saved(reg, offset) => {
+            check_register(reg)?;
+            if offset > 0 || offset % 8 != 0 {
+                raise Error::BadBody;
+            }
+            if reg < 64 {
+                out.emit(0x80 | reg);
+            } else {
+                out.emit(5); // DW_CFA_offset_extended
+                uleb(out, reg);
+            }
+            uleb(out, -(offset / 8));
+        },
+        Rule::Restore(reg) => {
+            check_register(reg)?;
+            if reg < 64 {
+                out.emit(0xc0 | reg);
+            } else {
+                out.emit(6); // DW_CFA_restore_extended
+                uleb(out, reg);
+            }
+        },
+        Rule::Same(reg) => {
+            check_register(reg)?;
+            out.emit(8); // DW_CFA_same_value
+            uleb(out, reg);
+        },
+    }
+    return Ok(());
+}
+
+/// Encode in isolation so a rejected definition cannot disturb a target's
+/// live trace. An empty program inherits the module's entry rules.
+fn encode_steps(Vec<Step> steps, int size, int stride) -> Result<Vec<byte>, Error> {
+    if size <= 0 || size > 0xffffffff || stride <= 0 || size % stride != 0 {
+        raise Error::BadBody;
+    }
+    if steps.len() == 0 {
+        return Ok(Vec::new());
+    }
+    let trace = new Trace(Code::reserve(16), 0);
+    let last = 0;
+    for step in steps {
+        if step.pc < last || step.pc >= size || step.pc % stride != 0 {
+            raise Error::BadBody;
+        }
+        last = step.pc;
+        trace.advance(step.pc);
+        let rules = mut trace.rules;
+        write_rule(rules, step.rule)?;
+    }
+    return Ok(trace.rules.finish());
 }
 
 // Offset of the personality field in a zPLR CIE. Reuse that relocation

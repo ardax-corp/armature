@@ -11,6 +11,8 @@ use armature::compiled::Body;
 use armature::compiled::Platform;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
+use armature::cfi::Step;
+use armature::elf_unwind::install_frame;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::rv_profile;
 use armature::elf_unwind::Profile;
@@ -487,6 +489,22 @@ impl Module {
         raise Error::Unsupported("framed bodies require Module::unwind");
     }
 
+    /// Install raw code with explicit function-relative unwind rules.
+    /// An empty step list is valid when the entry rules hold at every PC.
+    pub fn define_artifact_frame(
+        string name,
+        Artifact output,
+        Vec<Step> steps,
+    ) -> Result<int, Error> {
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = install_frame(self.unit, frames, name, output, steps);
+            self.frames = Some(frames);
+            return result;
+        }
+        raise Error::Unsupported("artifact frame requires an unwind table");
+    }
+
     pub fn define_artifact(string name, Artifact artifact) -> Result<int, Error> {
         if let Some(_) = self.frames {
             raise Error::Unsupported("raw artifacts lack unwind rules");
@@ -574,6 +592,7 @@ impl Module {
         let slots: HashMap<string, int> = HashMap::new();
         let names: Vec<string> = Vec::new();
         let calls: HashMap<string, int> = HashMap::new();
+        let stub_start = cursor;
         let stubs: Vec<int> = Vec::new();
         for f in self.unit.functions {
             for r in f.relocations {
@@ -627,8 +646,9 @@ impl Module {
         let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
         if debug || self.frames.is_some() {
             let functions: Vec<string> = Vec::new();
-            let positions: Vec<int> = Vec::new();
-            let sizes: Vec<int> = Vec::new();
+            let capacity = self.unit.functions.len() + 1;
+            let positions: Vec<int> = Vec::with_capacity(capacity);
+            let sizes: Vec<int> = Vec::with_capacity(capacity);
             for f in self.unit.functions {
                 if debug {
                     functions.push(f.symbol);
@@ -637,6 +657,15 @@ impl Module {
                 sizes.push(f.body.len());
             }
             if let Some(frames) = self.frames {
+                // Every import stub tail-jumps without changing the CFA or
+                // return address. One FDE inherits the initial CIE rules
+                // for their contiguous range in this layout only.
+                if stubs.len() > 0 {
+                    let span = 16 * stubs.len();
+                    frames.commit_rules(positions.len(), span, Vec::new());
+                    positions.push(stub_start);
+                    sizes.push(span);
+                }
                 unwind_at = cursor;
                 unwind_size = frames.data.offset();
                 table = if personality_index >= 0 {
@@ -645,6 +674,11 @@ impl Module {
                 } else {
                     encode_frames(frames, positions, sizes, cursor)?
                 };
+                if debug && stubs.len() > 0 {
+                    // Debug function IDs refer exclusively to definitions.
+                    let _ = positions.pop();
+                    let _ = sizes.pop();
+                }
                 cursor = advance(cursor, table.len(), 1)?;
                 initialized = cursor;
             }

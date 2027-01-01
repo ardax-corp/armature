@@ -100,7 +100,15 @@ fn frames(Vec<byte> elf, Vec<byte> image, int base, Vec<int> starts, Vec<int> si
         }
         offset += n;
     }
-    assert!(offset == length && read(image, base + length, 4) == 0);
+    assert!(offset == length);
+    // The JIT also owns the tail stub for the imported probe.
+    let stub = base + length;
+    let last = starts.len() - 1;
+    let start = (starts[last] + sizes[last] + 15) & -16;
+    assert!(read(image, stub, 4) == 20 && read(image, stub + 4, 4) == length + 4);
+    assert!(stub + 8 + read(image, stub + 8, 4) - 0x100000000 == start);
+    assert!(read(image, stub + 12, 4) == 16 && read(image, stub + 16, 8) == 0);
+    assert!(read(image, stub + 24, 4) == 0);
 }
 
 test("framed inspections require a matching unwind target and preserve rejected names") {

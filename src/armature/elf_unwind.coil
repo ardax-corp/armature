@@ -11,6 +11,8 @@ use armature::builtins::elf_target;
 use armature::builtins::riscv64_elf;
 use armature::Target;
 use armature::cfi::Frames;
+use armature::cfi::Step;
+use armature::cfi::encode_steps;
 use armature::cfi::Trace;
 use armature::cfi::Cleanup;
 use armature::cfi::valid_cleanups;
@@ -344,6 +346,21 @@ impl Framed {
         frames.commit_rules(id, self.artifact.bytes.len(), self.rules);
         return Ok(id);
     }
+}
+
+// Validate the entire rule program before installing symbols or relocations.
+fn install_frame(
+    Unit unit,
+    Frames frames,
+    string name,
+    Artifact output,
+    Vec<Step> steps,
+) -> Result<int, Error> {
+    let size = output.bytes.len();
+    let rules = encode_steps(steps, size, unit.instruction_alignment())?;
+    let id = unit.define_artifact(name, output)?;
+    frames.commit_rules(id, size, rules);
+    return Ok(id);
 }
 
 // Both ELF and flat images use the same built-in CFI encodings. Only the

@@ -1,5 +1,5 @@
-// Confirm a real exception can leave a C++ callback through both generated
-// frames. The generated functions have no language-specific cleanup actions.
+// Confirm a real exception can leave a C++ callback through the generated
+// caller, a relocated assembly stub and the outer branch or loop.
 #include <cassert>
 #include <cstdio>
 
@@ -31,5 +31,5 @@ int main() {
     } catch (long value) {
         assert(value == 456 && cleanups == 4);
     }
-    std::puts("C++ exceptions crossed generated branch and loop frames");
+    std::puts("C++ exceptions crossed the stub and generated branch and loop frames");
 }

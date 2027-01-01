@@ -1,0 +1,79 @@
+use armature::Artifact;
+use armature::Relocation;
+use armature::RelocKind;
+use armature::Target;
+use armature::builtins::Native;
+use armature::cfi::Rule;
+use armature::cfi::Step;
+use armature::cfi::encode_steps;
+use armature::elf::Module as Elf;
+use armature::image::Module as Image;
+use tests::{assert, matches};
+
+test("explicit unwind steps use byte offsets and target DWARF registers") {
+    let steps: Vec<Step> = [
+        new Step(0, Rule::Same(1)),
+        new Step(4, Rule::Cfa(2, 128)),
+        new Step(4, Rule::Saved(1, -8)),
+        new Step(4, Rule::Saved(128, -1024)),
+        new Step(260, Rule::Restore(128)),
+        new Step(260, Rule::Restore(1)),
+        new Step(260, Rule::Cfa(2, 0)),
+    ];
+    let expected: Vec<byte> = [
+        8, 1, 0x44, 0x0c, 2, 0x80, 1, 0x81, 1, 5, 0x80, 1, 0x80, 1, 3, 0, 1, 6, 0x80, 1, 0xc1, 0x0c, 2, 0,
+    ];
+    assert!(encode_steps(steps, 264, 4)? == expected);
+    assert!((encode_steps(Vec::new(), 4, 4)?).len() == 0);
+    assert!(encode_steps(Vec::new(), 0, 4).is_err());
+    assert!(encode_steps(Vec::new(), 4, 0).is_err());
+    assert!(encode_steps(Vec::new(), 0x100000000, 4).is_err());
+}
+
+test("invalid steps leave raw symbols and ELF and JIT frames reusable") {
+    let elf = Elf::unwind(Native::Aapcs64);
+    let image = Image::unwind(Native::Aapcs64);
+    let body = new Artifact([0x1f, 0x20, 3, 0xd5, 0xc0, 3, 0x5f, 0xd6], []);
+    let same = Rule::Same(30);
+    let bad: Vec<Vec<Step>> = [
+        [new Step(-4, same)],
+        [new Step(8, same)],
+        [new Step(2, same)],
+        [new Step(4, same), new Step(0, same)],
+        [new Step(0, Rule::Cfa(-1, 0))],
+        [new Step(4, Rule::Cfa(31, -1))],
+        [new Step(4, Rule::Saved(30, 8))],
+        [new Step(4, Rule::Saved(30, -4))],
+        [new Step(4, Rule::Restore(65536))],
+        [new Step(4, Rule::Same(-1))],
+    ];
+    for steps in bad {
+        assert!(elf.define_artifact_frame("leaf", body, steps).is_err());
+        assert!(image.define_artifact_frame("leaf", body, steps).is_err());
+    }
+    let broken = new Artifact(body.bytes, [new Relocation(8, RelocKind::ArmCall26, "other", 0)]);
+    let empty: Vec<Step> = [];
+    assert!(elf.define_artifact_frame("leaf", broken, empty).is_err());
+    assert!(image.define_artifact_frame("leaf", broken, empty).is_err());
+    assert!(matches!(Ok(0), elf.define_artifact_frame("leaf", body, empty)));
+    assert!(matches!(Ok(0), image.define_artifact_frame("leaf", body, empty)));
+    let before = elf.finish();
+    assert!(elf.define_artifact_frame("leaf", body, empty).is_err());
+    assert!(image.define_artifact_frame("leaf", body, empty).is_err());
+    assert!(elf.finish() == before);
+    let plan = image.plan(4096)?;
+    assert!(plan.debug_frames().is_some());
+    let clean = Elf::unwind(Native::Aapcs64);
+    let _ = clean.define_artifact_frame("leaf", body, empty)?;
+    assert!(clean.finish() == before);
+}
+
+test("plain modules reject frame requests without installing the body") {
+    let elf = Elf::new(Target::SystemV64);
+    let image = Image::new(Native::SystemV64);
+    let leaf = new Artifact([0xc3], []);
+    assert!(elf.define_artifact_frame("leaf", leaf, Vec::new()).is_err());
+    assert!(image.define_artifact_frame("leaf", leaf, Vec::new()).is_err());
+    assert!(matches!(Ok(0), elf.define_artifact("leaf", leaf)));
+    assert!(matches!(Ok(0), image.define_artifact("leaf", leaf)));
+}

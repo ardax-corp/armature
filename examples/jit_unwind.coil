@@ -1,5 +1,5 @@
-// The native probe walks through inner, outer and the C host that invoked
-// the image. Build both layout orders so reloading changes frame addresses.
+// Walk from the native probe through inner, a graph or hand-written
+// caller and the C host. Exercise both forward and backward relocations.
 use armature::builtins::Native;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -17,6 +17,7 @@ use armature::jit::host;
 use armature::jit::load;
 use armature::jit::page_size;
 use collections::map::HashMap;
+use forward_stub::forward_stub;
 use io::sync::println;
 
 extern "jit_unwind_host" {
@@ -24,7 +25,7 @@ extern "jit_unwind_host" {
     fn invoke_walk(int entry, int distance, int x) -> int;
 }
 
-fn build(Native cpu, int page, bool reversed) -> Result<(Plan, int), Error> {
+fn build(Native cpu, int page, bool reversed) -> Result<(Plan, (int, int)), Error> {
     let m = Module::unwind(cpu);
     let w = Width::I64;
     let outer = Block::new([w, w]);
@@ -32,28 +33,38 @@ fn build(Native cpu, int page, bool reversed) -> Result<(Plan, int), Error> {
     outer.exit = Exit::Return(outer.push(Node::Apply(Binary::Add, nested, 1)));
     let g = new Graph([outer], w);
     let inner = Function::new([w, w], w);
-    // Stack arguments on every target. Both callers need x after the call.
+    // Stack arguments on every target. Keep x live across the native call.
     let value = inner.push(Node::Direct("probe", [0, 1, 1, 1, 1, 1, 1, 1, 1, 1], w));
     inner.output = inner.push(Node::Apply(Binary::Add, value, 1));
     if reversed {
         let _ = m.function("inner", inner)?;
-        let _ = m.graph("outer", g)?;
-    } else {
-        let _ = m.graph("outer", g)?;
+    }
+    let _ = m.graph("outer", g)?;
+    let (stub, steps) = forward_stub(cpu, "inner");
+    let _ = m.define_artifact_frame("forward", stub, steps)?;
+    if !reversed {
         let _ = m.function("inner", inner)?;
     }
     let plan = m.plan(page)?;
-    let distance = plan.entry("inner")? - plan.entry("outer")?;
-    return Ok((plan, distance));
+    let target = plan.entry("inner")?;
+    return Ok((plan, (target - plan.entry("outer")?, target - plan.entry("forward")?)));
 }
 
-fn walk(Loaded code, int distance, int x) -> Result<unit, LoadError> {
+fn walk(Loaded code, (int, int) offsets, int x) -> Result<unit, LoadError> {
+    let (distance, stub_distance) = offsets;
     let value = code.with_entry(
         "outer",
         fn (int entry) use (distance, x) => invoke_walk(entry, distance, x),
     )?;
     if value != x * 3 + 1 {
         panic "failed to walk both JIT frames and the native caller";
+    }
+    let forwarded = code.with_entry(
+        "forward",
+        fn (int entry) use (stub_distance, x) => invoke_walk(entry, stub_distance, x),
+    )?;
+    if forwarded != x * 2 + 1 {
+        panic "failed to walk from inner through the relocated stub to the native caller";
     }
     return Ok(());
 }
@@ -63,9 +74,9 @@ fn main() {
     let page = page_size()?;
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("probe", probe_address());
-    let names: Vec<string> = ["outer"];
+    let names: Vec<string> = ["outer", "forward"];
     let plans: Vec<Plan> = Vec::new();
-    let distances: Vec<int> = Vec::new();
+    let distances: Vec<(int, int)> = Vec::new();
     for reversed in [false, true] {
         let (plan, distance) = match build(cpu, page, reversed) {
             Ok(layout) => layout,
