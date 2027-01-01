@@ -1,0 +1,48 @@
+use io::sync::println;
+
+#[inline(never)]
+fn mixed_product(Vec<float> out, Vec<int> a, Vec<float> b, int start) -> float {
+    let total = 0.5;
+    let i = start;
+    while i < a.len() {
+        let item = (a[i] as float) * b[i];
+        out[i] = item;
+        total += item;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn mixed_sum(Vec<int> out, Vec<int> a, Vec<float> b, int start) -> int {
+    let total = 7;
+    let i = start;
+    while i < a.len() {
+        let item = a[i] + (b[i] as int);
+        out[i] = item;
+        total += item;
+        i += 1;
+    }
+    return total;
+}
+
+#[inline(never)]
+fn mixed_keep(Vec<float> out, Vec<int> a, int start) -> int {
+    let total = 0;
+    let i = start;
+    while i < a.len() {
+        let item = a[i];
+        out[i] = item as float;
+        total += item;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let xs: Vec<int> = [1, 2, 3, 4];
+    let ys: Vec<float> = [1.0, 2.5, 3.5, 4.0];
+    println(mixed_product(ys, xs, ys, 1).show())?;
+    println(mixed_sum(xs, xs, ys, 1).show())?;
+    println(mixed_keep(ys, xs, 1).show())?;
+}

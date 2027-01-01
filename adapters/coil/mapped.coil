@@ -21,7 +21,8 @@ use coil::lane_bounds::LANE_MAX;
 use coil::paired::typed_pair_setup;
 use coil::paired::packed_shift;
 use coil::paired::supported;
-use coil::store_views::store_setup;
+use coil::store_views::typed_store_setup;
+use coil::store_views::uniform_sources;
 use coil::reduction::round_single;
 use coil::reduction::ROUND_ACC;
 
@@ -373,12 +374,7 @@ fn load_source(Vec<Block> blocks, Vec<Width> params, Width element, int cursor, 
     let id = blocks.len();
     choose.exit = Exit::Branch(wide, new Edge(id + 1, args), new Edge(id + 2, args));
     blocks.push(choose);
-    let packed = if element == Width::F64 {
-        Lane::Single
-    } else {
-        Lane::Byte
-    };
-    for lane in [Lane::Word(element), packed] {
+    for lane in [Lane::Word(element), packed_lane(element)] {
         let read = Block::new(params);
         let next = with_inputs([], 0, params.len());
         next.push(read_element(read, lane, cursor));
@@ -446,7 +442,7 @@ fn store_loop(
     Width element,
     Vec<Width> splats,
     Vec<Node> term,
-    bool paired,
+    Vec<Width> sources,
     Width acc,
     int fold,
     (int, int) results,
@@ -455,8 +451,8 @@ fn store_loop(
     let w = Width::I64;
     let loop_id = blocks.len();
     // Position, limit, accumulator, output cursor and input cursor(s).
-    let prefix: Vec<Width> = [w, w, acc, w, w];
-    if paired {
+    let prefix: Vec<Width> = [w, w, acc, w];
+    for _ in sources {
         prefix.push(w);
     }
     let fixed = prefix.len();
@@ -469,24 +465,24 @@ fn store_loop(
     }
     let inputs = with_types([], params);
     if mixed {
-        for cursor in 4..fixed {
-            load_source(blocks, inputs, element, cursor, strides + cursor - 3);
-            inputs.push(element);
+        for i in 0..sources.len() {
+            load_source(blocks, inputs, sources[i], 4 + i, strides + 1 + i);
+            inputs.push(sources[i]);
         }
     }
     let body = Block::new(inputs);
     let first = if mixed {
         params.len()
     } else {
-        body.push(Node::Load(element, 4))
+        body.push(Node::Load(sources[0], 4))
     };
     let ids = with_inputs([0, first], fixed, splats.len());
-    if paired {
+    for i in 1..sources.len() {
         ids.push(
             if mixed {
-                first + 1
+                first + i
             } else {
-                body.push(Node::Load(element, 5))
+                body.push(Node::Load(sources[i], 4 + i))
             },
         );
     }
@@ -555,9 +551,26 @@ fn store_map(
     int fold,
     (int, int) results,
 ) -> Graph {
-    let blocks = store_setup(handler, acc, paired, splats, element);
+    let sources = uniform_sources(paired, element);
+    return typed_store_map(handler, element, splats, term, sources, acc, fold, results);
+}
+
+// Sources list one or two read views in operand order. Term IDs name
+// the index, the first load, all invariants, then the optional second
+// load. The stored value and accumulator can have independent types.
+fn typed_store_map(
+    string handler,
+    Width element,
+    Vec<Width> splats,
+    Vec<Node> term,
+    Vec<Width> sources,
+    Width acc,
+    int fold,
+    (int, int) results,
+) -> Graph {
+    let blocks = typed_store_setup(handler, acc, sources, splats, element);
     for mixed in [false, true] {
-        store_loop(blocks, element, splats, term, paired, acc, fold, results, mixed);
+        store_loop(blocks, element, splats, term, sources, acc, fold, results, mixed);
     }
     return new Graph(blocks, Width::I128);
 }

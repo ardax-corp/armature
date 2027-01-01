@@ -1,3 +1,7 @@
+use armature::graph::Graph;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use coil::mapped::typed_store_map;
 use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::FloatOp;
@@ -77,5 +81,62 @@ test("a plain copy can commit without an arithmetic expression") {
     for element in [Width::I64, Width::F64] {
         let g = store_map("test", element, [], [], false, Width::I64, -1, (1, 1));
         assert!(verify_graph(g).is_ok());
+    }
+}
+
+// Verification checks term and edge types, but descriptor tags are
+// untyped integers. Check them separately in read-then-write order.
+fn check_views(Graph g, Vec<Width> expected) {
+    assert!(verify_graph(g).is_ok());
+    for i in 0..expected.len() {
+        let tag = if expected[i] == Width::F64 {
+            -3
+        } else {
+            -2
+        };
+        let found = false;
+        for node in g.blocks[3 + i].nodes {
+            match node {
+                Node::Const(Width::I64, value) => {
+                    if value < 0 {
+                        assert!(value == tag);
+                        found = true;
+                    }
+                },
+                default => {},
+            }
+        }
+        assert!(found);
+    }
+}
+
+test("converting copies select the destination layout independently") {
+    let w = Width::I64;
+    let f = Width::F64;
+    let to_float = Node::Convert(Conversion::ToF64(Extension::Signed), 1);
+    let to_int = Node::Convert(Conversion::SaturateI64(Extension::Signed), 1);
+    check_views(typed_store_map("test", f, [], [to_float], [w], w, -1, (2, 2)), [w, f])?;
+    check_views(typed_store_map("test", w, [], [to_int], [f], w, -1, (2, 2)), [f, w])?;
+}
+
+test("mixed stores fold the opposite input type in either source order") {
+    let w = Width::I64;
+    let f = Width::F64;
+    for (left, right, integer, floating) in [(w, f, 1, 3), (f, w, 3, 1)] {
+        let sources: Vec<Width> = [left, right];
+        let term: Vec<Node> = [
+            Node::Convert(Conversion::ToF64(Extension::Signed), integer),
+            Node::Float(FloatOp::Mul, 4, floating),
+            Node::Float(FloatOp::Add, 5, 2),
+        ];
+        let g = typed_store_map("test", f, [f], term, sources, w, 0, (6, integer));
+        check_views(g, [left, right, f])?;
+        let term: Vec<Node> = [
+            Node::Convert(Conversion::SaturateI64(Extension::Signed), floating),
+            Node::Apply(Binary::Add, 4, integer),
+            Node::Apply(Binary::Mul, 5, 2),
+        ];
+        let g = typed_store_map("test", w, [w], term, sources, f, 0, (6, floating));
+        check_views(g, [left, right, w])?;
     }
 }

@@ -18,12 +18,14 @@ fn arguments(int count) -> Vec<int> {
     return ids;
 }
 
-// Entry arguments: start, limit, accumulator, descriptor buffer, then
-// (handle, offset) for the destination and each source, then invariants.
-// The caller appends the loop at blocks.len(), with position, limit,
-// accumulator, destination cursor, source cursor(s) and invariants.
-// The mixed loop at blocks.len() + 2 also receives each cursor's byte
-// stride, in the same order as the cursors.
+fn uniform_sources(bool paired, Width element) -> Vec<Width> {
+    let sources: Vec<Width> = [element];
+    if paired {
+        sources.push(element);
+    }
+    return sources;
+}
+
 fn store_setup(
     string handler,
     Width acc,
@@ -31,12 +33,24 @@ fn store_setup(
     Vec<Width> splats,
     Width element,
 ) -> Vec<Block> {
+    return typed_store_setup(handler, acc, uniform_sources(paired, element), splats, element);
+}
+
+// Entry arguments: start, limit, accumulator, descriptor buffer, then
+// (handle, offset) for the destination and each source, then invariants.
+// The caller appends the loop at blocks.len(), with position, limit,
+// accumulator, destination cursor, source cursor(s) and invariants.
+// The mixed loop at blocks.len() + 2 also receives each cursor's byte
+// stride, in the same order as the cursors.
+fn typed_store_setup(
+    string handler,
+    Width acc,
+    Vec<Width> sources,
+    Vec<Width> splats,
+    Width element,
+) -> Vec<Block> {
     let w = Width::I64;
-    let views = if paired {
-        3
-    } else {
-        2
-    };
+    let views = 1 + sources.len();
     let params: Vec<Width> = [w, w, acc, w];
     for i in 0..views {
         params.push(w);
@@ -90,9 +104,13 @@ fn store_setup(
     // Request read views first, then the write view. Handles may alias.
     // Replace each handle with its byte stride. Descriptors occupy
     // consecutive slots in call order, independent of the layout.
-    let floating = element == Width::F64;
     for i in 0..views {
         let write = i == views - 1;
+        let floating = if write {
+            element == Width::F64
+        } else {
+            sources[i] == Width::F64
+        };
         let handle = if write {
             4
         } else {

@@ -35,7 +35,9 @@ use coil::store_terms::combine_store;
 use armature::ir::MAX_ARGUMENTS;
 use coil::mapped::mapped;
 use coil::mapped::mapped_pair;
-use coil::mapped::store_map;
+use coil::mapped::typed_store_map;
+use coil::store_terms::source_widths;
+use coil::store_terms::compatible_destination;
 use coil::reduction::ROUND_ACC;
 use coil::reduction::ROUND_INPUT;
 use coil::reduction::reduction;
@@ -3084,7 +3086,15 @@ impl Reader {
                     raise "expected borrowed MIR store input";
                 }
             }
-            if count == 1 && plan.element == lane && plan.other.is_none() {
+            let destination = if lane == 1 {
+                Width::I64
+            } else {
+                Width::F64
+            };
+            if !compatible_destination(plan, dst, destination) {
+                raise "conflicting MIR store element types";
+            }
+            if count == 1 && plan.load.len() > 0 {
                 let paired = plan.load.len() == 4 &&
                              (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
                 let inputs = 2 + plan.values.len();
@@ -3100,7 +3110,9 @@ impl Reader {
                 if fixed + plan.values.len() <= MAX_ARGUMENTS {
                     resolve_term(plan, inputs);
                     let result = last_value(plan);
-                    direct = Some(new LaneStore(dst, offset, plan, paired, (result, result)));
+                    direct = Some(
+                        new LaneStore(dst, offset, plan, paired, (result, result), destination),
+                    );
                 }
             }
         }
@@ -3121,27 +3133,18 @@ impl Reader {
         int dst,
         int init,
         int fold,
+        Width acc,
     ) {
         let plan = store.plan;
-        let element = if plan.element == 1 {
-            Width::I64
-        } else {
-            Width::F64
-        };
-        let acc = if dst < 0 {
-            Width::I64
-        } else {
-            element
-        };
         let key = handler + "!mapped" + expansions.len().show();
         expansions
             .push(
-                store_map(
+                typed_store_map(
                     handler,
-                    element,
+                    store.destination,
                     plan.widths,
                     plan.nodes,
-                    store.paired,
+                    source_widths(plan),
                     acc,
                     fold,
                     store.results,
@@ -3235,6 +3238,7 @@ impl Reader {
                     -1,
                     start,
                     -1,
+                    acc,
                 );
             } else {
                 let stop = self.value(w)?;
@@ -3356,7 +3360,7 @@ impl Reader {
                 } else {
                     operation <= 4
                 };
-                if supported && output.plan.element == lane {
+                if supported {
                     let reduction = if let Some(plan) = pending {
                         plan
                     } else {
@@ -3385,6 +3389,7 @@ impl Reader {
                             dst,
                             init,
                             operation,
+                            acc,
                         );
                         return Ok(FOLD_COUNT);
                     }

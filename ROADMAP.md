@@ -295,6 +295,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    including the two matrix loops in Coil's spectral norm benchmark.
    [Mixed dot products](docs/coil.md#mix-integer-and-floating-point-inputs)
    select integer and floating-point storage independently.
+   [Mixed numeric stores](docs/coil.md#write-mixed-numeric-results)
+   allow the output and running sum to use different types and retry
+   the first uncommitted iteration when packed storage loses precision.
    [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
    preserve comparison order, signed-zero ties and unordered inputs.
    Ordered folds read directly from validated word

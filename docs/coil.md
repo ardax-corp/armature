@@ -6464,7 +6464,8 @@ numeric store, Armature checks every logical range, requests read views
 in store-expression order, then any additional reduction input, and
 requests the writable destination last. The reduction can use a separate
 expression. Across both expressions the loop can read up to two distinct
-pairs of vector and offset with the same element type. Repeated reads at
+pairs of vector and offset. Each vector has its own element type.
+The output and accumulator can also differ in type. Repeated reads at
 the same offset share one load. The arithmetic can use different
 constants, different argument values or either order of the inputs.
 
@@ -6510,6 +6511,34 @@ element 2, the output includes element 2. If the multiplication for
 element 2 overflows, its store never happens. The
 [C example](../tests/store_loops.c) checks both outcomes and shows how to
 call the functions when an input and the output are the same vector.
+
+#### Write mixed numeric results
+
+In the [mixed store fixture](../adapters/fixtures/mixed_stores.coil),
+`a` holds integers and `b` holds floating-point values. Each loop
+starts at `start` and stops before `a.len()`. Pass vector handles as
+words. The return type follows the accumulator.
+
+| Function | Value written to `out[i]` | Return value |
+| --- | --- | --- |
+| `mixed_product(ctx, out, a, b, start)` | `(a[i] as float) * b[i]` | Double sum starting at 0.5 |
+| `mixed_sum(ctx, out, a, b, start)` | `a[i] + (b[i] as int)` | Checked integer sum starting at 7 |
+| `mixed_keep(ctx, out, a, start)` | `a[i] as float` | Checked sum of the original integers starting at 0 |
+
+For example, a runtime can supply bytes for `a`, packed singles for
+`b` and 64-bit floats for the output of `mixed_product`. If the output
+also uses packed singles, Armature resumes scalar execution at the first
+product that cannot be stored exactly, with the preceding sum.
+The [C example](../tests/mixed_stores.c) checks the output prefix and
+panic site when either an integer expression or its running sum overflows.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/mixed_stores.coil -o target/mixed_stores.ccoil
+scripts/archive-object.sh target/mixed_stores.ccoil mixed_product,mixed_sum,mixed_keep \
+    x86_64 target/mixed_stores.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-mixed-stores tests/mixed_stores.c target/mixed_stores.o
+```
 
 #### Write shifted and paired inputs
 
@@ -6686,9 +6715,8 @@ scripts/run-linux-fixture.sh x86_64 target/check-mixed-dot tests/mixed_dot.c tar
 
 The [C fixture](../tests/mixed_dot.c) checks both input orders, short
 or incompatible views and the panic site for a missing right element.
-This direct path applies to read-only reductions. Loops that also write
-a vector use the scalar continuation when the inputs have different
-element types.
+For loops that also write a vector, see
+[Write mixed numeric results](#write-mixed-numeric-results).
 
 #### Preserve single-precision arithmetic
 

@@ -2174,7 +2174,7 @@ def check_mapped_fixture(fixture, expected):
             undefined = subprocess.check_output(["nm", "-u", obj])
             assert b"!mapped" not in undefined
             assert b"coil_native_view" in undefined
-            if fixture in ("store_loops", "store_ranges"):
+            if fixture in ("store_loops", "store_ranges", "mixed_stores"):
                 assert b"coil_native_store_index" in undefined
 
     return header, bodies, options
@@ -2192,6 +2192,16 @@ def mapped_reductions():
         b"i += 1", b"a[i]", b"b[i]", b"out[i] = x - y", b"i += 1",
         b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"i += 1",
         b"a[i]", b"b[i]", b"c[i]", b"out[i] = x - y", b"x - y", b"y + z", b"total += y + z", b"i += 1"])
+    header, bodies, options = check_mapped_fixture("mixed_stores", [
+        b"a[i]", b"b[i]", b"out[i] = item", b"i += 1",
+        b"a[i]", b"b[i]", b"out[i] = item", b"a[i] + (b[i] as int)", b"total += item", b"i += 1",
+        b"a[i]", b"out[i] = item as float", b"total += item", b"i += 1"])
+    # A float output cannot be the same MIR handle as the integer input.
+    store = struct.pack("<IIIB", 1, 0, 31, 3)
+    assert bodies["mixed_product"].count(store) == 1
+    bad = bodies["mixed_product"].replace(store, struct.pack("<IIIB", 1, 1, 31, 3))
+    reject(header + struct.pack("<I", 1) + bad, "conflicting MIR store element types",
+           "mixed_product", *options)
     header, bodies, options = check_mapped_fixture("store_loops", [
         b"a[i]", b"out[i] = a[i] * k + 1.0", b"i += 1",
         b"xs[i]", b"out[i] = item * 2 + 1", b"item * 2", b"item * 2 + 1", b"total += item", b"i += 1",

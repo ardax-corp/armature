@@ -24,6 +24,7 @@ class LaneStore {
     pub plan: LaneTerm,
     pub paired: bool,
     pub results: (int, int),
+    pub destination: Width,
 }
 
 fn resolve_term(LaneTerm plan, int inputs) {
@@ -46,6 +47,39 @@ fn lane_plan(Source entry) -> LaneTerm {
 // optional distinct second load, and finally the expression nodes.
 fn paired(LaneTerm plan) -> bool {
     return plan.load.len() == 4 && (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
+}
+
+// Slot numbers follow load order, independently of the order of node
+// evaluation or the destination and accumulator types.
+fn source_width(LaneTerm plan, int slot) -> Width {
+    if slot == 1 {
+        if let Some(width) = plan.other {
+            return width;
+        }
+    }
+    return if plan.element == 1 {
+        Width::I64
+    } else {
+        Width::F64
+    };
+}
+
+fn source_widths(LaneTerm plan) -> Vec<Width> {
+    let first = source_width(plan, 0);
+    return if paired(plan) {
+        [first, source_width(plan, 1)]
+    } else {
+        [first]
+    };
+}
+
+fn compatible_destination(LaneTerm plan, int output, Width destination) -> bool {
+    for i in 0..(plan.load.len() / 2) {
+        if plan.load[2 * i] == output && source_width(plan, i) != destination {
+            return false;
+        }
+    }
+    return true;
 }
 
 fn last_value(LaneTerm plan) -> int {
@@ -102,14 +136,20 @@ fn append_term(LaneTerm joint, LaneTerm source) -> int {
     return ids[ids.len() - 1];
 }
 
-// Keep store inputs first. Identical terms and folds of the first
-// input need no operand remapping or second evaluation.
+// Both terms have already been checked individually. The same vector
+// must also agree across expressions, even at different offsets.
 fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
     let saved = store.plan;
-    // The store loop shares one storage policy for all sources and the
-    // destination. Decline mixed inputs before merging equal descriptors.
-    if saved.other.is_some() || reduction.other.is_some() || saved.element != reduction.element {
+    if !compatible_destination(reduction, store.output, store.destination) {
         return None;
+    }
+    for i in 0..(saved.load.len() / 2) {
+        for j in 0..(reduction.load.len() / 2) {
+            if saved.load[2 * i] == reduction.load[2 * j] &&
+               source_width(saved, i) != source_width(reduction, j) {
+                return None;
+            }
+        }
     }
     if saved.load == reduction.load &&
        saved.values == reduction.values &&
@@ -117,9 +157,11 @@ fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
        saved.nodes == reduction.nodes {
         return Some(store);
     }
+    // A bare fold can reuse either input without touching the store nodes.
     if reduction.nodes.len() == 0 &&
-       input_slot(saved.load, reduction.load[0], reduction.load[1]) == 0 {
-        store.results = (last_value(saved), 1);
+       reduction.load.len() == 2 &&
+       input_slot(saved.load, reduction.load[0], reduction.load[1]) >= 0 {
+        store.results = (last_value(saved), input_id(saved, reduction, 0));
         return Some(store);
     }
     let joint = lane_plan(saved.entry);
@@ -131,6 +173,10 @@ fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
             if input_slot(joint.load, array, offset) < 0 {
                 if joint.load.len() == 4 {
                     return None;
+                }
+                let width = source_width(term, i);
+                if width != source_width(joint, 0) {
+                    joint.other = Some(width);
                 }
                 joint.load.push(array);
                 joint.load.push(offset);
@@ -148,5 +194,14 @@ fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
     }
     let stored = append_term(joint, saved);
     let reduced = append_term(joint, reduction);
-    return Some(new LaneStore(store.output, store.offset, joint, paired(joint), (stored, reduced)));
+    return Some(
+        new LaneStore(
+            store.output,
+            store.offset,
+            joint,
+            paired(joint),
+            (stored, reduced),
+            store.destination,
+        ),
+    );
 }
