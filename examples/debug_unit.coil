@@ -1,0 +1,58 @@
+// The first emitted function belongs to a library. A C front end supplies
+// the main source path independently of code layout or line table order.
+use armature::builtins::linux_elf;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::Line;
+use armature::elf::Module as Elf;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::macho::Module as Mach;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn returning(int value) -> Function {
+    let f = Function::new(Vec::new(), Width::I32);
+    f.output = f.push(Node::Const(Width::I32, value));
+    return f;
+}
+
+fn object(string arch) -> Result<Vec<byte>, string> {
+    // DW_LANG_C99 = 0x000c. The directory describes the source build,
+    // including when the executable will run on another machine.
+    let metadata = new CompilationUnit("main.c", "/project", "example compiler", 0x000c);
+    let rows: Vec<Line> = [new Line(0, 0, "library.c", 2, 5), new Line(1, 0, "main.c", 7, 5)];
+    if arch == "x86_64-macos" || arch == "aarch64-macos" {
+        let m = if arch == "x86_64-macos" {
+            Mach::x86_64()
+        } else {
+            Mach::arm64()
+        };
+        if m.function("_answer", returning(42)).is_err() ||
+           m.function("_main", returning(0)).is_err() {
+            raise "cannot define Mach-O functions";
+        }
+        return m.finish_debug_unit(metadata, rows, Vec::new(), Vec::new());
+    }
+    let m = match Elf::with_target(linux_elf(arch)?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "cannot create ELF module";
+        },
+    };
+    if m.function("answer", returning(42)).is_err() || m.function("main", returning(0)).is_err() {
+        raise "cannot define ELF functions";
+    }
+    return m.finish_debug_unit(metadata, rows, Vec::new(), Vec::new());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    if write_all(stdout(), object(argv[1])?).is_err() {
+        raise "cannot write debug object";
+    }
+}

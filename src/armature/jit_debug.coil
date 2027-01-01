@@ -3,7 +3,8 @@
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
-use armature::dwarf::encode_jit_inline;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::encode_jit_unit;
 use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
@@ -39,6 +40,17 @@ fn register_exports(
     Option<(Vec<Line>, Vec<Scope>)> source,
     Vec<InlineSite> sites,
 ) -> Result<int, LoadError> {
+    return register_unit(plan, base, data, source, sites, None);
+}
+
+fn register_unit(
+    Plan plan,
+    int base,
+    Vec<string> data,
+    Option<(Vec<Line>, Vec<Scope>)> source,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+) -> Result<int, LoadError> {
     let (names, starts, sizes) = match plan.function_ranges() {
         Some(info) => info,
         None => {
@@ -55,7 +67,7 @@ fn register_exports(
                     raise LoadError::Link(error);
                 },
             };
-            let sections = match encode_jit_inline(
+            let sections = match encode_jit_unit(
                 base,
                 alignment,
                 names,
@@ -64,6 +76,7 @@ fn register_exports(
                 rows,
                 scopes,
                 sites,
+                metadata,
             ) {
                 Ok(data) => data,
                 Err(message) => {
@@ -142,6 +155,33 @@ fn load_debug_inline(
     Vec<InlineSite> sites,
 ) -> Result<Loaded, LoadError> {
     return load_debug_with_data(plan, imports, exports, [], Some((rows, scopes, sites)));
+}
+
+/// Bind an explicit primary file, build directory, producer and source
+/// language to this load, independently of the first executable line.
+fn load_debug_unit(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    CompilationUnit metadata,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+) -> Result<Loaded, LoadError> {
+    return Loaded::load_observed(
+        plan,
+        imports,
+        exports,
+        fn (int base) use (plan, rows, scopes, sites, metadata) => register_unit(
+            plan,
+            base,
+            [],
+            Some((rows, scopes)),
+            sites,
+            Some(metadata),
+        ),
+        fn (int handle) => armature_jit_debug_remove(handle),
+    );
 }
 
 /// Publish selected data as ELF object symbols alongside all local functions.

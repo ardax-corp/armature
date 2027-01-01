@@ -13,7 +13,8 @@ use armature::compiled::Platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
-use armature::dwarf::build_inline;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::build_unit;
 use armature::data::Segment;
 use armature::data::Pointer;
 use armature::data::Storage;
@@ -198,12 +199,31 @@ impl Module {
         Vec<Scope> scopes,
         Vec<InlineSite> sites,
     ) -> Result<Vec<byte>, string> {
+        return self.debug_sections(None, rows, scopes, sites);
+    }
+
+    /// Set the compilation unit independently of source row order.
+    pub fn finish_debug_unit(
+        CompilationUnit metadata,
+        Vec<Line> rows,
+        Vec<Scope> scopes,
+        Vec<InlineSite> sites,
+    ) -> Result<Vec<byte>, string> {
+        return self.debug_sections(Some(metadata), rows, scopes, sites);
+    }
+
+    fn debug_sections(
+        Option<CompilationUnit> metadata,
+        Vec<Line> rows,
+        Vec<Scope> scopes,
+        Vec<InlineSite> sites,
+    ) -> Result<Vec<byte>, string> {
         let stride = if self.cpu == CPU_ARM64 {
             4
         } else {
             1
         };
-        let sections = build_inline(None, stride, self.unit.functions, rows, scopes, sites)?;
+        let sections = build_unit(None, stride, self.unit.functions, rows, scopes, sites, metadata)?;
         let debug: Vec<DebugPart> = [
             new DebugPart("__debug_abbrev", sections.abbrev, Vec::new()),
             new DebugPart("__debug_info", sections.info, sections.info_rela),

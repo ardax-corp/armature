@@ -1,6 +1,8 @@
+use armature::dwarf::CompilationUnit;
 use armature::dwarf::Line;
 use armature::dwarf::encode;
 use armature::dwarf::encode_jit;
+use armature::dwarf::encode_jit_unit;
 use armature::dwarf::encode_macho;
 use armature::object::Definition;
 use tests::assert;
@@ -117,4 +119,38 @@ test("JIT validates function ranges, arithmetic, file paths and row order") {
     // A large virtual body is only metadata. Encoding must not allocate its bytes.
     let large = encode_jit(8, 4, ["f"], [0], [0x100000000], [a, b])?;
     assert!(large.lines.len() < 100 && large.info.len() < 100);
+}
+
+test("JIT compilation units keep the first row in a library and rebind its PC on each load") {
+    let rows: Vec<Line> = [new Line(0, 0, "lib.c", 15, 2), new Line(0, 4, "main.c", 3, 5)];
+    let metadata = new CompilationUnit("main.c", "/project", "Example JIT", 12);
+    for base in [0x100000000, 0x7fff10000000] {
+        let legacy = encode_jit(base, 4, ["run"], [16], [8], rows)?;
+        let plain = encode_jit_unit(base, 4, ["run"], [16], [8], rows, [], [], None)?;
+        assert!(
+            plain.abbrev == legacy.abbrev &&
+            plain.info == legacy.info &&
+            plain.lines == legacy.lines,
+        );
+        let debug = encode_jit_unit(base, 4, ["run"], [16], [8], rows, [], [], Some(metadata))?;
+        assert!(debug.abbrev != legacy.abbrev && debug.info != legacy.info);
+        // The CU header and source strings precede the statement-list
+        // offset. DW_AT_low_pc is resolved separately for each image.
+        assert!(read(debug.info, 19, 2) == 12);
+        assert!(read(debug.info, 46, 8) == base + 16);
+        assert!(debug.line_rela.len() == 0 && debug.info_rela.len() == 0);
+        let start = 10 + read(debug.lines, 6, 4);
+        assert!(read(debug.lines, start + 3, 8) == base + 16);
+        // File one is main.c. The first DW_LNS_set_file selects lib.c.
+        assert!(read(debug.lines, start + 11, 2) == 0x0204);
+    }
+    for invalid in [
+        new CompilationUnit("", ".", "JIT", 12),
+        new CompilationUnit("main.c", "bad\0dir", "JIT", 12),
+        new CompilationUnit("main.c", ".", "bad\0producer", 12),
+        new CompilationUnit("main.c", ".", "JIT", 0),
+        new CompilationUnit("main.c", ".", "JIT", 65536),
+    ] {
+        assert!(encode_jit_unit(4096, 4, ["run"], [16], [8], rows, [], [], Some(invalid)).is_err());
+    }
 }

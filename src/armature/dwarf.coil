@@ -7,6 +7,15 @@ use collections::map::HashMap;
 use string::to_bytes;
 use text::Searchable;
 
+/// Identity of one source compilation. Use a DW_LANG code from the
+/// source language, independent of the target and the build machine.
+class CompilationUnit {
+    pub path: string,
+    pub directory: string,
+    pub producer: string,
+    pub language: int,
+}
+
 class Line {
     pub id: int,
     pub offset: int,
@@ -268,7 +277,19 @@ fn build_inline(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Sections, string> {
-    return write_sections(elf, stride, functions, None, rows, scopes, sites);
+    return build_unit(elf, stride, functions, rows, scopes, sites, None);
+}
+
+fn build_unit(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+) -> Result<Sections, string> {
+    return write_unit_sections(elf, stride, functions, None, rows, scopes, sites, metadata);
 }
 
 // JIT layouts have no function bodies here. The executable mapping already
@@ -316,6 +337,20 @@ fn encode_jit_inline(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Sections, string> {
+    return encode_jit_unit(base, stride, names, starts, sizes, rows, scopes, sites, None);
+}
+
+fn encode_jit_unit(
+    int base,
+    int stride,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+) -> Result<Sections, string> {
     if stride <= 0 ||
        base <= 0 ||
        base % stride != 0 ||
@@ -340,7 +375,16 @@ fn encode_jit_inline(
         end = start + size;
     }
     let image = new Image(base, names, starts, sizes, end);
-    return write_sections(None, stride, Vec::new(), Some(image), rows, scopes, sites);
+    return write_unit_sections(
+        None,
+        stride,
+        Vec::new(),
+        Some(image),
+        rows,
+        scopes,
+        sites,
+        metadata,
+    );
 }
 
 fn type_index(Scalar kind) -> int {
@@ -616,12 +660,39 @@ fn write_sections(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Sections, string> {
+    return write_unit_sections(elf, stride, functions, image, rows, scopes, sites, None);
+}
+
+fn write_unit_sections(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Option<Image> image,
+    Vec<Line> rows,
+    Vec<Scope> scopes,
+    Vec<InlineSite> sites,
+    Option<CompilationUnit> metadata,
+) -> Result<Sections, string> {
     if rows.len() == 0 {
         raise "empty source map";
     }
     let lines = Code::reserve(64);
     header(lines);
     let files: HashMap<string, int> = HashMap::new();
+    if let Some(source) = metadata {
+        if source.language < 1 || source.language > 65535 {
+            raise "invalid DWARF source language";
+        }
+        if source.directory == "" ||
+           source.directory.contains("\0") ||
+           source.producer == "" ||
+           source.producer.contains("\0") {
+            raise "invalid DWARF compilation directory or producer";
+        }
+        // File one is the primary source even when the first instruction
+        // belongs to a library. Line sequences select their actual files.
+        register_file(lines, files, source.path)?;
+    }
     let last = -1;
     let offset = -1;
     let length = 0;
@@ -658,11 +729,19 @@ fn write_sections(
     lines.emit(0);
     lines.replace_word(6, lines.offset() - 10);
 
-    // Compile unit: name, statement list, low PC and relative high PC.
-    // Subprogram: name, low PC, relative high PC and external flag.
-    let abbrev: Vec<byte> = [
-        1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0, 2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0,
-    ];
+    // Compile unit name, optional language (data2), compilation
+    // directory and producer (inline strings), then the statement list
+    // and PC range. Keep the compact abbreviation for legacy callers.
+    let abbrev: Vec<byte> = if metadata.is_some() {
+        [1, 0x11, 1, 3, 8, 0x13, 5, 0x1b, 8, 0x25, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0]
+    } else {
+        [1, 0x11, 1, 3, 8, 0x10, 0x17, 0x11, 1, 0x12, 7, 0, 0]
+    };
+    // Subprogram name, low PC, relative high PC and external flag.
+    let basic: Vec<byte> = [2, 0x2e, 0, 3, 8, 0x11, 1, 0x12, 7, 0x3f, 0x19, 0, 0, 0];
+    for b in basic {
+        abbrev.push(b);
+    }
     if scopes.len() > 0 || sites.len() > 0 {
         let _ = abbrev.pop();
         // Subprogram with children, lexical block and scalar base type.
@@ -714,7 +793,15 @@ fn write_sections(
     ir.add(info, 2, 0);
     info.emit(8);
     info.emit(1);
-    text(info, rows[0].path);
+    if let Some(source) = metadata {
+        text(info, source.path);
+        info.emit(source.language & 255);
+        info.emit(source.language >> 8);
+        text(info, source.directory);
+        text(info, source.producer);
+    } else {
+        text(info, rows[0].path);
+    }
     ir.add(info, 3, 0);
     if let Some(layout) = image {
         ir.add(info, 1, layout.base + layout.starts[0]);

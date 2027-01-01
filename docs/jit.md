@@ -252,6 +252,28 @@ file. Closing one mapping removes just its symbols.
 Run `scripts/check-jit-debug.sh` on a Linux host where GDB can trace
 a child process to check values and symbol lifetimes across both loads.
 
+### Identify a JIT compilation unit
+
+Use `armature::jit_debug::load_debug_unit` when the first row belongs
+to a library or an inlined helper. Specify the main source path without
+changing the order or file names of the executable rows.
+
+Import `armature::dwarf::CompilationUnit` and construct the descriptor
+with `new CompilationUnit("src/main.c", "/project", "Example JIT", 12)`.
+Here `12` is `DW_LANG_C99` for a generator targeting C99 expression
+semantics. Pass it as the fourth argument to
+`load_debug_unit(plan, imports, exports, metadata, rows, scopes, sites)?`
+as in the [JIT inspection example](../examples/jit_inspect.coil).
+
+The three strings must be nonempty and contain no NUL bytes. Use a
+nonzero 16-bit DWARF language code. Supply the directory where the
+sources were built so GDB can resolve relative paths. Provide `[]`
+for omitted scopes or inline sites. A rejected source map returns
+`LoadError::SourceMap` and the loader retires the failed mapping.
+Each load binds its own addresses and metadata, even for a shared plan.
+At a generated frame, run `info source` in GDB to check the producer
+and language. Close the image after use as for `load_debug_lines`.
+
 ### Map instructions to source lines
 
 Use `armature::jit_debug::load_debug_lines(plan, imports, exports, rows)?`
@@ -315,8 +337,10 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
    rows and scopes using the returned ID. Obtain the inline site list
    from the inner result's `sites(id)` method.
 3. Create a `debug_plan` with the host page size and pass the plan, imports,
-   exports, rows, scopes and [inline sites](modules.md#inspect-inline-calls)
-   to `armature::jit_debug::load_debug_inline(plan, imports, exports, rows, scopes, sites)?`.
+   exports, [compilation unit](#identify-a-jit-compilation-unit), rows,
+   scopes and [inline sites](modules.md#inspect-inline-calls) to
+   `load_debug_unit(plan, imports, exports, metadata, rows, scopes, sites)?`.
+   Use `load_debug_inline` without `metadata` for the default unit.
    Use function-relative offsets even when loading several copies of a plan.
    Link the Linux JIT,
    frame registration and debugger runtimes as shown in the script.

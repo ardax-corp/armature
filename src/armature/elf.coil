@@ -12,7 +12,8 @@ use armature::dwarf::Scope;
 use armature::dwarf::Sections;
 use armature::dwarf::relocation as debug_types;
 use armature::dwarf::InlineSite;
-use armature::dwarf::build_inline;
+use armature::dwarf::CompilationUnit;
+use armature::dwarf::build_unit;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::rv_profile;
 use armature::elf_unwind::Profile;
@@ -1164,17 +1165,37 @@ impl Module {
         Vec<Scope> scopes,
         Vec<InlineSite> sites,
     ) -> Result<Vec<byte>, string> {
+        return self.debug_sections(None, rows, scopes, sites);
+    }
+
+    /// Set the compilation unit independently of source row order.
+    pub fn finish_debug_unit(
+        CompilationUnit metadata,
+        Vec<Line> rows,
+        Vec<Scope> scopes,
+        Vec<InlineSite> sites,
+    ) -> Result<Vec<byte>, string> {
+        return self.debug_sections(Some(metadata), rows, scopes, sites);
+    }
+
+    fn debug_sections(
+        Option<CompilationUnit> metadata,
+        Vec<Line> rows,
+        Vec<Scope> scopes,
+        Vec<InlineSite> sites,
+    ) -> Result<Vec<byte>, string> {
         let types = match self.debug {
             Some(pair) => pair,
             None => debug_types(self.target.machine)?,
         };
-        let sections = build_inline(
+        let sections = build_unit(
             Some(types),
             self.target.instruction_bytes,
             self.unit.functions,
             rows,
             scopes,
             sites,
+            metadata,
         )?;
         return Ok(
             Writer::assemble_with(

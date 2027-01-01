@@ -1,4 +1,5 @@
 use armature::Target;
+use armature::dwarf::CompilationUnit;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
@@ -206,4 +207,39 @@ test("equal inline ranges preserve ancestry, abstract origins and local ownershi
     assert!(read(info, p + 5, 8) == base + 44 && read(info, p + 13, 8) == 4);
     assert!(read(info, p + 21, 3) == 0x031502);
     assert!(read(info, p + 24, 3) == 0 && p + 27 == info.len());
+}
+
+test("explicit DWARF units validate fields and leave default snapshots unchanged") {
+    let elf = Elf::new(Target::Aapcs64);
+    let mac = Mach::arm64();
+    let code: Vec<byte> = [0x1f, 0x20, 0x03, 0xd5, 0xc0, 0x03, 0x5f, 0xd6];
+    let _ = elf.define("entry", code)?;
+    let _ = mac.define("entry", code)?;
+    let rows: Vec<Line> = [new Line(0, 0, "library.c", 5, 1)];
+    let scopes: Vec<Scope> = [scope(0, 4)];
+    let sites: Vec<InlineSite> = [site(0, 0, 8)];
+    let e = elf.finish_debug_inline(rows, scopes, sites)?;
+    let m = mac.finish_debug_inline(rows, scopes, sites)?;
+    let invalid = [
+        new CompilationUnit("", ".", "front", 1),
+        new CompilationUnit("a\0b", ".", "front", 1),
+        new CompilationUnit("a", "", "front", 1),
+        new CompilationUnit("a", "x\0y", "front", 1),
+        new CompilationUnit("a", ".", "", 1),
+        new CompilationUnit("a", ".", "x\0y", 1),
+        new CompilationUnit("a", ".", "front", 0),
+        new CompilationUnit("a", ".", "front", -1),
+        new CompilationUnit("a", ".", "front", 65536),
+    ];
+    for bad in invalid {
+        assert!(elf.finish_debug_unit(bad, rows, scopes, sites).is_err());
+        assert!(mac.finish_debug_unit(bad, rows, scopes, sites).is_err());
+    }
+    let source = new CompilationUnit("app.c", "/src", "front", 0x8001);
+    let annotated = elf.finish_debug_unit(source, rows, scopes, sites)?;
+    assert!(annotated.len() > e.len());
+    assert!(annotated == elf.finish_debug_unit(source, rows, scopes, sites)?);
+    assert!((mac.finish_debug_unit(source, rows, scopes, sites)?).len() > m.len());
+    assert!(elf.finish_debug_inline(rows, scopes, sites)? == e);
+    assert!(mac.finish_debug_inline(rows, scopes, sites)? == m);
 }

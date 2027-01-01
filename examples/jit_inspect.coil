@@ -1,6 +1,6 @@
 // scripts/check-jit-inspect.sh stops in a native probe called by two
-// nested JIT functions. Inspect their caller-owned locals in GDB, then
-// continue so the probe can walk the registered frames using libgcc.
+// nested JIT functions, then walks the registered frames using libgcc.
+use armature::dwarf::CompilationUnit;
 use armature::dwarf::Scalar;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -27,7 +27,7 @@ use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::host;
 use armature::jit::page_size;
-use armature::jit_debug::load_debug_inline;
+use armature::jit_debug::load_debug_unit;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -131,7 +131,23 @@ fn main() {
     let distance = linked(plan.entry("inspect_inner"))? - linked(plan.entry("inspect_outer"))?;
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("probe", probe_address());
-    let image = load_debug_inline(plan, imports, ["inspect_outer"], rows, scopes, b.sites(second))?;
+    // Describe the generated graph with C99 expressions in GDB and
+    // point back to the Coil source that constructed each instruction.
+    let metadata = new CompilationUnit(
+        "examples/jit_inspect.coil",
+        ".",
+        "Armature JIT example",
+        12,
+    );
+    let image = load_debug_unit(
+        plan,
+        imports,
+        ["inspect_outer"],
+        metadata,
+        rows,
+        scopes,
+        b.sites(second),
+    )?;
     let result = image
         .with_entry(
             "inspect_outer",

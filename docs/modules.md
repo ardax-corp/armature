@@ -631,6 +631,39 @@ return an error without changing the module. Calling `finish()` still
 produces a snapshot without source maps. For debugging Coil archives,
 see [source breakpoints](coil.md#debug-a-coil-archive).
 
+## Set the primary source file and language
+
+When a library function comes first in the object, the first source
+row may belong to a different file than the one the user compiled.
+On ELF and Mach-O, use `finish_debug_unit(metadata, rows, scopes, sites)?`
+to name the primary file without rearranging functions or rows. Pass
+empty vectors for scopes or inline sites when you have none.
+
+The [C front end example](../examples/debug_unit.coil) uses
+`new CompilationUnit("main.c", "/project", "example compiler", 0x000c)`
+from `armature::dwarf`. Its first instruction maps to `library.c`, but
+a bare `break 7` in GDB selects line seven of `main.c`.
+
+| Argument | DWARF attribute | What to provide |
+| --- | --- | --- |
+| `path` | `DW_AT_name` | Primary file, also registered as file one in the line table |
+| `directory` | `DW_AT_comp_dir` | Build directory for resolving relative source paths |
+| `producer` | `DW_AT_producer` | Compiler identification, optionally including its version |
+| `language` | `DW_AT_language` | Nonzero 16-bit DW_LANG code, such as 0x000c for C99 |
+
+Use nonempty strings without NUL bytes. Supply paths as the debugger
+should see them, including when cross-compiling. Armature does not read
+the working directory or infer a language from a file extension. Use
+a language code supported by your debugger. The writer also accepts
+vendor codes. If you have no language metadata, `finish_debug_inline`
+keeps the first row's path as the unit name and omits the other three
+attributes. These choices apply to one snapshot only.
+
+Run `scripts/check-debug-unit.sh --cross` with LLVM and GDB to verify
+the five supported ELF and Mach-O target combinations. For a live
+Linux image, use `armature::jit_debug::load_debug_unit` as described in
+the [JIT guide](jit.md).
+
 ## Inspect allocated values
 
 Use `armature::inspect::compile(spec, f, points)?` to set source breakpoints

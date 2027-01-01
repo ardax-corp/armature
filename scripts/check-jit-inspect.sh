@@ -36,6 +36,7 @@ echo BEGIN physical caller\n
 info locals
 echo END physical caller\n
 frame 3
+info source
 info locals
 if seed != 42
     quit 1
@@ -58,6 +59,9 @@ grep -Eq "^#1 .*forward_probe .*jit_inspect.coil:$helper$" "$work/log"
 grep -Eq "^#2 .*inspect_inner .*jit_inspect.coil:$inner$" "$work/log"
 grep -Eq "^#3 .*inspect_outer .*jit_inspect.coil:$outer$" "$work/log"
 grep -Eq '^#4 .*invoke_walk ' "$work/log"
+grep -Fq 'Armature JIT example' "$work/log"
+grep -Fq 'Compilation directory is .' "$work/log"
+grep -Eq '^Source language is c[.]?$' "$work/log"
 # The helper's local belongs only to the innermost inline frame.
 if sed -n '/^BEGIN physical caller$/,/^END physical caller$/p' "$work/log" | grep -q 'input_value ='; then
     echo 'inline variable leaked into its physical caller' >&2
