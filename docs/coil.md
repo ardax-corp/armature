@@ -3367,10 +3367,10 @@ yet lower arbitrary calls or fallible expressions between field writes.
 
 A host that knows the lifetime of a set of objects can reserve them
 together in a caller-owned buffer. Use this only for classes without
-destructors. Keep all referenced objects in the same region or in
-longer-lived immortal storage. The constructor still issues retains
-for reference fields. Resetting the buffer does no releases, so putting
-an ordinary counted child in one of these instances can leak an owner.
+destructors. The constructor retains each reference field. If any of
+those references can point to counted objects, [drain the region](#release-counted-fields-in-a-region)
+before reusing or freeing its storage. For objects holding only scalars
+or immortal handles, the host can reset the whole buffer directly.
 
 Build the [constructor archive](#return-a-new-class-instance) and emit
 the region helpers for the same target. The following example links
@@ -3411,6 +3411,55 @@ allocation hook. For in-process emission, add the graph from
 `scripts/check-region-instances.sh --cross` to exercise exact fits and
 allocation failures on all three Linux targets.
 
+#### Release counted fields in a region
+
+A caller can own a child longer than a temporary parent. In the
+[example](../adapters/fixtures/region_held.coil), `hold(x, y, bias)`
+stores `x` twice, `y` once and a scalar. Coil emits an ordinary
+constructor. The [host](../tests/region_held.c) routes this known
+short-lived parent to `arm_region_instance` in its `coil_native_alloc`
+hook. It keeps both caller-owned children live. The constructor acquires
+three additional owners, even if `x` and `y` are the same handle.
+
+Save `region.next` before the first allocation. After the last use of
+the objects and any pending cleanup, call `arm_region_drain` from the
+same `--region-runtime` object. Do this on failure paths too. Pass the
+current cursor as the upper bound. The buffer may contain unused space
+beyond that cursor. For nested scopes, save a mark at each entry and
+finish the innermost scope first. Objects before the mark must never
+capture handles allocated after it. In-process compilers can emit the
+same graph with `coil::arena::region_drain()`.
+
+```c
+#include "region.h"
+extern uintptr_t coil_native_rc(void *, uintptr_t, uintptr_t);
+
+int finish_scope(struct arm_region *region, uintptr_t mark, void *ctx) {
+    uintptr_t n = arm_region_drain(mark, region->next, ctx, coil_native_rc);
+    if (n == UINTPTR_MAX) return 0;
+    region->next = mark;
+    return 1;
+}
+```
+
+Each nonzero instance field marked as a pointer must represent one
+owned reference. The helper clears the slot before calling
+`rc(ctx, handle, 1)` and returns the number of calls. Another drain of
+the same intact range returns zero. Scalar and byte slots are unchanged.
+The enum helper copies borrowed fields without retaining them, so the
+drain skips enum payloads. Keep those borrows valid independently.
+
+Use an exclusive, contiguous sequence of objects made by the two region
+helpers. The start and end must be nonzero, aligned object boundaries.
+Supply trusted field kinds and a non-null callback that can release
+references during panic cleanup, treats immortal handles as no-ops,
+returns normally and leaves the range alone. Never let a released child
+refer back to expired region storage. The helper uses constant scratch
+space and no allocation list. It checks lengths, spill addresses and
+capacities before visiting fields. An invalid layout returns
+`UINTPTR_MAX`. Releases in earlier objects still stand. Do not rewind
+the buffer until all outstanding references have been accounted for.
+
 #### Select a region constructor from an archive
 
 For Linux targets, the adapter can import a class constructor when Coil
@@ -3442,8 +3491,8 @@ The importer accepts a single block returning a fresh instance with up
 to 16 scalar fields. It verifies the allocation result against the
 archive's placement table. Missing, duplicate or unrelated IDs reject
 the import. Use `--defer` to enable region import even when this particular
-constructor needs no cleanup slots. Region classes holding counted
-references require additional lifetime tracking and are unsupported.
+constructor needs no cleanup slots. For borrowed reference parameters,
+use an ordinary constructor with [host-managed cleanup](#release-counted-fields-in-a-region).
 
 ### Use heap-backed tuples
 
@@ -3730,8 +3779,9 @@ scripts/run-linux-fixture.sh x86_64 target/check-region-tree \
     tests/region_trees.c target/region_tree.o target/region_allocator.o
 ```
 
-The object emitted with `--region-runtime` provides `arm_region_enum`
-and [`arm_region_instance`](#build-class-instances-in-a-region) from
+The object emitted with `--region-runtime` provides `arm_region_enum`,
+[`arm_region_instance`](#build-class-instances-in-a-region) and
+[`arm_region_drain`](#release-counted-fields-in-a-region) from
 [the host header](../adapters/region.h). It needs no external
 symbols. For an in-process compiler, import
 `coil::arena::region_enum_allocator` and add the returned graph to your

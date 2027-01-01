@@ -92,6 +92,105 @@ static int matches(const word *p, word tag, word n, word kinds) {
     return 1;
 }
 
+// Two distinct handles recur in many fields. Count each owner regardless
+// of traversal order. A byte or scalar can have the same bits as a handle.
+static word children[2], releases[2], expected[2];
+
+static word release(void *ctx, word child, word action) {
+    if (ctx != releases || action != 1) __builtin_trap();
+    if (child == (word)&children[0]) ++releases[0];
+    else if (child == (word)&children[1]) ++releases[1];
+    else __builtin_trap();
+    return 0;
+}
+
+static int drain(void) {
+    enum { words = 2 * (limit + 1) * capacity };
+    static word storage[words + 2], after[words + 2];
+    struct arm_region a = arm_region_init(storage + 1, words * sizeof(word));
+    word start = a.next;
+    for (word i = 0; i < words + 2; ++i) storage[i] = after[i] = guard;
+    if (arm_region_drain(start, start, releases, release) != 0 ||
+        arm_region_drain(start + 1, start + 9, releases, release) != UINTPTR_MAX ||
+        arm_region_drain(start + 8, start, releases, release) != UINTPTR_MAX) return 25;
+
+    // Alternate borrowed enums with owning instances at all payload
+    // sizes. In particular a 5-field enum and instance have different strides.
+    for (word n = 0; n <= limit; ++n) {
+        word kinds = 0;
+        for (word i = 0; i < n; ++i) {
+            args[i] = (word)&children[i % 2];
+            // Repeat pointer, scalar, byte, pointer. Leave some nulls.
+            word kind = i % 4 == 1 ? 1 : i % 4 == 2 ? 3 : 2;
+            kinds |= kind << (2 * i);
+        }
+        word borrowed = 0xaaaaaaaaUL >> (2 * (limit - n));
+        if (!arm_region_enum(&a, 2, args, n, (borrowed << 32) | n)) return 26;
+        word *p = arm_region_instance(&a, 3, 0, n, (kinds << 32) | (n + 1));
+        if (!p) return 27;
+        word *slots = n <= 4 ? p + 3 : (word *)p[3];
+        for (word i = 0; i < n; ++i) slots[i] = i == 4 ? 0 : args[i];
+        // Even a word-aligned prefix can cut through a header or payload.
+        if (arm_region_drain((word)p, a.next - 8, releases, release) != UINTPTR_MAX ||
+            arm_region_drain((word)p, a.next - 1, releases, release) != UINTPTR_MAX ||
+            arm_region_drain((word)p, a.next, releases, 0) != UINTPTR_MAX) return 28;
+        if (releases[0] || releases[1]) return 29;
+        for (word i = 0; i < n; ++i)
+            if (slots[i] != (i == 4 ? 0 : args[i])) return 30;
+    }
+
+    // Snapshot everything, including borrowed references and unused bytes.
+    // The only permitted changes are clearing the owned reference slots.
+    for (word i = 0; i < words + 2; ++i) after[i] = storage[i];
+    word cursor = 1;
+    for (word n = 0; n <= limit; ++n) {
+        cursor += base + (n <= 4 ? 0 : n);
+        word slots = cursor + (n <= 4 ? 3 : n <= 8 ? 7 : base);
+        for (word i = 0; i < n; ++i) {
+            if (i % 4 == 1 || i % 4 == 2 || i == 4) continue;
+            ++expected[i % 2];
+            after[slots + i] = 0;
+        }
+        cursor += n <= 4 ? base : n <= 8 ? 17 : base + n;
+    }
+    if ((word)&storage[cursor] != a.next) return 31;
+    for (word pass = 0; pass < 2; ++pass) {
+        word count = arm_region_drain(start, a.next, releases, release);
+        if (count != (pass ? 0 : expected[0] + expected[1]) ||
+            releases[0] != expected[0] || releases[1] != expected[1]) return 32;
+        for (word i = 0; i < words + 2; ++i)
+            if (storage[i] != after[i]) return 33;
+    }
+
+    // A bad object leaves earlier releases in effect. Retrying after
+    // repair must never release the prefix twice.
+    a.next = start;
+    word *first = arm_region_instance(&a, 3, 0, 1, (2UL << 32) | 1);
+    word *last = arm_region_instance(&a, 3, 0, limit, (0x55555556UL << 32) | 2);
+    if (!first || !last) return 34;
+    first[3] = (word)&children[0];
+    last[base] = (word)&children[1];
+    if (arm_region_drain(start, a.next - 1, releases, release) != UINTPTR_MAX ||
+        releases[0] != expected[0] || !first[3]) return 35;
+    word header = last[0];
+    last[0] = 0;
+    if (arm_region_drain(start, a.next, releases, release) != UINTPTR_MAX ||
+        releases[0] != expected[0] + 1 || releases[1] != expected[1] || first[3]) return 36;
+    last[0] = header;
+    last[4] = limit + 1;
+    if (arm_region_drain(start, a.next, releases, release) != UINTPTR_MAX) return 37;
+    last[4] = limit;
+    last[3] = (word)(last + base + 1);
+    if (arm_region_drain(start, a.next, releases, release) != UINTPTR_MAX) return 38;
+    last[3] = (word)(last + base);
+    last[5] = 0;
+    if (arm_region_drain(start, a.next, releases, release) != UINTPTR_MAX) return 39;
+    last[5] = limit;
+    if (arm_region_drain(start, a.next, releases, release) != 1 || last[base] ||
+        releases[0] != expected[0] + 1 || releases[1] != expected[1] + 1) return 40;
+    return 0;
+}
+
 int main(void) {
     word start = (word)(area + 1), end = start + capacity * sizeof(word);
     struct arm_region test = arm_region_init(area + 1, capacity * sizeof(word));
@@ -145,5 +244,6 @@ int main(void) {
     if (arm_region_enum(&a, 2, 0, 0, 0) != first || a.next != (word)second ||
         !matches(first, 0, 0, 0) || !matches(second, 2, 7, 0x1555) ||
         area[0] != guard || area[capacity + 1] != guard) return 11;
-    return instances(start, end);
+    int status = instances(start, end);
+    return status ? status : drain();
 }

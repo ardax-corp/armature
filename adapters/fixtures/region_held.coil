@@ -1,0 +1,35 @@
+use io::sync::println;
+
+shared class Child {
+    pub value: int,
+}
+
+shared class Held {
+    pub left: Child,
+    pub bias: int,
+    pub right: Child,
+    pub again: Child,
+}
+
+#[inline(never)]
+fn hold(Child x, Child y, int bias) -> Held {
+    return new Held(x, bias, y, x);
+}
+
+#[inline(never)]
+fn held_value(Held h) -> int {
+    return h.left.value + h.bias + h.right.value + h.again.value;
+}
+
+fn main() {
+    let a = new Child(10);
+    let b = new Child(20);
+    let n = 0;
+    for i in 0..10 {
+        #[memory(Arena)]
+        region {
+            n = n + held_value(hold(a, b, i));
+        }
+    }
+    let _ = println((n + a.value + b.value).show());
+}

@@ -45,3 +45,4 @@ check_instances() {
 }
 check_instances construct instances sample,pair,record,optional_x
 check_instances region_point point 'point$region,point_value' --defer queue_cleanup
+check_instances region_held held hold,held_value

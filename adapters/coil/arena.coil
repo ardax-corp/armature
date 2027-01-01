@@ -1,3 +1,5 @@
+use armature::ir::Prototype;
+
 // Fixed-buffer host support for format 35 product constructors. Keep this
 // separate from the allocation policy of the language-independent IR.
 use armature::graph::Block;
@@ -163,4 +165,132 @@ fn product_allocator(bool instance) -> Graph {
     let failed = Block::new(Vec::new());
     failed.exit = Exit::Return(constant(failed, 0));
     return new Graph([entry, reserve, init, small, spill, copy, done, failed], w);
+}
+
+// Construct operations on a block's local IDs. The cursor always advances
+// by the size of the original allocation, never by a stored pointer.
+fn op(Block b, Binary kind, int a, int c) -> int {
+    return b.push(Node::Apply(kind, a, c));
+}
+
+/// Drain a contiguous range of completed allocations. The four arguments
+/// are the initial cursor, final cursor, runtime context and RC callback.
+/// Return the number released, or -1 on invalid layout. A malformed suffix
+/// does not undo releases in its valid prefix.
+fn region_drain() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    let zero = constant(entry, 0);
+    let aligned = op(
+        entry,
+        Binary::And,
+        aligned_pointer(entry, 0, zero),
+        aligned_pointer(entry, 1, zero),
+    );
+    let ordered = op(entry, Binary::LeU, 0, 1);
+    let callback = op(entry, Binary::Ne, 3, zero);
+    let ok = op(entry, Binary::And, aligned, op(entry, Binary::And, ordered, callback));
+    entry.exit = Exit::Branch(ok, new Edge(1, [0, 1, 2, 3, zero]), new Edge(8, []));
+
+    // The first five parameters carry cursor, end, context, rc and total.
+    let scan = Block::new([w, w, w, w, w]);
+    let more = op(scan, Binary::Ne, 0, 1);
+    scan.exit = Exit::Branch(more, new Edge(2, [0, 1, 2, 3, 4]), new Edge(7, [4]));
+
+    let check = Block::new([w, w, w, w, w]);
+    let space = op(check, Binary::Sub, 1, 0);
+    let fits = op(check, Binary::GeU, space, constant(check, 72));
+    check.exit = Exit::Branch(fits, new Edge(3, [0, 1, 2, 3, 4, space]), new Edge(8, []));
+
+    // All layout reads are within the fixed header, including for a
+    // truncated spill. Only instance slots own references.
+    let header = Block::new([w, w, w, w, w, w]);
+    let kind = header.push(Node::LoadAt(w, 0, 0));
+    let instance = op(header, Binary::Eq, kind, constant(header, -4294967294));
+    let variant = op(header, Binary::Eq, kind, constant(header, -4294967293));
+    let layout = header.push(Node::LoadAt(w, 0, 16));
+    let mask = constant(header, 255);
+    let tag = op(header, Binary::And, layout, mask);
+    let inline = op(header, Binary::Eq, tag, constant(header, 0));
+    let spilled = op(header, Binary::Eq, layout, constant(header, 1));
+    let short = op(header, Binary::ShrU, layout, constant(header, 8));
+    let len = op(header, Binary::And, short, mask);
+    let count = header.push(Node::Select(inline, len, header.push(Node::LoadAt(w, 0, 32))));
+    let kinds = op(header, Binary::ShrU, layout, constant(header, 32));
+    kinds = header.push(Node::Select(inline, kinds, header.push(Node::LoadAt(w, 0, 48))));
+    let small = op(header, Binary::LeU, count, constant(header, 4));
+    let bounded = op(header, Binary::LeU, count, constant(header, 16));
+    let valid = op(header, Binary::Or, instance, variant);
+    valid = op(header, Binary::And, valid, op(header, Binary::Or, inline, spilled));
+    valid = op(header, Binary::And, valid, op(header, Binary::Eq, small, inline));
+    valid = op(header, Binary::And, valid, bounded);
+    let wide = op(
+        header,
+        Binary::And,
+        instance,
+        op(header, Binary::LeU, count, constant(header, 8)),
+    );
+    let fixed = constant(header, 72);
+    let bytes = op(header, Binary::Shl, count, constant(header, 3));
+    let tail = header.push(Node::Select(wide, constant(header, 64), bytes));
+    let size = header.push(Node::Select(inline, fixed, op(header, Binary::Add, fixed, tail)));
+    valid = op(header, Binary::And, valid, op(header, Binary::LeU, size, 5));
+    let next = op(header, Binary::Add, 0, size);
+    let offset = header.push(Node::Select(wide, constant(header, 56), fixed));
+    offset = header.push(Node::Select(inline, constant(header, 24), offset));
+    let ptr = op(header, Binary::Add, 0, offset);
+    let none = constant(header, 0);
+    let capacity = header.push(Node::Select(wide, none, count));
+    let correct_ptr = op(header, Binary::Eq, header.push(Node::LoadAt(w, 0, 24)), ptr);
+    let correct_cap = op(header, Binary::Eq, header.push(Node::LoadAt(w, 0, 40)), capacity);
+    let correct = op(header, Binary::And, correct_ptr, correct_cap);
+    valid = op(header, Binary::And, valid, op(header, Binary::Or, inline, correct));
+    // A reference has kind 10. Filter out 11 (bytes) before deciding
+    // whether to enter the field loop for this instance.
+    let low = op(header, Binary::Shl, kinds, constant(header, 1));
+    let high = op(header, Binary::And, kinds, constant(header, 0xaaaaaaaa));
+    let refs = op(header, Binary::Xor, high, op(header, Binary::And, high, low));
+    let visit = op(header, Binary::And, instance, op(header, Binary::Ne, refs, none));
+    let left = header.push(Node::Select(visit, count, none));
+    header.exit = Exit::Branch(
+        valid,
+        new Edge(4, [next, 1, 2, 3, 4, ptr, left, kinds]),
+        new Edge(8, []),
+    );
+
+    let fields = Block::new([w, w, w, w, w, w, w, w]);
+    let pending = op(fields, Binary::Ne, 6, constant(fields, 0));
+    fields.exit = Exit::Branch(
+        pending,
+        new Edge(5, [0, 1, 2, 3, 4, 5, 6, 7]),
+        new Edge(1, [0, 1, 2, 3, 4]),
+    );
+
+    let slot = Block::new([w, w, w, w, w, w, w, w]);
+    let value = slot.push(Node::LoadAt(w, 5, 0));
+    let two = constant(slot, 2);
+    let bits = op(slot, Binary::And, 7, constant(slot, 3));
+    let owned = op(slot, Binary::Eq, bits, two);
+    let live = op(slot, Binary::Ne, value, constant(slot, 0));
+    let advance = op(slot, Binary::Add, 5, constant(slot, 8));
+    let remaining = op(slot, Binary::Sub, 6, constant(slot, 1));
+    let rest = op(slot, Binary::ShrU, 7, two);
+    slot.exit = Exit::Branch(
+        op(slot, Binary::And, owned, live),
+        new Edge(6, [0, 1, 2, 3, 4, advance, remaining, rest, 5, value]),
+        new Edge(4, [0, 1, 2, 3, 4, advance, remaining, rest]),
+    );
+
+    // Clear before calling out. Aliased fields each carry one retain.
+    let release = Block::new([w, w, w, w, w, w, w, w, w, w]);
+    let _ = release.push(Node::StoreAt(8, 0, constant(release, 0)));
+    let one = constant(release, 1);
+    let _ = release.push(Node::Indirect(3, [2, 9, one], new Prototype([w, w, w], w)));
+    let total = op(release, Binary::Add, 4, one);
+    release.exit = Exit::Jump(new Edge(4, [0, 1, 2, 3, total, 5, 6, 7]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let bad = Block::new(Vec::new());
+    bad.exit = Exit::Return(constant(bad, -1));
+    return new Graph([entry, scan, check, header, fields, slot, release, done, bad], w);
 }

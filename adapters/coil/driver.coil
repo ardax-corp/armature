@@ -1,4 +1,4 @@
-use coil::arena::{region_instance_allocator, region_enum_allocator};
+use coil::arena::{region_drain, region_instance_allocator, region_enum_allocator};
 use armature::compiled::Body;
 use armature::graph::Graph;
 use armature::ir::Error;
@@ -110,6 +110,10 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         let instances = prepare(region_instance_allocator(), true)?;
         if module.graph("arm_region_instance", instances).is_err() {
             raise "target cannot emit region instance allocator";
+        }
+        let drain = prepare(region_drain(), true)?;
+        if module.graph("arm_region_drain", drain).is_err() {
+            raise "target cannot emit region cleanup";
         }
         if write_all(stdout(), finish_object(module)?).is_err() {
             raise "write failed";
