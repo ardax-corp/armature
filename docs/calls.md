@@ -305,6 +305,13 @@ and [build instructions](floating.md#generate-a-function).
 For a C struct pointer, pass an I64 address and use the
 [layout API](memory.md#c-structs-and-arrays) to read or update fields.
 
+## Vector arguments and results
+
+On Linux, the six 16-byte vector widths work in the same signatures as
+the scalar types above, including stack arguments, callbacks and result
+buffers. See [Vectors in ordinary signatures](vectors.md#vectors-in-ordinary-signatures)
+for an example, the register rules of each ABI and the unsupported cases.
+
 ## 128-bit integer arguments
 
 Use one [`Width::I128`](typed.md#128-bit-integers) per C `__int128`
@@ -424,8 +431,18 @@ and `records::result_fields`. For an integer and a float use
 `records::mixed_result` and `records::mixed_fields` with the matching
 `MixedOrder`. These last two helpers always take or return the integer
 ID first, even for `F32I32`. The caller must pass values in
-the declared types and order. The result convention is independent
-of this argument plan.
+the declared types and order.
+
+If the function or call returns through a
+[result buffer](#indirect-struct-results), use
+`plan_signature(abi, params, result)?` with the same I64 buffer as
+parameter zero. AAPCS64 and Apple Arm64 pass the buffer in X8, outside
+the argument registers. `plan_pairs` counts it as an ordinary integer
+and can then move a later pair to the stack. Other results do not change
+the plan, and the two functions agree on the remaining ABIs.
+
+[Vector widths](vectors.md#vectors-in-ordinary-signatures) are ordinary
+scalar entries in both plans. I128 is not accepted beside a pair.
 
 ### Two-word integer arguments
 
