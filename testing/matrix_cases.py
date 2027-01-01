@@ -968,6 +968,80 @@ def checked_join(w, sign, op, traps):
     return Case(blocks, w, vectors)
 
 
+def framed(size):
+    """Spills, a private object of the given size and outgoing stack arguments."""
+    b = Block([I64, I64, I64, F64, I128], roles={"base": 0, "callback": 1})
+    ints = [b.push("apply", "add", 2, b.push("const", I64, 3 * i + 1)) for i in range(34)]
+    reals = [b.push("float", "add", 3, b.push("const", F64, bits(i / 4, 64))) for i in range(34)]
+    wide = [b.push("apply", "xor", 4, b.push("wide", i, 7 * i)) for i in range(4)]
+    p = b.push("slot", size, 16)
+    last = size - 8
+    b.push("store", p, 0, 2)
+    b.push("store", p, last, ints[1])
+    params = (I64,) * 9 + (F64,) * 10 + (I128,)
+    got = b.push("call", 1, (*ints[:9], *reals[:10], wide[0]), params, I64, -1)
+    for at in (0, last):
+        got = b.push("apply", "xor", got, b.push("load", I64, p, at))
+    for i, v in enumerate(ints):
+        got = b.push("apply", "add", b.push("apply", "mul", got, b.push("const", I64, 31)), v)
+        if i % 8 == 0:
+            b.push("store", 0, i, got)
+    total = reals[0]
+    for v in reals[1:]:
+        total = b.push("float", "add", total, v)
+    b.push("store", 0, 64, total)
+    for i, v in enumerate(wide):
+        b.push("store", 0, 80 + 16 * i, v)
+    b.exit = ("return", got)
+    inputs = [DATA, CALLBACK, 0x123456789abcdef, bits(1.5, 64), 3 << 100 | 5]
+    return Case([b], I64, [(inputs, bytes(SHARED), "nearest")])
+
+
+def spilled(count):
+    """Integers and floats that all stay live across a call, in many slots."""
+    b = Block([I64, I64, I64, F64], roles={"base": 0, "callback": 1})
+    ints = [b.push("apply", "add", 2, b.push("const", I64, 3 * i + 1)) for i in range(count)]
+    reals = [b.push("float", "add", 3, b.push("const", F64, bits(i / 4, 64))) for i in range(40)]
+    got = b.push("call", 1, (2, 3), (I64, F64), I64, -1)
+    for v in ints:
+        got = b.push("apply", "sub", b.push("apply", "rotl", got, b.push("const", I64, 5)), v)
+    total = reals[0]
+    for v in reals[1:]:
+        total = b.push("float", "add", total, v)
+    b.push("store", 0, 0, total)
+    b.exit = ("return", got)
+    inputs = [DATA, CALLBACK, 0x123456789abcdef, bits(1.5, 64)]
+    return Case([b], I64, [(inputs, bytes(SHARED), "nearest")])
+
+
+def distant(count, taken):
+    """A loop whose branches cross a block of stores that never runs."""
+    entry = Block([I64, I64, I32], roles={"base": 0})
+    entry.exit = ("jump", (1, [0, 1, 2]))
+    head = Block([I64, I64, I32])
+    left = head.push("apply", "sub", 1, head.push("const", I64, 1))
+    over, into = (3, [0, left, 2]), (2, [0, left, 2])
+    head.exit = ("branch", 2, over, into) if taken else ("branch", 2, into, over)
+    skipped = Block([I64, I64, I32])
+    for i in range(count):
+        skipped.push("store", 0, i % 16 * 8, 1)
+    skipped.exit = ("jump", (3, [0, 1, 2]))
+    latch = Block([I64, I64, I32])
+    latch.push("store", 0, 128, latch.push("apply", "add", 1, latch.push("load", I64, 0, 128)))
+    latch.exit = ("branch", latch.push("apply", "ne", 1, latch.push("const", I64, 0)),
+                  (1, [0, 1, 2]), (4, [1]))
+    done = Block([I64])
+    done.exit = ("return", 0)
+    return Case([entry, head, skipped, latch, done], I64,
+                [([DATA, 3, int(taken)], bytes(SHARED), "nearest")])
+
+
+# Total frames around 2 KiB, 4 KiB and 32 KiB: immediate limits and the stack probe.
+FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *range(32000, 32800, 16))
+# Slots at 128, 2048 and 32760 bytes, the limits of x86-64, RV64 and AArch64.
+SPILLS = (*range(1, 24), *range(200, 260), *range(4075, 4096, 3))
+
+
 def fixed():
     """Named deterministic cases. Every listed input runs on each target."""
     for w in INTEGERS:
@@ -990,6 +1064,14 @@ def fixed():
         b.exit = ("return", got)
         fields = tuple(unsigned(n, 32) for n in (-5, 0x40490fdb))
         yield f"indexed {NAMES[t]}", Case([b], t, [([DATA, 8, fields, bits(2.5, 64)], bytes(SHARED), "nearest")])
+    for size in FRAMES:
+        yield f"frame {size}", framed(size)
+    for count in SPILLS:
+        yield f"spill {count}", spilled(count)
+    # RV64 conditional branches reach 4 KiB. A store takes one 4-byte instruction.
+    for count in range(1000, 1032):
+        for taken in (True, False):
+            yield f"branch over {count} stores", distant(count, taken)
     # Each operation rounds 1 or -1 away from or toward its neighbor.
     for t in FLOATS:
         tiny = bits(2. ** (-30 if t == F32 else -60), BITS[t])

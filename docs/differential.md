@@ -129,8 +129,11 @@ offset folding, dead store removal and instruction reordering.
   I32, I64 and I128 with a join or a trap on overflow. Each passes forty live
   values to the join, more than any target has registers. The 49 input pairs
   cover zero, one, −1 and both signed limits. Two more cases add a tiny
-  value to one, so each rounding mode gives its own result. The last three
-  load and store an 8-byte struct at an address with a scaled index.
+  value to one, so each rounding mode gives its own result. Three load and
+  store an 8-byte struct at an address with a scaled index.
+- Further fixed cases cross the limits of short instruction forms one step at
+  a time. Spill slots pass 128, 2048 and 32760 bytes, frames pass 2, 4 and
+  32 KiB, and RV64 conditional branches pass 4 KiB in both directions.
 - Random graphs add variable shifts, carry and borrow chains, division,
   conversions, private slots with partial reads, critical edges, bounded
   loops, switches, unreachable blocks and values that stay live throughout.
