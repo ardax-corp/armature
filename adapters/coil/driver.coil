@@ -13,7 +13,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_debug_entries};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_region_entries, RegionBinding};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -128,7 +128,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         return Ok(());
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--defer SYMBOL [--import-region LABEL,NAME[,TYPE...]]]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let spec = TargetSpec::parse(argv[1])?;
     let at = 4;
@@ -160,6 +160,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         at += 2;
     }
     let bindings: Vec<Binding> = Vec::new();
+    let regions: Vec<RegionBinding> = Vec::new();
     let pairs: Vec<PairBinding> = Vec::new();
     let words: Vec<WordBinding> = Vec::new();
     let externs: Vec<CBinding> = Vec::new();
@@ -231,6 +232,17 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             if queue == "" || queue.starts_with("--") {
                 raise "missing MIR cleanup symbol";
             }
+            at += 2;
+        } else if argv[at] == "--import-region" && unwind != "" && at + 1 < argv.len() {
+            let parts = argv[at + 1].split(",");
+            if parts.len() < 2 {
+                raise "expected region label, symbol and scalar parameters";
+            }
+            let params: Vec<Width> = Vec::new();
+            for i in 2..parts.len() {
+                params.push(width(parts[i])?);
+            }
+            regions.push(new RegionBinding(parse_int(parts[0])?, parts[1], params));
             at += 2;
         } else if argv[at] == "--coil-static" && (runtime || unwind != "") && at + 2 < argv.len() {
             slots.push((parse_int(argv[at + 1])?, width(argv[at + 2])?));
@@ -374,7 +386,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     let plan = PairEntries::new(mixed);
     let (graphs, sites) = if unwind != "" {
         locations = true;
-        import_debug_entries(data, names, unwind, queue, slots, plan, trace.calls)?
+        import_region_entries(data, names, unwind, queue, slots, plan, trace.calls, regions)?
     } else if runtime {
         retained_group(data, names, Retention::CoilRc, handler, trace, slots, plan)?
     } else if retain != "" {

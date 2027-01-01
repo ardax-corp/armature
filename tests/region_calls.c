@@ -40,10 +40,25 @@ word coil_native_rc(void *ctx, word handle, word action) {
     __builtin_trap();
 }
 
+// A failed child reports its allocation before the parent call site.
+// In a separate object its only allocation starts a new site table at 0.
+#ifdef SPLIT
+word child_bail(word *ctx, word reason, word location) {
+    if (ctx != &panic || panic != 2 || reason || queued || reports ||
+        fit >= 2 || attempts != fit + 1 || location != 0) __builtin_trap();
+    ++reports;
+    return 0;
+}
+#endif
+
 word product_bail(word *ctx, word reason, word location) {
-    // A failed child reports its allocation before the parent call site.
-    if (ctx != &panic || panic != 2 || reason || queued || attempts != fit + 1 ||
-        location != (fit < 2 && !reports ? child_site : parent_site)) __builtin_trap();
+    if (ctx != &panic || panic != 2 || reason || queued || attempts != fit + 1)
+        __builtin_trap();
+#ifdef SPLIT
+    if (reports != (fit < 2) || location != parent_site) __builtin_trap();
+#else
+    if (location != (fit < 2 && !reports ? child_site : parent_site)) __builtin_trap();
+#endif
     ++reports;
     return 0;
 }

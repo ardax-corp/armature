@@ -1,0 +1,37 @@
+use io::sync::println;
+
+shared class Item {
+    pub n: int,
+    pub f: float,
+    pub b: bool,
+}
+
+shared class Holder {
+    pub item: Item,
+}
+
+#[inline(never)]
+fn item(int n, float f, bool b) -> Item {
+    return new Item(n, f, b);
+}
+
+#[inline(never)]
+fn holder(int n, float f, bool b) -> Holder {
+    return new Holder(item(n, f, b));
+}
+
+#[inline(never)]
+fn read(Holder x) -> int {
+    return x.item.n;
+}
+
+fn main() {
+    let n = 0;
+    for i in 0..10 {
+        #[memory(Arena)]
+        region {
+            n = n + read(holder(i, 2.0, i < 5));
+        }
+    }
+    let _ = println(n.show());
+}

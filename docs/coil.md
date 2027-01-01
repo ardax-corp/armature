@@ -3542,12 +3542,12 @@ rewinding the buffer after all uses end is also sufficient.
 
 The [direct example](../adapters/fixtures/region_calls.coil) calls
 `child$region` twice, then stores both results and an integer in a
-parent. Include all three functions in the same archive selection.
+parent. You can compile all three functions together or
+[compile the child separately](#compile-a-region-child-separately).
 The importer checks each call against the callee's parameter types
 and region lifetime, including when a callee follows its caller in
 the archive. A heap constructor with the same machine signature cannot
-replace a region constructor. The runtime binding mode requires the
-managed callees in the group. Use `--closure` for automatic selection
+replace a region constructor. Use `--closure` for automatic selection
 or list the names explicitly as below to reproduce the test's site IDs.
 
 ```bash
@@ -3581,6 +3581,54 @@ the second child fails. Both are nonzero if allocating the parent fails.
 Process the queued owners before resetting the region. All region
 allocations must follow the same immortal storage rules as
 [inline construction](#build-nested-class-instances).
+
+#### Compile a region child separately
+
+To reuse a constructor across objects, compile its definition once.
+Pass `--import-region` and the exact archive name when building the
+caller. Quote the dollar sign in shell commands. The following example
+uses the [direct constructor archive](#call-other-region-constructors)
+and the same host as the combined build.
+
+```bash
+scripts/archive-object.sh target/calls.ccoil 'child$region' \
+    x86_64 target/child.o --coil-unwind child_bail --defer queue_cleanup \
+    --debug-lines --unwind-tables --optimize
+scripts/archive-object.sh target/calls.ccoil --closure 'assemble$region,held_value' \
+    x86_64 target/parent.o --coil-unwind product_bail --defer queue_cleanup \
+    --import-region 'child$region' --debug-lines --unwind-tables --optimize
+target/armature-emit x86_64 --region-runtime >target/arena.o
+scripts/run-linux-fixture.sh x86_64 target/check-separate -DSPLIT tests/region_calls.c \
+    target/parent.o target/child.o target/arena.o
+```
+
+The selector excludes the imported child from the caller's dependency
+closure. It reads the provider's entry label, scalar parameters and
+region allocation table from the same trusted archive. Repeat
+`--import-region` for other providers. Only boxed `$region` entries
+with a single managed result and `int`, `float` or `bool` parameters
+are supported. The runtime context is implicit. Use the same target,
+archive revision and region hooks on both sides. The linker resolves
+names and cannot check ownership or parameter types. Rebuild both
+objects after a change to the archive's types or calling convention.
+
+Each object numbers panic sites independently from zero. The
+[host](../tests/region_calls.c) distinguishes the two tables by using
+`child_bail` for the provider and `product_bail` for the caller.
+The child's failure still propagates through the same context and
+cleanup queue. Both objects use `--coil-unwind` and `--defer`.
+
+For in-process compilation, pass a vector of
+`coil::section::RegionBinding` values as the final argument to
+`import_region_entries`. The preceding arguments match
+`import_debug_entries`. For example,
+`new RegionBinding(label, "child$region", [Width::I64])` describes
+the explicit parameters only. Use the MIR entry label from the current
+archive. The low-level emitter accepts the equivalent
+`--import-region 'LABEL,child$region,i64'`. These interfaces rely on
+the host to supply the provider's actual declaration. The importer
+checks every declared label against the caller's region lifetime and
+parameter types and rejects duplicate or unused imports.
 
 ### Use heap-backed tuples
 

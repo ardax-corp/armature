@@ -11,6 +11,46 @@ use std::env;
 use std::io::{self, Write};
 use std::process::ExitCode;
 
+// A region import carries its archive name and scalar parameter types.
+// The context and boxed result are implicit in the provider's ABI.
+fn region_import(body: &NativeBody) -> Result<(u32, String), String> {
+    let name = &body.name;
+    let mir = &body.mir;
+    let label = body.entry.map(|entry| entry.0).filter(|&id| id != u32::MAX)
+        .ok_or_else(|| format!("no entry label for {name:?}"))?;
+    if mir.name.is_empty() || name.strip_suffix("$region") != Some(mir.name.as_str())
+        || name.contains(',') || name.chars().any(char::is_control)
+        || mir.ret_ty != Some(MirTy::HeapRef) || mir.ret_layout != MirTy::HeapRef.layout()
+        || mir.ret_hi_ty.is_some() || !mir.ret_more_tys.is_empty() || mir.region_allocs.is_empty()
+    {
+        return Err(format!("expected a boxed region constructor, got {name:?}"));
+    }
+    let mut allocations = 0;
+    for inst in mir.blocks.iter().flat_map(|block| &block.insts) {
+        if let MirInst::Alloc { dest, kind, .. } = inst {
+            if !matches!(kind, MirAllocKind::Object { .. } | MirAllocKind::Enum { .. })
+                || !mir.region_allocs.contains(dest)
+            {
+                return Err(format!("unsupported allocation in region constructor {name:?}"));
+            }
+            allocations += 1;
+        }
+    }
+    if allocations != mir.region_allocs.len() {
+        return Err(format!("inconsistent region allocations in {name:?}"));
+    }
+    let mut descriptor = format!("{label},{name}");
+    for param in &mir.params {
+        descriptor.push_str(match mir.types.get(param.index()) {
+            Some(MirTy::I64) => ",i64",
+            Some(MirTy::F64) => ",f64",
+            Some(MirTy::Bool) => ",bool",
+            _ => return Err(format!("expected scalar region parameters in {name:?}")),
+        });
+    }
+    Ok((label, descriptor))
+}
+
 // Only index names that the driver asks about. A capture is identified by
 // its constructor in MIR, independent of generated names and source offsets.
 fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, HashSet<u32>), String> {
@@ -35,6 +75,16 @@ fn resolve(bodies: &[NativeBody], requests: &[String]) -> Result<(Vec<String>, H
     let mut labels = Vec::with_capacity(specs.len());
     let mut imports = HashSet::new();
     for (kind, value) in specs {
+        if kind == "region" {
+            let name = value.strip_prefix('@').ok_or("expected a region constructor name")?;
+            let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
+            let (label, descriptor) = region_import(body)?;
+            if !imports.insert(label) {
+                return Err(format!("duplicate region import {name:?}"));
+            }
+            labels.push(descriptor);
+            continue;
+        }
         let label = if let Some(name) = value.strip_prefix('@') {
             let body = wanted[name].ok_or_else(|| format!("missing function {name:?}"))?;
             if matches!(kind, "capture-in" | "capture-all-in" | "factory") {

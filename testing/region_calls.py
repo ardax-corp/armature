@@ -51,11 +51,15 @@ def check(emitter, work):
     prefix, parent, child, reader = data[:start], data[start:middle], data[middle:end], data[end:]
     selection = "assemble$region,child$region,held_value"
 
-    def emit(label, payload, names=selection, valid=False):
+    def emit(label, payload, names=selection, valid=False, imports=(), defer=True):
         path = work / "variant.cnmir"
         path.write_bytes(payload)
-        run = subprocess.run([emitter, "x86_64", names, path, "--coil-unwind",
-                              "product_bail", "--defer", "queue_cleanup"], capture_output=True)
+        args = [emitter, "x86_64", names, path, "--coil-unwind", "product_bail"]
+        if defer:
+            args.extend(["--defer", "queue_cleanup"])
+        for descriptor in imports:
+            args.extend(["--import-region", descriptor])
+        run = subprocess.run(args, capture_output=True)
         if valid:
             assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (label, run.stderr)
         else:
@@ -77,7 +81,9 @@ def check(emitter, work):
         emit(label, prefix + forged + child + reader)
 
     assert prefix.endswith(words(3))
-    emit("missing child", prefix[:-4] + words(2) + parent + reader, "assemble$region,held_value")
+    caller = prefix[:-4] + words(2) + parent + reader
+    names = "assemble$region,held_value"
+    emit("missing child", caller, names)
 
     # The compiler only exports the clones here. Recreate ordinary entries
     # by removing both suffixes and their placement sets, keeping labels,
@@ -90,6 +96,29 @@ def check(emitter, work):
     emit("ordinary pair", prefix + heap_parent + heap_child + reader, "assemble,child,held_value", True)
     emit("heap child", prefix + parent + heap_child + reader, "assemble$region,child,held_value")
     emit("region escape", prefix + heap_parent + child + reader, "assemble,child$region,held_value")
+
+    # A binding names the entry label after the body ID. The runtime
+    # context is implicit, so the child takes just one explicit integer.
+    label = struct.unpack_from("<I", child, len(name(b"child$region")) + 4)[0]
+    binding = f"{label},child$region,i64"
+    emit("imported child", caller, names, valid=True, imports=[binding])
+    emit("heap caller", prefix[:-4] + words(2) + heap_parent + reader,
+         "assemble,held_value", imports=[binding])
+    emit("without cleanup", caller, names, imports=[binding], defer=False)
+    emit("existing child label", data, imports=[binding])
+    emit("duplicate import label", caller, names, imports=[binding, f"{label},other$region,i64"])
+
+    # Keep a valid import alongside the unused one. Otherwise, a missing
+    # callee could mask an importer that silently accepts stray bindings.
+    unused = f"{label + 100},unused$region,i64"
+    emit("unused import", caller, names, imports=[binding, unused])
+    for descriptor in (f"{label},child$region", f"{label},child$region,i64,i64",
+                       f"{label},child$region,bool", f"{label},child$region,f64",
+                       f"{label},child,i64", f"{label},child$region$words,i64"):
+        emit(descriptor, caller, names, imports=[descriptor])
+    # Out-of-range IDs must not wrap back onto the real child's label.
+    for bad in ("-1", "4294967295", "not-a-label", label + 2**32, label - 2**32):
+        emit(f"invalid label {bad}", caller, names, imports=[f"{bad},child$region,i64"])
 
 
 if __name__ == "__main__":
