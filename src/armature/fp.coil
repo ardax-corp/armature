@@ -65,7 +65,8 @@ class CallUses {
     pub capture: fn(Code, Machine, Vec<int>, int, int) -> unit,
 }
 
-/// Optional per-call storage for non-packed calls. Reserve returns a
+/// Optional per-call storage. Packed calls participate only with explicit
+/// local uses, since their vector words have no scalar ABI slots. Reserve returns a
 /// word count (zero skips prepare and record). Pointer calls use "".
 /// Prepare runs after argument placement, with the first reserved slot
 /// above the outgoing stack arguments. Record gets the half-open range
@@ -1790,9 +1791,25 @@ fn packed_call(
     } else {
         stack = (stack + 7) & -8;
     }
-    let low = stack / 8 + count_live(fp_live);
+    // ReleaseValue counts every call. ReleaseArg counts only calls with
+    // scalar ABI slots and must keep its own ordinals across packed calls.
+    let extra = 0;
+    if let Some(hooks) = t.hooks {
+        if hooks.uses.is_some() {
+            extra = hooks.reserve(name);
+        }
+    }
+    let fp_base = stack + extra * 8;
+    let low = fp_base / 8 + count_live(fp_live);
     let words = begin_call(code, m, low, live);
-    float_saves(code, t, stack, fp_live, true);
+    float_saves(code, t, fp_base, fp_live, true);
+    if extra > 0 {
+        if let Some(hooks) = t.hooks {
+            if let Some(uses) = hooks.uses {
+                uses.capture(code, m, gp, words, stack / 8);
+            }
+        }
+    }
     // Finish all stack stores before the register shuffle can overwrite
     // scalar sources. Spill slots are relative to the original frame.
     if positional {
@@ -1868,13 +1885,20 @@ fn packed_call(
             pos += 1;
         }
     }
+    let fnptr = m.abi.pointer;
+    if pointer >= 0 && !positional {
+        fnptr = reload(code, m, source(gp[pointer], words), m.abi.pointer);
+    }
+    let start = code.offset();
     if pointer < 0 {
         t.direct(code, m, name);
-    } else if positional {
-        m.call(code, m.abi.pointer);
     } else {
-        let fnptr = reload(code, m, source(gp[pointer], words), m.abi.pointer);
         m.call(code, fnptr);
+    }
+    if extra > 0 {
+        if let Some(hooks) = t.hooks {
+            hooks.record(start, code.offset());
+        }
     }
     if regs[id] >= 0 {
         let result = t.abi.float_result;
@@ -1882,7 +1906,7 @@ fn packed_call(
         high(code, t.left, result, false);
         write(code, t, true, source(regs[id], words), t.left);
     }
-    float_saves(code, t, stack, fp_live, false);
+    float_saves(code, t, fp_base, fp_live, false);
     end_call(code, m, low, live, words);
     return Ok(());
 }

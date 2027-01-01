@@ -272,6 +272,8 @@ original exception and checks the owner values and release order.
    `graph_cleanup_args` for selected arguments or `graph_cleanup_values`
    for earlier I64 values in the same block. Only listed calls run
    cleanup actions. On success the caller still owns each resource.
+   For [packed SIMD calls](modules.md#protect-a-packed-simd-call), use
+   `graph_cleanup_values` and keep the owner in a separate I64 local.
 2. Use `plan.imports()` to enumerate addresses to supply. In addition to
    the application functions, bind `__gcc_personality_v0` and
    `_Unwind_Resume` from the same native unwinder that registers the

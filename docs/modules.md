@@ -1574,13 +1574,35 @@ and use `PairPlan.lower_call` before pushing the call into the block.
 Use the resulting call ID in cleanup actions. `ReleaseArg` positions count
 the lowered ABI slots, including padding. Use `ReleaseValue` for an
 independent handle to avoid computing its ABI position. Keep owners in
-separate I64 values. Packed calls remain unsupported at protected sites.
+separate I64 values.
 
 [The pair example](../examples/pair_cleanup.coil) passes a two-word
 structure directly and through a function pointer with seven preceding
 integer arguments. Run `scripts/check-pair-cleanup.sh --cross` to verify
 both the normal return and the original exception on all three Linux
 targets.
+
+### Protect a packed SIMD call
+
+On Linux x86-64 and AArch64, use `graph_cleanup_values` with
+`Node::PackedDirect` or `Node::PackedCall`. Keep each resource handle
+in an I64 local. Pass the call ID and that local's ID to `ReleaseValue`.
+For example, `new ReleaseValue(0, first, 1, "drop_owner")` releases local
+1 if call `first` in block 0 throws. The handle can be absent from the
+callee's arguments. The caller retains it on success.
+
+The two words of a vector describe one ABI argument. Neither
+`ReleaseArg` nor `OnUnwind` can select a word at a packed call.
+You can still use them at scalar calls in a graph that also calls SIMD
+routines.
+
+The [packed example](../examples/packed_cleanup.coil) passes nine vectors
+and a double, then forwards the result to a function pointer. Its C++
+caller expects a two-integer record. Extract both lanes with `Node::Word`
+and rebuild that record with `Node::Words`. Returning the packed call
+directly leaves the result in a SIMD register. Run
+`scripts/check-packed-cleanup.sh --cross` to check both result lanes
+and the release order when either call throws.
 
 ### Protect a call with a result buffer
 

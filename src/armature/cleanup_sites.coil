@@ -1,4 +1,4 @@
-// Bind cleanup regions to scalar calls in final layout order. Each owner
+// Bind cleanup regions to calls in final layout order. Each owner
 // is saved from an allocated local before argument shuffling, or from an
 // ABI argument after shuffling. Both use the same landing-pad layout.
 use armature::calls::source;
@@ -21,7 +21,7 @@ shared class Sites {
 }
 
 impl Sites {
-    /// Sorted by scalar call ordinal. Each call lists (index, release)
+    /// Sorted by call ordinal. Each call lists (index, release)
     /// pairs in cleanup order. capture uses local IDs, prepare uses ABI
     /// argument positions.
     pub static fn new(Vec<(int, string, Vec<(int, string)>)> plan) -> Sites {
@@ -35,7 +35,7 @@ impl Sites {
         self.ranges.clear();
     }
 
-    /// Count every non-packed call, including calls through pointers.
+    /// Count every eligible call. Only local-value plans include packed calls.
     /// A protected site needs one slot per owner plus the exception.
     pub fn reserve(string name) -> int {
         let ordinal = self.ordinal;

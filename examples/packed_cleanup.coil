@@ -1,0 +1,64 @@
+// Two owners are live only for cleanup. The ninth vector and a double
+// are passed on the stack on both System V x86-64 and Linux AArch64.
+use armature::builtins::Native;
+use armature::elf::Module;
+use armature::elf::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    let cpu = if argv[1] == "x86_64" {
+        Native::SystemV64
+    } else if argv[1] == "aarch64" {
+        Native::Aapcs64
+    } else {
+        raise Error::Unsupported("expected x86_64 or aarch64");
+    };
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let v = Width::I64x2;
+    let b = Block::new([w, w, w, Width::F64]);
+    let params: Vec<Width> = [];
+    let inputs: Vec<int> = [];
+    for i in 0..9 {
+        params.push(v);
+        inputs.push(b.push(Node::Const(w, 2 * i + 1)));
+        inputs.push(b.push(Node::Const(w, 2 * i + 2)));
+    }
+    params.push(Width::F64);
+    inputs.push(3);
+    let first = b.push(Node::PackedDirect("packed_step", inputs, new Prototype(params, v)));
+
+    // Forward both result words to the callback in its stack vector.
+    inputs[16] = b.push(Node::Word(first, 0));
+    inputs[17] = b.push(Node::Word(first, 1));
+    let second = b.push(Node::PackedCall(2, inputs));
+    let low = b.push(Node::Word(second, 0));
+    let high = b.push(Node::Word(second, 1));
+    b.exit = Exit::Return(b.push(Node::Words(low, high)));
+    let _ = m.graph_cleanup_values(
+        "packed_guard",
+        new Graph([b], Width::I64Pair),
+        [
+            new ReleaseValue(0, first, 1, "drop_owner"),
+            new ReleaseValue(0, first, 0, "drop_owner"),
+            new ReleaseValue(0, second, 0, "drop_owner"),
+            new ReleaseValue(0, second, 1, "drop_owner"),
+        ],
+    )?;
+    if write_all(stdout(), m.finish()).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

@@ -64,6 +64,7 @@ fn scalar_inputs(Node node) -> Option<(int, Vec<int>)> {
 fn scalar_name(Node node) -> string {
     return match node {
         Node::Direct(symbol, _, _) => symbol,
+        Node::PackedDirect(symbol, _, _) => symbol,
         Node::Variadic(
             _,
             symbol,
@@ -168,8 +169,8 @@ fn plan(
         }
         check_symbol(action.release)?;
     }
-    // Scalar and packed calls use separate emitter callbacks. Stop once
-    // the final action has been found.
+    // Argument positions describe scalar ABI slots. Vector words are
+    // never individual ABI arguments, so packed calls have no ordinal here.
     let out: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
     let ordinal = 0;
     let next = 0;

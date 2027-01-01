@@ -1,7 +1,7 @@
 // Extra owner uses are visible only to register allocation. Emission must
 // retain the original call prototype, argument list and debug log.
 use collections::sort_by;
-use armature::cleanup_plan::scalar_inputs;
+use armature::ir::call_inputs;
 use armature::cleanup_plan::scalar_name;
 use armature::cleanup_plan::check_call;
 use armature::cleanup_plan::check_owner;
@@ -84,7 +84,7 @@ fn plan_values(
         if next == sites.len() || sites[next].block != b {
             if next < sites.len() {
                 for node in block.nodes {
-                    if scalar_inputs(node).is_some() {
+                    if call_inputs(node).is_some() {
                         ordinal += 1;
                     }
                 }
@@ -96,12 +96,12 @@ fn plan_values(
         for i in 0..nodes.len() {
             let value = block.params.len() + i;
             let node = nodes[i];
-            let inputs = scalar_inputs(node);
+            let inputs = call_inputs(node);
             if next < sites.len() && sites[next].block == b && sites[next].value == value {
                 let (pointer, args) = match inputs {
                     Some(pair) => pair,
                     None => {
-                        raise Error::Unsupported("unwind cleanup requires a scalar call");
+                        raise Error::Unsupported("unwind cleanup requires a call");
                     },
                 };
                 check_call(node, args, types[b])?;
@@ -123,6 +123,8 @@ fn plan_values(
                     }
                     releases.push((owner, sites[j].release));
                 }
+                // Count packed calls too. Explicit local IDs are independent
+                // of how the ABI combines vector words into arguments.
                 // Real operands are already live. Append only missing uses,
                 // retaining the complete original argument prefix.
                 if pointer >= 0 {
@@ -140,6 +142,8 @@ fn plan_values(
                             merged.push(owner);
                         }
                     }
+                    // Packed calls use scalar words and an I64Pair result
+                    // here. Only the emitted call needs the vector signature.
                     let result = call_result(node);
                     if let Some(variadic) = variadic_signature(node) {
                         let (proto, fixed) = variadic;

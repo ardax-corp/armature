@@ -761,6 +761,8 @@ A target can reject these functions with `Error::Unsupported` or call
    To read local values before argument placement, replace the final
    `None` with `Some(new CallUses(allocation, capture))`. In this mode
    `capture(code, machine, gp, words, base)` replaces `prepare`. The
+   emitter now calls `reserve` for **every** call, including packed SIMD
+   calls. Count them when matching reservations to graph nodes. The
    allocation graph must retain the input block order, IDs and original
    operands. Append extra local IDs only to call inputs for liveness.
    Never emit this extended argument list. The original graph determines

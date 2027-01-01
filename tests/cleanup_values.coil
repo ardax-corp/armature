@@ -37,9 +37,9 @@ test("local cleanup values only extend the allocator view and preserve release o
     assert!(sites.len() == 2);
     let (ordinal, callee, releases) = sites[0];
     let expected: Vec<(int, string)> = [(owner, "drop"), (1, "already_live"), (0, "drop_outer")];
-    assert!(ordinal == 2 && callee == "probe" && releases == expected);
+    assert!(ordinal == 3 && callee == "probe" && releases == expected);
     let (second, name, owners) = sites[1];
-    assert!(second == 3 && name == "" && owners.len() == 1 && owners[0] == (owner, "drop"));
+    assert!(second == 4 && name == "" && owners.len() == 1 && owners[0] == (owner, "drop"));
     assert!(alloc.blocks[1].nodes[2] == Node::Direct("probe", [1, owner, 0], Width::F64));
     assert!(alloc.blocks[1].nodes[3] == Node::Call(1, [first, owner], w));
     assert!(g.blocks[1].nodes[2] == Node::Direct("probe", [1], Width::F64));
@@ -58,7 +58,7 @@ test("local cleanup values only extend the allocator view and preserve release o
     assert!(verify_graph(alloc)? == types);
 }
 
-test("local owner IDs must precede the scalar call in its own block") {
+test("local owner IDs must precede the call in its own block") {
     let w = Width::I64;
     let b = Block::new([w, Width::I32]);
     let packed = b.push(Node::PackedDirect("vec", [], new Prototype([], Width::I8x16)));
@@ -74,7 +74,9 @@ test("local owner IDs must precede the scalar call in its own block") {
         new ReleaseValue(1, call, 0, "release"),
         new ReleaseValue(0, 1, 0, "release"),
         new ReleaseValue(0, later, 0, "release"),
-        new ReleaseValue(0, packed, 0, "release"),
+        new ReleaseValue(0, packed, 1, "release"),
+        new ReleaseValue(0, packed, packed, "release"),
+        new ReleaseValue(0, packed, later, "release"),
         new ReleaseValue(0, call, pair, "release"),
         new ReleaseValue(0, call, -1, "release"),
         new ReleaseValue(0, call, 1, "release"),
@@ -120,4 +122,56 @@ test("allocator uses may exceed the ABI cap, owner count may not") {
     }
     actions.push(new ReleaseValue(0, v, 0, "release"));
     assert!(plan_values(g, types, actions).is_err());
+}
+
+test("packed cleanup values distinguish physical vector words from private uses") {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let b = Block::new([w, w, w, w, Width::F64]);
+    let _ = b.push(Node::Direct("init", [], Width::Void));
+    let sig = new Prototype([v, Width::F64], v);
+    let direct = b.push(Node::PackedDirect("vec", [1, 2, 4], sig));
+    let middle = b.push(Node::Direct("mid", [1], w));
+    let indirect = b.push(Node::PackedCall(0, [1, 2]));
+    b.exit = Exit::Return(middle);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    let word = new ReleaseValue(0, direct, 1, "existing");
+    let high = new ReleaseValue(0, indirect, 2, "high");
+    assert!(plan_values(g, types, [high, high]).is_err());
+    let (_, unchanged) = plan_values(g, types, [word, high])?;
+    assert!(unchanged.blocks[0].nodes == b.nodes);
+
+    let (sites, alloc) = plan_values(
+        g,
+        types,
+        [
+            new ReleaseValue(0, indirect, 3, "last"),
+            word,
+            new ReleaseValue(0, middle, 3, "scalar"),
+            new ReleaseValue(0, direct, 3, "extra"),
+        ],
+    )?;
+    let first: Vec<(int, string)> = [(1, "existing"), (3, "extra")];
+    let second: Vec<(int, string)> = [(3, "scalar")];
+    let third: Vec<(int, string)> = [(3, "last")];
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [
+        (1, "vec", first),
+        (2, "mid", second),
+        (3, "", third),
+    ];
+    assert!(sites == expected);
+    let nodes = alloc.blocks[0].nodes;
+    assert!(nodes[1] == Node::Direct("vec", [1, 2, 4, 3], Width::I64Pair));
+    assert!(nodes[3] == Node::Call(0, [1, 2, 3], Width::I64Pair));
+    assert!(verify_graph(alloc)? == types);
+    if let Node::PackedDirect(name, args, proto) = g.blocks[0].nodes[1] {
+        let inputs: Vec<int> = [1, 2, 4];
+        let params: Vec<Width> = [v, Width::F64];
+        assert!(name == "vec" && args == inputs);
+        assert!(proto.params == params && proto.result == v);
+    } else {
+        assert!(false);
+    }
+    assert!(g.blocks[0].nodes[3] == Node::PackedCall(0, [1, 2]));
 }

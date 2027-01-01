@@ -61,3 +61,43 @@ extern "C" Word check_cleanup(Word address, Word seed, Word expected_bias) noexc
     }
     return 1;
 }
+
+// This ABI is exercised on x86-64 and AArch64. Keep the owner out of
+// the vector: it must be recovered from the generated unwind frame.
+using Lanes = Word __attribute__((vector_size(16)));
+static Lanes packed_probe(Lanes value, double scale) {
+    assert(value[0] == input && value[1] == 19 && scale == 1.5 && !drops && !calls);
+    ++calls;
+    if (throwing) throw Failure{value[0], value[1]};
+    return Lanes{value[1], value[0] + value[1]};
+}
+
+static void packed_release(Word token) noexcept {
+    assert(std::uncaught_exceptions() == 1 && calls == 1 && throwing && !drops);
+    assert(token == owner);
+    ++drops;
+}
+
+extern "C" Word packed_probe_address() { return (intptr_t)packed_probe; }
+extern "C" Word packed_release_address() { return (intptr_t)packed_release; }
+
+extern "C" Word check_packed(Word address) noexcept {
+    auto invoke = (Word (*)(Word, Word, Word, double))(intptr_t)address;
+    input = 0x100000001LL;
+    for (unsigned fail : {0u, 1u, 1u, 0u}) {
+        calls = drops = 0;
+        throwing = fail;
+        owner = INT64_MIN ^ input;
+        try {
+            Word result = invoke(owner, input, 19, 1.5);
+            assert(!fail && result == ((input + 19) ^ INT64_C(0x3ff8000000000000)));
+        } catch (const Failure &error) {
+            assert(fail && error.owner == input && error.value == 19);
+        } catch (...) {
+            return 0;
+        }
+        assert(calls == 1 && drops == fail && !std::uncaught_exceptions());
+        ++input;
+    }
+    return 1;
+}

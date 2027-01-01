@@ -1,7 +1,8 @@
 // The allocation graph contains real inputs followed by private uses.
 // Legalize it once so even an owner with no ordinary uses is threaded
 // through new division-loop edges. Recover the original ABI at the end.
-use armature::cleanup_plan::scalar_inputs;
+use armature::ir::call_inputs;
+use armature::ir::is_packed_call;
 use armature::cleanup_plan::scalar_name;
 use armature::flow::analyze_flow;
 use armature::flow::filled;
@@ -16,6 +17,7 @@ use armature::wide_div::needs_loop;
 // order of surviving calls. Other legalizations preserve all calls.
 fn source_sites(
     Graph g,
+    bool include_packed,
     Vec<Vec<Width>> types,
     Vec<(int, string, Vec<(int, string)>)> entries,
 ) -> Result<Vec<(int, int, int)>, Error> {
@@ -34,7 +36,7 @@ fn source_sites(
         let nodes = g.blocks[b].nodes;
         let reachable = rank.len() == 0 || rank[b] >= 0;
         for i in 0..nodes.len() {
-            if scalar_inputs(nodes[i]).is_none() {
+            if (!include_packed && is_packed_call(nodes[i])) || call_inputs(nodes[i]).is_none() {
                 continue;
             }
             let (expected, _, _) = entries[sites.len()];
@@ -63,7 +65,7 @@ fn restore_calls(
     Graph lowered,
     Vec<(int, string, Vec<(int, string)>)> entries,
 ) -> Result<(Graph, Vec<(int, string, Vec<(int, string)>)>), Error> {
-    let sites = source_sites(original, types, entries)?;
+    let sites = source_sites(original, true, types, entries)?;
     let plan: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(entries.len());
     let ordinal = 0;
     let previous = -1;
@@ -72,7 +74,7 @@ fn restore_calls(
     for b in 0..lowered.blocks.len() {
         let nodes = lowered.blocks[b].nodes;
         for i in 0..nodes.len() {
-            if let Some(pair) = scalar_inputs(nodes[i]) {
+            if let Some(pair) = call_inputs(nodes[i]) {
                 let (ptr, args) = pair;
                 let (expected, block, index) = sites[plan.len()];
                 ordinal += 1;
@@ -82,15 +84,18 @@ fn restore_calls(
                 let (_, name, releases) = entries[plan.len()];
                 let actual = scalar_name(nodes[i]);
                 let old = allocation.blocks[block].nodes[index];
-                let (old_ptr, old_args) = match scalar_inputs(old) {
+                let (old_ptr, old_args) = match call_inputs(old) {
                     Some(pair) => pair,
                     None => {
                         raise Error::BadBody;
                     },
                 };
-                // Protected scalar calls never split an operand or add ABI
-                // padding. Refuse an unrecognized rewrite before emitting code.
-                if name != actual || (ptr < 0) != (old_ptr < 0) || args.len() != old_args.len() {
+                // Protected calls already use physical operands. Reject extra
+                // padding or changes to the call kind before emitting code.
+                if name != actual ||
+                   (ptr < 0) != (old_ptr < 0) ||
+                   args.len() != old_args.len() ||
+                   is_packed_call(old) != is_packed_call(nodes[i]) {
                     raise Error::BadBody;
                 }
                 if let Some(variadic) = variadic_signature(old) {
@@ -144,7 +149,7 @@ fn remap_arguments(
     Vec<Vec<Width>> types,
     Vec<(int, string, Vec<(int, string)>)> entries,
 ) -> Result<Vec<(int, string, Vec<(int, string)>)>, Error> {
-    let sites = source_sites(original, types, entries)?;
+    let sites = source_sites(original, false, types, entries)?;
     let mapped: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
     for i in 0..sites.len() {
         let (ordinal, _, _) = sites[i];

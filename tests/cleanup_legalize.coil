@@ -1,5 +1,8 @@
 use armature::CallLog;
 use armature::builtins::Native;
+use armature::cleanup_lower::restore_calls;
+use armature::cleanup_values::plan_values;
+use armature::wide::expand_graph;
 use armature::dwarf::Line;
 use armature::elf::Module;
 use armature::elf::ReleaseValue;
@@ -279,6 +282,67 @@ test("buffer calls reserve operand zero while preserving owner positions and poi
             let other = m.graph_cleanup_values("invoke_local", g, [local])?;
             assert!(other != id && log.sites.len() == 2);
             let _ = m.finish();
+        }
+    }
+}
+
+test("wide lowering remaps packed cleanup owners and restores both vector call forms") {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let b = Block::new([w, w]);
+    let wide = b.push(Node::WideConst(12, 34));
+    let lo = b.push(Node::Word(wide, 0));
+    let hi = b.push(Node::Word(wide, 1));
+    let owner = b.push(Node::Load(w, 1));
+    let direct = b.push(Node::PackedDirect("packed", [lo, hi], new Prototype([v], v)));
+    let mid = b.push(Node::Direct("middle", [lo], w));
+    let indirect = b.push(Node::PackedCall(0, [mid, hi]));
+    let result = b.push(Node::Word(indirect, 0));
+    b.exit = Exit::Return(result);
+    let g = new Graph([b], w);
+    let types = verify_graph(g)?;
+    let actions: Vec<ReleaseValue> = [
+        new ReleaseValue(0, indirect, owner, "drop_indirect"),
+        new ReleaseValue(0, mid, owner, "drop_middle"),
+        new ReleaseValue(0, direct, hi, "drop_word"),
+        new ReleaseValue(0, direct, owner, "drop_direct"),
+    ];
+    let (sites, alloc) = plan_values(g, types, actions)?;
+    let lowered = expand_graph(alloc, types)?;
+    let (restored, mapped) = restore_calls(g, types, alloc, lowered, sites)?;
+    let ordinary = expand_graph(g, types)?;
+    assert!(restored.blocks[0].nodes == ordinary.blocks[0].nodes);
+    assert!(restored.blocks[0].exit == ordinary.blocks[0].exit);
+    // Word projections disappear. The high word now names the second
+    // constant and the private owner immediately follows it.
+    let first: Vec<(int, string)> = [(3, "drop_word"), (4, "drop_direct")];
+    let second: Vec<(int, string)> = [(4, "drop_middle")];
+    let third: Vec<(int, string)> = [(4, "drop_indirect")];
+    let expected: Vec<(int, string, Vec<(int, string)>)> = [
+        (0, "packed", first),
+        (1, "middle", second),
+        (2, "", third),
+    ];
+    assert!(mapped == expected);
+    for cpu in [Native::SystemV64, Native::Aapcs64] {
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_values("invoke", g, actions)?;
+        let calls = m.call_sites(id)?;
+        let symbols = [
+            "packed",
+            "middle",
+            "drop_word",
+            "drop_direct",
+            "_Unwind_Resume",
+            "drop_middle",
+            "_Unwind_Resume",
+            "drop_indirect",
+            "_Unwind_Resume",
+        ];
+        assert!(calls.len() == symbols.len());
+        for i in 0..calls.len() {
+            let (_, symbol) = calls[i];
+            assert!(symbol == symbols[i]);
         }
     }
 }

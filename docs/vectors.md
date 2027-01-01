@@ -242,6 +242,8 @@ Both ABIs accept 1 to 255 vector inputs. The first eight occupy XMM0–7
 or V0–7, with further arguments in consecutive 16-byte stack slots.
 The result occupies XMM0 or V0. Unused inputs keep their ABI positions.
 See [the C tests](../tests/vector_value.c) for all six shapes.
+When a by-value call can throw, see how to
+[release local handles during unwinding](modules.md#protect-a-packed-simd-call).
 
 On these two targets the kernel must fit the [packed operations](#selecting-a-lowering)
 and available volatile registers. Only live inputs need registers, including

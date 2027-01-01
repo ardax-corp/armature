@@ -1,7 +1,24 @@
 // Native Linux C++ exceptions cross generated frames only. The C++ caller
 // catches them before returning to the Coil loader's entry borrow.
 use cleanup_image::build;
-use armature::jit::{LoadError, Loaded, host, load, page_size};
+use armature::builtins::Native;
+use armature::cleanup_values::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module;
+use armature::image::Plan;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::jit::LoadError;
+use armature::jit::Loaded;
+use armature::jit::host;
+use armature::jit::load;
+use armature::jit::page_size;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -11,6 +28,9 @@ extern "jit_cleanup_host" {
     fn personality_address() -> int;
     fn resume_address() -> int;
     fn check_cleanup(int entry, int seed, int bias) -> int;
+    fn packed_probe_address() -> int;
+    fn packed_release_address() -> int;
+    fn check_packed(int entry) -> int;
 }
 
 fn check(Loaded code, int seed, int bias) -> Result<unit, LoadError> {
@@ -24,8 +44,29 @@ fn check(Loaded code, int seed, int bias) -> Result<unit, LoadError> {
     return Ok(());
 }
 
+// The owner in argument zero has no ordinary uses. The F64 parameter
+// survives the call and needs a separate home from the cleanup slots.
+fn packed_image(Native cpu, int page) -> Result<Plan, Error> {
+    let m = Module::unwind(cpu);
+    let w = Width::I64;
+    let b = Block::new([w, w, w, Width::F64]);
+    let sig = new Prototype([Width::I64x2, Width::F64], Width::I64x2);
+    let call = b.push(Node::PackedDirect("packed_probe", [1, 2, 3], sig));
+    let high = b.push(Node::Word(call, 1));
+    let bits = b.push(Node::Convert(Conversion::Bitcast, 3));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, high, bits)));
+    let _ = m.graph_cleanup_values(
+        "packed",
+        new Graph([b], w),
+        [new ReleaseValue(0, call, 0, "packed_release")],
+    )?;
+    return m.plan(page);
+}
+
 fn main() {
-    let plan = match build(host()?, page_size()?) {
+    let cpu = host()?;
+    let page = page_size()?;
+    let plan = match build(cpu, page) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);
@@ -46,6 +87,23 @@ fn main() {
         a.close()?;
         check(b, -1 - i, 23)?;
         b.close()?;
+    }
+    if cpu != Native::Lp64d {
+        let packed = match packed_image(cpu, page) {
+            Ok(layout) => layout,
+            Err(error) => {
+                raise LoadError::Link(error);
+            },
+        };
+        let _ = imports.insert("packed_probe", packed_probe_address());
+        let _ = imports.insert("packed_release", packed_release_address());
+        let code = load(packed, imports, ["packed"])?;
+        let passed = code.with_entry("packed", fn (int entry) => check_packed(entry))?;
+        code.close()?;
+        if passed != 1 {
+            panic "unexpected exception escaped a packed JIT cleanup";
+        }
+        let _ = println("Packed JIT cleanup passed");
     }
     let _ = println("JIT cleanup passed");
 }

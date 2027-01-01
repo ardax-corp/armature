@@ -243,3 +243,24 @@ test("single call entry can use a stack parameter only on unwind") {
         let _ = m.graph_cleanup_values("invoke", g, [new ReleaseValue(0, call, 8, "release")])?;
     }
 }
+
+test("argument cleanup skips packed calls before a protected scalar call") {
+    for cpu in [Native::SystemV64, Native::Aapcs64] {
+        let m = Module::unwind(cpu);
+        let w = Width::I64;
+        let v = Width::I64x2;
+        let b = Block::new([w, w]);
+        let vector = b.push(Node::PackedDirect("vec", [0, 1], new Prototype([v], v)));
+        let low = b.push(Node::Word(vector, 0));
+        let call = b.push(Node::Direct("consume", [0, low], w));
+        b.exit = Exit::Return(call);
+        let g = new Graph([b], w);
+        let invalid = new ReleaseArg(0, vector, 0, "drop_owner");
+        assert!(m.graph_cleanup_args("guard", g, [invalid]).is_err());
+        let id = m.graph_cleanup_args("guard", g, [new ReleaseArg(0, call, 0, "drop_owner")])?;
+        let sites = m.call_sites(id)?;
+        assert!(sites.len() == 4);
+        let (_, name) = sites[1];
+        assert!(name == "consume");
+    }
+}
