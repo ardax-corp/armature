@@ -318,6 +318,9 @@ The [encoding checks](docs/differential.md#instruction-encodings) disassemble
 the emitted instructions for all three targets, including register combinations
 and displacement boundaries.
 
+The [limit checks](docs/differential.md#representable-limits) run branches,
+frames and relocations just inside and just outside each representable range.
+
 ### Inspect an object
 
 To generate an AArch64 object independently, run

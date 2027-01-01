@@ -258,3 +258,58 @@ The [offset checks](../testing/offset_check.py) disassemble and execute
 all memory widths at signed displacement boundaries. They also force
 spilled addresses and store inputs, and check the surrounding bytes after
 partial writes. Run them with `scripts/check-encodings.sh`.
+
+## Representable limits
+
+Three scripts place generated code on both sides of every limit that an
+encoding, a frame or an object format imposes. They need the emulators,
+cross compilers and LLVM tools that [CI](../.github/workflows/ci.yml) installs.
+
+```sh
+scripts/check-branch-limits.sh
+scripts/check-frame-limits.sh --cross
+scripts/check-object-limits.sh
+```
+
+**Branches.** The [branch sweep](../testing/branch_limits.py) grows the gap
+between a branch and its destination by one instruction at a time. It covers
+forward and backward conditions, plain jumps, nested conditions over the same
+gap and checked-arithmetic exits. Each result is decoded and executed. The
+check fails unless some case encodes the last distance each form can hold.
+
+| Target | Compact form | Long form |
+| --- | --- | --- |
+| x86-64 | −128 to 127 bytes | 32-bit displacement |
+| AArch64 | Conditions, −1 MiB to 1 MiB − 4 | Inverted condition over `B`, ±128 MiB |
+| RV64 | Conditions, −4096 to 4092 bytes | Inverted condition over `JAL`, −1 MiB to 1 MiB − 4 |
+
+A longer RV64 distance returns `JumpRange`. The AArch64 `B` limit would need
+a 128 MiB function, so only the encoder test in
+[backend.coil](../tests/backend.coil) covers it.
+
+**Positions.** The [position check](../testing/branch_metadata.py) widens
+branches in a function that also has direct and indirect calls, a trap, a
+watched value and two epilogues. It single-steps every path. Before each
+instruction the DWARF unwind row must recover the caller's stack pointer,
+frame pointer and return address. Source lines, recorded call and trap
+positions, relocation sites and `PcMap` lookups must match the executed code.
+
+**Frames.** The [frame emitter](../testing/frame_limits.coil) varies buffers,
+spills and outgoing arguments around each immediate form, up to the exact
+frame limit. A C caller checks the results, saved registers and a stack walk
+from inside the callback. One group combines a large frame, stack arguments
+and a far branch in the same graph. On RV64 that covers all three constraints
+together.
+
+**Objects.** The [object check](../testing/object_limits.py) links ELF,
+Mach-O and COFF output with LLD and reads the addresses back. It covers
+constant, writable, zero-filled, function and external symbols, negative
+addends and addends wider than 32 bits, and calls at the edge of the
+reachable range in ELF. COFF stores 16-bit relocation counts, so its text,
+data, unwind and debug sections are tested at 65,535 entries and on either side.
+
+**RV64 features.** The [instruction check](../testing/rv64_isa.py) classifies
+every instruction and compares it with `.riscv.attributes` and the ELF
+flags. It runs on baseline, A, V and Zba objects here, and on every RV64
+object that `scripts/check-matrix.sh` compiles. Add an encoding there only
+together with the extension that defines it.
