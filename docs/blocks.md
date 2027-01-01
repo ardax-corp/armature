@@ -520,7 +520,10 @@ registers and spill slots selected for their destination. You can pass
 the same argument several times or permute arguments in a cycle.
 In leaf functions, pass loop-invariant values directly as edge arguments.
 The allocator can [keep integer registers consistent across loop blocks](design.md#register-assignments-across-loop-edges)
-even when their parameter positions differ. No extra pass is required.
+even when their parameter positions differ. If the values spill, the
+allocator also tries to [match integer spill slots across forward edges](design.md#matching-spill-slots-across-blocks).
+Pass values in the order your destination block needs them. Both
+optimizations run during allocation, including without graph passes.
 
 One [spill frame](typed.md#stack-use) covers the largest block spill requirement
 plus [local objects](memory.md#local-stack-storage) from all blocks.

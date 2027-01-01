@@ -1,0 +1,138 @@
+use armature::branches::LocalAllocator;
+use armature::branches::MoveSink;
+use armature::branches::plan_for;
+use armature::branches::transfer;
+use armature::builtins::linux_elf;
+use armature::builtins::linux_target;
+use armature::builtins::native_machine;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::machine::Machine;
+use armature::stack::FIRST_SLOT;
+use armature::spill_homes::align_slots;
+use symbolic::check_case;
+use tests::assert;
+
+class Traffic {
+    pub accesses: int,
+}
+
+impl MoveSink for Traffic {
+    pub fn move_value(Traffic sink, Machine m, int dst, int src, int scratch) {
+        if src >= FIRST_SLOT {
+            sink.accesses += 1;
+        }
+        if dst >= FIRST_SLOT {
+            sink.accesses += 1;
+        }
+    }
+}
+
+test("rotating eight spilled parameters needs no edge loads or stores") {
+    // Keep the prefix live so the rotation lies beyond every register bank.
+    let params: Vec<Width> = Vec::new();
+    let args: Vec<int> = Vec::new();
+    for i in 0..40 {
+        params.push(Width::I64);
+        args.push(
+            if i < 32 {
+                i
+            } else {
+                32 + (i + 1) % 8
+            },
+        );
+    }
+    let edge = new Edge(1, args);
+    let entry = Block::new(params);
+    entry.exit = Exit::Jump(edge);
+    let done = Block::new(params);
+    let result = 0;
+    for i in 1..40 {
+        result = done.push(Node::Apply(Binary::Sub, i, result));
+    }
+    done.exit = Exit::Return(result);
+    let g = new Graph([entry, done], Width::I64);
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let cpu = linux_target(arch)?;
+        let m = native_machine(cpu);
+        let local = new LocalAllocator(m);
+        let plan = plan_for(local, m, g)?;
+        assert!(plan.frame > 0 && plan.kept == 0);
+        let (raw, _, _) = local.allocate(done)?;
+        let before = new Traffic(0);
+        transfer(before, m, edge, plan.regs[0], raw);
+        assert!(before.accesses >= 16);
+        let after = new Traffic(0);
+        transfer(after, m, edge, plan.regs[0], plan.regs[1]);
+        assert!(after.accesses == 0, arch);
+        assert!(check_case(cpu, g).is_ok());
+        let target = linux_elf(arch)?;
+        assert!(target.graph(g).is_ok());
+    }
+}
+
+test("entry-only spills do not displace the loop's shared homes") {
+    let w = Width::I64;
+    let params: Vec<Width> = Vec::new();
+    let forward: Vec<int> = Vec::new();
+    let incoming: Vec<int> = Vec::new();
+    for i in 0..40 {
+        params.push(w);
+        forward.push(i);
+        incoming.push(if i < 32 {
+            i
+        } else {
+            i + 8
+        });
+    }
+    let head = Block::new(params);
+    let body = Block::new(params);
+    let outer: Vec<Width> = Vec::new();
+    for i in 0..48 {
+        outer.push(w);
+    }
+    let entry = Block::new(outer);
+    for i in 32..40 {
+        incoming[0] = entry.push(Node::Apply(Binary::Add, incoming[0], i));
+    }
+    let enter = new Edge(1, incoming);
+    entry.exit = Exit::Jump(enter);
+    // Unlike the body, the header has room to match the last eight
+    // incoming spills by displacing its temporary values.
+    let temps: Vec<int> = Vec::new();
+    for i in 0..8 {
+        temps.push(head.push(Node::Apply(Binary::Add, i, i + 8)));
+    }
+    let sum = temps[0];
+    for i in 1..8 {
+        sum = head.push(Node::Apply(Binary::Xor, sum, temps[i]));
+    }
+    let more = head.push(Node::Apply(Binary::LtS, sum, 0));
+    let go = new Edge(2, forward);
+    head.exit = Exit::Branch(more, go, new Edge(3, [sum]));
+    let back = new Edge(1, forward);
+    body.exit = Exit::Jump(back);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, head, body, done], w);
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let m = native_machine(linux_target(arch)?);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        let traffic = new Traffic(0);
+        transfer(traffic, m, go, plan.regs[1], plan.regs[2]);
+        transfer(traffic, m, back, plan.regs[2], plan.regs[1]);
+        assert!(traffic.accesses == 0, arch);
+        // Confirm that this fixture would pay for matching the entry.
+        let scratch: Vec<int> = Vec::new();
+        align_slots(enter, plan.regs[0], plan.regs[1], scratch);
+        align_slots(go, plan.regs[1], plan.regs[2], scratch);
+        transfer(traffic, m, go, plan.regs[1], plan.regs[2]);
+        transfer(traffic, m, back, plan.regs[2], plan.regs[1]);
+        assert!(traffic.accesses > 0, arch);
+    }
+}

@@ -1,0 +1,148 @@
+// Reconcile GP spills after register promotion, before encoding GP/FP
+// pairs or recording debug locations. Never introduce a new frame slot.
+use armature::flow::filled;
+use armature::flow::successors;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::stack::FIRST_SLOT;
+
+// Prefer a nearby forward predecessor. Process destinations in layout
+// order so a chain can reuse the same home without iterating to a fixpoint.
+fn incoming_spills(Graph g) -> Vec<int> {
+    let incoming = filled(g.blocks.len(), -1);
+    for i in 0..g.blocks.len() {
+        let (a, b) = successors(g.blocks[i].exit);
+        // A later predecessor may carry the next loop iteration.
+        // Keep that target's homes stable instead of optimizing a
+        // one-time entry at the expense of repeated copies in the loop.
+        if a >= 0 {
+            incoming[a] = if a > i {
+                i
+            } else {
+                -1
+            };
+        }
+        if b >= 0 {
+            incoming[b] = if b > i {
+                i
+            } else {
+                -1
+            };
+        }
+    }
+    return incoming;
+}
+
+fn align_incoming(Exit exit, int id, Vec<int> src, Vec<int> dst, Vec<int> scratch) {
+    match exit {
+        Exit::Jump(e) => align_slots(e, src, dst, scratch),
+        Exit::Branch(_, yes, no) => {
+            if yes.target == id {
+                align_slots(yes, src, dst, scratch);
+            } else {
+                align_slots(no, src, dst, scratch);
+            }
+        },
+        default => {},
+    }
+}
+
+fn align_slots(Edge edge, Vec<int> src, Vec<int> dst, Vec<int> scratch) {
+    if src.len() == 0 || dst.len() == 0 {
+        return;
+    }
+    let mismatch = false;
+    for i in 0..edge.args.len() {
+        let from = src[edge.args[i]];
+        if dst[i] >= FIRST_SLOT && from >= FIRST_SLOT && from != dst[i] {
+            mismatch = true;
+            break;
+        }
+    }
+    if !mismatch {
+        return;
+    }
+    // Only the GP bank is eligible. Its base can follow FP spills and
+    // promotion may have left holes. Bound scratch even for custom plans.
+    let base = -1;
+    let high = 0;
+    for loc in dst {
+        if loc >= FIRST_SLOT {
+            if base < 0 || loc < base {
+                base = loc;
+            }
+            if loc > high {
+                high = loc;
+            }
+        }
+    }
+    if high - base > dst.len() * 2 + FIRST_SLOT {
+        return;
+    }
+    let n = high - base + 1;
+    // First half maps old slots to new ones. Second half marks available
+    // names. A hole is never a candidate, even when a predecessor uses it.
+    while scratch.len() < 2 * n {
+        scratch.push(-1);
+    }
+    for i in 0..(2 * n) {
+        scratch[i] = -1;
+    }
+    for loc in dst {
+        if loc >= base {
+            let index = loc - base;
+            scratch[index] = 0;
+            scratch[n + index] = 0;
+        }
+    }
+    // Keep existing matches first. A repeated source can serve only one
+    // destination and must not displace an already free transfer.
+    for i in 0..edge.args.len() {
+        let loc = dst[i];
+        if loc >= base && loc == src[edge.args[i]] {
+            scratch[loc - base] = loc;
+            scratch[n + loc - base] = 1;
+        }
+    }
+    let changed = false;
+    for i in 0..edge.args.len() {
+        let loc = dst[i];
+        let want = src[edge.args[i]];
+        if loc >= base &&
+           want >= base &&
+           want <= high &&
+           scratch[loc - base] == 0 &&
+           scratch[n + want - base] == 0 {
+            scratch[loc - base] = want;
+            scratch[n + want - base] = 1;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    // Preserve every remaining identity before filling displaced names.
+    for i in 0..n {
+        if scratch[i] == 0 && scratch[n + i] == 0 {
+            scratch[i] = base + i;
+            scratch[n + i] = 1;
+        }
+    }
+    let next = 0;
+    for i in 0..n {
+        if scratch[i] == 0 {
+            while scratch[n + next] != 0 {
+                next += 1;
+            }
+            scratch[i] = base + next;
+            next += 1;
+        }
+    }
+    // All values sharing a slot move together, including later reuses.
+    for i in 0..dst.len() {
+        if dst[i] >= base {
+            dst[i] = scratch[dst[i] - base];
+        }
+    }
+}

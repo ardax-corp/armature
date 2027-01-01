@@ -65,6 +65,9 @@ private test data and have no compatibility guarantee.
 - Fixed functions keep four inputs live through three batches of 6 or
   16 temporary sums. They exercise late input reads both at external
   entry and after a permuted graph edge.
+- Two paths pass 40 values to the same block in different orders. One
+  path duplicates an input. The block makes a ten-argument call before
+  storing all 40 words, exposing misplaced spills on either incoming edge.
 - A fixed loop swaps 32 values in pairs, including spill slots, for one
   and two iterations. The interpreter checks the ordered stores of all
   32 words, catching permutations even when the sum is unchanged.

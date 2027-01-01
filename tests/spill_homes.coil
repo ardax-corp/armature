@@ -1,0 +1,131 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::spill_homes::align_incoming;
+use armature::spill_homes::incoming_spills;
+use armature::spill_homes::align_slots;
+use armature::stack::FIRST_SLOT;
+use tests::assert;
+
+test("edge argument order permutes every use of a spill slot") {
+    let a = FIRST_SLOT;
+    let b = a + 1;
+    let c = b + 1;
+    let src: Vec<int> = [a, b, c];
+    let dst: Vec<int> = [a, b, c, b, a, c];
+    let scratch: Vec<int> = Vec::new();
+    align_slots(new Edge(1, [2, 0, 1]), src, dst, scratch);
+    let expected: Vec<int> = [c, a, b, a, c, b];
+    assert!(dst == expected);
+    let original: Vec<int> = [a, b, c];
+    assert!(src == original);
+    // Reset the permutation even when reusing exactly the same slot range.
+    align_slots(new Edge(2, [0, 1, 2]), src, dst, scratch);
+    let restored: Vec<int> = [a, b, c, b, a, c];
+    assert!(dst == restored);
+}
+
+test("an existing match takes priority over an earlier duplicate request") {
+    let a = FIRST_SLOT;
+    let b = a + 1;
+    let c = b + 1;
+    let dst: Vec<int> = [a, b, c, a, c];
+    align_slots(new Edge(1, [0, 0, 1]), [b, a], dst, Vec::new());
+    let expected: Vec<int> = [c, b, a, c, a];
+    assert!(dst == expected);
+}
+
+test("a repeated input gives only its first unmatched parameter the requested slot") {
+    let a = FIRST_SLOT;
+    let b = a + 1;
+    let c = b + 1;
+    // The requested slot belongs to a temporary after the two parameters.
+    let dst: Vec<int> = [a, b, c, a, b, c];
+    align_slots(new Edge(1, [0, 0]), [c], dst, Vec::new());
+    assert!(dst[0] == c && dst[1] != c && dst[2] != c);
+    assert!((dst[1] == a && dst[2] == b) || (dst[1] == b && dst[2] == a));
+    assert!(dst[3] == dst[0] && dst[4] == dst[1] && dst[5] == dst[2]);
+}
+
+test("only existing GP spills participate when the two banks have different extents") {
+    let a = FIRST_SLOT + 5;
+    let b = a + 3;
+    let c = b + 6;
+    let d = c + 2;
+    let e = d + 1;
+    let f = e + 1;
+    // An FP prefix, a hole and an out-of-frame slot are unavailable.
+    // An incoming register cannot introduce a new home either.
+    let src: Vec<int> = [FIRST_SLOT, a + 1, f + 1, c, b, 5, a, d, e, f];
+    let dst: Vec<int> = [a, d, e, b, c, f, 3, -1, -3, -2, b, a, d, c];
+    align_slots(new Edge(1, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]), src, dst, Vec::new());
+    let expected: Vec<int> = [a, d, e, c, b, f, 3, -1, -3, -2, c, a, d, b];
+    assert!(dst == expected);
+}
+
+test("all four-slot edges preserve injectivity and realize each distinct request once") {
+    let a = FIRST_SLOT;
+    let src: Vec<int> = [a, a + 1, a + 2, a + 3];
+    let scratch: Vec<int> = Vec::new();
+    for pattern in 0..256 {
+        let args: Vec<int> = Vec::new();
+        let dst: Vec<int> = Vec::new();
+        let requested = 0;
+        for i in 0..4 {
+            let arg = (pattern >> (2 * i)) & 3;
+            args.push(arg);
+            dst.push(a + i);
+            requested = requested | (1 << arg);
+        }
+        align_slots(new Edge(1, args), src, dst, scratch);
+        let assigned = 0;
+        let matched = 0;
+        for i in 0..4 {
+            assert!(dst[i] >= a && dst[i] < a + 4);
+            let bit = 1 << (dst[i] - a);
+            assigned = assigned | bit;
+            if dst[i] == src[args[i]] {
+                matched = matched | bit;
+            }
+        }
+        assert!(assigned == 15 && matched == requested);
+    }
+}
+
+test("a very sparse custom plan leaves the original homes without allocating a large table") {
+    let a = FIRST_SLOT;
+    let b = a + 1000000;
+    let dst: Vec<int> = [a, b];
+    let scratch: Vec<int> = Vec::new();
+    align_slots(new Edge(1, [1, 0]), [a, b], dst, scratch);
+    assert!(dst[0] == a && dst[1] == b && scratch.len() == 0);
+}
+
+test("a backedge protects the header while the body takes the nearest forward hint") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let smaller = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(smaller, new Edge(1, [0, 1]), new Edge(2, [0, 1]));
+    let head = Block::new([w, w]);
+    let done = head.push(Node::Apply(Binary::GtS, 0, 1));
+    head.exit = Exit::Branch(done, new Edge(3, [0, 1]), new Edge(2, [1, 0]));
+    let body = Block::new([w, w]);
+    body.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(0);
+    let g = new Graph([entry, head, body, end], w);
+    let expected: Vec<int> = [-1, -1, 1, 1];
+    assert!(incoming_spills(g) == expected);
+    let a = FIRST_SLOT;
+    let src: Vec<int> = [a, a + 1, 0];
+    let dst: Vec<int> = [a, a + 1];
+    let scratch: Vec<int> = Vec::new();
+    align_incoming(head.exit, 2, src, dst, scratch);
+    assert!(dst[0] == a + 1 && dst[1] == a);
+    align_incoming(head.exit, 3, src, dst, scratch);
+    assert!(dst[0] == a && dst[1] == a + 1);
+}

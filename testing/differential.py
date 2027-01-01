@@ -275,6 +275,26 @@ def delayed_inputs(arch, path):
                 raise RuntimeError(f"{arch} delayed inputs failed: {failure}")
 
 
+def spill_join(arch, path):
+    # The two arms disagree on spill homes at a join. Keep the inputs
+    # live through a callback and record the full post-call permutation.
+    entry = Block(5)
+    words = [entry.push("add", 64, 0, entry.push("const", 64, i)) for i in range(40)]
+    entry.value = entry.push("eq", 32, 4, entry.push("const", 64, 1))
+    entry.edges = [(1, [*range(4), *words]), (2, [*range(4), *reversed(words)])]
+    left, right, join = Block(44), Block(44), Block(44)
+    left.edges = [(3, [*range(4), *range(7, 44), 4, 5, 6])]
+    # Repeating a source must still initialize both destinations.
+    right.edges = [(3, [*range(4), 43, 43, *range(4, 42)])]
+    join.value = join.push("call", 64, *range(34, 44))
+    for i in range(4, 44):
+        join.push("store", 64, i)
+    for seed in (0, 1):
+        failure = check(arch, [entry, left, right, join], inputs(seed), path)
+        if failure:
+            raise RuntimeError(f"{arch} spill join seed {seed}: {failure}")
+
+
 def wide_loop(arch, path):
     # Every pair swaps on each iteration. Record all words in order so
     # a lost slot cannot hide behind an order-independent checksum.
@@ -564,6 +584,7 @@ def main():
             forwarded_loop(arch, path)
             dead_loop(arch, path)
             wide_loop(arch, path)
+            spill_join(arch, path)
             delayed_inputs(arch, path)
             constants(arch, path)
             call_loop(arch, path)

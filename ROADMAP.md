@@ -323,7 +323,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    removes overwritten writes to private slots within a block.
    [Parameter coalescing](docs/coalesce-params.md) merges identical edge
    inputs. [Graph load forwarding](docs/graph-forward.md) reuses memory
-   values within a block and across one edge. Reuse per-function scratch buffers.
+   values within a block and across one edge. The allocator
+   [matches spill slots](docs/design.md#matching-spill-slots-across-blocks)
+   across forward edges using one reusable scratch buffer.
    Track compile time, peak RSS, allocations, code bytes, generated stack
    usage and runtime on small functions, large CFGs and real Coil programs.
 3. **Calls and FFI.** The three integer backends now use

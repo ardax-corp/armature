@@ -55,6 +55,8 @@ use armature::flow::successors;
 use armature::flow::filled;
 use armature::loops::layout;
 use armature::loop_homes::align_loop_homes;
+use armature::spill_homes::align_incoming;
+use armature::spill_homes::incoming_spills;
 use armature::loop_homes::mismatch;
 use armature::loop_homes::reclaim;
 use armature::preserve::tally;
@@ -931,6 +933,16 @@ fn emit_with_layout(
         frame -= removed;
         aligned -= removed;
         cursor = spills;
+    }
+    if cursor > 0 && n > 1 {
+        let incoming = incoming_spills(g);
+        let scratch: Vec<int> = Vec::new();
+        for id in 1..n {
+            let pred = incoming[id];
+            if pred >= 0 && plans[id].frame > 0 && plans[pred].frame > 0 {
+                align_incoming(g.blocks[pred].exit, id, plans[pred].gp, plans[id].gp, scratch);
+            }
+        }
     }
     if let Some(trace) = markers {
         trace.plans = plans;

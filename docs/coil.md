@@ -6627,8 +6627,10 @@ arrays, so use the results to compare these paths on your machine.
 
 The direct loops add code alongside the scalar continuation. For this
 example, the x86-64 object built with the flags above grew from 2,224
-bytes of `.text` on `fb314be` to 7,970 bytes with the two direct loops.
-Use `size -A target/four_inputs.o` to check the cost on your build.
+bytes of `.text` on `fb314be` to 7,970 bytes with the two direct loops
+on `e82abd4`. [Matching spill slots](design.md#matching-spill-slots-across-blocks)
+reduced that to 7,045 bytes. Use `size -A target/four_inputs.o` to
+check the cost on your build.
 
 #### Count matches and combine masks
 

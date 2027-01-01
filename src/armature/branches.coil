@@ -5,6 +5,8 @@ use armature::loops::simple_region;
 use armature::loops::ordered_region;
 use armature::loop_homes::align_region;
 use armature::loop_homes::align_loop_homes;
+use armature::spill_homes::align_incoming;
+use armature::spill_homes::incoming_spills;
 use armature::loop_homes::mismatch;
 use armature::loop_homes::reclaim;
 use armature::overflow::candidate;
@@ -850,6 +852,21 @@ fn promote_leaf(Placements plan, Machine target, int count) {
 }
 
 fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {
+    let plan = assign_homes(source, target, g)?;
+    if plan.frame > 0 && g.blocks.len() > 1 {
+        let incoming = incoming_spills(g);
+        let scratch: Vec<int> = Vec::new();
+        for id in 1..g.blocks.len() {
+            let pred = incoming[id];
+            if pred >= 0 && plan.sizes[id] > 0 && plan.sizes[pred] > 0 {
+                align_incoming(g.blocks[pred].exit, id, plan.regs[pred], plan.regs[id], scratch);
+            }
+        }
+    }
+    return Ok(plan);
+}
+
+fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Placements, Error> {
     let plan = placements(source, g)?;
     if !plan.live_calls {
         if g.blocks.len() > 1 || plan.frame > 0 {

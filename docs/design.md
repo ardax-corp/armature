@@ -1626,6 +1626,62 @@ Repeated materialization of a wide constant could cost several instructions
 per read. Shared constants keep their existing homes pending a target cost
 model. Memory operands, calls and terminators also retain ordinary locations.
 
+### Matching spill slots across blocks
+
+If a jump rotates eight values that both blocks keep on the stack, an
+ordinary parallel copy can take eight loads and eight stores. Instead,
+a destination can keep the incoming values in place by changing which
+slot each parameter uses. The [rotation test](../tests/spill_edges.coil)
+checks the actual transfer schedule on x86-64, AArch64 and RV64.
+
+After register promotion, the [allocator](../src/armature/spill_homes.coil)
+visits blocks in layout order. It takes hints from the last earlier
+predecessor of each block. A destination with a self-edge or a later
+predecessor keeps its original assignments. Matching the entry to a
+loop can otherwise move copies into the loop. For example, an early
+version added three slot copies before the store and three more on
+the backedge of the four-input word loop on x86-64.
+
+An existing match wins over a repeated request
+for the same incoming slot. Each remaining request can claim one available
+slot. The allocator keeps unclaimed slots in place where possible, then
+fills the remaining holes. Every reuse of the same slot in that block
+receives the same new location. The normal parallel copy handles any
+remaining differences, including on other incoming edges.
+
+Only general-purpose spill slots already used in the destination are
+eligible. This preserves the frame extent, floating-point spills, local
+storage and saved registers. Entry arguments stay in their original
+locations. Debug watches and pair encodings use the final assignments.
+
+Graphs without a spill frame skip this step. The predecessor table has
+one entry per block. Only a mismatched stack transfer needs permutation
+scratch, which is reused across blocks and bounded for sparse layouts.
+The [slot tests](../tests/spill_homes.coil) cover all 256 ways to pass
+four spilled values to four parameters, including duplicate arguments.
+
+The [four-input loop](coil.md#write-from-one-pair-and-sum-another)
+shows the effect on a mixed integer and floating-point graph. Build
+the example with `--optimize --unwind-tables` and compare against
+`e82abd4` using the same Coil toolkit. Count `.text` bytes with
+`size -A` and explicit stack operands in `llvm-objdump -d` using
+`(%rsp)`, `[sp` and `(sp)` respectively. These are static counts.
+
+| Linux target | Code bytes before → after | Stack operands before → after |
+| --- | ---: | ---: |
+| x86-64 | 7,970 → 7,045 | 918 → 758 |
+| AArch64 | 5,124 → 5,124 | 456 → 456 |
+| RV64 | 5,124 → 5,100 | 464 → 458 |
+
+For a runtime comparison, link the [same benchmark](../benchmarks/four_inputs.c)
+with each x86-64 object. On one shared Linux host, four runs per build
+alternated execution order on one CPU. The median of the reported
+medians at 65,536 elements fell from 1,158 to 354 microseconds for
+packed views. Word views took 292 and 287 microseconds respectively.
+The 16-element word case increased from 147 to 173 nanoseconds.
+These numbers describe this fixture and host. Run both builds locally
+for decisions about short loops.
+
 ### Next-use spill decisions
 
 The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
