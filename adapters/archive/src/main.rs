@@ -355,6 +355,10 @@ const _: () = {
     assert!(COUNT_IMMORTAL == u32::MAX && ENUM_INLINE_ARITY == 4);
     assert!(layout_value(layout::HEADER_COUNT) == 4);
     assert!(layout_value(layout::ENUM_SIZE) == 72);
+    assert!(layout_value(layout::INSTANCE_SIZE) == 72);
+    assert!(layout_value(layout::INSTANCE_TYPE_ID_AT) == 8);
+    assert!(layout_value(layout::WIDE_TAIL_AT) == 56);
+    assert!(layout_value(layout::WIDE_SIZE) == 136);
     assert!(layout_value(layout::STORE_KINDS_AT) == 20);
     assert!(layout_value(layout::STORE_SPILL_CAP_AT) == 40);
     assert!(layout_value(layout::STORE_SPILL_KINDS_AT) == 48);

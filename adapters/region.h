@@ -34,6 +34,13 @@ extern "C" {
 uintptr_t *arm_region_enum(struct arm_region *region, uintptr_t kind,
                            const uintptr_t *words, uintptr_t count, uintptr_t extra);
 
+/* Reserve a format 35 class instance (kind 3). Pass NULL for words.
+ * The low 32 bits of extra hold the type ID, the upper bits field kinds.
+ * Up to 16 fields start at zero. Only for destructor-free classes whose
+ * references stay valid throughout the region. Same failure rule as above. */
+uintptr_t *arm_region_instance(struct arm_region *region, uintptr_t kind,
+                               const uintptr_t *words, uintptr_t count, uintptr_t extra);
+
 #ifdef __cplusplus
 }
 #endif

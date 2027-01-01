@@ -3363,6 +3363,54 @@ adapter rejects missing or repeated fields, mismatched tracing
 metadata and ownership transfers during construction. It does not
 yet lower arbitrary calls or fallible expressions between field writes.
 
+### Build class instances in a region
+
+A host that knows the lifetime of a set of objects can reserve them
+together in a caller-owned buffer. Use this only for classes without
+destructors. Keep all referenced objects in the same region or in
+longer-lived immortal storage. The constructor still issues retains
+for reference fields. Resetting the buffer does no releases, so putting
+an ordinary counted child in one of these instances can leak an owner.
+
+Build the [constructor archive](#return-a-new-class-instance) and emit
+the region helpers for the same target. The following example links
+the constructors, a borrowed field reader and the
+[standalone host](../tests/region_instances.c).
+
+```bash
+scripts/archive-object.sh target/construct.ccoil sample,pair,record,optional_x \
+    x86_64 target/instances.o --coil-unwind product_bail --optimize
+target/armature-emit x86_64 --region-runtime >target/arena.o
+scripts/run-linux-fixture.sh x86_64 target/instances tests/region_instances.c \
+    target/instances.o target/arena.o
+```
+
+Include [region.h](../adapters/region.h) and initialize an
+`arm_region` with [arm_region_init](#build-trees-in-a-region).
+In your `coil_native_alloc` hook, route eligible kind 3 allocations to
+`arm_region_instance(&region, kind, NULL, count, extra)`. Pass through
+the packed type ID and field kinds unchanged. The data argument must be
+null. A successful call reserves an immortal instance and clears every
+field before the constructor writes it. A null result leaves the cursor
+unchanged. Set the context panic word on failure and return null.
+Keep ordinary heap allocation for escaping objects, types with drop
+handlers and calls whose lifetime you cannot establish.
+
+| Fields | Bytes reserved | Field storage |
+| --- | ---: | --- |
+| 0–4 | 72 | Inline at byte 24 |
+| 5–8 | 136 | Wide slot at byte 56 with capacity zero |
+| 9–16 | 72 + 8 × count | Immediately after the header, capacity equal to count |
+
+Never move or resize the buffer while its objects are live. Do not free
+the field storage separately. Release the whole region only after all
+readers and cleanup hooks have finished. The host chooses this policy
+explicitly. Selecting an ordinary constructor does not change its
+allocation hook. For in-process emission, add the graph from
+`coil::arena::region_instance_allocator()` to your module. Run
+`scripts/check-region-instances.sh --cross` to exercise exact fits and
+allocation failures on all three Linux targets.
+
 ### Use heap-backed tuples
 
 Use the [constructor archive](#return-a-new-class-instance) and the
@@ -3649,7 +3697,8 @@ scripts/run-linux-fixture.sh x86_64 target/check-region-tree \
 ```
 
 The object emitted with `--region-runtime` provides `arm_region_enum`
-from [the host header](../adapters/region.h). It needs no external
+and [`arm_region_instance`](#build-class-instances-in-a-region) from
+[the host header](../adapters/region.h). It needs no external
 symbols. For an in-process compiler, import
 `coil::arena::region_enum_allocator` and add the returned graph to your
 module under that name.

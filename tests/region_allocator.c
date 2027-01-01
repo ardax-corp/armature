@@ -11,13 +11,65 @@ static void poison(void) {
     for (word i = 0; i < capacity + 2; ++i) area[i] = guard;
 }
 
-static int refused(word next, word end, word kind, const word *fields, word n) {
+typedef word *allocator(struct arm_region *, word, const word *, word, word);
+
+static int rejects(allocator *allocate, word next, word end, word kind, const word *fields, word n) {
     struct arm_region a = {next, end};
-    if (arm_region_enum(&a, kind, fields, n, 0) || a.next != next || a.end != end)
+    if (allocate(&a, kind, fields, n, 0) || a.next != next || a.end != end)
         return 0;
     for (word i = 0; i < capacity + 2; ++i)
         if (area[i] != guard) return 0;
     return 1;
+}
+
+static int refused(word next, word end, word kind, const word *fields, word n) {
+    return rejects(arm_region_enum, next, end, kind, fields, n);
+}
+
+static int instances(word start, word end) {
+    poison();
+    if (arm_region_instance(0, 3, 0, 1, 0) ||
+        !rejects(arm_region_instance, 0, end, 3, 0, 1) ||
+        !rejects(arm_region_instance, start + 1, end, 3, 0, 1) ||
+        !rejects(arm_region_instance, start, start - 8, 3, 0, 1) ||
+        !rejects(arm_region_instance, UINTPTR_MAX - 127, UINTPTR_MAX, 3, 0, 5)) return 13;
+    if (!rejects(arm_region_instance, start, end, 2, 0, 0) ||
+        !rejects(arm_region_instance, start, end, 3, args, 0) ||
+        !rejects(arm_region_instance, start, end, 3, args, 1) ||
+        // Include the last guard word so space alone would allow 17 fields.
+        !rejects(arm_region_instance, start, end + sizeof(word), 3, 0, limit + 1) ||
+        !rejects(arm_region_instance, start, end, 3, 0, UINTPTR_MAX)) return 14;
+
+    for (word n = 0; n <= limit; ++n) {
+        // A wide instance owns a fixed-size tail at byte 56, identified
+        // by capacity zero. Larger spills follow the 72-byte object.
+        word size = n <= 4 ? base : n <= 8 ? 136 / sizeof(word) : base + n;
+        word last = start + size * sizeof(word);
+        word kinds = 0x99999999UL >> (2 * (limit - n));
+        word type = 0x80000000UL | n;
+        poison();
+        if (!rejects(arm_region_instance, start, last - 1, 3, 0, n)) return 15;
+        struct arm_region a = {start, last};
+        word *p = arm_region_instance(&a, 3, 0, n, (kinds << 32) | type);
+        if ((word)p != start || a.next != last || a.end != last) return 16;
+        if (arm_region_instance(&a, 3, 0, 0, 0) || a.next != last || a.end != last) return 17;
+        if (p[0] != 0xffffffff00000002UL || p[1] != type) return 18;
+        if (n <= 4) {
+            if (p[2] != ((kinds << 32) | (n << 8))) return 19;
+            for (word i = 0; i < 4; ++i)
+                if (p[3 + i]) return 20;
+        } else {
+            word *slots = p + (n <= 8 ? 56 / sizeof(word) : base);
+            if (p[2] != 1 || p[3] != (word)slots || p[4] != n ||
+                p[5] != (n <= 8 ? 0 : n) || (uint32_t)p[6] != kinds) return 21;
+            for (word i = 0; i < n; ++i)
+                if (slots[i]) return 22;
+        }
+        if (area[0] != guard) return 23;
+        for (word i = size + 1; i < capacity + 2; ++i)
+            if (area[i] != guard) return 24;
+    }
+    return 0;
 }
 
 static word value(word i) {
@@ -93,5 +145,5 @@ int main(void) {
     if (arm_region_enum(&a, 2, 0, 0, 0) != first || a.next != (word)second ||
         !matches(first, 0, 0, 0) || !matches(second, 2, 7, 0x1555) ||
         area[0] != guard || area[capacity + 1] != guard) return 11;
-    return 0;
+    return instances(start, end);
 }
