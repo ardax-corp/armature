@@ -10645,6 +10645,7 @@ fn import_coil_unwind(
 
 fn check_hook(Vec<string> names, string symbol) {
     if symbol == "" ||
+       symbol == "coil_native_host" ||
        symbol == "coil_native_unwind" ||
        symbol == "coil_native_defer" ||
        symbol == "coil_native_cow" ||
@@ -10914,6 +10915,54 @@ fn import_option_group_for(
             entries.push(item);
         }
     }
+    let (bindings, words, shapes) = runtime_bindings(names, symbol, queue, regions, entries)?;
+    let (graphs, sites) = retained_bindings(
+        section,
+        names,
+        mode,
+        "",
+        trace,
+        slots,
+        plan,
+        bindings,
+        words,
+        shapes,
+        tags,
+        doubles,
+    )?;
+    if let Some(origins) = calls {
+        if origins.entries.contains(symbol) || origins.entries.contains(queue) {
+            raise "debug call key conflicts with hook";
+        }
+    }
+    for extra in plan.extra {
+        if extra == symbol || extra == queue {
+            raise "conflicting MIR pair hook";
+        }
+    }
+    for i in 0..graphs.len() {
+        graphs[i] = route_unwind(
+            graphs[i],
+            symbol,
+            if (i < names.len() && names[i].ends_with("$own")) || has_cleanup_words(graphs[i]) {
+                queue
+            } else {
+                ""
+            },
+        )?;
+    }
+    return Ok((graphs, sites));
+}
+
+// Normalize the same source-level contracts for trapping and unwinding
+// callers. The caller chooses how to lower failures independently.
+fn runtime_bindings(
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<RegionBinding> regions,
+    Vec<BorrowedEntry> entries,
+) -> Result<(Vec<Binding>, Vec<WordBinding>, Vec<Vec<byte>>), string> {
     let total = regions.len() + entries.len();
     let bindings: Vec<Binding> = Vec::with_capacity(total);
     let shapes: Vec<Vec<byte>> = Vec::with_capacity(total);
@@ -11002,42 +11051,36 @@ fn import_option_group_for(
     for shape in word_shapes {
         shapes.push(shape);
     }
-    let (graphs, sites) = retained_bindings(
+    return Ok((bindings, words, shapes));
+}
+
+/// Compile borrowed imports under the trapping Coil runtime ABI. Pass the
+/// optional trap reporter and trace for this object only.
+fn import_trapping_group(
+    Vec<byte> section,
+    Vec<string> names,
+    string handler,
+    Trace trace,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Vec<BorrowedEntry> borrowed,
+    DoubleResults doubles,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    let (bindings, words, shapes) = runtime_bindings(names, handler, "", Vec::new(), borrowed)?;
+    return retained_bindings(
         section,
         names,
-        mode,
-        "",
+        Retention::CoilRc,
+        handler,
         trace,
         slots,
         plan,
         bindings,
         words,
         shapes,
-        tags,
+        TagChecks::Local,
         doubles,
-    )?;
-    if let Some(origins) = calls {
-        if origins.entries.contains(symbol) || origins.entries.contains(queue) {
-            raise "debug call key conflicts with hook";
-        }
-    }
-    for extra in plan.extra {
-        if extra == symbol || extra == queue {
-            raise "conflicting MIR pair hook";
-        }
-    }
-    for i in 0..graphs.len() {
-        graphs[i] = route_unwind(
-            graphs[i],
-            symbol,
-            if (i < names.len() && names[i].ends_with("$own")) || has_cleanup_words(graphs[i]) {
-                queue
-            } else {
-                ""
-            },
-        )?;
-    }
-    return Ok((graphs, sites));
+    );
 }
 
 fn retained_group(

@@ -14,15 +14,17 @@ def fixture(emitter, work, stem, names, expected):
         labels[name] = int(label)
     assert len(labels) == len(set(labels.values())) == len(expected), labels
 
+    args = [emitter, "x86_64", names, work / f"{stem}.cnmir"]
+
     def emit(case, imports, valid=False):
-        args = [emitter, "x86_64", names, work / f"{stem}.cnmir", "--coil-unwind", "product_bail"]
-        for descriptor in imports:
-            args.extend(["--import-borrowed", descriptor])
-        run = subprocess.run(args, capture_output=True)
-        if valid:
-            assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, run.stderr)
-        else:
-            assert run.returncode > 0 and not run.stdout, (case, run.stderr)
+        flags = [arg for descriptor in imports for arg in ("--import-borrowed", descriptor)]
+        # Both hook conventions must reject an import named product_bail.
+        for mode in (("--coil-unwind", "product_bail"), ("product_bail", "--coil-rc")):
+            run = subprocess.run([*args, *mode, *flags], capture_output=True)
+            if valid:
+                assert not run.returncode and run.stdout.startswith(b"\x7fELF"), (case, mode, run.stderr)
+            else:
+                assert run.returncode > 0 and not run.stdout, (case, mode, run.stderr)
 
     emit(stem, descriptors, valid=True)
     return descriptors, labels, emit
@@ -51,10 +53,19 @@ def check(emitter, work):
         emit(signature, others + [f"{label},element,{signature}"])
     emit("missing result", others + [f"{label},element"])
     for symbol in ("", "pick", "enabled", "product_bail", "element$own", "element$region",
-                   "element$words", "element$pad", "element\nother"):
+                   "coil_native_host", "element$words", "element$pad", "element\nother"):
         emit(f"invalid symbol {symbol!r}", others + [f"{label},{symbol},i64,ref,i64"])
     for bad in ("-1", "4294967295", "not-a-label", label + 2**32, label - 2**32):
         emit(f"invalid label {bad}", others + [f"{bad},element,i64,ref,i64"])
+
+    # The trapping runtime has no option proof or region cleanup protocol.
+    # Check the parser itself, before unused imports or missing bodies fail.
+    for option, declaration in (("--import-option", "1,choice,i64+i64,i64"),
+                                ("--import-mixed", "1,choice,i64+i64,i64"),
+                                ("--import-region", "1,child$region,i64")):
+        run = subprocess.run([emitter, "x86_64", "pick", work / "pick.cnmir", "--coil-rc",
+                              "--import-borrowed", descriptors[0], option, declaration], capture_output=True)
+        assert run.returncode > 0 and not run.stdout and b"retained returns only support" in run.stderr, run
 
 
 def check_pairs(emitter, work):

@@ -73,7 +73,19 @@ static int propagated(Word expected) {
 #endif
 #endif
 
-int main(void) {
+int main(int argc, char **argv) {
+#ifdef TRAPPING
+    if (argc == 2) {
+        // Back both slots with storage but mark only the key as present.
+        Word short_sample[] = {2, 0, 1 << 8, 7, 0};
+        if (argv[1][0] == 'r') (void)read_if(&context, short_sample);
+        else (void)total(&context, short_sample);
+        return 23;
+    }
+#else
+    (void)argc;
+    (void)argv;
+#endif
     const I big = 0x123456789abcdefLL;
     Mixed m = triple$words(&context, big, -0.0, -13);
     union { double d; Word bits; } zero = {m.scale};

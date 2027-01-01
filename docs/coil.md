@@ -4817,8 +4817,7 @@ that propagates through three frames.
 On Linux use `--coil-unwind` or `--coil-rc` to compile a borrowed function
 that returns three to sixteen integer, Boolean or double fields directly.
 Select the flattened `$words` entry that Coil emits. Use `--closure` on a
-caller to include its dependencies. With `--coil-rc`, compile the callee
-and its callers in the same group. With `--coil-unwind`, you can also
+caller to include its dependencies. Both runtime modes also let you
 [compile providers separately](#compile-borrowed-callees-separately).
 
 For example, [runtime_words.coil](../adapters/fixtures/runtime_words.coil)
@@ -4993,12 +4992,35 @@ scripts/run-linux-fixture.sh x86_64 target/check-borrowed tests/borrowed.c \
 
 The selector reads each declaration from the same trusted archive and
 omits that definition from the caller's dependency closure. Keep both
-objects on the same target and archive revision. Compile both sides
-with `--coil-unwind` and forward the same context. Each object has its
+objects on the same target, archive revision and runtime mode. Forward
+the same live context. With `--coil-unwind`, each object has its
 own panic site table. In the [test host](../tests/borrowed.c),
 `provider_bail` records an out-of-bounds read in `element`, then
 `product_bail` records the call in `pick` without replacing the reason.
 Keep the borrowed objects alive through the entire call.
+
+For a trapping build, use `--coil-rc` on both sides. The optional
+[trap handler](#integer-traps) comes before `--coil-rc`. It receives
+`(reason, site)` for the object that detected the error. Keep each
+`--sites` table with its object. If the handler returns or you omit
+it, the generated code executes a hardware trap. Use `--coil-unwind`
+when your host needs to recover and collect caller frames.
+
+```bash
+scripts/archive-object.sh target/products.ccoil enabled,ordinate,element,active_words \
+    x86_64 target/provider.o provider_trap --coil-rc --sites 2>target/provider.sites
+scripts/archive-object.sh target/products.ccoil --closure pick,active_or \
+    x86_64 target/caller.o caller_trap --coil-rc --sites \
+    --import-borrowed enabled --import-borrowed ordinate --import-borrowed element \
+    --import-borrowed active_words 2>target/caller.sites
+scripts/run-linux-fixture.sh x86_64 target/check-trapping -DTRAPPING=1 \
+    tests/borrowed.c target/caller.o target/provider.o
+```
+
+The test checks successful scalar and pair calls before triggering an
+out-of-bounds read in the provider. Set `-DTRAPPING=2` to exercise the
+caller's check for a pending panic before it reads either result field.
+Region, mixed and checked option imports still require `--coil-unwind`.
 
 Use the ordinary entry for one or two scalar results. For three to
 sixteen results, name the [flattened entry](#return-three-to-sixteen-scalars-with-a-runtime-context)
@@ -5076,6 +5098,14 @@ and context. For three or four doubles use `import_option_group_for`
 with `None` for option evidence unless importing options too, and pass
 the [target double-result convention](#return-three-to-sixteen-scalars-with-a-runtime-context).
 The importer checks all fields even when the target passes only a pointer.
+
+For the trapping API, call `coil::section::import_trapping_group` with
+the selected MIR bytes, names, handler name (or `""`), trace, static
+slots, pair plan, borrowed declarations and target double-result
+convention, in that order. Start with `coil::sites::Trace::new(true)`
+to collect sites, an empty vector of slots and a fresh
+`coil::transfers::PairEntries::new("")`. The result contains the graphs
+and this object's trap sites.
 
 #### Import a numeric option with a checked tag
 

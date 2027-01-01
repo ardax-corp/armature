@@ -81,6 +81,22 @@ for arch in "${targets[@]}"; do
     cmp "$work/normal-provider" "$work/optimized-provider"
     cmp "$work/normal-pick" "$work/optimized-pick"
 
+    # Trapping calls keep separate two-argument handlers and site tables.
+    scripts/archive-object.sh "$work/products.ccoil" enabled,ordinate,element,active_words \
+        "$arch" "$work/provider.o" provider_trap --coil-rc --sites --optimize --unwind-tables \
+        2>"$work/provider.sites" || { cat "$work/provider.sites" >&2; exit 1; }
+    scripts/archive-object.sh "$work/products.ccoil" --closure pick,active_or "$arch" \
+        "$work/caller.o" caller_trap --coil-rc --sites --optimize --unwind-tables --debug-lines \
+        --import-borrowed enabled --import-borrowed ordinate --import-borrowed element \
+        --import-borrowed active_words 2>"$work/caller.sites" || { cat "$work/caller.sites" >&2; exit 1; }
+    grep -q '^4 2 ' "$work/provider.sites"
+    grep -q '^3 1 ' "$work/caller.sites"
+    for failure in 1 2; do
+        scripts/run-linux-fixture.sh "$arch" "$work/trapping" -DTRAPPING="$failure" \
+            tests/borrowed.c "$work/caller.o" "$work/provider.o"
+    done
+    echo "$arch trapping scalar and pair imports passed"
+
     # Keep two callees local to the closure. Check the same call contract
     # with parallel compilation and deferred cleanup enabled.
     scripts/archive-object.sh "$work/products.ccoil" element "$arch" "$work/element.o" \

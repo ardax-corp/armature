@@ -13,7 +13,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, retained_group_for, import_option_group_for, OptionBodies, RegionBinding, BorrowedEntry, BorrowedParam};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, retained_group_for, import_trapping_group, import_option_group_for, OptionBodies, RegionBinding, BorrowedEntry, BorrowedParam};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -128,7 +128,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         return Ok(());
     }
     if argv.len() < 4 {
-        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc | --coil-unwind SYMBOL [--import-borrowed LABEL,NAME,RESULT[+RESULT...][,TYPE...]] [--import-option LABEL,NAME,RESULT+i64[,TYPE...] --option-bodies SECTION] [--defer SYMBOL [--mixed-pairs PREFIX [--export-mixed NAME] [--import-mixed LABEL,NAME,i64+i64[,TYPE...] --option-bodies SECTION]] [--import-region LABEL,NAME[,TYPE...]]]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
+        raise "expected ARCH FUNCTION[,FUNCTION...] SECTION [HANDLER] [--retain-return SYMBOL | --coil-rc [--import-borrowed LABEL,NAME,RESULT[+RESULT...][,TYPE...]] | --coil-unwind SYMBOL [--import-borrowed LABEL,NAME,RESULT[+RESULT...][,TYPE...]] [--import-option LABEL,NAME,RESULT+i64[,TYPE...] --option-bodies SECTION] [--defer SYMBOL [--mixed-pairs PREFIX [--export-mixed NAME] [--import-mixed LABEL,NAME,i64+i64[,TYPE...] --option-bodies SECTION]] [--import-region LABEL,NAME[,TYPE...]]]] [--optimize] [--jobs N] [--cache-dir DIRECTORY] [--unwind-tables] [--sites] [--allow-memory] [--libm] [--import LABEL SYMBOL TYPES] [--host ID SYMBOL TYPES] [--extern NAME SYMBOL TYPES] [--static SLOT SYMBOL TYPE | --coil-static SLOT TYPE] [--callback FUNCTION INDEX SYMBOL TYPES] [--function LABEL HANDLE SYMBOL TYPES] [--capture LABEL[,LABEL...] SYMBOL TYPES] [--factory LABEL,TARGET,WORDS[,TARGET,WORDS...] SYMBOL TYPES] [--forward-factory LABEL CALLEE] [--import-factory LABEL SYMBOL TYPES WORDS DISPATCHER TYPES]";
     }
     let spec = TargetSpec::parse(argv[1])?;
     let at = 4;
@@ -253,7 +253,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
         } else if (argv[at] == "--import-borrowed" ||
                    argv[at] == "--import-option" ||
                    argv[at] == "--import-mixed") &&
-                  unwind != "" &&
+                  (unwind != "" || (runtime && argv[at] == "--import-borrowed")) &&
                   at + 1 < argv.len() {
             let parts = argv[at + 1].split(",");
             if parts.len() < 3 {
@@ -467,6 +467,8 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             evidence,
             doubles,
         )?
+    } else if runtime && borrowed.len() > 0 {
+        import_trapping_group(data, names, handler, trace, slots, plan, borrowed, doubles)?
     } else if runtime {
         retained_group_for(data, names, Retention::CoilRc, handler, trace, slots, plan, doubles)?
     } else if retain != "" {

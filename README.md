@@ -106,7 +106,8 @@ Standalone functions can [return two scalar fields](docs/coil.md#return-two-scal
 or [larger flattened tuples](docs/coil.md#return-three-to-sixteen-scalar-words)
 using the target C ABI.
 [Runtime calls returning up to sixteen scalars](docs/coil.md#return-three-to-sixteen-scalars-with-a-runtime-context)
-can cross object boundaries with `--coil-unwind` and `--import-borrowed`.
+can cross object boundaries using [`--import-borrowed`](docs/coil.md#compile-borrowed-callees-separately)
+with either `--coil-rc` or `--coil-unwind`.
 The [runtime integration test](docs/coil.md#retain-through-coils-native-runtime)
 runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return-a-scalar-vector-literal),
 [class constructors](docs/coil.md#return-a-new-class-instance),

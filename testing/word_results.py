@@ -67,6 +67,7 @@ reject(call, "word_mix", "conflicting MIR result layouts", *binding, signatures[
 ret = struct.pack("<BBIBIII", 2, 1, 2, 1, 1, 1, 0)
 assert body.count(ret) == 1
 runtime = ("--coil-unwind", "product_bail")
+import_modes = (runtime, ("--coil-rc",))
 
 # Check the selector's complete public descriptors and use them unchanged
 # to compile the callers. The second field of packet is an integer, but
@@ -83,8 +84,10 @@ with TemporaryDirectory(dir=work) as tmp:
         _, actual = descriptor.split(",", 1)
         assert actual == f"{symbol},{signatures[symbol]}", descriptor
         flags.extend(["--import-borrowed", descriptor])
-    obj = subprocess.check_output([emitter, "x86_64", callers, selected, *runtime, *flags])
-    assert obj.startswith(b"\x7fELF")
+    for mode in import_modes:
+        obj = subprocess.check_output([emitter, "x86_64", callers, selected, *mode, *flags])
+        assert obj.startswith(b"\x7fELF")
+    reject(selected.read_bytes(), callers, "MIR borrowed import", "triple$words", "--coil-rc", *flags)
     proof = Path(tmp) / "proof.cnmir"
     invalid = Path(tmp) / "invalid.cnmir"
     run = subprocess.run([selector, "--option-bodies", proof, archive, "--closure",
@@ -93,18 +96,19 @@ with TemporaryDirectory(dir=work) as tmp:
 
 # The result pointer erases both the size and the types of all fields.
 # Changing just the final integer to a Boolean leaves even its carrier intact.
-for shape in ("i64+f64+bool", "i64+f64+f64", "i64+f64+i64+i64", "i64+f64" + "+i64" * 14):
-    reject(call, "word_mix", "signature mismatch", *runtime, "--import-borrowed",
-           f"{label},{name},{shape},i64,f64,i64")
-reject(call, "word_mix", "expected i64, f64 or bool", *runtime, "--import-borrowed",
-       f"{label},{name},i64+f64+ref,i64,f64,i64")
-reject(call, "word_mix", "signature mismatch", *runtime, "--import-borrowed",
-       f"{label},{name},i64+f64+i64,ref,f64,i64")
-reject(call, "word_mix", "expected 3 to 16 MIR result words", *runtime, "--import-borrowed",
-       f"{label},{name},i64+f64" + "+i64" * 15 + ",i64,f64,i64")
-for symbol in ("triple", "$words", "triple$own", "triple$own$words", "triple$words$words", "triple$region"):
-    reject(call, "word_mix", "borrowed MIR $words entry", *runtime, "--import-borrowed",
-           f"{label},{symbol},{signatures[name]}")
+for mode in import_modes:
+    for shape in ("i64+f64+bool", "i64+f64+f64", "i64+f64+i64+i64", "i64+f64" + "+i64" * 14):
+        reject(call, "word_mix", "signature mismatch", *mode, "--import-borrowed",
+               f"{label},{name},{shape},i64,f64,i64")
+    reject(call, "word_mix", "expected i64, f64 or bool", *mode, "--import-borrowed",
+           f"{label},{name},i64+f64+ref,i64,f64,i64")
+    reject(call, "word_mix", "signature mismatch", *mode, "--import-borrowed",
+           f"{label},{name},i64+f64+i64,ref,f64,i64")
+    reject(call, "word_mix", "expected 3 to 16 MIR result words", *mode, "--import-borrowed",
+           f"{label},{name},i64+f64" + "+i64" * 15 + ",i64,f64,i64")
+    for symbol in ("triple", "$words", "triple$own", "triple$own$words", "triple$words$words", "triple$region"):
+        reject(call, "word_mix", "borrowed MIR $words entry", *mode, "--import-borrowed",
+               f"{label},{symbol},{signatures[name]}")
 
 for flags in ((), runtime):
     reject(body.replace(ret, ret[:-8] + bytes(8)), name, "wrong MIR return word count", *flags)
