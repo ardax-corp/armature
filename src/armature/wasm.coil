@@ -1,0 +1,288 @@
+// Standalone wasm32 modules. A definition is staged until both verification
+// and encoding succeed. Function indices are assigned only at finish().
+use armature::Code;
+use armature::dwarf::uleb;
+use armature::dwarf::sleb;
+use armature::wasm_body::Fixup;
+use armature::graph::Graph;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::verify_graph;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::check_signature;
+use armature::ir::verify;
+use armature::object::symbol_bytes;
+use armature::signatures::Signatures;
+use armature::wasm_body::Body;
+use armature::wasm_body::STACK_PAGES;
+use armature::wasm_body::encode;
+use armature::wasm_ops::tag;
+use collections::map::HashMap;
+use string::to_bytes;
+
+fn append(Code out, Vec<byte> bytes) {
+    for b in bytes {
+        out.emit(b as int);
+    }
+}
+
+fn blob(Code out, Vec<byte> bytes) {
+    uleb(out, bytes.len());
+    append(out, bytes);
+}
+
+fn section(Code out, int id, Code payload) {
+    out.emit(id);
+    blob(out, payload.finish());
+}
+
+fn signature(Vec<Width> params, Width result) -> Result<Vec<byte>, Error> {
+    let c = Code::reserve(4 + params.len());
+    c.emit(0x60);
+    uleb(c, params.len());
+    for w in params {
+        c.emit(tag(w)?);
+    }
+    if result == Width::Void {
+        c.emit(0);
+    } else {
+        c.emit(1);
+        c.emit(tag(result)?);
+    }
+    return Ok(c.finish());
+}
+
+class Module {
+    signatures: Signatures,
+    names: Vec<string>,
+    bodies: HashMap<string, Body>,
+    memory: bool,
+}
+
+impl Module {
+    pub static fn new() -> Module {
+        return new Module(Signatures::new(), Vec::new(), HashMap::new(), false);
+    }
+
+    pub fn declare(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if symbol_bytes(name).is_err() {
+            raise Error::BadSymbol;
+        }
+        check_signature(params, result)?;
+        let _ = signature(params, result)?;
+        return self.signatures.declare(name, params, result);
+    }
+
+    pub fn function(string name, Function f) -> Result<int, Error> {
+        let widths = verify(f)?;
+        let block = new Block(f.params, f.nodes, Exit::Return(f.output));
+        return self.define(name, new Graph([block], f.result), [widths]);
+    }
+
+    pub fn graph(string name, Graph g) -> Result<int, Error> {
+        let types = verify_graph(g)?;
+        return self.define(name, g, types);
+    }
+
+    fn define(string name, Graph g, Vec<Vec<Width>> types) -> Result<int, Error> {
+        if symbol_bytes(name).is_err() {
+            raise Error::BadSymbol;
+        }
+        if self.bodies.contains(name) {
+            raise Error::DuplicateSymbol;
+        }
+        let params = g.blocks[0].params;
+        let _ = signature(params, g.result)?;
+        let pending = self.signatures.begin(name, params, g.result)?;
+        for i in 0..g.blocks.len() {
+            let b = g.blocks[i];
+            let _ = self.signatures.calls_with_widths(pending, b.params, b.nodes, types[i])?;
+        }
+        let body = encode(g, types)?;
+        if (self.memory || body.memory) && (name == "memory" || self.bodies.contains("memory")) {
+            raise Error::DuplicateSymbol;
+        }
+        self.signatures.commit(pending);
+        self.memory = self.memory || body.memory;
+        let id = self.names.len();
+        self.names.push(name);
+        let _ = self.bodies.insert(name, body);
+        return Ok(id);
+    }
+
+    pub fn finish() -> Result<Vec<byte>, Error> {
+        let out = Code::reserve(128);
+        out.word(0x6d736100);
+        out.word(1);
+        let indices: HashMap<string, int> = HashMap::new();
+        let imports: Vec<string> = Vec::new();
+        let indirect = Code::reserve(32);
+        let sites = 0;
+        let table = false;
+        let stack = false;
+        // Order imports by first use. Unused declarations need no host stub.
+        for name in self.names {
+            let body = required(self.bodies.get(name))?;
+            stack = stack || body.frame > 0;
+            for call in body.calls {
+                let (_, fixup) = call;
+                match fixup {
+                    Fixup::Direct(target) => {
+                        if !self.bodies.contains(target) && !indices.contains(target) {
+                            let _ = indices.insert(target, imports.len());
+                            imports.push(target);
+                        }
+                    },
+                    Fixup::Address(target) => {
+                        if !self.bodies.contains(target) {
+                            raise Error::UnresolvedRelocations;
+                        }
+                        table = true;
+                    },
+                    Fixup::Indirect(params, result) => {
+                        append(indirect, signature(params, result)?);
+                        sites = sites + 1;
+                        table = true;
+                    },
+                }
+            }
+        }
+        let types: HashMap<string, Vec<byte>> = HashMap::new();
+        for entry in self.signatures.ordered() {
+            let (name, proto) = entry;
+            let _ = types.insert(name, signature(proto.params, proto.result)?);
+        }
+        let count = self.names.len();
+        let signatures = Code::reserve(32);
+        let hosts = Code::reserve(32);
+        let functions = Code::reserve(32);
+        let exports = Code::reserve(32);
+        let code = Code::reserve(64);
+        uleb(signatures, imports.len() + count + sites);
+        uleb(hosts, imports.len());
+        uleb(functions, count);
+        uleb(
+            exports,
+            count + if self.memory {
+                1
+            } else {
+                0
+            },
+        );
+        uleb(code, count);
+        for name in imports {
+            append(signatures, required(types.get(name))?);
+            blob(hosts, to_bytes("env"));
+            blob(hosts, to_bytes(name));
+            hosts.emit(0);
+            uleb(hosts, required(indices.get(name))?);
+        }
+        for i in 0..count {
+            let name = self.names[i];
+            let index = imports.len() + i;
+            let _ = indices.insert(name, index);
+            append(signatures, required(types.get(name))?);
+            uleb(functions, index);
+            blob(exports, to_bytes(name));
+            exports.emit(0);
+            uleb(exports, index);
+        }
+        append(signatures, indirect.finish());
+        section(out, 1, signatures);
+        if imports.len() > 0 {
+            section(out, 2, hosts);
+        }
+        section(out, 3, functions);
+        if table {
+            let refs = Code::reserve(8);
+            refs.emit(1);
+            refs.emit(0x70); // funcref
+            refs.emit(0);
+            uleb(refs, count + 1);
+            section(out, 4, refs);
+        }
+        if self.memory {
+            let mem = Code::reserve(3);
+            mem.emit(1);
+            mem.emit(0);
+            uleb(
+                mem,
+                if stack {
+                    1 + STACK_PAGES
+                } else {
+                    1
+                },
+            );
+            section(out, 5, mem);
+            if stack {
+                let globals = Code::reserve(12);
+                globals.emit(1);
+                globals.emit(0x7f);
+                globals.emit(1);
+                globals.emit(0x41);
+                sleb(globals, (1 + STACK_PAGES) * 65536);
+                globals.emit(0x0b);
+                section(out, 6, globals);
+            }
+            blob(exports, to_bytes("memory"));
+            exports.emit(2);
+            exports.emit(0);
+        }
+        section(out, 7, exports);
+        if table {
+            // Reserve index zero for null. A definition's pointer is its
+            // stable module ID + 1, independent of the number of imports.
+            let elements = Code::reserve(8 + count);
+            elements.emit(1);
+            elements.emit(0);
+            elements.emit(0x41);
+            elements.emit(1);
+            elements.emit(0x0b);
+            uleb(elements, count);
+            for i in 0..count {
+                uleb(elements, imports.len() + i);
+            }
+            section(out, 9, elements);
+        }
+        let next_type = imports.len() + count;
+        for name in self.names {
+            let body = required(self.bodies.get(name))?;
+            let bytes = body.code.finish();
+            let linked = Code::reserve(bytes.len() + body.calls.len());
+            let start = 0;
+            for call in body.calls {
+                let (offset, fixup) = call;
+                for i in start..offset {
+                    linked.emit(bytes[i] as int);
+                }
+                match fixup {
+                    Fixup::Direct(target) => uleb(linked, required(indices.get(target))?),
+                    Fixup::Address(target) => sleb(
+                        linked,
+                        required(indices.get(target))? - imports.len() + 1,
+                    ),
+                    Fixup::Indirect(_, _) => {
+                        uleb(linked, next_type);
+                        next_type = next_type + 1;
+                    },
+                }
+                start = offset;
+            }
+            for i in start..bytes.len() {
+                linked.emit(bytes[i] as int);
+            }
+            blob(code, linked.finish());
+        }
+        section(out, 10, code);
+        return Ok(out.finish());
+    }
+}
+
+fn required<T>(Option<T> item) -> Result<T, Error> {
+    if let Some(value) = item {
+        return Ok(value);
+    }
+    raise Error::UnresolvedRelocations;
+}

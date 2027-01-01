@@ -1,0 +1,423 @@
+use armature::Code;
+use armature::dwarf::uleb;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::wasm_ops::tag;
+use armature::wasm_ops::get;
+use armature::wasm_ops::put;
+use armature::wasm_ops::constant;
+use armature::wasm_ops::binary;
+use armature::wasm_ops::unary;
+use armature::wasm_ops::arithmetic;
+use armature::wasm_ops::compare;
+use armature::wasm_ops::convert;
+use armature::wasm_ops::unsigned;
+
+enum Fixup {
+    Direct(string),
+    Address(string),
+    Indirect(Vec<Width>, Width),
+}
+
+class Body {
+    pub code: Code,
+    pub calls: Vec<(int, Fixup)>,
+    pub memory: bool,
+    pub frame: int,
+}
+
+// Check the full effective address before narrowing it to a wasm32 index.
+// The memory instruction checks the access size against the current pages.
+fn index32(Code c, int base, int offset) {
+    get(c, base);
+    if offset != 0 {
+        constant(c, Width::I64, offset);
+        c.emit(0x7c);
+    }
+    constant(c, Width::I64, 0xffffffff);
+    c.emit(0x56); // i64.gt_u
+    c.emit(0x04);
+    c.emit(0x40);
+    c.emit(0x00);
+    c.emit(0x0b);
+    get(c, base);
+    if offset != 0 {
+        constant(c, Width::I64, offset);
+        c.emit(0x7c);
+    }
+    c.emit(0xa7);
+}
+
+fn memory_op(Code c, int opcode) {
+    c.emit(opcode);
+    c.emit(0); // alignment 1
+    c.emit(0);
+}
+
+fn load(Code c, Body body, int base, int offset, Width w, Option<Narrow> size, Extension ext) {
+    body.memory = true;
+    index32(c, base, offset);
+    if let Some(n) = size {
+        let start = if w == Width::I64 {
+            0x30
+        } else {
+            0x2c
+        };
+        memory_op(
+            c,
+            start + unsigned(ext) + if n == Narrow::Half {
+                2
+            } else {
+                0
+            },
+        );
+    } else if w == Width::Bool {
+        memory_op(c, 0x2d);
+        c.emit(0x45);
+        c.emit(0x45);
+    } else {
+        memory_op(
+            c,
+            match w {
+                Width::I32 => 0x28,
+                Width::I64 => 0x29,
+                Width::F32 => 0x2a,
+                default => 0x2b,
+            },
+        );
+    }
+}
+
+fn store(Code c, Body body, int base, int offset, Width w, Option<Narrow> size, int value) {
+    body.memory = true;
+    index32(c, base, offset);
+    get(c, value);
+    if let Some(n) = size {
+        let start = if w == Width::I64 {
+            0x3c
+        } else {
+            0x3a
+        };
+        memory_op(
+            c,
+            start + if n == Narrow::Half {
+                1
+            } else {
+                0
+            },
+        );
+    } else {
+        memory_op(
+            c,
+            match w {
+                Width::I32 => 0x36,
+                Width::I64 => 0x37,
+                Width::F32 => 0x38,
+                Width::F64 => 0x39,
+                default => 0x3a,
+            },
+        );
+    }
+    get(c, value);
+}
+
+fn call_result(Code c, Width result) -> Result<unit, Error> {
+    if result == Width::Void {
+        constant(c, Width::I64, 0);
+    } else {
+        let _ = tag(result)?;
+        if result == Width::Bool {
+            c.emit(0x45);
+            c.emit(0x45);
+        }
+    }
+    return Ok(());
+}
+
+fn indirect(
+    Code c,
+    Body body,
+    int base,
+    Vec<Width> types,
+    int pointer,
+    Vec<int> args,
+    Width result,
+) -> Result<unit, Error> {
+    let params: Vec<Width> = Vec::new();
+    for arg in args {
+        get(c, base + arg);
+        params.push(types[arg]);
+    }
+    index32(c, base + pointer, 0);
+    c.emit(0x11);
+    body.calls.push((c.offset(), Fixup::Indirect(params, result)));
+    c.emit(0); // table index
+    return call_result(c, result);
+}
+
+fn instruction(
+    Code c,
+    Body body,
+    int base,
+    Vec<Width> types,
+    Node node,
+    int dest,
+) -> Result<unit, Error> {
+    match node {
+        Node::Const(w, n) => constant(c, w, n),
+        Node::Apply(op, a, b) => binary(c, types[a], op, base + a, base + b, dest)?,
+        Node::Unary(op, a) => unary(c, types[a], op, base + a),
+        Node::Float(op, a, b) => arithmetic(c, types[a], op, base + a, base + b),
+        Node::CompareFloat(op, a, b) => compare(c, types[a], op, base + a, base + b),
+        Node::Convert(op, a) => convert(c, types[a], op, base + a)?,
+        Node::Select(cond, yes, no) => {
+            get(c, base + yes);
+            get(c, base + no);
+            get(c, base + cond);
+            c.emit(0x1b);
+        },
+        Node::Address(name) => {
+            c.emit(0x42);
+            body.calls.push((c.offset(), Fixup::Address(name)));
+        },
+        Node::Direct(name, args, result) => {
+            for arg in args {
+                get(c, base + arg);
+            }
+            c.emit(0x10);
+            body.calls.push((c.offset(), Fixup::Direct(name)));
+            call_result(c, result)?;
+        },
+        Node::Call(pointer, args, result) => indirect(c, body, base, types, pointer, args, result)?,
+        Node::Indirect(pointer, args, proto) => indirect(
+            c,
+            body,
+            base,
+            types,
+            pointer,
+            args,
+            proto.result,
+        )?,
+        Node::Load(w, p) => load(c, body, base + p, 0, w, None, Extension::Unsigned),
+        Node::LoadAt(w, p, off) => load(c, body, base + p, off, w, None, Extension::Unsigned),
+        Node::LoadNarrow(n, ext, w, p) => load(c, body, base + p, 0, w, Some(n), ext),
+        Node::LoadNarrowAt(
+            n,
+            ext,
+            w,
+            p,
+            off,
+        ) => load(c, body, base + p, off, w, Some(n), ext),
+        Node::Store(p, v) => store(c, body, base + p, 0, types[v], None, base + v),
+        Node::StoreAt(p, off, v) => store(c, body, base + p, off, types[v], None, base + v),
+        Node::StoreNarrow(n, p, v) => store(c, body, base + p, 0, types[v], Some(n), base + v),
+        Node::StoreNarrowAt(n, p, off, v) => store(
+            c,
+            body,
+            base + p,
+            off,
+            types[v],
+            Some(n),
+            base + v,
+        ),
+        default => {
+            raise Error::Unsupported("unsupported wasm32 instruction");
+        },
+    }
+    return Ok(());
+}
+
+fn transfer(Code c, int base, Vec<int> bases, Edge edge, int pc) {
+    // Capture every source before writing a destination, including self edges.
+    for arg in edge.args {
+        get(c, base + arg);
+    }
+    let i = edge.args.len();
+    while i > 0 {
+        i = i - 1;
+        put(c, bases[edge.target] + i);
+    }
+    constant(c, Width::I32, edge.target);
+    put(c, pc);
+}
+
+// Only modules with addressable locals reserve a shadow stack. Page
+// zero remains available to the caller. Global zero points at the frame.
+const STACK_PAGES: int = 16;
+
+fn slot_size(Node node) -> Result<int, Error> {
+    let size = match node {
+        Node::StackSlot(n) => n,
+        Node::AlignedSlot(n, _) => n,
+        default => 0,
+    };
+    if size > STACK_PAGES * 65536 {
+        raise Error::FrameLimit(size);
+    }
+    return Ok((size + 15) & -16);
+}
+
+fn stack_pointer(Code c) {
+    c.emit(0x23);
+    c.emit(0);
+}
+
+fn adjust_stack(Code c, int frame, bool enter) {
+    if frame == 0 {
+        return;
+    }
+    if enter {
+        stack_pointer(c);
+        constant(c, Width::I32, 65536 + frame);
+        c.emit(0x49); // i32.lt_u
+        c.emit(0x04);
+        c.emit(0x40);
+        c.emit(0x00);
+        c.emit(0x0b);
+    }
+    stack_pointer(c);
+    constant(c, Width::I32, frame);
+    c.emit(if enter {
+        0x6b
+    } else {
+        0x6a
+    });
+    c.emit(0x24);
+    c.emit(0);
+}
+
+fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
+    let c = Code::reserve(64);
+    let body = new Body(Code::reserve(0), Vec::new(), false, 0);
+    for block in g.blocks {
+        for node in block.nodes {
+            body.frame = body.frame + slot_size(node)?;
+            if body.frame > STACK_PAGES * 65536 {
+                raise Error::FrameLimit(body.frame);
+            }
+        }
+    }
+    body.memory = body.frame > 0;
+    let offset = 0;
+    let bases: Vec<int> = Vec::new();
+    let count = 0;
+    for row in types {
+        bases.push(count);
+        count = count + row.len();
+    }
+    let pc = count;
+    let params = g.blocks[0].params;
+    let dispatch = g.blocks.len() > 1 ||
+                   match g.blocks[0].exit {
+        Exit::Return(_) => false,
+        default => true,
+    };
+    uleb(c, count - params.len() + if dispatch {
+        1
+    } else {
+        0
+    });
+    for i in 0..types.len() {
+        for j in 0..types[i].len() {
+            let t = tag(types[i][j])?;
+            if i != 0 || j >= params.len() {
+                c.emit(1);
+                c.emit(t);
+            }
+        }
+    }
+    if dispatch {
+        c.emit(1);
+        c.emit(0x7f);
+    }
+    adjust_stack(c, body.frame, true);
+    for i in 0..params.len() {
+        if params[i] == Width::Bool {
+            get(c, i);
+            c.emit(0x45);
+            c.emit(0x45);
+            put(c, i);
+        }
+    }
+    // A zero-initialized local selects the entry. Nested blocks turn each
+    // br_table depth into the start of the corresponding block's code.
+    if dispatch {
+        c.emit(0x03);
+        c.emit(0x40);
+        for i in 0..types.len() {
+            c.emit(0x02);
+            c.emit(0x40);
+        }
+        get(c, pc);
+        c.emit(0x0e);
+        uleb(c, types.len());
+        for i in 0..types.len() {
+            uleb(c, i);
+        }
+        c.emit(0);
+    }
+    for i in 0..types.len() {
+        if dispatch {
+            c.emit(0x0b);
+        }
+        let block = g.blocks[i];
+        let base = bases[i];
+        let next = base + block.params.len();
+        for node in block.nodes {
+            let size = slot_size(node)?;
+            if size > 0 {
+                stack_pointer(c);
+                constant(c, Width::I32, offset);
+                c.emit(0x6a);
+                c.emit(0xad);
+                offset = offset + size;
+            } else {
+                instruction(c, body, base, types[i], node, next)?;
+            }
+            put(c, next);
+            next = next + 1;
+        }
+        match block.exit {
+            Exit::Return(v) => {
+                adjust_stack(c, body.frame, false);
+                if g.result != Width::Void {
+                    get(c, base + v);
+                }
+                c.emit(0x0f);
+                continue;
+            },
+            Exit::Trap(_, _) => {
+                c.emit(0x00);
+                continue;
+            },
+            Exit::Jump(e) => transfer(c, base, bases, e, pc),
+            Exit::Branch(cond, yes, no) => {
+                get(c, base + cond);
+                c.emit(0x04);
+                c.emit(0x40);
+                transfer(c, base, bases, yes, pc);
+                c.emit(0x05);
+                transfer(c, base, bases, no, pc);
+                c.emit(0x0b);
+            },
+            default => {
+                raise Error::Unsupported("wasm32 trap metadata");
+            },
+        }
+        c.emit(0x0c);
+        uleb(c, types.len() - i - 1);
+    }
+    if dispatch {
+        c.emit(0x0b);
+        c.emit(0x00); // loop cannot fall through
+    }
+    c.emit(0x0b);
+    body.code = c;
+    return Ok(body);
+}
