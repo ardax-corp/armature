@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d target/guard-cleanup.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 lib=${ARMATURE_LIBRARY_DIR:-target}
-cc -std=c11 -O2 -Wall -Wextra -Werror -I"$lib" -Iadapters tests/typed_guard_cleanup.c \
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$lib" -Iinterface tests/typed_guard_cleanup.c \
     -L"$lib" -larmature -Wl,-rpath,"$(realpath "$lib")" -o "$work/host"
 
 targets=(x86_64)

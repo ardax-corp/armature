@@ -15,7 +15,7 @@ use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectWriter;
 use armature::targets::elf_object;
-use coil::handles::{Handles, OWNER};
+use typed::handles::{Handles, OWNER};
 use collections::map::HashMap;
 
 // Commas separate producer names and cannot appear in a real symbol.

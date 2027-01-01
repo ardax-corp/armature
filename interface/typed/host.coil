@@ -1,0 +1,149 @@
+// Results and caches held by an in-process host. A C library exports thin
+// wrappers over this module, because an extern fn must be declared in the
+// program's entry file. See interface/library.coil.
+use armature::cache_memory::Memory;
+use typed::handoff::{compile_typed_group, compile_typed_leaves, compile_typed_text, TypedCache};
+
+enum StackBounds {
+    Leaves(Vec<int>),
+    Group(Vec<int>),
+}
+
+/// One finished request. An empty object means that the diagnostic says why.
+class Compilation {
+    pub object: Vec<byte>,
+    pub diagnostic: string,
+    entries: Option<Vec<int>>,
+    stacks: Option<StackBounds>,
+}
+
+fn at(Vec<int> values, int index) -> int {
+    return if index >= 0 && index < values.len() {
+        values[index]
+    } else {
+        -1
+    };
+}
+
+impl Compilation {
+    pub static fn failed(string message) -> Compilation {
+        return new Compilation(Vec::new(), message, None, None);
+    }
+
+    pub static fn from(Result<Vec<byte>, string> result) -> Compilation {
+        return match result {
+            Ok(bytes) => new Compilation(bytes, "", None, None),
+            Err(message) => Compilation::failed(message),
+        };
+    }
+
+    pub static fn text(
+        string target,
+        string symbols,
+        ptr input,
+        int count,
+        int flags,
+    ) -> Compilation {
+        return match compile_typed_text(target, symbols, input, count, flags) {
+            Ok(text) => {
+                let (bytes, entries) = text;
+                new Compilation(bytes, "", Some(entries), None)
+            },
+            Err(message) => Compilation::failed(message),
+        };
+    }
+
+    pub static fn leaves(
+        string target,
+        string symbols,
+        ptr input,
+        int count,
+        int flags,
+    ) -> Compilation {
+        return match compile_typed_leaves(target, symbols, input, count, flags) {
+            Ok(leaves) => {
+                let (bytes, entries, stacks) = leaves;
+                new Compilation(bytes, "", Some(entries), Some(StackBounds::Leaves(stacks)))
+            },
+            Err(message) => Compilation::failed(message),
+        };
+    }
+
+    pub static fn group(
+        string target,
+        string symbols,
+        ptr input,
+        int count,
+        int flags,
+    ) -> Compilation {
+        return match compile_typed_group(target, symbols, input, count, flags) {
+            Ok(group) => {
+                let (bytes, entries, stacks) = group;
+                new Compilation(bytes, "", Some(entries), Some(StackBounds::Group(stacks)))
+            },
+            Err(message) => Compilation::failed(message),
+        };
+    }
+
+    // Refuse a short buffer before touching the destination. The host can
+    // retry a copy or keep several independent results alive at once.
+    pub fn copy(ptr output, int capacity) -> int {
+        let n = self.object.len();
+        let p = output as ptr<byte>;
+        if n == 0 || p.is_null() || capacity < n {
+            return 0;
+        }
+        for i in 0..n {
+            p.at(i).write(self.object[i]);
+        }
+        return n;
+    }
+
+    /// The code offset of one entry, or -1 when this output has none.
+    pub fn entry_offset(int index) -> int {
+        return match self.entries {
+            Some(entries) => at(entries, index),
+            None => -1,
+        };
+    }
+
+    pub fn leaf_stack(int index) -> int {
+        if let Some(bounds) = self.stacks {
+            if let StackBounds::Leaves(stacks) = bounds {
+                return at(stacks, index);
+            }
+        }
+        return -1;
+    }
+
+    pub fn group_stack(int index) -> int {
+        if let Some(bounds) = self.stacks {
+            if let StackBounds::Group(stacks) = bounds {
+                return at(stacks, index);
+            }
+        }
+        return -1;
+    }
+}
+
+/// Host-owned, runtime-local reuse. No filesystem permissions are needed.
+shared class HostCache {
+    memory: Memory,
+    pub cache: TypedCache,
+}
+
+impl HostCache {
+    pub static fn new(int bytes) -> HostCache {
+        let memory = Memory::new(bytes);
+        return new HostCache(memory, TypedCache::new(memory.store()));
+    }
+
+    pub fn clear() {
+        self.memory.clear();
+        self.cache = TypedCache::new(self.memory.store());
+    }
+
+    pub fn size() -> int {
+        return self.memory.size();
+    }
+}

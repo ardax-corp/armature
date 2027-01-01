@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/mixed-tags.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 compiler=target/mixed-build/debug/coil
 options=(package --no-build-cache --fold-calls off --auto-par off

@@ -1,5 +1,8 @@
 # Compile a Coil function to a native object
 
+> **Support is suspended.** The code described here stays in the repository
+> but is not built, tested or extended. See the [adapter status](../adapters/README.md).
+
 The experimental adapter imports one optimized function from `coil dissect`
 or a [binary MIR section](#binary-mir-from-a-compiler-driver)
 and converts it to [typed blocks](blocks.md). It lives in `adapters/` so
@@ -872,7 +875,7 @@ Library users can construct each binding with
 `coil::externs::CBinding::parse(name, symbol, types)?` using the same
 comma-separated list. Pass the vector to
 `coil::section::import_c_group(section, names, options, functions, captures, contracts, trace, bindings)?`.
-Use `coil::sites::Trace::new(options.locations)` for ordinary imports.
+Use `typed::sites::Trace::new(options.locations)` for ordinary imports.
 The result holds the graphs and their trap sites.
 
 Use `void` only in the first position. For instance, the
@@ -1082,7 +1085,7 @@ the [archive driver](#compile-selected-functions-from-a-coil-archive).
 From the Armature checkout on x86-64 Linux, run
 
 ```sh
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 COIL_LANG=.tools/coil-lang-edge scripts/build-inprocess.sh
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/group.coil -o target/group.ccoil
@@ -1097,7 +1100,7 @@ names. Pass the destination [target name](#cross-compile-a-coil-object)
 next, then an optional trap handler symbol, then flags. The only output
 on stdout is a complete object. Check the process exit status before
 using the redirected file. The binary looks for `libarmature.so` in
-`target/` relative to its build location.
+`target/adapter/` relative to its build location.
 
 ### Compile from source without creating an archive
 
@@ -2531,8 +2534,8 @@ instead. Pass the matching full `common::ProgramDebug` from the archive or
 
 ### Call the library from C
 
-Only `scripts/build-library.sh` is necessary for a C host. This produces
-`target/libarmature.so` and the generated `target/armature.h`. The library
+Only `scripts/build-adapter-library.sh` is necessary for a C host. This produces
+`target/adapter/libarmature.so` and the generated `target/adapter/armature.h`. The library
 build enables pointer access to copy host buffers. Compiled input receives
 no raw-memory or runtime bindings through this interface. The input
 pointer must cover the supplied positive byte count for the duration of
@@ -2565,7 +2568,8 @@ int emit(void *section, int64_t size, FILE *file) {
 }
 ```
 
-Link with `cc host.c -Itarget -Ltarget -larmature -Wl,-rpath,"$PWD/target"`.
+Link with `cc host.c -Itarget/adapter -Ltarget/adapter -larmature -Wl,-rpath,"$PWD/target/adapter"`.
+A host that only sends typed words should use the [typed library](handoff.md#build-a-host) instead.
 The last argument to `armature_compile_v1` is a bitmask. Bit 0 enables
 the optional graph optimizations. Bit 1 requests unwind tables. Other
 bits are rejected. Targets and ABI classification use the same object
@@ -2609,7 +2613,7 @@ both the archive driver and the in-process host to compare emitted objects.
 
 ## Binary MIR from a compiler driver
 
-With both `adapters` and `src` on the module search path, call
+With `adapters`, `interface` and `src` on the module search path, call
 `coil::section::import_section(section, name, handler)`. It consumes
 a `Vec<byte>` containing a single-body native MIR section, the exact
 function name and a handler symbol (`""` for direct traps). It returns
@@ -2928,7 +2932,7 @@ Select the specialized constructor from an archive that uses it. Quote the
 name to preserve the dollar sign in the shell.
 
 ```bash
-coil compile --root src --root adapters --root ../coil-stdlib/src \
+coil compile --root src --root interface --root adapters --root ../coil-stdlib/src \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o target/driver.ccoil
 scripts/archive-object.sh target/driver.ccoil 'Vec::with_capacity$ptr' \
     x86_64 target/reserve.o --coil-unwind panic --defer queue_cleanup
@@ -3197,7 +3201,7 @@ consuming variants that build a new pointer vector. To try them with a test
 runtime on x86-64 Linux, build the archive driver first, then run
 
 ```bash
-coil compile --root src --root adapters --root ../coil-stdlib/src \
+coil compile --root src --root interface --root adapters --root ../coil-stdlib/src \
     --fold-calls off --auto-par off --allow-read adapters/native.coil \
     -o target/driver.ccoil
 node='coil::words::prepend$inst$armature::ir::Node'
@@ -5165,7 +5169,7 @@ The importer checks all fields even when the target passes only a pointer.
 For the trapping API, call `coil::section::import_trapping_group` with
 the selected MIR bytes, names, handler name (or `""`), trace, static
 slots, pair plan, borrowed declarations and target double-result
-convention, in that order. Start with `coil::sites::Trace::new(true)`
+convention, in that order. Start with `typed::sites::Trace::new(true)`
 to collect sites, an empty vector of slots and a fresh
 `coil::transfers::PairEntries::new("")`. The result contains the graphs
 and this object's trap sites.
@@ -8263,7 +8267,7 @@ cross-target tests under QEMU. The concurrency tests run on the host.
 Call `coil::section::import_located(section, names, handler)` to
 distinguish failures across functions in one section. It returns
 `Result<(Vec<Graph>, Vec<TrapSite>), string>`. Use
-`coil::sites::TrapSite` for the table entry type. The handler keeps the
+`typed::sites::TrapSite` for the table entry type. The handler keeps the
 same [two-word calling convention](#integer-traps). Its second argument
 now indexes the returned table, starting at zero. Keep the table with the
 corresponding object. IDs are local to this import. If several objects
@@ -8297,9 +8301,38 @@ one entry per guarded expression, including a single entry for all
 checks generated from one exponentiation. The default imports skip
 the location tables and continue to pass the MIR value number.
 
+## Catch a Coil panic in a native host
+
+A Coil export can return zero both on success and after catching a panic.
+Include the program’s generated C header before
+[`coil_panic.hpp`](../adapters/coil_panic.hpp) in a Linux C++17 host.
+For example, bind the address below to a JIT import or call it inside an
+`extern "C"` wrapper with the symbol your object imports.
+
+```cpp
+auto checked_read = armature::coil::checked<panic_read>;
+```
+
+1. Use `ARM_CLEANUP_HEADER` and flags 2 or 3. Prepend a plain `ARM_I64`
+   runtime pointer to the original import arguments. Pass the live runtime
+   already attached to this thread. The wrapper does no attachment.
+2. Supply a nonthrowing release hook that can release handles while a panic
+   is pending. The wrapper checks `coil_runtime_panicked` before and after
+   the export, including void calls. A pending panic prevents another call.
+3. Catch `armature::coil::runtime_panic` around the generated entry point
+   in native code, before returning to Coil. Inspect the runtime through
+   `error.runtime`. Only call `coil_runtime_clear_panic(error.runtime)` once
+   cleanup is complete and you intend to resume. Writes are not rolled back.
+   Handle nonpanic ABI errors separately. A null runtime throws
+   `std::invalid_argument`.
+
+See the [shared host](../tests/jit_panic.cpp) and [Coil exports](../testing/panic_values.coil).
+Run `scripts/check-jit-panic.sh` for JIT bindings or build the shared library
+with `scripts/build-library.sh` and run `scripts/check-aot-panic.sh` for objects.
+
 ## Integration and testing
 
-With `adapters` on the module search path, call
+With `adapters` and `interface` on the module search path, call
 `coil::mir::import_mir(dump, name)` to obtain a `Result<Graph, string>`.
 Use `coil::mir::import_with_handler(dump, name, "report")` for the
 named handler variant. Choose a different symbol from the function being
@@ -8310,7 +8343,5 @@ toolkits. This path is intended for small functions and compatibility
 testing. For compiler integration, use the versioned binary reader above.
 
 Run `scripts/check-adapter.sh` to compare the native Armature objects with
-Coil's native and WebAssembly engines. `scripts/test.sh --cross` also
-checks boundary results and panic messages against a packaged Coil
-executable and runs all three architectures against the same Python
-references.
+Coil's native and WebAssembly engines, including boundary results and
+panic messages.

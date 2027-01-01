@@ -12,10 +12,10 @@ flags=(-O2 -Wall -Wextra -Werror -fPIC -fomit-frame-pointer -fasynchronous-unwin
 for source in linux_jit linux_frames; do
     cc -std=c11 "${flags[@]}" -c "runtime/$source.c" -o "$work/$source.o"
 done
-c++ -std=c++17 "${flags[@]}" -Iadapters -c tests/jit_guard.cpp -o "$work/host.o"
+c++ -std=c++17 "${flags[@]}" -Iinterface -c tests/jit_guard.cpp -o "$work/host.o"
 ar rcs "$work/libarmature_jit.a" "$work/linux_jit.o" "$work/linux_frames.o"
 ar rcs "$work/libjit_guard_host.a" "$work/host.o"
-"$coil" package --root src --root adapters --root "$stdlib" --fold-calls off --allow-memory \
+"$coil" package --root src --root interface --root "$stdlib" --fold-calls off --allow-memory \
     --allow-dload armature_jit --allow-dload jit_guard_host \
     --link-static "armature_jit=$work/libarmature_jit.a" \
     --link-static "jit_guard_host=$work/libjit_guard_host.a" \

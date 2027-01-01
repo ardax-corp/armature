@@ -1,5 +1,6 @@
-// has_float matches Width tags directly. Each indexed enum stays retained
-// through the match, including the early return and malformed-object paths.
+// has_float matches Width tags directly: scalar floats and records are 4 to
+// 12, vectors are 19 to 24. Each indexed enum stays retained through the
+// match, including the early return and malformed-object paths.
 typedef unsigned long word;
 enum { WIDTH_COUNT = 25 };
 #if defined(__clang__)
@@ -65,7 +66,7 @@ int main(void) {
     for (word pos = 0; pos < size; ++pos) {
         for (word i = 0; i < WIDTH_COUNT; ++i) {
             widths[pos][1] = i;
-            int found = i >= 4 && i <= 12;
+            int found = (i >= 4 && i <= 12) || i >= 19;
             if (check(found, found ? pos + 1 : size, 0)) return 2;
         }
         widths[pos][1] = 0;

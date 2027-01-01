@@ -1,9 +1,9 @@
 use arith::Checked;
 use armature::graph::Block;
 use armature::ir::Node;
-use coil::guard_proofs::aligned_safe;
+use typed::guard_proofs::aligned_safe;
 use armature::ir::{Binary, Width};
-use coil::guard_proofs::safe_arithmetic;
+use typed::guard_proofs::safe_arithmetic;
 use tests::assert;
 
 // Evaluate one pair using the standard library's checked scalar operations.

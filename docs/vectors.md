@@ -803,16 +803,20 @@ fn main() {
 - `Node::Reinterpret(width, id)` preserves all 128 bits between vector
   shapes or between a vector and I128. For example, reinterpret a
   `Node::WideConst(low, high)` as a vector to provide literal bits.
-  Reinterpret a vector as I128 before using `Node::Word` to read a half.
+  `Node::Word(id, 0)` and `Node::Word(id, 1)` read the low and high 64 bits
+  of a vector. To build one from two I64 values, reinterpret
+  `Node::Words(low, high)`.
 - Internal [block arguments](blocks.md) must match exactly on every edge.
   A vector may remain live across a call. See `snapshot_map` in
   [examples/vector.coil](../examples/vector.coil) for a callback that
   chooses the next block after the first input has been loaded.
 
-For public functions and calls use pointers, [explicit I128 carriers](#calling-a-kernel-with-i128-values)
-where supported, or the [platform vector ABI](#selecting-the-platform-vector-abi)
-for standalone kernels. The verifier rejects vector widths directly in
-ordinary function and call signatures. The C input format exposes both
+On Linux a vector width can also appear directly in a
+[function or call signature](#vectors-in-ordinary-signatures). Elsewhere
+use pointers, [explicit I128 carriers](#calling-a-kernel-with-i128-values)
+where supported, a [call plan](#calling-a-c-function-pointer-with-vectors)
+or the [platform vector ABI](#selecting-the-platform-vector-abi) for
+standalone kernels. The C input format exposes both
 [vector values](handoff.md#vector-values-119) and
 [buffer kernels](handoff.md#vector-kernels-115).
 
@@ -823,6 +827,87 @@ that only permute whole 64-bit halves, operate bitwise or compute on
 I64x2 lanes can use the two words directly. More general maps can use
 private stack storage. See [vector value lowering](design.md#vector-value-lowering)
 for the costs and target integration steps.
+
+## Vectors in ordinary signatures
+
+On x86-64 System V, AArch64 Linux and RV64 Linux, use the six vector
+widths as parameters and results of a `Function`, `Graph`, named call or
+callback prototype. They can appear in any position beside integers,
+floats, I128, `Void` and [result buffers](calls.md). Pass one value ID
+per vector.
+
+This function has the C signature
+`singles4 blend(singles4 (*fn)(double, singles4, int64_t), singles4 x, int64_t n, double k)`.
+It calls `fn` and adds `x` to the result. `x` stays live across the call.
+
+```coil
+use armature::ir::{FloatOp, Function, Node, Prototype, Width};
+use armature::targets::open_target;
+use armature::vector::{Kernel, Shape, Step};
+
+fn main() {
+    let v = Width::F32x4;
+    let w = Width::I64;
+    let d = Width::F64;
+    let f = Function::new([w, v, w, d], v);
+    let sig = new Prototype([d, v, w], v);
+    let y = f.push(Node::Indirect(0, [3, 1, 2], sig));
+    let add = Kernel::new(Shape::F32x4, 2);
+    add.output = add.push(Step::Float(FloatOp::Add, 0, 1));
+    f.output = f.push(Node::Map(add, [1, y]));
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let m = open_target(arch, true)?;
+        if m.function("blend", f).is_err() {
+            raise "could not emit " + arch;
+        }
+    }
+}
+```
+
+In C, declare `typedef float singles4 __attribute__((vector_size(16)));`.
+The six lane types are distinct, so a module rejects a call whose lane
+type differs from the declaration.
+
+Armature follows the C ABI of each target.
+
+| ABI | Argument | Result |
+| --- | --- | --- |
+| x86-64 System V | The next of XMM0–7, in one sequence with F32 and F64 arguments. Then a stack slot aligned to 16 bytes. | XMM0 |
+| AArch64 Linux (AAPCS64) | The next of V0–7, in one sequence with F32 and F64 arguments. Then a stack slot aligned to 16 bytes. | V0 |
+| RV64 Linux (LP64D) | The same as `__int128`: the next two of a0–a7, even for floating lanes and without skipping a register. With one register left, the high half goes to the stack. Then a stack slot aligned to 16 bytes. | a0 and a1 |
+| Apple Arm64 | The same as AAPCS64, but stacked scalars keep their natural size. `Error::Unsupported` in an ordinary signature. | V0 |
+| Windows x64 | A pointer to a private copy aligned to 16 bytes, made by the caller. The pointer takes the integer register or stack slot of the argument's position. `Error::Unsupported` in an ordinary signature. | XMM0 |
+
+- A stacked vector can leave a gap after an eight-byte argument. Later
+  scalars do not fill it. An integer that follows a stacked vector on
+  System V and AAPCS64 still takes a free integer register.
+- Intel macOS shares the System V rules and emitter. The C checks for
+  this form run on Linux only.
+- On Apple Arm64 and Windows, use a
+  [call plan](#calling-a-c-function-pointer-with-vectors) or a
+  [platform kernel](#selecting-the-platform-vector-abi). Both accept a
+  narrower set of scalar types.
+- To add struct arguments, use the vector width as a scalar entry in a
+  [record plan](calls.md#planning-fixed-pairs-as-single-values) or in
+  `Argument::Scalar`. A struct that contains a vector returns
+  `LayoutError::WideMember`.
+- [Variadic calls](calls.md) reject vectors in the fixed part, the tail
+  and the result.
+- Exceptions can pass through these frames. To
+  [release handles](modules.md#protect-a-packed-simd-call) when a call
+  with a vector argument or result throws, use `Node::PackedDirect` or
+  `Node::PackedCall`. Cleanup actions on other calls in the same graph
+  work as usual.
+- On RV64 a call plan declares its symbol with I128 in place of each
+  vector. Do not mix a call plan and an ordinary signature for the same
+  symbol in one module.
+- Compile the C side for RV64 with `-march=rv64gc -mabi=lp64d`, as
+  described [above](#passing-vectors-by-value).
+
+Run `scripts/check-vector-abi.sh --cross` for the C round trips. They mix
+vectors with every scalar type, I128, small structs and result buffers in
+[57 signatures](../testing/vector_signature.coil), with and without unwind
+tables.
 
 ## Inline operations in functions and graphs
 

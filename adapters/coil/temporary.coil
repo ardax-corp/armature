@@ -9,7 +9,7 @@ use armature::ir::Extension;
 use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::guards::failure;
+use typed::guards::failure;
 
 // Match SSA identities, never runtime values. Permit a partial final
 // repetition, but require at least two full copies. Bound comparisons

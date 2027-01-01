@@ -55,7 +55,7 @@ test("vector shapes survive inference and permit only explicit bit reinterpretat
     }
 }
 
-test("vector arithmetic checks inputs and excludes implicit scalar and C ABI uses") {
+test("vector arithmetic checks inputs and excludes implicit scalar uses") {
     let w = Width::I64;
     let v = Width::I32x4;
     let f = Function::new([w], w);
@@ -72,13 +72,16 @@ test("vector arithmetic checks inputs and excludes implicit scalar and C ABI use
         Node::Convert(Conversion::Truncate, x),
         Node::Reinterpret(v, 0),
         Node::Reinterpret(w, x),
-        Node::Direct("bad", [x], w),
-        Node::Call(0, [], v),
         Node::Const(v, 4),
     ] {
         let bad = f;
         let _ = bad.push(invalid);
         assert!(verify(bad).is_err());
+    }
+    for call in [Node::Direct("good", [x], w), Node::Call(0, [], v)] {
+        let good = f;
+        let _ = good.push(call);
+        assert!(verify(good).is_ok());
     }
     let pure = f.push(Node::Map(k, [x, x]));
     let _ = verify(f)?;

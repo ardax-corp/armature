@@ -37,7 +37,7 @@ mod carried_cleanup;
 #[path = "switches.rs"]
 mod switches;
 
-// Wire tags from adapters/typed.h, independent of the compiler's enum layout.
+// Wire tags from interface/typed.h, independent of the compiler's enum layout.
 const FEATURE_PROPAGATE: i64 = 268435456;
 const FEATURE_TABLES: i64 = 1 << 32;
 const TABLE: i64 = 115;

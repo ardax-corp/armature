@@ -13,9 +13,9 @@ use armature::ir::Extension;
 use armature::ir::Width;
 use armature::local_range::literal;
 use armature::passes::remap_node;
-use coil::guards::guard;
-use coil::guard_proofs::aligned_safe;
-use coil::guards::reason_for;
+use typed::guards::guard;
+use typed::guard_proofs::aligned_safe;
+use typed::guards::width_reason;
 use coil::lane_bounds::bounded_term;
 use coil::lane_bounds::LANE_MAX;
 use coil::paired::typed_pair_setup;
@@ -57,12 +57,12 @@ fn sign_input(Block b, int predicate) -> int {
 // operations are total, including division, so all failure flags can be
 // combined before the single commit point.
 fn checked(Block b, int prior, Binary op, int x, int y, int value) -> int {
-    if reason_for(op, None) < 0 || aligned_safe(b, op, x, y) {
+    if width_reason(op, None, Width::I64) < 0 || aligned_safe(b, op, x, y) {
         return prior;
     }
     if y >= b.params.len() {
         if let Node::Const(Width::I64, n) = b.nodes[y - b.params.len()] {
-            if reason_for(op, Some(n)) < 0 {
+            if width_reason(op, Some(n), Width::I64) < 0 {
                 return prior;
             }
         }

@@ -95,7 +95,7 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
 
 The [limit checks](differential.md#representable-limits) cover branch reach
 and frame sizes just inside and outside each encodable range, with the
@@ -103,10 +103,10 @@ source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Add records, variadic calls and atomics to random graphs, or record why the
-  dedicated tests are enough.
-- Document assumptions before allowing floating-point reassociation, or folding
-  that would fix a rounding mode at compile time.
+- Add by-value vector signatures and structs returned through a buffer to
+  random graphs, or record why the dedicated tests are enough.
+- Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
+  Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,
   folding, legality of deletion, lowering, cache identity, source locations
   and negative tests. Add it to the matrix generator and interpreter. Document
@@ -122,12 +122,12 @@ promotions. Compare field values, alignment and preserved registers.
 Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
-**Gap.** [Vector kernels and callbacks](vectors.md) already have by-value
-paths. Extend ordinary call signature classification to cover vector values.
-First write down the per-ABI mapping, including Windows private copies and
-RV64 LP64D conventions. Reuse existing call plans where possible. Require
-C round trips, register overflow, a live vector across a call and matching
-unwind records before advertising a new signature.
+**Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
+on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
+guide lists both mappings. Extend `VectorRule` with private copies for
+Windows, enable register vectors with natural stack packing for Apple
+Arm64, and run the same C fixture natively. Unwind cleanup still needs a
+packed call node to protect a call that takes or returns a vector.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -140,13 +140,14 @@ at the 1 MiB reach of `JAL`. Add a longer jump only when a client needs one.
 
 ### 3. Make runtime boundaries explicit
 
-**Audit.** Use the [typed C profile](handoff.md) to test opaque handles,
-borrowed views, retained owners, transfers, callbacks and failure exits.
-Use a counting host to prove exactly one release for each acquired owner
-on every applicable path. Cover early return, failed call, nested owners
-and cleanup order. Check that rejected input invokes no user callback.
-Compare object and JIT results. Keep object layout, allocation and
-collector policy in the embedding runtime.
+[Every exit of an owner](modules.md#check-every-exit-of-an-owner) is covered
+on the three Linux targets for objects and JIT images, as are the
+[atomic helpers](memory.md#atomic-word-operations) under contention.
+Keep object layout, allocation and collector policy in the embedding runtime.
+
+**Audit.** Apply the same counting host to the [typed C profile](handoff.md)
+for borrowed views, retained owners and transfers. Check that rejected
+input invokes no user callback.
 
 **Gap.** The [live-word guarantee](calls.md#finding-live-values-during-a-call)
 covers live nonconstant I64 words at synchronous calls on the documented
@@ -158,19 +159,17 @@ precise root list, moving-GC update protocol or arbitrary-PC guarantee.
 annotations, base/derived pairs, safepoint PCs and register recovery first.
 Then carry them through optimization and allocation, serialize maps for
 objects and images and test with a mock relocating collector. Do not
-infer roots from integer width. Separately audit [atomic helpers](atomic-bits.md)
-for alignment, ordering, returned old values and missing target features
-with contended native tests.
+infer roots from integer width.
 
 ### 4. Complete debugger, unwind and exception coverage
 
-**Audit.** Track one source value through folding, inlining, a spill,
-a call and a join. Use `places.coil`, `inline_debug.coil`, `local_range.coil`,
-`dwarf.coil` and `codeview_locals.coil`. Validate final offsets after branch
-sizing. Inspect actual breakpoints, parameters, moving locals, unavailable
-values, inline frames and line stepping in the platform debugger. Compare
-object and live-image PCs. Check prologues, epilogues and multiple exits
-against `cfi.coil` and the platform frame writer.
+On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
+through folding, inlining, a spill, a call and a join on all three targets.
+
+**Audit.** Repeat that trace in the debuggers for macOS and Windows. Use
+`codeview_locals.coil` and the platform frame writers. Inspect actual
+breakpoints, parameters, moving locals, unavailable values, inline frames
+and line stepping. Check prologues, epilogues and multiple exits.
 
 **Gap.** [Linux cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
 already handle explicit owners. Extend protected calls to other ABIs one
@@ -183,19 +182,16 @@ walks and system exception cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
 
+The Linux loader has tests for two copies, failed loads, retried removal
+and repeated use. The JIT guide states
+[who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
+
 **Gaps.** Add macOS hardened-runtime support and native debugger registration
 for macOS and Windows. Start with a platform fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
-and Linux GDB tests as lifecycle references.
-
-**Audit.** Exercise unresolved imports, incompatible machine or page size,
-failed registration, retryable removal, live entry/data borrows and
-repeated load/close. Keep mappings alive while callbacks or frames can
-refer to them. Test saved [PC maps](jit.md#recover-inlined-calls) after
-unload. Document who synchronizes entry, execution and close before
-expanding concurrent use.
+and the Linux tests as lifecycle references.
 
 **Limits.** [Flat images](images.md#relocations-and-limits) require trusted
 artifacts, built-in relocation encodings and a padded size below 2 GiB.
@@ -211,7 +207,9 @@ shape from a measured workload. Prove dependencies and memory bounds,
 then compare scalar and packed output for zero length, partial vectors,
 unaligned data where legal, exact aliasing and both overlap directions.
 Test lane masks, NaNs, signed zeros and register pressure. Keep reduction
-order when required by scalar semantics.
+order when required by scalar semantics. The suspended Coil adapter has
+[loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
+against plain graphs, including a single range test for a whole loop.
 
 For each additional ISA feature specify a destination flag, baseline
 fallback, forced-mode error, cache identity and runtime availability check.
@@ -244,13 +242,14 @@ and [precision costs](precision.md).
 
 ### 8. Keep the public backend usable
 
-**Audit.** Maintain a minimal external client for typed functions, graphs,
-a multi-function object and a JIT image. Check examples from a clean
-checkout. Document ownership, error behavior, target limits and which
-interfaces remain experimental. Version changes to the C input profile
-and test older inputs, unknown versions and malformed records. Keep
-the embedding protocol, private cache format and debugging metadata
-independently versioned where appropriate.
+**Keep.** The [example clients](clients.md) build outside the checkout in CI
+and cover a typed function, a graph, a multi-function object and loaded
+code. Extend them with each public interface that changes. When a minor
+version of the C input profile is added, add its header to
+`tests/typed_versions.c`, which also tests newer, unknown and malformed
+input. The [Coil adapter](../adapters/README.md) is suspended and sets no
+requirements for new work. Keep the embedding protocol, private cache format and debugging
+metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. A first experiment would validate a
@@ -301,8 +300,8 @@ host and toolchain prerequisites.
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-cleanup-unwind.sh --cross` |
-| Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross` |
+| Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

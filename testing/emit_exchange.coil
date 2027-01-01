@@ -11,10 +11,19 @@ fn main() {
             (Operation::FetchOr, "fetch_or_word"),
             (Operation::FetchXor, "fetch_xor_word"),
         ]
+    } else if argv.len() == 3 && argv[2] == "all" {
+        [
+            (Operation::CompareExchange, "compare_word"),
+            (Operation::FetchAdd, "add_word"),
+            (Operation::Exchange, "exchange_word"),
+            (Operation::FetchAnd, "fetch_and_word"),
+            (Operation::FetchOr, "fetch_or_word"),
+            (Operation::FetchXor, "fetch_xor_word"),
+        ]
     } else if argv.len() == 2 {
         [(Operation::Exchange, "exchange_word")]
     } else {
-        raise "usage: emit_exchange TARGET [bits]";
+        raise "usage: emit_exchange TARGET [bits|all]";
     };
     let bytes = atomic_helpers(argv[1], ops)?;
     if write_all(stdout(), bytes).is_err() {

@@ -1,13 +1,12 @@
 # Cross-compiling for Linux RISC-V 64
 
-Use `riscv64` with the typed examples or experimental Coil adapter. Run
+Use `riscv64` with the typed examples. Run
 from the repository root with the [local toolchain](../README.md#run-locally).
 The host does not need RISC-V hardware or a cross-assembler.
 
 ```sh
 coil --fold-calls off --root src --root ../coil-stdlib/src examples/typed.coil -- riscv64 > mix.o
-scripts/coil-object.sh adapters/fixtures/integer.coil series riscv64 series.o
-readelf -h -s series.o
+readelf -h -s mix.o
 ```
 
 Link with a Linux RV64 toolchain using the lp64d ABI. Armature emits
@@ -16,13 +15,6 @@ and the M extension for multiplication. [Scalar floating-point functions](floati
 use the F and D extensions and the LP64D calling convention. Generated instructions
 are four bytes each. A linker or C compiler may produce compressed
 instructions elsewhere in a linked executable.
-
-The Rust [package adapter](mixed.md#embed-the-producer-in-a-rust-host)
-also accepts `riscv64` and `riscv64+v` for raw scalar bodies. Run
-[`scripts/check-leaf-abi.sh --cross`](mixed.md#test-the-raw-calling-convention-on-linux)
-to test the extracted code with an LP64D C caller under QEMU. The pinned
-mixed Coil compiler still lacks an RV64 backend for the rest of the
-package.
 
 ## Library example
 
@@ -200,9 +192,10 @@ uses v1–v29, reserving v0 for masks and v30–v31 for lane permutations.
 `vsll.vv`, `vsrl.vv` and `vsra.vv` with counts masked by the hardware.
 Excessive register pressure selects the scalar fallback.
 
-To pass fixed 16-byte C vectors by value, use
-[`as_i128`](vectors.md#calling-a-kernel-with-i128-values) with either
-CPU profile. LP64D passes each input as a pair of integer words and
+To pass fixed 16-byte C vectors by value, use the vector width in an
+[ordinary signature](vectors.md#vectors-in-ordinary-signatures) with
+either CPU profile. To wrap a single kernel, use
+[`as_i128`](vectors.md#calling-a-kernel-with-i128-values). LP64D passes each input as a pair of integer words and
 returns the result in a0 and a1. This keeps scalable vector registers
 out of the signature. Callers must treat vector registers, VL and VTYPE
 as volatile.

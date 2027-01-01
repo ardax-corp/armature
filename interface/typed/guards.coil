@@ -1,13 +1,17 @@
 use armature::checked::Arithmetic;
 use armature::checked::overflow_bit;
 use armature::ir::Extension;
-use coil::sites::Trace;
-use coil::guard_proofs::safe_arithmetic;
+use typed::sites::Trace;
+use typed::guard_proofs::safe_arithmetic;
+use typed::guard_ranges::limits;
+use typed::guard_ranges::needs_ranges;
+use typed::guard_ranges::value_range;
 use armature::local_range::signed_bounds;
-use coil::power_loop::power_with_cleanup;
-use coil::power_plan::power_plan;
-use coil::power_plan::small_power;
+use typed::power_loop::power_with_cleanup;
+use typed::power_plan::power_plan;
+use typed::power_plan::small_power;
 use collections::set::HashSet;
+use num::{max, min};
 
 // A private synthetic output marks an ownership snapshot. During SSA
 // localization its arguments are ordinary uses. Only the failure edge
@@ -46,10 +50,6 @@ fn literal(Block b, int id) -> Option<int> {
 
 // A negative result means no check. Zero means that the operands
 // determine the reason at runtime, otherwise this is a fixed reason code.
-fn reason_for(Binary op, Option<int> rhs) -> int {
-    return width_reason(op, rhs, Width::I64);
-}
-
 fn width_reason(Binary op, Option<int> rhs, Width w) -> int {
     if let Some(value) = rhs {
         // An I32 literal can have noncanonical upper bits in the input.
@@ -231,8 +231,59 @@ fn combine(int prior, int reason) -> int {
     return 0;
 }
 
-// CNMIR numeric host operations can wrap even alongside checked
-// arithmetic. Site IDs stay stable through phi localization and splits.
+// Later values may rely on every earlier check in the block, because a
+// failed check leaves it. Placeholders for other checks are not arithmetic.
+fn block_ranges(
+    Block b,
+    Vec<Width> widths,
+    Vec<int> sites,
+    Vec<GuardSite> guards,
+) -> Vec<(int, int)> {
+    let ranges: Vec<(int, int)> = [];
+    if guards.len() == 0 || !needs_ranges(b, sites) {
+        return ranges;
+    }
+    for i in 0..b.params.len() {
+        ranges.push(limits(widths[i]));
+    }
+    let i = 0;
+    for node in b.nodes {
+        let kind = if sites[i] >= 0 {
+            guards[sites[i]].kind
+        } else {
+            GuardKind::Arithmetic
+        };
+        let (x, y) = operands(node);
+        let known = match kind {
+            GuardKind::Arithmetic => value_range(b, ranges.len(), widths, ranges, sites[i] >= 0),
+            GuardKind::Bounds => {
+                let (lo, hi) = ranges[x];
+                let (length, limit) = ranges[y];
+                // A negative length is a large unsigned limit.
+                if length >= 0 && limit > 0 && hi >= 0 && lo < limit {
+                    (max(lo, 0), min(hi, limit - 1))
+                } else {
+                    (lo, hi)
+                }
+            },
+            GuardKind::Propagate => ranges[x],
+            GuardKind::Power => limits(widths[ranges.len()]),
+        };
+        ranges.push(known);
+        i += 1;
+    }
+    return ranges;
+}
+
+fn known_range(Block b, int id, Width w, Vec<(int, int)> ranges) -> (int, int) {
+    if ranges.len() != 0 {
+        return ranges[id];
+    }
+    return signed_bounds(b, id, w);
+}
+
+// Some input operations wrap even alongside checked arithmetic. Site
+// IDs stay stable through phi localization and splits.
 fn site_reason(
     Block b,
     Width w,
@@ -242,12 +293,13 @@ fn site_reason(
     int site,
     HashSet<int> wrapping,
     Vec<GuardSite> guards,
+    Vec<(int, int)> ranges,
 ) -> int {
     if guards.len() != 0 && site >= 0 {
         if guards[site].kind == GuardKind::Bounds {
             if w == Width::I32 || w == Width::I64 {
-                let (lo, hi) = signed_bounds(b, lhs, w);
-                let (length, _) = signed_bounds(b, rhs, w);
+                let (lo, hi) = known_range(b, lhs, w, ranges);
+                let (length, _) = known_range(b, rhs, w, ranges);
                 if lo >= 0 && hi < length {
                     return -1;
                 }
@@ -268,8 +320,8 @@ fn site_reason(
         return -1;
     }
     if w == Width::I32 || w == Width::I64 {
-        let (lo, hi) = signed_bounds(b, lhs, w);
-        let (low, high) = signed_bounds(b, rhs, w);
+        let (lo, hi) = known_range(b, lhs, w, ranges);
+        let (low, high) = known_range(b, rhs, w, ranges);
         if safe_arithmetic(op, w, lo, hi, low, high) {
             return -1;
         }
@@ -290,6 +342,7 @@ fn block_reason(
     Vec<int> sites,
     HashSet<int> wrapping,
     Vec<GuardSite> guards,
+    Vec<(int, int)> ranges,
 ) -> int {
     let i = 0;
     let prior = -1;
@@ -306,7 +359,7 @@ fn block_reason(
             }
             prior = combine(
                 prior,
-                site_reason(b, widths[rhs], op, lhs, rhs, sites[i], wrapping, guards),
+                site_reason(b, widths[rhs], op, lhs, rhs, sites[i], wrapping, guards, ranges),
             );
             if prior == 0 {
                 break;
@@ -351,10 +404,6 @@ class GuardSite {
     pub log: Option<TrapLog>,
     pub kind: GuardKind,
     pub status: bool,
-}
-
-fn explicit_checks(Graph g, Vec<Vec<Width>> widths, Vec<GuardSite> guards) -> Graph {
-    return guarded_checks(g, widths, guards, [], "");
 }
 
 fn guarded_checks(
@@ -408,14 +457,18 @@ fn split_checks(
 ) -> Graph {
     let out: Vec<Block> = Vec::with_capacity(g.blocks.len());
     let reasons: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let intervals: Vec<Vec<(int, int)>> = Vec::with_capacity(g.blocks.len());
     let common = -1;
     for block in g.blocks {
         let row = sites[out.len()];
+        let ranges: Vec<(int, int)> = [];
         let reason = if row.len() == 0 {
             -1
         } else {
-            block_reason(block, widths[out.len()], row, wrapping, guards)
+            ranges = block_ranges(block, widths[out.len()], row, guards);
+            block_reason(block, widths[out.len()], row, wrapping, guards, ranges)
         };
+        intervals.push(ranges);
         reasons.push(reason);
         common = combine(common, reason);
         out.push(block);
@@ -434,6 +487,7 @@ fn split_checks(
             continue;
         }
         let last = uses(src);
+        let ranges = intervals[index];
         let ids: Vec<int> = Vec::with_capacity(last.len());
         let active: Vec<int> = Vec::new();
         while ids.len() < src.params.len() {
@@ -477,7 +531,7 @@ fn split_checks(
             }
             if let Node::Apply(op, a, c) = node {
                 let w = widths[index][c];
-                let kind = site_reason(src, w, op, a, c, location, wrapping, guards);
+                let kind = site_reason(src, w, op, a, c, location, wrapping, guards, ranges);
                 if kind < 0 {
                     continue;
                 }

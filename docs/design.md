@@ -491,7 +491,7 @@ require a reverse scan to find values needed after the choice. Both
 edges pass the selected callback first, followed by the live values.
 This keeps handle validation separate from scalar bit selection.
 
-The typed and format 35 paths share the [power loop](../adapters/coil/power_loop.coil).
+The typed and format 35 paths share the [power loop](../interface/typed/power_loop.coil).
 Format 35 inserts the loop before assigning block-local IDs, so the usual
 guard pass checks its products. The typed path already has local IDs.
 It carries later uses alongside the factor, remaining exponent and
@@ -597,7 +597,7 @@ is unchanged. These measurements describe code size only.
 
 ### Opaque handle verification
 
-The optional [verifier](../adapters/coil/handles.coil) runs on logical
+The optional [verifier](../interface/typed/handles.coil) runs on logical
 IDs before pair expansion and optimization. It tracks one role per local
 value in the current block, and retains only parameter and edge roles
 for join checks. The cost is linear in values, operand uses and edge
@@ -840,7 +840,7 @@ same fixture can be linked against guest libgcc. With a matching
 target GCC sysroot, run the following after building the library.
 
 ```sh
-cc -std=c11 -O2 -Itarget -Iadapters tests/typed_host.c -Ltarget -larmature \
+cc -std=c11 -O2 -Itarget -Iinterface tests/typed_host.c -Ltarget -larmature \
     -Wl,-rpath,'$ORIGIN' -o target/typed-host
 for arch in aarch64 riscv64; do
     target/typed-host "$arch" 3 cleanup >"target/$arch-cleanup.o"
@@ -1255,6 +1255,19 @@ block parameters, span the entire signed width. Evidence comes from literal
 masks, right shifts, bit counts, comparisons, narrow loads and conversions.
 The query leaves arithmetic placeholders opaque until lowering assigns
 their final meaning.
+
+A checked operation that reads another arithmetic result, selection or
+conversion needs more than its producer. For such blocks
+`typed::guard_ranges` makes one forward pass and keeps an interval per
+value. A result whose overflow check must pass is clipped to its width.
+An unchecked result counts only when it cannot wrap. An index that passed
+its bounds check lies below the largest length. Values that enter the
+block are unknown, so nothing is carried around a loop.
+
+For `((x & 255) * 77 + (y & 255) * 150 + (z & 255) * 29) >> 8` with a
+check on every operation, both additions now need no check either. Raw
+code went from 96 to 64 bytes on x86-64 and AArch64 and from 112 to 64 on
+RV64. Compiling it took about half as long, because fewer blocks follow.
 
 Before creating a failure edge, the adapter tests the worst possible
 operands. For a product it checks the corners of the input rectangle
@@ -2328,7 +2341,7 @@ A follow-up with 3,000 compilations per sample measured `series` at
 ## Redundant copies and reloads
 
 For [#21](https://github.com/ardax-corp/armature/issues/21), run
-`scripts/check-adapter.sh` and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
+`scripts/check-adapter.sh` (now [suspended](../adapters/README.md)) and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
 from the same checkout, then `python3 -B benchmarks/copies.py`. The audit
 checks its counters against small instruction sequences before scanning
 19 benchmarks in both orders and 12 Coil adapter functions per target.
@@ -2558,8 +2571,37 @@ The [map lowering](../src/armature/vector_values.coil) uses three paths.
   A kernel that returns an input directly needs no private slots.
 
 This is a portable starting point. Keeping vectors directly in native
-registers across separate maps and classifying arbitrary mixed vector
-signatures remain open optimization and ABI work.
+registers across separate maps remains open optimization work.
+
+### Vector widths in a physical signature
+
+`Convention.vectors` tells legalization how a vector
+[argument or result](vectors.md#vectors-in-ordinary-signatures) crosses a
+call. A new convention can start with `VectorRule::Unsupported`, which
+returns an error for any such signature.
+
+- `VectorRule::Words` expands a vector into the same two I64 values as
+  I128. The normal argument planner pads and splits them. No vector width
+  remains after legalization.
+- `VectorRule::Registers` keeps the vector width in the entry parameters,
+  the call prototype and the result, so `Convention.classify` assigns one
+  FP register or one 16-byte stack slot. Inside the body a vector is
+  still two I64 values. Two `Node::Word` nodes split each incoming
+  vector or call result, and `Node::Reinterpret` of a `Node::Words` pair
+  rebuilds one in front of a call, a return or an edge to the entry block.
+
+A whole vector therefore only lives next to a call boundary. It uses the
+home of an `I64Pair`: the low word in an integer register and the high
+word in a floating register, each with its own spill slot. The prologue
+can leave the high word in the argument register. The low word has no
+fixed integer register, so the allocator picks a free one that no live
+argument occupies. A register target must also provide the `vector_high`
+hook described below.
+
+An outgoing call stores stack arguments first. If a vector goes to a
+register, the emitter then moves all FP arguments, inserts the low words
+while the integer sources are intact and shuffles the integer arguments
+last. Calls without vectors keep the original order.
 
 ### Vector calls with a shared SIMD register bank
 

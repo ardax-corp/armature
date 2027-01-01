@@ -12,7 +12,7 @@ if [[ ${1:-} == --instructions ]]; then
     exec python3 benchmarks/stages.py "$@"
 fi
 build=(--release --fold-calls off --allow-read --allow-write
-    --root src --root adapters --root testing --root "$stdlib" benchmarks/graphs.coil)
+    --root src --root testing --root "$stdlib" benchmarks/graphs.coil)
 if [[ " $* " == *" --allocations "* ]]; then
     if [[ $(uname -s) != Linux ]]; then
         echo "--allocations requires Linux and a linker supporting --wrap" >&2
@@ -26,6 +26,5 @@ if [[ " $* " == *" --allocations "* ]]; then
 else
     "${COIL:-coil}" package "${build[@]}" -o target/bench-graphs
 fi
-"${COIL:-coil}" dissect --fold-calls off --root "$stdlib" --fn series adapters/fixtures/integer.coil > target/bench-series.mir
 "${COIL:-coil}" targets | sed -n "1p"
 python3 benchmarks/report.py "$@"

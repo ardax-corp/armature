@@ -17,7 +17,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Function;
 use armature::ir::Width;
-use armature::ir::two_fields;
+use armature::ir::split_words;
 use armature::ir::Error;
 use armature::ir::floating;
 use armature::ir::has_float;
@@ -278,16 +278,21 @@ fn legalize_ranges(
     return Ok((g, types, changed));
 }
 
-// A legalized I128 return joins its two integer halves after the
-// last kernel. Only that final instruction can claim an FP register.
+// A legalized I128 or vector return joins its two integer halves after
+// the last kernel. Only those final instructions can claim FP registers.
 // Keep incoming pairs and all intermediate pairs on the shared path.
 // Returns (requires scalar allocation, shares registers with kernels).
 fn bank_usage(Vec<Node> nodes, Vec<Width> widths) -> (bool, bool) {
     for i in 0..widths.len() {
         let w = widths[i];
-        if floating(w) {
-            if w == Width::I64Pair && i + 1 == widths.len() && nodes.len() > 0 {
-                if let Node::Words(_, _) = nodes[nodes.len() - 1] {
+        if floating(w) || is_vector(w) {
+            let last = widths.len() - 1;
+            if is_vector(widths[last]) {
+                last -= 1;
+            }
+            let first = widths.len() - nodes.len();
+            if w == Width::I64Pair && i == last && i >= first {
+                if let Node::Words(_, _) = nodes[i - first] {
                     return (true, false);
                 }
             }
@@ -1089,14 +1094,14 @@ fn emit_with_layout(
         let row: Vec<int> = Vec::with_capacity(widths.len());
         for w in widths {
             let id = row.len();
-            if floating(w) {
+            if floating(w) || is_vector(w) {
                 let r = plan.regs[id];
                 let loc = if r >= 0 && r < FIRST_SLOT {
                     base + r
                 } else {
                     r
                 };
-                if two_fields(w) && loc >= 0 {
+                if split_words(w) && loc >= 0 {
                     let limit = base + 32;
                     loc = limit + plan.gp[id] * limit + loc;
                 }

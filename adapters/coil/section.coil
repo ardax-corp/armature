@@ -1,11 +1,7 @@
 use coil::regions::Regions;
 use armature::machine::BUILTIN_FRAME_LIMIT;
-use coil::children::ChildBranch;
-use coil::children::child_prefix;
-use coil::children::child_guards;
-use coil::children::empty_enum_guards;
-use coil::children::verify_children;
-use coil::sites::CallOrigins;
+use coil::children::{ChildBranch, child_prefix, child_guards, empty_enum_guards, verify_children};
+use typed::sites::CallOrigins;
 use coil::transfers::PairEntries;
 use coil::transfers::transfer_entries;
 use coil::words::DoubleResults;
@@ -64,9 +60,7 @@ use coil::ownership::PAIR_RAW;
 use coil::ownership::PAIR_KEPT;
 use coil::ownership::resolve_pairs;
 use coil::ownership::raw_payloads;
-use coil::guards::failure;
-use coil::guards::OWNER_SNAPSHOT;
-use coil::guards::reason_for;
+use typed::guards::{failure, OWNER_SNAPSHOT, width_reason};
 use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
@@ -75,7 +69,7 @@ use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
 use armature::records::Sink;
 use text::{Searchable, Text};
-use coil::sites::{Trace, TrapSite};
+use typed::sites::{Trace, TrapSite};
 use collections::set::HashSet;
 
 // Coil compiler/src/mir/archive.rs, format 35. The driver supplies
@@ -2024,7 +2018,7 @@ impl Reader {
                         raise "unsupported MIR operator " + op.show();
                     },
                 };
-                if cleanup && reason_for(kind, None) >= 0 {
+                if cleanup && width_reason(kind, None, Width::I64) >= 0 {
                     self.snapshot(block);
                 }
                 block.nodes.push(Node::Apply(kind, a, b));

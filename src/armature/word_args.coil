@@ -18,6 +18,7 @@ use armature::records::unpack_mixed;
 use armature::registers::MAX_ARGUMENTS;
 
 enum Argument {
+    // A 128-bit vector counts as one scalar slot of its own width.
     Scalar(Width),
     TwoWords,
     F64Pair,
@@ -129,7 +130,7 @@ impl WordPlan {
             let required = 0;
             match arg {
                 Argument::Scalar(w) => {
-                    if record_width(w) || w == Width::I128 || is_vector(w) || signature_only(w) {
+                    if record_width(w) || w == Width::I128 || signature_only(w) {
                         raise PlanError::InvalidScalar(index);
                     }
                     width = w;
@@ -281,7 +282,15 @@ impl WordPlan {
                     width
                 };
                 let position = widths.len();
-                if floating(slot) {
+                if is_vector(slot) && policy == LastRegister::Split {
+                    // LP64D passes a vector as two integer words. The
+                    // second word can be the first one on the stack.
+                    remaining = if remaining > 2 {
+                        remaining - 2
+                    } else {
+                        0
+                    };
+                } else if floating(slot) || is_vector(slot) {
                     // An F64Pair forced to the stack leaves the last
                     // System V register available for a later argument.
                     if fp > 0 && !stack {

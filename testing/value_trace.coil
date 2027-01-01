@@ -1,0 +1,214 @@
+// One source variable through a folded constant, an inlined call, a
+// spill, two retained calls, both arms of a branch and the join. Shared
+// by the object in emit_value_trace.coil and the image in
+// value_trace_jit.coil. Every stop sits on its own line of this listing,
+// and scripts/check-value-trace.sh reads the values back in GDB.
+//
+//  1  long follow(long x, long y) {
+//  2      long total = 40 + 2;
+//  3      total = mix(total, x);
+//  4      long before = total, a = y ^ 1, b = y ^ 2, ...;  // 33 values
+//  5      total ^= y;                                      // no register left
+//  6      total += probe(total, y); long rest = before + a + b + ...;
+//  7      if (total < 0)
+//  8          total = -total;
+//  9          // jump to line 12
+// 10      else total *= 3;
+// 11          // jump to line 12
+// 12      long last = probe(total, rest);
+// 13      return last + total + rest;
+//     }
+//     long mix(long part, long x) {
+// 21      part *= x;
+// 22      return part + x;
+//     }
+use armature::builtins::Native;
+use armature::dwarf::Scalar;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::FramedOutput;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::call_statements;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::inline_debug::optimize;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::pipeline::tracked_graphs;
+
+// More simultaneous values than any target has integer registers.
+const TEMPORARIES: int = 32;
+
+fn at(int line) -> Source {
+    return new Source("value_trace.c", line, 1);
+}
+
+// Append a node together with its source line.
+fn put(Block b, Vec<Source> lines, int line, Node node) -> int {
+    lines.push(at(line));
+    return b.push(node);
+}
+
+fn find(Graph g, int block, fn(Node) -> bool wanted) -> Result<int, string> {
+    let b = g.blocks[block];
+    for i in 0..b.nodes.len() {
+        if wanted(b.nodes[i]) {
+            return Ok(b.params.len() + i);
+        }
+    }
+    raise "optimization removed a traced operation";
+}
+
+fn calls(Node node, string name) -> bool {
+    return match node {
+        Node::Direct(target, _, _) => target == name,
+        default => false,
+    };
+}
+
+fn applies(Node node, Binary op) -> bool {
+    return match node {
+        Node::Apply(kind, _, _) => kind == op,
+        default => false,
+    };
+}
+
+fn total(int id) -> Vec<Watch> {
+    return [new Watch(id, "total", Scalar::I64)];
+}
+
+fn marker(int block, int before, Vec<Watch> values) -> Statement {
+    return new Statement(block, before, before, values);
+}
+
+fn mix() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let lines: Vec<Source> = Vec::new();
+    let part = put(b, lines, 21, Node::Apply(Binary::Mul, 0, 1));
+    let sum = put(b, lines, 22, Node::Apply(Binary::Add, part, 1));
+    b.exit = Exit::Return(sum);
+    lines.push(at(22));
+    return call_statements(
+        new Graph([b], w),
+        lines,
+        [
+            marker(0, part, [new Watch(0, "part", Scalar::I64)]),
+            marker(0, sum, [new Watch(part, "part", Scalar::I64)]),
+        ],
+    );
+}
+
+fn source() -> Result<Mapped, string> {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let lines: Vec<Source> = Vec::new();
+    let forty = put(entry, lines, 2, Node::Const(w, 40));
+    let two = put(entry, lines, 2, Node::Const(w, 2));
+    let start = put(entry, lines, 2, Node::Apply(Binary::Add, forty, two));
+    let mixed = put(entry, lines, 3, Node::Direct("mix", [start, 0], w));
+    let temps: Vec<int> = Vec::new();
+    for i in 1..(TEMPORARIES + 1) {
+        let n = put(entry, lines, 4, Node::Const(w, i));
+        temps.push(put(entry, lines, 4, Node::Apply(Binary::Xor, 1, n)));
+    }
+    let masked = put(entry, lines, 5, Node::Apply(Binary::Xor, mixed, 1));
+    let reply = put(entry, lines, 6, Node::Direct("probe", [masked, 1], w));
+    let rest = mixed;
+    for temp in temps {
+        rest = put(entry, lines, 6, Node::Apply(Binary::Add, rest, temp));
+    }
+    let grown = put(entry, lines, 6, Node::Apply(Binary::Add, masked, reply));
+    let zero = put(entry, lines, 7, Node::Const(w, 0));
+    let negative = put(entry, lines, 7, Node::Apply(Binary::LtS, grown, zero));
+    entry.exit = Exit::Branch(negative, new Edge(1, [grown, rest]), new Edge(2, [grown, rest]));
+    lines.push(at(7));
+
+    let flip = Block::new([w, w]);
+    let nothing = put(flip, lines, 8, Node::Const(w, 0));
+    let flipped = put(flip, lines, 8, Node::Apply(Binary::Sub, nothing, 0));
+    flip.exit = Exit::Jump(new Edge(3, [flipped, 1]));
+    lines.push(at(9));
+    let scale = Block::new([w, w]);
+    let three = put(scale, lines, 10, Node::Const(w, 3));
+    let scaled = put(scale, lines, 10, Node::Apply(Binary::Mul, 0, three));
+    scale.exit = Exit::Jump(new Edge(3, [scaled, 1]));
+    lines.push(at(11));
+
+    let join = Block::new([w, w]);
+    let last = put(join, lines, 12, Node::Direct("probe", [0, 1], w));
+    let sum = put(join, lines, 13, Node::Apply(Binary::Add, last, 0));
+    sum = put(join, lines, 13, Node::Apply(Binary::Add, sum, 1));
+    join.exit = Exit::Return(sum);
+    lines.push(at(13));
+    return mapped(new Graph([entry, flip, scale, join], w), lines);
+}
+
+/// The value IDs belong to the optimized graph, so find the operations
+/// that survived before placing any stop.
+fn compile(Native cpu) -> Result<FramedOutput, string> {
+    let body = optimize(source()?, tracked_graphs(false))?;
+    let g = body.graph;
+    if g.blocks.len() != 4 {
+        raise "optimization changed the traced branches";
+    }
+    let mixed = find(g, 0, fn (Node node) => calls(node, "mix"))?;
+    let start = match g.blocks[0].nodes[mixed - 2] {
+        Node::Direct(_, args, _) => args[0],
+        default => -1,
+    };
+    match g.blocks[0].nodes[start - 2] {
+        Node::Const(_, value) => {
+            if value != 42 {
+                raise "the initial value was folded incorrectly";
+            }
+        },
+        default => {
+            raise "the initial value was not folded";
+        },
+    }
+    let reply = find(g, 0, fn (Node node) => calls(node, "probe"))?;
+    // The value watched across the call has no later definition.
+    let masked = match g.blocks[0].nodes[reply - 2] {
+        Node::Direct(_, args, _) => args[0],
+        default => -1,
+    };
+    let negative = find(g, 0, fn (Node node) => applies(node, Binary::LtS))?;
+    let grown = match g.blocks[0].nodes[negative - 2] {
+        Node::Apply(_, value, _) => value,
+        default => -1,
+    };
+    let flipped = find(g, 1, fn (Node node) => applies(node, Binary::Sub))?;
+    let scaled = find(g, 2, fn (Node node) => applies(node, Binary::Mul))?;
+    let last = find(g, 3, fn (Node node) => calls(node, "probe"))?;
+    let lines: Vec<Source> = Vec::new();
+    for row in body.positions {
+        for line in row {
+            lines.push(line);
+        }
+    }
+    let rest = new Watch(1, "rest", Scalar::I64);
+    let traced = call_statements(
+        g,
+        lines,
+        [
+            marker(0, mixed, total(start)),
+            marker(0, mixed + 1, total(mixed)),
+            new Statement(0, reply, reply + 1, total(masked)),
+            marker(0, negative, total(grown)),
+            marker(1, flipped, total(0)),
+            marker(1, flipped + 1, total(flipped)),
+            marker(2, scaled, total(0)),
+            marker(2, scaled + 1, total(scaled)),
+            new Statement(3, last, last + 1, [new Watch(0, "total", Scalar::I64), rest]),
+        ],
+    )?;
+    return compile_unwind(cpu, expand(traced, "mix", mix()?)?);
+}
