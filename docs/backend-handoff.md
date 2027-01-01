@@ -295,6 +295,12 @@ dependencies, cross compilers, QEMU, debugger and platform-specific jobs.
 The [differential guide](differential.md) lists Python dependencies and
 seed replay instructions.
 
+The CI job `linux ok` passes when every Linux job of that workflow has
+passed. Check it before a merge. It includes the Windows fixtures under
+Wine, but not the native Windows and macOS jobs, which can wait for a
+runner. The [SPIR-V workflow](../.github/workflows/spirv.yml) reports
+separately.
+
 ```sh
 export PATH="$PWD/.tools:$PATH"
 scripts/check-docs.sh
@@ -313,7 +319,7 @@ host and toolchain prerequisites.
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
+| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

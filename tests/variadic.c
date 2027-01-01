@@ -45,7 +45,7 @@ static int check(const Record *r, size_t limit) {
         Format *fn = i == 0 ? format_direct : format_indirect;
         int result = fn(actual, limit, fmt, r, i == 1 ? snprintf : forward);
         if (result != n || forwards != (i == 2) || memcmp(expected, actual, sizeof actual)) {
-            fprintf(stderr, "variadic case %d at size %zu returned %d, expected %d\n", i, limit, result, n);
+            fprintf(stderr, "variadic case %d at size %llu returned %d, expected %d\n", i, (unsigned long long)limit, result, n);
             return 2 + i;
         }
     }
