@@ -1317,6 +1317,37 @@ both paths on Linux with Clang, LLD and QEMU user mode. Omit `--cross`
 for host execution and cross-emission only. Set `COIL` to the matching
 compiler binary if it is outside your path.
 
+### Embed read-only scalar constants directly
+
+Use `--typed --freeze-statics` with a trusted `.ccoil` archive when a
+function reads constants evaluated by Coil at compile time. For example,
+Coil's `math::atan` reads floating-point constants from the saved snapshot.
+After [building the host](#build-and-try-the-rust-host), try this on x86-64 Linux.
+
+```sh
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/frozen.coil -o target/frozen.ccoil
+target/archive-build/debug/armature-inprocess target/frozen.ccoil \
+    frozen_bias,frozen_scale,frozen_enabled,frozen_atan x86_64 \
+    --typed --freeze-statics --optimize --debug-lines --unwind-tables >target/frozen.o
+cc -O2 tests/frozen.c target/frozen.o -o target/check-frozen
+target/check-frozen
+```
+
+The host replaces each eligible read with an integer, float or boolean
+constant before typed lowering. This preserves floating-point bits and
+source positions. The object needs no static storage or startup code for
+those reads. By default the typed path rejects static reads. The flag
+requires an archive because `--source` has no compile-time snapshot.
+
+Each slot must have one consistent scalar type and exactly one raw value
+in the snapshot restores. The host rejects writes in the selected group
+and checks the entire archive for writes to any slot it would freeze.
+When the group reads statics, runtime initializers and startup calls also
+prevent freezing because they could change the values. For shared writable
+storage use [`--snapshot-statics`](#embed-scalar-statics-from-a-snapshot)
+or use the archive driver's `--startup` for dynamic initialization.
+
 ### Dispatch borrowed function parameters directly
 
 Use `--typed --callback FUNCTION INDEX SYMBOL RESULT,i64[,PARAM...]`

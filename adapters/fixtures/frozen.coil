@@ -1,0 +1,35 @@
+use io::sync::println;
+use math::atan;
+
+static let bias: int = -4294967313.0 as int;
+
+static let scale: float = -19.875;
+
+static let enabled: bool = -19.875 < 0.0;
+
+#[inline(never)]
+fn frozen_bias() -> int {
+    return bias;
+}
+
+#[inline(never)]
+fn frozen_scale() -> float {
+    return scale;
+}
+
+#[inline(never)]
+fn frozen_enabled() -> bool {
+    return enabled;
+}
+
+#[inline(never)]
+fn frozen_atan(float x) -> float {
+    return atan(x);
+}
+
+fn main() {
+    println(frozen_bias().show())?;
+    println(frozen_scale().show())?;
+    println(frozen_enabled().show())?;
+    println(frozen_atan(1.0).show())?;
+}

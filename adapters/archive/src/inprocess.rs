@@ -2,6 +2,7 @@
 mod bridge;
 mod cleanup;
 mod frontend;
+mod frozen;
 mod externs;
 mod locations;
 mod raw;
@@ -29,7 +30,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches] [--borrow-joins]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--freeze-statics] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches] [--borrow-joins]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -37,6 +38,7 @@ fn run() -> Result<(), String> {
     let mut tables = false;
     let mut lines = false;
     let mut typed = false;
+    let mut freeze = false;
     let mut jobs = 0u8;
     let mut imports = typed::Imports::default();
     let mut libc = false;
@@ -49,6 +51,7 @@ fn run() -> Result<(), String> {
             "--unwind-tables" => tables = true,
             "--cleanup-on-unwind" => imports.cleanup_on_unwind = true,
             "--typed" => typed = true,
+            "--freeze-statics" => freeze = true,
             "--jobs" => {
                 if jobs != 0 {
                     return Err("expected --jobs once".into());
@@ -122,11 +125,18 @@ fn run() -> Result<(), String> {
     if !typed && (!imports.bindings.is_empty() || libc || imports.memory || imports.managed()) {
         return Err("foreign and handle options require --typed in the in-process host".into());
     }
+    if freeze && source {
+        return Err("--freeze-statics requires a compiled .ccoil archive".into());
+    }
+    if freeze && !typed {
+        return Err("--freeze-statics requires --typed".into());
+    }
     if imports.libm && !typed {
         return Err("--libm requires --typed in the in-process host".into());
     }
     let (bodies, ids, debug) = if source {
-        frontend::compile(path, target, roots, lines, typed, libc, &imports)?
+        let (bodies, ids, debug) = frontend::compile(path, target, roots, lines, typed, libc, &imports)?;
+        (selection::select(bodies, names, Some(&HashSet::new()))?, ids, debug)
     } else {
         let program = coil_cli::try_load_archive(path)
             .map_err(|e| format!("cannot read Coil archive {path:?}: {e:?}"))?;
@@ -134,6 +144,11 @@ fn run() -> Result<(), String> {
             return Err("handle hooks require reference-counted Coil MIR".into());
         }
         let (bodies, ids) = archive::decode_executable(&program.native_mir, program.memory)?;
+        let bodies = if freeze {
+            frozen::select(bodies, names, &program)?
+        } else {
+            selection::select(bodies, names, Some(&HashSet::new()))?
+        };
         let debug = if lines {
             program.debug
         } else {
@@ -144,7 +159,6 @@ fn run() -> Result<(), String> {
         };
         (bodies, ids, debug)
     };
-    let bodies = selection::select(bodies, names, Some(&HashSet::new()))?;
     let mut backend = bridge::Backend::new()?;
     let object = if typed {
         backend.compile_typed(&bodies, lines.then_some(&debug), target, handler, optimize, tables, jobs, &imports)
