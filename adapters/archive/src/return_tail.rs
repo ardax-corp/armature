@@ -1,4 +1,4 @@
-//! Split a scalar suffix at a return without changing its enclosing frame.
+//! Split scalar work at the end of a block without changing its enclosing frame.
 //! The host owns the prefix, its effects, and the original return protocol.
 use compiler::native_mir::{BlockId, MirFunc, MirInst, MirTy, NativeBody, Terminator, ValueId};
 
@@ -14,6 +14,14 @@ pub struct ReturnTail {
     /// Dense implementation ID to original caller ID, including parameters.
     /// Translate every checked site through this table before reporting it.
     pub original: Vec<ValueId>,
+}
+
+/// One scalar result is written back before the original terminator runs.
+/// All other values defined by the replaced instructions stay private.
+#[derive(Debug)]
+pub struct BlockTail {
+    pub output: ValueId,
+    pub tail: ReturnTail,
 }
 
 fn scalar(t: MirTy) -> bool {
@@ -56,6 +64,22 @@ fn external_uses(f: &MirFunc) -> Vec<bool> {
 /// The host must preserve entry/loop polls, stack checks and normal exit
 /// handling, and skip blocks requiring tail transfer or instrumentation.
 pub fn return_tails(body: &NativeBody, min_ops: usize) -> Result<Vec<ReturnTail>, String> {
+    extract(body, min_ops, false, |_, tail| tail)
+}
+
+/// As [return_tails], with an output ID. With `include_edges`, also
+/// extract a branch condition or one scalar value
+/// flowing out through a jump. Write the result to [BlockTail::output]
+/// before executing the *original* edge moves, polls and terminator.
+/// Never call the kernel on a path that skips its instructions.
+pub fn block_tails(body: &NativeBody, min_ops: usize, include_edges: bool) -> Result<Vec<BlockTail>, String> {
+    extract(body, min_ops, include_edges, |output, tail| BlockTail { output, tail })
+}
+
+fn extract<T>(
+    body: &NativeBody, min_ops: usize, edges: bool,
+    wrap: impl Fn(ValueId, ReturnTail) -> T,
+) -> Result<Vec<T>, String> {
     let f = &body.mir;
     if f.debug_keep || f.keep_lines || f.opaque_words || f.emit_refusal.is_some()
         || f.cleanup.is_some() || !f.homes.is_empty() || f.home_base.is_some()
@@ -64,12 +88,14 @@ pub fn return_tails(body: &NativeBody, min_ops: usize) -> Result<Vec<ReturnTail>
         return Err("return tails require ordinary frames without instrumentation or cleanup".into());
     }
     let mut tails = Vec::new();
-    if !f.ret_ty.is_some_and(scalar) || f.ret_hi_ty.is_some() || !f.ret_more_tys.is_empty() {
-        return Ok(tails);
-    }
-    // Avoid verifier and scratch space costs for small return blocks.
-    if !f.blocks.iter().any(|b| matches!(b.term, Some(Terminator::Return { .. }))
-        && b.insts.len() >= min_ops.max(1)) {
+    let single = f.ret_ty.is_some_and(scalar) && f.ret_hi_ty.is_none() && f.ret_more_tys.is_empty();
+    let candidate = |term: &Option<Terminator>| match term {
+        Some(Terminator::Return { .. }) => single,
+        Some(Terminator::Br { .. } | Terminator::Jump { .. }) => edges,
+        _ => false,
+    };
+    // Avoid verifier and scratch space costs for small blocks.
+    if !f.blocks.iter().any(|b| candidate(&b.term) && b.insts.len() >= min_ops.max(1)) {
         return Ok(tails);
     }
     f.verify()?;
@@ -78,13 +104,31 @@ pub fn return_tails(body: &NativeBody, min_ops: usize) -> Result<Vec<ReturnTail>
     // Reuse a single index for all return blocks. Clear only touched slots.
     let mut dense = vec![None; f.types.len()];
     for b in &f.blocks {
-        let Some(Terminator::Return { lo: Some(lo), hi: None, more }) = &b.term else { continue };
-        if !more.is_empty() || Some(f.ty(*lo)) != f.ret_ty { continue; }
-        let start = b.insts.iter().rposition(|op| !supported(f, op)).map_or(0, |i| i + 1);
+        if !candidate(&b.term) || b.insts.len() < min_ops.max(1) { continue; }
+        let mut start = b.insts.iter().rposition(|op| !supported(f, op)).map_or(0, |i| i + 1);
+        let lo = match &b.term {
+            Some(Terminator::Return { lo: Some(lo), hi: None, more })
+                if more.is_empty() && Some(f.ty(*lo)) == f.ret_ty => *lo,
+            Some(Terminator::Br { cond, .. }) if f.ty(*cond) == MirTy::Bool => *cond,
+            Some(Terminator::Jump { .. }) => {
+                // A backedge can carry several phi inputs. Keep every
+                // earlier escaping definition in the host, including
+                // induction variables computed before the accumulator.
+                let Some(last) = b.insts[start..].iter().rev()
+                    .find(|op| external[op.dest().index()]) else { continue };
+                last.dest()
+            }
+            _ => continue,
+        };
+        if let Some(i) = b.insts[start..].iter().rposition(|op|
+            external[op.dest().index()] && op.dest() != lo)
+        {
+            start += i + 1;
+        }
         let run = &b.insts[start..];
         if run.is_empty() || run.len() < min_ops
             || run.iter().filter(|op| !matches!(op, MirInst::Const { .. })).count() < min_ops
-            || run.iter().any(|op| external[op.dest().index()])
+            || (matches!(b.term, Some(Terminator::Br { .. })) && !run.iter().any(|op| op.dest() == lo))
         {
             continue;
         }
@@ -93,7 +137,7 @@ pub fn return_tails(body: &NativeBody, min_ops: usize) -> Result<Vec<ReturnTail>
         // operands have been checked for dominance in the original body.
         for op in run { dense[op.dest().index()] = Some(ValueId(0)); }
         let mut inputs = Vec::new();
-        for v in run.iter().flat_map(MirInst::operands).chain([*lo]) {
+        for v in run.iter().flat_map(MirInst::operands).chain([lo]) {
             if dense[v.index()].is_none() {
                 dense[v.index()] = Some(ValueId(0));
                 inputs.push(v);
@@ -113,16 +157,16 @@ pub fn return_tails(body: &NativeBody, min_ops: usize) -> Result<Vec<ReturnTail>
         let mut g = MirFunc::new(format!("return_{}", b.id.0));
         g.params = inputs.iter().copied().map(rename).collect();
         g.types = original.iter().map(|&v| f.ty(v)).collect();
-        g.ret_ty = f.ret_ty;
+        g.ret_ty = Some(f.ty(lo));
         g.blocks[0].insts = run.to_vec();
         for op in &mut g.blocks[0].insts {
             op.rewrite_values(rename);
             op.rewrite_dests(rename);
         }
-        g.blocks[0].term = Some(Terminator::Return { lo: Some(rename(*lo)), hi: None, more: vec![] });
+        g.blocks[0].term = Some(Terminator::Return { lo: Some(rename(lo)), hi: None, more: vec![] });
         let body = NativeBody { name: g.name.clone(), entry: None, mir: g };
         for v in &original { dense[v.index()] = None; }
-        tails.push(ReturnTail { block: b.id, start, inputs, body, original });
+        tails.push(wrap(lo, ReturnTail { block: b.id, start, inputs, body, original }));
     }
     Ok(tails)
 }
@@ -211,6 +255,66 @@ mod tests {
         body.mir.blocks.push(dead);
         assert!(external_uses(&body.mir)[11]);
         assert!(return_tails(&body, 1).is_err());
+    }
+
+    #[test]
+    fn branch_keeps_other_live_values_and_uses_the_condition_type() {
+        let mut f = MirFunc::new("pick");
+        f.ret_ty = Some(MirTy::I64);
+        f.params = vec![V(0), V(1)];
+        f.types = vec![MirTy::I64; 4];
+        f.types.push(MirTy::Bool);
+        f.blocks[0].insts = vec![
+            MirInst::Bin { dest: V(2), ty: MirTy::I64, op: MirBinOp::Add, lhs: V(0), rhs: V(1) },
+            MirInst::Bin { dest: V(3), ty: MirTy::I64, op: MirBinOp::Sub, lhs: V(2), rhs: V(1) },
+            MirInst::Cmp { dest: V(4), ty: MirTy::I64, op: MirCmpOp::Le, lhs: V(3), rhs: V(0) },
+        ];
+        f.blocks[0].term = Some(Terminator::Br { cond: V(4), taken: BlockId(1), not_taken: BlockId(2) });
+        for (i, id) in [(1, V(2)), (2, V(1))] {
+            let mut arm = MirBlock::new(BlockId(i));
+            arm.term = ret(id);
+            f.blocks.push(arm);
+        }
+        let body = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        assert!(return_tails(&body, 2).unwrap().is_empty());
+        assert!(block_tails(&body, 3, true).unwrap().is_empty());
+        let blocks = block_tails(&body, 2, true).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].output, V(4));
+        let tail = &blocks[0].tail;
+        assert_eq!(tail.start, 1);
+        assert_eq!(tail.inputs, [V(2), V(1), V(0)]);
+        assert_eq!(tail.body.mir.ret_ty, Some(MirTy::Bool));
+        let sites = crate::eligible(&tail.body, crate::Mode::Results).unwrap();
+        assert_eq!(tail.original[sites[0].index()], V(3));
+    }
+
+    #[test]
+    fn loop_backedge_writes_only_the_last_carried_value() {
+        let mut f = MirFunc::new("carry");
+        f.params = vec![V(0), V(1)];
+        f.types = vec![MirTy::I64; 7];
+        f.blocks[0].term = Some(Terminator::Jump { dest: BlockId(1) });
+        let mut b = MirBlock::new(BlockId(1));
+        b.insts = vec![
+            MirInst::Phi { dest: V(2), ty: MirTy::I64, args: vec![(BlockId(0), V(0)), (BlockId(1), V(4))] },
+            MirInst::Phi { dest: V(3), ty: MirTy::I64, args: vec![(BlockId(0), V(1)), (BlockId(1), V(6))] },
+            MirInst::Bin { dest: V(4), ty: MirTy::I64, op: MirBinOp::Add, lhs: V(2), rhs: V(0) },
+            MirInst::Bin { dest: V(5), ty: MirTy::I64, op: MirBinOp::Xor, lhs: V(4), rhs: V(3) },
+            MirInst::Bin { dest: V(6), ty: MirTy::I64, op: MirBinOp::Mul, lhs: V(5), rhs: V(1) },
+        ];
+        b.term = Some(Terminator::Jump { dest: BlockId(1) });
+        f.blocks.push(b);
+        let body = NativeBody { name: f.name.clone(), entry: None, mir: f };
+        assert!(block_tails(&body, 3, true).unwrap().is_empty());
+        let blocks = block_tails(&body, 2, true).unwrap();
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].output, V(6));
+        let tail = &blocks[0].tail;
+        assert_eq!((tail.block, tail.start), (BlockId(1), 3));
+        assert_eq!(tail.inputs, [V(4), V(3), V(1)]);
+        assert_eq!(tail.body.mir.ret_ty, Some(MirTy::I64));
+        crate::eligible(&tail.body, crate::Mode::Results).unwrap();
     }
 
     #[test]

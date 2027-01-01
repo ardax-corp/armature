@@ -27,14 +27,14 @@
 @@ -1636,4 +1640,6 @@
 
  struct Plan {
-+    armature_tail_arch: Option<&'static str>,
++    armature_tail_arch: Option<tails::Target>,
 +    leaves: HashMap<usize, armature_select::SelectedBody>,
      /// A library on the runtime written in Coil: its host calls the
      /// embedding API ([`common::RUNTIME_EMBED_ENTRIES`]).
 @@ -1853,4 +1859,15 @@
      define_strategy_entries(module, &ids, plan)?;
      define_runtime(module, &ids, plan, isa)?;
-+    let mut armature_returns = tails::install(module, plan, bodies)?;
++    let mut armature_blocks = tails::install(module, plan, bodies)?;
 +    let mut leaves = HashMap::default();
 +    for &i in &plan.compile {
 +        if let Some(selected) = plan.leaves.get(&i) {
@@ -50,7 +50,7 @@
 @@ -1878,4 +1895,6 @@
                  // Only this body's own pad: every body declaring every pad is
                  // quadratic in the program (#3572).
-+                let returns = tails::local(module, &mut ctx.func, &mut armature_returns, i);
++                let returns = tails::local(module, &mut ctx.func, &mut armature_blocks, i);
 +                let leaf = leaves.get(&i).map(|&id| module.declare_func_in_func(id, &mut ctx.func));
                  let pad = ids.pad.get(&i).map(|&id| module.declare_func_in_func(id, &mut ctx.func));
                  let first = plan.stops.as_ref().and_then(|s| s.get(&i));
@@ -58,7 +58,7 @@
                  lower.stops = stops;
                  lower.steps = plan.steps.get(&i).map(|frame| Steps { frame, words: None, resumed: Vec::new() });
 -                let r = lower.body(&body.mir);
-+                lower.armature_returns = returns;
++                lower.armature_blocks = returns;
 +                let r = match leaf {
 +                    Some(id) => lower.call_leaf(&body.mir, id, &plan.leaves[&i]),
 +                    None => lower.body(&body.mir),
@@ -75,13 +75,13 @@
 @@ -7573,4 +7596,5 @@
 
  struct Lower<'a> {
-+    armature_returns: Option<Box<tails::Local>>,
++    armature_blocks: Option<Box<tails::Local>>,
      x64: bool,
      b: FunctionBuilder<'a>,
 @@ -8214,4 +8238,5 @@
              frame_slots: HashMap::default(),
              pins: false,
-+            armature_returns: None,
++            armature_blocks: None,
              is_pad: false,
              lanes_checked: false,
 @@ -11131,18 +11156,5 @@
@@ -133,26 +133,29 @@
 @@ -11402,4 +11435,5 @@
          // it is done ([`MirInst::defers_release_poll`]).
          let mut owed = false;
-+        let mut armature_return = self.armature_returns.as_mut().and_then(|r| r.remove(&blk.id));
++        let mut armature_block = self.armature_blocks.as_mut().and_then(|r| r.remove(&blk.id));
          let memory_join = if plain { None } else { self.pair_memory(f) };
          if !plain && self.packed_sum(f) {
-@@ -11421,4 +11455,9 @@
+@@ -11421,4 +11455,11 @@
              }
              self.stop_at(blk.id, ii);
-+            if armature_return.as_ref().is_some_and(|t| t.start == ii) {
++            // A Const or Cast can defer the preceding release poll. Never
++            // run later checked arithmetic ahead of that pending poll.
++            if !owed && armature_block.as_ref().is_some_and(|t| t.start == ii) {
 +                self.at(Some(f.op_loc(inst.dest())));
-+                self.call_return_tail(f, blk.id, armature_return.take().unwrap());
++                self.call_block_tail(f, blk.id, armature_block.take().unwrap());
 +                break;
 +            }
              // An element update checks its element once: in view, both
              // the read and the store run unchecked; otherwise both as
 --- a/src/package_app.rs
 +++ b/src/package_app.rs
-@@ -1541,4 +1541,10 @@
+@@ -1541,4 +1541,11 @@
      /// compile, `None` with the cache off) as `link` says.
      pub fn new(options: Option<&str>, filename: &'a str, output: &str, link: &LinkInputs) -> Option<Self> {
 +        // External Armature libraries can change without a new Coil build.
 +        if std::env::var_os("COIL_ARMATURE_LEAVES").is_some_and(|v| !v.is_empty())
++            || std::env::var("COIL_ARMATURE_BLOCKS").as_deref() == Ok("1")
 +            || std::env::var("COIL_ARMATURE_TAILS").as_deref() == Ok("1")
 +        {
 +            return None;

@@ -5,7 +5,8 @@ inside Coil's native package build, including calls from ordinary Coil
 code. The installed compiler and the source checkout stay unchanged.
 Set `COIL_ARMATURE_LEAVES` to a comma-separated list of exact MIR names
 to try specific functions, or to `*` to try every eligible package body.
-Leave it and `COIL_ARMATURE_TAILS` unset for Coil's usual compiler.
+Leave it, `COIL_ARMATURE_TAILS` and `COIL_ARMATURE_BLOCKS` unset for
+Coil's usual compiler.
 The JIT is unchanged.
 
 ## Run the example
@@ -476,6 +477,48 @@ private call and arithmetic failures inside it.
    failure against the returned `sites` in that numbering, then use
    `original[site.index()]` to locate the source operation in the caller.
 
+## Compile branch conditions and loop updates
+
+Set `COIL_ARMATURE_BLOCKS=1` to include work immediately before
+conditional branches and jumps as well as returns. This option includes
+the return mode and can be combined with `COIL_ARMATURE_LEAVES`.
+For example, after building the mixed compiler, try
+
+```sh
+LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_BLOCKS=1 \
+  target/mixed-build/debug/coil package --no-build-cache --fold-calls off \
+    --auto-par off --root "$COIL_STDLIB" adapters/fixtures/mixed_branches.coil \
+    -o target/branch-demo
+target/branch-demo pick 2 -8
+target/branch-demo reduce 5 2
+```
+
+The results are 71 and 0. Look for `armature: branch block` and
+`armature: jump block` in the build log. A private implementation
+computes one Boolean condition or one scalar value used by a successor.
+The caller still selects the branch, performs edge moves, and runs stack,
+cancellation and collection checks on the original paths. A loop may
+execute the private call on every iteration. This mode is experimental
+and has no guaranteed speedup.
+
+The host can keep calls into the runtime elsewhere in the function.
+A release poll that is still pending when the scalar work begins prevents
+substitution on that path. Otherwise an overflow could bypass the
+finalizer. The host keeps generator bodies, drop methods, cleanup frames
+and instrumented functions on the ordinary path.
+
+For Rust hosts, call `armature_select::block_tails(&body, min_ops, true)`.
+Compile each `BlockTail::tail` with the same ABI and source mapping as
+[return blocks](#integrate-return-blocks-in-a-compiler-host). Use the type
+of `BlockTail::output` for the private result, even if the surrounding
+function returns a different type. Assign that one value before the
+original terminator. Earlier definitions that other blocks still need
+remain in the host. Pass `false` for return blocks only.
+
+Run `scripts/check-mixed-branches.sh` and `scripts/check-mixed-release.sh`
+with an optional `--aarch64` to compare control flow, checked arithmetic,
+array bounds and finalizer ordering with stock Coil.
+
 ## Match an enum through its tag
 
 The mixed compiler calls
@@ -551,8 +594,8 @@ scripts/build-mixed.sh --optimized
 scripts/bootstrap-mixed.sh --cross
 ```
 
-This enables automatic selection, the refusal audit and scalar return
-blocks. It writes `target/mixed-driver` and `target/mixed-driver.log`.
+This enables automatic selection, the refusal audit and scalar blocks
+before returns, branches and jumps. It writes `target/mixed-driver` and `target/mixed-driver.log`.
 Set `ARMATURE_MIXED_COMPILER` to use another build of the mixed compiler.
 To repeat just the comparison, run
 `scripts/check-mixed-bootstrap.sh target/mixed-driver target/mixed-driver.log --cross`.

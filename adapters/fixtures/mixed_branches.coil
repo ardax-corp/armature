@@ -1,0 +1,46 @@
+use env::args;
+use conv::parse_int;
+use io::sync::println;
+
+// Only the selected array access may run, even when the other would fail.
+#[inline(never)]
+fn branch_pick(Vec<int> left, Vec<int> right, int index, int x) -> int {
+    let scaled = x * 3 - index;
+    let adjusted = (scaled ^ (x & 7)) + x;
+    if adjusted > index {
+        return left[index];
+    }
+    return right[index + 1];
+}
+
+// The two arms feed a single loop-carried value. Masking with the current
+// positive value ensures the odd arm also decreases on every successful step.
+#[inline(never)]
+fn jump_reduce(int value, int factor) -> int {
+    while value > 0 {
+        if (value & 1) == 0 {
+            value = value / 2;
+        } else {
+            let scaled = value * factor;
+            let adjusted = scaled + value;
+            let part = (adjusted & value) / 4;
+            value = part - 1;
+        }
+    }
+    return value;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 4 {
+        let index = parse_int(argv[2]).unwrap_or(0);
+        let x = parse_int(argv[3]).unwrap_or(0);
+        if argv[1] == "pick" {
+            let left: Vec<int> = [17, 29];
+            let right: Vec<int> = [31, 43, 59, 71];
+            println(branch_pick(left, right, index, x).show())?;
+        } else {
+            println(jump_reduce(index, x).show())?;
+        }
+    }
+}

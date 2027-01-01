@@ -21,7 +21,7 @@ case ${1:-} in
 esac
 
 for mode in mixed baseline; do
-    unset COIL_ARMATURE_LEAVES
+    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_TAILS COIL_ARMATURE_BLOCKS
     if [[ $mode == mixed ]]; then
         export COIL_ARMATURE_LEAVES=tag_width,tag_flag,tag_payload
     fi

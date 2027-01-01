@@ -27,7 +27,7 @@ defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
          'wide_triple$words' 'checked_wide$words')
 fallback=(fallback_print)
 for mode in automatic mixed baseline; do
-    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_AUDIT
+    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_TAILS COIL_ARMATURE_BLOCKS COIL_ARMATURE_AUDIT
     if [[ $mode == automatic ]]; then
         export COIL_ARMATURE_LEAVES='*' COIL_ARMATURE_AUDIT=1
     elif [[ $mode == mixed ]]; then

@@ -6,6 +6,7 @@ work=$(mktemp -d target/mixed-poll.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
+unset COIL_ARMATURE_BLOCKS
 export COIL_ARMATURE_TAILS=1
 export COIL_ARMATURE_LEAVES=poll_loop,counted_loop,poll_host
 "${ARMATURE_MIXED_COMPILER:-target/mixed-build/debug/coil}" package --no-build-cache --fold-calls off --auto-par off \

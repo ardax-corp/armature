@@ -80,6 +80,8 @@ jobs:
           scripts/check-mixed-fields.sh
           scripts/check-mixed-reads.sh
           scripts/check-mixed-tails.sh
+          scripts/check-mixed-branches.sh
+          scripts/check-mixed-release.sh
           export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           scripts/check-mixed.sh --aarch64
           scripts/check-mixed-calls.sh --aarch64
@@ -88,6 +90,8 @@ jobs:
           scripts/check-mixed-fields.sh --aarch64
           scripts/check-mixed-reads.sh --aarch64
           scripts/check-mixed-tails.sh --aarch64
+          scripts/check-mixed-branches.sh --aarch64
+          scripts/check-mixed-release.sh --aarch64
       - name: Bootstrap the mixed driver and execute its recompiled kernels
         if: github.event_name == 'workflow_dispatch' && inputs.bootstrap
         working-directory: armature

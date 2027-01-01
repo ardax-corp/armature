@@ -21,7 +21,7 @@ case ${1:-} in
 esac
 
 for mode in baseline mixed; do
-    unset COIL_ARMATURE_LEAVES
+    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_TAILS COIL_ARMATURE_BLOCKS
     if [[ $mode == mixed ]]; then export COIL_ARMATURE_LEAVES=stack_step; fi
     exe="$work/$mode"
     "$compiler" "${options[@]}" -o "$exe" 2>"$exe.log" || { cat "$exe.log" >&2; exit 1; }

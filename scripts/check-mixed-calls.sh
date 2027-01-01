@@ -24,7 +24,7 @@ continuations=(add_then_scale chain_calls literal_chain literal_branch mixed_bra
                late_call arithmetic_calls selected_call converted_calls)
 helpers=(prefix_add prefix_multiply prefix_less prefix_diff prefix_flag prefix_pair 'prefix_wide$words')
 for mode in mixed automatic baseline; do
-    unset COIL_ARMATURE_LEAVES
+    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_TAILS COIL_ARMATURE_BLOCKS
     if [[ $mode == mixed ]]; then
         # Keep the callees on Coil's ordinary path in the explicit build.
         COIL_ARMATURE_LEAVES=$(IFS=,; echo "${continuations[*]},conditional_call")
