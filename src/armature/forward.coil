@@ -1,6 +1,6 @@
 use armature::graph::Block;
 use armature::graph::Exit;
-use armature::graph_forward::has_load;
+use armature::graph_forward::has_local_candidate;
 use armature::graph_forward::rewrite_verified;
 use armature::ir::Function;
 use armature::ir::verify;
@@ -9,7 +9,7 @@ use armature::ir::verify;
 /// block. The synthetic return lets the block rewrite remap the output too.
 fn forward_loads(Function f) -> Function {
     let b = new Block(f.params, f.nodes, Exit::Return(f.output));
-    if !has_load(b) {
+    if !has_local_candidate(b) {
         return f;
     }
     let widths = match verify(f) {

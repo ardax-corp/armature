@@ -8,6 +8,9 @@ use armature::jumps::bypass_jumps_tracked;
 use armature::merge::merge_blocks_tracked;
 use armature::scalarize::promote_graph_slots_tracked;
 use armature::division::reduce_graph_divisions_tracked;
+use armature::forward::forward_loads;
+use armature::graph_forward::forward_graph_loads;
+use armature::graph_forward::forward_graph_loads_tracked;
 use armature::cse::reuse_graph_values_tracked;
 use armature::dead::remove_dead_values_tracked;
 use armature::ir::Function;
@@ -35,6 +38,7 @@ fn scalar_functions(bool slots) -> Vec<Function -> Function> {
         passes.push(promote_slots);
     }
     passes.push(reduce_divisions);
+    passes.push(forward_loads);
     passes.push(reuse_values);
     passes.push(remove_unused);
     return passes;
@@ -52,6 +56,7 @@ fn scalar_graphs(bool slots) -> Vec<Graph -> Graph> {
         passes.push(promote_graph_slots);
     }
     passes.push(reduce_graph_divisions);
+    passes.push(forward_graph_loads);
     passes.push(reuse_graph_values);
     passes.push(remove_dead_values);
     return passes;
@@ -70,6 +75,7 @@ fn tracked_graphs(bool slots) -> Vec<fn(Graph, Option<Places>) -> Graph> {
         passes.push(promote_graph_slots_tracked);
     }
     passes.push(reduce_graph_divisions_tracked);
+    passes.push(forward_graph_loads_tracked);
     passes.push(reuse_graph_values_tracked);
     passes.push(remove_dead_values_tracked);
     return passes;

@@ -76,6 +76,16 @@ test("raw and scalar builds share a store without aliasing passes or pre-pass in
             let a = transform_graph_many(leaf(10), passes)?;
             let b = transform_graph_many(leaf(20), passes)?;
             assert!(a.blocks[0].nodes == b.blocks[0].nodes);
+            // Both policies eliminate the load. Only slot promotion
+            // removes the private store that supplied its value.
+            let stored = false;
+            for node in a.blocks[0].nodes {
+                assert!(!matches!(Node::Load(_, _), node));
+                if let Node::Store(_, _) = node {
+                    stored = true;
+                }
+            }
+            assert!(stored == !slots);
             let direct = spec.open_object(true)?;
             for (name, g) in jobs {
                 let _ = direct.code.graph(name, transform_graph_many(g, passes)?)?;

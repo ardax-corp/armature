@@ -84,9 +84,9 @@ target/check-text
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -DCHECK_TAG tests/two_captures.c "target/$host-two.o" -o target/check-tag
 target/check-tag
 for mode in group split; do
-    objects=("target/$host-group.o" "target/$host-dispatch.o" "target/$host-factory.o" "target/$host-retained.o")
+    objects=("target/$host-raw.o" "target/$host-group.o" "target/$host-dispatch.o" "target/$host-factory.o" "target/$host-retained.o")
     if [[ $mode == split ]]; then
-        objects=("target/$host-caller.o" "target/$host-provider.o"
+        objects=("target/$host-raw-opt.o" "target/$host-caller.o" "target/$host-provider.o"
                  "target/$host-dispatch-consumer.o" "target/$host-dispatch-provider.o"
                  "target/$host-factory-consumer.o" "target/$host-factory-provider.o"
                  -DCOIL_RC "target/$host-runtime.o" "target/$host-owned.o" "target/$host-samples.o")
@@ -94,7 +94,7 @@ for mode in group split; do
     cc -std=c11 -O2 -Wall -Wextra -Werror tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c \
         tests/factory.c tests/retained.c \
         tests/iteration.c tests/carried.c "target/$host-carried.o" "target/$host-iteration.o" "target/$host-two.o" "target/$host-captures.o" \
-        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-choices-$mode.o" "target/$host-numeric.o" "target/$host-clocks.o" "target/$host-raw.o" -o target/check-sections
+        "target/$host-branch_sum.o" "${objects[@]}" "target/$host-choices-$mode.o" "target/$host-numeric.o" "target/$host-clocks.o" -o target/check-sections
     target/check-sections > "target/group-$mode.txt"
     for engine in native wasm; do
         diff -u "target/group-$engine.txt" "target/group-$mode.txt"

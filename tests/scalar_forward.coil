@@ -1,0 +1,89 @@
+use tests::assert;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::transform_many;
+use armature::pipeline::scalar_functions;
+use armature::pipeline::scalar_graphs;
+use armature::pipeline::tracked_graphs;
+use armature::places::transform;
+
+fn check(Function f, Vec<Node> expected, Vec<int> positions) {
+    let b = new Block(f.params, f.nodes, Exit::Return(f.output));
+    let graph = new Graph([b], f.result);
+    let output = f.params.len() + expected.len() - 1;
+    let row: Vec<int> = Vec::new();
+    for i in 0..(f.nodes.len() + 1) {
+        row.push(10 + i);
+    }
+    for slots in [false, true] {
+        let plain = match transform_many(f, scalar_functions(slots)) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "scalar transformation failed";
+            },
+        };
+        assert!(plain.nodes == expected && plain.output == output);
+        let g = match transform_graph_many(graph, scalar_graphs(slots)) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "scalar transformation failed";
+            },
+        };
+        assert!(g.blocks[0].nodes == expected && g.blocks[0].exit == Exit::Return(output));
+        let (tracked, keys) = match transform(graph, [row], tracked_graphs(slots)) {
+            Ok(value) => value,
+            Err(_) => {
+                raise "scalar transformation failed";
+            },
+        };
+        assert!(
+            tracked.blocks[0].nodes == expected && tracked.blocks[0].exit == Exit::Return(output),
+        );
+        assert!(keys[0] == positions);
+    }
+}
+
+test("scalar pipelines forward narrow reads before reusing expressions") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let a = f.push(Node::LoadNarrow(Narrow::Half, Extension::Signed, w, 0));
+    let left = f.push(Node::Apply(Binary::Mul, a, 1));
+    let b = f.push(Node::LoadNarrowAt(Narrow::Half, Extension::Signed, w, 0, 0));
+    let right = f.push(Node::Apply(Binary::Mul, b, 1));
+    f.output = f.push(Node::Apply(Binary::Add, left, right));
+    // Forwarding exposes the common product. Keep the first read and
+    // multiply, plus the original source keys for the addition and exit.
+    check(f, [f.nodes[0], f.nodes[1], Node::Apply(Binary::Add, left, left)], [10, 11, 14, 15])?;
+}
+
+test("scalar pipelines preserve intervening effects and forward only the fresh read") {
+    let w = Width::I64;
+    for effect in [Node::Store(1, 2), Node::Direct("mutate", [0], w)] {
+        let f = Function::new([w, w, w], w);
+        let initial = f.push(Node::Store(0, 2));
+        let _ = f.push(effect);
+        let fresh = f.push(Node::Load(w, 0));
+        let again = f.push(Node::LoadAt(w, 0, 0));
+        let total = f.push(Node::Apply(Binary::Add, fresh, again));
+        f.output = f.push(Node::Apply(Binary::Sub, total, initial));
+        check(
+            f,
+            [
+                f.nodes[0],
+                effect,
+                f.nodes[2],
+                Node::Apply(Binary::Add, fresh, fresh),
+                Node::Apply(Binary::Sub, total - 1, initial),
+            ],
+            [10, 11, 12, 14, 15, 16],
+        )?;
+    }
+}

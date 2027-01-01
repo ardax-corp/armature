@@ -6,7 +6,8 @@ import tempfile
 
 STAGES = (
     "fold_graph_constants", "propagate_branches", "bypass_jumps", "merge_blocks",
-    "reduce_graph_divisions", "reuse_graph_values", "remove_dead_values", "reorder",
+    "reduce_graph_divisions", "forward_graph_loads", "reuse_graph_values",
+    "remove_dead_values", "reorder",
     "generate_graph",
 )
 

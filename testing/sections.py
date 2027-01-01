@@ -2953,14 +2953,24 @@ def memory():
     copy = struct.pack("<BIBIBII", 28, 3, 0, 280, 0, 2, 0)
     reject(data.replace(wrong, copy), "invalid MIR memory copy", names, "--allow-memory")
     load = struct.pack("<BIBIBII", 28, 2, 0, 270, 0, 1, 0)
-    assert data.count(load) == 1
+    exchange = header + struct.pack("<I", 1) + bodies["exchange8"]
+    assert exchange.count(load) == 1
     bad = struct.pack("<BIBIBII", 28, 2, 0, 274, 0, 1, 0)
-    reject(data.replace(load, bad), "invalid memory MIR signature", names, "--allow-memory")
+    reject(exchange.replace(load, bad), "invalid memory MIR signature", "exchange8", "--allow-memory")
     for arch in ("x86_64", "aarch64", "riscv64"):
         command = ["target/test-section", arch, names, path, "--allow-memory"]
         obj = Path(f"target/{arch}-raw.o")
         obj.write_bytes(subprocess.check_output(command))
         assert not subprocess.check_output(["nm", "-u", obj])
+        # The frontend emits two separate host reads. Forwarding makes
+        # the OR operands identical, then CSE reduces x | x to x.
+        machine = {"x86_64": 62, "aarch64": 183, "riscv64": 243}[arch]
+        plain = elf_functions(obj, machine)
+        assert plain["read_byte"] != plain["repeated_byte"]
+        optimized = Path(f"target/{arch}-raw-opt.o")
+        optimized.write_bytes(subprocess.check_output(command + ["--optimize"]))
+        code = elf_functions(optimized, machine)
+        assert code["read_byte"] == code["repeated_byte"] == plain["read_byte"]
         # A supplied binding keeps a shared copy implementation even while
         # nearby raw loads and stores lower directly.
         external = Path(f"target/{arch}-raw-external.o")

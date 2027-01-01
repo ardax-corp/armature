@@ -28,7 +28,7 @@ const CODEGEN_VERSION = 19;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
-const SCALAR_VERSION = 2;
+const SCALAR_VERSION = 3;
 
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.

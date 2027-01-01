@@ -50,9 +50,9 @@ for arch in aarch64 riscv64; do
         "qemu-$arch" "target/$arch-check-pairs"
     done
     for mode in group split; do
-        objects=("target/$arch-group.o" "target/$arch-dispatch.o" "target/$arch-factory.o" "target/$arch-retained.o")
+        objects=("target/$arch-raw.o" "target/$arch-group.o" "target/$arch-dispatch.o" "target/$arch-factory.o" "target/$arch-retained.o")
         if [[ $mode == split ]]; then
-            objects=("target/$arch-caller.o" "target/$arch-provider.o"
+            objects=("target/$arch-raw-opt.o" "target/$arch-caller.o" "target/$arch-provider.o"
                      "target/$arch-dispatch-consumer.o" "target/$arch-dispatch-provider.o"
                      "target/$arch-factory-consumer.o" "target/$arch-factory-provider.o"
                      -DCOIL_RC "target/$arch-runtime.o" "target/$arch-owned.o" "target/$arch-samples.o")
@@ -62,7 +62,7 @@ for arch in aarch64 riscv64; do
             -DCROSS_ENTRY -Wl,-e,_start tests/section_calls.c tests/dispatch.c tests/choices.c tests/captures.c tests/two_captures.c \
             tests/factory.c tests/retained.c \
             tests/iteration.c tests/carried.c "target/$arch-carried.o" "target/$arch-iteration.o" "target/$arch-two.o" "target/$arch-captures.o" "target/$arch-branch_sum.o" \
-            "${objects[@]}" "target/$arch-choices-$mode.o" "target/$arch-numeric.o" "target/$arch-clocks.o" "target/$arch-raw.o" -o "target/$arch-section-calls"
+            "${objects[@]}" "target/$arch-choices-$mode.o" "target/$arch-numeric.o" "target/$arch-clocks.o" -o "target/$arch-section-calls"
         "qemu-$arch" "target/$arch-section-calls"
     done
     echo "$arch binary MIR recursive, mixed scalar, host and numeric calls passed"

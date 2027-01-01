@@ -120,6 +120,12 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 3 adds [load forwarding](graph-forward.md) before
+common subexpression elimination with either slot promotion setting.
+Upgrading from scalar revision 2 repopulates `define_scalar` entries.
+Raw graph keys, code generation revision 19 and record format 1 stay
+unchanged.
+
 Code generation revision 16 uses MOVAPS for x86-64 F32 and F64 copies
 between XMM registers. Scalar memory accesses keep their original width.
 Revision 15 uses x86-64 SBB when a fused subtraction

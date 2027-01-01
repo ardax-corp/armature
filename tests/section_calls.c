@@ -55,9 +55,16 @@ extern unsigned long exchange16(unsigned long, unsigned long);
 extern unsigned long exchange32(unsigned long, unsigned long);
 extern unsigned long exchange64(unsigned long, unsigned long);
 
+extern unsigned long read_byte(unsigned long);
+extern unsigned long repeated_byte(unsigned long);
 extern unsigned long read_after_write(unsigned long, unsigned long, unsigned long);
 
 static int check_memory(void) {
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned char x = i;
+        unsigned long p = (unsigned long)&x;
+        if (read_byte(p) != i || repeated_byte(p) != i || x != i) return 1;
+    }
     exchange_fn ops[] = {exchange8, exchange16, exchange32, exchange64};
     unsigned char bytes[24];
     unsigned long value = 0xfe0123456789abcdUL;

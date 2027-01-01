@@ -50,11 +50,22 @@ fn move_twice(int dst, int src, int count) -> int {
     return before + load8(dst);
 }
 
+#[inline(never)]
+fn read_byte(int p) -> int {
+    return load8(p);
+}
+
+#[inline(never)]
+fn repeated_byte(int p) -> int {
+    return load8(p) | load8(p);
+}
+
 fn main() {
     // Retain the C entry points in the archive without touching any memory.
 
     let p = args().unwrap_or(Vec::new()).len();
     if p < 0 {
+        println(repeated_byte(read_byte(p)).show())?;
         println(move_range(p, p, move_twice(p, p, 1)).show())?;
         println(
             exchange8(p, exchange16(p, exchange32(p, exchange64(p, read_after_write(p, p, 0)))))

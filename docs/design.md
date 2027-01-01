@@ -222,6 +222,22 @@ went from 368,493 to 367,515 host instructions per function including
 the new callback support. This comparison used 100 extra iterations
 of stage 8. Both builds emitted the same 90 bytes of x86-64 code.
 
+### Cost of load forwarding
+
+The [standard scalar pipeline](pipeline.md) now includes load forwarding
+before value reuse. The stage benchmark numbers it as stage 5 and
+verified emission as stage 9. The nine-stage measurements above predate
+this change.
+
+The branching loop contains no loads. On x86-64 Linux with Coil 0.1.0
+and Callgrind 3.24, the pass used 4,418 of 456,947 host instructions
+across ten stages (0.97%, 100 extra iterations per stage). All runs
+emitted the same 90-byte body. This measures the scan when there is no
+work to do. It excludes the per-pass validation performed by
+`transform_graph_many` and does not predict the cost on memory-heavy
+graphs. Use the [raw memory example](coil.md#compile-raw-memory-operations)
+to check a case where the pass changes generated code.
+
 ## Parallel compilation and reuse
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)

@@ -1,7 +1,8 @@
 # Forwarding loads in graphs
 
 Use `armature::graph_forward::forward_graph_loads` with `transform_graph`
-or `transform_graph_many`. This optional pass reuses an earlier
+or `transform_graph_many`. The [standard scalar pipeline](pipeline.md)
+already includes this pass before value reuse. It reuses an earlier
 load or a full-width store result in the same block. It can also reuse
 an existing block parameter when every incoming edge supplies a
 matching value. One predecessor can supply a load and another a store.
@@ -87,6 +88,9 @@ their original keys.
   count, even with a common target. Only accesses in the immediate
   predecessor qualify. Block zero has an external caller, so it never
   inherits facts from backedges.
+- The pass skips the incoming edge table when only the entry block
+  reads memory. With no incoming facts, a block needs a load following
+  another load or a full-width store to start the rewrite.
 - Each block tracks up to eight accesses. Eviction or duplicated edge
   arguments can cost a match. With this fixed bound, time scales linearly
   with graph size including edge arguments. Temporary storage scales with

@@ -278,6 +278,27 @@ fn outgoing(Block b) -> Vec<Fact> {
     return window.facts;
 }
 
+// A local match needs an earlier read or a full-width write. A block
+// with an incoming fact can reuse its very first read.
+fn has_local_candidate(Block b) -> bool {
+    let prior = false;
+    for node in b.nodes {
+        if is_load(node) {
+            if prior {
+                return true;
+            }
+            prior = true;
+        } else if !prior {
+            prior = match node {
+                Node::Store(_, _) => true,
+                Node::StoreAt(_, _, _) => true,
+                default => false,
+            };
+        }
+    }
+    return false;
+}
+
 fn has_load(Block b) -> bool {
     for node in b.nodes {
         if is_load(node) {
@@ -360,18 +381,29 @@ fn forward_graph_loads(Graph g) -> Graph {
 
 /// Drop the places of forwarded loads, retaining each original definition and exit.
 fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
+    // Most scalar functions contain no loads. Allocate no edge table
+    // until there is a block that could use a predecessor's value.
+    let first = 1;
+    while first < g.blocks.len() && !has_load(g.blocks[first]) {
+        first += 1;
+    }
+    if first >= g.blocks.len() {
+        if g.blocks.len() > 0 && has_local_candidate(g.blocks[0]) {
+            g.blocks[0] = rewrite_tracked(g.blocks[0], Vec::new(), places, 0);
+        }
+        return g;
+    }
     let incoming = new Incoming(Vec::with_capacity(g.blocks.len()));
-    let any = false;
-    for b in g.blocks {
-        if has_load(b) {
+    for i in 0..first {
+        incoming.rows.push(Row::Skip);
+    }
+    incoming.rows.push(Row::Unseen);
+    for i in (first + 1)..g.blocks.len() {
+        if has_load(g.blocks[i]) {
             incoming.rows.push(Row::Unseen);
-            any = true;
         } else {
             incoming.rows.push(Row::Skip);
         }
-    }
-    if !any {
-        return g;
     }
     for b in g.blocks {
         match b.exit {
@@ -396,14 +428,22 @@ fn forward_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
             default => {},
         }
     }
-    for i in 0..g.blocks.len() {
+    // Process entry only after inspecting all original outgoing IDs.
+    if has_local_candidate(g.blocks[0]) {
+        g.blocks[0] = rewrite_tracked(g.blocks[0], Vec::new(), places, 0);
+    }
+    for i in first..g.blocks.len() {
         match incoming.rows[i] {
             Row::Skip => {},
             Row::Known(row) => {
-                g.blocks[i] = rewrite_tracked(g.blocks[i], row, places, i);
+                if row.len() > 0 || has_local_candidate(g.blocks[i]) {
+                    g.blocks[i] = rewrite_tracked(g.blocks[i], row, places, i);
+                }
             },
             Row::Unseen => {
-                g.blocks[i] = rewrite_tracked(g.blocks[i], Vec::new(), places, i);
+                if has_local_candidate(g.blocks[i]) {
+                    g.blocks[i] = rewrite_tracked(g.blocks[i], Vec::new(), places, i);
+                }
             },
         }
     }

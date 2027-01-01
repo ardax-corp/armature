@@ -128,6 +128,7 @@ runs [constant folding](typed.md#integer-constant-folding),
 [branch propagation](blocks.md#propagating-branch-conditions-across-blocks),
 [empty jump removal](blocks.md#bypassing-empty-jumps), block merging,
 [scalar division reduction](typed.md#reducing-scalar-division-by-constants),
+[load forwarding](graph-forward.md),
 [local common subexpression elimination](typed.md#reusing-common-subexpressions) and
 dead value removal on each graph before loop layout.
 This applies to generated closure dispatchers too. Each pass result is
@@ -7920,6 +7921,21 @@ It reads the old unsigned 32-bit value, writes the low 32 bits of
 `value` and returns the old value. This sequence is **not atomic**.
 The caller must supply valid, live, readable and writable storage.
 Generated code has no pointer checks.
+
+In the same fixture, `repeated_byte(p)` returns `load8(p) | load8(p)`.
+With `--optimize`, the two reads share a value and the OR disappears.
+To compare the result with the single read in `read_byte(p)`, run
+
+```sh
+scripts/archive-object.sh target/raw.ccoil read_byte,repeated_byte x86_64 \
+    target/reads.o --allow-memory --optimize
+objdump -d target/reads.o
+```
+
+Both functions read one unsigned byte and return it. The optimizer can
+reuse ordinary memory reads across calculations. Calls and possibly
+overlapping writes prevent reuse. Use dedicated host calls for volatile
+accesses or synchronization.
 
 The binary adapter supports `load8/16/32/64` and `store8/16/32/64`
 (host IDs 270–277). Narrow loads zero-extend to I64. Stores truncate

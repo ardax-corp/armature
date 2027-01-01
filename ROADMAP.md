@@ -330,7 +330,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    inputs. [Graph load forwarding](docs/graph-forward.md) reuses memory
    values within a block and across one edge, including matching narrow
    reads and joins of loads and stores. [Straight-line functions](docs/memory.md#forward-repeated-loads)
-   use the same bounded cache. The allocator
+   use the same bounded cache. Both run before expression reuse in the
+   [standard scalar passes](docs/pipeline.md#choosing-the-order). The allocator
    [matches spill slots](docs/design.md#matching-spill-slots-across-blocks)
    across forward edges using one reusable scratch buffer.
    Track compile time, peak RSS, allocations, code bytes, generated stack

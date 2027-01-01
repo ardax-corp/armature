@@ -41,17 +41,27 @@ fn main() {
 ## Choosing the order
 
 - `scalar_functions(slots)` folds constants, optionally promotes private
-  slots, reduces divisions by constants, [reuses common expressions and
+  slots, reduces divisions by constants, [forwards matching loads](memory.md#forward-repeated-loads),
+  [reuses common expressions and
   simplifies identities](typed.md#reusing-common-subexpressions) and
   removes unused values.
 - `scalar_graphs(slots)` also propagates branch conditions, bypasses jumps
-  and merges blocks immediately after constant folding. This is the scalar
+  and merges blocks immediately after constant folding. [Load forwarding](graph-forward.md)
+  can reuse values across incoming edges. This is the scalar
   pass order used by the Coil adapter with optimization enabled. The adapter
   separately places blocks after rewriting.
 - Pass `true` for `slots` when you want [stack field promotion](typed.md#promoting-stack-fields-to-ssa).
   With `false` the pipeline skips that analysis.
 - An empty list passes the original callback through. For example, use
   `with_passes(raw, Vec::new(), [reorder])` to schedule graphs alone.
+
+Forwarding runs before common subexpression elimination. For example,
+two reads of the same byte can become one read, which in turn lets
+the optimizer replace a bitwise OR of those results with the byte itself.
+The [Coil memory example](coil.md#compile-raw-memory-operations) demonstrates
+this on all three Linux targets. Use ordinary memory for these loads.
+Represent synchronization and device access with calls that preserve
+the required effects.
 
 To choose your own passes, supply a `Vec<Function -> Function>` and a
 `Vec<Graph -> Graph>`. For private memory, consider [load forwarding](graph-forward.md)
@@ -91,7 +101,8 @@ unreachable blocks. Each row holds one integer key per node followed by
 one for the exit. Skip block parameters. A block with no nodes still needs
 its exit key.
 
-Folding keeps the original operation's key. Expanding a division can give
+Folding keeps the original operation's key. Forwarded loads lose their
+keys and the surviving definition retains its own key. Expanding a division can give
 several instructions the same key. Eliminating a duplicate keeps the first
 definition's location. Merging blocks discards the connecting jump and
 keeps the final exit. Pruning and scheduling move whole rows with blocks.
@@ -104,7 +115,6 @@ you pass to `optimize` or `places::transform`.
 | --- | --- |
 | [`offsets::fold_graph_offsets_tracked`](memory.md) | Each load or store keeps its position after folding the address. |
 | [`dead_stores::remove_dead_graph_stores_tracked`](dead-stores.md) | Overwritten stores lose their positions. |
-| [`graph_forward::forward_graph_loads_tracked`](graph-forward.md) | Forwarded loads lose their positions. |
 | [`coalesce_params::coalesce_params_tracked`](coalesce-params.md) | Merging repeated parameters leaves all positions intact. |
 | [`vector_loops::vectorize_loops_tracked`](vectors.md#automatic-loop-vectorization) | The packed kernel takes the first scalar load's position. |
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |

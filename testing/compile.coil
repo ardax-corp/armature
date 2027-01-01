@@ -1,5 +1,4 @@
 use armature::coalesce_params::coalesce_params;
-use armature::graph_forward::forward_graph_loads;
 use armature::pipeline::scalar_graphs;
 use armature::graph::transform_graph_many;
 use armature::ssa::scheduled_graph;
@@ -190,7 +189,6 @@ fn main() {
     let g = reader.graph();
     if argv.len() == 5 {
         let passes = scalar_graphs(false);
-        passes.push(forward_graph_loads);
         passes.push(coalesce_params);
         g = match transform_graph_many(g, passes) {
             Ok(graph) => graph,
