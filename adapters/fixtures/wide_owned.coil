@@ -1,0 +1,61 @@
+use io::sync::println;
+
+#[inline(never)]
+fn build_text(int n, string text) -> Vec<(int, string, bool)> {
+    let rows: Vec<(int, string, bool)> = [];
+    for i in 0..n {
+        rows.push((i, text, true));
+    }
+    return rows;
+}
+
+#[inline(never)]
+fn build_alias(int n, string a, string b) -> Vec<(string, int, string)> {
+    let rows: Vec<(string, int, string)> = [];
+    for i in 0..n {
+        rows.push((a, i, b));
+        rows.push((b, i, b));
+    }
+    return rows;
+}
+
+#[inline(never)]
+fn build16(
+    int n,
+    string text,
+) -> Vec<(string, int, int, int, int, int, int, int, int, int, int, int, int, int, int, string)> {
+    let rows: Vec<
+        (string, int, int, int, int, int, int, int, int, int, int, int, int, int, int, string),
+    > = [];
+    for i in 0..n {
+        rows.push((text, i, i, i, i, i, i, i, i, i, i, i, i, i, i, text));
+    }
+    return rows;
+}
+
+#[inline(never)]
+fn empty_text() -> Vec<(int, string, bool)> {
+    return [];
+}
+
+shared class Item {
+    pub n: int,
+}
+
+#[inline(never)]
+fn make_objects(Item x, Item y, int n) -> Vec<(Item, int, Item)> {
+    return [(x, n, y), (y, n, x)];
+}
+
+fn main() {
+    let objects = make_objects(new Item(4), new Item(5), 8);
+    let (left, number, right) = objects[0];
+    let (other, _, _) = objects[1];
+    println((left.n + number + right.n + other.n).show())?;
+    let text = 123.show();
+    println(empty_text().show())?;
+    println(build16(2, text).show())?;
+    println(build_text(0, text).show())?;
+    println(build_text(3, text).show())?;
+    println(build_alias(2, text, "last").show())?;
+}

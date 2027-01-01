@@ -5300,8 +5300,67 @@ mask followed by two zeros. Bit zero describes the first field, so
 On a read, consume the shape at the start of the output buffer before
 writing the result. On an append or store, read it immediately after
 the tuple. The adapter reuses a single stack buffer of up to 152 bytes
-for these operations. Nested tuple shapes, vector builders and detached
-row writes still require separate handling for managed elements.
+for these operations. Keep the element tuple flat. Nested tuple shapes
+require additional shape information.
+
+### Build vectors with managed tuple fields
+
+Use [wide_owned.coil](../adapters/fixtures/wide_owned.coil) to return an
+empty vector, a literal or a vector built in a loop. Supply borrowed
+heap parameters for managed fields and keep them live until the call
+returns. All rows must use the same column types and reference mask.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_owned.coil -o target/wide_owned.ccoil
+scripts/archive-object.sh target/wide_owned.ccoil build_text,build_alias,build16,empty_text,make_objects \
+    x86_64 target/wide-owned.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-owned tests/wide_owned.c target/wide-owned.o
+```
+
+For example, each iteration of `build_alias(ctx, n, a, b)` appends
+`(a, i, b)` and `(b, i, b)`. The vector owns one reference to `a` and
+three to `b` per iteration, including when both handles are identical.
+Check the panic flag before using the returned vector. Release the
+vector once on success. The loop needs a cleanup callback for the
+latest vector handle if an append fails. A failed initial allocation
+leaves a zero handle. A standalone literal needs no loop cleanup.
+
+For three to sixteen columns, pass `width | (mask << 8)` as the final
+argument to `coil_native_alloc(ctx, 9, words, count, extra)`. Count
+all words and acquire one reference per marked occurrence. An empty
+literal passes a null buffer and zero count with the same layout.
+For example, `build16` marks columns zero and fifteen with mask
+`0x8001`. Subsequent pushes use the [write shape](#use-managed-fields-in-wide-tuples).
+
+### Update nested rows with managed tuple fields
+
+The [nested example](../adapters/fixtures/wide_nested.coil) stores
+`(int, Item, bool)` in each row. Pass a live context first, followed
+by an outer vector or a table containing the vector, then the indices
+and any replacement object. Keep the parent and payload alive throughout.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/wide_nested.coil -o target/wide_nested.ccoil
+scripts/archive-object.sh target/wide_nested.ccoil push_row,set_row,get_row,push_field,set_field \
+    x86_64 target/wide-nested.o --coil-unwind panic --defer queue_cleanup --optimize --debug-lines --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-nested tests/wide_nested.c target/wide-nested.o
+```
+
+* `get_row(ctx, rows, i, j)` checks both indices. On success the caller
+  owns one reference to the selected item. It survives replacement of
+  the element. Release it once when finished.
+* `push_row` and `push_field` detach a shared row before appending.
+  The parent keeps the row live for the push.
+* `set_row` and `set_field` temporarily retain the detached row.
+  A failed bounds check or store queues that handle for cleanup.
+  Success releases the temporary owner and leaves the new item in the row.
+
+Check the context panic flag after every call. Write payloads must
+come from borrowed parameters distinct from the parent. Updates that
+require a separate temporary payload owner, including some string
+replacements, are still unsupported.
 
 ### Return a vector of wide scalar tuples
 
@@ -5932,7 +5991,9 @@ need no temporary retain or deferred cleanup. The class path makes the
 field unique, detaches the row and reloads the same field and index.
 A failed detach or reload stops execution before the append.
 
-Use flat scalar tuples of two to sixteen words. The row can feed one
+Use flat scalar tuples of two to sixteen words. For managed fields, see
+[managed row updates](#update-nested-rows-with-managed-tuple-fields).
+The row can feed one
 append in the same block, with scalar preparation between the detach
 or reload and the append. Pass only the original parent across calls or
 branches and obtain the row again before another mutation.

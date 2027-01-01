@@ -35,6 +35,18 @@ bridge CHANGE_AT, change_at
 bridge FLAG_AT, flag_at
 bridge MARK_AT, mark_at
 bridge CHANGE_FIELD, change_field
+#elif defined(PUSH_ROW)
+bridge PUSH_ROW, push_row
+bridge SET_ROW, set_row
+bridge GET_ROW, get_row
+bridge PUSH_FIELD, push_field
+bridge SET_FIELD, set_field
+#elif defined(BUILD_TEXT)
+bridge BUILD_TEXT, build_text
+bridge BUILD_ALIAS, build_alias
+bridge BUILD16, build16
+bridge EMPTY_TEXT, empty_text
+bridge MAKE_OBJECTS, make_objects
 #elif defined(BUILD3)
 bridge BUILD3, build3
 bridge BUILD16, build16

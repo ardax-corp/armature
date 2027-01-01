@@ -1,0 +1,52 @@
+use io::sync::println;
+
+shared class Item {
+    pub value: int,
+}
+
+shared class Table {
+    pub rows: Vec<Vec<(int, Item, bool)>>,
+}
+
+#[inline(never)]
+fn push_row(Vec<Vec<(int, Item, bool)>> rows, int i, Item s) {
+    rows[i].push((i, s, true));
+}
+
+#[inline(never)]
+fn set_row(Vec<Vec<(int, Item, bool)>> rows, int i, int j, Item s) {
+    rows[i][j] = (i, s, false);
+}
+
+#[inline(never)]
+fn get_row(Vec<Vec<(int, Item, bool)>> rows, int i, int j) -> Item {
+    let (_, s, _) = rows[i][j];
+    return s;
+}
+
+#[inline(never)]
+fn push_field(Table t, int i, Item s) {
+    t.rows[i].push((i, s, true));
+}
+
+#[inline(never)]
+fn set_field(Table t, int i, int j, Item s) {
+    t.rows[i][j] = (i, s, false);
+}
+
+fn main() {
+    let row: Vec<(int, Item, bool)> = [(10, new Item(0), true)];
+    let rows: Vec<Vec<(int, Item, bool)>> = [row, row];
+    push_row(rows, 1, new Item(1));
+    let saved = get_row(rows, 1, 1);
+    set_row(rows, 1, 1, new Item(2));
+    let t = new Table(rows);
+    push_field(t, 1, new Item(3));
+    set_field(t, 1, 0, new Item(4));
+    println(saved.value.show())?;
+    println(get_row(rows, 1, 1).value.show())?;
+    println(get_row(rows, 0, 0).value.show())?;
+    println(get_row(t.rows, 1, 0).value.show())?;
+    println(get_row(t.rows, 1, 2).value.show())?;
+    println(get_row(t.rows, 0, 0).value.show())?;
+}

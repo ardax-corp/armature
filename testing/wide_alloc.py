@@ -51,7 +51,8 @@ def check(emitter, archive, work):
     emit = mutation_fixture(emitter, archive, work, "empty3", literal(0, 3, ()))
     for width in (17, 257):
         emit(f"empty width {width}", literal(0, width, ()))
-    emit("empty masked", literal(0, 3, (), mask=1))
+    emit("empty masked", literal(0, 3, (), mask=1), valid=True)
+    emit("empty mask outside row", literal(0, 3, (), mask=8))
 
     ids = (0, *range(3, 16), 1, 2, *range(15, 2, -1), 0, 29, 31)
     emit = mutation_fixture(emitter, archive, work, "make16", literal(32, 16, ids))

@@ -232,6 +232,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    share one stack buffer for flat elements of three to sixteen scalar words.
    [Managed tuple fields](docs/coil.md#use-managed-fields-in-wide-tuples)
    support borrowed writes and checked reference transfers on return.
+   [Managed tuple builders](docs/coil.md#build-vectors-with-managed-tuple-fields)
+   preserve the allocation mask and count repeated references per field.
+   [Managed row updates](docs/coil.md#update-nested-rows-with-managed-tuple-fields)
+   accept borrowed objects and keep returned items alive across replacement.
    [Nested updates](docs/coil.md#update-a-wide-tuple-in-a-nested-vector)
    detach shared rows and reload class fields before retaining a row.
    [Nested tuple appends](docs/coil.md#append-a-tuple-to-a-nested-vector)

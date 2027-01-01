@@ -24,7 +24,9 @@ check_wide() {
     for arch in "${targets[@]}"; do
         for mode in normal optimized; do
             flags=()
-            if [[ $fixture == wide_builder || $fixture == wide_rows ]]; then flags+=(--defer queue_cleanup); fi
+            case "$fixture" in
+                wide_builder|wide_rows|wide_owned|wide_nested) flags+=(--defer queue_cleanup) ;;
+            esac
             if [[ $mode == optimized ]]; then
                 flags+=(--optimize --unwind-tables --line-map "$work/lines")
             fi
@@ -75,3 +77,5 @@ check_wide wide_builder build3 build16 build_twice collect3
 check_wide wide_rows weight_at change_at flag_at mark_at change_field
 check_wide wide_append_rows append_at append_field append_pair_at
 check_wide wide_managed text_at number_at append_text replace_text append_alias first_of_two last_of_two value_of_two push16 tail16
+check_wide wide_owned build_text build_alias build16 empty_text make_objects
+check_wide wide_nested push_row set_row get_row push_field set_field
