@@ -1,3 +1,5 @@
+use armature::wasm_target::host_import;
+
 // Standalone wasm32 modules. A definition is staged until both verification
 // and encoding succeed. Function indices are assigned only at finish().
 use armature::Code;
@@ -94,6 +96,7 @@ class Module {
     storage: Segment,
     offsets: HashMap<string, int>,
     trace: Option<Layout>,
+    wasi: bool,
 }
 
 impl Module {
@@ -102,14 +105,19 @@ impl Module {
     }
 
     pub static fn with_layout(Option<Layout> trace) -> Module {
+        return Module::with_profile(trace, false);
+    }
+
+    pub static fn with_profile(Option<Layout> trace, bool wasi) -> Module {
         return new Module(
             Signatures::new(),
             Vec::new(),
             HashMap::new(),
-            false,
+            wasi,
             Segment::new(Storage::Writable),
             HashMap::new(),
             trace,
+            wasi,
         );
     }
 
@@ -305,11 +313,21 @@ impl Module {
             }
         }
         let types: HashMap<string, Vec<byte>> = HashMap::new();
+        let bindings: HashMap<string, (string, string)> = HashMap::new();
         for entry in self.signatures.ordered() {
             let (name, proto) = entry;
             let params = proto.params;
             if self.signatures.variadic(name) {
                 params.push(Width::I32);
+            }
+            if indices.contains(name) {
+                let _ = bindings.insert(name, host_import(self.wasi, name, params, proto.result)?);
+            }
+            if self.wasi &&
+               self.bodies.contains(name) &&
+               (name == "_start" || name == "_initialize") &&
+               (params.len() != 0 || proto.result != Width::Void) {
+                raise Error::Unsupported("WASI entry point must be () -> void");
             }
             let _ = types.insert(name, signature(params, proto.result)?);
         }
@@ -333,8 +351,9 @@ impl Module {
         uleb(code, count);
         for name in imports {
             append(signatures, required(types.get(name))?);
-            blob(hosts, to_bytes("env"));
-            blob(hosts, to_bytes(name));
+            let (namespace, field) = required(bindings.get(name))?;
+            blob(hosts, to_bytes(namespace));
+            blob(hosts, to_bytes(field));
             hosts.emit(0);
             uleb(hosts, required(indices.get(name))?);
         }

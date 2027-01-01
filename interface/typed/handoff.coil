@@ -1,3 +1,4 @@
+use armature::wasm_target::is_wasm;
 use armature::wasm::BodyCache;
 use armature::wasm_body::Body as WasmBody;
 use armature::wasm_cache::restore as restore_wasm;
@@ -1844,6 +1845,7 @@ impl Input {
     // Keep the wire decoder, ownership checks and optional scalar passes
     // common. A finished Wasm module needs no native image or frame ABI.
     pub fn emit_wasm(
+        bool wasi,
         Option<TypedCache> cache,
         bool optimize,
         bool memory,
@@ -1853,12 +1855,13 @@ impl Input {
         self.definitions = n;
         let layout = WasmLayout::new();
         let writer = new Session(
-            Wasm::with_layout(
+            Wasm::with_profile(
                 if locations.is_some() {
                     Some(layout)
                 } else {
                     None
                 },
+                wasi,
             ),
         );
         self.install_tables(
@@ -2367,11 +2370,18 @@ fn compile_output(
         false,
         None,
     );
-    let output = if target == "wasm32" {
+    let output = if is_wasm(target) {
         if destination != Destination::Object || (flags & 2) != 0 {
             raise "wasm32 supports typed module output without unwind tables";
         }
-        reader.emit_wasm(cache, (flags & 1) != 0, (flags & 4) != 0, locations)
+        reader
+            .emit_wasm(
+                target == "wasm32-wasip1",
+                cache,
+                (flags & 1) != 0,
+                (flags & 4) != 0,
+                locations,
+            )
     } else {
         let spec = TargetSpec::parse(target)?;
         let image: Option<Session<Image>> = None;

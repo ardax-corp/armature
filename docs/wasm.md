@@ -8,6 +8,17 @@ use `armature::wasm::Module::new()` as in [the example](../examples/wasm.coil).
 Both paths verify input before committing a definition. Run any desired
 IR passes before emission.
 
+## Target names
+
+`wasm32-unknown-unknown` selects the same freestanding output as `wasm32`.
+Use `wasm32-wasip1` for WASI Preview 1. This profile always exports
+memory, checks the signatures of defined `_start` and `_initialize`
+functions and resolves Coil's `coil_wasi_*` imports against
+`wasi_snapshot_preview1`. For example, `coil_wasi_args_sizes_get` must
+take two I32 offsets and return an I32 errno. Other imports use `env`.
+The producer supplies the command or reactor entry point. Armature
+does not embed a runtime or grant host capabilities.
+
 ## Try it
 
 Run from the Armature checkout with Coil and Node on PATH.

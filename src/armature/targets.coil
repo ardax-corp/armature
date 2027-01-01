@@ -1,3 +1,5 @@
+use armature::wasm_target::is_wasm;
+
 // One output object per emitter. Keep IR construction and optional passes
 // independent of the platform writer. The callbacks share one module.
 use armature::Artifact;
@@ -501,7 +503,7 @@ impl TargetSpec {
 
 /// Select the target explicitly, independent of the build host.
 fn open_target(string arch, bool tables) -> Result<Emitter, string> {
-    if arch == "wasm32" {
+    if is_wasm(arch) {
         let writer = open_object(arch, tables)?;
         return Ok(writer.code);
     }
@@ -511,11 +513,11 @@ fn open_target(string arch, bool tables) -> Result<Emitter, string> {
 
 /// Select a writer for both typed IR and object-level definitions.
 fn open_object(string arch, bool tables) -> Result<ObjectWriter, string> {
-    if arch == "wasm32" {
+    if is_wasm(arch) {
         if tables {
             raise "wasm32 does not support native unwind tables";
         }
-        let m = new Session(Wasm::new());
+        let m = new Session(Wasm::with_profile(None, arch == "wasm32-wasip1"));
         let code = new Emitter(
             fn (string name, Vec<Width> params, Width result) use (m) => m
                 .writer
