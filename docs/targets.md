@@ -866,7 +866,8 @@ The dispatcher builds a `FloatTarget` lazily for graphs containing floating
 values, indirect results or local storage. For custom allocation, check
 `needs_scalar_graph(graph, types)` and use
 `emit_scalar_graph(machine, target, graph, types)` when true.
-`GraphCompiler` remains the integer-only helper.
+`GraphCompiler` remains the integer-only helper. It does not split live
+ranges, so functions under register pressure can be larger.
 
 Both paths use `armature::branches::emit_layout` for jump placement,
 range retries and trap exits. A `GraphBody` supplies the prologue,
