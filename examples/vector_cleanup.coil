@@ -1,0 +1,122 @@
+// Protect ordinary calls that take and return vectors by value. The
+// arguments exhaust both register banks and leave an owner on the stack.
+use armature::CallLog;
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::elf::ReleaseArg;
+use armature::elf::ReleaseValue;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+class Guard {
+    pub graph: Graph,
+    pub first: int,
+    pub second: int,
+    pub log: CallLog,
+}
+
+// long owner, V x, double d, int i, V a, long middle, V b, V c, long p,
+// V e, V f, V g, V h, V j, long q, r, s, t, u, V k, long last
+fn signature(Width v) -> Prototype {
+    let w = Width::I64;
+    return new Prototype(
+        [w, v, Width::F64, Width::I32, v, w, v, v, w, v, v, v, v, v, w, w, w, w, w, v, w],
+        v,
+    );
+}
+
+// Parameters 0 to 3 are owners. The fourth is never a call argument.
+// Both results stay live: the first one across the second call.
+fn guard(int line) -> Guard {
+    let w = Width::I64;
+    let v = Width::I32x4;
+    let b = Block::new([w, w, w, w, w, v, v, Width::F64, Width::I32]);
+    let inputs: Vec<int> = [0, 5, 7, 8, 6, 1, 5, 6, 3, 5, 6, 5, 6, 5, 0, 1, 2, 0, 1, 6, 2];
+    let sig = signature(v);
+    let first = b.push(Node::Direct("vector_step", inputs, v));
+    // The stacked vector just before the last owner holds the first result.
+    inputs[19] = first;
+    let log = new CallLog(Vec::new());
+    let second = b.push(Node::IndirectAt(4, inputs, sig, line, log));
+    let lanes = b.push(Node::Reinterpret(Width::I128, first));
+    let other = b.push(Node::Reinterpret(Width::I128, second));
+    let low = b.push(Node::Word(lanes, 0));
+    let high = b.push(Node::Word(other, 1));
+    b.exit = Exit::Return(b.push(Node::Reinterpret(v, b.push(Node::Join(low, high)))));
+    return new Guard(new Graph([b], v), first, second, log);
+}
+
+fn emit(Module m) -> Result<Vec<byte>, Error> {
+    // By argument position: in a register, in a position that LP64D moves
+    // past the preceding vector words, and on the stack after a vector.
+    let g = guard(42);
+    let id = m.graph_cleanup_args(
+        "guard_arguments",
+        g.graph,
+        [
+            new ReleaseArg(0, g.first, 20, "drop_owner"),
+            new ReleaseArg(0, g.first, 5, "drop_owner"),
+            new ReleaseArg(0, g.first, 0, "drop_owner"),
+            new ReleaseArg(0, g.second, 0, "drop_owner"),
+            new ReleaseArg(0, g.second, 5, "drop_owner"),
+            new ReleaseArg(0, g.second, 20, "drop_owner"),
+        ],
+    )?;
+    // By local value, including an owner that the callee never receives.
+    let h = guard(43);
+    let other = m.graph_cleanup_values(
+        "guard_values",
+        h.graph,
+        [
+            new ReleaseValue(0, h.first, 2, "drop_owner"),
+            new ReleaseValue(0, h.first, 1, "drop_owner"),
+            new ReleaseValue(0, h.first, 0, "drop_owner"),
+            new ReleaseValue(0, h.first, 3, "drop_hidden"),
+            new ReleaseValue(0, h.second, 0, "drop_owner"),
+            new ReleaseValue(0, h.second, 1, "drop_owner"),
+            new ReleaseValue(0, h.second, 2, "drop_owner"),
+            new ReleaseValue(0, h.second, 3, "drop_hidden"),
+        ],
+    )?;
+    let rows: Vec<Line> = [];
+    for item in [(id, g.log), (other, h.log)] {
+        let (body, log) = item;
+        if log.sites.len() != 1 {
+            raise Error::BadBody;
+        }
+        let (line, offset) = log.sites[0];
+        rows.push(new Line(body, offset, "vector.coil", line, 1));
+    }
+    return match m.finish_debug(rows) {
+        Ok(object) => Ok(object),
+        Err(reason) => Err(Error::Unsupported(reason)),
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    let cpu = if argv[1] == "x86_64" {
+        Native::SystemV64
+    } else if argv[1] == "aarch64" {
+        Native::Aapcs64
+    } else if argv[1] == "riscv64" {
+        Native::Lp64d
+    } else {
+        raise Error::Unsupported("expected x86_64, aarch64 or riscv64");
+    };
+    if write_all(stdout(), emit(Module::unwind(cpu))?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}
