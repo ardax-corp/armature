@@ -73,6 +73,7 @@ jobs:
         run: |
           scripts/check-cache-files.sh
           scripts/check-cache.sh
+          scripts/check-cache-stress.sh
       - run: scripts/check-parallel-image.sh --cross
       - run: scripts/check-jit.sh
       - name: Verify inline frames and local variables across object formats
@@ -156,6 +157,7 @@ jobs:
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
       - run: scripts/bench-fib.sh 2
       - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
+      - run: scripts/bench-costs.sh --check
   archive:
     runs-on: ubuntu-latest
     steps:

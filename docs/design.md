@@ -29,6 +29,9 @@ particular frontend. The following rules guide new APIs.
 
 ## Compilation cost per function
 
+The [cost baseline](costs.md) measures every graph pass on and off across
+eight workloads. This section follows one function across revisions.
+
 The [stage benchmark](../README.md#instruction-counts-for-small-functions)
 tracks [#43](https://github.com/ardax-corp/armature/issues/43) separately
 from parallel throughput and cache hits. These are host instructions per
