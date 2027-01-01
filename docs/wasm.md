@@ -43,7 +43,7 @@ Use the usual size, copy and release functions. The copied bytes are
 the final module. See the [C producer](../tests/typed_wasm.c) and
 [JavaScript consumer](../tests/typed_wasm.mjs) for a complete example.
 
-Run the shared-library checks on Linux with
+Use Node 24 for the exception tests. Run the shared-library checks on Linux with
 
 ```sh
 scripts/build-library.sh
@@ -61,8 +61,19 @@ tables, even when every body hits. Native and Wasm keys are distinct.
 
 The target rejects native unwind tables, images, bounded
 groups and closed native text. Use explicit failure returns or guard
-status for recoverable failures. A host exception cannot run Armature's
-native cleanup landing pads.
+status for recoverable failures.
+
+## Exceptions and ownership
+
+With [typed cleanup](handoff.md#handle-cleanup-on-unwind-122) and compile
+flag 2, Armature emits standard Wasm `try_table`, `catch_all_ref` and
+`throw_ref` instructions. A throwing call restores its frame, releases
+the live owners in the order specified by the ownership analysis and
+rethrows the same exception. The release import must never throw.
+The lower-level `Module.graph_cleanup_values` accepts explicit release
+actions. Protected groups bypass the body cache. See the [runtime
+tests](../tests/typed_unwind_wasm.mjs) for transfer, guard and variadic
+examples. Wasm traps such as out-of-bounds loads cannot be caught this way.
 
 For source locations, `armature_compile_typed_debug_v1` accepts the
 [usual rows](handoff.md#source-locations). It emits a Wasm `name` section
@@ -77,7 +88,8 @@ a trap offset from a Node stack trace.
 
 - Every definition is exported by name. Direct calls can resolve forward
   or recursively. A called but undefined name imports a function from
-  `env` with that name. Declarations alone create no imports. Inspect
+  `env` with that name, except for the WASI bindings above.
+  Declarations alone create no imports. Inspect
   `WebAssembly.Module.imports(module)` before instantiation and supply
   only the host functions the program should have.
 - I32 and Bool use i32. Bool parameters and call results normalize any
@@ -116,9 +128,9 @@ a trap offset from a Node stack trace.
   available to the client. Pages 1 through 16 hold a downward-growing
   stack with 16-byte aligned slots. Frames larger than 1 MiB fail
   emission and runtime stack exhaustion traps. The reserved pages are
-  visible to code with memory access. A trap or throwing import can
-  bypass the normal return that restores the stack pointer. Discard
-  the instance after such a failure.
+  visible to code with memory access. Discard the instance after a
+  trap or an exception through an unprotected frame, as either can
+  leave the stack pointer below its starting position.
 
 ## Static data
 

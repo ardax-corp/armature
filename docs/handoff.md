@@ -1984,6 +1984,10 @@ host permission, runtime symbol or jump table is required.
 
 ## Handle cleanup on unwind (1.22)
 
+The [Wasm targets](wasm.md#exceptions-and-ownership) accept the same
+header and flag 2 for standard Wasm exception handling. They bypass the
+body cache for these groups.
+
 On Linux `x86_64`, `aarch64`, `riscv64` and `riscv64+v`, use
 `ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
 (unwind tables). The release index counts from zero across all definitions

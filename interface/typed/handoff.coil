@@ -836,23 +836,21 @@ impl Input {
         }
         if (features & 2097152) != 0 {
             if let Some(h) = self.handles {
-                let spec = match native {
-                    Some(target) => target,
-                    None => {
-                        raise "wasm32 cannot emit exceptional cleanup";
-                    },
-                };
-                let hooks = match image {
-                    Some(session) => CleanupCalls::open_image(
-                        spec,
-                        release,
-                        self.names,
-                        self.signatures,
-                        h,
-                        n,
-                        session,
-                    )?,
-                    None => CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                let hooks = if let Some(spec) = native {
+                    match image {
+                        Some(session) => CleanupCalls::open_image(
+                            spec,
+                            release,
+                            self.names,
+                            self.signatures,
+                            h,
+                            n,
+                            session,
+                        )?,
+                        None => CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                    }
+                } else {
+                    CleanupCalls::wasm(release, self.names, self.signatures, h, n)?
                 };
                 self.cleanups = Some(hooks);
             }
@@ -1846,12 +1844,16 @@ impl Input {
     // common. A finished Wasm module needs no native image or frame ABI.
     pub fn emit_wasm(
         bool wasi,
+        bool unwind,
         Option<TypedCache> cache,
         bool optimize,
         bool memory,
         Option<string> locations,
     ) -> Result<Output, string> {
-        let n = self.header(None, memory, false, None)?;
+        let n = self.header(None, memory, unwind, None)?;
+        if unwind && self.cleanups.is_none() {
+            raise "wasm32 unwind requires ARM_FEATURE_CLEANUP";
+        }
         self.definitions = n;
         let layout = WasmLayout::new();
         let writer = new Session(
@@ -1873,6 +1875,11 @@ impl Input {
         for i in 0..n {
             let g = self.read_graph(i, true, optimize, locations.is_some())?;
             let ready = prepare_with_slots(g, optimize, (self.features & 64) != 0)?;
+            let actions = if let Some(hooks) = self.cleanups {
+                Some(hooks.restore(ready)?)
+            } else {
+                None
+            };
             if let Some(trace) = self.trace {
                 if let Some(origins) = trace.calls {
                     orders.push(resolve_symbols(ready, origins));
@@ -1883,7 +1890,12 @@ impl Input {
             } else {
                 None
             };
-            if let Err(error) = writer.writer.graph_cached(self.function, ready, bodies) {
+            let emitted = if let Some(sites) = actions {
+                writer.writer.graph_cleanup_values(self.function, ready, sites)
+            } else {
+                writer.writer.graph_cached(self.function, ready, bodies)
+            };
+            if let Err(error) = emitted {
                 raise "cannot emit wasm32 function: " + error.show();
             }
         }
@@ -2371,12 +2383,13 @@ fn compile_output(
         None,
     );
     let output = if is_wasm(target) {
-        if destination != Destination::Object || (flags & 2) != 0 {
-            raise "wasm32 supports typed module output without unwind tables";
+        if destination != Destination::Object {
+            raise "wasm32 requires typed module output";
         }
         reader
             .emit_wasm(
                 target == "wasm32-wasip1",
+                (flags & 2) != 0,
                 cache,
                 (flags & 1) != 0,
                 (flags & 4) != 0,

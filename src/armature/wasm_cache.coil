@@ -28,6 +28,10 @@ fn record(string id, Body body) -> Vec<byte> {
                 out.emit(0);
                 write_number(out, key);
             },
+            Fixup::Cleanup(name) => {
+                out.emit(4);
+                write_name(out, name);
+            },
             Fixup::Direct(name) => {
                 out.emit(1);
                 write_name(out, name);
@@ -83,6 +87,7 @@ fn restore(string id, Vec<byte> bytes) -> Option<Body> {
         last = offset;
         let fix = match r.number(1)? {
             0 => Fixup::Location(r.number(8)?),
+            4 => Fixup::Cleanup(r.name(true)?),
             1 => Fixup::Direct(r.name(true)?),
             2 => Fixup::Address(r.name(true)?),
             3 => {

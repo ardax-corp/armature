@@ -40,7 +40,7 @@ static void reject(int64_t count, int flags) {
 }
 
 int main(int argc, char **argv) {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
     coil_runtime *runtime = coil_runtime_new();
     assert(runtime);
     int flags = ARM_ALLOW_MEMORY | atoi(argv[1]);
@@ -48,7 +48,21 @@ int main(int argc, char **argv) {
     reject(count, 0);
     reject(count, flags | 2);
     reject(count - 1, flags);
-    coil_handle h = armature_compile_typed_v1("wasm32", names, group, count, flags);
+    // Wide division expands into new blocks. The owner and call IDs both
+    // change before the exception handler is emitted.
+    int64_t wide[] = {
+        ARM_CLEANUP_HEADER(1, 2, 2),
+        ARM_I64, 3, ARM_I128, ARM_I128, ARM_OWNER,
+        ARM_I64, 1, ARM_I64,
+        ARM_VOID, 1, ARM_OWNER,
+        1, 4, ARM_UDIV, 0, 1, ARM_WORD128, 3, 0,
+        ARM_CALL, 1, 1, 4, ARM_CALL, 2, 1, 2, ARM_RETURN, 5,
+    };
+    wide[3] |= ARM_FEATURE_I128;
+    coil_handle h = argc == 3
+        ? armature_compile_typed_v1("wasm32", "divide,accept,drop_ref", wide,
+                                     sizeof(wide) / sizeof(*wide), flags | 2)
+        : armature_compile_typed_v1("wasm32", names, group, count, flags);
     assert(h);
     int64_t n = armature_size_v1(h);
     if (n <= 0) {

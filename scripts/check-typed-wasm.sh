@@ -12,6 +12,10 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_tables.c 
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_wasi.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasi
+for group in vararg_unwind guard_cleanup; do
+    cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface "tests/typed_$group.c" \
+        -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o "target/wasm-$group"
+done
 # Compile the other existing typed producer groups and validate every
 # resulting module. The cases below also instantiate and run the code.
 groups=(plain managed_stack managed_pairs widths checked acquire fallible-plain
@@ -25,6 +29,7 @@ for flags in 0 1; do
             { echo "Invalid wasm32 output for $group with flags $flags" >&2; exit 1; }
     done
     target/typed-wasm "$flags" | node tests/typed_wasm.mjs
+    target/typed-wasm "$flags" wide | node tests/typed_unwind_wasm.mjs wide
     target/typed-wasm-host wasm32 "$flags" vectors | node tests/typed_vectors_wasm.mjs
     target/typed-wasm-host wasm32 "$flags" debug | node tests/typed_debug_wasm.mjs
     target/typed-wasm-host wasm32 "$flags" fallible | node tests/typed_handles_wasm.mjs
@@ -33,4 +38,14 @@ for flags in 0 1; do
     for arch in wasm32-wasip1 wasm32-unknown-unknown; do
         target/typed-wasi "$arch" "$flags" | node tests/typed_wasi.mjs "$arch"
     done
+done
+# These modules require standard Wasm exception handling (try_table).
+for flags in 2 3; do
+    for group in conditional throwing pair_cleanup; do
+        target/typed-wasm-host wasm32 "$flags" "$group" | node tests/typed_unwind_wasm.mjs "$group"
+    done
+    target/typed-wasm-host wasm32 "$flags" managed_pairs |
+        node -e 'new WebAssembly.Module(require("node:fs").readFileSync(0))'
+    target/wasm-vararg_unwind wasm32 "$flags" | node tests/typed_unwind_wasm.mjs vararg_unwind
+    target/wasm-guard_cleanup wasm32 "$flags" debug | node tests/typed_unwind_wasm.mjs guard_cleanup
 done

@@ -1,3 +1,5 @@
+use armature::cleanup_values::ReleaseValue;
+use armature::ir::call_inputs;
 use armature::Code;
 use armature::wasm_ops::index32;
 use armature::wasm_simd::kernel;
@@ -30,6 +32,7 @@ use armature::wasm_ops::unsigned;
 enum Fixup {
     Location(int),
     Direct(string),
+    Cleanup(string),
     Address(string),
     Indirect(Vec<Width>, Width),
 }
@@ -435,7 +438,29 @@ fn adjust_stack(Code c, int frame, bool enter) {
     c.emit(0);
 }
 
-fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
+// A successful call skips the handler after storing its results. On
+// exception catch_all_ref branches with the original exception on the
+// operand stack, below each release call's arguments.
+fn protect(Code c) {
+    c.emit(0x02);
+    c.emit(0x40); // block
+    c.emit(0x02);
+    c.emit(0x69); // block (result exnref)
+    c.emit(0x1f);
+    c.emit(0x40); // try_table
+    c.emit(1);
+    c.emit(3);
+    c.emit(0); // catch_all_ref 0
+}
+
+fn encode(
+    Graph g,
+    Vec<Vec<Width>> types,
+    bool debug,
+    Option<Vec<ReleaseValue>> cleanup,
+) -> Result<Body, Error> {
+    let actions = cleanup ?? Vec::new();
+    let site = 0;
     let c = Code::reserve(64);
     let body = new Body(Code::reserve(0), Vec::new(), false, 0, 0);
     let vectors = 0;
@@ -560,6 +585,21 @@ fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
         let next = base + block.params.len();
         for node in block.nodes {
             let size = slot_size(node)?;
+            let first = site;
+            while site < actions.len() &&
+                  actions[site].block == i &&
+                  actions[site].value == next - base {
+                site += 1;
+            }
+            let guarded = site != first;
+            if guarded || (cleanup.is_some() && body.frame > 0) {
+                if call_inputs(node).is_some() {
+                    guarded = true;
+                    protect(c);
+                } else if guarded {
+                    raise Error::Unsupported("cleanup requires a call");
+                }
+            }
             if size > 0 {
                 stack_pointer(c);
                 constant(c, Width::I32, offset);
@@ -573,6 +613,20 @@ fn encode(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
                 put(c, upper[next]);
             }
             put(c, next);
+            if guarded {
+                c.emit(0x0b); // end try_table
+                c.emit(0x0c);
+                c.emit(1); // skip the handler
+                c.emit(0x0b);
+                adjust_stack(c, body.frame, false);
+                for j in first..site {
+                    get(c, base + actions[j].owner);
+                    c.emit(0x10);
+                    body.calls.push((c.offset(), Fixup::Cleanup(actions[j].release)));
+                }
+                c.emit(0x0a); // throw_ref
+                c.emit(0x0b);
+            }
             next = next + 1;
         }
         match block.exit {

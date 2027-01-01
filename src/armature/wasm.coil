@@ -1,3 +1,6 @@
+use armature::wasm_cleanup::protected_body;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::sites_for;
 use armature::wasm_target::host_import;
 
 // Standalone wasm32 modules. A definition is staged until both verification
@@ -197,7 +200,7 @@ impl Module {
     pub fn function(string name, Function f) -> Result<int, Error> {
         let widths = verify(f)?;
         let block = new Block(f.params, f.nodes, Exit::Return(f.output));
-        return self.define(name, new Graph([block], f.result), [widths], None);
+        return self.define(name, new Graph([block], f.result), [widths], None, None);
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
@@ -206,7 +209,19 @@ impl Module {
 
     pub fn graph_cached(string name, Graph g, Option<BodyCache> cache) -> Result<int, Error> {
         let types = verify_graph(g)?;
-        return self.define(name, g, types, cache);
+        return self.define(name, g, types, cache, None);
+    }
+
+    pub fn graph_cleanup_values(
+        string name,
+        Graph g,
+        Vec<ReleaseValue> actions,
+    ) -> Result<int, Error> {
+        let types = verify_graph(g)?;
+        if actions.len() > 0 {
+            actions = sites_for(g, types, actions)?;
+        }
+        return self.define(name, g, types, None, Some(actions));
     }
 
     fn define(
@@ -214,6 +229,7 @@ impl Module {
         Graph g,
         Vec<Vec<Width>> types,
         Option<BodyCache> cache,
+        Option<Vec<ReleaseValue>> cleanup,
     ) -> Result<int, Error> {
         if symbol_bytes(name).is_err() {
             raise Error::BadSymbol;
@@ -228,7 +244,17 @@ impl Module {
             let b = g.blocks[i];
             let _ = self.signatures.calls_with_widths(pending, b.params, b.nodes, types[i])?;
         }
-        let body = self.lower_cached(g, types, cache)?;
+        let body = if let Some(actions) = cleanup {
+            for action in actions {
+                if self.offsets.contains(action.release) {
+                    raise Error::DuplicateSymbol;
+                }
+                self.signatures.stage(pending, action.release, [Width::I64], Width::Void)?;
+            }
+            lower(g, types, self.trace.is_some(), cleanup)?
+        } else {
+            self.lower_cached(g, types, cache)?
+        };
         for (_, fix) in body.calls {
             if let Fixup::Direct(target) = fix {
                 if self.offsets.contains(target) {
@@ -257,11 +283,11 @@ impl Module {
             if let Some(body) = store.lookup() {
                 return Ok(body);
             }
-            let body = lower(g, types, debug)?;
+            let body = lower(g, types, debug, None)?;
             let _ = store.publish(body);
             return Ok(body);
         }
-        return lower(g, types, debug);
+        return lower(g, types, debug, None);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
@@ -288,6 +314,12 @@ impl Module {
                 let (_, fixup) = call;
                 match fixup {
                     Fixup::Location(_) => {},
+                    Fixup::Cleanup(target) => {
+                        if !self.bodies.contains(target) && !indices.contains(target) {
+                            let _ = indices.insert(target, imports.len());
+                            imports.push(target);
+                        }
+                    },
                     Fixup::Direct(target) => {
                         if !self.bodies.contains(target) && !indices.contains(target) {
                             let _ = indices.insert(target, imports.len());
@@ -472,6 +504,7 @@ impl Module {
                     linked.emit(bytes[i] as int);
                 }
                 match fixup {
+                    Fixup::Cleanup(target) => uleb(linked, required(indices.get(target))?),
                     Fixup::Location(key) => extra.push((linked.offset() - body.entry, key)),
                     Fixup::Direct(target) => {
                         if self.trace.is_some() {
@@ -583,7 +616,17 @@ fn required<T>(Option<T> item) -> Result<T, Error> {
     raise Error::UnresolvedRelocations;
 }
 
-fn lower(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
+fn lower(
+    Graph g,
+    Vec<Vec<Width>> types,
+    bool debug,
+    Option<Vec<ReleaseValue>> cleanup,
+) -> Result<Body, Error> {
+    if let Some(actions) = cleanup {
+        if actions.len() > 0 {
+            return protected_body(g, types, debug, actions);
+        }
+    }
     // Stage logical signatures before splitting wide arguments, so
     // an I128 declaration cannot accidentally match two I64 parameters.
     for row in types {
@@ -597,5 +640,5 @@ fn lower(Graph g, Vec<Vec<Width>> types, bool debug) -> Result<Body, Error> {
         g = lowered;
         types = verify_graph(g)?;
     }
-    return encode(g, types, debug);
+    return encode(g, types, debug, cleanup);
 }
