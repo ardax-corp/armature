@@ -886,10 +886,6 @@ fn returns_record_call(Vec<Node> nodes, int params, int output, Width result) ->
            call_result(nodes[nodes.len() - 1]) == result;
 }
 
-fn indirect_call(Node node) -> bool {
-    return buffer_result(call_result(node));
-}
-
 fn local_slot(Node node) -> Option<(int, int)> {
     return match node {
         Node::StackSlot(bytes) => Some((bytes, 8)),

@@ -19,6 +19,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
+use armature::inlining::inline_calls;
 use armature::inline_debug::Source;
 use armature::inline_debug::compile_unwind;
 use armature::inline_debug::mapped;
@@ -358,4 +359,25 @@ test("a vector parameter can return to the entry block") {
             assert!(compile(TargetSpec::parse(arch)?, tables, g).is_ok());
         }
     }
+}
+
+test("inlining a body with vector parameters and results keeps its lane types") {
+    let v = Width::I16x8;
+    let inner = Block::new([v, Width::F64, v]);
+    inner.exit = Exit::Return(2);
+    let body = new Graph([inner], v);
+    let outer = Block::new([v, Width::F64]);
+    outer.exit = Exit::Return(outer.push(Node::Direct("last", [0, 1, 0], v)));
+    let caller = new Graph([outer], v);
+    let g = inline_calls(caller, "last", body)?;
+    for block in g.blocks {
+        for node in block.nodes {
+            assert!(!matches!(Node::Direct(_, _, _), node));
+        }
+    }
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        assert!(compile(TargetSpec::parse(arch)?, false, g).is_ok());
+    }
+    body.blocks[0].params[0] = Width::I8x16;
+    assert!(matches!(Err(Error::SignatureMismatch(_)), inline_calls(caller, "last", body)));
 }
