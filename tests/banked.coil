@@ -1,0 +1,268 @@
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use banked::{Mixed, check_case, check_mixed, plan_mixed};
+use tests::assert;
+use bytes::contains;
+use string::to_bytes;
+
+const F = Width::F64;
+
+const I = Width::I64;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+fn planned(Native t, Graph g) -> Result<Mixed, string> {
+    if let Ok(found) = plan_mixed(t, g) {
+        let (_, plan) = found;
+        if let Some(all) = plan {
+            assert!(check_mixed(t, all)?);
+            return Ok(all);
+        }
+    }
+    raise "expected a plan with both register files";
+}
+
+fn rejected(Native t, Mixed all, string reason) -> bool {
+    if let Err(message) = check_mixed(t, all) {
+        return contains(to_bytes(message), to_bytes(reason));
+    }
+    return false;
+}
+
+// Both files hold a value across the call, and both results are used after it.
+fn across() -> Graph {
+    let b = Block::new([I, I, F]);
+    let reply = b.push(Node::Indirect(0, [1, 2], new Prototype([I, F], F)));
+    let total = b.push(Node::Float(FloatOp::Add, reply, 2));
+    let at = b.push(Node::StoreAt(1, 8, total));
+    b.exit = Exit::Return(at);
+    return new Graph([b], F);
+}
+
+test("a floating value cannot survive a call without a save") {
+    for t in targets() {
+        let all = planned(t, across())?;
+        let held = all.plans[0].fp_live[0];
+        assert!(held != 0);
+        all.plans[0].fp_live[0] = 0;
+        assert!(rejected(t, all, "lost value 2"));
+        // Saving the register that receives the result would undo it.
+        let reply = all.plans[0].regs[3];
+        all.plans[0].fp_live[0] = held | (1 << reply);
+        assert!(rejected(t, all, "restore overwrites call result"));
+        all.plans[0].fp_live[0] = held | (1 << 31);
+        assert!(rejected(t, all, "invalid call mask"));
+    }
+}
+
+test("an integer pointer must survive a call in a mixed function") {
+    for t in targets() {
+        let all = planned(t, across())?;
+        assert!(all.plans[0].gp_live[0] != 0);
+        all.plans[0].gp_live[0] = 0;
+        assert!(rejected(t, all, "lost value 1"));
+        all.plans[0].gp_live = [0, 0];
+        assert!(check_mixed(t, all).is_err());
+    }
+}
+
+test("live values cannot share a floating register or a spill slot") {
+    let b = Block::new([F, F]);
+    let sum = b.push(Node::Float(FloatOp::Add, 0, 1));
+    let product = b.push(Node::Float(FloatOp::Mul, 0, 1));
+    b.exit = Exit::Return(b.push(Node::Float(FloatOp::Sub, sum, product)));
+    for t in targets() {
+        let all = planned(t, new Graph([b], F))?;
+        all.plans[0].regs[product] = all.plans[0].regs[sum];
+        assert!(rejected(t, all, "lost value 2"));
+        all.plans[0].regs[product] = all.plans[0].regs[0];
+        assert!(check_mixed(t, all)?);
+        // Both scratch registers stay out of reach, and slots need a frame.
+        all.plans[0].regs[product] = 31;
+        assert!(rejected(t, all, "invalid location for value 3"));
+        all.plans[0].regs[product] = FIRST_SLOT;
+        assert!(rejected(t, all, "invalid location for value 3"));
+        all.plans[0].frame = 16;
+        assert!(check_mixed(t, all)?);
+        all.plans[0].regs[sum] = FIRST_SLOT;
+        assert!(rejected(t, all, "lost value 2"));
+    }
+}
+
+test("the two register files cannot spill to the same slot") {
+    let b = Block::new([F, I]);
+    let double = b.push(Node::Float(FloatOp::Add, 0, 0));
+    let next = b.push(Node::Apply(Binary::Add, 1, 1));
+    let _ = b.push(Node::Store(1, double));
+    b.exit = Exit::Return(next);
+    for t in targets() {
+        let all = planned(t, new Graph([b], I))?;
+        all.plans[0].frame = 16;
+        all.plans[0].regs[double] = FIRST_SLOT;
+        all.plans[0].gp[next] = FIRST_SLOT + 1;
+        assert!(check_mixed(t, all)?);
+        all.plans[0].gp[next] = FIRST_SLOT;
+        assert!(rejected(t, all, "lost value 2"));
+        // A dropped store is an error even though nothing reads its result.
+        all.plans[0].gp[next] = FIRST_SLOT + 1;
+        all.plans[0].regs[next + 1] = -1;
+        assert!(rejected(t, all, "incorrect effect at value 4"));
+        all.plans[0].regs[next + 1] = EFFECT_ONLY;
+        assert!(check_mixed(t, all)?);
+    }
+}
+
+test("both words of an I128 result are checked") {
+    let w = Width::I128;
+    let b = Block::new([w, F]);
+    let sum = b.push(Node::Apply(Binary::Add, 0, 0));
+    b.exit = Exit::Return(sum);
+    for t in targets() {
+        let all = planned(t, new Graph([b], w))?;
+        let pair = -1;
+        let i = all.graph.blocks[0].params.len();
+        for node in all.graph.blocks[0].nodes {
+            if let Node::Words(_, _) = node {
+                pair = i;
+            }
+            i += 1;
+        }
+        assert!(pair >= 0);
+        let high = all.plans[0].regs[pair];
+        all.plans[0].regs[pair] = -1;
+        assert!(rejected(t, all, "half of value"));
+        all.plans[0].regs[pair] = high;
+        // The low half must still be there when the pair is assembled.
+        if let Node::Words(low, second) = all.graph.blocks[0].nodes[pair -
+                                                                    all.graph.blocks[0].params.len()] {
+            all.plans[0].gp[second] = all.plans[0].gp[low];
+            assert!(rejected(t, all, "lost value"));
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+// A loop that rotates more values than either file has registers, so the
+// edge mixes registers, slots and cycles.
+fn rotating(int count) -> Graph {
+    let params: Vec<Width> = [I, I];
+    let args: Vec<int> = [0];
+    let shifted: Vec<int> = Vec::new();
+    for i in 0..count {
+        params.push(if i % 2 == 0 {
+            F
+        } else {
+            I
+        });
+        shifted.push(2 + (i + 2) % count);
+    }
+    let entry = Block::new([I, I, F]);
+    let start: Vec<int> = [0, 1];
+    for i in 0..count {
+        start
+            .push(
+                if i % 2 == 0 {
+                    entry.push(Node::Const(F, i))
+                } else {
+                    entry.push(Node::Const(I, i * 3))
+                },
+            );
+    }
+    entry.exit = Exit::Jump(new Edge(1, start));
+    let body = Block::new(params);
+    let left = body.push(Node::Apply(Binary::Sub, 1, body.push(Node::Const(I, 1))));
+    args.push(left);
+    for id in shifted {
+        args.push(id);
+    }
+    let all: Vec<int> = Vec::new();
+    for i in 0..params.len() {
+        all.push(i);
+    }
+    let more = body.push(Node::Apply(Binary::Ne, left, body.push(Node::Const(I, 0))));
+    body.exit = Exit::Branch(more, new Edge(1, args), new Edge(2, all));
+    let done = Block::new(params);
+    for i in 0..count {
+        let _ = done.push(Node::StoreAt(0, 8 * i, 2 + i));
+    }
+    done.exit = Exit::Return(1);
+    return new Graph([entry, body, done], I);
+}
+
+test("rotations across both files reach every home on both edges") {
+    for t in targets() {
+        for count in [4, 12, 40, 70] {
+            let all = planned(t, rotating(count))?;
+            // Two parameters of one block never share a home.
+            for bank in 0..2 {
+                let (a, b) = (2 + bank, 4 + bank);
+                let broken = all;
+                if bank == 0 {
+                    broken.plans[1].regs[b] = broken.plans[1].regs[a];
+                } else {
+                    broken.plans[1].gp[b] = broken.plans[1].gp[a];
+                }
+                assert!(
+                    rejected(t, broken, "wrong argument") || rejected(t, broken, "overlapping"),
+                );
+            }
+            assert!(check_mixed(t, all)?);
+        }
+    }
+}
+
+test("floating arguments overflow into integer registers and the stack") {
+    let params: Vec<Width> = [I];
+    let args: Vec<int> = Vec::new();
+    for i in 0..24 {
+        params.push(if i % 3 == 2 {
+            I
+        } else {
+            F
+        });
+        args.push(24 - i);
+    }
+    let passed: Vec<Width> = Vec::new();
+    for id in args {
+        passed.push(params[id]);
+    }
+    let b = Block::new(params);
+    let reply = b.push(Node::Indirect(0, args, new Prototype(passed, F)));
+    b.exit = Exit::Return(b.push(Node::Float(FloatOp::Add, reply, 1)));
+    for t in targets() {
+        let all = planned(t, new Graph([b], F))?;
+        // An input whose home was overwritten cannot reach the callee.
+        all.plans[0].regs[2] = all.plans[0].regs[1];
+        assert!(check_mixed(t, all).is_err());
+    }
+}
+
+test("integer-only graphs use the integer checker after legalization") {
+    let w = Width::I128;
+    let b = Block::new([w, I]);
+    let low = b.push(Node::Word(0, 0));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, low, 1)));
+    for t in targets() {
+        let g = new Graph([b], I);
+        if let Ok(found) = plan_mixed(t, g) {
+            let (_, plan) = found;
+            assert!(plan.is_none());
+        } else {
+            assert!(false);
+        }
+        assert!(check_case(t, g)?);
+    }
+}

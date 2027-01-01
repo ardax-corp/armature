@@ -95,7 +95,7 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
 
 The [limit checks](differential.md#representable-limits) cover branch reach
 and frame sizes just inside and outside each encodable range, with the
@@ -103,8 +103,6 @@ source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Model the floating registers and two-word values in the [allocation checker](../testing/symbolic.coil).
-  It skips graphs that use them today.
 - Add records, variadic calls and atomics to random graphs, or record why the
   dedicated tests are enough.
 - Document assumptions before allowing floating-point reassociation, or folding
@@ -232,6 +230,9 @@ and [precision costs](precision.md).
 - Investigate loop homes, reuse of freed volatile registers, leaf saved
   registers, next-use spilling and rematerialization. Include save/restore
   cost and unwind bytes. Check allocation symbolically after changes.
+- Stop saving registers around a call for values that are only passed to
+  block parameters without a home. About 8% of the saves in the random
+  matrix graphs are of this kind.
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
