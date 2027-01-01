@@ -267,6 +267,30 @@ Only the low scalar bits carry the value. Loads and stores still use
 alignment is required. See [issue #45](https://github.com/ardax-corp/armature/issues/45)
 for the division loop that motivated this change.
 
+Legacy SSE conversions and square roots preserve the upper lanes of
+the destination. If the previous iteration left a division result there,
+the processor may wait for that result even when the new inputs are
+independent. Armature emits `XORPS dst, dst` before integer-to-float
+conversions, and before precision changes and square roots when the XMM
+registers differ. In-place operations keep their source intact. Each
+clear costs three bytes, or four for XMM8–15. The emitter omits a
+redundant one-byte REX prefix when the conversion or square root uses
+only low registers and does not need a 64-bit integer operand.
+
+To measure the effect on an x86-64 Linux host, compile the
+[dependency benchmark](../benchmarks/xmm_dependencies.c) with GCC or Clang.
+
+```sh
+cc -std=c11 -O2 benchmarks/xmm_dependencies.c -o xmm-dependencies
+./xmm-dependencies
+```
+
+Each row times an instruction followed by `DIVSD` on the same destination,
+with independent inputs across iterations. The benchmark checks the
+result and reports the best of seven runs in nanoseconds per iteration.
+These are isolated instruction timings. Application gains depend on
+register allocation, processor model and the surrounding instructions.
+
 On RV64, single-precision register inputs follow the LP64D NaN-boxing
 rule. Bits 63 through 32 of a floating register holding F32 must be ones.
 The backend also handles F32 bits arriving in integer registers or memory.

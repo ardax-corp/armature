@@ -1776,12 +1776,18 @@ fn record_result(Code code, Width w, bool incoming) {
 // reading the previous destination's upper lanes. Only XMM8–15 need REX.
 // Memory moves must still access exactly the scalar width.
 fn fp_copy(Code code, bool _wide, int dst, int src) {
+    sse_rr(code, 0x28, dst, src);
+}
+
+// Two-byte SSE opcode with no REX.W. The caller emits any mandatory
+// prefix. Neither operand selects an 8-bit GP register, so omit bare REX.
+fn sse_rr(Code code, int opcode, int dst, int src) {
     if (dst | src) < 8 {
         code.emit(0x0f);
-        code.emit(0x28);
+        code.emit(opcode);
         code.emit(0xc0 | (dst << 3) | src);
     } else {
-        code.x86_rr(0x0f28, dst, src, false);
+        code.x86_rr(0x0f00 | opcode, dst, src, false);
     }
 }
 
@@ -1899,7 +1905,12 @@ fn fp_limit(Code code, bool wide, int src, int right, int power) {
     code.x86_rr(0x0f2e, src, right, false);
 }
 
+// Legacy scalar conversions and square roots merge upper lanes from
+// the old destination. XORPS breaks that dependency without touching
+// integer flags or MXCSR. In-place XMM operations must retain the input.
 fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+    // GP and XMM indices are independent. Clear once before the U64 split.
+    sse_rr(code, 0x57, dst, dst);
     let prefix = if wide {
         0xf2
     } else {
@@ -1907,7 +1918,11 @@ fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src)
     };
     if ext == Extension::Signed {
         code.emit(prefix);
-        code.x86_rr(0x0f2a, dst, src, long);
+        if long {
+            code.x86_rr(0x0f2a, dst, src, true);
+        } else {
+            sse_rr(code, 0x2a, dst, src);
+        }
         return;
     }
     if !long {
@@ -1952,13 +1967,16 @@ fn fp_const(Code code, bool wide, int dst, int bits) {
 }
 
 fn fp_convert(Code code, bool wide, int dst, int src) {
+    if dst != src {
+        sse_rr(code, 0x57, dst, dst);
+    }
     // CVTSS2SD uses F3, CVTSD2SS uses F2.
     code.emit(if wide {
         0xf3
     } else {
         0xf2
     });
-    code.x86_rr(0x0f5a, dst, src, false);
+    sse_rr(code, 0x5a, dst, src);
 }
 
 fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
@@ -1967,12 +1985,15 @@ fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
 
 fn unary_with(int right, Code code, Unary op, bool wide, int dst, int src) {
     if op == Unary::Sqrt {
+        if dst != src {
+            sse_rr(code, 0x57, dst, dst);
+        }
         code.emit(if wide {
             0xf2
         } else {
             0xf3
         });
-        code.x86_rr(0x0f51, dst, src, false);
+        sse_rr(code, 0x51, dst, src);
         return;
     }
     // Logical operations preserve signaling NaNs and signed zeros.

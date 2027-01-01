@@ -421,6 +421,74 @@ test("x86 scalar division copies the full XMM register before overwriting a lane
     }
 }
 
+test("x86 integer conversions clear the XMM destination even when the GP register number matches") {
+    let t = x86(native_machine(Native::SystemV64));
+    for wide in [false, true] {
+        let prefix: byte = if wide {
+            0xf2
+        } else {
+            0xf3
+        };
+        for long in [false, true] {
+            let signed = Code::reserve(8);
+            t.from_int(signed, wide, long, Extension::Signed, 2, 2);
+            let expected: Vec<byte> = [0x0f, 0x57, 0xd2, prefix];
+            if long {
+                expected.push(0x48);
+            }
+            expected.push(0x0f);
+            expected.push(0x2a);
+            expected.push(0xd2);
+            assert!(signed.finish() == expected);
+        }
+        let small = Code::reserve(12);
+        t.from_int(small, wide, false, Extension::Unsigned, 9, 1);
+        // xorps xmm9,xmm9 then zero-extend ecx into r10 before conversion.
+        let unsigned: Vec<byte> = [0x45, 0x0f, 0x57, 0xc9, 0x44, 0x8b, 0xd1, prefix, 0x4d, 0x0f, 0x2a, 0xca];
+        assert!(small.finish() == unsigned);
+
+        let large = Code::reserve(48);
+        t.from_int(large, wide, true, Extension::Unsigned, 2, 2);
+        let bytes = large.finish();
+        // Both U64 paths inherit the clear before test rdx,rdx and JS.
+        let start: Vec<byte> = [0x0f, 0x57, 0xd2, 0x48, 0x85, 0xd2, 0x78, 7, prefix, 0x48, 0x0f, 0x2a, 0xd2, 0xeb];
+        for i in 0..start.len() {
+            assert!(bytes[i] == start[i]);
+        }
+        assert!(15 + (bytes[14] as int) == bytes.len());
+    }
+}
+
+test("x86 precision changes and square roots clear only independent XMM destinations") {
+    let t = x86(native_machine(Native::SystemV64));
+    for wide in [false, true] {
+        let convert: byte = if wide {
+            0xf3
+        } else {
+            0xf2
+        };
+        let sqrt: byte = if wide {
+            0xf2
+        } else {
+            0xf3
+        };
+        let change = Code::reserve(8);
+        t.convert(change, wide, 3, 9);
+        let low: Vec<byte> = [0x0f, 0x57, 0xdb, convert, 0x41, 0x0f, 0x5a, 0xd9];
+        assert!(change.finish() == low);
+        let root = Code::reserve(9);
+        t.unary(root, Unary::Sqrt, wide, 9, 3);
+        let high: Vec<byte> = [0x45, 0x0f, 0x57, 0xc9, sqrt, 0x44, 0x0f, 0x51, 0xcb];
+        assert!(root.finish() == high);
+
+        let same = Code::reserve(10);
+        t.convert(same, wide, 9, 9);
+        t.unary(same, Unary::Sqrt, wide, 3, 3);
+        let inplace: Vec<byte> = [convert, 0x45, 0x0f, 0x5a, 0xc9, sqrt, 0x0f, 0x51, 0xdb];
+        assert!(same.finish() == inplace);
+    }
+}
+
 test("single FP argument moves skip holes and reload at the destination precision") {
     let m = native_machine(Native::Lp64d);
     let t = rv(m);

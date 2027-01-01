@@ -123,8 +123,12 @@ without migration.
 Scalar revision 3 adds [load forwarding](graph-forward.md) before
 common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
-Raw graph keys, code generation revision 19 and record format 1 stay
-unchanged.
+This scalar revision alone leaves raw graph keys unchanged.
+
+Code generation revision 20 breaks false dependencies in x86-64 scalar
+conversions and square roots and omits unnecessary REX prefixes. Upgrading
+from revision 19 repopulates both raw and scalar entries on every target.
+The record format stays at 1.
 
 Code generation revision 16 uses MOVAPS for x86-64 F32 and F64 copies
 between XMM registers. Scalar memory accesses keep their original width.
