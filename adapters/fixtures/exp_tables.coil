@@ -1,0 +1,19 @@
+use io::sync::println;
+use math::exp;
+
+const OFFSETS = readonly [17, -4294967313, 0, 8589934601];
+
+#[inline(never)]
+fn frozen_lookup(int i) -> int {
+    return OFFSETS[i];
+}
+
+#[inline(never)]
+fn frozen_exp(float x) -> float {
+    return exp(x);
+}
+
+fn main() {
+    println(frozen_lookup(1).show())?;
+    println(frozen_exp(1.0).show())?;
+}

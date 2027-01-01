@@ -3,6 +3,7 @@ mod bridge;
 mod cleanup;
 mod frontend;
 mod frozen;
+mod table_reads;
 mod externs;
 mod locations;
 mod raw;
@@ -30,7 +31,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--freeze-statics] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches] [--borrow-joins]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--freeze-statics | --freeze-tables PREFIX] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches] [--borrow-joins]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -39,6 +40,7 @@ fn run() -> Result<(), String> {
     let mut lines = false;
     let mut typed = false;
     let mut freeze = false;
+    let mut prefix = None;
     let mut jobs = 0u8;
     let mut imports = typed::Imports::default();
     let mut libc = false;
@@ -52,6 +54,17 @@ fn run() -> Result<(), String> {
             "--cleanup-on-unwind" => imports.cleanup_on_unwind = true,
             "--typed" => typed = true,
             "--freeze-statics" => freeze = true,
+            "--freeze-tables" => {
+                if prefix.is_some() { return Err("expected --freeze-tables once".into()); }
+                let (_, name) = options.next().ok_or("expected --freeze-tables PREFIX")?;
+                if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit())
+                    || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                {
+                    return Err("expected a C identifier for the table prefix".into());
+                }
+                prefix = Some(name.as_str());
+                freeze = true;
+            }
             "--jobs" => {
                 if jobs != 0 {
                     return Err("expected --jobs once".into());
@@ -126,10 +139,10 @@ fn run() -> Result<(), String> {
         return Err("foreign and handle options require --typed in the in-process host".into());
     }
     if freeze && source {
-        return Err("--freeze-statics requires a compiled .ccoil archive".into());
+        return Err("--freeze-statics or --freeze-tables requires a compiled .ccoil archive".into());
     }
     if freeze && !typed {
-        return Err("--freeze-statics requires --typed".into());
+        return Err("--freeze-statics or --freeze-tables requires --typed".into());
     }
     if imports.libm && !typed {
         return Err("--libm requires --typed in the in-process host".into());
@@ -145,7 +158,7 @@ fn run() -> Result<(), String> {
         }
         let (bodies, ids) = archive::decode_executable(&program.native_mir, program.memory)?;
         let bodies = if freeze {
-            frozen::select(bodies, names, &program)?
+            frozen::select(bodies, names, &program, prefix, &mut imports.tables)?
         } else {
             selection::select(bodies, names, Some(&HashSet::new()))?
         };

@@ -1348,6 +1348,38 @@ prevent freezing because they could change the values. For shared writable
 storage use [`--snapshot-statics`](#embed-scalar-statics-from-a-snapshot)
 or use the archive driver's `--startup` for dynamic initialization.
 
+### Embed constant arrays in a typed object
+
+Use `--typed --freeze-tables PREFIX` on a trusted reference-counted archive
+to include scalar constants and read-only arrays of 64-bit integers or
+floats. This includes the behavior of `--freeze-statics`. Choose a distinct
+C identifier prefix per linked object. Each table has an external symbol
+formed by appending its decimal static slot number to the prefix.
+
+For example, run Coil's own `math::exp` on x86-64 Linux. Its two 128-word
+tables are embedded once each. The `--libm` option supplies the remaining
+`pow` import. The test compares the generated exponential against C's `exp`.
+
+```sh
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/exp_tables.coil -o target/exp_tables.ccoil
+target/archive-build/debug/armature-inprocess target/exp_tables.ccoil \
+    frozen_lookup,frozen_exp x86_64 --typed --freeze-tables demo_ \
+    --libm --optimize --debug-lines --unwind-tables >target/exp_tables.o
+cc -O2 tests/exp_tables.c target/exp_tables.o -lm -o target/check-exp
+target/check-exp
+```
+
+The adapter accepts a nonempty array of raw scalar words with one snapshot
+reference. Every load of its slot in the archive must have a matching
+retain, cleanup registration, scalar index and release in one block.
+Repeated reads may share the same table. References that escape, stay live
+across blocks or share storage with another snapshot object are unsupported.
+The [typed table interface](handoff.md#read-only-word-tables-134) supplies
+the base address. The generated code checks each index before scaling it by
+eight. Out-of-range reads trap with reason 5 and the original MIR site.
+This option grants no access to unrelated raw memory operations.
+
 ### Dispatch borrowed function parameters directly
 
 Use `--typed --callback FUNCTION INDEX SYMBOL RESULT,i64[,PARAM...]`

@@ -1,6 +1,11 @@
-use super::freeze;
 use common::{HeapSnapshot, SnapWord, StartupOp, WORD_SCALAR};
 use compiler::native_mir::{MirConst, MirFunc, MirInst, MirTy, NativeBody, Terminator, ValueId};
+
+fn freeze(
+    selected: &mut [NativeBody], startup: &[StartupOp], pool: &[u64], kinds: &[u8], count: u32,
+) -> Result<(), String> {
+    super::freeze(selected, startup, pool, kinds, count, None).map(|_| ())
+}
 
 fn reader(name: &str, slot: u32, ty: MirTy) -> NativeBody {
     let mut mir = MirFunc::new(name);
@@ -68,4 +73,34 @@ fn reject_out_of_range_conflicting_and_written_slots() {
         dest: ValueId(1), slot: 0, value: ValueId(0),
     });
     assert!(freeze(&mut [read(), writer], &[RESTORE], &words, &[WORD_SCALAR], 1).is_err());
+}
+
+#[test]
+fn table_requires_private_raw_words() {
+    use common::{SnapObject, WORD_POINTER};
+    let root = SnapWord::Ref { index: 0, err_bit: false };
+    let array = |words| SnapObject::Array { elem_kind: WORD_SCALAR, words };
+    let mut snapshot = HeapSnapshot {
+        statics: vec![(1, root)],
+        objects: vec![array(vec![SnapWord::Raw(u64::MAX), SnapWord::Raw(1 << 63)])],
+    };
+    let read = |s: &HeapSnapshot| super::table(s, &super::references(s), root);
+    assert_eq!(read(&snapshot).unwrap(), [-1, i64::MIN]);
+    let tagged = SnapWord::Ref { index: 0, err_bit: true };
+    assert!(super::table(&snapshot, &[1], tagged).is_err());
+    snapshot.statics.push((2, tagged));
+    assert!(read(&snapshot).is_err());
+    snapshot.statics.pop();
+    snapshot.objects.push(SnapObject::Array { elem_kind: WORD_POINTER, words: vec![root] });
+    assert!(read(&snapshot).is_err());
+    snapshot.objects.pop();
+    for object in [
+        array(vec![]),
+        array(vec![SnapWord::UnitEnum { tag: 1, err_bit: false }]),
+        SnapObject::Array { elem_kind: WORD_POINTER, words: vec![SnapWord::Raw(0)] },
+        SnapObject::Bytes(vec![1, 2]),
+    ] {
+        snapshot.objects[0] = object;
+        assert!(read(&snapshot).is_err());
+    }
 }

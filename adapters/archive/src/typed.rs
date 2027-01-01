@@ -1,4 +1,4 @@
-//! Translate scalar Coil MIR and multiword results to the public typed 1.29
+//! Translate scalar Coil MIR and multiword results to the public typed 1.34
 //! protocol. No archive encoding, target registers or stack offsets here.
 use crate::cleanup::{OwnedRead, ReadIndex, Replacement};
 use crate::externs::{Bindings, loader_values};
@@ -39,6 +39,8 @@ mod switches;
 
 // Wire tags from adapters/typed.h, independent of the compiler's enum layout.
 const FEATURE_PROPAGATE: i64 = 268435456;
+const FEATURE_TABLES: i64 = 1 << 32;
+const TABLE: i64 = 115;
 const PROPAGATE: i64 = 114;
 const FEATURE_GUARD_STATUS: i64 = 134217728;
 const FEATURE_PAIRS: i64 = 4;
@@ -399,7 +401,16 @@ const BORROW: i64 = 9;
 const FEATURE_HANDLES: i64 = 128;
 
 #[derive(Default)]
+pub(crate) struct Tables {
+    pub data: Vec<(String, Vec<i64>)>,
+    // Only functions with verified, fully removable array lifetimes.
+    pub skipped: HashMap<usize, Vec<bool>>,
+    pub reads: HashMap<(usize, ValueId), usize>,
+}
+
+#[derive(Default)]
 pub struct Imports {
+    pub(crate) tables: Tables,
     // Set only by the mixed AOT provider. Checked leaves return the failure
     // to the enclosing Coil implementation instead of calling a hook.
     pub(crate) guard_status: Vec<bool>,
@@ -522,6 +533,7 @@ impl Imports {
 }
 
 struct Calls<'a> {
+    tables: &'a Tables,
     bodies: &'a [NativeBody],
     leaves: HashMap<u32, Option<live_guard::Guard>>,
     callbacks: Option<callbacks::Plan>,
@@ -754,6 +766,15 @@ impl Group {
             extra_sites: HashMap::new(),
         };
         if propagate { group.words[3] |= FEATURE_PROPAGATE; }
+        if !imports.tables.data.is_empty() {
+            group.words[3] |= FEATURE_TABLES | FEATURE_MEMORY;
+            group.words.push(imports.tables.data.len() as i64);
+            for (_, words) in &imports.tables.data {
+                group.words.push(words.len() as i64);
+                group.words.extend_from_slice(words);
+            }
+        }
+        let release_word = group.words.len();
         if imports.cleanup_on_unwind {
             // Reserve the hook index before assigning any absolute instruction offsets.
             group.words[3] |= FEATURE_CLEANUP;
@@ -887,7 +908,7 @@ impl Group {
             dispatchers.bind(&mut group, &imports.callbacks, plan)?;
         }
         let mut calls = Calls {
-            bodies, leaves: Default::default(),
+            tables: &imports.tables, bodies, leaves: Default::default(),
             labels, reporter, propagate, math, atomics, callbacks, named, dispatchers,
             borrow_joins: imports.borrow_joins,
             switches: imports.balance_switches && !managed,
@@ -919,10 +940,12 @@ impl Group {
         calls.dispatchers.emit(&mut group, &imports.callbacks, &calls.named, lines)?;
         if imports.borrow.is_some() { group.words[3] |= FEATURE_PROJECTIONS; }
         if imports.cleanup_on_unwind {
-            group.words[7] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
+            group.words[release_word] = calls.release.ok_or("--cleanup-on-unwind requires --release")?;
         }
         // Keep groups readable by the earliest compatible reader.
-        if propagate {
+        if !imports.tables.data.is_empty() {
+            group.words[2] = 34;
+        } else if propagate {
             group.words[2] = 29;
         } else if group.words[3] & FEATURE_GUARD_STATUS != 0 {
             group.words[2] = 28;
@@ -1077,8 +1100,9 @@ impl Group {
             return self.replacement(plan, index, lines, calls);
         }
         let rooted = calls.named.has_cleanup(index);
-        let access = if rooted { None } else { OwnedRead::find(f)? };
-        let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
+        let table_skip = calls.tables.skipped.get(&index);
+        let access = if rooted || table_skip.is_some() { None } else { OwnedRead::find(f)? };
+        let skipped = if rooted || table_skip.is_some() || access.is_some() { Vec::new() } else { loader_values(f)? };
         // Reuse normal borrowed phis and checked indexing. The backend
         // still verifies every edge and the complete borrow lifetime.
         let borrowed = access.as_ref().filter(|read| calls.borrow_joins && !owned
@@ -1180,6 +1204,35 @@ impl Group {
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
+                if let Some(mask) = table_skip {
+                    if mask[dest.index()] {
+                        if lines && matches!(inst, Inst::RcInc { .. } | Inst::RcDec { .. }) {
+                            self.sites.insert((index, dest), 0);
+                        }
+                        continue;
+                    }
+                    if let Inst::Index { array, index: at, .. } = inst
+                        && let Some(&table) = calls.tables.reads.get(&(index, *array))
+                    {
+                        // Bounds precede scaling. The wire reader limits table
+                        // byte sizes, so the checked index cannot wrap here.
+                        features |= FEATURE_BOUNDS;
+                        let len = calls.tables.data[table].1.len() as i64;
+                        out.extend([CONST, 3, len]);
+                        let check = out.len() as i64;
+                        out.extend([CHECKED, BOUNDS, id(at)?, next, dest.0 as i64, reporter]);
+                        if lines {
+                            self.sites.insert((index, dest), check);
+                            self.extra_sites.insert((index, dest), [out.len() as i64, 0, 0]);
+                        }
+                        out.extend([TABLE, table as i64, CONST, 3, 8,
+                            22, next + 1, next + 3, 20, next + 2, next + 4,
+                            LOAD, scalar(f.ty(dest))?, next + 5, 0]);
+                        ids.insert(dest, next + 6);
+                        next += 7;
+                        continue;
+                    }
+                }
                 // Only the validated cleanup sequence and incoming retains
                 // disappear. The phi, index literal and scalar read survive.
                 let erase = (borrowed_tail && (matches!(pos, 1 | 2) || pos + 3 >= end))
@@ -1811,7 +1864,7 @@ mod tests {
         f.verify()?;
         let mut group = Group { generated: Vec::new(), dispatch_sites: Vec::new(), imports: Vec::new(), words: Vec::new(), sites: HashMap::new(), extra_sites: HashMap::new() };
         let mut calls = Calls {
-            bodies: &[], leaves: Default::default(),
+            tables: &Tables::default(), bodies: &[], leaves: Default::default(),
             memory: crate::raw::Access::Disabled,
             callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
             switches: false, borrow_joins: false,

@@ -129,7 +129,7 @@ impl Backend {
             return Err("expected a separate trap reporter symbol".into());
         }
         let group = crate::typed::Group::encode(bodies, debug.is_some(), report, imports, arch, optimize)?;
-        if report || !group.imports.is_empty() || !group.generated.is_empty() {
+        if report || !group.imports.is_empty() || !group.generated.is_empty() || !imports.tables.data.is_empty() {
             let mut list = names.into_bytes();
             for name in &group.generated {
                 if name == handler || bodies.iter().any(|b| b.name == *name) || group.imports.contains(name) {
@@ -149,10 +149,14 @@ impl Backend {
                 list.push(b',');
                 list.extend(name.as_bytes());
             }
+            for (name, _) in &imports.tables.data {
+                list.push(b',');
+                list.extend(name.as_bytes());
+            }
             names = CString::new(list).map_err(|_| "invalid import name")?;
         }
         let flags = i64::from(optimize) | (i64::from(tables) << 1)
-            | (i64::from(imports.memory) << 2) | (i64::from(jobs) << 16);
+            | (i64::from(imports.memory || !imports.tables.data.is_empty()) << 2) | (i64::from(jobs) << 16);
         // All exports borrow aligned words synchronously. Map call and trap origins
         // after the encoder has assigned absolute instruction positions.
         let map = if let Some(debug) = debug {
