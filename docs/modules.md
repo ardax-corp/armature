@@ -2077,9 +2077,10 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   innermost executing statement. The site supplies the caller's file,
   line and column. Add a row where the caller resumes to identify its
   next statement. CodeView position limits apply at every depth.
-- Repeated calls with the same name share an inline function ID.
-  Qualify names to distinguish unrelated callees. The writer records
-  each occurrence's file, line and byte offsets separately.
+- Repeated calls with the same name and signature share one inline
+  function ID. Overloads with different signatures receive distinct IDs.
+  Qualify names to distinguish unrelated callees with identical types.
+  The writer records each occurrence's file, line and offsets separately.
 - Put physical arguments in `info.parameters` and use zero-based site
   indices for `info.inline_parameters`. Both accept [register and memory
   ranges](#windows-x64-arguments-and-moving-locals). A lexical block
@@ -2088,10 +2089,54 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   defaults. The COFF writer rejects these DWARF-specific fields.
   Each inline annotation record must fit in 61,440 bytes.
 
+To describe both the physical and inlined function types, use
+`finish_debug_functions(info, signatures, inline_signatures)?`. Both
+lists use `armature::codeview::Signature`. The first uses function IDs.
+The second uses zero-based indices into `info.sites`, just like
+`info.inline_parameters`. Supply each list in increasing ID order.
+Omit unknown signatures. The writer keeps untyped sites distinct from
+typed sites and checks known argument locations against each signature.
+
+For the nested example, `double_input` takes one I64. Its two helpers
+each take two I64 values and return one I64. They share a procedure
+type while keeping their own names and call locations.
+
+```coil
+let w = Scalar::I64;
+let signatures: Vec<Signature> = [new Signature(id, [w], Some(w), false)];
+let inline_signatures: Vec<Signature> = [
+    new Signature(0, [w, w], Some(w), false),
+    new Signature(1, [w, w], Some(w), false),
+];
+let bytes = m.finish_debug_functions(info, signatures, inline_signatures)?;
+```
+
 Run `scripts/check-windows-inline.sh` with LLVM and LLD. The script
 checks the COFF records and links a PDB. With `llvm-pdbutil` and
 `llvm-symbolizer` installed it also checks the frame nesting and
 resolves all six example instructions back to their source lines.
+
+### Check source lines on native Windows
+
+Run `scripts/check-windows-debug.sh` on the build host. It checks the
+local and inline examples and links both objects into one Windows DLL.
+Copy `target/armature-debug.dll` and `target/armature-debug.pdb` together
+to the Windows checkout's `target` directory. The DLL refers to the PDB
+by file name so the build host's path is unnecessary.
+
+From the repository root on Windows x64 with Clang and the Windows SDK,
+run the following in PowerShell.
+
+```powershell
+clang -O2 tests/windows_debug.c -ldbghelp -o target/windows-debug.exe
+./target/windows-debug.exe
+```
+
+The [native test](../tests/windows_debug.c) calls both exports and
+uses Microsoft DbgHelp to look up their source files. It checks entry,
+nested calls and the return to the physical frame at the six instruction
+boundaries of `double_input`. The Windows CI job downloads the matching
+DLL and PDB from the Linux build.
 
 ### Windows x64 stack walking
 

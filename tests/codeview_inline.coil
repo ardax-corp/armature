@@ -1,4 +1,6 @@
+use armature::codeview::Signature;
 use armature::codeview::Symbols;
+use armature::codeview::encode_functions;
 use armature::codeview::encode_info;
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
@@ -15,10 +17,14 @@ use armature::dwarf::Variable;
 use armature::object::Definition;
 use tests::assert;
 
-fn encode(DebugInfo info) -> Result<Symbols, string> {
+fn functions() -> Vec<Definition> {
     let f = new Definition("f", [], [0x66], [0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0xc3]);
     let g = new Definition("g", [], [0x67], [0xc3]);
-    return encode_info([f, g], info, []);
+    return [f, g];
+}
+
+fn encode(DebugInfo info) -> Result<Symbols, string> {
+    return encode_info(functions(), info, []);
 }
 
 fn site(int start, int end) -> InlineSite {
@@ -199,4 +205,117 @@ test("site indices span procedures even when multiple calls share the same calle
     assert!(output.sites.len() == 5);
     let (at, id) = output.sites[3];
     assert!(id == 1 && read(output.bytes, at, 4) == 0 && read(output.bytes, at + 6, 2) == 1);
+}
+
+// Follow the actual symbol references so these checks also cover the
+// shared type index space when an argument list or procedure is reused.
+fn record(Vec<byte> types, int index, int leaf) -> Result<int, string> {
+    assert!(index >= 0x1000);
+    let at = 4;
+    for _ in 0x1000..index {
+        at += 2 + read(types, at, 2);
+    }
+    assert!(at < types.len() && read(types, at + 2, 2) == leaf);
+    return at;
+}
+
+fn inline_ids(Symbols output) -> Vec<int> {
+    let ids: Vec<int> = Vec::new();
+    let data = output.bytes;
+    let at = 4;
+    while at < data.len() {
+        let tag = read(data, at, 4);
+        let end = at + 8 + read(data, at + 4, 4);
+        if tag == 0xf1 {
+            at += 8;
+            while at < end {
+                if read(data, at + 2, 2) == 0x114d {
+                    ids.push(read(data, at + 12, 4));
+                }
+                at += 2 + read(data, at, 2);
+            }
+        }
+        at = (end + 3) & -4;
+    }
+    return ids;
+}
+
+test("inline function IDs distinguish overloads and reuse exact names and procedure types") {
+    let info = nested();
+    info.sites = [
+        site(0, 2),
+        site(2, 4),
+        site(4, 6),
+        site(6, 7),
+        new InlineSite(0, 7, 8, "other", "f.coil", 12, 1),
+    ];
+    let i = Scalar::I32;
+    let f = Scalar::F64;
+    let common = new Signature(0, [i], Some(f), false);
+    let supplied: Vec<Signature> = [
+        common,
+        new Signature(1, [f], Some(i), false),
+        new Signature(3, [i], Some(f), false),
+        new Signature(4, [i], Some(f), false),
+    ];
+    let output = encode_functions(functions(), info, [common], supplied)?;
+    let ids = inline_ids(output);
+    assert!(ids.len() == 5 && ids[0] == ids[3]);
+    assert!(ids[0] != ids[1] && ids[0] != ids[2] && ids[0] != ids[4]);
+    let types = output.types;
+    let (start, _) = output.sites[0];
+    let physical = read(output.bytes, start - 4, 4);
+    for n in 0..ids.len() {
+        let name = record(types, ids[n], 0x1601)?; // LF_FUNC_ID
+        let proc = read(types, name + 8, 4);
+        if n == 2 {
+            assert!(proc == 0); // No signature supplied for this occurrence.
+            continue;
+        }
+        let at = record(types, proc, 0x1008)?; // LF_PROCEDURE
+        let list = record(types, read(types, at + 12, 4), 0x1201)?; // LF_ARGLIST
+        assert!(read(types, list + 4, 4) == 1);
+        if n == 1 {
+            assert!(proc != physical && read(types, at + 4, 4) == 0x74);
+            assert!(read(types, list + 8, 4) == 0x41);
+        } else {
+            assert!(proc == physical && read(types, at + 4, 4) == 0x41);
+            assert!(read(types, list + 8, 4) == 0x74);
+        }
+    }
+
+    let legacy = encode(info)?;
+    let untyped = encode_functions(functions(), info, [], [])?;
+    assert!(legacy.types == untyped.types && legacy.bytes == untyped.bytes);
+    assert!(legacy.sites == untyped.sites);
+}
+
+test("inline signatures use sparse global site indices and validate each occurrence's arguments") {
+    let info = nested();
+    info.rows.push(new Line(1, 0, "middle.coil", 24, 1));
+    info.sites.push(new InlineSite(1, 0, 1, "middle", "g.coil", 31, 2));
+    let x = new Variable("x", Scalar::I64, Location::Register(1));
+    let y = new Variable("y", Scalar::F64, Location::Register(17));
+    let args: Vec<Scalar> = [Scalar::I64, Scalar::Bool, Scalar::F64];
+    let first = new Signature(0, args, None, true);
+    let last = new Signature(2, args, None, true);
+    info.inline_parameters = [new Parameters(1, [x]), new Parameters(2, [x, y])];
+    assert!(encode_functions(functions(), info, [], [first, last]).is_ok());
+    info.inline_parameters = [new Parameters(2, [y, x])];
+    // Even a reused type needs a fresh location check at its next site.
+    assert!(encode_functions(functions(), info, [], [first, last]).is_err());
+    info.inline_parameters = [];
+    let invalid: Vec<Vec<Signature>> = [
+        [new Signature(-1, [], None, false)],
+        [new Signature(3, [], None, false)],
+        [last, first],
+        [first, first],
+        [new Signature(1, [Scalar::Type(0)], None, false)],
+        [new Signature(1, [], Some(Scalar::Type(0)), false)],
+    ];
+    for signatures in invalid {
+        assert!(encode_functions(functions(), info, [], signatures).is_err());
+    }
+    info.sites = [];
+    assert!(encode_functions(functions(), info, [], [first]).is_err());
 }

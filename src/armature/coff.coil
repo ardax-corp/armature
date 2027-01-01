@@ -7,7 +7,7 @@ use armature::dwarf::Scope;
 use armature::codeview::Symbols;
 use armature::dwarf::Parameters;
 use armature::codeview::Signature;
-use armature::codeview::encode_info as codeview;
+use armature::codeview::encode_functions as codeview;
 use armature::dwarf::DebugInfo;
 use armature::data::Segment;
 use armature::data::Pointer;
@@ -176,7 +176,17 @@ impl Module {
         DebugInfo info,
         Vec<Signature> signatures,
     ) -> Result<Vec<byte>, string> {
-        let debug = codeview(self.unit.functions, info, signatures)?;
+        return self.finish_debug_functions(info, signatures, Vec::new());
+    }
+
+    /// Supply signatures for physical procedures by function ID and
+    /// inline callees by site index. Both lists may be sparse.
+    pub fn finish_debug_functions(
+        DebugInfo info,
+        Vec<Signature> signatures,
+        Vec<Signature> inline_signatures,
+    ) -> Result<Vec<byte>, string> {
+        let debug = codeview(self.unit.functions, info, signatures, inline_signatures)?;
         return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
             Ok(bytes) => Ok(bytes),
             Err(_) => {

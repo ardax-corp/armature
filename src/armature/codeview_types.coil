@@ -9,6 +9,7 @@ use string::{from_bytes, to_bytes};
 
 /// Complete source signature. None means void. Only named parameters
 /// belong in args, including those with no known machine location.
+/// id is a physical function ID or, for inline signatures, a site index.
 class Signature {
     pub id: int,
     pub args: Vec<Scalar>,
@@ -35,6 +36,10 @@ impl Types {
     }
 
     pub fn inlinee(string name) -> Result<int, string> {
+        return self.typed_inlinee(name, 0);
+    }
+
+    pub fn typed_inlinee(string name, int procedure) -> Result<int, string> {
         let bytes = to_bytes(name);
         let length = (12 + bytes.len() + 1 + 3) & -4;
         if length > 0xff00 {
@@ -48,7 +53,7 @@ impl Types {
         half(self.data, length - 2);
         half(self.data, 0x1601); // LF_FUNC_ID
         self.data.word(0); // no parent scope
-        self.data.word(0); // no declared inline function type
+        self.data.word(procedure); // LF_PROCEDURE or T_NOTYPE when unknown
         for b in bytes {
             self.data.emit(b as int);
         }

@@ -193,6 +193,17 @@ fn encode_info(
     DebugInfo info,
     Vec<Signature> signatures,
 ) -> Result<Symbols, string> {
+    return encode_functions(functions, info, signatures, Vec::new());
+}
+
+/// Physical signatures use function IDs. Inline signatures use the same
+/// zero-based site indices as info.inline_parameters.
+fn encode_functions(
+    Vec<Definition> functions,
+    DebugInfo info,
+    Vec<Signature> signatures,
+    Vec<Signature> inline_signatures,
+) -> Result<Symbols, string> {
     if info.rows.len() == 0 {
         raise "empty source map";
     }
@@ -214,7 +225,7 @@ fn encode_info(
     let group = 0;
     let signature = 0;
     let types = Types::new();
-    frames.declare(out, types, files)?;
+    frames.declare_functions(out, types, files, inline_signatures)?;
     while i < rows.len() {
         let id = rows[i].id;
         if id < 0 || id >= functions.len() {

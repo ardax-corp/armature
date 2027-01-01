@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Verify nested CodeView call sites, lexical scopes and linked PDB line mappings.
 set -euo pipefail
+if [[ $# != 0 && ( $# != 2 || $1 != --export-object || -z ${2:-} ) ]]; then
+    echo "usage: $0 [--export-object PATH]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C
 mkdir -p target
@@ -17,7 +21,7 @@ pdbutil=${LLVM_PDBUTIL:-llvm-pdbutil}
     /out:"$work/leaf.exe" /pdb:"$work/leaf.pdb" "$work/leaf.obj"
 test -s "$work/leaf.pdb"
 if command -v "$pdbutil" >/dev/null; then
-    "$pdbutil" dump --ids --symbols -l --il "$work/leaf.pdb" > "$work/pdb"
+    "$pdbutil" dump --ids --types --symbols -l --il "$work/leaf.pdb" > "$work/pdb"
 fi
 
 python3 - "$work" <<'PYTHON'
@@ -49,22 +53,59 @@ for data, start, steps, columns in zip(annotations, [3, 7], [[4, 7], [3]], [[6, 
     changes = re.findall(r"CodeOffset: (0x\w+), LineOffset: (-?\d+)", data)
     assert [(int(at, 16), int(line)) for at, line in changes] == [(start, 0)] + [(step, 1) for step in steps], obj
     assert [int(c) for c in re.findall(r"ChangeColumnStart: (\d+)", data)] == columns, obj
+# Both inlinees have a binary I64 signature, distinct from the unary
+# physical procedure. Follow each type reference in the object itself.
+def object_type(index, count):
+    record = re.search(r"Procedure \(" + index + r"\) \{([^}]*)\}", obj)
+    assert record and "LF_PROCEDURE" in record[1] and f"NumParameters: {count}" in record[1], obj
+    assert re.search(r"ReturnType: .*\(0x76\)", record[1]), obj
+    args = re.search(r"ArgListType: .*\((0x\w+)\)", record[1])
+    assert args, obj
+    params = re.search(r"ArgList \(" + args[1] + r"\) \{([^}]*)\}", obj)
+    assert params and "LF_ARGLIST" in params[1] and f"NumArgs: {count}" in params[1], obj
+    assert len(re.findall(r"ArgType: .*\(0x76\)", params[1])) == count, obj
+
+physical = re.search(r"Kind: S_GPROC32[^}]*FunctionType: .*\((0x\w+)\)", obj)
+assert physical, obj
+object_type(physical[1], 1)
+inline_types = set()
 bases = {"combine": 5, "accumulate": 8}
 for name, line in bases.items():
     ident = re.search(r"FuncId \((0x\w+)\) \{[^}]*Name: " + name + r"\b", obj)
     assert ident, obj
+    proc = re.search(r"FunctionType: .*\((0x\w+)\)", ident[0])
+    assert proc, obj
+    inline_types.add(proc[1])
     ref = rf"Inlinee: .*\({ident[1]}\)"
     assert re.search(ref + rf"[^}}]*windows_inline.coil[^}}]*SourceLineNum: {line}\b", obj), obj
     assert re.search(r"Kind: S_INLINESITE [^}]*" + ref, obj), obj
 
+assert len(inline_types) == 1, obj
+object_type(inline_types.pop(), 2)
+
 if (work / "pdb").exists():
     pdb = (work / "pdb").read_text()
-    # Resolve the linked IPI indices independently of the object indices.
+    # The linker separates function IDs and types into IPI and TPI streams.
+    # Resolve both independently of the object indices.
+    def linked_type(index, count):
+        sig = re.search(index + r" \| LF_PROCEDURE .*\n.*return type = 0x0*76 .*# args = "
+                        + str(count) + r", param list = (0x\w+)", pdb)
+        assert sig, pdb
+        assert re.search(sig[1] + r" \| LF_ARGLIST .*(?:\n\s*0x0*76 .*){" + str(count) + "}", pdb), pdb
+
+    physical = re.search(r"S_GPROC32 .*`double_input`\n.*\n\s*type = `(0x\w+)\b", pdb)
+    assert physical, pdb
+    linked_type(physical[1], 1)
+    inline_types = set()
     for name, line in bases.items():
-        ident = re.search(r"(0x\w+) \| LF_FUNC_ID .*\n\s*name = " + name + ",", pdb)
+        ident = re.search(r"(0x\w+) \| LF_FUNC_ID .*\n\s*name = " + name + r", type = (0x\w+)", pdb)
         assert ident, pdb
+        inline_types.add(ident[2])
         assert re.search(rf"{ident[1]} \|\s*{line} \| .*windows_inline.coil", pdb), pdb
         assert re.search(rf"inlinee = {ident[1]} \({name}\)", pdb), pdb
+
+    assert len(inline_types) == 1, pdb
+    linked_type(inline_types.pop(), 2)
 
     # llvm-pdbutil decodes cumulative function-relative PCs, including
     # the outer frame's call site and the resumption in its own body.
@@ -107,4 +148,7 @@ if symbolizer:
     assert actual == expected, trace
     print("Symbolized all six statements across nested Windows frames")
 PYTHON
-echo "AMD64 CodeView inline sites and PDB linking passed"
+if [[ $# == 2 ]]; then
+    cp -- "$work/leaf.obj" "$2"
+fi
+echo "AMD64 CodeView inline sites, function types and PDB linking passed"

@@ -83,8 +83,15 @@ jobs:
           scripts/check-inspect-graph.sh --cross
           scripts/check-inspect-statements.sh --cross
           scripts/check-inspect-calls.sh --cross
-          scripts/check-windows-locals.sh
-          scripts/check-windows-inline.sh
+          scripts/check-windows-debug.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-debug
+          path: |
+            target/armature-debug.dll
+            target/armature-debug.pdb
+          if-no-files-found: error
+          retention-days: 1
       - name: Verify JIT symbols, suspended locals and stack walks
         run: |
           scripts/check-jit-debug.sh
@@ -223,6 +230,13 @@ jobs:
       - name: Check Windows graph fixtures
         shell: bash
         run: scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: win64-debug
+          path: target
+      - name: Check native PDB source lines and inline frames with DbgHelp
+        run: clang -O2 tests/windows_debug.c -ldbghelp -o target/windows-debug.exe
+      - run: ./target/windows-debug.exe
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe

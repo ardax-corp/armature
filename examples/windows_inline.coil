@@ -9,6 +9,7 @@
 //       return part + 3
 use armature::Code;
 use armature::coff::Module;
+use armature::codeview::Signature;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
@@ -65,7 +66,15 @@ fn object() -> Result<Vec<byte>, string> {
     ];
     let part = new Variable("part", Scalar::I64, Location::Register(0));
     info.scopes = [new Scope(id, 10, 14, [part])];
-    return m.finish_debug_info(info);
+    // Full signatures include arguments with no recorded location.
+    // The two inline helpers share a type despite having distinct names.
+    let w = Scalar::I64;
+    let signatures: Vec<Signature> = [new Signature(id, [w], Some(w), false)];
+    let inline_signatures: Vec<Signature> = [
+        new Signature(0, [w, w], Some(w), false),
+        new Signature(1, [w, w], Some(w), false),
+    ];
+    return m.finish_debug_functions(info, signatures, inline_signatures);
 }
 
 fn main() {

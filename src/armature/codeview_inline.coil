@@ -2,6 +2,7 @@
 // carries its own line program, including the call positions of children.
 use armature::Code;
 use armature::codeview_types::Types;
+use armature::codeview_types::Signature;
 use armature::codeview_annotations::emit_site_from;
 use armature::codeview_locals::emit_value;
 use armature::dwarf::Line;
@@ -138,7 +139,16 @@ impl Frames {
     }
 
     pub fn declare(Code out, Types types, Files files) -> Result<(), string> {
-        if self.calls.len() == 0 {
+        return self.declare_functions(out, types, files, Vec::new());
+    }
+
+    pub fn declare_functions(
+        Code out,
+        Types types,
+        Files files,
+        Vec<Signature> signatures,
+    ) -> Result<(), string> {
+        if self.calls.len() == 0 && signatures.len() == 0 {
             return Ok(());
         }
         let names: HashMap<string, int> = HashMap::new();
@@ -146,20 +156,40 @@ impl Frames {
         let size = out.offset();
         out.word(0);
         out.word(0); // normal inlinee source lines
+        let group = 0;
+        let signature = 0;
         for i in 0..self.calls.len() {
             let name = self.calls[i].name;
-            let existing = names.get_or(name, -1);
+            let key = name;
+            let procedure = 0;
+            let known: Option<Parameters> = None;
+            if group < self.arguments.len() && self.arguments[group].id == i {
+                known = Some(self.arguments[group]);
+                group += 1;
+            }
+            if signature < signatures.len() && signatures[signature].id == i {
+                // Validate each occurrence even when it shares an inlinee ID.
+                procedure = types.add(signatures[signature], known)?;
+                signature += 1;
+                // Names cannot contain NUL. Keep untyped and overloaded
+                // callees distinct even when their display names coincide.
+                key = name + "\0" + procedure.show();
+            }
+            let existing = names.get_or(key, -1);
             if existing >= 0 {
                 self.origins.push(self.origins[existing]);
                 continue;
             }
             let base = self.rows[i][0];
-            let index = types.inlinee(name)?;
-            let _ = names.insert(name, i);
+            let index = types.typed_inlinee(name, procedure)?;
+            let _ = names.insert(key, i);
             self.origins.push(new Origin(index, base));
             out.word(index);
             out.word(files.offsets.get_or(base.path, 0));
             out.word(base.line);
+        }
+        if signature != signatures.len() {
+            raise "CodeView inline signatures must follow inline site order";
         }
         out.replace_word(size, out.offset() - size - 4);
         return Ok(());

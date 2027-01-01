@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Cross-compile and inspect AMD64 CodeView signatures and locals before and after PDB linking.
 set -euo pipefail
+if [[ $# != 0 && ( $# != 2 || $1 != --export-object || -z ${2:-} ) ]]; then
+    echo "usage: $0 [--export-object PATH]" >&2
+    exit 2
+fi
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C
 mkdir -p target
@@ -92,4 +96,7 @@ if (work / "pdb").exists():
     assert not stack and sum(kind == "S_BLOCK32" for _, kind, _ in records) == 3, pdb
     print("Linked PDB function types, lexical scopes and variable locations passed")
 PYTHON
+if [[ $# == 2 ]]; then
+    cp -- "$work/leaf.obj" "$2"
+fi
 echo "AMD64 CodeView local variables and PDB linking passed"
