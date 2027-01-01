@@ -84,7 +84,7 @@ static unsigned check_maps(void) {
     return 0;
 }
 
-unsigned long long run_vector_value(void) {
+unsigned long long run_vector_maps(void) {
     unsigned error = check_maps();
     if (error) return error;
     // A short forward overlap must observe each preceding write.
@@ -159,6 +159,10 @@ unsigned long long run_vector_value(void) {
     expected = ((bits)((lo + b_lo) * b_hi - hi) << 64) | ((hi + b_hi) * b_lo - lo);
     if (integer_mix(x, y) != expected) return __LINE__;
     if (integer_mix((bits)-1, 1) != ((bits)1 << 64)) return __LINE__;
+    return 0;
+}
+
+unsigned long long run_vector_lanes(void) {
     bytes b = value_bytes((bytes){1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16},
                           (bytes){0});
     for (unsigned i = 0; i < 16; ++i)
@@ -240,6 +244,12 @@ unsigned long long run_vector_value(void) {
     doubles d = value_scale((doubles){99,101}, (doubles){3,-4}, (doubles){1.5,-2.5});
     if (d[0] != 6 || d[1] != 7.5) return __LINE__;
     return 0;
+}
+
+// Native and RVV runners use a single entry. The emulator bounds each group.
+unsigned long long run_vector_value(void) {
+    unsigned long long status = run_vector_maps();
+    return status ? status : run_vector_lanes();
 }
 
 #ifdef NATIVE_TEST

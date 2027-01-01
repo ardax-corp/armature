@@ -920,7 +920,9 @@ if __name__ == "__main__":
         check(target)
         check_limbs(target)
         check_vectors(target)
-        check_c_entry(target, "vector-value")
+        # Scalar RV64 executes over 11k instructions across these groups.
+        check_c_entry(target, "vector-value", "run_vector_maps")
+        check_c_entry(target, "vector-value", "run_vector_lanes")
         check_traps(target)
         check_sites(target)
         check_c_entry(target, "void")
