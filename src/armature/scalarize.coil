@@ -21,7 +21,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::infer;
-use armature::ir::infer_into;
+use armature::ir::fill_widths;
 use armature::ir::local_slot;
 use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
@@ -649,7 +649,7 @@ fn checked_rows(Graph g) -> Result<Vec<Option<Vec<Width>>>, Error> {
     let crosses = false;
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
-        widths = infer_into(widths, b.params, b.nodes)?;
+        fill_widths(widths, b.params, b.nodes)?;
         verify_exit(g, i, widths, b.exit)?;
         let local = has_slot(b);
         if i == 0 && local && g.blocks.len() > 1 {

@@ -263,7 +263,11 @@ enum Binary {
 
 /// Upper half of the full signed or unsigned product at the operand width.
 fn is_high_product(Binary op) -> bool {
-    return op == Binary::MulHighS || op == Binary::MulHighU;
+    return match op {
+        Binary::MulHighS => true,
+        Binary::MulHighU => true,
+        default => false,
+    };
 }
 
 /// Total division. Zero divisors yield all ones and the dividend.
@@ -865,19 +869,26 @@ fn needs_scalar_nodes(Vec<Node> nodes) -> bool {
 /// Widths include the parameters. Comparisons always produce I32.
 fn verify(Function f) -> Result<Vec<Width>, Error> {
     check_signature(f.params, f.result)?;
-    return verify_body(f, Vec::with_capacity(f.params.len() + f.nodes.len()));
+    let widths: Vec<Width> = Vec::with_capacity(f.params.len() + f.nodes.len());
+    check_body(f, widths)?;
+    return Ok(widths);
 }
 
 // The input signature was checked by verify, or matched it in transform_many.
 fn verify_body(Function f, Vec<Width> scratch) -> Result<Vec<Width>, Error> {
-    let widths = infer_into(scratch, f.params, f.nodes)?;
+    check_body(f, scratch)?;
+    return Ok(scratch);
+}
+
+fn check_body(Function f, Vec<Width> widths) -> Result<unit, Error> {
+    fill_widths(widths, f.params, f.nodes)?;
     if f.output < 0 || f.output >= widths.len() {
         raise Error::InvalidOutput(f.output);
     }
     if widths[f.output] != result_value(f.result) {
         raise Error::WrongResult;
     }
-    return Ok(widths);
+    return Ok(());
 }
 
 fn check_argument(Vec<Width> widths, int id, int arg) -> Result<unit, Error> {
@@ -930,12 +941,23 @@ fn check_storage(Width w) -> Result<unit, Error> {
 
 /// Infer types in one block. Every operand must precede its use.
 fn infer(Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
-    return infer_into(Vec::with_capacity(params.len() + nodes.len()), params, nodes);
+    let widths: Vec<Width> = Vec::with_capacity(params.len() + nodes.len());
+    fill_widths(widths, params, nodes)?;
+    return Ok(widths);
 }
 
 // A validation-only caller can reuse one row across successive blocks.
 fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<Vec<Width>, Error> {
-    widths.clear();
+    fill_widths(widths, params, nodes)?;
+    return Ok(widths);
+}
+
+// Keep the row in the caller. Returning a borrowed vector from the
+// inner loop can force a copy of every inferred type at the boundary.
+fn fill_widths(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<unit, Error> {
+    if widths.len() > 0 {
+        widths.clear();
+    }
     for w in params {
         match w {
             Width::I64 => {},
@@ -952,7 +974,7 @@ fn infer_into(Vec<Width> widths, Vec<Width> params, Vec<Node> nodes) -> Result<V
         let width = node_width(widths, widths.len(), node)?;
         widths.push(width);
     }
-    return Ok(widths);
+    return Ok(());
 }
 
 fn binary_width(Vec<Width> widths, int id, int a, int b, bool fp) -> Result<Width, Error> {
@@ -1547,7 +1569,7 @@ fn transform_many(Function f, Vec<Function -> Function> passes) -> Result<Functi
         if current.result != result || current.params != params {
             raise Error::ChangedSignature;
         }
-        widths = verify_body(current, widths)?;
+        check_body(current, widths)?;
     }
     return Ok(current);
 }

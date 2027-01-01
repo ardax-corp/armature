@@ -124,6 +124,36 @@ requirements. Register placement builds its literal lookup table only
 when needed and avoids repeated operand decoding. Verification still
 checks widths and operand bounds before emission.
 
+### Keeping inferred widths in the caller
+
+Returning a scratch vector across a function boundary can trigger a
+copy of its contents in Coil. The verifier now fills a caller-owned row
+and returns only the check result. Pass batches keep that row across
+successive blocks and passes. Full verification still allocates a distinct
+row per block because the target needs all the types at once. Checking
+for a high-half multiply also uses a tag match in the emitter's hot path.
+
+Compared with `6f1e783` on Linux x86-64 using Coil build
+`0.1.0-a798e38240454edc10440a55feb22b78` and Callgrind 3.24,
+the [stage benchmark](../README.md#instruction-counts-for-small-functions)
+with 100 extra iterations produced the same 90-byte loop.
+
+| Measurement | Before | After |
+| --- | ---: | ---: |
+| Host instructions per verified emission | 417,721 | 392,203 |
+| Host instructions across all nine stages | 489,517 | 464,933 |
+| Allocator calls per verified emission | 187 | 173 |
+| Allocator calls for the validation benchmark | 5,628 | 428 |
+
+The emission allocation count uses the Linux allocator wrapper on
+`benchmarks/stages.coil`, subtracting one run of stage 8 from 1,001
+iterations and dividing by 1,000. Run `scripts/bench-validation.sh`
+for the last row. It includes startup, fixture construction and 200
+runs of eight identity passes. These counts measure allocator
+traffic. Peak memory and elapsed time depend on the workload and host.
+The graph benchmark's `--compare-code` check matched all 120 bodies
+across x86-64, AArch64 and RV64 in both block orders.
+
 ## Parallel compilation and reuse
 
 [Parallel compilation #33](https://github.com/ardax-corp/armature/issues/33)

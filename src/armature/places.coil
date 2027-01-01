@@ -1,6 +1,6 @@
 use armature::graph::Graph;
 use armature::graph::validation_row;
-use armature::graph::validate_into;
+use armature::graph::check_blocks;
 use armature::ir::Error;
 
 // Source tracking is independent of the frontend's file and line model.
@@ -80,7 +80,7 @@ fn transform(
     let places = new Places(rows);
     for pass in passes {
         current = pass(current, Some(places));
-        widths = validate_into(current, widths)?;
+        check_blocks(current, widths)?;
         if current.result != result || current.blocks[0].params != params {
             raise Error::ChangedSignature;
         }

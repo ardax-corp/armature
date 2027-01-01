@@ -10,7 +10,7 @@ use armature::graph::remap_exit;
 use armature::graph::validate_graph;
 use armature::graph::check_entry;
 use armature::graph::verify_exit;
-use armature::ir::infer_into;
+use armature::ir::fill_widths;
 use armature::ir::Error;
 use armature::ir::Extension;
 use armature::ir::Narrow;
@@ -220,7 +220,7 @@ impl FieldCall {
         let blocks: Vec<Block> = Vec::with_capacity(caller.blocks.len());
         for i in 0..caller.blocks.len() {
             let b = caller.blocks[i];
-            widths = infer_into(widths, b.params, b.nodes)?;
+            fill_widths(widths, b.params, b.nodes)?;
             verify_exit(caller, i, widths, b.exit)?;
             let out = Block::new(b.params);
             let ids: Vec<int> = Vec::new();

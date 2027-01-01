@@ -5,6 +5,8 @@ use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::transform_many;
+use armature::ir::fill_widths;
+use armature::ir::infer_into;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -110,4 +112,21 @@ test("a pass cannot reuse widths left by a longer input") {
     let g = new Graph([b], w);
     assert!(matches!(Err(Error::InvalidOutput(1)), transform_many(f, [shorter])));
     assert!(matches!(Err(Error::InvalidLocal(0, 1)), transform_graph_many(g, [shorter_block])));
+}
+
+test("width scratch resets after an error, growth and an empty block") {
+    let scratch: Vec<Width> = Vec::with_capacity(1);
+    let w = Width::I64;
+    let nodes: Vec<Node> = [Node::Const(w, 2), Node::Apply(Binary::Add, 0, 1)];
+    let expected: Vec<Width> = [w, w, w];
+    fill_widths(scratch, [w], nodes)?;
+    assert!(scratch == expected);
+    let invalid: Vec<Node> = [Node::Apply(Binary::Add, 0, 2)];
+    assert!(matches!(Err(Error::InvalidOperand(1, 2)), fill_widths(scratch, [w], invalid)));
+    fill_widths(scratch, [Width::Bool], Vec::new())?;
+    assert!(scratch.len() == 1 && scratch[0] == Width::Bool);
+    fill_widths(scratch, Vec::new(), Vec::new())?;
+    assert!(scratch.len() == 0);
+    let restored = infer_into(scratch, [w], nodes)?;
+    assert!(restored == expected);
 }

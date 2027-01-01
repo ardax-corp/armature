@@ -363,6 +363,15 @@ An empty list validates and returns the input. The batch reuses one
 scratch row for inferred widths across blocks and passes. To apply a list
 to a whole module, [wrap the emitter](pipeline.md).
 
+For a custom pass that only needs the current block's types, allocate
+a separate `Vec<Width>` once and call
+`armature::ir::fill_widths(scratch, block.params, block.nodes)?` on each
+block. A successful call replaces the row with parameter widths followed
+by node widths in local ID order. Never use the row as the parameter
+vector itself. Discard partial results on error. The next call clears
+the row before checking any operands. Use `verify_graph` when the pass
+needs all rows at once or must also validate exits and edges.
+
 The optional
 `armature::reachability::remove_unreachable` pass walks from block zero,
 removes disconnected blocks and updates edge destinations.

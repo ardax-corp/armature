@@ -10,7 +10,7 @@ use armature::graph::remap_exit;
 use armature::graph::validate_graph;
 use armature::graph::check_entry;
 use armature::graph::verify_exit;
-use armature::ir::infer_into;
+use armature::ir::fill_widths;
 use armature::ir::local_slot;
 use armature::inlining::redirect;
 use armature::ir::Binary;
@@ -169,7 +169,7 @@ fn expand_small_moves(Graph input, string symbol, Access mode) -> Result<Graph, 
     for i in 0..g.blocks.len() {
         targets.push(next);
         let b = g.blocks[i];
-        widths = infer_into(widths, b.params, b.nodes)?;
+        fill_widths(widths, b.params, b.nodes)?;
         verify_exit(g, i, widths, b.exit)?;
         let changed = false;
         let guards = 0;
