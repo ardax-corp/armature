@@ -85,8 +85,7 @@ jobs:
           path: target/graph-fixtures/*.o
           if-no-files-found: error
           retention-days: 1
-  # Unit tests and the examples of the guide.
-  tests:
+  units:
     strategy:
       fail-fast: false
       matrix:
@@ -99,26 +98,23 @@ jobs:
         with:
           cross: 'false'
       - run: scripts/test.sh units:${{ matrix.share }}/2
-      - run: scripts/test.sh guide:${{ matrix.share }}/2
-  # Every check whose output no other job needs.
-  checks:
+  # The next two jobs hold every check whose output no other job needs, and
+  # half of the guide's examples each.
+  codegen:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
       - run: scripts/test.sh format
-      - name: Check images, debug information, unwinding, encodings and random programs
+      - name: Check encodings, limits, optimizations and random programs
         run: |
           scripts/run-checks.py <<'CHECKS'
           scripts/check-matrix.sh --seed 0 --count 200
-          scripts/check-value-trace.sh --cross
           scripts/check-vector-abi.sh --cross
-          scripts/check-jit.sh
           scripts/check-encodings.sh
           scripts/check-branch-limits.sh
           scripts/check-object-limits.sh
-          scripts/check-jit-cleanup.sh --cross
           scripts/check-cpu-features.sh
           scripts/differential.sh --seed 0 --count 48
           scripts/check-identities.sh --cross
@@ -128,6 +124,29 @@ jobs:
           scripts/check-fold-unary.sh --cross
           scripts/check-narrow-fields.sh --cross
           scripts/check-dead-cover.sh --cross
+          scripts/check-rvv.sh
+          scripts/check-frame-limits.sh --cross
+          CHECKS
+      - run: scripts/test.sh guide:1/2
+      # One at a time, since these measure.
+      - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
+      - run: scripts/bench-fib.sh 2
+      - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
+      - run: scripts/bench-costs.sh --check
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Check images, caches, JIT, debug information, unwinding and cleanup
+        run: |
+          scripts/run-checks.py <<'CHECKS'
+          scripts/check-value-trace.sh --cross
+          scripts/check-jit.sh
+          scripts/check-jit-cleanup.sh --cross
           scripts/check-image.sh --cross
           scripts/check-compiled.sh --cross
           scripts/check-cache-files.sh
@@ -162,16 +181,8 @@ jobs:
           scripts/check-packed-cleanup.sh --cross
           scripts/check-vector-cleanup.sh --cross
           scripts/check-buffer-cleanup.sh --cross
-          scripts/check-rvv.sh
-          scripts/check-frame-limits.sh --cross
           CHECKS
-      # One at a time, since these measure.
-      - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
-      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
-      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
-      - run: scripts/bench-fib.sh 2
-      - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
-      - run: scripts/bench-costs.sh --check
+      - run: scripts/test.sh guide:2/2
   # The typed C interface on its own, for compilers in any language.
   typed:
     runs-on: ubuntu-latest
@@ -227,7 +238,7 @@ jobs:
   # for hours, so the Windows and macOS jobs are not part of it.
   linux-ok:
     name: linux ok
-    needs: [fixtures, tests, checks, typed, wine]
+    needs: [fixtures, units, codegen, images, typed, wine]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
