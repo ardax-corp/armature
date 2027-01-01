@@ -81,6 +81,7 @@ int again(void) {
     return calls++ % 3 != 2;
 }
 
+#ifndef PLAIN
 struct walk {
     uintptr_t generated;
     int stage;
@@ -97,11 +98,13 @@ static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *arg) {
     if (start == walk->generated) walk->stage = 1;
     return _URC_NO_REASON;
 }
+#endif
 
 void note(int index, const unsigned char *slots);
 void note(int index, const unsigned char *slots) {
     for (int i = 0; i < 24; ++i)
         if (sizes[index][i]) check(index, i, slots + 16 * i, sizes[index][i]);
+#ifndef PLAIN
     struct walk walk = {(uintptr_t)entries[index], 0};
     _Unwind_Backtrace(visit, &walk);
     if (walk.stage != 2) {
@@ -109,6 +112,7 @@ void note(int index, const unsigned char *slots) {
         exit(1);
     }
     ++walks;
+#endif
     ++notes;
     clobber();
 }

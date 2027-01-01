@@ -53,21 +53,28 @@ done
 # indirect calls, callbacks, entry loops and a stack walk.
 "${COIL:-coil}" package --fold-calls off --root src \
     --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/vector_signature.coil -o "$work/signatures"
-"$work/signatures" c >"$work/vector_signature.h"
-for target in x86_64 aarch64 riscv64 riscv64+v; do
-    arch=${target%+v}
-    if [[ $target != x86_64 && ${1:-} != --cross ]]; then continue; fi
-    "$work/signatures" "$target" >"$work/signatures.o"
-    flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
-    run=()
+check_signatures() {
+    local target=$1 mode=$2 seed=7
+    local out="$work/$target-$mode" run=() cc=cc
+    local flags=(-std=gnu11 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer)
     case "$target" in
-        x86_64) cc=cc ;;
-        aarch64) cc=aarch64-linux-gnu-gcc run=(qemu-aarch64) ;;
+        aarch64) cc=aarch64-linux-gnu-gcc run=(qemu-aarch64) flags+=(-static) ;;
         riscv64*)
             cc=riscv64-linux-gnu-gcc run=(qemu-riscv64 -cpu max)
-            flags+=(-march=rv64gc -mabi=lp64d) ;;
+            flags+=(-static -march=rv64gc -mabi=lp64d) ;;
     esac
-    if [[ $target != x86_64 ]]; then flags+=(-static); fi
-    "$cc" "${flags[@]}" "-I$work" tests/vector_signature.c "$work/signatures.o" -o "$work/signature-run"
-    echo "$target $("${run[@]}" "$work/signature-run")"
+    if [[ $mode == plain ]]; then flags+=(-DPLAIN); fi
+    mkdir "$out"
+    "$work/signatures" c "$mode" "$seed" >"$out/vector_signature.h"
+    "$work/signatures" "$target" "$mode" "$seed" >"$out/signatures.o"
+    "$cc" "${flags[@]}" "-I$out" tests/vector_signature.c "$out/signatures.o" -o "$out/run"
+    printf '%s %s: ' "$target" "$mode"
+    "${run[@]}" "$out/run"
+}
+unset QEMU_CPU
+targets=(x86_64)
+if [[ ${1:-} == --cross ]]; then targets+=(aarch64 riscv64 riscv64+v); fi
+for target in "${targets[@]}"; do
+    check_signatures "$target" frames
+    check_signatures "$target" plain
 done

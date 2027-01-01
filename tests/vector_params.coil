@@ -1,0 +1,361 @@
+use armature::CallLog;
+use armature::builtins::Native;
+use armature::builtins::large_argument;
+use armature::builtins::mixed_argument;
+use armature::builtins::f32_pair_argument;
+use armature::builtins::native_machine;
+use armature::builtins::word_plan;
+use armature::cache_codec::decode;
+use armature::cache_codec::encode;
+use armature::compile_unit::compile;
+use armature::convention::Convention;
+use armature::convention::Location;
+use armature::convention::VectorRule;
+use armature::a64::float_target as arm;
+use armature::darwin::scalar_target as apple;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::mapped;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::verify;
+use armature::layout::Layout;
+use armature::layout::LayoutError;
+use armature::pair_args::plan_signature;
+use armature::portable::freeze;
+use armature::records::F32Pair;
+use armature::records::Mixed32;
+use armature::records::MixedOrder;
+use armature::rv64::float_target as riscv;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use armature::targets::open_target;
+use armature::cleanup_plan::ReleaseArg;
+use armature::wide::expand_graph_for;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
+use armature::wide_args::plan;
+use armature::win64::scalar_target as windows;
+use armature::word_args::Argument;
+use armature::x64::float_target as x86;
+use tests::{assert, matches};
+
+fn linux() -> Vec<string> {
+    return ["x86_64", "aarch64", "riscv64"];
+}
+
+fn forward(Vec<Width> params, Width result, bool indirect) -> Graph {
+    let w = Width::I64;
+    let b = Block::new(params);
+    let ids: Vec<int> = [];
+    for i in 0..params.len() {
+        ids.push(i);
+    }
+    let node = if indirect {
+        let target = b.push(Node::Direct("target", [], w));
+        Node::IndirectAt(target, ids, new Prototype(params, result), 5, new CallLog(Vec::new()))
+    } else {
+        Node::Direct("consume", ids, result)
+    };
+    b.exit = Exit::Return(b.push(node));
+    return new Graph([b], result);
+}
+
+test("SysV and AAPCS64 share one floating bank between vectors and scalars") {
+    let v = Width::F32x4;
+    let d = Width::F64;
+    let w = Width::I64;
+    for abi in [
+        x86(native_machine(Native::SystemV64)).abi,
+        arm(native_machine(Native::Aapcs64)).abi,
+    ] {
+        let sig = abi.classify([d, v, w, Width::F32, v], v)?;
+        for (at, reg) in [(0, 0), (1, 1), (3, 2), (4, 3)] {
+            assert!(sig.args[at] == Location::Float(reg));
+        }
+        assert!(matches!(Location::Integer(_), sig.args[2]));
+        assert!(sig.result == Location::Float(0) && sig.stack_bytes == 0);
+        // Eight vectors fill the bank. A scalar leaves a hole before the
+        // next aligned vector, and a later integer still has a register.
+        let many: Vec<Width> = [v, v, v, v, v, v, v, v, d, v, Width::F32, v, w];
+        let stacked = abi.classify(many, d)?;
+        for (at, off) in [(8, 0), (9, 16), (10, 32), (11, 48)] {
+            assert!(stacked.args[at] == Location::Stack(off));
+        }
+        assert!(stacked.stack_bytes == 64);
+        assert!(matches!(Location::Integer(_), stacked.args[12]));
+    }
+}
+
+test("LP64D plans a vector exactly like I128") {
+    let w = Width::I64;
+    let rule = new Policy(riscv(native_machine(Native::Lp64d)).abi, PairRule::Split);
+    assert!(rule.abi.vectors == VectorRule::Words);
+    for prefix in 0..11 {
+        let vector: Vec<Width> = [];
+        for _ in 0..prefix {
+            vector.push(w);
+        }
+        let wide = vector;
+        vector.push(Width::I8x16);
+        wide.push(Width::I128);
+        for tail in [Width::F64, w] {
+            vector.push(tail);
+            wide.push(tail);
+        }
+        let a = plan(rule, vector, false);
+        let b = plan(rule, wide, false);
+        assert!(a.widths == b.widths && a.positions == b.positions);
+    }
+    // Only the two integer words may reach the scalar classifier.
+    assert!(rule.abi.classify([Width::I8x16], w).is_err());
+    assert!(rule.abi.classify([w], Width::I8x16).is_err());
+}
+
+test("record plans count vectors in the bank their target uses") {
+    let v = Argument::Scalar(Width::I32x4);
+    let w = Argument::Scalar(Width::I64);
+    // Six doubles and a vector leave one SysV register. The pair skips it
+    // and the next vector takes it back.
+    let d = Argument::Scalar(Width::F64);
+    let sysv = word_plan(Native::SystemV64, [d, d, d, v, d, d, d, Argument::F64Pair, v, v])?;
+    let expected: Vec<int> = [0, 1, 2, 3, 4, 5, 6, 8, 9, 7, 10];
+    assert!(sysv.parameters() == expected && sysv.slots()[7] == Width::I32x4);
+    // LP64D vectors use integer registers, so a mixed pair loses its GPR.
+    let mixed = Argument::Mixed64(MixedOrder::IntegerFirst);
+    let free = word_plan(Native::Lp64d, [v, v, v, w, mixed])?;
+    assert!(free.slots()[5] == Width::F64);
+    let full = word_plan(Native::Lp64d, [v, v, v, v, mixed])?;
+    assert!(full.slots()[5] == Width::I64);
+    let split = word_plan(Native::Lp64d, [v, v, v, w, v, mixed])?;
+    assert!(split.slots()[6] == Width::I64);
+    let prefix: Vec<Width> = [Width::I32x4, Width::I32x4, Width::I32x4, Width::I32x4];
+    let order = MixedOrder::IntegerFirst;
+    assert!(matches!(Mixed32::Packed(_), mixed_argument(Native::Lp64d, prefix, order)));
+    for _ in 0..3 {
+        prefix.push(Width::F64x2);
+    }
+    assert!(f32_pair_argument(Native::Lp64d, prefix) == F32Pair::Separate);
+    assert!(f32_pair_argument(Native::Aapcs64, prefix) == F32Pair::SkipLastFloat);
+}
+
+test("an arm64 result buffer leaves every argument register to the pairs") {
+    let w = Width::I64;
+    let pair = Width::I64Pair;
+    let params: Vec<Width> = [w, w, w, w, w, w, w, pair];
+    for abi in [PlatformAbi::LinuxAapcs64, PlatformAbi::AppleArm64] {
+        // X8 holds the buffer, so six words and the pair fill X0 to X7.
+        if let Some(buffer) = plan_signature(abi, params, Width::IndirectResult)? {
+            assert!(buffer.slots.len() == 9);
+        } else {
+            raise "expected a pair plan";
+        }
+        // The same first word as an ordinary argument pushes the pair out.
+        if let Some(plain) = plan_signature(abi, params, w)? {
+            assert!(plain.slots.len() == 10);
+        } else {
+            raise "expected a pair plan";
+        }
+        assert!(plan_signature(abi, [pair], Width::IndirectResult).is_err());
+    }
+    for abi in [PlatformAbi::LinuxSystemV, PlatformAbi::LinuxLp64d] {
+        let hidden = plan_signature(abi, params, Width::IndirectResult)?;
+        let plain = plan_signature(abi, params, w)?;
+        if let Some(a) = hidden {
+            if let Some(b) = plain {
+                assert!(a.slots == b.slots);
+            }
+        }
+    }
+}
+
+test("conventions without a vector rule reject arguments, results and calls") {
+    let v = Width::F64x2;
+    let w = Width::I64;
+    assert!(windows(native_machine(Native::SystemV64)).abi.vectors == VectorRule::Unsupported);
+    assert!(apple(native_machine(Native::Aapcs64)).abi.vectors == VectorRule::Unsupported);
+    for arch in ["x86_64-windows", "aarch64-macos"] {
+        let spec = TargetSpec::parse(arch)?;
+        for tables in [false, true] {
+            let parameter = Block::new([v, w]);
+            parameter.exit = Exit::Return(1);
+            let result = Block::new([w]);
+            result.exit = Exit::Return(result.push(Node::Load(v, 0)));
+            let argument = Block::new([w]);
+            let value = argument.push(Node::Load(v, 0));
+            argument.exit = Exit::Return(argument.push(Node::Direct("consume", [value], w)));
+            let returned = Block::new([w]);
+            let made = returned.push(Node::Call(0, [], v));
+            returned.exit = Exit::Return(returned.push(Node::Word(made, 1)));
+            for (block, output) in [(parameter, w), (result, v), (argument, w), (returned, w)] {
+                let g = new Graph([block], output);
+                let _ = verify_graph(g)?;
+                assert!(matches!(Err(Error::Unsupported(_)), compile(spec, tables, g)));
+            }
+            // The same body without a vector at a boundary still compiles.
+            let local = Block::new([w]);
+            let bits = local.push(Node::Load(v, 0));
+            local.exit = Exit::Return(local.push(Node::Word(bits, 1)));
+            assert!(compile(spec, tables, new Graph([local], w)).is_ok());
+        }
+    }
+}
+
+test("variadic calls and aggregates containing a vector stay unsupported") {
+    let v = Width::I32x4;
+    let w = Width::I64;
+    let f = Function::new([w, v], w);
+    for fixed in [1, 2] {
+        f.nodes = [Node::Variadic(-1, "print", [0, 1], new Prototype([w, v], w), fixed)];
+        f.output = 2;
+        assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
+    }
+    f.nodes = [Node::Variadic(-1, "print", [0], new Prototype([w], v), 1)];
+    assert!(matches!(Err(Error::Unsupported(_)), verify(f)));
+    let wide = Layout::record([Layout::scalar(v), Layout::scalar(w)])?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        assert!(matches!(Err(LayoutError::WideMember), large_argument(cpu, wide)));
+    }
+    let single = Layout::record([Layout::scalar(v)])?;
+    assert!(matches!(Err(LayoutError::WideMember), single.two_word_fields()));
+}
+
+test("vector halves and I64 pairs reinterpret without an address") {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    let pair = f.push(Node::Words(0, 1));
+    let value = f.push(Node::Reinterpret(Width::I16x8, pair));
+    f.output = f.push(Node::Word(value, 1));
+    let _ = verify(f)?;
+    for arch in linux() {
+        let m = open_target(arch, false)?;
+        assert!(m.function("join", f).is_ok());
+    }
+    let bad = Function::new([Width::F32x4], w);
+    bad.output = bad.push(Node::Word(0, 2));
+    assert!(matches!(Err(Error::InvalidConversion(1)), verify(bad)));
+    bad.nodes = [Node::Words(0, 0)];
+    assert!(verify(bad).is_err());
+}
+
+test("legalization keeps a register vector whole and its words apart elsewhere") {
+    let v = Width::F32x4;
+    let d = Width::F64;
+    let g = forward([v, d, v], v, false);
+    let types = verify_graph(g)?;
+    let shared = new Policy(arm(native_machine(Native::Aapcs64)).abi, PairRule::Even);
+    let whole = expand_graph_for(g, types, Some(shared))?;
+    assert!(whole.result == v && whole.blocks[0].params == g.blocks[0].params);
+    let split = new Policy(riscv(native_machine(Native::Lp64d)).abi, PairRule::Split);
+    let words = expand_graph_for(g, types, Some(split))?;
+    let w = Width::I64;
+    let physical: Vec<Width> = [w, w, d, w, w];
+    assert!(words.result == Width::I64Pair && words.blocks[0].params == physical);
+    let _ = verify_graph(whole)?;
+    let _ = verify_graph(words)?;
+}
+
+test("cached and frozen bodies keep vector signatures") {
+    let params: Vec<Width> = [Width::I64, Width::F32x4, Width::F64, Width::I8x16];
+    for indirect in [false, true] {
+        let g = forward(params, Width::I64x2, indirect);
+        for arch in linux() {
+            for tables in [false, true] {
+                let body = compile(TargetSpec::parse(arch)?, tables, g)?;
+                assert!(body.params() == params && body.result() == Width::I64x2);
+                if let Some(copy) = decode(encode(body)) {
+                    assert!(copy.params() == params && copy.result() == Width::I64x2);
+                    assert!(copy.artifact().bytes == body.artifact().bytes);
+                } else {
+                    raise "cached body was rejected";
+                }
+                let thawed = compile(TargetSpec::parse(arch)?, tables, freeze(g).thaw())?;
+                assert!(thawed.artifact().bytes == body.artifact().bytes);
+            }
+        }
+    }
+}
+
+test("source rows cover the entry words and match ordinary framed output") {
+    let v = Width::F32x4;
+    let d = Width::F64;
+    let g = forward([v, d, v], v, false);
+    let rows: Vec<Source> = [new Source("vector.coil", 3, 1), new Source("vector.coil", 4, 1)];
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let framed = compile_unwind(cpu, mapped(g, rows)?)?;
+        let m = Module::unwind(cpu);
+        let id = m.define_framed("entry", framed.body)?;
+        let plain = Module::unwind(cpu);
+        let _ = plain.graph("entry", g)?;
+        assert!(m.finish() == plain.finish());
+        let lines = framed.rows(id);
+        assert!(lines.len() == 2 && lines[0].line == 3 && lines[1].line == 4);
+    }
+}
+
+test("unwind cleanup counts vector calls but only protects scalar ones") {
+    let v = Width::F32x4;
+    let w = Width::I64;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let b = Block::new([w, v]);
+        let moved = b.push(Node::Direct("rotate", [1, 0], v));
+        let _ = b.push(Node::Direct("consume", [0], w));
+        b.exit = Exit::Return(b.push(Node::Direct("rotate", [moved, 0], v)));
+        let g = new Graph([b], v);
+        let m = Module::unwind(cpu);
+        let id = m.graph_cleanup_args("owner", g, [new ReleaseArg(0, 3, 0, "release")])?;
+        let sites = m.call_sites(id)?;
+        let (first, a) = sites[0];
+        let (second, c) = sites[1];
+        assert!(a == "rotate" && c == "consume" && first < second);
+        for call in [2, 4] {
+            let bad = new ReleaseArg(0, call, 1, "release");
+            assert!(
+                matches!(
+                    Err(Error::Unsupported(_)),
+                    Module::unwind(cpu).graph_cleanup_args("owner", g, [bad]),
+                ),
+            );
+        }
+    }
+}
+
+test("signatures distinguish vector lane types and respect the argument limit") {
+    let g = forward([Width::F32x4], Width::I64, false);
+    let m = Module::unwind(Native::SystemV64);
+    let _ = m.declare("consume", [Width::I32x4], Width::I64)?;
+    assert!(matches!(Err(Error::SignatureMismatch(_)), m.graph("entry", g)));
+    let many: Vec<Width> = [];
+    for _ in 0..257 {
+        many.push(Width::F32x4);
+    }
+    for arch in linux() {
+        let spec = TargetSpec::parse(arch)?;
+        assert!(compile(spec, false, forward(many, Width::I64, false)).is_err());
+    }
+}
+
+test("a vector parameter can return to the entry block") {
+    let v = Width::I32x4;
+    let w = Width::I64;
+    let entry = Block::new([v, w, v]);
+    let more = entry.push(Node::Direct("again", [], Width::I32));
+    entry.exit = Exit::Branch(more, new Edge(0, [2, 1, 0]), new Edge(1, [0]));
+    let done = Block::new([v]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, done], v);
+    for arch in linux() {
+        for tables in [false, true] {
+            assert!(compile(TargetSpec::parse(arch)?, tables, g).is_ok());
+        }
+    }
+}
