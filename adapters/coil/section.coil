@@ -60,7 +60,7 @@ use coil::ownership::PAIR_RAW;
 use coil::ownership::PAIR_KEPT;
 use coil::ownership::resolve_pairs;
 use coil::ownership::raw_payloads;
-use typed::guards::{failure, OWNER_SNAPSHOT, reason_for};
+use typed::guards::{failure, OWNER_SNAPSHOT, width_reason};
 use coil::lifetime::plan_captures;
 use coil::forwarding::Forwarding;
 use coil::forwarding::MERGED;
@@ -2018,7 +2018,7 @@ impl Reader {
                         raise "unsupported MIR operator " + op.show();
                     },
                 };
-                if cleanup && reason_for(kind, None) >= 0 {
+                if cleanup && width_reason(kind, None, Width::I64) >= 0 {
                     self.snapshot(block);
                 }
                 block.nodes.push(Node::Apply(kind, a, b));

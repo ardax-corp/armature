@@ -20,7 +20,7 @@ use io::sync::eprintln;
 use armature::targets::TargetSpec;
 use coil::startup::{StaticPlan, read_plan, emit_startup};
 use typed::objects::finish_object;
-use typed::objects::debug_from_text;
+use typed::objects::debug_with_sites;
 use typed::objects::resolve_symbols;
 use typed::objects::resolve_body;
 use typed::sites::CallOrigins;
@@ -48,7 +48,7 @@ fn debug_with_origins(
             raise "cannot read archive source map";
         },
     };
-    return debug_from_text(module, orders, source, sources);
+    return debug_with_sites(module, orders, source, sources, Vec::new());
 }
 
 fn width(string tag) -> Result<Width, string> {

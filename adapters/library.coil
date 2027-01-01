@@ -5,7 +5,7 @@ use typed::handoff::compile_typed_cached;
 use typed::host::Compilation;
 use typed::host::HostCache;
 use armature::targets::TargetSpec;
-use typed::objects::debug_from_text;
+use typed::objects::debug_with_sites;
 use typed::objects::finish_object;
 use typed::objects::resolve_symbols;
 use typed::sites::CallOrigins;
@@ -86,7 +86,7 @@ fn compile_section(
     }
     if let Some(source) = locations {
         if let Some(lines) = module.lines {
-            return debug_from_text(lines, orders, source, Vec::new());
+            return debug_with_sites(lines, orders, source, Vec::new(), Vec::new());
         }
         raise "target does not support --debug-lines";
     }

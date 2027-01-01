@@ -47,7 +47,7 @@ def code_counts(arch, code):
 
 def sample(arch, case, rounds, path):
     result = subprocess.run(
-        ["target/bench-graphs", arch, case, str(rounds), "target/bench-series.mir", path],
+        ["target/bench-graphs", arch, case, str(rounds), path],
         check=True, stdout=subprocess.PIPE, text=True,
     )
     line, *status = result.stdout.splitlines()
@@ -61,8 +61,7 @@ def sample(arch, case, rounds, path):
 def allocation_calls(arch, case, rounds, path, code):
     def total(n):
         run = subprocess.run(
-            ["target/count-graphs", arch, case, str(n), "target/bench-series.mir",
-             str(path), "--allocations"], capture_output=True, text=True,
+            ["target/count-graphs", arch, case, str(n), str(path), "--allocations"], capture_output=True, text=True,
         )
         if run.returncode or not run.stderr.startswith("allocation calls "):
             raise ValueError(f"{arch} {case}: allocation probe failed: {run.stderr}")

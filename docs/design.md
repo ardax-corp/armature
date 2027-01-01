@@ -1253,6 +1253,19 @@ masks, right shifts, bit counts, comparisons, narrow loads and conversions.
 The query leaves arithmetic placeholders opaque until lowering assigns
 their final meaning.
 
+A checked operation that reads another arithmetic result, selection or
+conversion needs more than its producer. For such blocks
+`typed::guard_ranges` makes one forward pass and keeps an interval per
+value. A result whose overflow check must pass is clipped to its width.
+An unchecked result counts only when it cannot wrap. An index that passed
+its bounds check lies below the largest length. Values that enter the
+block are unknown, so nothing is carried around a loop.
+
+For `((x & 255) * 77 + (y & 255) * 150 + (z & 255) * 29) >> 8` with a
+check on every operation, both additions now need no check either. Raw
+code went from 96 to 64 bytes on x86-64 and AArch64 and from 112 to 64 on
+RV64. Compiling it took about half as long, because fewer blocks follow.
+
 Before creating a failure edge, the adapter tests the worst possible
 operands. For a product it checks the corners of the input rectangle
 with division, so the compiler never needs to evaluate an overflowing
@@ -2325,7 +2338,7 @@ A follow-up with 3,000 compilations per sample measured `series` at
 ## Redundant copies and reloads
 
 For [#21](https://github.com/ardax-corp/armature/issues/21), run
-`scripts/check-adapter.sh` and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
+`scripts/check-adapter.sh` (now [suspended](../adapters/README.md)) and `scripts/bench-graphs.sh --check --samples 1 --nodes 5000`
 from the same checkout, then `python3 -B benchmarks/copies.py`. The audit
 checks its counters against small instruction sequences before scanning
 19 benchmarks in both orders and 12 Coil adapter functions per target.

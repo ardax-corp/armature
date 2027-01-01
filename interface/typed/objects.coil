@@ -99,16 +99,6 @@ fn resolve_body(Body body, CallOrigins origins) -> Result<(Body, Vec<(string, in
 }
 
 // A function entry has value -1. Other rows describe input value numbers.
-// Accept a borrowed source map from a compiler host without file I/O.
-fn debug_from_text(
-    LineWriter module,
-    Vec<Vec<(string, int)>> orders,
-    string source,
-    Vec<int> sources,
-) -> Result<Vec<byte>, string> {
-    return debug_with_sites(module, orders, source, sources, Vec::new());
-}
-
 // Both streams are in final machine layout order. Traps and indirect calls have no symbol
 // relocation, so merge their offsets with call and address sites here.
 fn debug_with_sites(

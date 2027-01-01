@@ -1,0 +1,77 @@
+// The atomic helper object, or ordinary functions that call the helpers as
+// external symbols: compare_word, increment_word and publish_word.
+use armature::atomics::atomic_object;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const CAS = "armature_cas64";
+
+const FETCH_ADD = "armature_fetch_add64";
+
+fn forward(string symbol, int count) -> Graph {
+    let w = Width::I64;
+    let params: Vec<Width> = [];
+    let ids: Vec<int> = [];
+    while ids.len() < count {
+        ids.push(ids.len());
+        params.push(w);
+    }
+    let b = Block::new(params);
+    b.exit = Exit::Return(b.push(Node::Direct(symbol, ids, w)));
+    return new Graph([b], w);
+}
+
+// Claim a zero word with one, then replace the claim with the value. The
+// unused first result must not remove the increment.
+fn publish() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let one = b.push(Node::Const(w, 1));
+    let _ = b.push(Node::Direct(FETCH_ADD, [0, one], w));
+    b.exit = Exit::Return(b.push(Node::Direct(CAS, [0, one, 1], w)));
+    return new Graph([b], w);
+}
+
+fn calls(string arch) -> Result<Vec<byte>, Error> {
+    let m = match open_target(arch, true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    let w = Width::I64;
+    let _ = m.declare(CAS, [w, w, w], w)?;
+    let _ = m.declare(FETCH_ADD, [w, w], w)?;
+    let _ = m.graph("compare_word", forward(CAS, 3))?;
+    let _ = m.graph("increment_word", forward(FETCH_ADD, 2))?;
+    let _ = m.graph("publish_word", publish())?;
+    return m.finish();
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 || (argv[2] != "helpers" && argv[2] != "calls") {
+        raise "usage: emit_atomics TARGET helpers|calls";
+    }
+    let bytes = if argv[2] == "helpers" {
+        atomic_object(argv[1], CAS, FETCH_ADD)?
+    } else {
+        match calls(argv[1]) {
+            Ok(object) => object,
+            Err(_) => {
+                raise "cannot compile the callers";
+            },
+        }
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "write failed";
+    }
+}

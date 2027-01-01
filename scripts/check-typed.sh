@@ -10,6 +10,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
 scripts/check-typed-cache.sh
 scripts/check-typed-text.sh
 scripts/check-typed-versions.sh
+scripts/check-typed-ranges.sh
 scripts/check-typed-tables.sh "$@"
 scripts/check-typed-varargs.sh "$@"
 scripts/check-typed-status.sh "$@"
