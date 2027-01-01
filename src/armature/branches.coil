@@ -952,9 +952,10 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
         let removed = preserve_calls(plan, target, scores);
         let free = removed & target.abi.available & ~target.abi.reserved();
         if free != 0 && plan.frame > 0 {
+            let largest = plan.sizes[0];
             for id in 1..g.blocks.len() {
                 if plan.sizes[id] > 0 && plan.saves[id].len() == 0 {
-                    reclaim(
+                    let extent = reclaim(
                         g,
                         loops,
                         id,
@@ -963,9 +964,17 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
                         free,
                         target.abi.reserved(),
                         scores,
+                        largest,
                     );
+                    if extent >= 0 {
+                        plan.sizes[id] = target.abi.aligned(extent);
+                    }
+                }
+                if plan.sizes[id] > largest {
+                    largest = plan.sizes[id];
                 }
             }
+            plan.frame = largest;
         }
     }
     return Ok(plan);

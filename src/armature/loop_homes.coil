@@ -182,7 +182,8 @@ fn align_region(
 // including in call-free blocks. Reuse those vacated names for whole GP
 // spill slots in acyclic blocks and natural loops. Entry and call blocks
 // keep their ABI imports and call save masks unchanged. One slot always
-// maps to one distinct register. No frame or floating-point offset moves.
+// maps to one distinct register. Keep the FP bank below the GP spills fixed.
+// Return the new unaligned spill extent in bytes, or -1 if unchanged.
 //
 // Reuse the now-dead score table for both permutations. The work per
 // block is linear in homes and incoming arguments plus one register bank.
@@ -195,14 +196,15 @@ fn reclaim(
     int free,
     int reserved,
     Vec<int> scratch,
-) {
+    int floor,
+) -> int {
     let h = loops.header[id];
     if id == 0 || (h >= 0 && loops.irreducible[h]) || row.len() == 0 {
-        return;
+        return -1;
     }
     // Never align a header to a cold incoming edge.
     let adjacent = id != h && loops.header[id - 1] == h;
-    reclaim_block(g, id, row, previous, free, reserved, scratch, adjacent);
+    return reclaim_block(g, id, row, previous, free, reserved, scratch, floor, adjacent);
 }
 
 // Forward-only graphs do not need a loop layout to establish adjacency.
@@ -214,27 +216,32 @@ fn reclaim_block(
     int free,
     int reserved,
     Vec<int> scratch,
+    int floor,
     bool adjacent,
-) {
+) -> int {
     // GP spills may follow a variable-sized FP bank.
     let base = -1;
+    let end = FIRST_SLOT;
     for loc in row {
+        if loc >= end {
+            end = loc + 1;
+        }
         if loc >= FIRST_SLOT && (base < 0 || loc < base) {
             base = loc;
         }
     }
     if base < 0 {
-        return;
+        return -1;
     }
     // A custom location provider may occupy a scratch register. Never
     // spread that special-purpose assignment to other live ranges.
     let used = occupied(row);
     if (used & reserved) != 0 {
-        return;
+        return -1;
     }
     free &= ~(used | reserved);
     if free == 0 {
-        return;
+        return -1;
     }
     let count = 0;
     let r = 0;
@@ -246,15 +253,30 @@ fn reclaim_block(
         free >>= 1;
         r += 1;
     }
+    // Earlier blocks already need floor bytes. Avoid shifting homes
+    // across edges when the current block fits that space. A full
+    // promotion stops at base, just above any floating-point slots.
+    let shift = 0;
+    let extent = -1;
+    if (end - FIRST_SLOT) * 8 > floor {
+        shift = if count < end - base {
+            count
+        } else {
+            end - base
+        };
+        extent = (end - shift - FIRST_SLOT) * 8;
+    }
     for i in 0..row.len() {
         let loc = row[i];
         if loc >= base && loc < base + count {
             row[i] = scratch[loc - base];
+        } else if loc >= base + count {
+            row[i] = loc - shift;
         }
     }
     // Match adjacent blocks without widening the register set.
     if !adjacent || previous.len() == 0 {
-        return;
+        return extent;
     }
     match g.blocks[id - 1].exit {
         Exit::Jump(e) => {
@@ -271,4 +293,5 @@ fn reclaim_block(
         },
         default => {},
     }
+    return extent;
 }

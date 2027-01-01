@@ -70,6 +70,45 @@ fn sample(bool mixed) -> Graph {
     return new Graph([entry, cold, join], w);
 }
 
+// The aligned local is live across both calls and the peak of both spill
+// banks. Read it only after consuming the last potential interfering spill.
+fn local_pressure() -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let entry = Block::new([w, w, w, d]);
+    let local = entry.push(Node::AlignedSlot(16, 16));
+    let _ = entry.push(Node::StoreAt(local, 0, 1));
+    let _ = entry.push(Node::StoreAt(local, 8, 3));
+    let first = entry.push(Node::Direct("clobber", [1], w));
+    let second = entry.push(Node::Direct("clobber", [first], w));
+    entry.exit = Exit::Jump(new Edge(1, [0, second, 2, 3, local]));
+
+    let body = Block::new([w, w, w, d, w]);
+    let words: Vec<int> = Vec::new();
+    let floats: Vec<int> = Vec::new();
+    for i in 0..32 {
+        words.push(body.push(Node::LoadAt(w, 0, i * 8)));
+        floats.push(body.push(Node::LoadAt(d, 0, (32 + i) * 8)));
+    }
+    let total = 1;
+    for i in 0..32 {
+        let bits = body.push(Node::Convert(Conversion::Bitcast, floats[i]));
+        total = body.push(Node::Apply(Binary::Mul, total, 2));
+        total = body.push(Node::Apply(Binary::Add, total, words[i]));
+        total = body.push(Node::Apply(Binary::Xor, total, bits));
+    }
+    let seed = body.push(Node::LoadAt(w, 4, 0));
+    let saved = body.push(Node::LoadAt(w, 4, 8));
+    let tag = body.push(Node::Convert(Conversion::Bitcast, 3));
+    total = body.push(Node::Apply(Binary::Add, total, seed));
+    total = body.push(Node::Apply(Binary::Xor, total, saved));
+    total = body.push(Node::Apply(Binary::Add, total, tag));
+    let mask = body.push(Node::Const(w, 15));
+    let low = body.push(Node::Apply(Binary::And, 4, mask));
+    body.exit = Exit::Return(body.push(Node::Apply(Binary::Add, total, low)));
+    return new Graph([entry, body], w);
+}
+
 fn check_plan(Native cpu, Graph g) -> Result<unit, Error> {
     let m = native_machine(cpu);
     let initial = placements(new LocalAllocator(m), g)?;
@@ -107,6 +146,7 @@ fn main() {
     };
     let _ = m.graph("checksum", g)?;
     let _ = m.graph("checksum_mixed", sample(true))?;
+    let _ = m.graph("checksum_local", local_pressure())?;
     if write_all(stdout(), m.finish()?).is_err() {
         panic "cannot write object";
     }

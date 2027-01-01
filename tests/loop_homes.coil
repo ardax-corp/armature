@@ -376,10 +376,10 @@ test("reclamation keeps reused slots together and avoids custom scratch assignme
     let previous: Vec<int> = Vec::new();
     let row: Vec<int> = [0, slot, slot + 1, -1, slot];
     // Register zero is already occupied, one is reserved, only two is free.
-    reclaim(g, loops, 1, row, previous, 7, 2, scratch);
-    assert!(row[0] == 0 && row[1] == 2 && row[2] == slot + 1 && row[3] == -1 && row[4] == 2);
+    assert!(reclaim(g, loops, 1, row, previous, 7, 2, scratch, 0) == 56);
+    assert!(row[0] == 0 && row[1] == 2 && row[2] == slot && row[3] == -1 && row[4] == 2);
     let custom: Vec<int> = [1, slot];
-    reclaim(g, loops, 2, custom, previous, 7, 2, scratch);
+    assert!(reclaim(g, loops, 2, custom, previous, 7, 2, scratch, 0) == -1);
     assert!(custom[0] == 1 && custom[1] == slot);
 }
 

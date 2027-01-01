@@ -1630,8 +1630,13 @@ keep their existing assignments. Reserved registers stay unavailable.
 All values sharing a spill slot move together. Adjacent blocks in the
 same loop or both outside loops can also match register assignments to
 remove copies on the connecting edge. This reuses the register ranking
-table and leaves the frame size, save list and floating-point slots
-unchanged. See [issue 46](https://github.com/ardax-corp/armature/issues/46)
+table and leaves the save list and floating-point slots unchanged.
+If a block would increase the largest spill area seen so far, the
+allocator also moves its remaining integer slots down by the number
+of slots promoted. The last integer slot can disappear, but compaction
+stops at the end of the floating-point bank. The function needs only
+the largest aligned spill area across its blocks. Local addresses,
+result buffers and unwind records use the final layout. See [issue 46](https://github.com/ardax-corp/armature/issues/46)
 for the motivating workload.
 
 The [acyclic fixture](../testing/acyclic_homes.coil) takes a direct
@@ -1642,7 +1647,7 @@ count explicit references through the stack pointer in the disassembly.
 
 | Linux target | Code bytes before → after | Stack operands before → after |
 | --- | ---: | ---: |
-| x86-64 | 2537 → 2441 | 226 → 206 |
+| x86-64 | 2537 → 2361 | 226 → 206 |
 | AArch64 | 1732 → 1652 | 158 → 138 |
 | RV64 | 1868 → 1788 | 190 → 170 |
 
@@ -1657,7 +1662,7 @@ a later call saves it again on a reachable path, or a loop call saves it
 once. This excludes pairs of calls on mutually exclusive arms. A graph
 with only forward edges skips loop analysis and needs no path table if
 no register occurs twice. Otherwise the path table costs one word per
-block. Floating-point saves and spill offsets are unchanged.
+block. Floating-point saves and floating-point spill offsets are unchanged.
 
 The same fixture's `checksum_mixed` keeps a double live across both calls
 and folds its raw bits into the result. The callback clears the incoming
@@ -1666,14 +1671,29 @@ counts against `2abf4ee` use the same fixture on both revisions.
 
 | Linux target | Code bytes before → after | Stack operands before → after |
 | --- | ---: | ---: |
-| x86-64 | 2600 → 2495 | 236 → 210 |
+| x86-64 | 2600 → 2415 | 236 → 210 |
 | AArch64 | 1768 → 1676 | 168 → 142 |
 | RV64 | 1932 → 1844 | 200 → 174 |
 
-For this graph the fixed frame grows by 32 bytes on all three targets.
-Each outgoing call area shrinks by 32 bytes. Peak stack use on the
-calling path is unchanged, while the path that skips both calls uses
-32 extra bytes. These static counts do not measure execution time.
+The following fixed frame sizes include the preserved registers and
+exclude outgoing call areas. Both `checksum` and `checksum_mixed` have
+the same frame sizes. Compaction keeps the stack operand counts above.
+
+| Linux target | Before compaction (`d4f95ea`) | After compaction |
+| --- | ---: | ---: |
+| x86-64 | 256 bytes | 240 bytes |
+| AArch64 | 192 bytes | 160 bytes |
+| RV64 | 224 bytes | 192 bytes |
+
+Compared with `2abf4ee`, the mixed graph now needs 16 extra bytes on
+the path without calls on x86-64 and no extra space on the other two
+targets. The outgoing area at either call shrinks by 32 bytes on all
+three. These static counts do not measure execution time.
+
+The [C harness](../tests/acyclic_homes.c) also checks `checksum_local`.
+It keeps a 16-byte aligned local live across both calls, fills the
+integer and floating-point banks, then checks the address alignment
+and both stored words after consuming the spills.
 
 In a leaf graph with a spill and a backward edge, Armature checks whether
 a reachable loop uses spill slots. A slot can hold several values over

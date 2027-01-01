@@ -1,0 +1,148 @@
+use armature::a64::float_target as arm;
+use armature::branches::LocalAllocator;
+use armature::branches::placements;
+use armature::branches::plan_for;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::flow::filled;
+use armature::loop_homes::reclaim_block;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::preserve::spill_bytes;
+use armature::rv64::float_target as rv;
+use armature::scalar_graph::plan_blocks;
+use armature::scalar_graph::preserve_loop_inputs;
+use armature::stack::FIRST_SLOT;
+use armature::x64::float_target as x86;
+use tests::assert;
+
+// Only the second block needs spills. Four parameters cross each call.
+// Its 32 simultaneous loads keep residual GP spills on all three ISAs.
+fn pressure(int count, bool mixed) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w, w, w]);
+    for i in 0..count {
+        let _ = entry.push(Node::Direct("tick", [], w));
+    }
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3]));
+    let b = Block::new([w, w, w, w]);
+    let words: Vec<int> = Vec::new();
+    for i in 0..32 {
+        words.push(b.push(Node::LoadAt(w, 0, i * 8)));
+    }
+    let total = b.push(Node::Apply(Binary::Add, 1, 2));
+    total = b.push(Node::Apply(Binary::Add, total, 3));
+    for id in words {
+        total = b.push(Node::Apply(Binary::Xor, total, id));
+    }
+    if mixed {
+        let doubles: Vec<int> = Vec::new();
+        for i in 0..36 {
+            doubles.push(b.push(Node::LoadAt(Width::F64, 0, i * 8)));
+        }
+        let sum = doubles[0];
+        for i in 1..36 {
+            sum = b.push(Node::Float(FloatOp::Add, sum, doubles[i]));
+        }
+        let bits = b.push(Node::Convert(Conversion::Bitcast, sum));
+        total = b.push(Node::Apply(Binary::Xor, total, bits));
+    }
+    b.exit = Exit::Return(total);
+    return new Graph([entry, b], w);
+}
+
+fn check_slots(Vec<int> homes, int prefix, int bytes) {
+    for loc in homes {
+        if loc >= FIRST_SLOT {
+            let offset = (loc - FIRST_SLOT) * 8;
+            assert!(offset >= prefix && offset + 8 <= bytes);
+        }
+    }
+    // All loads are live before the first add. Compaction cannot
+    // merge two homes even when a later instruction reuses a slot.
+    for id in 4..36 {
+        assert!(homes[id] >= 0);
+        for earlier in 4..id {
+            assert!(homes[id] != homes[earlier]);
+        }
+    }
+}
+
+test("reclaimed integer slots lower the maximum frame without aliasing live words") {
+    for count in [1, 2] {
+        let g = pressure(count, false);
+        let _ = verify_graph(g)?;
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let m = native_machine(cpu);
+            let alloc = new LocalAllocator(m);
+            let before = placements(alloc, g)?;
+            let after = plan_for(alloc, m, g)?;
+            assert!(before.frame == before.sizes[1] && before.sizes[0] == 0);
+            assert!(after.frame == after.sizes[1] && after.sizes[0] == 0);
+            assert!(after.frame > 0 && after.frame == m.abi.aligned(spill_bytes(after.regs[1])));
+            assert!((after.kept > 0) == (count == 2));
+            if count == 2 {
+                assert!(after.frame < before.frame);
+            } else {
+                assert!(after.frame == before.frame && after.regs[1] == before.regs[1]);
+            }
+            check_slots(after.regs[1], 0, after.frame)?;
+        }
+    }
+}
+
+test("mixed slot compaction preserves the floating bank and trims the integer suffix") {
+    for count in [1, 2] {
+        let g = pressure(count, true);
+        let types = verify_graph(g)?;
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let m = native_machine(cpu);
+            let t = match cpu {
+                Native::SystemV64 => x86(m),
+                Native::Aapcs64 => arm(m),
+                Native::Lp64d => rv(m),
+            };
+            let sig = t.abi.classify(g.blocks[0].params, g.result)?;
+            let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
+            let (before, _, _, _, _) = plan_blocks(m, t, g, types, sig, true)?;
+            let prefix = m.abi.aligned(spill_bytes(before[1].regs));
+            assert!(prefix > 0 && frame == before[1].frame && before[0].frame == 0);
+            let kept = preserve_loop_inputs(m, t, g, plans, frame, false)?;
+            let after = plans[1];
+            assert!(after.regs == before[1].regs && plans[0].frame == 0);
+            assert!(after.frame > prefix && after.frame == m.abi.aligned(spill_bytes(after.gp)));
+            assert!((kept > 0) == (count == 2));
+            if count == 2 {
+                assert!(after.frame < frame);
+            } else {
+                assert!(after.frame == frame && after.gp == before[1].gp);
+            }
+            check_slots(after.gp, prefix, after.frame)?;
+        }
+    }
+}
+
+test("full promotion stops above the FP bank and earlier blocks can pin the frame") {
+    let g = pressure(2, true);
+    let base = FIRST_SLOT + 6;
+    let previous: Vec<int> = Vec::new();
+    let scratch = filled(FIRST_SLOT, 0);
+    // Three free registers for two GP slots. Keep six FP slots intact.
+    let all: Vec<int> = [base, base + 1, base];
+    let end = reclaim_block(g, 1, all, previous, 7, 0, scratch, 0, false);
+    assert!(end == 48 && all[0] == all[2] && all[0] != all[1]);
+    assert!(all[0] >= 0 && all[0] < FIRST_SLOT && all[1] >= 0 && all[1] < FIRST_SLOT);
+    // Another block already requires the full 64 bytes. Reclaim one
+    // register without renumbering the remaining slot or its later reuse.
+    let pinned: Vec<int> = [base, base + 1, base + 1];
+    let same = reclaim_block(g, 1, pinned, previous, 1, 0, scratch, 64, false);
+    assert!(same == -1 && pinned[0] == 0 && pinned[1] == base + 1 && pinned[2] == base + 1);
+}

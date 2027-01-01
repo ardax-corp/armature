@@ -807,17 +807,45 @@ fn preserve_mixed_calls(
         }
         let free = removed & m.abi.available & ~m.abi.reserved();
         if free != 0 && frame > 0 {
+            let largest = plans[0].frame;
             for id in 1..plans.len() {
                 if plans[id].frame > 0 &&
                    plans[id].gp_live.len() == 0 &&
                    plans[id].fp_live.len() == 0 {
                     let previous = plans[id - 1].gp;
                     let reserved = m.abi.reserved();
+                    let extent = -1;
                     if forward {
-                        reclaim_block(g, id, plans[id].gp, previous, free, reserved, scores, true);
+                        extent = reclaim_block(
+                            g,
+                            id,
+                            plans[id].gp,
+                            previous,
+                            free,
+                            reserved,
+                            scores,
+                            largest,
+                            true,
+                        );
                     } else if let Some(regions) = loops {
-                        reclaim(g, regions, id, plans[id].gp, previous, free, reserved, scores);
+                        extent = reclaim(
+                            g,
+                            regions,
+                            id,
+                            plans[id].gp,
+                            previous,
+                            free,
+                            reserved,
+                            scores,
+                            largest,
+                        );
                     }
+                    if extent >= 0 {
+                        plans[id].frame = m.abi.aligned(extent);
+                    }
+                }
+                if plans[id].frame > largest {
+                    largest = plans[id].frame;
                 }
             }
         }

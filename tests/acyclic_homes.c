@@ -1,6 +1,7 @@
 typedef unsigned long long Word;
 extern Word checksum(const Word *, Word, Word, Word);
 extern Word checksum_mixed(const Word *, Word, Word, Word, double);
+extern Word checksum_local(const Word *, Word, Word, double);
 static volatile unsigned calls;
 
 static Word transform(Word x) {
@@ -45,6 +46,18 @@ int main(void) {
             words[i] = seed;
         }
         Word bias = words[trial] | 1;
+        // Use a finite double with a different bit pattern on each trial.
+        union { Word bits; double value; } tag = {
+            0x3ff0000000000000ULL | (seed & 0x000fffffffffffffULL)
+        };
+        Word local = transform(transform(seed));
+        for (unsigned i = 0; i < 32; ++i)
+            local = (local * bias + words[i]) ^ words[32 + i];
+        local = ((local + seed) ^ tag.bits) + tag.bits;
+        calls = 0;
+        if (checksum_local(words, seed, bias, tag.value) != local) return 5;
+        if (calls != 2) return 6;
+
         for (unsigned cold = 0; cold <= 1; ++cold) {
             Word expected = cold ? seed ^ transform(transform(seed)) : seed;
             for (unsigned i = 0; i < 64; ++i)
@@ -53,10 +66,6 @@ int main(void) {
             if (checksum(words, seed, bias, cold) != expected) return 1;
             if (calls != cold * 2) return 2;
 
-            // Use a finite double with a different bit pattern on each trial.
-            union { Word bits; double value; } tag = {
-                0x3ff0000000000000ULL | (seed & 0x000fffffffffffffULL)
-            };
             calls = 0;
             if (checksum_mixed(words, seed, bias, cold, tag.value) != (expected ^ tag.bits))
                 return 3;
