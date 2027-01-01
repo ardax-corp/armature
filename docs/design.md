@@ -1918,9 +1918,11 @@ comparing `69ed885` with this change.
 | RV64 | `pressure` | 1,384 → 900 | 552 → 162 | 1,096 → 695 |
 | RV64 | `calls` | 1,004 → 660 | 490 → 231 | 1,275 → 973 |
 
-The second plan takes compile time. Emission takes COST_PRESSURE times as
-many host instructions on `pressure` and COST_CALLS times on `calls`, and
-under 1% more on `large`, which stays in registers.
+The second plan takes compile time. Emission takes 3.2 times as many
+host instructions on `pressure` and 2.1 times on `calls`, and under 1%
+more on `large`, which stays in registers. The time grows in line with
+the number of blocks. A chain of 1,600 blocks that carries 30 values
+takes about five times as long to compile as with the first plan alone.
 
 The first plan is kept in these cases.
 
