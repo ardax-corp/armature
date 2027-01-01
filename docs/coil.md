@@ -4817,9 +4817,9 @@ that propagates through three frames.
 On Linux use `--coil-unwind` or `--coil-rc` to compile a borrowed function
 that returns three to sixteen integer, Boolean or double fields directly.
 Select the flattened `$words` entry that Coil emits. Use `--closure` on a
-caller to include its dependencies. Compile the wide callee and its
-callers in the same group. The [standalone ABI](#return-three-to-sixteen-scalar-words)
-also supports separate providers.
+caller to include its dependencies. With `--coil-rc`, compile the callee
+and its callers in the same group. With `--coil-unwind`, you can also
+[compile providers separately](#compile-borrowed-callees-separately).
 
 For example, [runtime_words.coil](../adapters/fixtures/runtime_words.coil)
 reads a shared object and returns its key, value and a positivity flag.
@@ -4959,7 +4959,7 @@ If true, it returns the F64 from `ordinate(series)`. Otherwise it calls
 
 The adapter forwards the context as the first argument of each call.
 Both `--coil-rc` and `--coil-unwind` accept same-group calls between
-borrowed functions returning one or two scalars. Supply scalar arguments,
+borrowed functions returning up to sixteen scalars. Supply scalar arguments,
 borrowed heap parameters or intact [one-word option and result
 parameters](#pass-an-option-or-result-through-a-call). The adapter checks the original MIR
 parameter and result types, including the distinction between heap
@@ -5000,11 +5000,31 @@ own panic site table. In the [test host](../tests/borrowed.c),
 `product_bail` records the call in `pick` without replacing the reason.
 Keep the borrowed objects alive through the entire call.
 
-Imports support ordinary entries returning one or two scalars
-(`int`, `float` or `bool`) with any mix of those scalars and borrowed
-heap parameters. Generated names containing `$`, owning parameters
-and niche types are excluded. The importer distinguishes a heap
-reference from an integer, but a reference carries no class identity.
+Use the ordinary entry for one or two scalar results. For three to
+sixteen results, name the [flattened entry](#return-three-to-sixteen-scalars-with-a-runtime-context)
+and quote the dollar sign in the shell. For example, split the
+`runtime_words.ccoil` archive built above into three objects.
+
+```bash
+scripts/archive-object.sh target/runtime_words.ccoil 'reading$words,scores$words' \
+    x86_64 target/fields.o --coil-unwind provider_bail --unwind-tables
+scripts/archive-object.sh target/runtime_words.ccoil --closure 'expanded$words' \
+    x86_64 target/expanded.o --coil-unwind middle_bail --unwind-tables \
+    --import-borrowed 'scores$words'
+scripts/archive-object.sh target/runtime_words.ccoil --closure read_if,total \
+    x86_64 target/callers.o --coil-unwind product_bail --unwind-tables \
+    --import-borrowed 'reading$words' --import-borrowed 'expanded$words'
+```
+
+Link all three objects and supply a panic hook for each. If `scores$words`
+fails, the hooks run in order from `provider_bail` through `middle_bail`
+to `product_bail`. Run `scripts/check-runtime-words.sh --cross` for a
+complete host example including the three hooks.
+
+Result fields must be `int`, `float` or `bool`. Arguments may mix these
+scalars and borrowed heap references. Other generated suffixes, owning
+parameters and niche types are excluded. The importer distinguishes a
+heap reference from an integer, but a reference carries no class identity.
 The host must link the actual provider for the declared function.
 
 For in-process use, `coil::section::import_runtime_entries` takes the
@@ -5044,11 +5064,18 @@ all four panic frames and test Boolean fields on the three Linux targets.
 For in-process compilation, `import_runtime_group` takes the same
 arguments as `import_runtime_entries` with a final vector of
 `BorrowedEntry` declarations in place of the scalar bindings.
-Supply one or two widths in MIR result order. For example,
+Supply every width in MIR result order. For example,
 `new BorrowedEntry(label, "active_words", [Width::I64, Width::Bool], [BorrowedParam::Reference])`
 corresponds to `--import-borrowed LABEL,active_words,i64+bool,ref`
 in the low-level emitter. Keep the Boolean width even though it
 occupies a full word in the pair.
+
+For `reading$words`, the low-level descriptor is
+`'LABEL,reading$words,i64+f64+bool,ref'`. Omit the implicit result pointer
+and context. For three or four doubles use `import_option_group_for`
+with `None` for option evidence unless importing options too, and pass
+the [target double-result convention](#return-three-to-sixteen-scalars-with-a-runtime-context).
+The importer checks all fields even when the target passes only a pointer.
 
 #### Import a numeric option with a checked tag
 

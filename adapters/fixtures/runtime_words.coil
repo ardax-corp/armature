@@ -37,8 +37,18 @@ fn total(Measure sample) -> float {
     return sum + 1.0;
 }
 
+#[inline(never)]
+fn combined(Measure sample) -> float {
+    if read_if(sample) == 37 {
+        return 0.0;
+    }
+    let (x, y, z, sum) = expanded(sample);
+    return sum;
+}
+
 fn main() {
     let m = new Measure(7, 2.5);
     println(read_if(m).show())?;
     println(total(m).show())?;
+    println(combined(m).show())?;
 }

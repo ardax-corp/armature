@@ -9,7 +9,7 @@ trap 'rm -rf -- "$work"' EXIT
 LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}" \
 LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     cargo test --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
-    --features embedded --bin armature-inprocess
+    --features embedded --bin armature-inprocess --bin armature-select
 # Exercise the standalone adapter without pulling in the CLI.
 LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}" \
 LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \

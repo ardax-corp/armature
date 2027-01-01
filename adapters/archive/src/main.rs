@@ -51,17 +51,23 @@ fn region_import(body: &NativeBody) -> Result<(u32, String), String> {
     Ok((label, descriptor))
 }
 
-// A borrowed import must be the original entry. Owning and unboxed
-// twins can share its native carriers but have different contracts.
-fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
+// Scalar and pair imports name the original entry. Wider direct returns
+// name a $words twin. Exclude consuming twins even when the final suffix
+// is $words and all the machine carriers match.
+fn borrowed_import(body: &NativeBody, allow_wide: bool) -> Result<(u32, String), String> {
     let name = &body.name;
     let mir = &body.mir;
     let label = body.entry.map(|entry| entry.0).filter(|&id| id != u32::MAX)
         .ok_or_else(|| format!("no entry label for {name:?}"))?;
-    if name.is_empty() || name != &mir.name || name.contains(',') || name.chars().any(char::is_control)
-        || name.contains('$')
+    let base = if mir.ret_more_tys.is_empty() {
+        name.as_str()
+    } else if allow_wide && mir.ret_hi_ty.is_some() && mir.ret_more_tys.len() <= common::PACKED_KIND_WORDS - 2 {
+        name.strip_suffix(common::WORDS_TWIN_SUFFIX).unwrap_or_default()
+    } else {
+        return Err(format!("expected a borrowed entry, got {name:?}"));
+    };
+    if base.is_empty() || base.contains(['$', ',']) || name != &mir.name || name.chars().any(char::is_control)
         || mir.emit_refusal.is_some() || mir.opaque_words || !mir.region_allocs.is_empty()
-        || !mir.ret_more_tys.is_empty()
     {
         return Err(format!("expected a borrowed entry, got {name:?}"));
     }
@@ -79,8 +85,10 @@ fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
         if mir.ret_layout == MirTy::I64.layout() || mir.ret_layout == MirTy::NicheOpt.layout() {
             return Err(format!("expected a two-slot result in {name:?}"));
         }
-        descriptor.push('+');
-        descriptor.push_str(field(Some(high))?);
+        for ty in std::iter::once(high).chain(mir.ret_more_tys.iter().copied()) {
+            descriptor.push('+');
+            descriptor.push_str(field(Some(ty))?);
+        }
     } else if mir.ret_layout != MirTy::I64.layout() {
         return Err(format!("expected a one-word result in {name:?}"));
     }
@@ -94,6 +102,46 @@ fn borrowed_import(body: &NativeBody) -> Result<(u32, String), String> {
         });
     }
     Ok((label, descriptor))
+}
+
+#[cfg(test)]
+mod test_layout;
+
+#[test]
+fn borrowed_word_import_contract() {
+    use compiler::native_mir::{Label, MirFunc, ValueId};
+    let mut mir = MirFunc::new("reading$words");
+    mir.types.push(MirTy::HeapRef);
+    mir.params.push(ValueId(0));
+    mir.ret_ty = Some(MirTy::I64);
+    mir.ret_hi_ty = Some(MirTy::I64);
+    mir.ret_more_tys = vec![MirTy::Bool, MirTy::F64];
+    let mut body = test_layout::two_slot(NativeBody {
+        name: mir.name.clone(), entry: Some(Label(9)), mir,
+    });
+    assert_eq!(borrowed_import(&body, true).unwrap().1, "9,reading$words,i64+i64+bool+f64,ref");
+    assert!(borrowed_import(&body, false).is_err()); // option tag cannot hide extra results
+    body.name = "alias$words".into();
+    assert!(borrowed_import(&body, true).is_err());
+    for name in ["$words", "reading", "reading$own$words", "reading$region$words", "reading$words$words"] {
+        body.name = name.into();
+        body.mir.name = name.into();
+        assert!(borrowed_import(&body, true).is_err());
+    }
+    body.name = "reading$words".into();
+    body.mir.name = body.name.clone();
+    body.mir.ret_more_tys[1] = MirTy::HeapRef;
+    assert!(borrowed_import(&body, true).is_err());
+    body.mir.ret_more_tys = vec![MirTy::Bool; 14];
+    assert!(borrowed_import(&body, true).is_ok());
+    body.mir.ret_more_tys.push(MirTy::I64);
+    assert!(borrowed_import(&body, true).is_err());
+    body.mir.ret_more_tys.truncate(1);
+    body.mir.ret_hi_ty = None;
+    assert!(borrowed_import(&body, true).is_err());
+    body.mir.ret_hi_ty = Some(MirTy::I64);
+    body.mir.ret_more_tys.clear();
+    assert!(borrowed_import(&body, true).is_err());
 }
 
 // Only index names that the driver asks about. A capture is identified by
@@ -128,7 +176,7 @@ fn resolve(
             let (label, descriptor) = if kind == "region" {
                 region_import(body)?
             } else {
-                borrowed_import(body)?
+                borrowed_import(body, kind == "borrowed")?
             };
             if !imports.insert(label) {
                 return Err(format!("duplicate {kind} import {name:?}"));

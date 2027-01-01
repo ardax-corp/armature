@@ -19,12 +19,15 @@ extern double amount_if(Word *, I, double, _Bool);
 extern Reading reading$words(Word *, const Word *);
 extern I read_if(Word *, const Word *);
 extern double total(Word *, const Word *);
+extern double combined(Word *, const Word *);
 extern Three scores$words(Word *, const Word *);
 extern Four expanded$words(Word *, const Word *);
 
-static Word context, reports, first_site, last_site;
+static Word context, reports;
 
-Word product_bail(Word *ctx, Word reason, Word site) {
+#ifndef TRAPPING
+static Word first_site, last_site;
+static Word report(Word *ctx, Word reason, Word site) {
     if (ctx != &context || reason != 0) __builtin_trap();
     if (!context) {
         first_site = site;
@@ -34,6 +37,41 @@ Word product_bail(Word *ctx, Word reason, Word site) {
     ++reports;
     return 0;
 }
+
+#ifdef SPLIT
+// Site numbers are object-local. Check the order of handlers instead.
+static Word trace;
+Word provider_bail(Word *ctx, Word reason, Word site) {
+    trace = trace * 10 + 1;
+    return report(ctx, reason, site);
+}
+
+Word middle_bail(Word *ctx, Word reason, Word site) {
+    trace = trace * 10 + 2;
+    return report(ctx, reason, site);
+}
+
+Word product_bail(Word *ctx, Word reason, Word site) {
+    trace = trace * 10 + 3;
+    return report(ctx, reason, site);
+}
+
+static int propagated(Word expected) {
+    Word actual = trace;
+    trace = 0;
+    return actual == expected;
+}
+#else
+Word product_bail(Word *ctx, Word reason, Word site) {
+    return report(ctx, reason, site);
+}
+
+static int propagated(Word expected) {
+    (void)expected;
+    return first_site != last_site;
+}
+#endif
+#endif
 
 int main(void) {
     const I big = 0x123456789abcdefLL;
@@ -65,17 +103,24 @@ int main(void) {
     if (expanded.a != 2.5 || expanded.b != 3.5 || expanded.c != 4.5 || expanded.d != 10.5)
         return 12;
     if (read_if(&context, sample) != 7 || total(&context, sample) != 11.5) return 13;
+#ifdef SPLIT
+    if (combined(&context, sample) != 10.5) return 21;
+#endif
     sample[3] = 0;
     if (read_if(&context, sample) != 37 || context || reports) return 14;
+#ifdef SPLIT
+    if (combined(&context, sample) != 0.0 || context || reports) return 22;
+#endif
 
+#ifndef TRAPPING
     // reading and scores both fail while reading the absent second slot.
     // The scalar caller must propagate the panic before consuming any fields.
     sample[2] = 1 << 8;
-    if (read_if(&context, sample) || context != 2 || reports != 2 || first_site == last_site)
+    if (read_if(&context, sample) || context != 2 || reports != 2 || !propagated(13))
         return 15;
     context = 0;
     // The second panic also crosses a wide-to-wide call in expanded.
-    if (total(&context, sample) != 0.0 || context != 2 || reports != 5 || first_site == last_site)
+    if (total(&context, sample) != 0.0 || context != 2 || reports != 5 || !propagated(123))
         return 16;
     // A pending panic must stop even an otherwise successful call sequence.
     if (word_mix(&context, big, -71) || reports != 6 || context != 2) return 17;
@@ -88,6 +133,7 @@ int main(void) {
     context = 0;
     Four outer = expanded$words(&context, sample);
     if (context != 2 || reports != 10 || outer.a || outer.b || outer.c || outer.d) return 20;
+#endif
 #endif
     return 0;
 }

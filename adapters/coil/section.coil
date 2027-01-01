@@ -10362,7 +10362,7 @@ fn decode_group(
         }
     }
     for i in 0..shapes.len() {
-        reader.verify_runtime_import(options.bindings[i].label, shapes[i])?;
+        reader.verify_runtime_import(bindings[i].label, shapes[i])?;
     }
     reader.regions.verify(symbols, handler)?;
     reader.verify_callbacks(bindings, options.hosts)?;
@@ -10795,7 +10795,8 @@ fn import_runtime_entries(
     );
 }
 
-/// Import runtime calls with one or two scalar results per borrowed entry.
+/// Import borrowed scalar results. Use import_option_group_for with the
+/// target ABI when a provider returns three or four doubles.
 fn import_runtime_group(
     Vec<byte> section,
     Vec<string> names,
@@ -10916,13 +10917,25 @@ fn import_option_group_for(
     let total = regions.len() + entries.len();
     let bindings: Vec<Binding> = Vec::with_capacity(total);
     let shapes: Vec<Vec<byte>> = Vec::with_capacity(total);
+    // decode_group normalizes word bindings after the ordinary bindings.
+    // Keep their runtime contracts in that same order, including regions.
+    let words: Vec<WordBinding> = Vec::new();
+    let word_shapes: Vec<Vec<byte>> = Vec::new();
     let seen: HashSet<string> = HashSet::new();
     for item in entries {
         let name = item.symbol;
+        let fields = item.results;
+        if fields.len() > 2 {
+            let parts = name.split("$");
+            if parts.len() != 2 || parts[0] == "" || parts[1] != "words" {
+                raise "expected a borrowed MIR $words entry";
+            }
+        } else if name.contains("$") {
+            raise "invalid MIR borrowed import";
+        }
         check_hook(names, name)?;
         if name == symbol ||
            name == queue ||
-           name.contains("$") ||
            name.contains(",") ||
            name.contains("\n") ||
            name.contains("\r") ||
@@ -10930,9 +10943,8 @@ fn import_option_group_for(
             raise "invalid or duplicate MIR borrowed import";
         }
         let params: Vec<Width> = [Width::I64];
-        let fields = item.results;
-        if fields.len() < 1 || fields.len() > 2 {
-            raise "expected one or two borrowed MIR results";
+        if fields.len() == 0 {
+            raise "missing borrowed MIR result";
         }
         let result = fields[0];
         let shape: Vec<byte> = [import_tag(result)?, 255 as byte];
@@ -10952,8 +10964,14 @@ fn import_option_group_for(
                 },
             }
         }
-        shapes.push(shape);
-        bindings.push(new Binding(item.label, name, new Prototype(params, result)));
+        if fields.len() > 2 {
+            shape[1] = ((import_tag(fields[1])? as int) | 128) as byte;
+            word_shapes.push(shape);
+            words.push(new WordBinding(item.label, name, params, fields));
+        } else {
+            shapes.push(shape);
+            bindings.push(new Binding(item.label, name, new Prototype(params, result)));
+        }
     }
     if regions.len() > 0 {
         if queue == "" {
@@ -10981,6 +10999,9 @@ fn import_option_group_for(
             bindings.push(new Binding(item.label, name, sig));
         }
     }
+    for shape in word_shapes {
+        shapes.push(shape);
+    }
     let (graphs, sites) = retained_bindings(
         section,
         names,
@@ -10990,6 +11011,7 @@ fn import_option_group_for(
         slots,
         plan,
         bindings,
+        words,
         shapes,
         tags,
         doubles,
@@ -11059,6 +11081,7 @@ fn retained_group_for(
         plan,
         Vec::new(),
         Vec::new(),
+        Vec::new(),
         TagChecks::Local,
         doubles,
     );
@@ -11073,6 +11096,7 @@ fn retained_bindings(
     Vec<(int, Width)> slots,
     PairEntries plan,
     Vec<Binding> bindings,
+    Vec<WordBinding> words,
     Vec<Vec<byte>> shapes,
     TagChecks tags,
     DoubleResults doubles,
@@ -11095,7 +11119,7 @@ fn retained_bindings(
         trace,
         Vec::new(),
         Vec::new(),
-        Vec::new(),
+        words,
         doubles,
         plan,
         shapes,

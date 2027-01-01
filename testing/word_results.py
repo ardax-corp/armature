@@ -4,6 +4,7 @@ import platform
 import struct
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 work = Path(sys.argv[1])
 archive = work / "words.ccoil"
@@ -66,6 +67,45 @@ reject(call, "word_mix", "conflicting MIR result layouts", *binding, signatures[
 ret = struct.pack("<BBIBIII", 2, 1, 2, 1, 1, 1, 0)
 assert body.count(ret) == 1
 runtime = ("--coil-unwind", "product_bail")
+
+# Check the selector's complete public descriptors and use them unchanged
+# to compile the callers. The second field of packet is an integer, but
+# that does not make a five-word return a two-word option.
+with TemporaryDirectory(dir=work) as tmp:
+    selected = Path(tmp) / "borrowed.cnmir"
+    requests = ["borrowed:@" + symbol for symbol in signatures]
+    reply = subprocess.check_output([selector, archive, "--closure", roots, selected,
+                                     *requests], text=True)
+    callers, *descriptors = reply.splitlines()
+    assert callers == roots and len(descriptors) == len(signatures), reply
+    flags = []
+    for symbol, descriptor in zip(signatures, descriptors):
+        _, actual = descriptor.split(",", 1)
+        assert actual == f"{symbol},{signatures[symbol]}", descriptor
+        flags.extend(["--import-borrowed", descriptor])
+    obj = subprocess.check_output([emitter, "x86_64", callers, selected, *runtime, *flags])
+    assert obj.startswith(b"\x7fELF")
+    proof = Path(tmp) / "proof.cnmir"
+    invalid = Path(tmp) / "invalid.cnmir"
+    run = subprocess.run([selector, "--option-bodies", proof, archive, "--closure",
+                          "amount_if", invalid, "option:@packet$words"], capture_output=True)
+    assert run.returncode > 0 and not run.stdout and not proof.exists() and not invalid.exists(), run
+
+# The result pointer erases both the size and the types of all fields.
+# Changing just the final integer to a Boolean leaves even its carrier intact.
+for shape in ("i64+f64+bool", "i64+f64+f64", "i64+f64+i64+i64", "i64+f64" + "+i64" * 14):
+    reject(call, "word_mix", "signature mismatch", *runtime, "--import-borrowed",
+           f"{label},{name},{shape},i64,f64,i64")
+reject(call, "word_mix", "expected i64, f64 or bool", *runtime, "--import-borrowed",
+       f"{label},{name},i64+f64+ref,i64,f64,i64")
+reject(call, "word_mix", "signature mismatch", *runtime, "--import-borrowed",
+       f"{label},{name},i64+f64+i64,ref,f64,i64")
+reject(call, "word_mix", "expected 3 to 16 MIR result words", *runtime, "--import-borrowed",
+       f"{label},{name},i64+f64" + "+i64" * 15 + ",i64,f64,i64")
+for symbol in ("triple", "$words", "triple$own", "triple$own$words", "triple$words$words", "triple$region"):
+    reject(call, "word_mix", "borrowed MIR $words entry", *runtime, "--import-borrowed",
+           f"{label},{symbol},{signatures[name]}")
+
 for flags in ((), runtime):
     reject(body.replace(ret, ret[:-8] + bytes(8)), name, "wrong MIR return word count", *flags)
     reject(body.replace(ret, ret[:-4] + struct.pack("<I", 1)), name, "wrong type", *flags)
