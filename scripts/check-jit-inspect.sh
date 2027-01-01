@@ -25,6 +25,17 @@ set language c
 break *probe
 run
 bt 5
+info address inspect_inner
+if *(unsigned char *)&inspect_factor != 42
+    quit 1
+end
+# Read GDB JIT interface v1's first entry while the mapping is live.
+set $entry = ((unsigned long **)&__jit_debug_descriptor)[2]
+set $start = $entry[2]
+set $stop = $start + $entry[3]
+GDB
+printf 'dump binary memory %s $start $stop\n' "$work/image.elf" >>"$work/check.gdb"
+cat >>"$work/check.gdb" <<'GDB'
 maintenance info sections -all-objects .eh_frame
 frame 1
 info locals
@@ -57,12 +68,21 @@ GDB
 done
 echo continue >>"$work/check.gdb"
 "${GDB:-gdb}" -nx -batch -x "$work/check.gdb" "$work/jit-inspect" 2>&1 | tee "$work/log"
+# C debuggers can prefer the linkage spelling in a backtrace. Check the
+# source name and private visibility in the exact ELF image registered.
+"${LLVM_DWARFDUMP:-llvm-dwarfdump}" --debug-info "$work/image.elf" >"$work/info"
+sed -n '/DW_AT_name[[:space:]]*("apply_factor")/,/DW_TAG_formal_parameter/p' "$work/info" >"$work/inner"
+grep -Eq 'DW_AT_linkage_name[[:space:]]+\("inspect_inner"\)' "$work/inner" || { tail -42 "$work/info" >&2; exit 1; }
+if grep -q 'DW_AT_external' "$work/inner"; then
+    echo 'private function reported as external' >&2
+    exit 1
+fi
 grep -Eq '^#0 .*probe ' "$work/log"
 helper=$(grep -n 'let call = block.push' examples/jit_inspect.coil | cut -d: -f1)
 inner=$(grep -n 'let forwarded = block.push' examples/jit_inspect.coil | cut -d: -f1)
 outer=$(grep -n 'let nested = block.push' examples/jit_inspect.coil | cut -d: -f1)
 grep -Eq "^#1 .*forward_probe .*jit_inspect.coil:$helper$" "$work/log"
-grep -Eq "^#2 .*inspect_inner .*jit_inspect.coil:$inner$" "$work/log"
+grep -Eq "^#2 .*(inspect_inner|apply_factor) .*jit_inspect.coil:$inner$" "$work/log"
 grep -Eq "^#3 .*inspect_outer .*jit_inspect.coil:$outer$" "$work/log"
 grep -Eq '^#4 .*invoke_walk ' "$work/log"
 grep -Fq 'Armature JIT example' "$work/log"

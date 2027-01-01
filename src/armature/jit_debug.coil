@@ -5,7 +5,8 @@ use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::Parameters;
-use armature::dwarf::encode_jit_parameters;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::encode_jit_info;
 use armature::image::Plan;
 use armature::ir::Error;
 use armature::jit::Loaded;
@@ -64,6 +65,20 @@ fn register_parameters(
     Option<CompilationUnit> metadata,
     Vec<Parameters> parameters,
 ) -> Result<int, LoadError> {
+    if let Some(locations) = source {
+        let (rows, scopes) = locations;
+        let info = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+        return register_info(plan, base, data, Some(info));
+    }
+    return register_info(plan, base, data, None);
+}
+
+fn register_info(
+    Plan plan,
+    int base,
+    Vec<string> data,
+    Option<DebugInfo> source,
+) -> Result<int, LoadError> {
     let (names, starts, sizes) = match plan.function_ranges() {
         Some(info) => info,
         None => {
@@ -73,25 +88,13 @@ fn register_parameters(
     let machine = plan.machine();
     let debug = match source {
         Some(info) => {
-            let (rows, scopes) = info;
             let alignment = match stride(machine) {
                 Ok(value) => value,
                 Err(error) => {
                     raise LoadError::Link(error);
                 },
             };
-            let sections = match encode_jit_parameters(
-                base,
-                alignment,
-                names,
-                starts,
-                sizes,
-                rows,
-                scopes,
-                sites,
-                metadata,
-                parameters,
-            ) {
+            let sections = match encode_jit_info(base, alignment, names, starts, sizes, info) {
                 Ok(data) => data,
                 Err(message) => {
                     raise LoadError::SourceMap(message);
@@ -197,19 +200,25 @@ fn load_debug_parameters(
     Vec<Scope> scopes,
     Vec<InlineSite> sites,
 ) -> Result<Loaded, LoadError> {
-    return Loaded::load_observed(
+    let info = new DebugInfo(rows, Some(metadata), parameters, scopes, sites, []);
+    return load_debug_info(plan, imports, exports, [], info);
+}
+
+/// Bind source names and locations to one load. Data names select
+/// debugger symbols and host-visible objects independently of DWARF.
+fn load_debug_info(
+    Plan plan,
+    HashMap<string, int> imports,
+    Vec<string> exports,
+    Vec<string> data,
+    DebugInfo info,
+) -> Result<Loaded, LoadError> {
+    return Loaded::observe_with_data(
         plan,
         imports,
         exports,
-        fn (int base) use (plan, rows, scopes, sites, metadata, parameters) => register_parameters(
-            plan,
-            base,
-            [],
-            Some((rows, scopes)),
-            sites,
-            Some(metadata),
-            parameters,
-        ),
+        data,
+        fn (int base) use (plan, data, info) => register_info(plan, base, data, Some(info)),
         fn (int handle) => armature_jit_debug_remove(handle),
     );
 }

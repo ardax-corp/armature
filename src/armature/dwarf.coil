@@ -78,6 +78,31 @@ class InlineSite {
     pub column: int,
 }
 
+/// Source identity of a mapped physical function. The linker spelling
+/// always comes from its object definition or JIT plan.
+class Subprogram {
+    pub id: int,
+    pub name: string,
+    pub external: bool,
+}
+
+/// Shared input for object writers and live images. All PC ranges use
+/// final machine offsets relative to the start of the given function.
+class DebugInfo {
+    pub rows: Vec<Line>,
+    pub metadata: Option<CompilationUnit>,
+    pub parameters: Vec<Parameters>,
+    pub scopes: Vec<Scope>,
+    pub sites: Vec<InlineSite>,
+    pub subprograms: Vec<Subprogram>,
+}
+
+impl DebugInfo {
+    pub static fn new(Vec<Line> rows) -> DebugInfo {
+        return new DebugInfo(rows, None, [], [], [], []);
+    }
+}
+
 class Sections {
     pub abbrev: Vec<byte>,
     pub lines: Vec<byte>,
@@ -309,17 +334,17 @@ fn build_parameters(
     Option<CompilationUnit> metadata,
     Vec<Parameters> parameters,
 ) -> Result<Sections, string> {
-    return write_parameter_sections(
-        elf,
-        stride,
-        functions,
-        None,
-        rows,
-        scopes,
-        sites,
-        metadata,
-        parameters,
-    );
+    let debug = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+    return build_info(elf, stride, functions, debug);
+}
+
+fn build_info(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    DebugInfo debug,
+) -> Result<Sections, string> {
+    return write_info(elf, stride, functions, None, debug);
 }
 
 // JIT layouts have no function bodies here. The executable mapping already
@@ -407,6 +432,18 @@ fn encode_jit_parameters(
     Option<CompilationUnit> metadata,
     Vec<Parameters> parameters,
 ) -> Result<Sections, string> {
+    let debug = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+    return encode_jit_info(base, stride, names, starts, sizes, debug);
+}
+
+fn encode_jit_info(
+    int base,
+    int stride,
+    Vec<string> names,
+    Vec<int> starts,
+    Vec<int> sizes,
+    DebugInfo debug,
+) -> Result<Sections, string> {
     if stride <= 0 ||
        base <= 0 ||
        base % stride != 0 ||
@@ -431,17 +468,7 @@ fn encode_jit_parameters(
         end = start + size;
     }
     let image = new Image(base, names, starts, sizes, end);
-    return write_parameter_sections(
-        None,
-        stride,
-        Vec::new(),
-        Some(image),
-        rows,
-        scopes,
-        sites,
-        metadata,
-        parameters,
-    );
+    return write_info(None, stride, Vec::new(), Some(image), debug);
 }
 
 fn type_index(Scalar kind) -> int {
@@ -780,6 +807,23 @@ fn write_parameter_sections(
     Option<CompilationUnit> metadata,
     Vec<Parameters> parameters,
 ) -> Result<Sections, string> {
+    let debug = new DebugInfo(rows, metadata, parameters, scopes, sites, []);
+    return write_info(elf, stride, functions, image, debug);
+}
+
+fn write_info(
+    Option<(int, int)> elf,
+    int stride,
+    Vec<Definition> functions,
+    Option<Image> image,
+    DebugInfo debug,
+) -> Result<Sections, string> {
+    let rows = debug.rows;
+    let scopes = debug.scopes;
+    let sites = debug.sites;
+    let metadata = debug.metadata;
+    let parameters = debug.parameters;
+    let subprograms = debug.subprograms;
     if rows.len() == 0 {
         raise "empty source map";
     }
@@ -894,6 +938,27 @@ fn write_parameter_sections(
             }
         }
     }
+    if subprograms.len() > 0 {
+        let _ = abbrev.pop();
+        // DW_AT_name, DW_AT_linkage_name, low/high PC. Only externally
+        // visible functions have DW_AT_external (DW_FORM_flag_present).
+        let attrs: Vec<byte> = [3, 8, 0x6e, 8, 0x11, 1, 0x12, 7];
+        for code in 13..17 {
+            abbrev.push(code as byte);
+            abbrev.push(0x2e);
+            abbrev.push(((code - 13) & 1) as byte);
+            for b in attrs {
+                abbrev.push(b);
+            }
+            if code >= 15 {
+                abbrev.push(0x3f);
+                abbrev.push(0x19);
+            }
+            abbrev.push(0);
+            abbrev.push(0);
+        }
+        abbrev.push(0);
+    }
     let info = Code::reserve(64);
     let ir = if image.is_some() {
         Fixups::resolved()
@@ -949,6 +1014,7 @@ fn write_parameter_sections(
     let cursor = 0;
     let scope = 0;
     let group = 0;
+    let sub = 0;
     let index = 0;
     let start = 0;
     last = -1;
@@ -968,13 +1034,27 @@ fn write_parameter_sections(
             let children = arguments >= 0 ||
                            (scope < scopes.len() && scopes[scope].id == row.id) ||
                            (cursor < sites.len() && sites[cursor].id == row.id);
-            info.emit(
-                if children {
-                    3
+            let child = if children {
+                1
+            } else {
+                0
+            };
+            if sub < subprograms.len() && subprograms[sub].id == row.id {
+                let entry = subprograms[sub];
+                if entry.name == "" || entry.name.contains("\0") {
+                    raise "invalid DWARF subprogram name";
+                }
+                let code = if entry.external {
+                    15
                 } else {
-                    2
-                },
-            );
+                    13
+                };
+                info.emit(code + child);
+                text(info, entry.name);
+                sub += 1;
+            } else {
+                info.emit(2 + child);
+            }
             if let Some(layout) = image {
                 start = layout.base + layout.starts[row.id];
                 length = layout.sizes[row.id];
@@ -1043,6 +1123,9 @@ fn write_parameter_sections(
     }
     if cursor != sites.len() {
         raise "DWARF inline sites must follow source row function order";
+    }
+    if sub != subprograms.len() {
+        raise "DWARF subprograms must follow source row function order";
     }
     if group != parameters.len() {
         raise "DWARF parameters must follow source row function order";

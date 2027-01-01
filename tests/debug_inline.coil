@@ -1,5 +1,8 @@
 use armature::Target;
 use armature::dwarf::CompilationUnit;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Subprogram;
+use armature::dwarf::encode_jit_info;
 use armature::dwarf::Parameters;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
@@ -289,4 +292,48 @@ test("formal arguments follow mapped functions and validate independently of loc
     scopes.push(scope(0, 4));
     sites.push(site(0, 0, 4));
     assert!(elf.finish_debug_parameters(source, rows, groups, scopes, sites).is_ok());
+}
+
+test("source names are sparse, ordered and independent of linkage names") {
+    let elf = Elf::new(Target::Aapcs64);
+    let mac = Mach::arm64();
+    let code: Vec<byte> = [0xc0, 0x03, 0x5f, 0xd6];
+    let symbols: Vec<string> = ["helper_0", "stub", "helper_2"];
+    for symbol in symbols {
+        let _ = elf.define(symbol, code)?;
+        let _ = mac.define(symbol, code)?;
+    }
+    let rows: Vec<Line> = [new Line(0, 0, "one", 2, 1), new Line(2, 0, "two", 8, 1)];
+    let debug = DebugInfo::new(rows);
+    let plain = elf.finish_debug_info(debug)?;
+    assert!(plain == elf.finish_debug(rows)?);
+    let first = new Subprogram(0, "helper", false);
+    let last = new Subprogram(2, "helper", true);
+    debug.subprograms.push(last);
+    let sparse = elf.finish_debug_info(debug)?;
+    assert!(sparse.len() > plain.len());
+    debug.subprograms = [first, last];
+    debug.scopes.push(scope(0, 4));
+    let mapped = elf.finish_debug_info(debug)?;
+    assert!(mapped.len() > sparse.len());
+    assert!(mac.finish_debug_info(debug).is_ok());
+    let starts: Vec<int> = [0, 16, 32];
+    let sizes: Vec<int> = [4, 4, 4];
+    assert!(encode_jit_info(4096, 4, symbols, starts, sizes, debug).is_ok());
+    let invalid: Vec<Vec<Subprogram>> = [
+        [new Subprogram(-1, "bad", true)],
+        [new Subprogram(1, "unmapped", false)],
+        [new Subprogram(3, "missing", true)],
+        [new Subprogram(2, "", true)],
+        [new Subprogram(0, "bad\0name", false)],
+        [first, first],
+        [last, first],
+    ];
+    for bad in invalid {
+        debug.subprograms = bad;
+        assert!(elf.finish_debug_info(debug).is_err());
+        assert!(mac.finish_debug_info(debug).is_err());
+        assert!(encode_jit_info(4096, 4, symbols, starts, sizes, debug).is_err());
+    }
+    assert!(elf.finish_debug(rows)? == plain);
 }

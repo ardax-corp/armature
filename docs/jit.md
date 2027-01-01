@@ -229,7 +229,7 @@ with a debug plan. List the names of local constants, initialized data or
 zero-filled buffers in `data`. Each name must occur once. The selection
 also controls which objects the host can borrow through
 [`with_data`](#access-named-data). The debugger receives all local
-function symbols as usual. Existing debug loaders publish no data names.
+function symbols as usual. Pass an empty data list to keep data private.
 
 For source-level debugging, replace `None` with
 `Some((rows, scopes, sites))`. Use empty lists for any absent local
@@ -289,6 +289,25 @@ range. Use a scoped variable for that range. The
 the private `inspect_inner` function to one input, so it can describe
 `factor` as `Location::Constant(42)` even across a native call.
 
+### Describe source names and visibility
+
+To combine named data and source metadata, call
+`armature::jit_debug::load_debug_info(plan, imports, exports, data, info)?`.
+Construct `info` with `armature::dwarf::DebugInfo::new(rows)`. Set
+`info.metadata = Some(unit)` for an explicit compilation unit and fill
+`info.parameters`, `info.scopes` and `info.sites` as needed.
+
+For each physical function with a separate source name or private
+visibility, append a `Subprogram` from `armature::dwarf` to
+`info.subprograms` in increasing function ID order. The
+[JIT example](../examples/jit_inspect.coil) uses
+`new Subprogram(second, "apply_factor", false)` for a private function
+whose linker symbol is `inspect_inner`. GDB can prefer the linker
+symbol in C backtraces even when DWARF carries both names. Use the
+linker symbol in generated calls and in `plan.entry`. Source visibility affects
+the DWARF description only. The `exports` and `data` lists still
+control which entries and objects the host can borrow.
+
 ### Map instructions to source lines
 
 Use `armature::jit_debug::load_debug_lines(plan, imports, exports, rows)?`
@@ -340,7 +359,9 @@ because the allocator may then reuse the argument register. Use
 
 The [nested JIT example](../examples/jit_inspect.coil) calls a native
 probe through two generated functions. To reproduce it on Linux x86-64,
-run `scripts/check-jit-inspect.sh` with GDB installed.
+run `scripts/check-jit-inspect.sh` with GDB and `llvm-dwarfdump` installed.
+The script inspects the registered ELF image for both names and checks
+the value of the read-only byte `inspect_factor` in GDB.
 
 1. Select `armature::jit::host()?` and create an
    `armature::image::Module::unwind(cpu)`.
@@ -351,11 +372,12 @@ run `scripts/check-jit-inspect.sh` with GDB installed.
    For each result, call `m.define_framed(name, result.body)?`. Append
    rows and scopes using the returned ID. Obtain the inline site list
    from the inner result's `sites(id)` method.
-3. Create a `debug_plan` with the host page size and pass the plan, imports,
-   exports, [compilation unit](#identify-a-jit-compilation-unit), rows,
-   [parameters](#inspect-formal-parameters-in-a-jit-frame), scopes and
-   [inline sites](modules.md#inspect-inline-calls) to `load_debug_parameters`.
-   Use `load_debug_inline` for the default unit without formal parameters.
+3. Create a `debug_plan` with the host page size. Build
+   [debug information](#describe-source-names-and-visibility) with the
+   [compilation unit](#identify-a-jit-compilation-unit), rows,
+   [parameters](#inspect-formal-parameters-in-a-jit-frame), subprograms,
+   scopes and [inline sites](modules.md#inspect-inline-calls). Pass it to
+   `load_debug_info` with the plan, imports, exports and named data.
    Use function-relative offsets even when loading several copies of a plan.
    Link the Linux JIT,
    frame registration and debugger runtimes as shown in the script.

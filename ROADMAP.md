@@ -411,7 +411,10 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    inside a C callee. ELF, Mach-O and Linux JIT images accept explicit
    [inline call chains](docs/modules.md#inspect-inline-calls) and
    [compilation units](docs/modules.md#set-the-primary-source-file-and-language)
-   with a primary file independent of row order. GDB distinguishes
+   with a primary file independent of row order. A shared
+   [debug descriptor](docs/modules.md#separate-source-names-from-linker-symbols)
+   records source names and visibility independently of linker symbols.
+   GDB distinguishes
    [scalar arguments](docs/modules.md#show-function-arguments-in-gdb)
    with stable locations from lexical locals. Extend argument tracking
    to changing locations and inline frames. The [graph inliner](docs/blocks.md#preserve-source-locations-through-inlining)

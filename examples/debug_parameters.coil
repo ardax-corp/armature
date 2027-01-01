@@ -1,16 +1,19 @@
-// C source model for a function specialized with bias = 0.
+// C++ source model specialized under the assumption that every caller passes bias = 0.
 // long adjust(long input, long bias) {
 //     const long scale = 1;
 //     return input * scale + bias;
 // }
+// static long identity(long value) { return value; }
 use armature::Code;
 use armature::builtins::linux_elf;
 use armature::dwarf::CompilationUnit;
+use armature::dwarf::DebugInfo;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::Parameters;
 use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
+use armature::dwarf::Subprogram;
 use armature::dwarf::Variable;
 use armature::elf::Module as Elf;
 use armature::macho::Module as Mach;
@@ -36,13 +39,19 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         raise "unsupported target";
     }
 
-    let metadata = new CompilationUnit("adjust.c", "/project", "example compiler", 12);
-    let rows: Vec<Line> = [new Line(0, 0, "adjust.c", 4, 5)];
+    // DW_LANG_C_plus_plus with Itanium C++ linkage names. The target
+    // adds a leading underscore on Mach-O. The source names stay the same.
+    let rows: Vec<Line> = [new Line(0, 0, "adjust.cpp", 4, 5), new Line(1, 0, "adjust.cpp", 6, 36)];
+    let info = DebugInfo::new(rows);
+    info.metadata = Some(new CompilationUnit("adjust.cpp", "/project", "example compiler", 4));
+    info.subprograms.push(new Subprogram(0, "adjust", true));
+    info.subprograms.push(new Subprogram(1, "identity", false));
     let input = new Variable("input", Scalar::I64, Location::Register(reg));
     let bias = new Variable("bias", Scalar::I64, Location::Constant(0));
-    let parameters: Vec<Parameters> = [new Parameters(0, [input, bias])];
+    info.parameters.push(new Parameters(0, [input, bias]));
     let scale = new Variable("scale", Scalar::I64, Location::Constant(1));
-    let scopes: Vec<Scope> = [new Scope(0, 0, code.offset(), [scale])];
+    info.scopes.push(new Scope(0, 0, code.offset(), [scale]));
+    let body = code.finish();
 
     if arch == "x86_64-macos" || arch == "aarch64-macos" {
         let m = if arch == "x86_64-macos" {
@@ -50,10 +59,10 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         } else {
             Mach::arm64()
         };
-        if m.define("_adjust", code.finish()).is_err() {
+        if m.define("__Z6adjustll", body).is_err() || m.define("__ZL8identityl", body).is_err() {
             raise "cannot define Mach-O leaf";
         }
-        return m.finish_debug_parameters(metadata, rows, parameters, scopes, Vec::new());
+        return m.finish_debug_info(info);
     }
     let m = match Elf::with_target(linux_elf(arch)?) {
         Ok(module) => module,
@@ -61,10 +70,10 @@ fn object(string arch) -> Result<Vec<byte>, string> {
             raise "cannot create ELF module";
         },
     };
-    if m.define("adjust", code.finish()).is_err() {
+    if m.define("_Z6adjustll", body).is_err() || m.define("_ZL8identityl", body).is_err() {
         raise "cannot define ELF leaf";
     }
-    return m.finish_debug_parameters(metadata, rows, parameters, scopes, Vec::new());
+    return m.finish_debug_info(info);
 }
 
 fn main() {

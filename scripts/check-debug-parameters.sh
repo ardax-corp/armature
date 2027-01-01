@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check source-order arguments, including one optimized to a constant.
+# Check C++ linkage, source visibility and source-order arguments.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -27,8 +27,14 @@ import sys
 
 for path in sorted(Path(sys.argv[1]).glob("*.meta")):
     text = path.read_text()
-    function, body = text.split("DW_TAG_subprogram")
+    _, body, private = text.split("DW_TAG_subprogram")
     head, first, second = body.split("DW_TAG_formal_parameter")
+    prefix = "_" if path.stem.endswith("-macos") else ""
+    for record, name, symbol in [(head, "adjust", "_Z6adjustll"), (private, "identity", "_ZL8identityl")]:
+        assert re.search(rf'DW_AT_name\s+\("{name}"\)', record), text
+        assert re.search(rf'DW_AT_linkage_name\s+\("{prefix}{symbol}"\)', record), text
+    assert re.search(r'DW_AT_external\s+\(true\)', head), text
+    assert "DW_AT_external" not in private, text
     second, block = second.split("DW_TAG_lexical_block")
     _, local = block.split("DW_TAG_variable")
     for record, name in [(first, "input"), (second, "bias"), (local, "scale")]:
@@ -38,13 +44,13 @@ for path in sorted(Path(sys.argv[1]).glob("*.meta")):
 PYTHON
 
 cc -O0 -x c - -x none "$work/x86_64.o" -o "$work/run" <<'C'
-extern long adjust(long);
-int main(void) { return adjust(42) != 42; }
+extern long _Z6adjustll(long, long);
+int main(void) { return _Z6adjustll(42, 0) != 42; }
 C
 cat >"$work/inspect.gdb" <<'GDB'
 set disable-randomization off
 set pagination off
-break *adjust
+break adjust
 run
 echo BEGIN ARGS\n
 info args
@@ -65,4 +71,4 @@ assert args.splitlines() == ["input = 42", "bias = 0"], log
 assert locals_.splitlines() == ["scale = 1"], log
 assert "exited normally" in log, log
 PYTHON
-echo "GDB distinguished the live argument and constant parameter from the local"
+echo "GDB stopped by source name and distinguished both arguments from the local"

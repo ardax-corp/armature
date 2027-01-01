@@ -664,6 +664,41 @@ the five supported ELF and Mach-O target combinations. For a live
 Linux image, use `armature::jit_debug::load_debug_unit` as described in
 the [JIT guide](jit.md).
 
+## Separate source names from linker symbols
+
+Use `armature::dwarf::DebugInfo::new(rows)` when a compiler decorates
+function names or tracks source visibility. The descriptor also lets
+you combine the following fields in one call to
+`module.finish_debug_info(info)?` on ELF or Mach-O, or
+[`load_debug_info`](jit.md) for a Linux JIT image.
+
+| Field | What to supply |
+| --- | --- |
+| `metadata` | `Some(CompilationUnit)` to identify the primary source, otherwise the first row selects it |
+| `subprograms` | Source names and visibility for physical functions |
+| `parameters` | Groups of [function arguments](#show-function-arguments-in-gdb) |
+| `scopes` | Lexical blocks containing locals |
+| `sites` | [Inline calls](#inspect-inline-calls) |
+
+The vectors start empty. For example, after defining `_Z6adjustll`
+as function zero in an ELF module, call
+`info.subprograms.push(new Subprogram(0, "adjust", true))` using
+`Subprogram` from `armature::dwarf`. The writer sets `DW_AT_name` to
+`adjust`, takes `DW_AT_linkage_name` from the definition and emits
+`DW_AT_external` for the public function. Pass `false` for a function
+private to its source unit. This affects debugger metadata only.
+Object symbol binding and JIT exports stay unchanged.
+
+List entries in strictly increasing function ID order. Each ID needs
+a source row. Names must be nonempty and contain no NUL bytes. Several
+functions can share a source name. Omitted functions retain their
+symbol as the debugger name and default to external visibility.
+
+Debugger lookup depends on the source language. In the
+[C++ example](../examples/debug_parameters.coil), GDB resolves
+`break adjust` using the mangled symbol. For C, GDB can prefer the
+linkage name when the two spellings differ.
+
 ## Show function arguments in GDB
 
 Use `finish_debug_parameters(metadata, rows, parameters, scopes, sites)?`
@@ -678,9 +713,8 @@ functions without arguments. Each group contains one or more scalar
 `Variable` entries in declaration order with distinct, nonempty names.
 Keep lexical locals in `scopes`.
 
-Choose a register, register-relative address or integer or boolean
-constant that describes
-the value throughout the function. Check the prologue, calls and epilogue
+Use a register, register-relative address, integer constant or boolean
+constant valid throughout the function. Check the prologue, calls and epilogue
 before using an incoming argument register. Omit arguments that move or
 become unavailable, and arguments belonging to inlined calls.
 
