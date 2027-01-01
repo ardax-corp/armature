@@ -1,0 +1,256 @@
+/* Run compute shaders on a Vulkan device and compare every byte they leave in
+ * memory with a native function built from the same graph.
+ * Usage: spirv_run DIRECTORY FIRST STEP < names */
+#include <dlfcn.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vulkan/vulkan.h>
+
+enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
+#define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
+
+typedef void (*Kernel)(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed);
+typedef void (*Grid)(uint32_t x, uint32_t y, uint32_t z, uint32_t *data);
+
+/* The pushed parameters, in the layout a C compiler gives them. */
+struct Push {
+    uint64_t data;
+    uint32_t count;
+    uint64_t seed;
+};
+
+static VkInstance instance;
+static VkPhysicalDevice physical;
+static VkDevice device;
+static VkQueue queue;
+static VkCommandPool pool;
+static VkCommandBuffer commands;
+static VkPipelineLayout layout;
+static uint64_t *mapped, address;
+static uint64_t initial[BYTES / 8], expected[BYTES / 8];
+
+static void check(VkResult r, const char *what) {
+    if (r != VK_SUCCESS) {
+        fprintf(stderr, "%s failed with %d\n", what, r);
+        exit(1);
+    }
+}
+
+static void open_device(void) {
+    VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
+    VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
+    check(vkCreateInstance(&info, NULL, &instance), "vkCreateInstance");
+    /* Software only, so that every host runs the same driver. */
+    VkPhysicalDevice list[16];
+    uint32_t n = 16;
+    VkResult r = vkEnumeratePhysicalDevices(instance, &n, list);
+    if (r != VK_INCOMPLETE) check(r, "vkEnumeratePhysicalDevices");
+    VkPhysicalDeviceProperties props;
+    for (uint32_t i = 0; i < n && !physical; i++) {
+        vkGetPhysicalDeviceProperties(list[i], &props);
+        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && props.apiVersion >= VK_API_VERSION_1_2)
+            physical = list[i];
+    }
+    if (!physical) {
+        fprintf(stderr, "no software Vulkan 1.2 driver, install mesa-vulkan-drivers\n");
+        exit(1);
+    }
+    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
+    vkGetPhysicalDeviceFeatures2(physical, &have);
+    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress) {
+        fprintf(stderr, "%s lacks shaderInt64 or bufferDeviceAddress\n", props.deviceName);
+        exit(1);
+    }
+    float priority = 1;
+    VkDeviceQueueCreateInfo q = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+                                 .queueCount = 1, .pQueuePriorities = &priority};
+    VkQueueFamilyProperties families[8];
+    n = 8;
+    vkGetPhysicalDeviceQueueFamilyProperties(physical, &n, families);
+    while (q.queueFamilyIndex < n && !(families[q.queueFamilyIndex].queueFlags & VK_QUEUE_COMPUTE_BIT))
+        q.queueFamilyIndex++;
+    VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                               .bufferDeviceAddress = VK_TRUE};
+    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE};
+    VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
+                            .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
+    check(vkCreateDevice(physical, &d, NULL, &device), "vkCreateDevice");
+    vkGetDeviceQueue(device, q.queueFamilyIndex, 0, &queue);
+    VkCommandPoolCreateInfo p = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
+                                 .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
+                                 .queueFamilyIndex = q.queueFamilyIndex};
+    check(vkCreateCommandPool(device, &p, NULL, &pool), "vkCreateCommandPool");
+    VkCommandBufferAllocateInfo c = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                     .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+                                     .commandBufferCount = 1};
+    check(vkAllocateCommandBuffers(device, &c, &commands), "vkAllocateCommandBuffers");
+    VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct Push)};
+    VkPipelineLayoutCreateInfo l = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                    .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
+    check(vkCreatePipelineLayout(device, &l, NULL, &layout), "vkCreatePipelineLayout");
+}
+
+static void open_buffer(void) {
+    VkBufferCreateInfo b = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = BYTES,
+                            .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
+    VkBuffer buffer;
+    check(vkCreateBuffer(device, &b, NULL, &buffer), "vkCreateBuffer");
+    VkMemoryRequirements need;
+    vkGetBufferMemoryRequirements(device, buffer, &need);
+    VkPhysicalDeviceMemoryProperties kinds;
+    vkGetPhysicalDeviceMemoryProperties(physical, &kinds);
+    VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t kind = 0;
+    while (kind < kinds.memoryTypeCount &&
+           (!(need.memoryTypeBits >> kind & 1) || (kinds.memoryTypes[kind].propertyFlags & flags) != flags))
+        kind++;
+    VkMemoryAllocateFlagsInfo f = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO,
+                                   .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+    VkMemoryAllocateInfo a = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = &f,
+                              .allocationSize = need.size, .memoryTypeIndex = kind};
+    VkDeviceMemory memory;
+    check(vkAllocateMemory(device, &a, NULL, &memory), "vkAllocateMemory");
+    check(vkBindBufferMemory(device, buffer, memory, 0), "vkBindBufferMemory");
+    check(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, (void **)&mapped), "vkMapMemory");
+    VkBufferDeviceAddressInfo i = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
+    address = vkGetBufferDeviceAddress(device, &i);
+}
+
+static VkPipeline open_pipeline(const char *path) {
+    static uint32_t words[1 << 20];
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(words, 4, sizeof words / 4, f) : 0;
+    if (!n || !feof(f)) {
+        fprintf(stderr, "cannot read %s\n", path);
+        exit(1);
+    }
+    fclose(f);
+    VkShaderModuleCreateInfo m = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+                                  .codeSize = n * 4, .pCode = words};
+    VkShaderModule module;
+    check(vkCreateShaderModule(device, &m, NULL, &module), "vkCreateShaderModule");
+    VkComputePipelineCreateInfo p = {.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+                                     .stage = {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                                               .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = module, .pName = "main"},
+                                     .layout = layout};
+    VkPipeline pipeline;
+    check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &p, NULL, &pipeline), "vkCreateComputePipelines");
+    vkDestroyShaderModule(device, module, NULL);
+    return pipeline;
+}
+
+static void dispatch(VkPipeline pipeline, const void *push, uint32_t size, uint32_t x, uint32_t y, uint32_t z) {
+    VkCommandBufferBeginInfo b = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    check(vkBeginCommandBuffer(commands, &b), "vkBeginCommandBuffer");
+    vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+    vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, push);
+    vkCmdDispatch(commands, x, y, z);
+    VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                               .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
+    vkCmdPipelineBarrier(commands, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                         1, &barrier, 0, NULL, 0, NULL);
+    check(vkEndCommandBuffer(commands), "vkEndCommandBuffer");
+    VkSubmitInfo s = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &commands};
+    check(vkQueueSubmit(queue, 1, &s, VK_NULL_HANDLE), "vkQueueSubmit");
+    check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
+}
+
+static uint64_t random_word(void) {
+    static uint64_t s = 0x9e3779b97f4a7c15;
+    s ^= s << 13;
+    s ^= s >> 7;
+    s ^= s << 17;
+    return s;
+}
+
+/* Round 0 gives each row one pair of boundary values. */
+static void prepare(int round) {
+    static const uint64_t edges[8] = {0, 1, UINT64_MAX, INT64_MIN, INT64_MAX, 0x80000000, 37, 0xffffffff80000001};
+    for (size_t i = 0; i < BYTES / 8; i++) initial[i] = random_word();
+    for (int row = 0; row < ROWS && round == 0; row++) {
+        initial[GUARD + row * WORDS] = edges[row % 8];
+        initial[GUARD + row * WORDS + 1] = edges[row / 8];
+    }
+    memcpy(expected, initial, BYTES);
+    memcpy(mapped, initial, BYTES);
+}
+
+static void compare(const char *name, int round) {
+    for (size_t i = 0; i < BYTES / 8; i++) {
+        if (mapped[i] == expected[i]) continue;
+        fprintf(stderr, "%s, round %d, word %ld: %016lx, expected %016lx, was %016lx\n", name, round,
+                (long)i - GUARD, (unsigned long)mapped[i], (unsigned long)expected[i], (unsigned long)initial[i]);
+        exit(1);
+    }
+}
+
+/* The fill kernel in C, so that one case does not rely on Armature at all. */
+static void plain_fill(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed) {
+    if (id < count) ((uint32_t *)data)[id] = id * 3 + (uint32_t)seed;
+}
+
+static void run_grid(VkPipeline pipeline, Grid native) {
+    prepare(1);
+    uint32_t *out = (uint32_t *)(expected + GUARD);
+    for (uint32_t z = 0; z < 3; z++)
+        for (uint32_t y = 0; y < 4; y++)
+            for (uint32_t x = 0; x < 8; x++) {
+                native(x, y, z, out);
+                if (out[x + 8 * y + 32 * z] != (x | y << 8 | z << 16)) {
+                    fprintf(stderr, "wrong native grid\n");
+                    exit(1);
+                }
+            }
+    uint64_t data = address + GUARD * 8;
+    dispatch(pipeline, &data, sizeof data, 2, 2, 3);
+    compare("grid", 1);
+}
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 2;
+    char path[4096], name[128];
+    snprintf(path, sizeof path, "%s/reference.so", argv[1]);
+    void *reference = dlopen(path, RTLD_NOW);
+    if (!reference) {
+        fprintf(stderr, "%s\n", dlerror());
+        return 1;
+    }
+    open_device();
+    open_buffer();
+    int line = 0, first = atoi(argv[2]), step = atoi(argv[3]), ran = 0, changed = 0;
+    while (scanf("%127s", name) == 1) {
+        if (line++ % step != first) continue;
+        ran++;
+        snprintf(path, sizeof path, "%s/%s.spv", argv[1], name);
+        VkPipeline pipeline = open_pipeline(path);
+        void *symbol = dlsym(reference, name);
+        if (!symbol) {
+            fprintf(stderr, "no native %s\n", name);
+            return 1;
+        }
+        if (!strcmp(name, "grid")) {
+            run_grid(pipeline, (Grid)symbol);
+            changed++;
+        } else {
+            for (int round = 0; round < 3; round++) {
+                prepare(round);
+                struct Push push = {address + GUARD * 8, COUNT, random_word()};
+                Kernel native = strcmp(name, "fill") ? (Kernel)symbol : plain_fill;
+                for (uint32_t id = 0; id < ROWS; id++) native(id, expected + GUARD, push.count, push.seed);
+                dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+                compare(name, round);
+                if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
+            }
+        }
+        vkDestroyPipeline(device, pipeline, NULL);
+    }
+    if (!ran || changed != ran) {
+        fprintf(stderr, "%d of %d shaders wrote to memory\n", changed, ran);
+        return 1;
+    }
+    printf("%d shaders match their native reference\n", ran);
+    return 0;
+}

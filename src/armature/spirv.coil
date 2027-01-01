@@ -1,0 +1,889 @@
+// An experimental integer compute shader backend. It writes a SPIR-V 1.5
+// module for Vulkan 1.2, so it shares no register allocation, calling
+// convention or object format with the native targets.
+use armature::Artifact;
+use armature::Code;
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::flow::successors;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::GraphBackend;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::is_division;
+use armature::ir::is_shift;
+use armature::loops::Cycles;
+use armature::loops::Layout;
+use armature::loops::cycles;
+use armature::loops::layout;
+use armature::passes::remap_args;
+use collections::map::HashMap;
+
+/// Where one parameter of the graph comes from.
+enum Input {
+    // The next field of a C struct passed as push constants, I32 or I64.
+    Push,
+    // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
+    GlobalId(int),
+}
+
+/// Compile a graph as the compute entry point "main". The graph returns
+/// Void and works through addresses it receives as I64 inputs.
+class ComputeShader {
+    // Invocations per workgroup along each axis.
+    pub size: (int, int, int),
+    pub inputs: Vec<Input>,
+}
+
+impl GraphBackend for ComputeShader {
+    pub fn emit_graph(
+        ComputeShader shader,
+        Graph g,
+        Vec<Vec<Width>> types,
+    ) -> Result<Artifact, Error> {
+        check_shader(shader, g)?;
+        let m = Module::new();
+        m.declare();
+        let entry = m.label();
+        let args = m.read_inputs(shader.inputs, g.blocks[0].params);
+        let top = new Scope(None, None, None);
+        let body = new Structure(g, types, shape(g)?, m, entry);
+        body.walk(new Tail(0, args, 1), top, 0)?;
+        return Ok(new Artifact(m.assemble(shader.size), Vec::new()));
+    }
+}
+
+fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
+    let (x, y, z) = shader.size;
+    for n in [x, y, z] {
+        if n < 1 || n > 0xffffffff {
+            raise Error::Unsupported("a workgroup dimension is a positive 32-bit number");
+        }
+    }
+    if g.result != Width::Void {
+        raise Error::Unsupported("a compute shader returns Void");
+    }
+    let params = g.blocks[0].params;
+    if shader.inputs.len() != params.len() {
+        raise Error::Unsupported("a compute shader needs one input per parameter");
+    }
+    for i in 0..params.len() {
+        match shader.inputs[i] {
+            Input::Push => {
+                if params[i] != Width::I32 && params[i] != Width::I64 {
+                    raise Error::Unsupported("a push constant is I32 or I64");
+                }
+            },
+            Input::GlobalId(axis) => {
+                if params[i] != Width::I32 || axis < 0 || axis > 2 {
+                    raise Error::Unsupported("an invocation ID is I32 along axis 0, 1 or 2");
+                }
+            },
+        }
+    }
+    return Ok(());
+}
+
+// Fixed IDs, declared by every module.
+const VOID = 1;
+
+const BOOL = 2;
+
+const UINT = 3;
+
+const ULONG = 4;
+
+const SIGNATURE = 5;
+
+const UINT_POINTER = 6;
+
+const ULONG_POINTER = 7;
+
+const PUSHED_UINT = 8;
+
+const PUSHED_ULONG = 9;
+
+const MAIN = 10;
+
+const FIRST_FREE = 11;
+
+// Storage classes.
+const INPUT = 1;
+
+const PUSH_CONSTANT = 9;
+
+const PHYSICAL = 5349;
+
+// Instructions, by their number in the SPIR-V specification.
+enum Op {
+    MemoryModel = 14,
+    EntryPoint = 15,
+    ExecutionMode = 16,
+    Capability = 17,
+    TypeVoid = 19,
+    TypeBool = 20,
+    TypeInt = 21,
+    TypeVector = 23,
+    TypeStruct = 30,
+    TypePointer = 32,
+    TypeFunction = 33,
+    ConstantTrue = 41,
+    ConstantFalse = 42,
+    Constant = 43,
+    Function = 54,
+    FunctionEnd = 56,
+    Variable = 59,
+    Load = 61,
+    Store = 62,
+    AccessChain = 65,
+    Decorate = 71,
+    MemberDecorate = 72,
+    CompositeExtract = 81,
+    UConvert = 113,
+    SConvert = 114,
+    ConvertToPointer = 120,
+    IAdd = 128,
+    ISub = 130,
+    IMul = 132,
+    UDiv = 134,
+    SDiv = 135,
+    LogicalEqual = 164,
+    LogicalNotEqual = 165,
+    LogicalOr = 166,
+    LogicalAnd = 167,
+    LogicalNot = 168,
+    Select = 169,
+    IEqual = 170,
+    INotEqual = 171,
+    UGreater = 172,
+    SGreater = 173,
+    UGreaterEqual = 174,
+    SGreaterEqual = 175,
+    ULess = 176,
+    SLess = 177,
+    ULessEqual = 178,
+    SLessEqual = 179,
+    ShiftRight = 194,
+    ShiftRightSigned = 195,
+    ShiftLeft = 196,
+    BitwiseOr = 197,
+    BitwiseXor = 198,
+    BitwiseAnd = 199,
+    Phi = 245,
+    LoopMerge = 246,
+    SelectionMerge = 247,
+    Label = 248,
+    Branch = 249,
+    BranchConditional = 250,
+    Return = 253,
+    Unreachable = 255,
+}
+
+fn value_type(Width w) -> Result<int, Error> {
+    return match w {
+        Width::I32 => Ok(UINT),
+        Width::I64 => Ok(ULONG),
+        Width::Bool => Ok(BOOL),
+        default => Err(Error::Unsupported("a compute shader has I32, I64 and Bool values only")),
+    };
+}
+
+fn comparison(Binary op) -> Op {
+    return match op {
+        Binary::Eq => Op::IEqual,
+        Binary::Ne => Op::INotEqual,
+        Binary::GtU => Op::UGreater,
+        Binary::GtS => Op::SGreater,
+        Binary::GeU => Op::UGreaterEqual,
+        Binary::GeS => Op::SGreaterEqual,
+        Binary::LtU => Op::ULess,
+        Binary::LtS => Op::SLess,
+        Binary::LeU => Op::ULessEqual,
+        default => Op::SLessEqual,
+    };
+}
+
+// The module sections that depend on the graph. Everything else is fixed.
+shared class Module {
+    bound: int,
+    decorations: Vec<int>,
+    globals: Vec<int>,
+    code: Vec<int>,
+    interface: Vec<int>,
+    words: HashMap<int, int>,
+    longs: HashMap<int, int>,
+}
+
+fn append(Vec<int> out, int opcode, Vec<int> operands) {
+    out.push(((operands.len() + 1) << 16) | opcode);
+    for word in operands {
+        out.push(word);
+    }
+}
+
+// The list is a fresh literal at every call.
+fn extend(Vec<int> list, Vec<int> rest) -> Vec<int> {
+    for n in rest {
+        list.push(n);
+    }
+    return list;
+}
+
+impl Module {
+    pub static fn new() -> Module {
+        return new Module(
+            FIRST_FREE,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
+    }
+
+    pub fn fresh() -> int {
+        self.bound += 1;
+        return self.bound - 1;
+    }
+
+    pub fn emit(int opcode, Vec<int> operands) {
+        append(self.code, opcode, operands);
+    }
+
+    fn define(int opcode, Vec<int> operands) {
+        append(self.globals, opcode, operands);
+    }
+
+    fn decorate(int opcode, Vec<int> operands) {
+        append(self.decorations, opcode, operands);
+    }
+
+    pub fn label() -> int {
+        let id = self.fresh();
+        self.emit(Op::Label, [id]);
+        return id;
+    }
+
+    /// One instruction with a result type and a result.
+    pub fn value(int opcode, int kind, Vec<int> operands) -> int {
+        let id = self.fresh();
+        self.emit(opcode, extend([kind, id], operands));
+        return id;
+    }
+
+    pub fn declare() {
+        self.define(Op::TypeVoid, [VOID]);
+        self.define(Op::TypeBool, [BOOL]);
+        self.define(Op::TypeInt, [UINT, 32, 0]);
+        self.define(Op::TypeInt, [ULONG, 64, 0]);
+        self.define(Op::TypeFunction, [SIGNATURE, VOID]);
+        self.define(Op::TypePointer, [UINT_POINTER, PHYSICAL, UINT]);
+        self.define(Op::TypePointer, [ULONG_POINTER, PHYSICAL, ULONG]);
+        self.define(Op::TypePointer, [PUSHED_UINT, PUSH_CONSTANT, UINT]);
+        self.define(Op::TypePointer, [PUSHED_ULONG, PUSH_CONSTANT, ULONG]);
+        self.emit(Op::Function, [VOID, MAIN, 0, SIGNATURE]);
+    }
+
+    /// Constants are declared once, in order of first use.
+    pub fn constant(int kind, int n) -> int {
+        let known = if kind == ULONG {
+            self.longs
+        } else {
+            self.words
+        };
+        // Bool shares the table of 32-bit numbers below zero.
+        let key = if kind == BOOL {
+            -1 - n
+        } else if kind == UINT {
+            n & 0xffffffff
+        } else {
+            n
+        };
+        if let Some(id) = known.get(key) {
+            return id;
+        }
+        let id = self.fresh();
+        if kind == BOOL {
+            self.define(
+                if n == 0 {
+                    Op::ConstantFalse
+                } else {
+                    Op::ConstantTrue
+                },
+                [BOOL, id],
+            );
+            self.words.insert(key, id);
+        } else if kind == UINT {
+            self.define(Op::Constant, [UINT, id, key]);
+            self.words.insert(key, id);
+        } else {
+            self.define(Op::Constant, [ULONG, id, n & 0xffffffff, (n >> 32) & 0xffffffff]);
+            self.longs.insert(key, id);
+        }
+        return id;
+    }
+
+    fn variable(int storage, int pointee) -> int {
+        let pointer = self.fresh();
+        let id = self.fresh();
+        self.define(Op::TypePointer, [pointer, storage, pointee]);
+        self.define(Op::Variable, [pointer, id, storage]);
+        self.interface.push(id);
+        return id;
+    }
+
+    // Lay out the pushed parameters like a C struct with the same fields.
+    fn push_block(Vec<int> fields) -> int {
+        let record = self.fresh();
+        self.define(Op::TypeStruct, extend([record], fields));
+        self.decorate(Op::Decorate, [record, 2]); // Block
+        let offset = 0;
+        for i in 0..fields.len() {
+            let bytes = if fields[i] == ULONG {
+                8
+            } else {
+                4
+            };
+            offset = (offset + bytes - 1) & -bytes;
+            self.decorate(Op::MemberDecorate, [record, i, 35, offset]); // Offset
+            offset += bytes;
+        }
+        return self.variable(PUSH_CONSTANT, record);
+    }
+
+    pub fn read_inputs(Vec<Input> inputs, Vec<Width> params) -> Vec<int> {
+        let fields: Vec<int> = Vec::new();
+        let indexed = false;
+        for i in 0..inputs.len() {
+            if inputs[i] == Input::Push {
+                fields
+                    .push(
+                        if params[i] == Width::I64 {
+                            ULONG
+                        } else {
+                            UINT
+                        },
+                    );
+            } else {
+                indexed = true;
+            }
+        }
+        let record = 0;
+        if fields.len() > 0 {
+            record = self.push_block(fields);
+        }
+        let position = 0;
+        if indexed {
+            let vector = self.fresh();
+            self.define(Op::TypeVector, [vector, UINT, 3]);
+            let id = self.variable(INPUT, vector);
+            self.decorate(Op::Decorate, [id, 11, 28]); // BuiltIn GlobalInvocationId
+            position = self.value(Op::Load, vector, [id]);
+        }
+        let args: Vec<int> = Vec::with_capacity(inputs.len());
+        let next = 0;
+        for input in inputs {
+            args.push(
+                match input {
+                    Input::GlobalId(axis) => self.value(
+                        Op::CompositeExtract,
+                        UINT,
+                        [position, axis],
+                    ),
+                    Input::Push => {
+                        let kind = fields[next];
+                        let pointer = if kind == ULONG {
+                            PUSHED_ULONG
+                        } else {
+                            PUSHED_UINT
+                        };
+                        let index = self.constant(UINT, next);
+                        next += 1;
+                        let field = self.value(Op::AccessChain, pointer, [record, index]);
+                        self.value(Op::Load, kind, [field])
+                    },
+                },
+            );
+        }
+        return args;
+    }
+
+    fn binary(Binary op, int kind, int a, int b) -> Result<int, Error> {
+        if is_comparison(op) {
+            let opcode = comparison(op);
+            if kind == BOOL {
+                opcode = if op == Binary::Eq {
+                    Op::LogicalEqual
+                } else {
+                    Op::LogicalNotEqual
+                };
+            }
+            return Ok(self.widen(self.value(opcode, BOOL, [a, b])));
+        }
+        if is_division(op) {
+            return Ok(self.divide(op, kind, a, b));
+        }
+        if is_shift(op) {
+            return Ok(self.shift(op, kind, a, b));
+        }
+        let logical = kind == BOOL;
+        let opcode = match op {
+            Binary::Add => Op::IAdd,
+            Binary::Sub => Op::ISub,
+            Binary::Mul => Op::IMul,
+            Binary::And => if logical {
+                Op::LogicalAnd
+            } else {
+                Op::BitwiseAnd
+            },
+            Binary::Or => if logical {
+                Op::LogicalOr
+            } else {
+                Op::BitwiseOr
+            },
+            Binary::Xor => if logical {
+                Op::LogicalNotEqual
+            } else {
+                Op::BitwiseXor
+            },
+            default => {
+                raise Error::Unsupported("a compute shader has no high product");
+            },
+        };
+        return Ok(self.value(opcode, kind, [a, b]));
+    }
+
+    // A Bool as I32 zero or one.
+    fn widen(int flag) -> int {
+        return self.value(Op::Select, UINT, [flag, self.constant(UINT, 1), self.constant(UINT, 0)]);
+    }
+
+    pub fn truth(int kind, int id) -> int {
+        return if kind == BOOL {
+            id
+        } else {
+            self.value(Op::INotEqual, BOOL, [id, self.constant(kind, 0)])
+        };
+    }
+
+    // SPIR-V leaves a count of the operand width or more undefined.
+    fn shift(Binary op, int kind, int a, int count) -> int {
+        let mask = self.constant(
+            kind,
+            if kind == ULONG {
+                63
+            } else {
+                31
+            },
+        );
+        let near = self.value(Op::BitwiseAnd, kind, [count, mask]);
+        let opcode = match op {
+            Binary::ShrU => Op::ShiftRight,
+            Binary::RotR => Op::ShiftRight,
+            Binary::ShrS => Op::ShiftRightSigned,
+            default => Op::ShiftLeft,
+        };
+        let shifted = self.value(opcode, kind, [a, near]);
+        if op != Binary::RotL && op != Binary::RotR {
+            return shifted;
+        }
+        let back = self.value(Op::ISub, kind, [self.constant(kind, 0), count]);
+        let far = self.value(Op::BitwiseAnd, kind, [back, mask]);
+        let other = if opcode == Op::ShiftLeft {
+            Op::ShiftRight
+        } else {
+            Op::ShiftLeft
+        };
+        let rest = self.value(other, kind, [a, far]);
+        return self.value(Op::BitwiseOr, kind, [shifted, rest]);
+    }
+
+    // Division by zero and the signed overflow are undefined in SPIR-V, and
+    // Vulkan leaves a signed remainder of a negative operand undefined too.
+    // Divide by one in those cases and derive the remainder by hand.
+    fn divide(Binary op, int kind, int a, int b) -> int {
+        let signed = op == Binary::DivS || op == Binary::RemS;
+        let zero = self.constant(kind, 0);
+        let one = self.constant(kind, 1);
+        let by_zero = self.value(Op::IEqual, BOOL, [b, zero]);
+        let unsafe_divisor = by_zero;
+        if signed {
+            let above = self.value(Op::IAdd, kind, [b, one]);
+            unsafe_divisor = self.value(Op::ULess, BOOL, [above, self.constant(kind, 2)]);
+        }
+        let divisor = self.value(Op::Select, kind, [unsafe_divisor, one, b]);
+        let opcode = if signed {
+            Op::SDiv
+        } else {
+            Op::UDiv
+        };
+        let quotient = self.value(opcode, kind, [a, divisor]);
+        if op == Binary::RemS || op == Binary::RemU {
+            let product = self.value(Op::IMul, kind, [quotient, divisor]);
+            let rest = self.value(Op::ISub, kind, [a, product]);
+            return self.value(Op::Select, kind, [by_zero, a, rest]);
+        }
+        if signed {
+            // The divisor is zero or -1 here. Zero is replaced below.
+            let negated = self.value(Op::ISub, kind, [zero, a]);
+            quotient = self.value(Op::Select, kind, [unsafe_divisor, negated, quotient]);
+        }
+        return self.value(Op::Select, kind, [by_zero, self.constant(kind, -1), quotient]);
+    }
+
+    fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
+        return match op {
+            Conversion::Truncate => Ok(self.value(Op::UConvert, UINT, [a])),
+            Conversion::ZeroExtend => Ok(self.value(Op::UConvert, ULONG, [a])),
+            Conversion::SignExtend => Ok(self.value(Op::SConvert, ULONG, [a])),
+            Conversion::ToBool => Ok(self.truth(kind, a)),
+            Conversion::BoolToI32 => Ok(self.widen(a)),
+            default => Err(Error::Unsupported("a compute shader converts integers only")),
+        };
+    }
+
+    // Pointer, alignment. Vulkan requires the natural alignment.
+    fn place(int kind, int address, int offset) -> Result<(int, int), Error> {
+        if kind == BOOL {
+            raise Error::Unsupported("a compute shader loads and stores I32 and I64 only");
+        }
+        if offset != 0 {
+            address = self.value(Op::IAdd, ULONG, [address, self.constant(ULONG, offset)]);
+        }
+        if kind == UINT {
+            return Ok((self.value(Op::ConvertToPointer, UINT_POINTER, [address]), 4));
+        }
+        return Ok((self.value(Op::ConvertToPointer, ULONG_POINTER, [address]), 8));
+    }
+
+    fn load(int kind, int address, int offset) -> Result<int, Error> {
+        let (pointer, bytes) = self.place(kind, address, offset)?;
+        return Ok(self.value(Op::Load, kind, [pointer, 2, bytes])); // Aligned
+    }
+
+    // The result of a store is the stored value.
+    fn store(int kind, int address, int offset, int id) -> Result<int, Error> {
+        let (pointer, bytes) = self.place(kind, address, offset)?;
+        self.emit(Op::Store, [pointer, id, 2, bytes]); // Aligned
+        return Ok(id);
+    }
+
+    /// Return the SPIR-V ID of a verified node. ids and types cover the
+    /// values before it.
+    pub fn node(Node node, Vec<int> ids, Vec<Width> types) -> Result<int, Error> {
+        return match node {
+            Node::Const(w, n) => Ok(self.constant(value_type(w)?, n)),
+            Node::Apply(op, a, b) => self.binary(op, value_type(types[a])?, ids[a], ids[b]),
+            Node::Select(c, yes, no) => {
+                let flag = self.truth(value_type(types[c])?, ids[c]);
+                Ok(self.value(Op::Select, value_type(types[yes])?, [flag, ids[yes], ids[no]]))
+            },
+            Node::Convert(op, a) => self.convert(op, value_type(types[a])?, ids[a]),
+            Node::Unary(Unary::Not, a) => Ok(self.value(Op::LogicalNot, BOOL, [ids[a]])),
+            Node::Load(w, p) => self.load(value_type(w)?, ids[p], 0),
+            Node::LoadAt(w, p, offset) => self.load(value_type(w)?, ids[p], offset),
+            Node::Store(p, a) => self.store(value_type(types[a])?, ids[p], 0, ids[a]),
+            Node::StoreAt(p, offset, a) => self.store(value_type(types[a])?, ids[p], offset, ids[a]),
+            default => Err(
+                Error::Unsupported(
+                    "a compute shader has scalar integer arithmetic and memory access only",
+                ),
+            ),
+        };
+    }
+
+    pub fn assemble((int, int, int) size) -> Vec<byte> {
+        self.emit(Op::FunctionEnd, Vec::new());
+        let head: Vec<int> = [0x07230203, 0x00010500, 0, self.bound, 0];
+        for capability in [1, 11, 5347] { // Shader, Int64, PhysicalStorageBufferAddresses
+            append(head, Op::Capability, [capability]);
+        }
+        append(head, Op::MemoryModel, [5348, 1]); // PhysicalStorageBuffer64, GLSL450
+        // GLCompute, then "main" with its terminator.
+        append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
+        let (x, y, z) = size;
+        append(head, Op::ExecutionMode, [MAIN, 17, x, y, z]); // LocalSize
+        let words = head.len() + self.decorations.len() + self.globals.len() + self.code.len();
+        let out = Code::reserve(words * 4);
+        for section in [head, self.decorations, self.globals, self.code] {
+            for word in section {
+                out.word(word);
+            }
+        }
+        return out.finish();
+    }
+}
+
+// What structured control flow needs to know about the graph.
+class Shape {
+    // Edges into each block, without the back edges of loops.
+    pub incoming: Vec<int>,
+    // For a loop header, the only block its loop leaves to, or -1.
+    pub exits: Vec<int>,
+    pub header: Vec<bool>,
+    // The block where the arms of a branch meet again, or -1.
+    pub meets: Vec<int>,
+}
+
+fn unstructured() -> Error {
+    return Error::Unsupported("control flow is not structured");
+}
+
+// Each loop may continue at one place outside its body.
+fn mark_exits(Layout plan, int from, int to, Vec<int> exits) -> Result<unit, Error> {
+    let h = plan.header[from];
+    while h >= 0 {
+        let inside = plan.position[to] >= plan.position[h] && plan.position[to] < plan.limit[h];
+        if inside {
+            break;
+        }
+        if exits[h] >= 0 && exits[h] != to {
+            raise Error::Unsupported("a loop in a compute shader leaves to one block");
+        }
+        exits[h] = to;
+        h = plan.outer[h];
+    }
+    return Ok(());
+}
+
+fn shape(Graph g) -> Result<Shape, Error> {
+    let flow = analyze_flow(g.blocks)?;
+    if let Cycles::MultipleEntries = cycles(flow) {
+        raise Error::Unsupported("a loop in a compute shader has one entry");
+    }
+    let plan = layout(flow);
+    let n = g.blocks.len();
+    let incoming = filled(n, 0);
+    let exits = filled(n, -1);
+    let header: Vec<bool> = Vec::with_capacity(n);
+    for i in 0..n {
+        header.push(plan.header[i] == i);
+    }
+    incoming[0] = 1;
+    for from in flow.order {
+        let (yes, no) = successors(g.blocks[from].exit);
+        for to in [yes, no] {
+            if to < 0 {
+                continue;
+            }
+            if !flow.dominates(to, from) {
+                incoming[to] += 1;
+            }
+            mark_exits(plan, from, to, exits)?;
+        }
+    }
+    let meets = filled(n, -1);
+    for b in flow.order {
+        let p = flow.parent[b];
+        if b == 0 || incoming[b] < 2 {
+            continue;
+        }
+        // The exit of a loop is not where a branch inside that loop meets.
+        let h = plan.header[p];
+        if h >= 0 && exits[h] == b {
+            continue;
+        }
+        if meets[p] >= 0 {
+            raise unstructured();
+        }
+        meets[p] = b;
+    }
+    return Ok(new Shape(incoming, exits, header, meets));
+}
+
+// Control on its way to a block, standing for some of its incoming edges.
+class Tail {
+    pub block: int,
+    pub args: Vec<int>,
+    pub edges: int,
+}
+
+// A label that gathers edges to one block and joins their arguments.
+shared class Join {
+    pub block: int,
+    pub label: int,
+    pub params: Vec<int>,
+    pub edges: int,
+    pub sources: Vec<(int, Vec<int>)>,
+}
+
+// The labels that the current construct may branch to.
+class Scope {
+    pub merge: Option<Join>,
+    pub repeat: Option<Join>,
+    pub leave: Option<Join>,
+}
+
+// A SPIR-V consumer may limit nested constructs to this depth.
+const MAX_NESTING = 1023;
+
+// Emit each block once, directly after the construct that reaches it. A
+// block with a single way in needs no label or phi of its own.
+shared class Structure {
+    graph: Graph,
+    types: Vec<Vec<Width>>,
+    shape: Shape,
+    out: Module,
+    // The block being written.
+    label: int,
+}
+
+impl Structure {
+    fn start(int label) {
+        self.out.emit(Op::Label, [label]);
+        self.label = label;
+    }
+
+    // -1 makes a label that gathers nothing.
+    fn join(int block) -> Join {
+        let params: Vec<int> = Vec::new();
+        if block >= 0 {
+            for _ in self.graph.blocks[block].params {
+                params.push(self.out.fresh());
+            }
+        }
+        return new Join(block, self.out.fresh(), params, 0, Vec::new());
+    }
+
+    fn phis(Join j) -> Result<unit, Error> {
+        if j.sources.len() > 30000 {
+            raise Error::Unsupported("too many branches to one shader block");
+        }
+        for i in 0..j.params.len() {
+            let kind = value_type(self.graph.blocks[j.block].params[i])?;
+            let operands: Vec<int> = [kind, j.params[i]];
+            for (from, args) in j.sources {
+                operands.push(args[i]);
+                operands.push(from);
+            }
+            self.out.emit(Op::Phi, operands);
+        }
+        return Ok(());
+    }
+
+    // Continue after a merge label, unless no path arrives there.
+    fn resume_at(Join j) -> Result<Option<Tail>, Error> {
+        self.start(j.label);
+        if j.sources.len() == 0 {
+            self.out.emit(Op::Unreachable, Vec::new());
+            return Ok(None);
+        }
+        self.phis(j)?;
+        return Ok(Some(new Tail(j.block, j.params, j.edges)));
+    }
+
+    fn arrive(Tail t, Scope scope) -> bool {
+        for slot in [scope.repeat, scope.leave, scope.merge] {
+            if let Some(j) = slot {
+                if j.block == t.block {
+                    j.sources.push((self.label, t.args));
+                    j.edges += t.edges;
+                    self.out.emit(Op::Branch, [j.label]);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    pub fn walk(Tail first, Scope scope, int depth) -> Result<unit, Error> {
+        if depth > MAX_NESTING {
+            raise Error::Unsupported("a compute shader nests control flow too deeply");
+        }
+        let next = Some(first);
+        while let Some(t) = next {
+            if self.arrive(t, scope) {
+                return Ok(());
+            }
+            // Another way in would bypass the constructs open here.
+            if t.edges != self.shape.incoming[t.block] {
+                raise unstructured();
+            }
+            next = if self.shape.header[t.block] {
+                self.repeat(t, depth)?
+            } else {
+                self.block(t.block, t.args, scope, depth)?
+            };
+        }
+        return Ok(());
+    }
+
+    fn repeat(Tail t, int depth) -> Result<Option<Tail>, Error> {
+        let again = self.join(t.block);
+        let leave = self.join(self.shape.exits[t.block]);
+        let head = self.join(t.block);
+        head.sources.push((self.label, t.args));
+        head.sources.push((again.label, again.params));
+        self.out.emit(Op::Branch, [head.label]);
+        self.start(head.label);
+        self.phis(head)?;
+        self.out.emit(Op::LoopMerge, [leave.label, again.label, 0]);
+        let body = self.out.fresh();
+        self.out.emit(Op::Branch, [body]);
+        self.start(body);
+        let inner = new Scope(None, Some(again), Some(leave));
+        if let Some(rest) = self.block(t.block, head.params, inner, depth + 1)? {
+            self.walk(rest, inner, depth + 1)?;
+        }
+        self.start(again.label);
+        self.phis(again)?;
+        self.out.emit(Op::Branch, [head.label]);
+        return self.resume_at(leave);
+    }
+
+    fn arguments(Edge e, Vec<int> ids) -> Tail {
+        return new Tail(e.target, remap_args(e.args, ids), 1);
+    }
+
+    // Emit the nodes and the exit. Return where control continues.
+    fn block(int index, Vec<int> params, Scope scope, int depth) -> Result<Option<Tail>, Error> {
+        let b = self.graph.blocks[index];
+        let types = self.types[index];
+        let ids: Vec<int> = Vec::with_capacity(types.len());
+        for i in 0..params.len() {
+            let _ = value_type(types[i])?;
+            ids.push(params[i]);
+        }
+        for node in b.nodes {
+            ids.push(self.out.node(node, ids, types)?);
+        }
+        return match b.exit {
+            Exit::Return(_) => {
+                self.out.emit(Op::Return, Vec::new());
+                Ok(None)
+            },
+            Exit::Jump(e) => Ok(Some(self.arguments(e, ids))),
+            Exit::Branch(c, yes, no) => {
+                let flag = self.out.truth(value_type(types[c])?, ids[c]);
+                // Arms that only meet further out still pass through here.
+                let target = self.shape.meets[index];
+                if target < 0 {
+                    if let Some(outer) = scope.merge {
+                        target = outer.block;
+                    }
+                }
+                let merge = self.join(target);
+                let taken = self.out.fresh();
+                let other = self.out.fresh();
+                self.out.emit(Op::SelectionMerge, [merge.label, 0]);
+                self.out.emit(Op::BranchConditional, [flag, taken, other]);
+                let inner = new Scope(Some(merge), scope.repeat, scope.leave);
+                self.start(taken);
+                self.walk(self.arguments(yes, ids), inner, depth + 1)?;
+                self.start(other);
+                self.walk(self.arguments(no, ids), inner, depth + 1)?;
+                self.resume_at(merge)
+            },
+            default => Err(Error::Unsupported("a compute shader cannot trap")),
+        };
+    }
+}

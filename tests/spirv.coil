@@ -1,0 +1,226 @@
+use tests::{assert, matches};
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::graph::generate_graph_artifact;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::spirv::ComputeShader;
+use armature::spirv::Input;
+
+// Execution is covered by scripts/check-spirv.sh. These tests need no driver.
+
+fn finish(Block b) {
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+}
+
+// An invocation ID and two addresses.
+fn open() -> Block {
+    return Block::new([Width::I32, Width::I64, Width::I64]);
+}
+
+fn shader() -> ComputeShader {
+    return new ComputeShader((8, 1, 1), [Input::GlobalId(0), Input::Push, Input::Push]);
+}
+
+fn rejected(Graph g, string reason) -> bool {
+    return match generate_graph(shader(), g) {
+        Err(Error::Unsupported(message)) => message == reason,
+        default => false,
+    };
+}
+
+// One straight block with the given operations.
+fn block(Vec<Node> nodes) -> Graph {
+    let b = open();
+    for node in nodes {
+        let _ = b.push(node);
+    }
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+// Blocks without parameters, described by their two successors. Equal ones
+// are a jump, and zero returns.
+fn routes(Vec<(int, int)> table) -> Graph {
+    let entry = open();
+    entry.exit = Exit::Jump(new Edge(1, Vec::new()));
+    let blocks: Vec<Block> = [entry];
+    for (yes, no) in table {
+        let b = Block::new(Vec::new());
+        if yes == 0 {
+            finish(b);
+        } else if yes == no {
+            b.exit = Exit::Jump(new Edge(yes, Vec::new()));
+        } else {
+            let c = b.push(Node::Const(Width::Bool, 1));
+            b.exit = Exit::Branch(c, new Edge(yes, Vec::new()), new Edge(no, Vec::new()));
+        }
+        blocks.push(b);
+    }
+    return new Graph(blocks, Width::Void);
+}
+
+// Each branch leads to its own return or to the next branch.
+fn nested(int depth) -> Graph {
+    let table: Vec<(int, int)> = Vec::new();
+    for i in 0..depth {
+        table.push((2 * i + 2, 2 * i + 3));
+        table.push((0, 0));
+    }
+    table.push((0, 0));
+    return routes(table);
+}
+
+fn word(Vec<byte> bytes, int index) -> int {
+    let n = 0;
+    for i in 0..4 {
+        n = n | ((bytes[index * 4 + i] as int) << (i * 8));
+    }
+    return n;
+}
+
+test("a module has a SPIR-V 1.5 header, whole words and no relocations") {
+    let g = block([Node::Store(1, 0)]);
+    let out = generate_graph_artifact(shader(), g)?;
+    assert!(out.relocations.len() == 0);
+    assert!(out.bytes.len() % 4 == 0);
+    assert!(word(out.bytes, 0) == 0x07230203);
+    assert!(word(out.bytes, 1) == 0x00010500);
+    assert!(word(out.bytes, 4) == 0);
+    assert!(generate_graph(shader(), g)? == out.bytes);
+}
+
+// The opcode that defines operand `index` of the only `opcode` instruction.
+fn operand(Vec<byte> bytes, int opcode, int index) -> int {
+    let id = -1;
+    let starts: Vec<int> = Vec::new();
+    let at = 5;
+    while at < bytes.len() / 4 {
+        starts.push(at);
+        at += word(bytes, at) >> 16;
+    }
+    for start in starts {
+        if (word(bytes, start) & 0xffff) == opcode {
+            id = word(bytes, start + index);
+        }
+    }
+    // Arithmetic instructions carry their result type, then the result.
+    for start in starts {
+        let n = word(bytes, start) & 0xffff;
+        if n > 120 && n < 200 && word(bytes, start + 2) == id {
+            return n;
+        }
+    }
+    return -1;
+}
+
+test("shift counts and divisors stay defined") {
+    // A driver may give undefined inputs the intended result, so running the
+    // shader cannot show that they are missing. 169 selects, 199 masks.
+    for (op, opcode, guard) in [
+        (Binary::ShrU, 194, 199),
+        (Binary::ShrS, 195, 199),
+        (Binary::Shl, 196, 199),
+        (Binary::DivU, 134, 169),
+        (Binary::RemU, 134, 169),
+        (Binary::DivS, 135, 169),
+        (Binary::RemS, 135, 169),
+    ] {
+        let bytes = generate_graph(shader(), block([Node::Apply(op, 1, 2)]))?;
+        assert!(operand(bytes, opcode, 4) == guard);
+    }
+    let rotated = generate_graph(shader(), block([Node::Apply(Binary::RotL, 1, 2)]))?;
+    assert!(operand(rotated, 194, 4) == 199);
+    assert!(operand(rotated, 196, 4) == 199);
+}
+
+test("reject values and operations outside the integer subset") {
+    let scalar = "a compute shader has scalar integer arithmetic and memory access only";
+    let values = "a compute shader has I32, I64 and Bool values only";
+    let memory = "a compute shader loads and stores I32 and I64 only";
+    let proto = new Prototype([Width::I64], Width::I64);
+    assert!(rejected(block([Node::Direct("helper", [1], Width::I64)]), scalar));
+    assert!(rejected(block([Node::Call(1, [2], Width::I64)]), scalar));
+    assert!(rejected(block([Node::Indirect(1, [2], proto)]), scalar));
+    assert!(rejected(block([Node::Address("table")]), scalar));
+    assert!(rejected(block([Node::StackSlot(16)]), scalar));
+    assert!(rejected(block([Node::Join(1, 2)]), scalar));
+    assert!(rejected(block([Node::Unary(Unary::Clz, 0)]), scalar));
+    let narrow = Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I32, 1);
+    assert!(rejected(block([narrow]), scalar));
+    assert!(rejected(block([Node::StoreNarrow(Narrow::Half, 1, 0)]), scalar));
+    assert!(rejected(block([Node::Load(Width::F32, 1)]), values));
+    assert!(rejected(block([Node::Const(Width::F64, 0)]), values));
+    assert!(rejected(block([Node::Load(Width::Bool, 1)]), memory));
+    let high = Node::Apply(Binary::MulHighU, 1, 2);
+    assert!(rejected(block([high]), "a compute shader has no high product"));
+    let b = open();
+    b.exit = Exit::Trap(1, 2);
+    assert!(rejected(new Graph([b], Width::Void), "a compute shader cannot trap"));
+}
+
+test("reject control flow without a structured form") {
+    // A diamond, a loop with a break and a continue, and a loop without an exit.
+    assert!(generate_graph(shader(), routes([(2, 3), (4, 4), (4, 4), (0, 0)])).is_ok());
+    assert!(generate_graph(shader(), routes([(2, 5), (3, 5), (1, 4), (1, 1), (0, 0)])).is_ok());
+    assert!(generate_graph(shader(), routes([(1, 1)])).is_ok());
+    // Both arms of a branch may also leave the loop around it.
+    let breaks = routes([(2, 3), (4, 5), (4, 5), (1, 1), (0, 0)]);
+    assert!(generate_graph(shader(), breaks).is_ok());
+    // Both arms reach blocks 4 and 5 on their own.
+    let crossed = routes([(2, 3), (4, 5), (4, 5), (0, 0), (0, 0)]);
+    assert!(rejected(crossed, "control flow is not structured"));
+    // One side of a short-circuit test skips the block where the other meets.
+    let skipped = routes([(3, 2), (3, 4), (5, 5), (5, 5), (0, 0)]);
+    assert!(rejected(skipped, "control flow is not structured"));
+    // Block 3 leaves two nested branches at once.
+    let jumped = routes([(2, 6), (3, 4), (5, 6), (5, 5), (6, 6), (0, 0)]);
+    assert!(rejected(jumped, "control flow is not structured"));
+    let entries = routes([(2, 3), (3, 3), (2, 4), (0, 0)]);
+    assert!(rejected(entries, "a loop in a compute shader has one entry"));
+    let exits = routes([(2, 3), (1, 4), (0, 0), (0, 0)]);
+    assert!(rejected(exits, "a loop in a compute shader leaves to one block"));
+}
+
+test("nested control flow is limited, a long sequence is not") {
+    assert!(generate_graph(shader(), nested(1023)).is_ok());
+    assert!(rejected(nested(1024), "a compute shader nests control flow too deeply"));
+    let chain: Vec<(int, int)> = Vec::new();
+    for i in 0..5000 {
+        chain.push((i + 2, i + 2));
+    }
+    chain.push((0, 0));
+    assert!(generate_graph(shader(), routes(chain)).is_ok());
+}
+
+test("the interface must fit the graph") {
+    let g = block([Node::Store(1, 0)]);
+    let inputs = shader().inputs;
+    let fails = fn (ComputeShader s, Graph g) => matches!(
+        Err(Error::Unsupported(_)),
+        generate_graph(s, g),
+    );
+    assert!(fails(new ComputeShader((0, 1, 1), inputs), g));
+    assert!(fails(new ComputeShader((1, 1, 0x100000000), inputs), g));
+    assert!(fails(new ComputeShader((1, 1, 1), [Input::GlobalId(0)]), g));
+    let third: Vec<Input> = [Input::GlobalId(3), Input::Push, Input::Push];
+    assert!(fails(new ComputeShader((1, 1, 1), third), g));
+    let wide: Vec<Input> = [Input::Push, Input::GlobalId(1), Input::Push];
+    assert!(fails(new ComputeShader((1, 1, 1), wide), g));
+    let b = open();
+    b.exit = Exit::Return(1);
+    assert!(rejected(new Graph([b], Width::I64), "a compute shader returns Void"));
+    let flag = Block::new([Width::Bool]);
+    finish(flag);
+    let pushed = new ComputeShader((1, 1, 1), [Input::Push]);
+    assert!(fails(pushed, new Graph([flag], Width::Void)));
+}
