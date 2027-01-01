@@ -2670,7 +2670,8 @@ Managed reference returns use [separate contracts](#use-one-word-options-and-res
 Coil sometimes specializes a function that returns a tuple. For example,
 the [fixture](../adapters/fixtures/words.coil) has a `triple` function
 that allocates a tuple and a `triple$words` entry that returns its fields
-directly. The binary adapter accepts the latter in standalone mode.
+directly. The binary adapter accepts the latter in standalone mode and
+[with a runtime context](#return-three-to-sixteen-scalars-with-a-runtime-context).
 Check `--list` on your archive. The compiler decides which entries to
 generate and may keep a [tuple on the heap](#use-heap-backed-tuples).
 Use `--closure` on a caller
@@ -4802,14 +4803,75 @@ Both `--coil-rc` and `--coil-unwind` accept two scalar results in
 borrowed functions. The caller and callee must agree on both source
 types. A Boolean and an integer have distinct contracts even though
 both occupy an entire word. There is no tuple allocation or reference
-transfer. Pairs containing references, consuming entries and wider
-results with a runtime context are still unsupported.
+transfer. Pairs containing references and consuming entries are still unsupported.
+For larger tuples, see [wide runtime results](#return-three-to-sixteen-scalars-with-a-runtime-context).
 
 With `--coil-unwind`, a failed pair call returns two zeros in the
 declared register classes. Each Armature caller checks the panic flag
 before using either field. Check the context before using the result
 from C too. See the [failure tests](../tests/products.c) for an example
 that propagates through three frames.
+
+### Return three to sixteen scalars with a runtime context
+
+On Linux use `--coil-unwind` or `--coil-rc` to compile a borrowed function
+that returns three to sixteen integer, Boolean or double fields directly.
+Select the flattened `$words` entry that Coil emits. Use `--closure` on a
+caller to include its dependencies. Compile the wide callee and its
+callers in the same group. The [standalone ABI](#return-three-to-sixteen-scalar-words)
+also supports separate providers.
+
+For example, [runtime_words.coil](../adapters/fixtures/runtime_words.coil)
+reads a shared object and returns its key, value and a positivity flag.
+The scalar caller `read_if` selects the key or 37. A second caller
+`total` passes through two functions returning groups of doubles.
+
+```bash
+coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
+    adapters/fixtures/runtime_words.coil -o target/runtime_words.ccoil
+scripts/archive-object.sh target/runtime_words.ccoil --closure read_if,total \
+    x86_64 target/runtime_words.o --coil-unwind product_bail \
+    --optimize --debug-lines --unwind-tables
+```
+
+Use ordinary C struct returns. Pass the native Coil context first,
+then the live borrowed object handle. Keep the object alive throughout
+the call. The public symbol names below use the GCC and Clang extension
+for `$` in identifiers.
+
+```c
+#include <stdint.h>
+typedef struct { int64_t key; double value; int64_t positive; } Reading;
+typedef struct { double a, b, c; } Scores;
+Reading reading$words(void *context, uint64_t sample);
+Scores scores$words(void *context, uint64_t sample);
+int64_t read_if(void *context, uint64_t sample);
+double total(void *context, uint64_t sample);
+```
+
+The target ABI determines where the struct is returned. For example,
+AArch64 returns three or four doubles in floating-point registers.
+The C compiler supplies any hidden result pointer. Each generated caller
+reuses one stack buffer sized for its widest call and reads the successful
+result before another call can overwrite it. Each Boolean field occupies
+a full 64-bit word with value zero or one. The adapter checks field count,
+order and source types at each call.
+
+With `--coil-unwind`, provide the [panic hook](#propagate-a-panic-to-coil).
+Check the context before reading **any** result field. On failure, the
+indirect buffer can contain old data. Generated callers skip those reads
+and propagate the panic. Homogeneous floating-point returns clear their
+result registers on the failure path. Reference fields and consuming
+entries are outside this contract. Run `scripts/check-runtime-words.sh --cross`
+to exercise both success and panic paths on x86-64, AArch64 and RV64 Linux.
+
+For library use, `coil::section::retained_group_for` and
+`coil::section::import_option_group_for` accept the arguments of
+`retained_group` and `import_option_group`, respectively, followed by a
+`coil::words::DoubleResults` value. Pass `DoubleResults::Homogeneous`
+when `TargetSpec.homogeneous_double_results()` is true, otherwise
+`DoubleResults::Indirect`. The target-independent entry points reject
+ambiguous three- and four-double layouts.
 
 ### Write scalar fields
 

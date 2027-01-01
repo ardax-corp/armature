@@ -1,0 +1,44 @@
+use io::sync::println;
+
+shared class Measure {
+    pub key: int,
+    pub value: float,
+}
+
+#[inline(never)]
+fn reading(Measure sample) -> (int, float, bool) {
+    return (sample.key, sample.value, sample.key > 0);
+}
+
+#[inline(never)]
+fn read_if(Measure sample) -> int {
+    let (key, value, positive) = reading(sample);
+    if positive {
+        return key;
+    }
+    return 37;
+}
+
+#[inline(never)]
+fn scores(Measure sample) -> (float, float, float) {
+    let x = sample.value;
+    return (x, x + 1.0, x + 2.0);
+}
+
+#[inline(never)]
+fn expanded(Measure sample) -> (float, float, float, float) {
+    let (x, y, z) = scores(sample);
+    return (x, y, z, x + y + z);
+}
+
+#[inline(never)]
+fn total(Measure sample) -> float {
+    let (x, y, z, sum) = expanded(sample);
+    return sum + 1.0;
+}
+
+fn main() {
+    let m = new Measure(7, 2.5);
+    println(read_if(m).show())?;
+    println(total(m).show())?;
+}

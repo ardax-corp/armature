@@ -8,6 +8,7 @@ use armature::graph::Exit;
 use armature::ir::Width;
 use armature::ir::Node;
 use armature::ir::two_fields;
+use armature::ir::buffer_result;
 use armature::ssa::number_graph;
 use armature::ssa::localize;
 
@@ -61,7 +62,7 @@ fn route_unwind(Graph graph, string symbol, string queue) -> Result<Graph, strin
     for i in 0..homes {
         fail.params.push(Width::I64);
     }
-    let indirect = graph.result == Width::IndirectResult;
+    let indirect = buffer_result(graph.result);
     let context = if indirect {
         1
     } else {
@@ -80,6 +81,19 @@ fn route_unwind(Graph graph, string symbol, string queue) -> Result<Graph, strin
     // as the success path, including mixed integer and FP register banks.
     let w = graph.result;
     if indirect {
+        // Homogeneous FP results are reloaded from the logical buffer into
+        // return registers. Initialize every lane even on the panic path.
+        if w == Width::F64TripleResult || w == Width::F64QuadResult {
+            let zero = base + fail.push(Node::Const(Width::F64, 0));
+            let count = if w == Width::F64TripleResult {
+                3
+            } else {
+                4
+            };
+            for i in 0..count {
+                let _ = fail.push(Node::StoreAt(0, i * 8, zero));
+            }
+        }
         // Preserve the ABI's result address without publishing any owners.
         fail.exit = Exit::Return(0);
     } else {

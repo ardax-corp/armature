@@ -1457,7 +1457,29 @@ impl Reader {
         }
     }
 
-    fn word_call(Source block, string key, int target, Vec<int> ids, Vec<int> args) {
+    fn word_ids(int dst, int high, int more) -> Result<Vec<int>, string> {
+        if high < 0 || more > 14 {
+            raise "invalid MIR call word count";
+        }
+        let ids: Vec<int> = Vec::with_capacity(more + 2);
+        ids.push(dst);
+        ids.push(high);
+        for i in 0..more {
+            ids.push(self.word()?);
+        }
+        return Ok(ids);
+    }
+
+    fn word_call(
+        Source block,
+        string key,
+        int target,
+        Vec<int> ids,
+        Vec<int> args,
+        int context,
+        string handler,
+        Trace trace,
+    ) {
         let fields: Vec<Width> = Vec::with_capacity(ids.len());
         for id in ids {
             fields.push(self.width(id)?);
@@ -1466,6 +1488,10 @@ impl Reader {
         self.reserve_words(ids.len());
         let call = Node::Direct(key, prepend(self.word_slot, args), result);
         let _ = self.temporary(block, call);
+        // On failure the caller-owned slot may still contain a prior result.
+        if context >= 0 {
+            self.check_bail(block, handler, context, trace, ids[0]);
+        }
         for i in 0..ids.len() {
             let field = Node::LoadAt(pair_field(fields[i]), self.word_slot, i * 8);
             if fields[i] == Width::Bool {
@@ -2118,18 +2144,12 @@ impl Reader {
             }
             let more = self.word()?;
             if more > 0 {
-                if high < 0 || more > 14 {
-                    raise "invalid MIR call word count";
-                }
-                let ids: Vec<int> = [dst, high];
-                for i in 0..more {
-                    ids.push(self.word()?);
-                }
+                let ids = self.word_ids(dst, high, more)?;
                 let target = self.word()?;
                 let count = self.word()?;
                 let args = self.arguments(count, target)?;
                 let key = trace.call_key(handler + "#" + target.show(), dst);
-                self.word_call(block, key, target, ids, args)?;
+                self.word_call(block, key, target, ids, args, -1, handler, trace)?;
                 return;
             }
             let target = self.word()?;
@@ -3751,13 +3771,23 @@ impl Reader {
         } else if extra != 0 {
             raise "invalid managed MIR call result layout";
         }
-        if self.word()? != 0 {
-            raise "more than two managed MIR call results unsupported";
+        let more = self.word()?;
+        let words: Option<Vec<int>> = None;
+        if more > 0 {
+            if !allow_niches || result_kind >= 0 {
+                raise "expected scalar or paired MIR helper result";
+            }
+            words = Some(self.word_ids(dst, high, more)?);
         }
         let target = self.word()?;
         let count = self.word()?;
         if count > (self.data.len() - self.at) / 4 {
             raise "truncated managed MIR arguments";
+        }
+        // Keep wider results distinct from pairs in the runtime contract,
+        // including for imports. result_width checks every field separately.
+        if more > 0 {
+            high_kind |= 128;
         }
         let shape: Vec<byte> = [self.data[self.types + dst], high_kind as byte];
         let args: Vec<int> = [context];
@@ -3784,6 +3814,11 @@ impl Reader {
         }
         self.contract(target, shape)?;
         let key = trace.call_key(handler + "#" + target.show(), dst);
+        if let Some(ids) = words {
+            self.word_call(block, key, target, ids, args, context, handler, trace)?;
+            // Only actual pairs participate in option forwarding.
+            return Ok((dst, -1, key));
+        }
         let call = Node::Direct(key, args, result);
         if high >= 0 {
             let pair = self.temporary(block, call);
@@ -6358,6 +6393,9 @@ impl Reader {
             // Owning twins consume their arguments. A borrowed call must
             // never resolve to one, even with identical native carriers.
             let shape: Vec<byte> = [kind as byte, high as byte];
+            if more > 0 && kind < 3 {
+                shape[1] = (high | 128) as byte;
+            }
             if self.regions.active && kind == 3 {
                 // A region handle cannot escape through a heap call.
                 shape[1] = 253 as byte;
@@ -6421,8 +6459,8 @@ impl Reader {
             entry.params = prepend(Width::I64, entry.params);
             entry.inputs = prepend(destination, entry.inputs);
         } else if high != 255 {
-            if (managed && (!scalar_return || owned || more > 0)) || self.factory.is_some() {
-                raise "expected a borrowed MIR function with two scalar results";
+            if (managed && (!scalar_return || owned)) || self.factory.is_some() {
+                raise "expected a borrowed MIR function with scalar results";
             }
             let second = scalar(high)?;
             if more == 0 {
@@ -8325,6 +8363,7 @@ impl Reader {
                         retained = lo;
                         constructed = true;
                     } else if compare_call &&
+                              hi >= 0 &&
                               self.at + 15 < self.data.len() &&
                               self.data[self.at] as int == 4 &&
                               self.data[self.at + 15] as int == 53 {
@@ -8935,6 +8974,7 @@ impl Reader {
                 self.expect(1)?;
                 if more > 0 {
                     self.word_return(block, destination, fields)?;
+                    returned = true;
                 } else if high != 255 {
                     let x = self.value(first)?;
                     self.expect(1)?;
@@ -10794,6 +10834,34 @@ fn import_option_group(
     Vec<BorrowedEntry> borrowed,
     Option<OptionBodies> evidence,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return import_option_group_for(
+        section,
+        names,
+        symbol,
+        queue,
+        slots,
+        plan,
+        calls,
+        regions,
+        borrowed,
+        evidence,
+        DoubleResults::Unspecified,
+    );
+}
+
+fn import_option_group_for(
+    Vec<byte> section,
+    Vec<string> names,
+    string symbol,
+    string queue,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    Option<CallOrigins> calls,
+    Vec<RegionBinding> regions,
+    Vec<BorrowedEntry> borrowed,
+    Option<OptionBodies> evidence,
+    DoubleResults doubles,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     if plan.sources.len() != 0 {
         raise "invalid MIR pair plan";
     }
@@ -10924,6 +10992,7 @@ fn import_option_group(
         bindings,
         shapes,
         tags,
+        doubles,
     )?;
     if let Some(origins) = calls {
         if origins.entries.contains(symbol) || origins.entries.contains(queue) {
@@ -10958,6 +11027,28 @@ fn retained_group(
     Vec<(int, Width)> slots,
     PairEntries plan,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
+    return retained_group_for(
+        section,
+        names,
+        retention,
+        handler,
+        trace,
+        slots,
+        plan,
+        DoubleResults::Unspecified,
+    );
+}
+
+fn retained_group_for(
+    Vec<byte> section,
+    Vec<string> names,
+    Retention retention,
+    string handler,
+    Trace trace,
+    Vec<(int, Width)> slots,
+    PairEntries plan,
+    DoubleResults doubles,
+) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     return retained_bindings(
         section,
         names,
@@ -10969,6 +11060,7 @@ fn retained_group(
         Vec::new(),
         Vec::new(),
         TagChecks::Local,
+        doubles,
     );
 }
 
@@ -10983,6 +11075,7 @@ fn retained_bindings(
     Vec<Binding> bindings,
     Vec<Vec<byte>> shapes,
     TagChecks tags,
+    DoubleResults doubles,
 ) -> Result<(Vec<Graph>, Vec<TrapSite>), string> {
     let options = Imports::new();
     options.handler = handler;
@@ -11003,7 +11096,7 @@ fn retained_bindings(
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        DoubleResults::Unspecified,
+        doubles,
         plan,
         shapes,
         tags,

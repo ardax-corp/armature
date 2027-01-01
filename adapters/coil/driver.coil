@@ -13,7 +13,7 @@ use coil::section::StaticBinding;
 use coil::section::PairBinding;
 use armature::atomics::atomic_object;
 use collections::set::HashSet;
-use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, import_option_group, OptionBodies, RegionBinding, BorrowedEntry, BorrowedParam};
+use coil::section::{Binding, HostBinding, MemoryAccess, CallbackBinding, Imports, FunctionBinding, CaptureBinding, Factory, FactoryWrapper, FactoryImport, FactoryBindings, import_word_group, Retention, retained_group, retained_group_for, import_option_group_for, OptionBodies, RegionBinding, BorrowedEntry, BorrowedParam};
 use armature::ir::{Width, Prototype};
 use conv::parse_int;
 use io::sync::eprintln;
@@ -431,6 +431,11 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
     if source_map != "" {
         trace.calls = Some(new CallOrigins(HashMap::new(), HashMap::new()));
     }
+    let doubles = if spec.homogeneous_double_results() {
+        DoubleResults::Homogeneous
+    } else {
+        DoubleResults::Indirect
+    };
     let plan = PairEntries::new(mixed);
     plan.imports = mixed_imports;
     plan.exports = mixed_exports;
@@ -449,7 +454,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             };
             evidence = Some(new OptionBodies(bodies, providers));
         }
-        import_option_group(
+        import_option_group_for(
             data,
             names,
             unwind,
@@ -460,9 +465,10 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             regions,
             borrowed,
             evidence,
+            doubles,
         )?
     } else if runtime {
-        retained_group(data, names, Retention::CoilRc, handler, trace, slots, plan)?
+        retained_group_for(data, names, Retention::CoilRc, handler, trace, slots, plan, doubles)?
     } else if retain != "" {
         retained_group(data, names, Retention::Hook(retain), handler, trace, slots, plan)?
     } else {
@@ -477,11 +483,7 @@ fn run(Option<fn(Batch) -> Result<int, Error>> cached) -> Result<unit, string> {
             externs,
             pairs,
             words,
-            if spec.homogeneous_double_results() {
-                DoubleResults::Homogeneous
-            } else {
-                DoubleResults::Indirect
-            },
+            doubles,
         )?
     };
     for extra in plan.extra {

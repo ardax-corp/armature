@@ -747,7 +747,7 @@ def managed_calls():
                ",".join(order), "--coil-rc")
         for extra, high, more, message in [
             (1, 0, 0, "unsupported MIR type 3"),
-            (1, 3, 1, "more than two managed MIR call results"),
+            (1, 3, 15, "invalid MIR call word count"),
             (2, 3, 0, "invalid managed MIR call result layout"),
         ]:
             bad = struct.pack("<BIB5I", 8, 2, extra, high, more, label, 1, 0)
