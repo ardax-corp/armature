@@ -1,31 +1,20 @@
-// Versioned synchronous C entry points. No pointers survive an export.
-use coil::handoff::{compile_typed, compile_typed_cached, compile_typed_text, compile_typed_leaves, compile_typed_group, TypedCache};
-use armature::cache_memory::Memory;
+// The Coil adapter's library: native MIR sections, plus the typed entry points
+// of interface/library.coil so that one process can use both.
+use typed::handoff::compile_typed;
+use typed::handoff::compile_typed_cached;
+use typed::host::Compilation;
+use typed::host::HostCache;
 use armature::targets::TargetSpec;
-use coil::objects::debug_from_text;
-use coil::objects::finish_object;
-use coil::objects::resolve_symbols;
-use coil::sites::CallOrigins;
+use typed::objects::debug_from_text;
+use typed::objects::finish_object;
+use typed::objects::resolve_symbols;
+use typed::sites::CallOrigins;
 use collections::map::HashMap;
-use coil::optimize::prepare;
-use coil::section::Imports;
-use coil::section::FactoryBindings;
-use coil::section::import_word_group;
-use coil::sites::Trace;
+use typed::optimize::prepare;
+use coil::section::{Imports, FactoryBindings, import_word_group};
+use typed::sites::Trace;
 use coil::words::DoubleResults;
 use text::Searchable;
-
-enum StackBounds {
-    Leaves(Vec<int>),
-    Group(Vec<int>),
-}
-
-class Compilation {
-    pub object: Vec<byte>,
-    pub diagnostic: string,
-    pub entries: Option<Vec<int>>,
-    pub stacks: Option<StackBounds>,
-}
 
 const OPTIMIZE = 1;
 
@@ -104,13 +93,6 @@ fn compile_section(
     return finish_object(module);
 }
 
-fn compilation(Result<Vec<byte>, string> result) -> Compilation {
-    return match result {
-        Ok(bytes) => new Compilation(bytes, "", None, None),
-        Err(message) => new Compilation(Vec::new(), message, None, None),
-    };
-}
-
 extern fn armature_compile_v1(
     string target,
     string symbols,
@@ -119,7 +101,7 @@ extern fn armature_compile_v1(
     string handler,
     int flags,
 ) -> Compilation {
-    return compilation(compile_section(target, symbols, input, size, handler, flags, None));
+    return Compilation::from(compile_section(target, symbols, input, size, handler, flags, None));
 }
 
 // Same result ownership as armature_compile_v1. An empty map is an error.
@@ -132,11 +114,13 @@ extern fn armature_compile_debug_v1(
     int flags,
     string locations,
 ) -> Compilation {
-    return compilation(
+    return Compilation::from(
         compile_section(target, symbols, input, size, handler, flags, Some(locations)),
     );
 }
 
+// An extern fn must be declared in the entry file. Keep these wrappers in
+// step with interface/library.coil.
 extern fn armature_error_v1(Compilation result) -> string {
     return result.diagnostic;
 }
@@ -145,18 +129,8 @@ extern fn armature_size_v1(Compilation result) -> int {
     return result.object.len();
 }
 
-// Refuse a short buffer before touching the destination. The host can
-// retry a copy or keep several independent results alive at once.
 extern fn armature_copy_v1(Compilation result, ptr output, int capacity) -> int {
-    let n = result.object.len();
-    let p = output as ptr<byte>;
-    if n == 0 || p.is_null() || capacity < n {
-        return 0;
-    }
-    for i in 0..n {
-        p.at(i).write(result.object[i]);
-    }
-    return n;
+    return result.copy(output, capacity);
 }
 
 extern fn armature_compile_typed_v1(
@@ -166,7 +140,7 @@ extern fn armature_compile_typed_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return compilation(compile_typed(target, symbols, input, count, flags, None));
+    return Compilation::from(compile_typed(target, symbols, input, count, flags, None));
 }
 
 extern fn armature_compile_typed_text_v1(
@@ -176,13 +150,7 @@ extern fn armature_compile_typed_text_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return match compile_typed_text(target, symbols, input, count, flags) {
-        Ok(text) => {
-            let (bytes, entries) = text;
-            new Compilation(bytes, "", Some(entries), None)
-        },
-        Err(message) => new Compilation(Vec::new(), message, None, None),
-    };
+    return Compilation::text(target, symbols, input, count, flags);
 }
 
 extern fn armature_compile_typed_leaves_v1(
@@ -192,13 +160,7 @@ extern fn armature_compile_typed_leaves_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return match compile_typed_leaves(target, symbols, input, count, flags) {
-        Ok(leaves) => {
-            let (bytes, entries, stacks) = leaves;
-            new Compilation(bytes, "", Some(entries), Some(StackBounds::Leaves(stacks)))
-        },
-        Err(message) => new Compilation(Vec::new(), message, None, None),
-    };
+    return Compilation::leaves(target, symbols, input, count, flags);
 }
 
 extern fn armature_compile_typed_group_v1(
@@ -208,44 +170,19 @@ extern fn armature_compile_typed_group_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return match compile_typed_group(target, symbols, input, count, flags) {
-        Ok(group) => {
-            let (bytes, entries, stacks) = group;
-            new Compilation(bytes, "", Some(entries), Some(StackBounds::Group(stacks)))
-        },
-        Err(message) => new Compilation(Vec::new(), message, None, None),
-    };
+    return Compilation::group(target, symbols, input, count, flags);
 }
 
 extern fn armature_leaf_stack_v1(Compilation result, int index) -> int {
-    if let Some(bounds) = result.stacks {
-        if let StackBounds::Leaves(stacks) = bounds {
-            if index >= 0 && index < stacks.len() {
-                return stacks[index];
-            }
-        }
-    }
-    return -1;
+    return result.leaf_stack(index);
 }
 
 extern fn armature_group_stack_v1(Compilation result, int index) -> int {
-    if let Some(bounds) = result.stacks {
-        if let StackBounds::Group(stacks) = bounds {
-            if index >= 0 && index < stacks.len() {
-                return stacks[index];
-            }
-        }
-    }
-    return -1;
+    return result.group_stack(index);
 }
 
 extern fn armature_entry_offset_v1(Compilation result, int index) -> int {
-    if let Some(entries) = result.entries {
-        if index >= 0 && index < entries.len() {
-            return entries[index];
-        }
-    }
-    return -1;
+    return result.entry_offset(index);
 }
 
 extern fn armature_compile_typed_debug_v1(
@@ -256,27 +193,19 @@ extern fn armature_compile_typed_debug_v1(
     int flags,
     string locations,
 ) -> Compilation {
-    return compilation(compile_typed(target, symbols, input, count, flags, Some(locations)));
-}
-
-// Host-owned, runtime-local reuse. No filesystem permissions are needed.
-shared class HostCache {
-    pub memory: Memory,
-    pub cache: TypedCache,
+    return Compilation::from(compile_typed(target, symbols, input, count, flags, Some(locations)));
 }
 
 extern fn armature_cache_new_v1(int bytes) -> HostCache {
-    let memory = Memory::new(bytes);
-    return new HostCache(memory, TypedCache::new(memory.store()));
+    return HostCache::new(bytes);
 }
 
 extern fn armature_cache_clear_v1(HostCache host) {
-    host.memory.clear();
-    host.cache = TypedCache::new(host.memory.store());
+    host.clear();
 }
 
 extern fn armature_cache_size_v1(HostCache host) -> int {
-    return host.memory.size();
+    return host.size();
 }
 
 extern fn armature_cache_hits_v1(HostCache host) -> int {
@@ -299,7 +228,7 @@ extern fn armature_compile_typed_cached_v1(
     int count,
     int flags,
 ) -> Compilation {
-    return compilation(
+    return Compilation::from(
         compile_typed_cached(host.cache, target, symbols, input, count, flags, None),
     );
 }
@@ -313,7 +242,7 @@ extern fn armature_compile_typed_debug_cached_v1(
     int flags,
     string locations,
 ) -> Compilation {
-    return compilation(
+    return Compilation::from(
         compile_typed_cached(host.cache, target, symbols, input, count, flags, Some(locations)),
     );
 }

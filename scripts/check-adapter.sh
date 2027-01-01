@@ -14,7 +14,7 @@ for engine in native wasm; do
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$flags" >> "target/coil-$engine.txt"
     coil --engine "$engine" --fold-calls off --root "$stdlib" "$picks" >> "target/coil-$engine.txt"
 done
-coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
+coil package --release --fold-calls off --allow-read --root src --root interface --root adapters --root "$stdlib" \
     adapters/import.coil -o target/test-import
 coil package --release --fold-calls off --root "$stdlib" "$fixture" -o target/coil-reference
 functions=(choose series unpack split_words divide modulo left_shift product power sum difference negate right_shift)

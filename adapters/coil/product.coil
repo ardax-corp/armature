@@ -8,7 +8,7 @@ use armature::ir::Extension;
 use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::guards::failure;
+use typed::guards::failure;
 use armature::ssa::rewrite;
 
 // Thread caller-owned words through an inlined guard to its (reason,

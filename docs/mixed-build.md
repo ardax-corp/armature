@@ -5,7 +5,7 @@ shared library build. On the pinned Coil revision, run
 
 ```sh
 scripts/build-mixed.sh --optimized
-LD_LIBRARY_PATH="$PWD/target" RUST_MIN_STACK=16777216 \
+LD_LIBRARY_PATH="$PWD/target/adapter" RUST_MIN_STACK=16777216 \
   COIL_ARMATURE_LEAVES='*' COIL_ARMATURE_AUDIT=1 \
   target/mixed-build/ci-debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
@@ -26,5 +26,5 @@ optimization with the usual Coil package flags.
 
 Plain `scripts/build-mixed.sh` still produces
 `target/mixed-build/debug/coil` for the standard mixed fixture scripts.
-Both compiler builds load the same `target/libarmature.so`. Rebuild it
-with `scripts/build-library.sh` after changing the backend.
+Both compiler builds load the same `target/adapter/libarmature.so`. Rebuild it
+with `scripts/build-adapter-library.sh` after changing the backend.

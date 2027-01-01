@@ -15,7 +15,7 @@ use armature::passes::remap_node;
 use armature::inlining::inline_calls;
 use collections::set::HashSet;
 use collections::map::HashMap;
-use coil::sites::CallOrigins;
+use typed::sites::CallOrigins;
 use text::Searchable;
 
 shared class PairEntries {

@@ -1,12 +1,12 @@
 use armature::checked::Arithmetic;
 use armature::checked::overflow_bit;
 use armature::ir::Extension;
-use coil::sites::Trace;
-use coil::guard_proofs::safe_arithmetic;
+use typed::sites::Trace;
+use typed::guard_proofs::safe_arithmetic;
 use armature::local_range::signed_bounds;
-use coil::power_loop::power_with_cleanup;
-use coil::power_plan::power_plan;
-use coil::power_plan::small_power;
+use typed::power_loop::power_with_cleanup;
+use typed::power_plan::power_plan;
+use typed::power_plan::small_power;
 use collections::set::HashSet;
 
 // A private synthetic output marks an ownership snapshot. During SSA
@@ -231,8 +231,8 @@ fn combine(int prior, int reason) -> int {
     return 0;
 }
 
-// CNMIR numeric host operations can wrap even alongside checked
-// arithmetic. Site IDs stay stable through phi localization and splits.
+// Some input operations wrap even alongside checked arithmetic. Site
+// IDs stay stable through phi localization and splits.
 fn site_reason(
     Block b,
     Width w,

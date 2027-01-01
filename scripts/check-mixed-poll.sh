@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/mixed-poll.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
 unset COIL_ARMATURE_BLOCKS
 export COIL_ARMATURE_TAILS=1

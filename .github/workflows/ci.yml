@@ -107,11 +107,6 @@ jobs:
           scripts/check-jit-inspect.sh
       - run: scripts/check-jit-cleanup.sh --cross
       - run: scripts/check-jit-unwind.sh
-      - run: scripts/check-typed-jit.sh --cross
-      - run: scripts/check-jit-runtime.sh
-      - run: scripts/check-coil-panic.sh --cross
-      - run: scripts/check-jit-guard.sh
-      - run: scripts/check-jit-panic.sh
       - run: scripts/check-jit-image.sh --cross
       - run: scripts/check-unwind.sh --cross
       - run: scripts/check-cleanup-unwind.sh --cross
@@ -156,6 +151,51 @@ jobs:
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
       - run: scripts/bench-fib.sh 2
       - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
+  # The typed C interface on its own. Nothing here may need adapters/, except
+  # the last step, which uses its C++ header for hosts that call into Coil.
+  typed:
+    runs-on: ubuntu-latest
+    env:
+      ARMATURE_TYPED_FIXTURES: target/typed-fixtures
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install emulators and cross compilers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-user lld gdb \
+            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
+          python3 -m pip install unicorn==2.1.4
+      - run: scripts/check-interface.sh
+      - run: scripts/build-library.sh
+      - run: scripts/check-typed.sh --cross
+      - run: scripts/check-closed-text.sh
+      - run: scripts/check-typed-jit.sh --cross
+      - run: scripts/check-jit-guard.sh
+      - run: scripts/check-jit-runtime.sh
+      - run: scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
+      - run: scripts/bench-cleanup.py --iterations 100 --repeat 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: typed-fixtures
+          path: target/typed-fixtures/*.o
+          if-no-files-found: error
+          retention-days: 1
+      - name: Check hosts whose callbacks are compiled Coil
+        run: |
+          scripts/check-coil-panic.sh --cross
+          scripts/check-jit-panic.sh
+          scripts/check-aot-panic.sh
+          scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
   archive:
     runs-on: ubuntu-latest
     steps:
@@ -207,23 +247,18 @@ jobs:
           COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
           ARMATURE_TYPED_FIXTURES: target/typed-fixtures
         run: |
-          scripts/build-library.sh
-          scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
-          scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
-          scripts/bench-cleanup.py --iterations 100 --repeat 1
-          scripts/check-aot-panic.sh
+          scripts/build-adapter-library.sh
           scripts/build-inprocess.sh
           scripts/check-library.sh
           ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross
           scripts/check-self-projections.sh --cross
-          scripts/check-closed-text.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: typed-fixtures
+          name: direct-fixtures
           path: armature/target/typed-fixtures/*.o
           if-no-files-found: error
   windows:
-    needs: [test, archive]
+    needs: [test, typed, archive]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -234,6 +269,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: typed-fixtures
+          path: target/typed-fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: direct-fixtures
           path: target/typed-fixtures
       - uses: actions/download-artifact@v4
         with:
@@ -270,7 +309,7 @@ jobs:
       - run: ./target/atomic-threads.exe
       - run: ./target/direct-threads.exe
   macos:
-    needs: [test, archive]
+    needs: [test, typed, archive]
     strategy:
       matrix:
         runner: [macos-15, macos-15-intel]
@@ -284,6 +323,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: typed-fixtures
+          path: target/typed-fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: direct-fixtures
           path: target/typed-fixtures
       - uses: actions/download-artifact@v4
         with:

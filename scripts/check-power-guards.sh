@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 work=$(mktemp -d target/power-guards.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 lib=${ARMATURE_LIBRARY_DIR:-target}
-flags=(-std=c++17 -O2 -Wall -Wextra -Werror -Iadapters)
+flags=(-std=c++17 -O2 -Wall -Wextra -Werror -Iinterface)
 c++ "${flags[@]}" -DPOWER_GUARDS_EMIT -I"$lib" tests/power_guards.cpp \
     -L"$lib" -larmature -Wl,-rpath,"$(realpath "$lib")" -o "$work/emit"
 

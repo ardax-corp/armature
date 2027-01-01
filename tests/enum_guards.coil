@@ -2,7 +2,7 @@ use armature::ir::{Binary, Node, Width};
 use coil::mir::Source;
 use coil::children::child_guards;
 use coil::children::empty_enum_guards;
-use coil::guards::OWNER_SNAPSHOT;
+use typed::guards::OWNER_SNAPSHOT;
 use tests::assert;
 
 test("constructor failures carry only previously completed children") {

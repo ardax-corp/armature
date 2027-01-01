@@ -305,7 +305,7 @@ test("numeric host signatures and private product IDs") {
     }
 }
 
-use coil::guards::{explicit_checks, GuardKind, GuardSite};
+use typed::guards::{explicit_checks, GuardKind, GuardSite};
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::ir::Binary;

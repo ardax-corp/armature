@@ -4,10 +4,9 @@ use armature::ir::Error;
 use armature::dwarf::Line;
 use armature::graph::Graph;
 use armature::ir::Node;
-use coil::sites::CallOrigins;
+use typed::sites::CallOrigins;
 use text::Searchable;
 use collections::map::HashMap;
-use io::file::read_text;
 use conv::parse_int;
 use armature::targets::{Emitter, LineWriter};
 
@@ -99,32 +98,7 @@ fn resolve_body(Body body, CallOrigins origins) -> Result<(Body, Vec<(string, in
     return Ok((body, order));
 }
 
-// A function entry has value -1. Other rows describe original MIR results.
-fn debug_object(
-    LineWriter module,
-    Vec<Vec<(string, int)>> orders,
-    string path,
-) -> Result<Vec<byte>, string> {
-    return debug_with_origins(module, orders, path, Vec::new());
-}
-
-// Generated implementations follow the original definitions. Reuse
-// their input locations, but emit rows with distinct object function IDs.
-fn debug_with_origins(
-    LineWriter module,
-    Vec<Vec<(string, int)>> orders,
-    string path,
-    Vec<int> sources,
-) -> Result<Vec<byte>, string> {
-    let source = match read_text(path) {
-        Ok(value) => value,
-        Err(_) => {
-            raise "cannot read archive source map";
-        },
-    };
-    return debug_from_text(module, orders, source, sources);
-}
-
+// A function entry has value -1. Other rows describe input value numbers.
 // Accept a borrowed source map from a compiler host without file I/O.
 fn debug_from_text(
     LineWriter module,
@@ -170,7 +144,7 @@ fn resolve_rows(
         }
         let fields = record.split("\t");
         if fields.len() != 5 {
-            raise "invalid archive source map";
+            raise "invalid source map";
         }
         let id = parse_int(fields[0])?;
         let value = parse_int(fields[1])?;

@@ -21,7 +21,7 @@ in the compiler's internal APIs may require rebasing the patch.
 ```sh
 export COIL_LANG=../coil-lang COIL_STDLIB=../coil-stdlib/src
 export COIL_LANG_REF=bffb8ce98d235a91210067cbe02b9cdc3b42670c
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 scripts/build-mixed.sh
 scripts/check-mixed.sh
 ```
@@ -36,7 +36,7 @@ installed and returns the expected sum. Try the package manually
 with these commands.
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES='*' \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_LEAVES='*' \
   target/mixed-build/debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed.coil -o target/mixed-demo
@@ -291,7 +291,7 @@ both calls in order. Armature compiles the final checked division.
 After [building the mixed compiler](#run-the-example), try the fixture.
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_LEAVES=chain_calls \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_LEAVES=chain_calls \
   target/mixed-build/debug/coil package --no-build-cache \
     --fold-calls off --auto-par off --root "$COIL_STDLIB" \
     adapters/fixtures/mixed_calls.coil -o target/mixed-calls-demo
@@ -485,7 +485,7 @@ the return mode and can be combined with `COIL_ARMATURE_LEAVES`.
 For example, after building the mixed compiler, try
 
 ```sh
-LD_LIBRARY_PATH="$PWD/target" COIL_ARMATURE_BLOCKS=1 \
+LD_LIBRARY_PATH="$PWD/target/adapter" COIL_ARMATURE_BLOCKS=1 \
   target/mixed-build/debug/coil package --no-build-cache --fold-calls off \
     --auto-par off --root "$COIL_STDLIB" adapters/fixtures/mixed_branches.coil \
     -o target/branch-demo
@@ -565,7 +565,7 @@ or running the generated code.
 
 ```sh
 scripts/prepare-archive.sh
-LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+LIBRARY_PATH="$PWD/target/adapter" LD_LIBRARY_PATH="$PWD/target/adapter" \
   cargo run --manifest-path target/archive-driver/Cargo.toml \
     --target-dir target/archive-build --features leaves --example coverage \
     -- target/driver.ccoil x86_64
@@ -742,7 +742,7 @@ run the following commands. The cross check requires Clang, LLD and
 QEMU user mode. Omit `--cross` for just the native test.
 
 ```sh
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 scripts/check-leaf-abi.sh --cross
 ```
 
@@ -776,7 +776,7 @@ above. The archive preparation script reads the checkout's working tree.
 
 ```sh
 scripts/prepare-archive.sh
-LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+LIBRARY_PATH="$PWD/target/adapter" LD_LIBRARY_PATH="$PWD/target/adapter" \
   cargo run --manifest-path target/archive-driver/Cargo.toml \
     --target-dir target/archive-build --no-default-features \
     --features leaves --example leaf-batch

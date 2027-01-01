@@ -8,7 +8,7 @@ trap 'rm -rf -- "$work"' EXIT
 coil=${COIL:-coil}
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 arch=$(uname -m)
-flags=(-std=c++17 -O2 -Wall -Wextra -Werror -Iadapters)
+flags=(-std=c++17 -O2 -Wall -Wextra -Werror -Iinterface -Iadapters)
 
 # Keep the two generated Coil runtimes in separate processes.
 c++ "${flags[@]}" -DPANIC_EMIT -Itarget tests/aot_panic.cpp tests/jit_panic.cpp \

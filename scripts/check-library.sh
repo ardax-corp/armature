@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Run after build-archive.sh, build-library.sh and build-inprocess.sh.
+# Run after build-archive.sh, build-adapter-library.sh and build-inprocess.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 work=$(mktemp -d target/library-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 # Test producer-only MIR cases that the frontend may simplify away.
-LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+LIBRARY_PATH="$PWD/target/adapter${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     cargo test --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
     --features embedded --bin armature-inprocess --bin armature-select
 # Exercise the standalone adapter without pulling in the CLI.
-LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}" \
-LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+LIBRARY_PATH="$PWD/target/adapter${LIBRARY_PATH:+:$LIBRARY_PATH}" \
+LD_LIBRARY_PATH="$PWD/target/adapter${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     cargo test --manifest-path target/archive-driver/Cargo.toml --target-dir target/archive-build \
     --no-default-features --features leaves --lib
 selector=target/archive-build/debug/armature-select
@@ -20,8 +20,8 @@ host=target/archive-build/debug/armature-inprocess
 "${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
     adapters/fixtures/group.coil -o "$work/group.ccoil"
 names=$("$selector" --line-map "$work/lines" "$work/group.ccoil" --closure weighted_total "$work/group.cnmir")
-cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget tests/library.c -Ltarget -larmature \
-    -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget/adapter tests/library.c -Ltarget/adapter -larmature \
+    -Wl,-rpath,'$ORIGIN/../adapter' -o "$work/host"
 "$work/host" "$work/group.cnmir" "$names" >"$work/first.o"
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     for mode in default optimized handler; do
@@ -102,5 +102,4 @@ int main(void) {
 C
 "$work/run"
 echo "embedded object linked and ran 201 calls"
-scripts/check-typed.sh
 scripts/check-direct.sh

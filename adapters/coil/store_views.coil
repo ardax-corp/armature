@@ -7,7 +7,7 @@ use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::guards::guard;
+use typed::guards::guard;
 use coil::paired::supported;
 
 fn arguments(int count) -> Vec<int> {

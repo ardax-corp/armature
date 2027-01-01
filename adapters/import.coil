@@ -1,8 +1,8 @@
-use coil::optimize::prepare;
+use typed::optimize::prepare;
 use armature::ir::Error;
 use coil::mir::{import_with_handler, import_with_libm};
 use armature::targets::open_target;
-use coil::objects::finish_object;
+use typed::objects::finish_object;
 use text::Searchable;
 use env::args;
 use io::file::read_text;

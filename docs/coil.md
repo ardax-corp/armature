@@ -872,7 +872,7 @@ Library users can construct each binding with
 `coil::externs::CBinding::parse(name, symbol, types)?` using the same
 comma-separated list. Pass the vector to
 `coil::section::import_c_group(section, names, options, functions, captures, contracts, trace, bindings)?`.
-Use `coil::sites::Trace::new(options.locations)` for ordinary imports.
+Use `typed::sites::Trace::new(options.locations)` for ordinary imports.
 The result holds the graphs and their trap sites.
 
 Use `void` only in the first position. For instance, the
@@ -1082,7 +1082,7 @@ the [archive driver](#compile-selected-functions-from-a-coil-archive).
 From the Armature checkout on x86-64 Linux, run
 
 ```sh
-scripts/build-library.sh
+scripts/build-adapter-library.sh
 COIL_LANG=.tools/coil-lang-edge scripts/build-inprocess.sh
 coil compile --root ../coil-stdlib/src --fold-calls off --auto-par off \
     adapters/fixtures/group.coil -o target/group.ccoil
@@ -1097,7 +1097,7 @@ names. Pass the destination [target name](#cross-compile-a-coil-object)
 next, then an optional trap handler symbol, then flags. The only output
 on stdout is a complete object. Check the process exit status before
 using the redirected file. The binary looks for `libarmature.so` in
-`target/` relative to its build location.
+`target/adapter/` relative to its build location.
 
 ### Compile from source without creating an archive
 
@@ -2531,8 +2531,8 @@ instead. Pass the matching full `common::ProgramDebug` from the archive or
 
 ### Call the library from C
 
-Only `scripts/build-library.sh` is necessary for a C host. This produces
-`target/libarmature.so` and the generated `target/armature.h`. The library
+Only `scripts/build-adapter-library.sh` is necessary for a C host. This produces
+`target/adapter/libarmature.so` and the generated `target/adapter/armature.h`. The library
 build enables pointer access to copy host buffers. Compiled input receives
 no raw-memory or runtime bindings through this interface. The input
 pointer must cover the supplied positive byte count for the duration of
@@ -2565,7 +2565,8 @@ int emit(void *section, int64_t size, FILE *file) {
 }
 ```
 
-Link with `cc host.c -Itarget -Ltarget -larmature -Wl,-rpath,"$PWD/target"`.
+Link with `cc host.c -Itarget/adapter -Ltarget/adapter -larmature -Wl,-rpath,"$PWD/target/adapter"`.
+A host that only sends typed words should use the [typed library](handoff.md#build-a-host) instead.
 The last argument to `armature_compile_v1` is a bitmask. Bit 0 enables
 the optional graph optimizations. Bit 1 requests unwind tables. Other
 bits are rejected. Targets and ABI classification use the same object
@@ -2609,7 +2610,7 @@ both the archive driver and the in-process host to compare emitted objects.
 
 ## Binary MIR from a compiler driver
 
-With both `adapters` and `src` on the module search path, call
+With `adapters`, `interface` and `src` on the module search path, call
 `coil::section::import_section(section, name, handler)`. It consumes
 a `Vec<byte>` containing a single-body native MIR section, the exact
 function name and a handler symbol (`""` for direct traps). It returns
@@ -2928,7 +2929,7 @@ Select the specialized constructor from an archive that uses it. Quote the
 name to preserve the dollar sign in the shell.
 
 ```bash
-coil compile --root src --root adapters --root ../coil-stdlib/src \
+coil compile --root src --root interface --root adapters --root ../coil-stdlib/src \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o target/driver.ccoil
 scripts/archive-object.sh target/driver.ccoil 'Vec::with_capacity$ptr' \
     x86_64 target/reserve.o --coil-unwind panic --defer queue_cleanup
@@ -3197,7 +3198,7 @@ consuming variants that build a new pointer vector. To try them with a test
 runtime on x86-64 Linux, build the archive driver first, then run
 
 ```bash
-coil compile --root src --root adapters --root ../coil-stdlib/src \
+coil compile --root src --root interface --root adapters --root ../coil-stdlib/src \
     --fold-calls off --auto-par off --allow-read adapters/native.coil \
     -o target/driver.ccoil
 node='coil::words::prepend$inst$armature::ir::Node'
@@ -5165,7 +5166,7 @@ The importer checks all fields even when the target passes only a pointer.
 For the trapping API, call `coil::section::import_trapping_group` with
 the selected MIR bytes, names, handler name (or `""`), trace, static
 slots, pair plan, borrowed declarations and target double-result
-convention, in that order. Start with `coil::sites::Trace::new(true)`
+convention, in that order. Start with `typed::sites::Trace::new(true)`
 to collect sites, an empty vector of slots and a fresh
 `coil::transfers::PairEntries::new("")`. The result contains the graphs
 and this object's trap sites.
@@ -8263,7 +8264,7 @@ cross-target tests under QEMU. The concurrency tests run on the host.
 Call `coil::section::import_located(section, names, handler)` to
 distinguish failures across functions in one section. It returns
 `Result<(Vec<Graph>, Vec<TrapSite>), string>`. Use
-`coil::sites::TrapSite` for the table entry type. The handler keeps the
+`typed::sites::TrapSite` for the table entry type. The handler keeps the
 same [two-word calling convention](#integer-traps). Its second argument
 now indexes the returned table, starting at zero. Keep the table with the
 corresponding object. IDs are local to this import. If several objects
@@ -8299,7 +8300,7 @@ the location tables and continue to pass the MIR value number.
 
 ## Integration and testing
 
-With `adapters` on the module search path, call
+With `adapters` and `interface` on the module search path, call
 `coil::mir::import_mir(dump, name)` to obtain a `Result<Graph, string>`.
 Use `coil::mir::import_with_handler(dump, name, "report")` for the
 named handler variant. Choose a different symbol from the function being

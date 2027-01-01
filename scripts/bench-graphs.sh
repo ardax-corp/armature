@@ -12,7 +12,7 @@ if [[ ${1:-} == --instructions ]]; then
     exec python3 benchmarks/stages.py "$@"
 fi
 build=(--release --fold-calls off --allow-read --allow-write
-    --root src --root adapters --root testing --root "$stdlib" benchmarks/graphs.coil)
+    --root src --root interface --root adapters --root testing --root "$stdlib" benchmarks/graphs.coil)
 if [[ " $* " == *" --allocations "* ]]; then
     if [[ $(uname -s) != Linux ]]; then
         echo "--allocations requires Linux and a linker supporting --wrap" >&2

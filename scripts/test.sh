@@ -3,9 +3,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
-coil fmt --check src tests testing examples benchmarks adapters
+coil fmt --check src tests testing examples benchmarks interface adapters
 scripts/check-docs.sh
-coil test --root testing --root adapters --root src --root "$stdlib" tests
+coil test --root testing --root interface --root adapters --root src --root "$stdlib" tests
 mkdir -p target
 coil --fold-calls off --root src --root "$stdlib" testing/layout_check.coil > target/layout-check.c
 test "$(grep -c '^_Static_assert' target/layout-check.c)" -eq 3072

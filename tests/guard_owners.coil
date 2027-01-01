@@ -5,14 +5,14 @@ use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::guards::GuardKind;
-use coil::guards::GuardSite;
-use coil::guards::guarded_checks;
-use coil::handles::Handles;
-use coil::handles::BORROW;
-use coil::handles::ON_SUCCESS;
-use coil::handles::OWNER;
-use coil::handles::TRY_OWNER;
+use typed::guards::GuardKind;
+use typed::guards::GuardSite;
+use typed::guards::guarded_checks;
+use typed::handles::Handles;
+use typed::handles::BORROW;
+use typed::handles::ON_SUCCESS;
+use typed::handles::OWNER;
+use typed::handles::TRY_OWNER;
 use tests::assert;
 
 test("guards snapshot unconditional ownership without consuming the success path") {

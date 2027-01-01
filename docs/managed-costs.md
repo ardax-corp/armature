@@ -1,7 +1,7 @@
 # Managed updates and exception cleanup
 
 These Linux x86-64 benchmarks compile [typed programs](handoff.md) through
-the shared library. Follow the [toolkit setup](coil.md#compile-in-process-on-linux)
+the shared library. Follow the [toolkit setup](../README.md#run-locally)
 and build the library from the revision you want to measure. Run from the
 checkout with a C11 compiler, C++17 compiler, GNU binutils and Python 3.10+.
 

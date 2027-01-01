@@ -488,7 +488,7 @@ require a reverse scan to find values needed after the choice. Both
 edges pass the selected callback first, followed by the live values.
 This keeps handle validation separate from scalar bit selection.
 
-The typed and format 35 paths share the [power loop](../adapters/coil/power_loop.coil).
+The typed and format 35 paths share the [power loop](../interface/typed/power_loop.coil).
 Format 35 inserts the loop before assigning block-local IDs, so the usual
 guard pass checks its products. The typed path already has local IDs.
 It carries later uses alongside the factor, remaining exponent and
@@ -594,7 +594,7 @@ is unchanged. These measurements describe code size only.
 
 ### Opaque handle verification
 
-The optional [verifier](../adapters/coil/handles.coil) runs on logical
+The optional [verifier](../interface/typed/handles.coil) runs on logical
 IDs before pair expansion and optimization. It tracks one role per local
 value in the current block, and retains only parameter and edge roles
 for join checks. The cost is linear in values, operand uses and edge
@@ -837,7 +837,7 @@ same fixture can be linked against guest libgcc. With a matching
 target GCC sysroot, run the following after building the library.
 
 ```sh
-cc -std=c11 -O2 -Itarget -Iadapters tests/typed_host.c -Ltarget -larmature \
+cc -std=c11 -O2 -Itarget -Iinterface tests/typed_host.c -Ltarget -larmature \
     -Wl,-rpath,'$ORIGIN' -o target/typed-host
 for arch in aarch64 riscv64; do
     target/typed-host "$arch" 3 cleanup >"target/$arch-cleanup.o"

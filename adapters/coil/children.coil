@@ -1,8 +1,7 @@
 // A conditional constructor builds a common prefix, then selects children
 // in order. The arms may appear before or after their join in the archive.
 use armature::ir::{Node, Width};
-use coil::guards::OWNER_SNAPSHOT;
-use coil::guards::reason_for;
+use typed::guards::{OWNER_SNAPSHOT, reason_for};
 use coil::words::prepend;
 use coil::mir::Source;
 use collections::map::HashMap;

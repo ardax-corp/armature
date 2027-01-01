@@ -10,10 +10,10 @@ flags=(-O2 -Wall -Wextra -Werror -fPIC -pthread -fomit-frame-pointer -fasynchron
 for source in linux_jit linux_frames linux_debug; do
     cc -std=c11 "${flags[@]}" -c "runtime/$source.c" -o "$work/$source.o"
 done
-c++ -std=c++17 "${flags[@]}" -Iadapters -c tests/typed_jit_host.cpp -o "$work/host.o"
+c++ -std=c++17 "${flags[@]}" -Iinterface -c tests/typed_jit_host.cpp -o "$work/host.o"
 ar rcs "$work/libarmature_jit.a" "$work/linux_jit.o" "$work/linux_frames.o" "$work/linux_debug.o"
 ar rcs "$work/libtyped_jit_host.a" "$work/host.o"
-"${COIL:-coil}" package --root testing --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+"${COIL:-coil}" package --root testing --root src --root interface --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --allow-memory --allow-dload armature_jit --allow-dload typed_jit_host \
     --link-static "armature_jit=$work/libarmature_jit.a" \
     --link-static "typed_jit_host=$work/libtyped_jit_host.a" \

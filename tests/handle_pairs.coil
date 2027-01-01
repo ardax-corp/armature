@@ -2,7 +2,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::handles::{Handles, OWNER, BORROW, ON_SUCCESS};
+use typed::handles::{Handles, OWNER, BORROW, ON_SUCCESS};
 use tests::assert;
 
 fn imported(Handles h, Vec<int> args, int result) -> Result<int, string> {

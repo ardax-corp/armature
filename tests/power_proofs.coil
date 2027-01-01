@@ -1,6 +1,6 @@
 use arith::{Checked, INT_MIN, INT_MAX};
 use armature::ir::Width;
-use coil::power_proofs::products_fit;
+use typed::power_proofs::products_fit;
 use tests::assert;
 
 // Reference implementation multiplies by the base once for each exponent.

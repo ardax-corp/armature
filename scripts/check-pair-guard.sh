@@ -6,7 +6,7 @@ work=$(mktemp -d target/pair-guard.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 lib=${ARMATURE_LIBRARY_DIR:-target}
 flags=(-std=c++17 -O2 -Wall -Wextra -Werror)
-c++ "${flags[@]}" -DPAIR_GUARD_EMIT -I"$lib" -Iadapters tests/pair_guard.cpp \
+c++ "${flags[@]}" -DPAIR_GUARD_EMIT -I"$lib" -Iinterface tests/pair_guard.cpp \
     -L"$lib" -larmature -Wl,-rpath,"$(realpath "$lib")" -o "$work/emit"
 
 targets=(x86_64)

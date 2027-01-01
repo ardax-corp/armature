@@ -4,10 +4,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/typed-test.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
 scripts/check-typed-cache.sh
+scripts/check-typed-text.sh
 scripts/check-typed-tables.sh "$@"
 scripts/check-typed-varargs.sh "$@"
 scripts/check-typed-status.sh "$@"

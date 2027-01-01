@@ -20,7 +20,7 @@ label=$(awk '
     }
     END { if (n != 2) exit 1; print id }
 ' target/fib.mir) || { echo "expected two recursive I64 calls" >&2; exit 1; }
-coil --allow-read --root src --root adapters --root "$stdlib" benchmarks/fib/emit.coil -- \
+coil --allow-read --root src --root interface --root adapters --root "$stdlib" benchmarks/fib/emit.coil -- \
     "$(uname -m)" target/fib.mir "$label" > target/fib-armature.o
 cc -O2 -Wall -Wextra -Werror benchmarks/fib/run.c target/fib-armature.o -o target/fib-armature
 cc -O2 -Wall -Wextra -Werror -DCOIL_RUNTIME -Itarget benchmarks/fib/run.c target/libfib.a \
