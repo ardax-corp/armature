@@ -402,3 +402,25 @@ fn convert(Code c, Width w, Conversion op, int a) -> Result<unit, Error> {
     }
     return Ok(());
 }
+
+// Check the full effective address before narrowing it to a wasm32 index.
+// The memory instruction checks the access size against the current pages.
+fn index32(Code c, int base, int offset) {
+    get(c, base);
+    if offset != 0 {
+        constant(c, Width::I64, offset);
+        c.emit(0x7c);
+    }
+    constant(c, Width::I64, 0xffffffff);
+    c.emit(0x56); // i64.gt_u
+    c.emit(0x04);
+    c.emit(0x40);
+    c.emit(0x00);
+    c.emit(0x0b);
+    get(c, base);
+    if offset != 0 {
+        constant(c, Width::I64, offset);
+        c.emit(0x7c);
+    }
+    c.emit(0xa7);
+}

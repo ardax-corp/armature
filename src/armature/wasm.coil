@@ -1,6 +1,9 @@
 // Standalone wasm32 modules. A definition is staged until both verification
 // and encoding succeed. Function indices are assigned only at finish().
 use armature::Code;
+use armature::vector_lower::lower_graph;
+use armature::vector_packed::Packing;
+use armature::wasm_simd::packed;
 use armature::data::Segment;
 use armature::data::Storage;
 use armature::data::Pointer;
@@ -204,6 +207,10 @@ impl Module {
                 types = verify_graph(g)?;
                 break;
             }
+        }
+        if let Some(lowered) = lower_graph(g, Packing::Custom(packed), true)? {
+            g = lowered;
+            types = verify_graph(g)?;
         }
         let body = encode(g, types)?;
         for (_, fix) in body.calls {

@@ -4,6 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_wasm.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
+    -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-host
 for flags in 0 1; do
     target/typed-wasm "$flags" | node tests/typed_wasm.mjs
+    target/typed-wasm-host wasm32 "$flags" vectors | node tests/typed_vectors_wasm.mjs
 done

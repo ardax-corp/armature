@@ -1,4 +1,6 @@
 use armature::Code;
+use armature::wasm_ops::index32;
+use armature::wasm_simd::kernel;
 use armature::dwarf::uleb;
 use armature::graph::Graph;
 use armature::graph::Edge;
@@ -34,28 +36,6 @@ class Body {
     pub calls: Vec<(int, Fixup)>,
     pub memory: bool,
     pub frame: int,
-}
-
-// Check the full effective address before narrowing it to a wasm32 index.
-// The memory instruction checks the access size against the current pages.
-fn index32(Code c, int base, int offset) {
-    get(c, base);
-    if offset != 0 {
-        constant(c, Width::I64, offset);
-        c.emit(0x7c);
-    }
-    constant(c, Width::I64, 0xffffffff);
-    c.emit(0x56); // i64.gt_u
-    c.emit(0x04);
-    c.emit(0x40);
-    c.emit(0x00);
-    c.emit(0x0b);
-    get(c, base);
-    if offset != 0 {
-        constant(c, Width::I64, offset);
-        c.emit(0x7c);
-    }
-    c.emit(0xa7);
 }
 
 fn memory_op(Code c, int opcode) {
@@ -173,8 +153,13 @@ fn instruction(
     Node node,
     int dest,
     Vec<int> upper,
+    int scratch,
 ) -> Result<unit, Error> {
     match node {
+        Node::Vector(k, args) => {
+            body.memory = true;
+            kernel(c, k, args, base, scratch)?;
+        },
         Node::Words(a, b) => {
             get(c, base + a);
             get(c, base + b);
@@ -327,8 +312,14 @@ fn adjust_stack(Code c, int frame, bool enter) {
 fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
     let c = Code::reserve(64);
     let body = new Body(Code::reserve(0), Vec::new(), false, 0);
+    let vectors = 0;
     for block in g.blocks {
         for node in block.nodes {
+            if let Node::Vector(k, _) = node {
+                if vectors < k.inputs + k.steps.len() {
+                    vectors = k.inputs + k.steps.len();
+                }
+            }
             body.frame = body.frame + slot_size(node)?;
             if body.frame > STACK_PAGES * 65536 {
                 raise Error::FrameLimit(body.frame);
@@ -364,7 +355,12 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
         Exit::Return(_) => false,
         default => true,
     };
-    uleb(c, pc - params.len() + if dispatch {
+    let scratch = pc + if dispatch {
+        1
+    } else {
+        0
+    };
+    uleb(c, scratch - params.len() + if vectors > 0 {
         1
     } else {
         0
@@ -385,6 +381,10 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
     if dispatch {
         c.emit(1);
         c.emit(0x7f);
+    }
+    if vectors > 0 {
+        uleb(c, vectors);
+        c.emit(0x7b);
     }
     adjust_stack(c, body.frame, true);
     for i in 0..params.len() {
@@ -428,7 +428,7 @@ fn encode(Graph g, Vec<Vec<Width>> types) -> Result<Body, Error> {
                 c.emit(0xad);
                 offset = offset + size;
             } else {
-                instruction(c, body, base, types[i], node, next, upper)?;
+                instruction(c, body, base, types[i], node, next, upper, scratch)?;
             }
             if upper[next] >= 0 {
                 put(c, upper[next]);

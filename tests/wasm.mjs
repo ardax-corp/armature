@@ -62,3 +62,7 @@ for (const x of wideValues) {
         assert.deepEqual(f.wideDiv(...args), words(y ? x / y : -1n));
     }
 }
+new Int32Array(f.memory.buffer, 32, 4).set([0, 10, 2, 1]);
+new Int32Array(f.memory.buffer, 48, 4).set([1, 2, 1, 3]);
+assert.equal(f.signs(32n, 32n, 48n), 32n);
+assert.deepEqual([...new Int32Array(f.memory.buffer, 32, 4)], [9, 0, 0, 0]);
