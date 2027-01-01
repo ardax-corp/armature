@@ -1063,6 +1063,17 @@ FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *
 SPILLS = (*range(1, 24), *range(200, 260), *range(4075, 4096, 3))
 
 
+def literal_counts(w, op):
+    """Shift by constants whose low bits select the count, including the minimum."""
+    b = Block([I64, w])
+    counts = (signed(1 << BITS[w] - 1, BITS[w]), signed((1 << BITS[w] - 1) - 1, BITS[w]), -1, 0, 1, BITS[w] + 7)
+    for i, n in enumerate(counts):
+        b.push("store", 0, i * 8, b.push("apply", op, 1, b.push("const", w, n)))
+    b.exit = ("return", 1)
+    values = (unsigned(0x8123456789abcdef, BITS[w]), 1)
+    return Case([b], w, [([DATA, x], bytes(SHARED), "nearest") for x in values])
+
+
 def fixed():
     """Named deterministic cases. Every listed input runs on each target."""
     for w in INTEGERS:
@@ -1071,6 +1082,9 @@ def fixed():
                 for traps in (False, True):
                     name = f"{op} {NAMES[w]} {sign} {'trap' if traps else 'join'}"
                     yield name, checked_join(w, sign, op, traps)
+    for w in (I32, I64):
+        for op in ("shl", "shrs", "shru", "rotl", "rotr"):
+            yield f"{op} {NAMES[w]} by constants", literal_counts(w, op)
     # An opaque struct keeps its register file when an address is folded.
     for t in SMALL:
         b = Block([I64, I64, t, F64])

@@ -67,13 +67,13 @@ fn rotate(
         } else {
             63
         };
-        let n = (if left {
-            -count
-        } else {
-            count
-        }) & mask;
+        // Mask first. The smallest integer has no negation.
+        let n = count & mask;
         if n == 0 {
             return false;
+        }
+        if left {
+            n = mask + 1 - n;
         }
         two_inputs(code, 0x60005013 | size, dst, lhs, n); // RORI, RORIW
         return true;

@@ -222,6 +222,18 @@ test("Zbb recognizes complements and comparisons that choose an operand") {
     assert!(equal.len() > 8);
 }
 
+test("constant shift and rotation counts use their low bits") {
+    for target in ["x86_64+bmi2", "riscv64+zbb"] {
+        for op in [Binary::Shl, Binary::ShrS, Binary::ShrU, Binary::RotL, Binary::RotR] {
+            for count in [1 << 63, ~(1 << 63), -1, 0, 64] {
+                let f = Function::new([I64], I64);
+                f.output = f.push(Node::Apply(op, 0, f.push(Node::Const(I64, count))));
+                assert!(code(target, as_graph(f)).is_ok());
+            }
+        }
+    }
+}
+
 test("forced mode names the missing instruction") {
     for (base, feature, g) in [
         ("x86_64", "popcnt", one(I64, Unary::PopCount)),
