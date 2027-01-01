@@ -3487,8 +3487,9 @@ the class is eligible. A host handling both trees and classes must
 dispatch kind 2 to `arm_region_enum`. The reference-count hook must
 recognize the immortal count. Check the panic word before using a result.
 
-The importer accepts a single block returning the last of one or more
-fresh instances, each with up to 16 fields. It verifies all allocation
+For inline allocations the importer accepts a single block returning
+the last of one or more fresh instances, each with up to 16 fields.
+[Child calls](#call-other-region-constructors) can also branch. It verifies all allocation
 results against the archive's placement table. Missing, duplicate or
 unrelated IDs reject the import. Use `--defer` to enable region import
 even when this particular constructor needs no cleanup slots. For
@@ -3536,6 +3537,50 @@ instance already holds five references to one child. The host can
 [drain the completed objects](#release-counted-fields-in-a-region)
 even with the panic word set. When every object is immortal, simply
 rewinding the buffer after all uses end is also sufficient.
+
+#### Call other region constructors
+
+The [direct example](../adapters/fixtures/region_calls.coil) calls
+`child$region` twice, then stores both results and an integer in a
+parent. Include all three functions in the same archive selection.
+The importer checks each call against the callee's parameter types
+and region lifetime, including when a callee follows its caller in
+the archive. A heap constructor with the same machine signature cannot
+replace a region constructor. The runtime binding mode requires the
+managed callees in the group. Use `--closure` for automatic selection
+or list the names explicitly as below to reproduce the test's site IDs.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/region_calls.coil -o target/calls.ccoil
+scripts/archive-object.sh target/calls.ccoil 'assemble$region,child$region,held_value' \
+    x86_64 target/calls.o --coil-unwind product_bail --defer queue_cleanup \
+    --optimize --debug-lines --unwind-tables
+target/armature-emit x86_64 --region-runtime >target/arena.o
+scripts/run-linux-fixture.sh x86_64 target/check-calls tests/region_calls.c \
+    target/calls.o target/arena.o
+```
+
+The [host](../tests/region_calls.c) calls `assemble(context, i, j)` using
+the symbol `assemble$region`. On success `held_value(context, parent)`
+returns `i + i + j` with checked arithmetic. To try the
+[conditional variant](../adapters/fixtures/region_branch.coil), change
+the source file to `region_branch.coil` and add `-DBRANCH` before
+`tests/region_calls.c`. The fourth argument is a Boolean. True selects
+`child(j)` for the second field holding a reference. False selects
+`child(i)`. Only the selected call runs.
+
+As with [ordinary child calls](#construct-an-object-from-several-owned-results),
+the child results must occupy reference fields once each, in call order.
+The parent copies earlier children and transfers the last. On failure,
+`product_bail` receives the failing child's site first, then the parent's
+call site. If only the parent allocation fails, it reports its own site.
+`queue_cleanup` must copy two words before returning in this example.
+Both are zero if the first child fails. Only the first is nonzero if
+the second child fails. Both are nonzero if allocating the parent fails.
+Process the queued owners before resetting the region. All region
+allocations must follow the same immortal storage rules as
+[inline construction](#build-nested-class-instances).
 
 ### Use heap-backed tuples
 

@@ -21,6 +21,9 @@ check_instances() {
     local source=$1 fixture=$2 selection=$3
     shift 3
     local names arch mode flags
+    local host="tests/region_$fixture.c"
+    local cflags=()
+    if [[ $fixture == branch ]]; then host=tests/region_calls.c; cflags=(-DBRANCH); fi
     "${COIL:-coil}" compile --root "${COIL_STDLIB:-../coil-stdlib/src}" --fold-calls off --auto-par off \
         "adapters/fixtures/$source.coil" -o "$work/$fixture.ccoil"
     names=$("$selector" --line-map "$work/$fixture-lines" "$work/$fixture.ccoil" --select \
@@ -37,9 +40,9 @@ check_instances() {
                     cat "$work/$mode-sites" >&2
                     exit 1
                 }
-            scripts/run-linux-fixture.sh "$arch" "$work/run" "tests/region_$fixture.c" \
+            scripts/run-linux-fixture.sh "$arch" "$work/run" "${cflags[@]}" "$host" \
                 "$work/test.o" "$work/$arch-arena.o"
-            echo "$arch $mode $selection passed"
+            echo "$arch $mode $fixture $selection passed"
         done
         cmp "$work/normal-sites" "$work/optimized-sites"
     done
@@ -49,3 +52,6 @@ check_instances region_point point 'point$region,point_value' --defer queue_clea
 check_instances region_held held hold,held_value
 check_instances region_nested nested 'hold_local$region,held_value' --defer queue_cleanup
 check_instances region_deep deep 'build$region,visit' --defer queue_cleanup
+check_instances region_calls calls 'assemble$region,child$region,held_value' --defer queue_cleanup
+check_instances region_branch branch 'assemble$region,child$region,held_value' --defer queue_cleanup
+python3 -B testing/region_calls.py "$emitter" "$work"

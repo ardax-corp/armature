@@ -296,6 +296,7 @@ enum CopyMode {
 
 enum FieldMode {
     Normal,
+    Children,
     Region,
     Builder,
     TwoBuilders,
@@ -5197,7 +5198,7 @@ impl Reader {
             context,
             trace,
             remaining - clears,
-            FieldMode::Normal,
+            FieldMode::Children,
             children,
             defs,
         )?;
@@ -5356,7 +5357,10 @@ impl Reader {
             raise "expected single MIR builder reference field";
         }
         let child = 0;
-        if self.regions.active && !region {
+        // Called children already carry the region-only return contract.
+        // Their cleanup slots and final transfer follow the same rules as
+        // those of a heap constructor. Only the parent allocator changes.
+        if self.regions.active && !region && mode != FieldMode::Children {
             raise "unsupported MIR region instance layout";
         }
         if children.len() > 0 && count > 16 {
@@ -6531,6 +6535,7 @@ impl Reader {
                         block = guarded;
                         retained = object;
                         child_homes = slots;
+                        region_instance = self.regions.active;
                         constructed = true;
                     } else {
                         let prefix: Vec<int> = Vec::new();
@@ -6648,6 +6653,7 @@ impl Reader {
                         block = guarded;
                         retained = object;
                         child_homes = slots;
+                        region_instance = self.regions.active;
                         constructed = true;
                     } else {
                         raise "invalid MIR child branch body";
