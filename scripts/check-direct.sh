@@ -141,6 +141,8 @@ scripts/check-direct-ffi.sh "$@"
 scripts/check-direct-memory.sh "$@"
 scripts/check-direct-atomics.sh "$@"
 scripts/check-direct-handles.sh "$@"
+scripts/check-borrow-joins.sh "$@"
+scripts/check-borrow-joins-runtime.sh
 scripts/check-direct-live.sh "$@"
 scripts/check-direct-guards.sh "$@"
 scripts/check-live-num.sh "$@"

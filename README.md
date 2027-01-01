@@ -118,6 +118,7 @@ runs borrowed and owning selectors, [scalar vector literals](docs/coil.md#return
 [scalar vector appends](docs/coil.md#append-scalar-values-to-vectors),
 [loop updates to vector fields](docs/coil.md#update-a-vector-field-in-a-loop),
 checked [scalar](docs/coil.md#read-a-vector-element) and [nested reads](docs/coil.md#read-nested-vectors),
+[borrowed row selection](docs/coil.md#borrow-a-selected-row),
 [retained string and row results](docs/coil.md#return-a-string-or-row-from-a-vector), [writes](docs/coil.md#write-a-scalar-vector-element),
 [nested vector replacements](docs/coil.md#replace-a-nested-vector),
 [string stores](docs/coil.md#store-a-string-in-a-vector),

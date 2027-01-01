@@ -410,6 +410,7 @@ pub struct Imports {
     pub memory: bool,
     pub atomic_runtime: bool,
     pub balance_switches: bool,
+    pub borrow_joins: bool,
     pub cleanup_on_unwind: bool,
     pub libm: bool,
     retain: Option<String>,
@@ -474,6 +475,9 @@ impl Imports {
         if !self.callbacks.is_empty() && self.managed() {
             return Err("--callback cannot be combined with managed handle hooks".into());
         }
+        if self.borrow_joins && !optimize {
+            return Err("--borrow-joins requires --optimize".into());
+        }
         if self.balance_switches && !optimize {
             return Err("--balance-switches requires --optimize".into());
         }
@@ -524,6 +528,7 @@ struct Calls<'a> {
     named: named::Plan,
     dispatchers: environments::Dispatchers,
     switches: bool,
+    borrow_joins: bool,
     memory: crate::raw::Access,
     labels: HashMap<u32, Callee>,
     reporter: i64,
@@ -884,6 +889,7 @@ impl Group {
         let mut calls = Calls {
             bodies, leaves: Default::default(),
             labels, reporter, propagate, math, atomics, callbacks, named, dispatchers,
+            borrow_joins: imports.borrow_joins,
             switches: imports.balance_switches && !managed,
             memory: crate::raw::Access::new(imports.memory, arch)?,
             bindings: &imports.bindings,
@@ -1073,6 +1079,12 @@ impl Group {
         let rooted = calls.named.has_cleanup(index);
         let access = if rooted { None } else { OwnedRead::find(f)? };
         let skipped = if rooted || access.is_some() { Vec::new() } else { loader_values(f)? };
+        // Reuse normal borrowed phis and checked indexing. The backend
+        // still verifies every edge and the complete borrow lifetime.
+        let borrowed = access.as_ref().filter(|read| calls.borrow_joins && !owned
+            && calls.try_length.is_none() && calls.try_read.is_none() && read.can_borrow(f))
+            .map(|read| read.block);
+        let access = access.filter(|_| borrowed.is_none());
         let Flow { mut live, mut starts, local_borrows, switches, reordered } = analyze(f, access.as_ref(), calls.switches)?;
         let mut checks = Vec::new();
         let mut share_inputs = BTreeSet::new();
@@ -1161,12 +1173,18 @@ impl Group {
             // and all results are loaded into SSA before the next call.
             let mut result_slot = None;
             let end = b.insts.len() - if switch.is_some() { 2 } else { 0 };
-            for inst in &b.insts[..end] {
+            let borrowed_tail = borrowed == Some(b.id);
+            let borrowed_arm = matches!(b.term, Some(Terminator::Jump { dest }) if borrowed == Some(dest));
+            for (pos, inst) in b.insts[..end].iter().enumerate() {
                 let id = |v: &ValueId| ids.get(v).copied()
                     .ok_or_else(|| format!("missing {v} in {}", b.id));
                 let dest = inst.dest();
                 if !skipped.is_empty() && skipped[dest.index()] { continue; }
-                if rooted && calls.named.skip(index, dest) {
+                // Only the validated cleanup sequence and incoming retains
+                // disappear. The phi, index literal and scalar read survive.
+                let erase = (borrowed_tail && (matches!(pos, 1 | 2) || pos + 3 >= end))
+                    || (borrowed_arm && pos + 1 == end && matches!(inst, Inst::RcInc { .. }));
+                if erase || (rooted && calls.named.skip(index, dest)) {
                     // Word zero is the header. Mark validated, erased release
                     // sites explicitly so missing real calls remain errors.
                     if lines && matches!(inst, Inst::RcDec { .. } | Inst::RcInc { .. }) {
@@ -1808,7 +1826,7 @@ mod tests {
             bodies: &[], leaves: Default::default(),
             memory: crate::raw::Access::Disabled,
             callbacks: None, named: named::Plan::default(), dispatchers: Default::default(),
-            switches: false,
+            switches: false, borrow_joins: false,
             labels, reporter: -1, propagate: false, math: [None; MATH.len()], atomics: [None; ATOMICS.len()],
             bindings: &Bindings::default(), first: 0, retain: None, release: None,
             replace: None, share: None, try_share: None, keep: None, try_keep: None,

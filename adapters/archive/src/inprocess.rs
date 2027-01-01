@@ -29,7 +29,7 @@ fn run() -> Result<(), String> {
         }
     }
     let [path, names, target, options @ ..] = args else {
-        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches]] [--unwind-tables] [--debug-lines]".into());
+        return Err("expected ARCHIVE.ccoil or --source [--root DIR] FILE.coil, then ROOTS TARGET [HANDLER] [--typed [--jobs N] [--libm] [--extern NAME SYMBOL SIG] [--callback FUNCTION INDEX SYMBOL SIG] [--function LABEL HANDLE SYMBOL SIG] [--capture LABEL SYMBOL SIG] [--capture-in FUNCTION SYMBOL SIG] [--capture-all-in FUNCTION SYMBOL SIG] [--factory FUNCTION SYMBOL SIG] [--allow-libc] [--allow-memory [--atomic-runtime]] [--retain-return SYMBOL] [--release SYMBOL [--cleanup-on-unwind]] [--array-len SYMBOL] [--array-read SYMBOL] [--try-row-len SYMBOL] [--try-row-read SYMBOL] [--array-borrow SYMBOL] [--array-write SYMBOL] [--array-replace SYMBOL] [--share-row SYMBOL | --try-share-row SYMBOL] [--keep-text SYMBOL | --try-keep-text SYMBOL] [--array-new SYMBOL]] [--optimize [--balance-switches] [--borrow-joins]] [--unwind-tables] [--debug-lines]".into());
     };
     let mut handler = "";
     let mut factories = false;
@@ -44,6 +44,7 @@ fn run() -> Result<(), String> {
     while let Some((i, option)) = options.next() {
         match option.as_str() {
             "--optimize" => optimize = true,
+            "--borrow-joins" => imports.borrow_joins = true,
             "--balance-switches" => imports.balance_switches = true,
             "--unwind-tables" => tables = true,
             "--cleanup-on-unwind" => imports.cleanup_on_unwind = true,
@@ -109,6 +110,9 @@ fn run() -> Result<(), String> {
     }
     if imports.atomic_runtime && !typed {
         return Err("--atomic-runtime requires --typed".into());
+    }
+    if imports.borrow_joins && !typed {
+        return Err("--borrow-joins requires --typed".into());
     }
     if imports.balance_switches && !typed {
         return Err("--balance-switches requires --typed".into());

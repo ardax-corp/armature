@@ -55,6 +55,19 @@ pub struct Returned {
 }
 
 impl OwnedRead {
+    // After find has validated every transfer, require a caller-backed
+    // source on every arm. No user call may intervene before the read.
+    pub fn can_borrow(&self, f: &MirFunc) -> bool {
+        if self.returned.is_some() || !self.calls.is_empty() { return false; }
+        let Inst::Phi { args, .. } = &f.blocks[self.block.index()].insts[0]
+            else { return false };
+        args.iter().all(|&(pred, input)| {
+            f.params.contains(&input) || matches!(f.blocks[pred.index()].insts.as_slice(),
+                [.., Inst::Index { dest, array, .. }, Inst::RcInc { .. }]
+                if *dest == input && f.params.contains(array))
+        })
+    }
+
     pub fn find(f: &MirFunc) -> Result<Option<Self>, String> {
         if f.homes.len() != 1 { return Ok(None); }
         let bad = "unsupported owned read or cleanup";
@@ -419,7 +432,7 @@ mod tests {
         tail.term = Some(Terminator::Return { lo: Some(ValueId(5)), hi: None, more: vec![] });
         f.blocks.push(tail);
         f.cleanup = Some(single_drop());
-        assert!(OwnedRead::find(&f).unwrap().is_some());
+        assert!(OwnedRead::find(&f).unwrap().unwrap().can_borrow(&f));
         for (i, replacement) in [
             (3, Inst::ArrayLen { dest: ValueId(5), array: ValueId(0) }),
             (5, Inst::HomeStore { dest: ValueId(7), home: 0, value: ValueId(3) }),
@@ -432,7 +445,9 @@ mod tests {
         f.types.extend([Ty::I64, Ty::I64]);
         f.params.push(ValueId(9));
         f.blocks[1].insts.insert(3, scalar_call(10, 9));
-        assert_eq!(OwnedRead::find(&f).unwrap().unwrap().calls, 3..4);
+        let plan = OwnedRead::find(&f).unwrap().unwrap();
+        assert_eq!(plan.calls, 3..4);
+        assert!(!plan.can_borrow(&f));
         for arg in [0, 1, 2, 3, 4] {
             f.blocks[1].insts[3] = scalar_call(10, arg);
             assert!(OwnedRead::find(&f).is_err());

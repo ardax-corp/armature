@@ -53,20 +53,27 @@ elif fixture == "direct_returned":
     # No owner before a failed fetch. Failed scalar reads release both
     # the original row and the share, even when their handle bits alias.
     cases = [(1, 5, 2), (1234568, 5, 6), (1234568, 5, 6)]
-elif fixture == "direct_owned":
+elif fixture in ("direct_owned", "direct_borrow_joins"):
     # The format 35 importer does not handle these owning joins.
     assert reference == "-"
     source = "direct_owned"
     borrows = Counter([6, 8, 16, 26, 28, 36, 38, 46, 48])
-    retains = Counter([5, 5, 15, 15, 25, 25, 35, 35, 45, 45])
     reads = Counter([30, 40, 50])
-    releases = Counter([10, 20]) + reads + reads
     writes = Counter()
     extra_lengths = Counter([10, 20])
     failures = reads + borrows
     define = "BAD_JOIN"
     # Event digits: outer length, borrow, retain, inner length, read, release.
-    cases = [(1, 5, 6), (1, 5, 9)] + [(12346, 5, 11)] * 3
+    cases = [(1, 5, 6), (1, 5, 9)]
+    if fixture == "direct_owned":
+        retains = Counter([5, 5, 15, 15, 25, 25, 35, 35, 45, 45])
+        releases = extra_lengths + reads + reads
+        cases += [(12346, 5, 11)] * 3
+    else:
+        imports = {r[7] for r in map(str.split, readelf("-Ws").splitlines())
+                   if len(r) >= 8 and r[6] == "UND"}
+        assert imports == {"test_borrow", "test_read", "test_length", "report"}, (arch, imports)
+        cases += [(124, 5, 11)] * 3
 elif fixture == "direct_elements":
     source = "elements"
     borrows = Counter([5, 10, 15, 20, 25, 25, 30, 30, 35, 41, 46, 46, 51, 60, 69])
@@ -110,8 +117,12 @@ for name, code in functions(Path(obj), machine).items():
         traps[lines[symbols[name] + match.start()]] += 1
 assert traps == failures, (arch, traps)
 
+# Check cross-compiled objects even when the target runner is unavailable.
+if binary == "-":
+    sys.exit(0)
+
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-if reference == "-" and arch == "x86_64":
+if reference == "-" and arch == "x86_64" and fixture != "direct_borrow_joins":
     images = [(obj, ["-DWALK_OWNER"])]
     subprocess.run(["scripts/run-linux-fixture.sh", arch, binary, f"tests/{fixture}.c",
                     obj, "-DWALK_OWNER"], check=True, timeout=30)

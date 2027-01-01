@@ -1903,6 +1903,40 @@ merge or [a share of a returned row](#read-a-row-returned-by-a-function).
 Hooks must return normally. Unwind tables support stack inspection but
 do not run destructors for exceptions thrown by hooks.
 
+### Borrow a selected row
+
+The in-process host can omit the temporary owner when every branch
+selects a borrowed parameter or a row indexed directly from one, and
+the function immediately returns its length or a scalar element.
+Enable `--typed --optimize --borrow-joins` only if the caller keeps
+these handles valid through the call and the runtime can skip a matched
+retain and release without observable effects. Leave the option off for
+hooks that log ownership events, can fail during retention, or depend
+on the temporary reference count.
+
+```sh
+target/archive-build/debug/armature-inprocess --source --root ../coil-stdlib/src \
+    adapters/fixtures/direct_owned.coil choose_row,mixed_row,measure,pick_double,pick_flag \
+    x86_64 report --typed --optimize --borrow-joins --array-len test_length \
+    --array-borrow test_borrow --array-read test_read --debug-lines --unwind-tables \
+    >target/direct-borrow-joins.o
+cc -std=c11 -O2 tests/direct_borrow_joins.c target/direct-borrow-joins.o -o target/direct-borrow-joins
+target/direct-borrow-joins
+```
+
+Both indices still have bounds checks. On failure the reporter receives
+the same reason and site. There is no temporary owner to release.
+The adapter validates the original cleanup and uses ordinary borrowed
+block parameters, so this requires no new target support.
+
+Keep the ownership hooks for any other functions in the group.
+Owning variants, rows returned by a call, intervening helper calls,
+and groups using `--try-row-len` or `--try-row-read` keep their ownership
+paths. Run `scripts/check-borrow-joins.sh --cross` to exercise the Linux
+targets and verify these fallbacks. On x86-64 Linux,
+`scripts/check-borrow-joins-runtime.sh` compares the example against
+native and Wasm execution and checks the runtime hook counts.
+
 ### Read a row returned by a function
 
 Use `--share-row` and `--release` when a helper returns an owned vector
