@@ -1,0 +1,1045 @@
+use armature::addressing::FOLDED;
+use armature::addressing::match_address;
+use armature::branches::MoveSink;
+use armature::branches::parallel;
+use armature::branches::prepare_moves;
+use armature::branches::register_moves;
+use armature::branches::transfer;
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::convention::Location;
+use armature::convention::Signature;
+use armature::fp::FloatTarget;
+use armature::fp::SaveMap;
+use armature::fp::ScalarPlan;
+use armature::fp::scalar_plan;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::immediates::select;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::buffer_result;
+use armature::ir::floating;
+use armature::ir::is_comparison;
+use armature::ir::is_vector;
+use armature::ir::mixed64;
+use armature::ir::two_fields;
+use armature::machine::Machine;
+use armature::overflow::candidate;
+use armature::registers::EFFECT_ONLY;
+use armature::scalar_graph::GraphMarkers;
+use armature::scalar_graph::emit_marked_graph;
+use armature::scalar_graph::legalize_ranges;
+use armature::scalar_graph::needs_scalar_graph;
+use armature::scalar_graph::transfer_words;
+use armature::stack::FIRST_SLOT;
+use armature::stack::REMATERIALIZE;
+use armature::vector_lower::lower_graph;
+use armature::vector_packed::Packing;
+use armature::wide::expand_graph_for;
+use armature::wide::has_wide;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
+use armature::x64::float_target as x_scalar;
+use armature::x64::full_range as x_range;
+use armature::a64::float_target as arm_scalar;
+use armature::a64::full_range as arm_range;
+use armature::rv64::float_target as rv_scalar;
+use symbolic::check_case as check_integers;
+
+// Test-only checker for functions that use both register files. Like the
+// integer checker it follows value identities, never their contents.
+//
+// Cells share one namespace, as the edge scheduler sees it. Integer
+// registers come first, then the spill slots, then floating registers.
+// A value kept as two words owns a cell in each file, so a token is the
+// value ID and a part: the whole value, its first word or its second.
+const WHOLE = 0;
+
+const LOW = 1;
+
+const HIGH = 2;
+
+const EMPTY = -1;
+
+fn token(int id, int part) -> int {
+    return id * 4 + part;
+}
+
+shared class Kept {
+    pub count: int,
+}
+
+class Mixed {
+    pub graph: Graph,
+    pub types: Vec<Vec<Width>>,
+    pub plans: Vec<ScalarPlan>,
+    // Leading callee-saved registers that the prologue stores.
+    pub kept: int,
+}
+
+class Moves {
+    pub cells: Vec<int>,
+    pub temporary: int,
+    pub base: int,
+}
+
+impl MoveSink for Moves {
+    pub fn move_value(Moves sink, Machine target, int dst, int src, int scratch) {
+        if dst >= FIRST_SLOT && dst < sink.base && src >= FIRST_SLOT && src < sink.base {
+            sink.cells[sink.temporary] = sink.cells[src];
+        }
+        sink.cells[dst] = sink.cells[src];
+    }
+}
+
+fn scalar(Native t, Machine m) -> FloatTarget {
+    return match t {
+        Native::SystemV64 => x_scalar(m),
+        Native::Aapcs64 => arm_scalar(m),
+        Native::Lp64d => rv_scalar(m),
+    };
+}
+
+fn pair_rule(Native t) -> PairRule {
+    return match t {
+        Native::SystemV64 => PairRule::Consecutive,
+        Native::Aapcs64 => PairRule::Even,
+        Native::Lp64d => PairRule::Split,
+    };
+}
+
+// Spell out the volatile registers that can hold a value across
+// instructions, independently of the allocator's masks. Mixed functions
+// always reserve both scratch registers of each file.
+fn volatile(Native t) -> (int, int) {
+    return match t {
+        Native::SystemV64 => (0x3c7, 0x3fff),
+        Native::Aapcs64 => (0xffff, 0x3fff00ff),
+        Native::Lp64d => (0x7003fc80, 0x3003fcff),
+    };
+}
+
+fn preserved(Native t) -> Vec<int> {
+    return match t {
+        Native::SystemV64 => [3, 12, 13, 14, 15],
+        Native::Aapcs64 => [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        Native::Lp64d => [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
+    };
+}
+
+/// Follow the built-in lowering up to the final register plans. None
+/// means that the lowered graph needs only the integer register file.
+fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
+    if buffer_result(g.result) {
+        raise Error::Unsupported("the allocation checker has no model of result buffers");
+    }
+    let m = native_machine(t);
+    let target = scalar(t, m);
+    let types = verify_graph(g)?;
+    for row in types {
+        if has_wide(row) {
+            g = expand_graph_for(g, types, Some(new Policy(target.abi, pair_rule(t))))?;
+            types = verify_graph(g)?;
+            break;
+        }
+    }
+    let unshared = match t {
+        Native::SystemV64 => Some(x_range),
+        Native::Aapcs64 => Some(arm_range),
+        Native::Lp64d => None,
+    };
+    let mixed = needs_scalar_graph(g, types);
+    if mixed && unshared.is_some() {
+        let packing = if t == Native::SystemV64 {
+            Packing::Sse2
+        } else {
+            Packing::Neon
+        };
+        let (lowered, widths, _) = legalize_ranges(g, types, packing)?;
+        g = lowered;
+        types = widths;
+    } else if let Some(lowered) = lower_graph(g, Packing::Scalar, mixed)? {
+        g = lowered;
+        types = verify_graph(g)?;
+        mixed = needs_scalar_graph(g, types);
+    }
+    if !mixed {
+        return Ok((g, None));
+    }
+    let blocks: Vec<Option<armature::fp::Markers>> = Vec::new();
+    while blocks.len() < g.blocks.len() {
+        blocks.push(None);
+    }
+    let trace = new GraphMarkers(blocks, Vec::new());
+    let kept = new Kept(0);
+    let saves = new SaveMap(
+        fn (int pc, Vec<int> regs, int count, int distance) use (kept) {
+            kept.count = count;
+        },
+    );
+    let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;
+    return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count))));
+}
+
+/// The plan of a function without branches, which skips the graph emitter.
+fn plan_function(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
+    let b = from.graph.blocks[0];
+    if from.graph.blocks.len() == 1 {
+        if let Exit::Return(id) = b.exit {
+            let m = native_machine(t);
+            let target = scalar(t, m);
+            let f = new Function(b.params, from.graph.result, b.nodes, id);
+            let sig = target.abi.classify(b.params, from.graph.result)?;
+            let plan = scalar_plan(m, target, f, from.types[0], sig.args, [id])?;
+            return Ok(Some(new Mixed(from.graph, from.types, [plan], 0)));
+        }
+    }
+    return Ok(None);
+}
+
+class Body {
+    pub target: Native,
+    pub machine: Machine,
+    pub scalar: FloatTarget,
+    pub block: Block,
+    pub widths: Vec<Width>,
+    pub plan: ScalarPlan,
+    pub base: int,
+    pub cells: Vec<int>,
+}
+
+fn home(int base, int loc) -> int {
+    if loc >= 0 && loc < FIRST_SLOT {
+        return base + loc;
+    }
+    return loc;
+}
+
+fn gp(Body s, int id) -> int {
+    return if s.plan.gp.len() == 0 {
+        -1
+    } else {
+        s.plan.gp[id]
+    };
+}
+
+// The first word lives in the integer file, the second in the floating one.
+fn two_words(Width w) -> bool {
+    return two_fields(w) || is_vector(w);
+}
+
+// One cell and token per word that the value keeps.
+fn places(Body s, int id) -> Vec<(int, int)> {
+    let w = s.widths[id];
+    if two_words(w) {
+        return [(gp(s, id), token(id, LOW)), (home(s.base, s.plan.regs[id]), token(id, HIGH))];
+    }
+    if floating(w) {
+        return [(home(s.base, s.plan.regs[id]), token(id, WHOLE))];
+    }
+    return [(gp(s, id), token(id, WHOLE))];
+}
+
+fn check_cell(Body s, int loc, int want) {
+    if loc < 0 || s.cells[loc] != want {
+        raise "lost value " + (want / 4).show() + " at location " + loc.show();
+    }
+}
+
+fn read(Body s, int id) {
+    for place in places(s, id) {
+        let (loc, want) = place;
+        check_cell(s, loc, want)?;
+    }
+}
+
+// Integer instructions can recreate a constant instead of reading it.
+fn read_word(Body s, int id) {
+    if gp(s, id) != REMATERIALIZE {
+        read(s, id)?;
+    }
+}
+
+fn write(Body s, int id) {
+    for place in places(s, id) {
+        let (loc, value) = place;
+        if loc >= 0 {
+            s.cells[loc] = value;
+        }
+    }
+}
+
+fn is_call(Node node) -> bool {
+    return match node {
+        Node::Call(_, _, _) => true,
+        Node::Indirect(_, _, _) => true,
+        Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        Node::Direct(_, _, _) => true,
+        Node::Variadic(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        Node::VariadicAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        default => false,
+    };
+}
+
+fn has_effect(Node node) -> bool {
+    return match node {
+        Node::Vector(_, _) => true,
+        Node::Store(_, _) => true,
+        Node::StoreAt(_, _, _) => true,
+        Node::StoreNarrow(_, _, _) => true,
+        Node::StoreNarrowAt(_, _, _, _) => true,
+        default => is_call(node),
+    };
+}
+
+// Registers must come from the ABI, and no two live inputs may share one.
+fn check_homes(Body s, int kept) {
+    let (ints, floats) = volatile(s.target);
+    let saved = preserved(s.target);
+    if kept < 0 || kept > saved.len() {
+        raise "invalid callee saves";
+    }
+    for i in 0..kept {
+        ints = ints | (1 << saved[i]);
+    }
+    let slots = FIRST_SLOT + s.plan.frame / 8;
+    for id in 0..s.widths.len() {
+        let g = gp(s, id);
+        let f = s.plan.regs[id];
+        if g < FOLDED ||
+           g >= slots ||
+           (g >= 0 && g < FIRST_SLOT && (ints & (1 << g)) == 0) ||
+           f < FOLDED ||
+           f >= slots ||
+           (f >= 0 && f < FIRST_SLOT && (floats & (1 << f)) == 0) {
+            raise "invalid location for value " + id.show();
+        }
+        if two_words(s.widths[id]) && (g >= 0) != (f >= 0) {
+            raise "half of value " + id.show() + " has no location";
+        }
+    }
+}
+
+// The prologue imports floating inputs first, then integer ones, each in
+// parameter order. An earlier copy must not overwrite a later input.
+fn enter(Body s, Signature sig) {
+    let arrived = s.cells;
+    for id in 0..sig.args.len() {
+        match sig.args[id] {
+            Location::Float(r) => {
+                arrived[s.base + r] = token(id, WHOLE);
+            },
+            Location::Integer(r) => {
+                arrived[r] = token(id, WHOLE);
+            },
+            default => {},
+        }
+    }
+    s.cells = arrived;
+    for pass in 0..2 {
+        for id in 0..sig.args.len() {
+            let w = s.widths[id];
+            if (floating(w) || is_vector(w)) != (pass == 0) {
+                continue;
+            }
+            for place in places(s, id) {
+                let (loc, want) = place;
+                if loc < 0 {
+                    continue;
+                }
+                match sig.args[id] {
+                    Location::Float(r) => {
+                        // The high word leaves last, and may stay in place.
+                        check_cell(s, s.base + r, token(id, WHOLE))?;
+                    },
+                    Location::Integer(r) => check_cell(s, r, token(id, WHOLE))?,
+                    default => {},
+                }
+                s.cells[loc] = want;
+            }
+        }
+    }
+}
+
+// Each block starts with its parameters in their own homes.
+fn arrive(Body s) {
+    for id in 0..s.block.params.len() {
+        for place in places(s, id) {
+            let (loc, want) = place;
+            if loc >= 0 {
+                if s.cells[loc] != EMPTY {
+                    raise "overlapping input locations";
+                }
+                s.cells[loc] = want;
+            }
+        }
+    }
+}
+
+fn call_parts(Node node) -> (int, Vec<int>, int) {
+    let none: Vec<int> = Vec::new();
+    return match node {
+        Node::Call(p, args, _) => (p, args, -1),
+        Node::Indirect(p, args, _) => (p, args, -1),
+        Node::IndirectAt(
+            p,
+            args,
+            _,
+            _,
+            _,
+        ) => (p, args, -1),
+        Node::Variadic(
+            p,
+            _,
+            args,
+            _,
+            fixed,
+        ) => (p, args, fixed),
+        Node::VariadicAt(
+            p,
+            args,
+            _,
+            fixed,
+            _,
+            _,
+        ) => (p, args, fixed),
+        Node::Direct(_, args, _) => (-1, args, -1),
+        default => (-1, none, -1),
+    };
+}
+
+fn call_width(Node node) -> Width {
+    return match node {
+        Node::Call(_, _, w) => w,
+        Node::Indirect(_, _, sig) => sig.result,
+        Node::IndirectAt(
+            _,
+            _,
+            sig,
+            _,
+            _,
+        ) => sig.result,
+        Node::Variadic(
+            _,
+            _,
+            _,
+            sig,
+            _,
+        ) => sig.result,
+        Node::VariadicAt(
+            _,
+            _,
+            sig,
+            _,
+            _,
+            _,
+        ) => sig.result,
+        Node::Direct(_, _, w) => w,
+        default => Width::Void,
+    };
+}
+
+// Run the argument schedule on symbolic cells. Stack arguments leave
+// first, then integer registers, then floating ones.
+fn arrange(Body s, Node node) {
+    let (pointer, inputs, fixed) = call_parts(node);
+    let params: Vec<Width> = Vec::new();
+    for id in inputs {
+        params.push(s.widths[id]);
+    }
+    let abi = s.scalar.abi;
+    let classified = if fixed >= 0 {
+        abi.classify_variadic(params, call_width(node), fixed)
+    } else {
+        abi.classify(params, call_width(node))
+    };
+    let sig = match classified {
+        Ok(found) => found,
+        Err(_) => {
+            raise "unsupported call signature";
+        },
+    };
+    let sink = new Moves(s.cells, s.machine.abi.temporary, s.base);
+    let dsts: Vec<int> = Vec::new();
+    let sources: Vec<int> = Vec::new();
+    let floats: Vec<int> = Vec::new();
+    for i in 0..inputs.len() {
+        let id = inputs[i];
+        match sig.args[i] {
+            Location::Float(_) => floats.push(home(s.base, s.plan.regs[id])),
+            Location::Integer(r) => {
+                if !floating(s.widths[id]) {
+                    dsts.push(r);
+                    sources.push(gp(s, id));
+                }
+            },
+            default => {},
+        }
+    }
+    if pointer >= 0 {
+        dsts.push(s.machine.abi.pointer);
+        sources.push(gp(s, pointer));
+    }
+    let vectors = false;
+    for w in params {
+        vectors = vectors || is_vector(w);
+    }
+    if !vectors {
+        parallel(sink, s.machine, dsts, sources, s.machine.abi.temporary);
+        for i in 0..inputs.len() {
+            if let Location::Integer(r) = sig.args[i] {
+                if floating(s.widths[inputs[i]]) {
+                    sink.cells[r] = sink.cells[home(s.base, s.plan.regs[inputs[i]])];
+                }
+            }
+        }
+    }
+    move_floats(s, sink, floats);
+    if vectors {
+        // The low words are still in the integer file at this point.
+        for i in 0..inputs.len() {
+            let id = inputs[i];
+            if is_vector(s.widths[id]) {
+                if let Location::Float(r) = sig.args[i] {
+                    if sink.cells[gp(s, id)] != token(id, LOW) ||
+                       sink.cells[s.base + r] != token(id, HIGH) {
+                        raise "wrong call argument " + i.show();
+                    }
+                    sink.cells[s.base + r] = token(id, WHOLE);
+                }
+            }
+        }
+        parallel(sink, s.machine, dsts, sources, s.machine.abi.temporary);
+    }
+    for i in 0..inputs.len() {
+        let want = token(inputs[i], WHOLE);
+        let ok = match sig.args[i] {
+            Location::Float(r) => sink.cells[s.base + r] == want,
+            Location::Integer(r) => sink.cells[r] == want,
+            default => true,
+        };
+        if !ok {
+            raise "wrong call argument " + i.show();
+        }
+    }
+    if pointer >= 0 && sink.cells[s.machine.abi.pointer] != token(pointer, WHOLE) {
+        raise "lost function pointer";
+    }
+}
+
+// The emitter schedules this file with its own register numbers.
+fn move_floats(Body s, Moves sink, Vec<int> sources) {
+    if sources.len() == 0 {
+        return;
+    }
+    let locs: Vec<int> = Vec::new();
+    for loc in sources {
+        locs.push(
+            if loc >= s.base {
+                loc - s.base
+            } else {
+                loc
+            },
+        );
+    }
+    let bank: Vec<int> = Vec::new();
+    for i in 0..s.base {
+        bank.push(
+            if i < FIRST_SLOT {
+                sink.cells[s.base + i]
+            } else {
+                sink.cells[i]
+            },
+        );
+    }
+    let order = s.scalar.abi.floats;
+    let (_, count, first, _) = prepare_moves(order, locs);
+    let steps = new Moves(bank, s.scalar.right, s.base);
+    if count == 1 {
+        steps.move_value(s.machine, order[first], locs[first], s.scalar.right);
+    } else if count > 1 {
+        register_moves(steps, s.machine, order, locs, s.scalar.right, count);
+    }
+    for i in 0..FIRST_SLOT {
+        sink.cells[s.base + i] = steps.cells[i];
+    }
+}
+
+fn call(Body s, Node node, int id, int index, int kept) {
+    let (pointer, inputs, _) = call_parts(node);
+    for v in inputs {
+        read(s, v)?;
+    }
+    if pointer >= 0 {
+        read(s, pointer)?;
+    }
+    arrange(s, node)?;
+    let (ints, floats) = volatile(s.target);
+    let live = if s.plan.gp_live.len() == 0 {
+        0
+    } else if index < s.plan.gp_live.len() {
+        s.plan.gp_live[index]
+    } else {
+        raise "missing call mask";
+    };
+    if index >= s.plan.fp_live.len() {
+        raise "missing call mask";
+    }
+    let held = s.plan.fp_live[index];
+    if (live & ~ints) != 0 || (held & ~floats) != 0 {
+        raise "invalid call mask";
+    }
+    for place in places(s, id) {
+        let (loc, _) = place;
+        if (loc >= 0 && loc < FIRST_SLOT && (live & (1 << loc)) != 0) ||
+           (loc >= s.base && (held & (1 << (loc - s.base))) != 0) {
+            raise "restore overwrites call result";
+        }
+    }
+    let saved = preserved(s.target);
+    for i in 0..kept {
+        live = live | (1 << saved[i]);
+    }
+    for r in 0..FIRST_SLOT {
+        if (live & (1 << r)) == 0 {
+            s.cells[r] = EMPTY;
+        }
+        if (held & (1 << r)) == 0 {
+            s.cells[s.base + r] = EMPTY;
+        }
+    }
+}
+
+// Two-word moves write one file before they read the other input.
+fn words(Body s, int id, int first, int second) -> Result<unit, string> {
+    let w = s.widths[id];
+    let low = gp(s, id);
+    let high = home(s.base, s.plan.regs[id]);
+    if low < 0 {
+        return Ok(());
+    }
+    if mixed64(w) {
+        let (integer, value) = if w == Width::F64I64 {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        read(s, integer)?;
+        s.cells[low] = token(id, LOW);
+        read(s, value)?;
+        s.cells[high] = token(id, HIGH);
+    } else if w == Width::F64Pair {
+        read(s, first)?;
+        s.cells[low] = token(id, LOW);
+        read(s, second)?;
+        s.cells[high] = token(id, HIGH);
+    } else {
+        read(s, second)?;
+        s.cells[high] = token(id, HIGH);
+        read(s, first)?;
+        s.cells[low] = token(id, LOW);
+    }
+}
+
+fn instruction(Body s, Node node, int id, int index, int kept) {
+    let params = s.block.params.len();
+    if is_call(node) {
+        call(s, node, id, index, kept)?;
+        write(s, id);
+        return;
+    }
+    let dst = gp(s, id);
+    if floating(s.widths[id]) || is_vector(s.widths[id]) {
+        dst = s.plan.regs[id];
+    }
+    if dst == FOLDED {
+        if id + 1 >= s.widths.len() || match_address(s.block.nodes, params, id + 1).is_none() {
+            raise "invalid folded address";
+        }
+        return;
+    }
+    if dst == REMATERIALIZE {
+        if let Node::Const(_, _) = node {
+            return;
+        }
+        raise "only constants can be rematerialized";
+    }
+    let effect = has_effect(node);
+    if (effect && dst == -1) || (!effect && dst == EFFECT_ONLY) {
+        raise "incorrect effect at value " + id.show();
+    }
+    if dst == -1 {
+        return;
+    }
+    if id > params && gp(s, id - 1) == FOLDED {
+        if let Some(addr) = match_address(s.block.nodes, params, id) {
+            read(s, addr.base)?;
+            read(s, addr.index)?;
+            if addr.value >= 0 {
+                read(s, addr.value)?;
+            }
+            write(s, id);
+            return;
+        }
+        raise "missing indexed access";
+    }
+    match node {
+        Node::Const(_, _) => {},
+        Node::Address(_) => {},
+        Node::StackSlot(_) => {},
+        Node::AlignedSlot(_, _) => {},
+        Node::Words(a, b) => {
+            words(s, id, a, b)?;
+            return;
+        },
+        Node::Reinterpret(_, pair) => {
+            let (low, high) = (gp(s, pair), home(s.base, s.plan.regs[pair]));
+            check_cell(s, high, token(pair, HIGH))?;
+            s.cells[home(s.base, s.plan.regs[id])] = token(id, HIGH);
+            check_cell(s, low, token(pair, LOW))?;
+            s.cells[gp(s, id)] = token(id, LOW);
+            return;
+        },
+        Node::Word(pair, field) => {
+            let w = s.widths[pair];
+            let integer = if mixed64(w) {
+                s.widths[id] != Width::F64
+            } else {
+                field == 0
+            };
+            if integer {
+                check_cell(s, gp(s, pair), token(pair, LOW))?;
+            } else {
+                check_cell(s, home(s.base, s.plan.regs[pair]), token(pair, HIGH))?;
+            }
+        },
+        Node::Apply(op, a, rhs) => {
+            let (input, imm) = select(s.machine.fits, s.block.nodes, params, op, a, rhs);
+            read_word(s, input)?;
+            if imm < 0 {
+                read_word(s, rhs)?;
+            }
+        },
+        Node::Unary(_, x) => read_word(s, x)?,
+        Node::Convert(_, x) => {
+            if floating(s.widths[id]) {
+                read(s, x)?;
+            } else {
+                read_word(s, x)?;
+            }
+        },
+        Node::Select(c, a, b) => {
+            read(s, c)?;
+            read(s, a)?;
+            read(s, b)?;
+        },
+        Node::Float(_, a, b) => {
+            read(s, a)?;
+            read(s, b)?;
+        },
+        Node::CompareFloat(_, a, b) => {
+            read(s, a)?;
+            read(s, b)?;
+        },
+        Node::Load(_, p) => read(s, p)?,
+        Node::LoadAt(_, p, _) => read(s, p)?,
+        Node::LoadNarrow(_, _, _, p) => read(s, p)?,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            _,
+        ) => read(s, p)?,
+        Node::Store(p, x) => {
+            read(s, p)?;
+            read(s, x)?;
+        },
+        Node::StoreAt(p, _, x) => {
+            read(s, p)?;
+            read(s, x)?;
+        },
+        Node::StoreNarrow(_, p, x) => {
+            read(s, p)?;
+            read(s, x)?;
+        },
+        Node::StoreNarrowAt(_, p, _, x) => {
+            read(s, p)?;
+            read(s, x)?;
+        },
+        Node::Vector(_, inputs) => {
+            for x in inputs {
+                read(s, x)?;
+            }
+        },
+        default => {
+            raise "unexpected operation after legalization";
+        },
+    }
+    write(s, id);
+}
+
+fn row(int base, Vec<Width> widths, ScalarPlan plan) -> Vec<int> {
+    let limit = base + FIRST_SLOT;
+    let out: Vec<int> = Vec::new();
+    for id in 0..widths.len() {
+        if !floating(widths[id]) && !is_vector(widths[id]) {
+            out.push(plan.gp[id]);
+            continue;
+        }
+        let loc = home(base, plan.regs[id]);
+        if two_words(widths[id]) && loc >= 0 {
+            // Both words of one value form a single comparable home.
+            loc = limit + plan.gp[id] * limit + loc;
+        }
+        out.push(loc);
+    }
+    return out;
+}
+
+fn empty(int base) -> Vec<int> {
+    let cells: Vec<int> = Vec::new();
+    while cells.len() < base + FIRST_SLOT {
+        cells.push(EMPTY);
+    }
+    return cells;
+}
+
+// Run the real edge scheduler, then look at every home of the successor.
+fn check_edge(Body s, Mixed all, Edge e) {
+    let plan = all.plans[e.target];
+    let widths = all.types[e.target];
+    let next = new Body(
+        s.target,
+        s.machine,
+        s.scalar,
+        all.graph.blocks[e.target],
+        widths,
+        plan,
+        s.base,
+        empty(s.base),
+    );
+    // The scheduler relies on distinct destinations.
+    arrive(next)?;
+    let homes = row(s.base, widths, plan);
+    while homes.len() > e.args.len() {
+        let _ = homes.pop();
+    }
+    let pairs = false;
+    for i in 0..e.args.len() {
+        if homes[i] >= 0 {
+            read(s, e.args[i])?;
+        }
+        pairs = pairs || homes[i] >= s.base + FIRST_SLOT;
+    }
+    let sink = new Moves(s.cells, s.machine.abi.temporary, s.base);
+    let regs = row(s.base, s.widths, s.plan);
+    if pairs {
+        transfer_words(sink, s.machine, e, regs, homes, s.base + FIRST_SLOT);
+    } else {
+        transfer(sink, s.machine, e, regs, homes);
+    }
+    for i in 0..e.args.len() {
+        for place in places(next, i) {
+            let (loc, want) = place;
+            if loc >= 0 && sink.cells[loc] != token(e.args[i], want % 4) {
+                raise "wrong argument " + i.show() + " on edge to block " + e.target.show();
+            }
+        }
+    }
+}
+
+// A comparison or checked operation can move into the branch itself.
+fn fused(Body s, int cond, int low) -> Result<bool, string> {
+    let params = s.block.params.len();
+    if low >= 0 {
+        for helper in (low + 1)..(cond + 1) {
+            if gp(s, helper) != -1 {
+                raise "partially deferred overflow check";
+            }
+        }
+        if let Node::Apply(_, x, y) = s.block.nodes[low - params] {
+            read(s, x)?;
+            read(s, y)?;
+            let (dst, a, b) = (gp(s, low), gp(s, x), gp(s, y));
+            if dst < 0 ||
+               dst >= FIRST_SLOT ||
+               a >= FIRST_SLOT ||
+               b >= FIRST_SLOT ||
+               dst == a ||
+               dst == b {
+                raise "invalid overflow registers";
+            }
+            s.cells[dst] = token(low, WHOLE);
+            return Ok(true);
+        }
+        raise "missing overflow arithmetic";
+    }
+    if gp(s, cond) != -1 || cond < params {
+        return Ok(false);
+    }
+    if let Node::Apply(op, a, rhs) = s.block.nodes[cond - params] {
+        if is_comparison(op) {
+            let (src, imm) = select(s.machine.branch_fits, s.block.nodes, params, op, a, rhs);
+            read(s, src)?;
+            if imm < 0 {
+                read(s, rhs)?;
+            }
+            return Ok(true);
+        }
+    }
+    raise "lost branch condition";
+}
+
+fn overflow_result(Body s) -> int {
+    if let Exit::Branch(cond, yes, no) = s.block.exit {
+        let params = s.block.params.len();
+        if cond >= params && gp(s, cond) == -1 {
+            if let Node::Apply(_, a, b) = s.block.nodes[cond - params] {
+                if gp(s, a) == -1 && gp(s, b) == -1 {
+                    return candidate(s.machine, s.block, cond, yes, no);
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+fn check_block(Native t, Mixed all, int index, int base) {
+    let m = native_machine(t);
+    let block = all.graph.blocks[index];
+    let s = new Body(
+        t,
+        m,
+        scalar(t, m),
+        block,
+        all.types[index],
+        all.plans[index],
+        base,
+        empty(base),
+    );
+    let n = block.params.len();
+    if s.widths.len() != n + block.nodes.len() ||
+       s.plan.regs.len() != s.widths.len() ||
+       (s.plan.gp.len() != 0 && s.plan.gp.len() != s.widths.len()) ||
+       s.plan.frame % 8 != 0 {
+        raise "invalid layout size";
+    }
+    check_homes(s, all.kept)?;
+    arrive(s)?;
+    let sig = match s.scalar.abi.classify(all.graph.blocks[0].params, all.graph.result) {
+        Ok(found) => found,
+        Err(_) => {
+            raise "unsupported signature";
+        },
+    };
+    if index == 0 {
+        s.cells = empty(base);
+        enter(s, sig)?;
+    }
+    let low = overflow_result(s);
+    let calls = 0;
+    for i in 0..block.nodes.len() {
+        if n + i != low {
+            instruction(s, block.nodes[i], n + i, calls, all.kept)?;
+        }
+        if is_call(block.nodes[i]) {
+            calls += 1;
+        }
+    }
+    if calls != s.plan.fp_live.len() || (s.plan.gp_live.len() != 0 && calls != s.plan.gp_live.len()) {
+        raise "extra call masks";
+    }
+    match block.exit {
+        Exit::Return(x) => {
+            if sig.result != Location::Void && s.plan.regs[x] != EFFECT_ONLY {
+                read(s, x)?;
+            }
+        },
+        Exit::Trap(r, site) => {
+            read(s, r)?;
+            read(s, site)?;
+        },
+        Exit::TrapAt(r, site, _, _) => {
+            read(s, r)?;
+            read(s, site)?;
+        },
+        Exit::Jump(e) => check_edge(s, all, e)?,
+        Exit::Branch(cond, yes, no) => {
+            if !fused(s, cond, low)? {
+                read(s, cond)?;
+            }
+            check_edge(s, all, yes)?;
+            check_edge(s, all, no)?;
+        },
+        Exit::Unset => {
+            raise "missing exit";
+        },
+    }
+}
+
+fn check_mixed(Native t, Mixed all) -> Result<bool, string> {
+    if all.plans.len() != all.graph.blocks.len() {
+        raise "missing register plan";
+    }
+    let base = FIRST_SLOT;
+    for plan in all.plans {
+        if FIRST_SLOT + plan.frame / 8 > base {
+            base = FIRST_SLOT + plan.frame / 8;
+        }
+    }
+    for i in 0..all.plans.len() {
+        if let Err(message) = check_block(t, all, i, base) {
+            raise "block " + i.show() + " " + message;
+        }
+    }
+    return Ok(true);
+}
+
+/// Check any graph without a memory result. Graphs that end up in the
+/// integer file alone go to the integer checker after legalization.
+fn check_case(Native t, Graph g) -> Result<bool, string> {
+    let planned = match plan_mixed(t, g) {
+        Ok(found) => found,
+        Err(e) => {
+            raise "allocation failed: " + e.show();
+        },
+    };
+    let (lowered, plan) = planned;
+    if let Some(all) = plan {
+        check_mixed(t, all)?;
+        return match plan_function(t, all) {
+            Ok(Some(f)) => check_mixed(t, f),
+            Ok(None) => Ok(true),
+            Err(e) => {
+                raise "allocation failed: " + e.show();
+            },
+        };
+    }
+    return check_integers(t, lowered);
+}

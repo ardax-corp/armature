@@ -42,7 +42,7 @@ use io::stderr;
 use io::stdout;
 use io::sync::write_all;
 use string::to_bytes;
-use symbolic::check_case;
+use banked::check_case;
 use text::Searchable;
 
 fn width(int code) -> Width {
@@ -297,51 +297,6 @@ impl Reader {
     }
 }
 
-// The symbolic checker models the integer register file only.
-fn integer_only(Graph g) -> bool {
-    for b in g.blocks {
-        for w in b.params {
-            if w == Width::F32 || w == Width::F64 || w == Width::I128 {
-                return false;
-            }
-        }
-        for node in b.nodes {
-            let plain = match node {
-                Node::AlignedSlot(_, _) => false,
-                Node::WideConst(_, _) => false,
-                Node::Join(_, _) => false,
-                Node::Word(_, _) => false,
-                Node::Vector(_, _) => false,
-                Node::Float(_, _, _) => false,
-                Node::CompareFloat(_, _, _) => false,
-                Node::Convert(op, _) => match op {
-                    Conversion::Truncate => true,
-                    Conversion::SignExtend => true,
-                    Conversion::ZeroExtend => true,
-                    Conversion::ToBool => true,
-                    Conversion::BoolToI32 => true,
-                    default => false,
-                },
-                Node::Const(w, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
-                Node::Load(w, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
-                Node::LoadAt(w, _, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
-                Node::Indirect(_, _, sig) => {
-                    let ok = sig.result == Width::I32 ||
-                             sig.result == Width::I64 ||
-                             sig.result == Width::Bool ||
-                             sig.result == Width::Void;
-                    ok
-                },
-                default => true,
-            };
-            if !plain {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 fn variant(Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
@@ -407,11 +362,9 @@ fn main() {
             let name = "c" + at.show() + "_" + kind.show();
             match variant(g, kind) {
                 Ok(optimized) => {
-                    if integer_only(optimized) {
-                        if let Err(message) = check_case(target, optimized) {
-                            report(name + " allocation " + message);
-                            continue;
-                        }
+                    if let Err(message) = check_case(target, optimized) {
+                        report(name + " allocation " + message);
+                        continue;
                     }
                 },
                 Err(e) => {
