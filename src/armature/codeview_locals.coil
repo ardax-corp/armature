@@ -19,7 +19,7 @@ fn primitive(Scalar kind) -> Result<int, string> {
         Scalar::I128 => 0x78, // T_INT16
         Scalar::U128 => 0x79, // T_UINT16
         Scalar::Vector(_) => {
-            raise "CodeView vector locations are unsupported";
+            raise "CodeView vectors require a module type table";
         },
         Scalar::Type(_) => {
             raise "CodeView requires primitive scalar types";
@@ -31,10 +31,9 @@ fn primitive(Scalar kind) -> Result<int, string> {
 // DWARF orders the first eight by RAX, RDX, RCX, RBX, RSI, RDI, RBP,
 // RSP. CodeView uses different permutations for each subregister width.
 fn register(Scalar kind, int reg) -> Result<int, string> {
-    if two_words(kind) {
-        raise "a single general register cannot hold a wide CodeView value";
-    }
-    if kind == Scalar::F32 || kind == Scalar::F64 {
+    // Explicit full-width register locations use XMM. Each part of a
+    // split value instead goes through the U64 general-register path.
+    if two_words(kind) || kind == Scalar::F32 || kind == Scalar::F64 {
         if reg < 17 || reg > 32 {
             raise "expected an AMD64 XMM register";
         }
@@ -98,9 +97,12 @@ fn finish_name(Code out, int start, Vec<byte> name) {
 }
 
 fn emit_local(Code out, Variable variable) -> Result<unit, string> {
+    return compact(out, variable, primitive(variable.kind)?);
+}
+
+fn compact(Code out, Variable variable, int type_id) -> Result<unit, string> {
     let name = to_bytes(variable.name);
     let kind = variable.kind;
-    let type_id = primitive(kind)?;
     let start = out.offset();
     match variable.location {
         Location::Words(_) => {
@@ -271,18 +273,30 @@ fn emit_value(
     int hi,
     bool parameter,
 ) -> Result<(), string> {
+    return emit_typed_value(out, sites, id, variable, lo, hi, parameter, primitive(variable.kind)?);
+}
+
+fn emit_typed_value(
+    Code out,
+    Vec<(int, int)> sites,
+    int id,
+    Variable variable,
+    int lo,
+    int hi,
+    bool parameter,
+    int type_id,
+) -> Result<(), string> {
     if !parameter {
         match variable.location {
             Location::Ranges(_) => {},
             Location::Words(_) => {},
             default => {
-                return emit_local(out, variable);
+                return compact(out, variable, type_id);
             },
         }
     }
     let name = to_bytes(variable.name);
     let start = out.offset();
-    let type_id = primitive(variable.kind)?;
     header(out, 0x113e, 6, name.len())?; // S_LOCAL
     out.word(type_id);
     half(out, if parameter {

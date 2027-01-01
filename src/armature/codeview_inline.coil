@@ -4,7 +4,8 @@ use armature::Code;
 use armature::codeview_types::Types;
 use armature::codeview_types::Signature;
 use armature::codeview_annotations::emit_site_from;
-use armature::codeview_locals::emit_value;
+use armature::codeview_locals::emit_typed_value;
+use armature::codeview_locals::primitive;
 use armature::dwarf::Line;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::InlineSite;
@@ -202,6 +203,17 @@ impl Frames {
         HashMap<string, int> names,
         int key,
     ) -> Result<(), string> {
+        return self.emit_with_types(out, sites, files, names, key, None);
+    }
+
+    pub fn emit_with_types(
+        Code out,
+        Vec<(int, int)> sites,
+        Files files,
+        HashMap<string, int> names,
+        int key,
+        Option<Types> types,
+    ) -> Result<(), string> {
         let i = self.cursor;
         let site = self.calls[i];
         let origin = self.origins[i];
@@ -210,7 +222,11 @@ impl Frames {
             let values = self.arguments[self.group].values;
             validate_values(values, names, key)?;
             for value in values {
-                emit_value(out, sites, site.id, value, site.start, site.end, true)?;
+                let type_id = match types {
+                    Some(table) => table.resolve(value.kind)?,
+                    None => primitive(value.kind)?,
+                };
+                emit_typed_value(out, sites, site.id, value, site.start, site.end, true, type_id)?;
             }
             self.group += 1;
         }

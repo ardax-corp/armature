@@ -1,0 +1,151 @@
+use armature::codeview::Signature;
+use armature::codeview::encode_signatures;
+use armature::codeview_types::Types;
+use armature::dwarf::Lane;
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
+use armature::dwarf::Parameters;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
+use armature::object::Definition;
+use tests::assert;
+
+fn read(Vec<byte> data, int at, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+// Type indices count records, not bytes. Follow references instead of
+// assuming a particular order of insertion into the shared type stream.
+fn record(Vec<byte> data, int index, int leaf) -> Result<int, string> {
+    assert!(index >= 0x1000 && read(data, 0, 4) == 4);
+    let at = 4;
+    for _ in 0x1000..index {
+        at += read(data, at, 2) + 2;
+    }
+    assert!(at + 4 <= data.len() && read(data, at + 2, 2) == leaf);
+    return Ok(at);
+}
+
+fn check_array(Vec<byte> data, int index, int element) {
+    let at = record(data, index, 0x1503)?; // LF_ARRAY
+    assert!(read(data, at, 2) == 14 && read(data, at + 4, 4) == element);
+    assert!(read(data, at + 8, 4) == 0x23); // T_UQUAD index on Win64
+    // Numeric size in bytes, empty name, LF_PAD1.
+    assert!(read(data, at + 12, 4) == 0xf1000010);
+}
+
+test("CodeView signatures share each sixteen-byte lane array with parameters and locals") {
+    let f = new Definition("f", [], [0x66], [0x90, 0xc3]);
+    let rows: Vec<Line> = [new Line(0, 0, "vectors", 1, 1)];
+    let pair = Location::Words([Location::Register(1), Location::Relative(7, 48)]);
+    let memory = Location::Relative(7, 32);
+    for (lane, element) in [
+        (Lane::I8, 0x68),
+        (Lane::U8, 0x69),
+        (Lane::I16, 0x72),
+        (Lane::U16, 0x73),
+        (Lane::I32, 0x74),
+        (Lane::U32, 0x75),
+        (Lane::I64, 0x76),
+        (Lane::U64, 0x77),
+        (Lane::F32, 0x40),
+        (Lane::F64, 0x41),
+    ] {
+        let kind = Scalar::Vector(lane);
+        let sig = new Signature(0, [kind, kind], Some(kind), true);
+        let param = new Parameters(0, [new Variable("p", kind, pair)]);
+        let local = new Scope(0, 0, 2, [new Variable("v", kind, memory)]);
+        let cv = encode_signatures([f], rows, [sig], [param], [local])?;
+        let types = cv.types;
+        assert!(types.len() == 4 + 16 + 20 + 16);
+        let (symbol, _) = cv.sites[0];
+        let procedure = record(types, read(cv.bytes, symbol - 4, 4), 0x1008)?;
+        let result = read(types, procedure + 4, 4);
+        check_array(types, result, element)?;
+        let args = record(types, read(types, procedure + 12, 4), 0x1201)?;
+        assert!(read(types, args + 4, 4) == 3 && read(types, args + 16, 4) == 0);
+        assert!(read(types, args + 8, 4) == result && read(types, args + 12, 4) == result);
+        let (first, _) = cv.sites[1];
+        let (block, _) = cv.sites[3];
+        assert!(read(cv.bytes, first - 22, 2) == 0x113e); // S_LOCAL parameter
+        assert!(read(cv.bytes, first - 20, 4) == result && read(cv.bytes, first - 16, 2) == 1);
+        assert!(read(cv.bytes, block + 10, 2) == 0x1111); // S_REGREL32 local
+        assert!(read(cv.bytes, block + 16, 4) == result);
+    }
+}
+
+test("untyped procedures emit only the arrays needed by moving vector locals") {
+    let f = new Definition("f", [], [0x66], [0x90, 0xc3]);
+    let rows: Vec<Line> = [new Line(0, 0, "vectors", 1, 1)];
+    let kind = Scalar::Vector(Lane::U32);
+    let pair = Location::Words([Location::Register(1), Location::Register(2)]);
+    let mem = Location::Relative(7, 32);
+    let ranges = Location::Ranges([new LocationRange(0, 1, pair), new LocationRange(1, 2, mem)]);
+    let scope = new Scope(0, 0, 2, [new Variable("v", kind, ranges)]);
+    let cv = encode_signatures([f], rows, [], [], [scope])?;
+    assert!(cv.types.len() == 20 && cv.sites.len() == 6);
+    let (symbol, _) = cv.sites[0];
+    assert!(read(cv.bytes, symbol - 4, 4) == 0);
+    let (block, _) = cv.sites[1];
+    check_array(cv.types, read(cv.bytes, block + 12, 4), 0x75)?;
+    let (last, _) = cv.sites[4];
+    assert!(read(cv.bytes, last - 10, 2) == 0x1145 && read(cv.bytes, last - 6, 2) == 0);
+    for bad in [Location::Register(1), Location::Words([mem, Location::Constant(0)])] {
+        let wrong = new Scope(0, 0, 2, [new Variable("v", kind, bad)]);
+        assert!(encode_signatures([f], rows, [], [], [wrong]).is_err());
+    }
+    let sig = new Signature(0, [Scalar::Vector(Lane::I32)], None, false);
+    let p = new Parameters(0, [new Variable("v", kind, pair)]);
+    assert!(encode_signatures([f], rows, [sig], [p], []).is_err());
+}
+
+test("array indices cannot alias a primitive with the same low byte in either signature key") {
+    let types = Types::new();
+    // Place the first array at 0x1074. Truncating argument IDs to bytes
+    // or packing the result into eight bits now collides with T_INT4.
+    for i in 0..0x74 {
+        let _ = types.inlinee("f" + i.show())?;
+    }
+    let v = Scalar::Vector(Lane::I32);
+    let sig = new Signature(0, [v], Some(v), false);
+    let a = types.add(sig, None)?;
+    let b = types.add(new Signature(1, [v], Some(Scalar::I32), false), None)?;
+    let c = types.add(new Signature(2, [Scalar::I32], Some(v), false), None)?;
+    let d = types.add(new Signature(3, [Scalar::Vector(Lane::U32)], Some(v), false), None)?;
+    assert!(a != b && a != c && c != d && d != a && types.add(sig, None)? == a);
+    let data = types.finish();
+    check_array(data, 0x1074, 0x74)?;
+    for (index, result, arg) in [(a, 0x1074, 0x1074), (b, 0x74, 0x1074), (c, 0x1074, 0x74)] {
+        let proc = record(data, index, 0x1008)?;
+        assert!(read(data, proc + 4, 4) == result);
+        let list = record(data, read(data, proc + 12, 4), 0x1201)?;
+        assert!(read(data, list + 8, 4) == arg);
+    }
+    let proc = record(data, d, 0x1008)?;
+    let list = record(data, read(data, proc + 12, 4), 0x1201)?;
+    check_array(data, read(data, list + 8, 4), 0x75)?;
+}
+
+test("a vector can move from one XMM register to two general registers") {
+    let f = new Definition("f", [], [0x66], [0x90, 0xc3]);
+    let rows: Vec<Line> = [new Line(0, 0, "vectors", 1, 1)];
+    let kind = Scalar::Vector(Lane::F64);
+    let packed = Location::Register(25); // XMM8
+    let pair = Location::Words([Location::Register(1), Location::Register(2)]);
+    let loc = Location::Ranges([new LocationRange(0, 1, packed), new LocationRange(1, 2, pair)]);
+    let p = new Parameters(0, [new Variable("v", kind, loc)]);
+    let cv = encode_signatures([f], rows, [], [p], [])?;
+    assert!(cv.sites.len() == 5);
+    let (at, _) = cv.sites[1];
+    assert!(read(cv.bytes, at - 6, 2) == 0x1141 && read(cv.bytes, at - 4, 2) == 252);
+    for i in 0..2 {
+        let (part, _) = cv.sites[2 + i];
+        assert!(read(cv.bytes, part - 10, 2) == 0x1143 && read(cv.bytes, part - 4, 4) == 8 * i);
+    }
+}

@@ -44,6 +44,8 @@ test("CodeView locals use the AMD64 register for each scalar width") {
         check_register(Scalar::Bool, reg, 0x30, low[reg])?;
         check_register(Scalar::F32, reg + 17, 0x40, xmm[reg])?;
         check_register(Scalar::F64, reg + 17, 0x41, xmm[reg])?;
+        check_register(Scalar::I128, reg + 17, 0x78, xmm[reg])?;
+        check_register(Scalar::U128, reg + 17, 0x79, xmm[reg])?;
     }
 }
 
@@ -318,5 +320,4 @@ test("CodeView rejects partial, nested and unrepresentable wide locations") {
     let out = Code::reserve(16);
     assert!(emit_local(out, new Variable("x", Scalar::U128, pair)).is_err());
     assert!(out.offset() == 0);
-    assert!(ranged(12, Scalar::Vector(Lane::I32), [new LocationRange(4, 8, pair)]).is_err());
 }

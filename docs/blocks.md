@@ -721,7 +721,9 @@ only debugger display. For example, `Lane::U32` also matches an
 `I8`, `U8`, `I16`, `U16`, `I64`, `U64` and `F64`. Each vector occupies
 16 bytes. In GDB, `print lanes[0]` reads the first element in memory
 order. Both words must still be live. A fused kernel's intermediate steps
-have no independent locations. Vector watches require DWARF output.
+have no independent locations. [Windows CodeView](modules.md#windows-x64-vector-locations)
+shows vectors as typed arrays. As with I128, CodeView requires each word
+in a register or memory.
 
 Choose a point with a surviving instruction or a block exit. An alias
 that emits no code and the interior of a fused operation have no separate

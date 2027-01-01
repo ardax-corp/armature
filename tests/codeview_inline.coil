@@ -6,6 +6,7 @@ use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::InlineSite;
 use armature::dwarf::Line;
+use armature::dwarf::Lane;
 use armature::dwarf::Location;
 use armature::dwarf::LocationRange;
 use armature::dwarf::Parameters;
@@ -318,4 +319,40 @@ test("inline signatures use sparse global site indices and validate each occurre
     }
     info.sites = [];
     assert!(encode_functions(functions(), info, [], [first]).is_err());
+}
+
+test("inline vector parameters share array references with a later physical signature") {
+    let info = nested();
+    let kind = Scalar::Vector(Lane::F32);
+    let pair = Location::Words([Location::Register(2), Location::Relative(7, 40)]);
+    let x = new Variable("v", kind, pair);
+    info.inline_parameters = [new Parameters(1, [x])];
+    // Even without a later signature, the inline parameter must cause
+    // the array record to appear in the module's type stream.
+    let only = encode(info)?;
+    let (first, _) = only.sites[1];
+    let index = read(only.bytes, first - 20, 4);
+    let base = record(only.types, index, 0x1503)?;
+    assert!(read(only.types, base + 4, 4) == 0x40);
+    info.rows.push(new Line(1, 0, "g.coil", 1, 1));
+    let sig = new Signature(1, [kind], Some(kind), false);
+    let output = encode_functions(functions(), info, [sig], [])?;
+    let types = output.types;
+    let ids = inline_ids(output);
+    assert!(ids.len() == 2);
+    for index in ids {
+        let name = record(types, index, 0x1601)?;
+        assert!(read(types, name + 8, 4) == 0);
+    }
+    let (piece, owner) = output.sites[1];
+    assert!(owner == 0 && read(output.bytes, piece - 10, 2) == 0x1143);
+    let array = read(output.bytes, piece - 20, 4);
+    let at = record(types, array, 0x1503)?;
+    assert!(read(types, at + 4, 4) == 0x40);
+    let (physical, id) = output.sites[output.sites.len() - 2];
+    assert!(id == 1);
+    let proc = record(types, read(output.bytes, physical - 4, 4), 0x1008)?;
+    assert!(read(types, proc + 4, 4) == array);
+    let list = record(types, read(types, proc + 12, 4), 0x1201)?;
+    assert!(read(types, list + 8, 4) == array);
 }

@@ -5,6 +5,7 @@
 use armature::Code;
 use armature::coff::Module;
 use armature::codeview::Signature;
+use armature::dwarf::Lane;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
 use armature::dwarf::LocationRange;
@@ -69,6 +70,9 @@ fn object() -> Result<Vec<byte>, string> {
     // remains in the home slot while RAX holds the final result.
     let subtotal_fifth = Location::Words([Location::Register(0), Location::Relative(7, 40)]);
     let saved_result = Location::Words([Location::Relative(7, 8), Location::Register(0)]);
+    // View the first two arguments as four signed 32-bit lanes.
+    // This leaf leaves RCX and RDX unchanged throughout the body.
+    let lanes = Location::Words([Location::Register(2), Location::Register(1)]);
     let scopes: Vec<Scope> = [
         new Scope(
             id,
@@ -78,6 +82,7 @@ fn object() -> Result<Vec<byte>, string> {
                 new Variable("first", w, Location::Register(2)),
                 new Variable("fifth", w, Location::Relative(7, 40)),
                 new Variable("saved", w, saved),
+                new Variable("lanes", Scalar::Vector(Lane::I32), lanes),
             ],
         ),
         new Scope(

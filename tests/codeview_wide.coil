@@ -1,4 +1,5 @@
 use armature::coff::Module;
+use armature::dwarf::Lane;
 use armature::dwarf::Location;
 use armature::dwarf::Scalar;
 use armature::graph::Block;
@@ -14,12 +15,12 @@ use armature::ir::Width;
 use armature::targets::TargetSpec;
 use tests::{assert, matches};
 
-test("a Win64 I128 watch follows both saved words outside the call home area") {
+fn preserve(Width width, Scalar kind) -> Result<Vec<byte>, string> {
     // The wide value stays internal. Only pointers and a scalar result
     // cross the Windows ABI boundary.
     let w = Width::I64;
     let b = Block::new([w, w]);
-    let saved = b.push(Node::Load(Width::I128, 0));
+    let saved = b.push(Node::Load(width, 0));
     let call = b.push(Node::Direct("overwrite", [0], w));
     let store = b.push(Node::Store(1, saved));
     b.exit = Exit::Return(call);
@@ -27,7 +28,7 @@ test("a Win64 I128 watch follows both saved words outside the call home area") {
     for line in 1..5 {
         positions.push(new Source("wide.coil", line, 1));
     }
-    let value = new Watch(saved, "saved", Scalar::I128);
+    let value = new Watch(saved, "saved", kind);
     let stops: Vec<Statement> = [
         new Statement(0, call, store, [value]),
         new Statement(0, store, store, [value]),
@@ -35,7 +36,12 @@ test("a Win64 I128 watch follows both saved words outside the call home area") {
     let input = call_statements(new Graph([b], w), positions, stops)?;
     let out = compile(TargetSpec::parse("x86_64-windows")?, input)?;
     let m = Module::x86_64();
-    let id = m.define_frame_artifact("preserve", out.artifact)?;
+    let id = match m.define_frame_artifact("preserve", out.artifact) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define framed Win64 caller";
+        },
+    };
     let (pc, symbol) = m.call_sites(id)?[0];
     assert!(symbol == "overwrite");
     let scopes = out.scopes(id);
@@ -47,7 +53,7 @@ test("a Win64 I128 watch follows both saved words outside the call home area") {
         assert!(scope.start == next && scope.end > next && scope.variables.len() == 1);
         next = scope.end;
         let v = scope.variables[0];
-        assert!(v.name == "saved" && v.kind == Scalar::I128);
+        assert!(v.name == "saved" && v.kind == kind);
         if let Location::Words(words) = v.location {
             assert!(words.len() == 2 && words[0] != words[1]);
             if scope.start <= pc && pc < scope.end {
@@ -73,5 +79,47 @@ test("a Win64 I128 watch follows both saved words outside the call home area") {
     // .debug$S follows .text, .xdata and .pdata. Procedure and line
     // table each need a relocation pair, as do each block and its two pieces.
     let debug = 20 + 3 * 40;
-    assert!(object[2] == 4 && object[debug + 32] as int == 2 * (2 + 3 * scopes.len()));
+    assert!(object[debug + 32] as int == 2 * (2 + 3 * scopes.len()));
+    return Ok(object);
+}
+
+test("a Win64 I128 watch follows both saved words outside the call home area") {
+    let object = preserve(Width::I128, Scalar::I128)?;
+    assert!(object[2] == 4);
+}
+
+fn read(Vec<byte> bytes, int at, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (bytes[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("a Win64 vector watch shares one array type across call saves and restores") {
+    for (width, lane, element) in [(Width::I32x4, Lane::I32, 0x74), (Width::F64x2, Lane::F64, 0x41)] {
+        let obj = preserve(width, Scalar::Vector(lane))?;
+        let symbols = 20 + 3 * 40;
+        let types = symbols + 40;
+        assert!(obj[2] == 5 && read(obj, types, 8) == 0x542467756265642e); // .debug$T
+        let t = read(obj, types + 20, 4);
+        assert!(read(obj, t, 4) == 4 && read(obj, t + 6, 2) == 0x1503); // C13, LF_ARRAY
+        assert!(read(obj, t + 8, 4) == element && read(obj, t + 16, 2) == 16);
+        assert!(read(obj, types + 16, 4) == 6 + read(obj, t + 4, 2));
+
+        // Each lexical range names the same vector, even in stack slots.
+        let s = read(obj, symbols + 20, 4);
+        assert!(read(obj, s + 4, 4) == 0xf1); // DEBUG_S_SYMBOLS
+        let pos = s + 12;
+        let end = pos + read(obj, s + 8, 4);
+        let locals = 0;
+        while pos < end {
+            if read(obj, pos + 2, 2) == 0x113e {
+                assert!(read(obj, pos + 4, 4) == 0x1000);
+                locals += 1;
+            }
+            pos += 2 + read(obj, pos, 2);
+        }
+        assert!(pos == end && locals >= 3);
+    }
 }

@@ -45,11 +45,13 @@ params = re.search(r"ArgList \(" + args[1] + r"\) \{([^}]*)\}", obj)
 assert params and "LF_ARGLIST" in params[1] and "NumArgs: 5" in params[1], obj
 assert len(re.findall(r"ArgType: .*\(0x76\)", params[1])) == 5, obj
 
-# Procedure, three lexical blocks, three scalar ranges, four word ranges and lines.
+# Procedure, three lexical blocks, three scalar ranges, six word ranges and lines.
 for kind in ("SECREL", "SECTION"):
-    assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 12, obj
+    assert obj.count("IMAGE_REL_AMD64_" + kind + " sum_fifth") == 14, obj
 expected = """S_GPROC32 S_LOCAL S_DEFRANGE_REGISTER S_BLOCK32 S_REGISTER S_REGREL32
-              S_LOCAL S_DEFRANGE_REGISTER S_DEFRANGE_REGISTER_REL S_BLOCK32 S_REGISTER
+              S_LOCAL S_DEFRANGE_REGISTER S_DEFRANGE_REGISTER_REL
+              S_LOCAL S_DEFRANGE_SUBFIELD_REGISTER S_DEFRANGE_SUBFIELD_REGISTER
+              S_BLOCK32 S_REGISTER
               S_CONSTANT S_LOCAL S_DEFRANGE_SUBFIELD_REGISTER S_DEFRANGE_REGISTER_REL
               S_END S_BLOCK32 S_REGISTER S_LOCAL S_DEFRANGE_REGISTER_REL
               S_DEFRANGE_SUBFIELD_REGISTER S_END S_END S_END""".split()
@@ -65,15 +67,22 @@ assert re.search(r"Kind: S_LOCAL[^}]*IsParameter[^}]*VarName: second", obj), obj
 assert obj.count("IsParameter") == 1 and "VarName: saved" in obj, obj
 ranges = re.findall(r"OffsetStart: sum_fifth\+(0x\w+)[^}]*Range: (0x\w+)", obj)
 assert [(int(at, 16), int(size, 16)) for at, size in ranges] == [
-    (0, 23), (3, 5), (8, 10), (18, 4), (18, 4), (22, 1), (22, 1)
+    (0, 23), (3, 5), (8, 10), (0, 23), (0, 23), (18, 4), (18, 4), (22, 1), (22, 1)
 ], obj
+# Follow the vector local to its four-element signed array type.
+lanes = re.search(r"Kind: S_LOCAL[^}]*Type: .*?(0x\w+)[^}]*VarName: lanes", obj)
+assert lanes, obj
+array = re.search(r"Array \(" + lanes[1] + r"\) \{([^}]*)\}", obj)
+assert array and "LF_ARRAY" in array[1] and re.search(r"SizeOf: 16\b", array[1]), obj
+assert re.search(r"ElementType: .*\(0x74\)", array[1]), obj
+assert re.search(r"IndexType: .*\(0x23\)", array[1]), obj
 # Flip the locations between the two views. A field at offset zero
 # must still be marked as a piece, even when it resides in memory.
 wide = [("subtotal_fifth", "78"), ("saved_result", "79")]
 for name, code in wide:
     assert re.search(r"Kind: S_LOCAL[^}]*Type: .*\(0x" + code + r"\)[^}]*VarName: " + name, obj), obj
-pieces = re.findall(r"Kind: S_DEFRANGE_SUBFIELD_REGISTER[^}]*Register: RAX[^}]*OffsetInParent: (\d+)", obj)
-assert pieces == ["0", "8"], obj
+pieces = re.findall(r"Kind: S_DEFRANGE_SUBFIELD_REGISTER[^}]*Register: (\w+)[^}]*OffsetInParent: (\d+)", obj)
+assert pieces == [("RCX", "0"), ("RDX", "8"), ("RAX", "0"), ("RAX", "8")], obj
 spills = re.findall(r"BaseRegister: RSP[^}]*HasSpilledUDTMember: Yes\s+OffsetInParent: (\d+)\s+BasePointerOffset: (\d+)", obj)
 assert spills == [("8", "40"), ("0", "8")], obj
 assert "BaseRegister: RSP" in obj and "BasePointerOffset: 8" in obj, obj
@@ -97,9 +106,16 @@ if (work / "pdb").exists():
     assert re.search(r"S_DEFRANGE_REGISTER_REL .*\n.*register = RSP, offset = 8,.*\n.*range = \[0001:0*24,\+10\)", pdb), pdb
     for name, code in wide:
         assert re.search(r"S_LOCAL .*`" + name + r"`\n\s*type\s*=\s*0x0*" + code + r"\b", pdb), pdb
+    # The linker can assign a different array type index.
+    lanes = re.search(r"S_LOCAL .*`lanes`\n\s*type\s*=\s*(0x\w+)", pdb)
+    assert lanes, pdb
+    array = re.search(lanes[1] + r" \| LF_ARRAY .*\n\s*(.*)", pdb)
+    assert array and re.search(r"size: 16, index type: 0x0*23 .*element type: 0x0*74\b", array[1]), pdb
     # Both pieces need the relocated address of their enclosing block.
-    pieces = re.findall(r"S_DEFRANGE_SUBFIELD_REGISTER .*\n.*register = RAX, .*offset in parent = (\d+)\n.*range = \[0001:(\d+),\+(\d+)\)", pdb)
-    assert [tuple(map(int, p)) for p in pieces] == [(0, 34, 4), (8, 38, 1)], pdb
+    pieces = re.findall(r"S_DEFRANGE_SUBFIELD_REGISTER .*\n.*register = (\w+), .*offset in parent = (\d+)\n.*range = \[0001:(\d+),\+(\d+)\)", pdb)
+    assert [(reg, int(off), int(at), int(size)) for reg, off, at, size in pieces] == [
+        ("RCX", 0, 16, 23), ("RDX", 8, 16, 23), ("RAX", 0, 34, 4), ("RAX", 8, 38, 1)
+    ], pdb
     spills = re.findall(r"S_DEFRANGE_REGISTER_REL .*\n.*register = RSP, offset = (\d+), offset in parent = (\d+), has spilled udt = true\n.*range = \[0001:(\d+),\+(\d+)\)", pdb)
     assert [tuple(map(int, p)) for p in spills] == [(40, 8, 34, 4), (8, 0, 38, 1)], pdb
     # The linker fills parent/end symbol offsets. Follow them through the

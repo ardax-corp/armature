@@ -12,7 +12,7 @@ use armature::dwarf::enter_range;
 use armature::dwarf::validate_variables;
 use armature::dwarf::Parameters;
 use armature::dwarf::validate_values;
-use armature::codeview_locals::emit_value;
+use armature::codeview_locals::emit_typed_value;
 use armature::dwarf::check_row;
 use armature::object::Definition;
 use collections::map::HashMap;
@@ -40,6 +40,7 @@ fn procedure(
     int id,
     Definition f,
     int type_index,
+    Types types,
     Option<Parameters> arguments,
     Frames frames,
     Files files,
@@ -79,7 +80,16 @@ fn procedure(
             // Reserve a distinct index so a lexical block can shadow a parameter.
             validate_values(group.values, names, scopes.len())?;
             for value in group.values {
-                emit_value(out, sites, id, value, 0, f.body.len(), true)?;
+                emit_typed_value(
+                    out,
+                    sites,
+                    id,
+                    value,
+                    0,
+                    f.body.len(),
+                    true,
+                    types.resolve(value.kind)?,
+                )?;
             }
         }
         let ends: Vec<int> = Vec::new();
@@ -125,7 +135,15 @@ fn procedure(
             previous = lo;
             was_scope = !take_call;
             if take_call {
-                frames.emit(out, sites, files, names, scopes.len() + 1 + cursor)?;
+                frames
+                    .emit_with_types(
+                        out,
+                        sites,
+                        files,
+                        names,
+                        scopes.len() + 1 + cursor,
+                        Some(types),
+                    )?;
                 closing.push(0x114e0002); // S_INLINESITE_END
                 continue;
             }
@@ -142,7 +160,16 @@ fn procedure(
             half(out, 0); // SECTION
             half(out, 0); // empty block name and padding
             for variable in scope.variables {
-                emit_value(out, sites, id, variable, scope.start, scope.end, false)?;
+                emit_typed_value(
+                    out,
+                    sites,
+                    id,
+                    variable,
+                    scope.start,
+                    scope.end,
+                    false,
+                    types.resolve(variable.kind)?,
+                )?;
             }
             index += 1;
         }
@@ -242,7 +269,19 @@ fn encode_functions(
             type_index = types.add(signatures[signature], arguments)?;
             signature += 1;
         }
-        index = procedure(out, sites, id, f, type_index, arguments, frames, files, scopes, index)?;
+        index = procedure(
+            out,
+            sites,
+            id,
+            f,
+            type_index,
+            types,
+            arguments,
+            frames,
+            files,
+            scopes,
+            index,
+        )?;
         out.word(0xf2); // DEBUG_S_LINES
         let size = out.offset();
         out.word(0);

@@ -454,6 +454,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    records physical arguments and follows locals and arguments between
    registers and memory. [I128 locations](docs/modules.md#windows-x64-wide-integer-locations)
    describe both contiguous and split values in COFF and linked PDBs.
+   [Vector watches](docs/modules.md#windows-x64-vector-locations) share
+   typed arrays with physical and inline signatures.
    [Function signatures](docs/modules.md#windows-x64-function-signatures)
    describe scalar results and fixed or variadic argument lists in the
    linked PDB. [Inline frames](docs/modules.md#windows-x64-inline-frames)

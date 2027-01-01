@@ -1,8 +1,9 @@
-// CodeView C13 TPI records for scalar Windows x64 procedures.
+// CodeView C13 TPI records for Windows x64 procedures.
 use armature::Code;
 use armature::codeview_locals::primitive;
 use armature::codeview_locals::half;
 use armature::dwarf::Scalar;
+use armature::dwarf::Lane;
 use armature::dwarf::Parameters;
 use collections::map::HashMap;
 use string::{from_bytes, to_bytes};
@@ -17,22 +18,67 @@ class Signature {
     pub variadic: bool,
 }
 
-// Argument lists and procedures have separate keys but share the same
+fn element_type(Lane lane) -> int {
+    return match lane {
+        Lane::I8 => 0x68,
+        Lane::U8 => 0x69,
+        Lane::I16 => 0x72,
+        Lane::U16 => 0x73,
+        Lane::I32 => 0x74,
+        Lane::U32 => 0x75,
+        Lane::I64 => 0x76,
+        Lane::U64 => 0x77,
+        Lane::F32 => 0x40,
+        Lane::F64 => 0x41,
+    };
+}
+
+// Arrays, argument lists and procedures have separate keys but share the same
 // index space. No type records or section header for an untyped module.
-class Types {
+// Inline frames and physical procedures must append to one module table.
+shared class Types {
     data: Code,
     lists: HashMap<string, int>,
     procedures: HashMap<int, int>,
     inlinees: int,
+    arrays: HashMap<int, int>,
 }
 
 impl Types {
     pub static fn new() -> Types {
-        return new Types(Code::reserve(0), HashMap::new(), HashMap::new(), 0);
+        return new Types(Code::reserve(0), HashMap::new(), HashMap::new(), 0, HashMap::new());
     }
 
     fn next_index() -> int {
-        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees;
+        return 0x1000 + self.lists.len() + self.procedures.len() + self.inlinees + self.arrays.len();
+    }
+
+    // Use a 16-byte LF_ARRAY with a typed element, as in Clang CodeView.
+    // Intern it on first use, even in a module without function signatures.
+    fn array(int element) -> int {
+        let index = self.arrays.get_or(element, 0);
+        if index == 0 {
+            if self.data.offset() == 0 {
+                self.data.word(4);
+            }
+            index = self.next_index();
+            let _ = self.arrays.insert(element, index);
+            half(self.data, 14);
+            half(self.data, 0x1503); // LF_ARRAY
+            self.data.word(element);
+            self.data.word(0x23); // unsigned 64-bit index
+            half(self.data, 16);
+            self.data.emit(0); // empty name
+            self.data.emit(0xf1); // LF_PAD1
+        }
+        return index;
+    }
+
+    pub fn resolve(Scalar kind) -> Result<int, string> {
+        if let Scalar::Vector(lane) = kind {
+            return Ok(self.array(element_type(lane)));
+        }
+        return primitive(kind);
     }
 
     pub fn inlinee(string name) -> Result<int, string> {
@@ -90,13 +136,21 @@ impl Types {
         }
         let result = 3; // T_VOID
         if let Some(kind) = signature.result {
-            result = primitive(kind)?;
+            result = self.resolve(kind)?;
         }
-        // All supported primitive codes fit in one ASCII byte. An exact key
-        // keeps equality independent of hash collisions and source names.
+        // Primitive codes fit in one ASCII byte. Reserve 1 for a vector
+        // followed by its element code and 0 for the variadic sentinel.
+        // Emit array types before the list that references them.
         let codes: Vec<byte> = Vec::with_capacity(count);
         for kind in signature.args {
-            codes.push(primitive(kind)? as byte);
+            if let Scalar::Vector(lane) = kind {
+                let element = element_type(lane);
+                let _ = self.array(element);
+                codes.push(1);
+                codes.push(element as byte);
+            } else {
+                codes.push(primitive(kind)? as byte);
+            }
         }
         if signature.variadic {
             codes.push(0); // T_NOTYPE marks the ellipsis and counts as an entry.
@@ -117,11 +171,18 @@ impl Types {
             half(self.data, 6 + 4 * count);
             half(self.data, 0x1201); // LF_ARGLIST
             self.data.word(count);
-            for code in codes {
-                self.data.word(code as int);
+            let i = 0;
+            while i < codes.len() {
+                let code = codes[i] as int;
+                if code == 1 {
+                    i += 1;
+                    code = self.arrays.get_or(codes[i] as int, 0);
+                }
+                self.data.word(code);
+                i += 1;
             }
         }
-        let pair = (list << 8) | result;
+        let pair = (list << 32) | result;
         let index = self.procedures.get_or(pair, 0);
         if index == 0 {
             index = self.next_index();

@@ -1137,13 +1137,14 @@ A value ID in a graph is insufficient to describe a register or a spill.
 | `Location::Register(reg)` | The value is in the named machine register. |
 | `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
-| `Location::Words([low, high])` | Two eight-byte pieces of a wide integer, or of a vector in DWARF. |
+| `Location::Words([low, high])` | Two eight-byte pieces of a wide integer or vector. |
 | `Location::Ranges(entries)` | One entry per live interval. Windows accepts register and memory entries. |
 
-For DWARF `Scalar::I128`, `Scalar::U128` and `Scalar::Vector(lane)`,
+For `Scalar::I128`, `Scalar::U128` and `Scalar::Vector(lane)`,
 use `Relative` for 16 consecutive bytes in memory or `Words` for separate
-locations. Each word can be a register, a memory location or a constant
-holding the raw 64 bits. For example, `Location::Words([Location::Register(0),
+locations. Each word can be a general register or a memory location.
+DWARF also accepts a constant holding the raw 64 bits. For example,
+`Location::Words([Location::Register(0),
 Location::Constant(-1)])` takes the low word from register zero and sets
 all high bits. When either piece moves, start a new range describing
 both words. For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)
@@ -1154,8 +1155,9 @@ Floating values require a register or memory location. Use **DWARF register
 numbers** even on Windows. For example, the first integer argument at
 function entry uses 5 for System V RDI, 2 for Windows RCX, 0 for AArch64
 X0 and 10 for RV64 a0. Windows translates these to CodeView registers.
-It accepts integer registers 0–15, XMM registers 17–32 for floats, and
-signed 32-bit displacements from general registers. For DWARF the encoder
+It accepts integer registers 0–15, XMM registers 17–32 for floats and complete
+128-bit values, and signed 32-bit displacements from general registers.
+For DWARF the encoder
 accepts register numbers 0–65535. The caller must choose a register that
 exists on the selected target and holds the declared value.
 
@@ -2048,7 +2050,9 @@ and `llvm-pdbutil` to check both the object and linked PDB.
 
 Use `Scalar::I128` or `Scalar::U128` to control signedness. Use
 `Location::Relative(7, offset)` for a contiguous 16-byte value at
-`RSP + offset`. For separate words, supply the least significant word
+`RSP + offset`. If the entire value is in one XMM register, pass
+`Location::Register(17)` for XMM0 through `Location::Register(32)`
+for XMM15. For separate words, supply the least significant word
 first. In the [Windows example](../examples/windows_locals.coil), this
 view combines the subtotal in RAX and the fifth argument on the stack.
 
@@ -2069,6 +2073,25 @@ For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)
 use the original I128 value ID. Armature follows register saves at a
 call. This works for internal I128 values. Passing I128 across the
 Windows ABI still requires [explicit adaptation](calls.md#128-bit-integer-arguments).
+
+### Windows x64 vector locations
+
+Use `Scalar::Vector(lane)` with a [matching lane type](blocks.md#debug-wide-integers-and-first-class-vectors).
+The [Windows example](../examples/windows_locals.coil) combines two
+64-bit registers into a four-element signed array.
+
+```coil excerpt
+let pair = Location::Words([Location::Register(2), Location::Register(1)]);
+let lanes = new Variable("lanes", Scalar::Vector(Lane::I32), pair);
+```
+
+Import `Lane` from `armature::dwarf`. Here `lanes[0]` starts at the low
+bits of RCX and `lanes[2]` starts at the low bits of RDX. CodeView uses
+a 16-byte `LF_ARRAY` record for each distinct element type in the module.
+Local variables, physical and inline parameters, and source signatures
+share the same array records. The [wide integer location rules](#windows-x64-wide-integer-locations)
+also apply to vectors. Use a single XMM register for a packed value or
+two words for a materialized vector.
 
 ### Windows x64 function signatures
 
@@ -2098,12 +2121,13 @@ writer keeps their existing untyped procedure records.
 - Pass `None` for a void result. Set the final flag to `true` for a
   variadic function. Armature appends the ellipsis automatically.
 - Supported types are `I32`, `U32`, `I64`, `U64`, `I128`, `U128`, `F32`,
-  `F64` and `Bool` from `armature::dwarf::Scalar`. The CodeView argument record
+  `F64`, `Bool` and `Vector(lane)` from `armature::dwarf::Scalar`.
+  The CodeView argument record
   fits 16,318 entries including the ellipsis. These limits apply to
   debug metadata. The API leaves machine code and calling conventions
   unchanged.
 
-The writer emits `.debug$T` for signatures and inline function IDs.
+The writer emits `.debug$T` for signatures, vector types and inline function IDs.
 Functions with the same argument types share a list. Matching results
 also share the procedure type. To inspect the linked records, run
 `llvm-pdbutil dump --types --symbols app.pdb` and follow the procedure's
