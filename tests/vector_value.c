@@ -19,6 +19,12 @@ extern bits integer_logic(bits, bits);
 extern bits masked_bytes(bits, bits, bits);
 extern bytes value_bytes(bytes, bytes);
 extern bytes value_self_shift8(bytes);
+extern bytes value_weave8(bytes);
+extern bytes *weave8(bytes *, const bytes *);
+extern bytes *weave8_scalar(bytes *, const bytes *);
+extern bytes *reverse8(bytes *, const bytes *);
+extern bytes *pick8(bytes *, const bytes *);
+extern bytes *broadcast8(bytes *, const bytes *);
 extern halves value_self_shift(halves);
 extern halves value_product(halves, halves);
 extern halves value_weave16(halves);
@@ -161,6 +167,23 @@ unsigned long long run_vector_value(void) {
         unsigned n = pattern8[i] & 7;
         if (shifted8[i] != (unsigned char)(((pattern8[i] ^ 128u) >> n) - (128u >> n)))
             return __LINE__;
+    }
+    // All sixteen differences are distinct, including values above 127.
+    bytes packed8 = pattern8, scalar8 = pattern8, woven8 = value_weave8(pattern8);
+    bytes reversed8 = pattern8, picked8 = pattern8, repeated8 = pattern8;
+    if (weave8(&packed8, &packed8) != &packed8 ||
+        weave8_scalar(&scalar8, &scalar8) != &scalar8 ||
+        reverse8(&reversed8, &reversed8) != &reversed8 ||
+        pick8(&picked8, &picked8) != &picked8 ||
+        broadcast8(&repeated8, &repeated8) != &repeated8) return __LINE__;
+    const unsigned first8[] = {11, 2, 13, 9, 0, 15, 8, 4, 2, 7, 3, 14, 6, 11, 12, 10};
+    const unsigned second8[] = {0, 7, 5, 4, 3, 8, 11, 15, 1, 6, 14, 9, 13, 10, 12, 2};
+    for (unsigned i = 0; i < 16; ++i) {
+        unsigned j = second8[i];
+        unsigned char want = (unsigned char)(pattern8[first8[j]] - pattern8[j]);
+        if (woven8[i] != want || packed8[i] != want || scalar8[i] != want) return __LINE__;
+        if (reversed8[i] != pattern8[15 - i] || picked8[i] != pattern8[(i*i + 1) % 16] ||
+            repeated8[i] != pattern8[15]) return __LINE__;
     }
     halves pattern16 = {0, 1, 0x8001, 0xffff, 0x7fff, 0xabc4, 0x8000, 0x1233};
     // Compare both pointer paths in place and the by-value ABI against

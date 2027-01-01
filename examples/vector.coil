@@ -401,6 +401,15 @@ fn build(Module m, Native target, bool rvv) -> Result<Vec<byte>, Error> {
     weave.output = weave.push(Step::Permute(delta, [6, 3, 4, 1, 7, 0, 5, 2]));
     export_value(m, target, "value_weave16", weave)?;
     export(m, target, rvv, "weave16", weave)?;
+    // Mix low and high bytes within each half, repeating two sources.
+    let bytes = Kernel::new(Shape::I8x16, 1);
+    let picked = bytes
+        .push(Step::Permute(0, [11, 2, 13, 9, 0, 15, 8, 4, 2, 7, 3, 14, 6, 11, 12, 10]));
+    let diff8 = bytes.push(Step::Apply(Binary::Sub, picked, 0));
+    bytes.output = bytes
+        .push(Step::Permute(diff8, [0, 7, 5, 4, 3, 8, 11, 15, 1, 6, 14, 9, 13, 10, 12, 2]));
+    export_value(m, target, "value_weave8", bytes)?;
+    export(m, target, rvv, "weave8", bytes)?;
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
         let n = lanes(shape);
         let suffix = (128 / n).show();

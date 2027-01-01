@@ -333,8 +333,9 @@ and XMM5 for intermediate results, leaving four registers for inputs
 and other values. Per-lane shifts reserve XMM3–5, leaving
 three registers for live values. Unused inputs and dead steps do not consume registers.
 A mixed-half I16x8 permutation reserves XMM4. Other I16x8
-permutations need no scratch register. The scheduler rejects kernels
-that exceed the available registers and those using byte permutations.
+permutations need no scratch register. Byte permutations use up to
+three scratch registers (XMM3–5). The scheduler rejects by-value
+kernels that exceed the available registers.
 The generated leaf keeps the stack and nonvolatile registers unchanged. See the
 [generator](../testing/platform_vectors.coil) and [C caller](../tests/platform_vectors.h)
 for an example with 17 arguments and unused positions.
@@ -668,7 +669,7 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts, 16-, 32- and 64-bit permutations | 5 |
+| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 5 |
 | `Native::Aapcs64` | NEON arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
@@ -690,6 +691,26 @@ and joins them with `shufps`. This takes seven shuffles and one scratch
 register. It preserves the exact lane bits. See `weave16` in the
 [vector example](../examples/vector.coil) for a chain that keeps the
 input live across the first permutation.
+
+For I8x16, supply 16 indices in 0–15. The x86-64 implementation
+uses baseline SSE2 on Linux, macOS and Windows. No SSSE3 feature
+check or constant pool is needed.
+
+| Byte order | SSE2 scratch registers |
+| --- | ---: |
+| Broadcast one byte to all lanes | 0 |
+| Reorder intact pairs, optionally swapping bytes in every pair | 0 or 1 |
+| Repeat the same arbitrary eight selections twice | 2 |
+| Any other order | 3 |
+
+The first matching row applies. For example, reversing all 16 bytes
+reverses eight words and swaps their bytes using one temporary.
+For a general order Armature gathers the containing words for eight
+bytes at a time. Each word is multiplied by 1 or 256 to place the
+requested byte in the high position. A logical shift and an unsigned
+pack then join the two halves without saturating any byte. See
+`weave8` in the [vector example](../examples/vector.coil) for repeated
+indices and a source used again after the permutation.
 
 All four integer widths support packed wrapping multiplication.
 The same lowering applies to standalone kernels and inline regions.

@@ -23,6 +23,12 @@ enum Packing {
     Custom(fn(Kernel, bool) -> bool),
 }
 
+const GENERAL_BYTES = -1;
+
+const SPLAT_BYTE = -2;
+
+const REPEATED_BYTES = -3;
+
 // Without liveness information, conservatively check even unused steps.
 fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
     return available_for(x86, k, last, free, 14);
@@ -35,14 +41,24 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
         return free;
     }
     for i in 0..k.steps.len() {
-        if x86 && k.shape == Shape::I16x8 {
+        if let Some(uses) = last {
+            if uses[k.inputs + i] < 0 {
+                continue;
+            }
+        }
+        if x86 && (k.shape == Shape::I16x8 || k.shape == Shape::I8x16) {
             if let Step::Permute(_, order) = k.steps[i] {
-                if let Some(uses) = last {
-                    if uses[k.inputs + i] < 0 {
-                        continue;
+                if order.len() == 16 {
+                    let plan = byte_plan(order);
+                    if plan == GENERAL_BYTES {
+                        return free & ~(7 << (scratch - 1));
                     }
-                }
-                if mixed_halves(order) {
+                    if plan == REPEATED_BYTES {
+                        free &= ~(3 << scratch);
+                    } else if plan >= 0 && ((plan & 1) != 0 || mixed_halves(plan >> 1)) {
+                        free &= ~(1 << scratch);
+                    }
+                } else if mixed_halves(word_order(order, 0, 0)) {
                     free &= ~(1 << scratch);
                 }
                 continue;
@@ -50,11 +66,6 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
         }
         if let Step::Apply(op, _, _) = k.steps[i] {
             if x86 && is_comparison(op) {
-                if let Some(uses) = last {
-                    if uses[k.inputs + i] < 0 {
-                        continue;
-                    }
-                }
                 let count = compare_scratch(k.shape, op);
                 free &= ~(((1 << count) - 1) << scratch);
                 continue;
@@ -63,11 +74,6 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
             let missing_product = op == Binary::Mul && k.shape != Shape::I16x8;
             if !packed_shift && !missing_product {
                 continue;
-            }
-            if let Some(uses) = last {
-                if uses[k.inputs + i] < 0 {
-                    continue;
-                }
             }
             if packed_shift {
                 if k.shape == Shape::F32x4 || k.shape == Shape::F64x2 {
@@ -140,17 +146,11 @@ fn win_inline(Kernel k, bool shared) -> bool {
     return sse_schedule(k, last, sse_bank(WIN_SCRATCH, shared), WIN_SCRATCH).is_some();
 }
 
-fn schedule_mask(Kernel k, Vec<int> last, int free, bool restrict_shuffles) -> Option<Vec<int>> {
-    return allocate(k, last, free, restrict_shuffles, 0);
+fn schedule_mask(Kernel k, Vec<int> last, int free, bool x86) -> Option<Vec<int>> {
+    return allocate(k, last, free, x86, 0);
 }
 
-fn allocate(
-    Kernel k,
-    Vec<int> last,
-    int free,
-    bool restrict_shuffles,
-    int fixed,
-) -> Option<Vec<int>> {
+fn allocate(Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Vec<int>> {
     let regs = filled(last.len(), -1);
     let id = 0;
     while id < last.len() {
@@ -169,7 +169,7 @@ fn allocate(
         let a = -1;
         let b = -1;
         if id >= k.inputs {
-            let (left, right) = sources(restrict_shuffles, k.steps[id - k.inputs]);
+            let (left, right) = sources(x86, k.steps[id - k.inputs]);
             a = left;
             b = right;
         }
@@ -187,13 +187,6 @@ fn allocate(
             free = free ^ (1 << dst);
         }
         regs[id] = dst;
-        if restrict_shuffles && id >= k.inputs {
-            if let Step::Permute(_, order) = k.steps[id - k.inputs] {
-                if order.len() > 8 {
-                    return None;
-                }
-            }
-        }
         if b >= 0 && b != a && last[b] == id {
             free = free | (1 << regs[b]);
         }
@@ -276,8 +269,10 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
             },
             Step::Permute(_, order) => {
                 if x86 {
-                    if order.len() == 8 {
-                        shuffle_words(code, dst, regs[a], order, scratch);
+                    if order.len() == 16 {
+                        shuffle_bytes(code, dst, regs[a], order, scratch);
+                    } else if order.len() == 8 {
+                        shuffle_words(code, dst, regs[a], word_order(order, 0, 0), scratch);
                     } else {
                         shuffle(code, dst, regs[a], order);
                     }
@@ -792,15 +787,19 @@ fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
     rr(code, opcode, dst, b);
 }
 
-// PSHUFLW and PSHUFHW can each pick from only one 64-bit half.
-// Keep the scheduler and the emitter on the same scratch decision.
-fn mixed_halves(Vec<int> order) -> bool {
+// Eight word indices fit in eight nibbles. Reuse this representation
+// for both halves of a byte shuffle without building temporary vectors.
+fn word_order(Vec<int> order, int start, int shift) -> int {
+    let words = 0;
     for i in 0..8 {
-        if ((order[i] ^ order[i & 4]) & 4) != 0 {
-            return true;
-        }
+        words |= (order[start + i] >> shift) << (4 * i);
     }
-    return false;
+    return words;
+}
+
+// Check bit 2 of adjacent indices, except across the half boundary.
+fn mixed_halves(int words) -> bool {
+    return ((words ^ (words >> 4)) & 0x04440444) != 0;
 }
 
 fn word_control(Code code, int dst, int src, bool high, int control) {
@@ -816,31 +815,31 @@ fn word_control(Code code, int dst, int src, bool high, int control) {
 
 // Select one source dword per word, then collect each pair of words in
 // the low dword of its half. Only dwords 0 and 2 feed the final SHUFPS.
-fn gather_words(Code code, int dst, int src, Vec<int> order, int start) {
+fn gather_words(Code code, int dst, int src, int words) {
     let control = 0;
     for i in 0..4 {
-        control |= (order[start + i] >> 1) << (2 * i);
+        control |= ((words >> (4 * i + 1)) & 3) << (2 * i);
     }
     rr(code, 0x70, dst, src);
     code.emit(control);
     for i in 0..2 {
-        let at = start + 2 * i;
-        let pair = (order[at] & 1) | ((2 + (order[at + 1] & 1)) << 2);
+        let pair_words = words >> (8 * i);
+        let pair = (pair_words & 1) | 8 | ((pair_words >> 2) & 4);
         word_control(code, dst, dst, i == 1, pair);
     }
 }
 
-fn shuffle_words(Code code, int dst, int src, Vec<int> order, int scratch) {
-    if mixed_halves(order) {
+fn shuffle_words(Code code, int dst, int src, int words, int scratch) {
+    if mixed_halves(words) {
         // Read the upper result first since dst may overwrite src.
-        gather_words(code, scratch, src, order, 4);
-        gather_words(code, dst, src, order, 0);
+        gather_words(code, scratch, src, words >> 16);
+        gather_words(code, dst, src, words);
         code.x86_rr(0x0fc6, dst, scratch, false);
         code.emit(0x88);
         return;
     }
     // Swap or duplicate whole halves before rearranging their words.
-    let halves = 0x44 | ((order[0] >> 2) * 0x0a) | ((order[4] >> 2) * 0xa0);
+    let halves = 0x44 | (((words >> 2) & 1) * 0x0a) | (((words >> 18) & 1) * 0xa0);
     let current = src;
     if halves != 0xe4 {
         rr(code, 0x70, dst, src);
@@ -850,7 +849,7 @@ fn shuffle_words(Code code, int dst, int src, Vec<int> order, int scratch) {
     for i in 0..2 {
         let control = 0;
         for j in 0..4 {
-            control |= (order[i * 4 + j] & 3) << (2 * j);
+            control |= ((words >> (16 * i + 4 * j)) & 3) << (2 * j);
         }
         if control != 0xe4 {
             word_control(code, dst, current, i == 1, control);
@@ -859,6 +858,123 @@ fn shuffle_words(Code code, int dst, int src, Vec<int> order, int scratch) {
     }
     if current != dst {
         rr(code, 0x6f, dst, current);
+    }
+}
+
+// Nonnegative plans preserve pairs, optionally swapping every pair.
+// Share this decision with scratch reservation, including dead-source reuse.
+fn byte_plan(Vec<int> order) -> int {
+    let swap = order[0] & 1;
+    let words = 0;
+    for i in 0..8 {
+        let first = order[2 * i];
+        if (first & 1) != swap || order[2 * i + 1] != (first ^ 1) {
+            let same = true;
+            for j in 0..8 {
+                if order[j] != order[j + 8] {
+                    return GENERAL_BYTES;
+                }
+                same = same && order[j] == order[0];
+            }
+            return if same {
+                SPLAT_BYTE
+            } else {
+                REPEATED_BYTES
+            };
+        }
+        words |= (first >> 1) << (4 * i);
+    }
+    return (words << 1) | swap;
+}
+
+// Select eight containing words, then bring each requested byte to
+// the high end of its word. Multiplication by 256 discards the high
+// byte, multiplication by 1 preserves it. The final logical shift
+// leaves values in 0..255, so PACKUSWB cannot saturate.
+fn byte_half(Code code, int dst, int src, Vec<int> order, int start, int scratch, bool repeat) {
+    let tmp = scratch;
+    let factors = scratch + 1;
+    shuffle_words(code, dst, src, word_order(order, start, 1), tmp);
+    let selectors = 0;
+    for i in 0..8 {
+        selectors |= (1 - (order[start + i] & 1)) << (2 * i);
+    }
+    if repeat && selectors == 0x4444 {
+        // Each selected pair sits in the middle of a dword. Sign-extend
+        // that word so signed packing replicates it without saturation.
+        rr(code, 0x72, 6, dst); // PSLLD
+        code.emit(8);
+        rr(code, 0x72, 4, dst); // PSRAD
+        code.emit(16);
+        rr(code, 0x6b, dst, dst); // PACKSSDW
+        return;
+    }
+    if selectors == 0x5555 {
+        rr(code, 0x71, 6, dst); // PSLLW
+        code.emit(8);
+    } else if selectors != 0 {
+        // Build [1, 256, 0, 0] in each half without a constant pool.
+        rr(code, 0x75, factors, factors); // PCMPEQW
+        rr(code, 0x73, 2, factors); // PSRLQ
+        code.emit(63);
+        rr(code, 0x6f, tmp, factors);
+        rr(code, 0x73, 6, tmp); // PSLLQ
+        code.emit(24);
+        rr(code, 0xeb, factors, tmp);
+        word_control(code, factors, factors, false, selectors & 255);
+        word_control(code, factors, factors, true, selectors >> 8);
+        rr(code, 0xd5, dst, factors); // PMULLW
+    }
+    rr(code, 0x71, 2, dst); // PSRLW
+    code.emit(8);
+    if repeat {
+        rr(code, 0x67, dst, dst);
+    }
+}
+
+fn shuffle_bytes(Code code, int dst, int src, Vec<int> order, int scratch) {
+    let plan = byte_plan(order);
+    if plan == SPLAT_BYTE {
+        let lane = order[0];
+        if dst != src {
+            rr(code, 0x6f, dst, src);
+        }
+        // Duplicate each byte into a word, then broadcast its dword.
+        rr(
+            code,
+            if lane < 8 {
+                0x60
+            } else {
+                0x68
+            },
+            dst,
+            dst,
+        );
+        let high = (lane & 4) != 0;
+        word_control(code, dst, dst, high, (lane & 3) * 0x55);
+        rr(code, 0x70, dst, dst);
+        code.emit(if high {
+            0xaa
+        } else {
+            0
+        });
+    } else if plan == GENERAL_BYTES {
+        // The destination may alias the input. Finish the upper half first.
+        byte_half(code, scratch - 1, src, order, 8, scratch, false);
+        byte_half(code, dst, src, order, 0, scratch, false);
+        rr(code, 0x67, dst, scratch - 1); // PACKUSWB
+    } else if plan == REPEATED_BYTES {
+        byte_half(code, dst, src, order, 0, scratch, true);
+    } else {
+        shuffle_words(code, dst, src, plan >> 1, scratch);
+        if (plan & 1) != 0 {
+            rr(code, 0x6f, scratch, dst);
+            rr(code, 0x71, 2, scratch);
+            code.emit(8);
+            rr(code, 0x71, 6, dst);
+            code.emit(8);
+            rr(code, 0xeb, dst, scratch);
+        }
     }
 }
 

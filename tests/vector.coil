@@ -103,18 +103,77 @@ test("vector checks reject malformed operands even in dead steps") {
     assert!(verify(Kernel::new(Shape::I32x4, 256)).is_err());
 }
 
-test("unsupported vector shapes use the selected target's scalar emitter") {
+fn irregular_bytes() -> Step {
+    return Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 1, 6, 14, 9, 13, 10, 12, 2]);
+}
+
+fn reverse_bytes() -> Step {
+    return Step::Permute(0, [15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0]);
+}
+
+fn broadcast_byte(int lane) -> Step {
+    let order: Vec<int> = Vec::new();
+    while order.len() < 16 {
+        order.push(lane);
+    }
+    return Step::Permute(0, order);
+}
+
+test("byte shuffles pack on SSE2 and NEON and use scalar baseline LP64D") {
     let k = Kernel::new(Shape::I8x16, 1);
-    k.output = k.push(Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 1, 6, 14, 9, 13, 10, 12, 2]));
+    k.output = k.push(irregular_bytes());
     let f = scalarize(k)?;
     let _ = verify_function(f)?;
-    for target in [Native::SystemV64, Native::Lp64d] {
-        assert!(generate(new Linux(target, Mode::RequireSimd), k).is_err());
-        let auto = generate(new Linux(target, Mode::Auto), k)?;
-        let scalar = generate(new Linux(target, Mode::Scalar), k)?;
-        assert!(auto == scalar);
+    assert!(generate(new Linux(Native::Lp64d, Mode::RequireSimd), k).is_err());
+    let auto = generate(new Linux(Native::Lp64d, Mode::Auto), k)?;
+    assert!(auto == generate(new Linux(Native::Lp64d, Mode::Scalar), k)?);
+    for target in [Native::SystemV64, Native::Aapcs64] {
+        let packed = generate(new Linux(target, Mode::RequireSimd), k)?;
+        assert!(packed == generate(new Linux(target, Mode::Auto), k)?);
     }
-    assert!(generate(new Linux(Native::Aapcs64, Mode::RequireSimd), k).is_ok());
+}
+
+test("SSE2 byte shuffles respect the shared scalar register pair") {
+    for packing in [Packing::Sse2, Packing::Custom(win_inline)] {
+        let k = Kernel::new(Shape::I8x16, 1);
+        k.output = k.push(irregular_bytes());
+        assert!(needs_expansion([Node::Vector(k, [0, 1])], packing, true));
+        assert!(!needs_expansion([Node::Vector(k, [0, 1])], packing, false));
+        // Reverse needs one scratch beside its dying input.
+        k.steps[0] = reverse_bytes();
+        assert!(!needs_expansion([Node::Vector(k, [0, 1])], packing, true));
+        k.output = k.push(Step::Apply(Binary::Sub, 0, k.output));
+        assert!(needs_expansion([Node::Vector(k, [0, 1])], packing, true));
+        // A broadcast leaves room for the source in either half.
+        for lane in 0..16 {
+            k.steps[0] = broadcast_byte(lane);
+            assert!(!needs_expansion([Node::Vector(k, [0, 1])], packing, true));
+        }
+    }
+}
+
+test("only live byte shuffles reserve SSE2 scratch registers") {
+    let sysv = new ByValue(Native::SystemV64);
+    let win = new PlatformValue(PlatformAbi::WindowsX64);
+    for n in [3, 4, 5, 6, 13, 14, 15, 16] {
+        let k = Kernel::new(Shape::I8x16, n);
+        k.output = k.push(irregular_bytes());
+        for i in 1..n {
+            k.output = k.push(Step::Apply(Binary::Add, k.output, i));
+        }
+        assert!(generate(sysv, k).is_ok() == (n <= 13));
+        assert!(generate(win, k).is_ok() == (n <= 3));
+        k.steps[0] = Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 0, 7, 5, 4, 3, 8, 0, 15]);
+        assert!(generate(sysv, k).is_ok() == (n <= 14));
+        assert!(generate(win, k).is_ok() == (n <= 4));
+        k.steps[0] = reverse_bytes();
+        let _ = k.push(irregular_bytes());
+        assert!(generate(sysv, k).is_ok() == (n <= 15));
+        assert!(generate(win, k).is_ok() == (n <= 5));
+        k.steps[0] = broadcast_byte(15);
+        assert!(generate(sysv, k).is_ok());
+        assert!(generate(win, k).is_ok() == (n <= 6));
+    }
 }
 
 test("SSE2 halfword reversal swaps halves and reverses each one") {
@@ -480,8 +539,8 @@ test("by-value kernels read the last stack argument at its original position") {
 
 test("by-value kernels never substitute the pointer ABI") {
     let k = Kernel::new(Shape::I8x16, 1);
-    k.output = k.push(Step::Permute(0, [0, 7, 5, 4, 3, 8, 0, 15, 1, 6, 14, 9, 13, 10, 12, 2]));
-    assert!(generate(new ByValue(Native::SystemV64), k).is_err());
+    k.output = k.push(irregular_bytes());
+    assert!(generate(new ByValue(Native::SystemV64), k).is_ok());
     assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
     assert!(generate(new ByValue(Native::Lp64d), k).is_ok());
     let crowded = Kernel::new(Shape::F64x2, 24);

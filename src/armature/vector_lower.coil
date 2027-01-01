@@ -17,7 +17,6 @@ use armature::vector::scalarize;
 use armature::vector::verify as verify_kernel;
 use armature::vector_packed::Packing;
 use armature::vector_packed::schedule;
-use armature::vector_packed::arithmetic_mask;
 
 fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
     let x86 = false;
@@ -33,13 +32,10 @@ fn fallback(Kernel k, Packing packing, bool shared_fp) -> bool {
         },
         Packing::Neon => {},
     }
-    // Small kernels fit the unshared bank. Check lane restrictions
-    // before skipping last-use analysis and scheduling.
-    let narrow = k.shape == Shape::I8x16 || k.shape == Shape::I16x8;
-    if !shared_fp &&
-       k.inputs + k.steps.len() <= 14 &&
-       (!x86 || !narrow) &&
-       arithmetic_mask(x86, k, None, 0xffff) != 0 {
+    // All verified steps now have packed encodings. Even with three
+    // scratch registers the full bank holds 13 live values. The final
+    // step can reuse a dying source, so 14 total IDs always fit.
+    if !shared_fp && k.inputs + k.steps.len() <= 14 {
         return false;
     }
     let last = verify_kernel(k).unwrap_or(Vec::new());
