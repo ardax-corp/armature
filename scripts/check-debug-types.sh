@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check recursive types, tagged objects and nested fixed arrays.
+# Check recursive types, tagged objects and nested fixed arrays of scalars and enums.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH" LC_ALL=C DEBUGINFOD_URLS=
@@ -20,11 +20,13 @@ for arch in "${targets[@]}"; do
     "$dwarf" --debug-info "$work/$arch.o" >"$work/$arch.meta"
     grep -q DW_TAG_pointer_type "$work/$arch.meta"
     grep -q DW_TAG_structure_type "$work/$arch.meta"
-    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 12 ]]
-    [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 3 ]]
-    [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 3 ]]
-    [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 3 ]]
-    for type in i8 u8 i16 u16; do
+    [[ $(grep -c DW_TAG_member "$work/$arch.meta") == 14 ]]
+    [[ $(grep -cw DW_TAG_array_type "$work/$arch.meta") == 4 ]]
+    [[ $(grep -cw DW_TAG_subrange_type "$work/$arch.meta") == 4 ]]
+    [[ $(grep -Ec 'DW_AT_lower_bound[[:space:]]+\((0x)?0+\)' "$work/$arch.meta") == 4 ]]
+    [[ $(grep -cw DW_TAG_enumeration_type "$work/$arch.meta") == 3 ]]
+    [[ $(grep -cw DW_TAG_enumerator "$work/$arch.meta") == 6 ]]
+    for type in i8 u8 i16 u16 Direction Status Reverse Forward Ready Unknown Operation Debit Credit; do
         grep -Eq "DW_AT_name[[:space:]]+\(\"$type\"\)" "$work/$arch.meta"
     done
     for count in 2 3; do
@@ -44,13 +46,14 @@ struct Grid {
     long id; int cells[2][3];
     signed char delta; unsigned char level;
     short bias; unsigned short limit; unsigned char flags[2];
+    short directions[2]; unsigned long status;
 };
 extern struct Node *identity(struct Node *, struct Choice *, struct Grid *);
 int main(void) {
     struct Node tail = {42, 0}, head = {-7, &tail};
     struct Choice choice = {.tag = 1, .debit = -11};
     struct Grid grid = {73, {{5, 6, -7}, {-1000, 20, 30}},
-                        -128, 255, -32768, 65535, {128, 254}};
+                        -128, 255, -32768, 65535, {128, 254}, {-32768, 1}, ~0UL};
     if (identity(&head, &choice, &grid) != &head) return 1;
     choice.tag = 2;
     choice.credit = 31;
@@ -70,10 +73,24 @@ printf "grid size %d, cells %d, row %d\n", (int)sizeof(*grid), (int)sizeof(grid-
 printf "grid %ld, cells %d %d %d\n", grid->id, grid->cells[0][2], grid->cells[1][0], grid->cells[1][2]
 printf "narrow sizes %d %d %d %d %d\n", (int)sizeof(grid->delta), (int)sizeof(grid->level), (int)sizeof(grid->bias), (int)sizeof(grid->limit), (int)sizeof(grid->flags)
 printf "narrow values %d %d %d %d flags %d %d\n", (int)grid->delta, (int)grid->level, (int)grid->bias, (int)grid->limit, (int)grid->flags[0], (int)grid->flags[1]
+printf "enum sizes %d %d\n", (int)sizeof(grid->directions[0]), (int)sizeof(grid->status)
+printf "enum names "
+output grid->directions[0]
+printf " "
+output grid->directions[1]
+printf " "
+output grid->status
+printf "\n"
+printf "first tag "
+output choice->tag
+printf "\n"
 printf "first choice "
 output *choice
 printf "\n"
 continue
+printf "second tag "
+output choice->tag
+printf "\n"
 printf "second choice "
 output *choice
 printf "\n"
@@ -83,10 +100,14 @@ GDB
     grep -Fxq "node size 16, pointer size 8" "$work/log" &&
     grep -Fxq "head -7, tail 42, end 1" "$work/log" &&
     grep -Fxq "snapshot -7, tail 42" "$work/log" &&
-    grep -Fxq "grid size 40, cells 24, row 12" "$work/log" &&
+    grep -Fxq "grid size 56, cells 24, row 12" "$work/log" &&
     grep -Fxq "grid 73, cells -7 -1000 30" "$work/log" &&
     grep -Fxq "narrow sizes 1 1 2 2 2" "$work/log" &&
     grep -Fxq "narrow values -128 255 -32768 65535 flags 128 254" "$work/log" &&
+    grep -Fxq "enum sizes 2 8" "$work/log" &&
+    grep -Fxq "enum names Reverse Forward Unknown" "$work/log" &&
+    grep -Fxq "first tag Debit" "$work/log" &&
+    grep -Fxq "second tag Credit" "$work/log" &&
     awk '/^first choice / && /debit = -11/ && !/credit/ { first = 1 }
          /^second choice / && /credit = 31/ && !/debit/ { second = 1 }
          END { exit !(first && second) }' "$work/log" &&
@@ -96,3 +117,4 @@ echo "GDB followed recursive pointers from both an argument and a memory-backed 
 echo "GDB displayed only the active payload after the discriminant changed"
 echo "GDB sized and indexed both rows of a fixed array inside a record"
 echo "GDB distinguished signed and unsigned byte and halfword fields"
+echo "GDB displayed signed and unsigned enumerators through array and record fields"

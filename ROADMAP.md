@@ -458,6 +458,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    DWARF and CodeView watches can expose low bytes of live integers.
    [Fixed arrays](docs/modules.md#inspect-fixed-arrays) preserve dimensions
    and element types for indexing in GDB.
+   [Integer enums](docs/modules.md#inspect-integer-enums) display named
+   values using the source signedness and width.
    [Tagged variants](docs/modules.md#inspect-tagged-variants) select the
    active fields using an explicit discriminant.
    [DWARF location lists](docs/modules.md#track-a-moving-value) follow

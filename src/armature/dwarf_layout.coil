@@ -62,12 +62,21 @@ class Variant {
     pub fields: Vec<Field>,
 }
 
+/// A named integer constant. Multiple names may share the same value.
+/// U64 uses the complete bit pattern of value, including its sign bit.
+class Enumerator {
+    pub name: string,
+    pub value: int,
+}
+
 enum Type {
     Pointer(Scalar),
     Record(string, int, Vec<Field>),
     Tagged(string, int, Field, Vec<Variant>),
     // Contiguous elements indexed from zero, with a positive fixed count.
     Array(Scalar, int),
+    // Source name, integer storage type and constants in declaration order.
+    Enumeration(string, Scalar, Vec<Enumerator>),
 }
 
 fn check_id(int id, int count) -> Result<(), string> {
@@ -134,6 +143,7 @@ fn resolve(Vec<Type> types) -> Result<Vec<(int, int)>, string> {
                 }
                 layouts.push((size, i));
             },
+            Type::Enumeration(_, kind, _) => layouts.push((enum_bytes(kind)?, -1)),
             default => layouts.push((0, -1)),
         }
     }
@@ -195,6 +205,9 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
             },
             Type::Tagged(_, size, _, _) => {
                 return Ok((array_size(size, count)?, id));
+            },
+            Type::Enumeration(_, base, _) => {
+                return Ok((array_size(enum_bytes(base)?, count)?, -1));
             },
             Type::Array(element, n) => {
                 if depth >= types.len() {
@@ -259,13 +272,35 @@ fn integer_fits(Scalar kind, int value) -> bool {
     };
 }
 
+fn enum_bytes(Scalar kind) -> Result<int, string> {
+    if kind == Scalar::Bool || !integer_fits(kind, 0) {
+        raise "invalid DWARF enumeration base type";
+    }
+    return scalar_bytes(kind);
+}
+
+// Preserve the declared type on the member, but use its integer storage
+// for discriminant bounds and the DW_FORM_sdata/udata choice.
+fn tag_storage(Scalar kind, Vec<Type> types) -> Scalar {
+    if let Scalar::Type(id) = kind {
+        if id >= 0 && id < types.len() {
+            if let Type::Enumeration(_, base, _) = types[id] {
+                return base;
+            }
+        }
+    }
+    return kind;
+}
+
 fn check_tagged(
     int size,
     Field tag,
     Vec<Variant> cases,
+    Vec<Type> types,
     Vec<(int, int)> layouts,
 ) -> Result<(), string> {
-    if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !integer_fits(tag.kind, 0) {
+    let base = tag_storage(tag.kind, types);
+    if cases.len() == 0 || tag.name == "" || tag.name.contains("\0") || !integer_fits(base, 0) {
         raise "invalid DWARF discriminant or empty variant list";
     }
     let (width, _) = lookup(tag.kind, layouts)?;
@@ -276,7 +311,7 @@ fn check_tagged(
     let names: HashMap<string, int> = HashMap::new();
     for i in 0..cases.len() {
         let item = cases[i];
-        if !integer_fits(tag.kind, item.value) || !tags.insert(item.value) {
+        if !integer_fits(base, item.value) || !tags.insert(item.value) {
             raise "out-of-range or duplicate DWARF discriminant value";
         }
         // Cases share storage and may reuse field names, except the tag.
@@ -294,6 +329,22 @@ fn validate(Vec<Type> types) -> Result<(), string> {
         match types[i] {
             Type::Pointer(_) => next.push(-1),
             Type::Array(_, _) => next.push(-1),
+            Type::Enumeration(name, base, items) => {
+                if name == "" || name.contains("\0") || items.len() == 0 {
+                    raise "invalid DWARF enumeration name or empty enumerator list";
+                }
+                for item in items {
+                    let key = item.name;
+                    if key == "" || key.contains("\0") || names.get_or(key, -1) == i {
+                        raise "invalid or duplicate DWARF enumerator name";
+                    }
+                    let _ = names.insert(key, i);
+                    if !integer_fits(base, item.value) {
+                        raise "out-of-range DWARF enumerator value";
+                    }
+                }
+                next.push(-1);
+            },
             Type::Record(name, size, fields) => {
                 if name == "" || name.contains("\0") {
                     raise "invalid DWARF record name or size";
@@ -304,7 +355,7 @@ fn validate(Vec<Type> types) -> Result<(), string> {
                 if name == "" || name.contains("\0") {
                     raise "invalid DWARF tagged type name or size";
                 }
-                check_tagged(size, tag, cases, layouts)?;
+                check_tagged(size, tag, cases, types, layouts)?;
                 // The tag reserves at least one byte, so every by-value
                 // payload is strictly smaller and cannot close a cycle.
                 next.push(-1);

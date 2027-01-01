@@ -679,7 +679,7 @@ you combine the following fields in one call to
 | --- | --- |
 | `metadata` | `Some(CompilationUnit)` to identify the primary source, otherwise the first row selects it |
 | `subprograms` | Source names and visibility for physical functions |
-| `types` | Shared [pointer and record layouts](#inspect-pointers-and-records) and [tagged variants](#inspect-tagged-variants) |
+| `types` | Shared [pointer and record layouts](#inspect-pointers-and-records), [integer enums](#inspect-integer-enums) and [tagged variants](#inspect-tagged-variants) |
 | `parameters` | Groups of [function arguments](#show-function-arguments-in-gdb) |
 | `scopes` | Lexical blocks containing locals |
 | `sites` | [Inline calls](#inspect-inline-calls) |
@@ -846,17 +846,21 @@ record padding. The total size in bytes must fit a positive signed
 length is known only at runtime.
 
 The [debugger example](../examples/debug_types.coil) describes the C
-field `int cells[2][3]` inside a 40-byte `Grid`. The first eight bytes
+field `int cells[2][3]` inside a 56-byte `Grid`. The first eight bytes
 hold an I64 identifier. Two 12-byte rows follow, then eight bytes
-of smaller fields.
+of smaller fields. The final 16 bytes hold two directions, four
+bytes of padding and a status code.
 
 | Index | Entry | Meaning |
 | --- | --- | --- |
 | 4 | `Type::Pointer(Scalar::Type(5))` | Pointer passed as the third argument |
-| 5 | `Type::Record("Grid", 40, grid_fields)` | The field `new Field("cells", Scalar::Type(6), 8)` follows the identifier |
+| 5 | `Type::Record("Grid", 56, grid_fields)` | The field `new Field("cells", Scalar::Type(6), 8)` follows the identifier |
 | 6 | `Type::Array(Scalar::Type(7), 2)` | Two rows |
 | 7 | `Type::Array(Scalar::I32, 3)` | Three signed integers per row |
 | 8 | `Type::Array(Scalar::U8, 2)` | Two independent bytes in the `flags` field at offset 38 |
+| 9 | `Type::Array(Scalar::Type(10), 2)` | Pair of directions at offset 40 |
+| 10 | `Direction` | [Signed 16-bit enum](#inspect-integer-enums) |
+| 11 | `Status` | Unsigned 64-bit enum at offset 48 |
 
 Run `scripts/check-debug-types.sh --cross` to verify ELF and Mach-O
 objects and exercise GDB on x86-64 Linux. At the first breakpoint in
@@ -876,8 +880,8 @@ These type entries describe debugger views and leave the call ABI unchanged.
 Describe one-byte integers with `Scalar::I8` or `Scalar::U8` and
 two-byte integers with `Scalar::I16` or `Scalar::U16`. The field offset
 is always in bytes. A debugger reads exactly the declared width, so
-adjacent fields can have independent signedness. For instance, the last
-eight bytes of the [Grid example](../examples/debug_types.coil) are
+adjacent fields can have independent signedness. For instance, bytes 32
+through 39 of the [Grid example](../examples/debug_types.coil) are
 
 | Field | Offset | Debug type | GDB value |
 | --- | ---: | --- | ---: |
@@ -893,6 +897,40 @@ the integer in its declared range. For example, use -1 for signed
 `I8` and 255 for unsigned `U8` to describe the same bits. The writer
 rejects out-of-range constants, including in DWARF location lists.
 
+## Inspect integer enums
+
+Use `Type::Enumeration(name, base, items)` in `DebugInfo.types` to give
+names to integer values in ELF, Mach-O and Linux JIT debug information.
+Each `Enumerator` pairs a source name with its integer value. Import
+`Enumerator`, `Scalar` and `Type` from `armature::dwarf`.
+
+For example, the [Grid example](../examples/debug_types.coil) describes
+each element of `directions` with this entry at index 10.
+
+```coil excerpt
+Type::Enumeration(
+    "Direction",
+    Scalar::I16,
+    [new Enumerator("Reverse", -32768), new Enumerator("Forward", 1)],
+)
+```
+
+Reference it with `Scalar::Type(10)` for a field, parameter or local.
+Use `Type::Array(Scalar::Type(10), 2)` for two adjacent directions.
+In GDB, `p grid->directions[0]` prints `Reverse` and
+`p sizeof(grid->directions[0])` returns 2. The enum occupies exactly
+the width of its base. Match the target layout, including any padding
+between fields.
+
+Choose a signed or unsigned 8-, 16-, 32- or 64-bit integer base.
+For `Scalar::U64`, supply the raw bits in a Coil `int`. For example,
+`new Enumerator("Unknown", -1)` names the largest unsigned 64-bit
+value. Provide at least one item. Names must be nonempty, contain no
+NUL and be unique within the enum. Several names can share a value.
+Constants must fit the base, even in [location lists](#track-a-moving-value).
+Values without a matching name remain valid. For cases that contain
+different payload fields, use [tagged variants](#inspect-tagged-variants).
+
 ## Inspect tagged variants
 
 For a value whose active fields depend on a stored tag, add
@@ -902,8 +940,10 @@ the fields visible when the tag equals that value. Use an empty field
 list for a case without a payload.
 
 In the [debugger example](../examples/debug_types.coil), `Choice` occupies
-16 bytes. Its tag is `new Field("tag", Scalar::U32, 0)`. Both cases use
-the same eight bytes after four bytes of padding.
+16 bytes. Its tag is `new Field("tag", Scalar::Type(12), 0)`. Entry 12
+is the `Operation` enum with a `U32` base. GDB displays `Debit` or
+`Credit` for `p choice->tag`. Both cases use the same eight bytes after
+four bytes of padding.
 
 | Tag | Case | GDB displays |
 | --- | --- | --- |
@@ -916,9 +956,10 @@ order. They must fit inside the object and avoid one another and the tag.
 Cases can reuse names and storage across alternatives. Reserve the tag's
 name in every case.
 
-Use a `Bool` or a signed or unsigned 8-, 16-, 32- or 64-bit integer tag.
-Supply at least one
-case and a distinct, representable value for each. Boolean values are
+Use a `Bool`, a signed or unsigned 8-, 16-, 32- or 64-bit integer, or an
+[integer enum](#inspect-integer-enums) as the tag. Supply at least one
+case and a distinct value for each that fits the tag's storage type.
+An enum case may match a value without a declared name. Boolean values are
 0 and 1. For `U64`, pass the bit pattern as a Coil `int`, so `-1`
 represents the largest unsigned value. Only explicit tag values are
 supported. There is no default case or inferred tag in a pointer.

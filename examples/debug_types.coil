@@ -5,6 +5,7 @@
 //     long id; int cells[2][3];
 //     signed char delta; unsigned char level;
 //     short bias; unsigned short limit; unsigned char flags[2];
+//     short directions[2]; unsigned long status;
 // };
 // struct Node *identity(struct Node *head, struct Choice *choice, struct Grid *grid) {
 //     struct Node snapshot = *head;
@@ -14,6 +15,7 @@ use armature::Code;
 use armature::builtins::linux_elf;
 use armature::dwarf::CompilationUnit;
 use armature::dwarf::DebugInfo;
+use armature::dwarf::Enumerator;
 use armature::dwarf::Field;
 use armature::dwarf::Line;
 use armature::dwarf::Location;
@@ -53,7 +55,7 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     }
 
     let path = "examples/debug_types.coil";
-    let info = DebugInfo::new([new Line(0, 0, path, 11, 8)]);
+    let info = DebugInfo::new([new Line(0, 0, path, 12, 8)]);
     info.metadata = Some(new CompilationUnit(path, ".", "example compiler", 2));
     // Index 0 points forward to the record at 1. Its next field refers
     // back to index 0. Field offsets and the record size are in bytes.
@@ -61,7 +63,7 @@ fn object(string arch) -> Result<Vec<byte>, string> {
     let node = Scalar::Type(1);
     let fields: Vec<Field> = [new Field("value", Scalar::I64, 0), new Field("next", pointer, 8)];
     // A single discriminant chooses which member occupies bytes 8 through 15.
-    let tag = new Field("tag", Scalar::U32, 0);
+    let tag = new Field("tag", Scalar::Type(12), 0);
     let debit = new Variant(1, [new Field("debit", Scalar::I64, 8)]);
     let credit = new Variant(2, [new Field("credit", Scalar::U64, 8)]);
     // Each of the two rows contains three contiguous signed 32-bit cells.
@@ -73,6 +75,8 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         new Field("bias", Scalar::I16, 34),
         new Field("limit", Scalar::U16, 36),
         new Field("flags", Scalar::Type(8), 38),
+        new Field("directions", Scalar::Type(9), 40),
+        new Field("status", Scalar::Type(11), 48),
     ];
     info.types = [
         Type::Pointer(node),
@@ -80,10 +84,27 @@ fn object(string arch) -> Result<Vec<byte>, string> {
         Type::Pointer(Scalar::Type(3)),
         Type::Tagged("Choice", 16, tag, [debit, credit]),
         Type::Pointer(Scalar::Type(5)),
-        Type::Record("Grid", 40, grid_fields),
+        Type::Record("Grid", 56, grid_fields),
         Type::Array(Scalar::Type(7), 2),
         Type::Array(Scalar::I32, 3),
         Type::Array(Scalar::U8, 2),
+        Type::Array(Scalar::Type(10), 2),
+        Type::Enumeration(
+            "Direction",
+            Scalar::I16,
+            [new Enumerator("Reverse", -32768), new Enumerator("Forward", 1)],
+        ),
+        // U64 values use the full bit pattern of the host int.
+        Type::Enumeration(
+            "Status",
+            Scalar::U64,
+            [new Enumerator("Ready", 0), new Enumerator("Unknown", -1)],
+        ),
+        Type::Enumeration(
+            "Operation",
+            Scalar::U32,
+            [new Enumerator("Debit", 1), new Enumerator("Credit", 2)],
+        ),
     ];
     let head = new Variable("head", pointer, Location::Register(reg));
     let choice = new Variable("choice", Scalar::Type(2), Location::Register(second));

@@ -1,9 +1,11 @@
 // DWARF 4 for little-endian ELF64 and Mach-O. Input offsets are final machine-code
 // positions, independent of the source language or optimization passes.
 use armature::Code;
-pub use armature::dwarf_layout::{Field, Lane, Scalar, Type, Variant};
+pub use armature::dwarf_layout::{Enumerator, Field, Lane, Scalar, Type, Variant};
 use armature::dwarf_layout::two_words;
 use armature::dwarf_layout::integer_fits;
+use armature::dwarf_layout::enum_bytes;
+use armature::dwarf_layout::tag_storage;
 use armature::dwarf_layout::validate as validate_layout;
 use armature::object::Definition;
 use armature::object::symbol_bytes;
@@ -539,6 +541,17 @@ fn check_type(Vec<Type> types, Variable variable) -> Result<int, string> {
         }
         if let Type::Pointer(_) = types[id] {
             return Ok(type_index(variable.kind));
+        } else if let Type::Enumeration(_, base, _) = types[id] {
+            // An unnamed numeric value is valid if it fits the storage type.
+            if let Location::Constant(n) = variable.location {
+                validate_constant(base, n)?;
+            } else if let Location::Ranges(ranges) = variable.location {
+                for range in ranges {
+                    if let Location::Constant(n) = range.location {
+                        validate_constant(base, n)?;
+                    }
+                }
+            }
         } else {
             match variable.location {
                 Location::Relative(_, _) => {},
@@ -569,6 +582,10 @@ fn unsigned_tag(Code info, int value) {
     uleb(info, value);
 }
 
+fn signed_integer(Scalar kind) -> bool {
+    return kind == Scalar::I8 || kind == Scalar::I16 || kind == Scalar::I32 || kind == Scalar::I64;
+}
+
 class TypeRefs {
     offsets: Vec<int>,
     pending: Vec<(int, int)>,
@@ -590,15 +607,11 @@ impl TypeRefs {
         uleb(info, field.offset);
     }
 
-    fn variants(Code info, Field tag, Vec<Variant> cases, int current) {
+    fn variants(Code info, Field tag, Vec<Variant> cases, int current, bool signed) {
         // DW_AT_discr names the member DIE directly after this ref4.
         info.emit(20);
         info.word(info.offset() + 4);
         self.member(info, tag, current);
-        let signed = tag.kind == Scalar::I8 ||
-                     tag.kind == Scalar::I16 ||
-                     tag.kind == Scalar::I32 ||
-                     tag.kind == Scalar::I64;
         for item in cases {
             let code = if signed {
                 21
@@ -624,7 +637,7 @@ impl TypeRefs {
         info.emit(0);
     }
 
-    pub fn write(Code info, Vec<Type> types) -> Vec<int> {
+    pub fn write(Code info, Vec<Type> types) -> Result<Vec<int>, string> {
         for i in 0..types.len() {
             let current = USER_TYPES + i;
             self.offsets[current] = info.offset();
@@ -633,6 +646,29 @@ impl TypeRefs {
                     info.emit(17);
                     self.reference(info, kind, current);
                     info.emit(8);
+                },
+                Type::Enumeration(name, base, values) => {
+                    info.emit(36);
+                    text(info, name);
+                    self.reference(info, base, current);
+                    info.emit(enum_bytes(base)?);
+                    let signed = signed_integer(base);
+                    for item in values {
+                        info.emit(
+                            if signed {
+                                37
+                            } else {
+                                38
+                            },
+                        );
+                        text(info, item.name);
+                        if signed {
+                            sleb(info, item.value);
+                        } else {
+                            unsigned_tag(info, item.value);
+                        }
+                    }
+                    info.emit(0);
                 },
                 Type::Array(element, count) => {
                     info.emit(34);
@@ -655,7 +691,8 @@ impl TypeRefs {
                     info.emit(18);
                     text(info, name);
                     uleb(info, size);
-                    self.variants(info, tag, cases, current);
+                    let signed = signed_integer(tag_storage(tag.kind, types));
+                    self.variants(info, tag, cases, current, signed);
                     info.emit(0);
                 },
             }
@@ -663,7 +700,7 @@ impl TypeRefs {
         for (site, index) in self.pending {
             info.replace_word(site, self.offsets[index]);
         }
-        return self.offsets;
+        return Ok(self.offsets);
     }
 }
 
@@ -703,6 +740,9 @@ fn local_types(
         match item {
             Type::Pointer(kind) => {
                 refs[type_index(kind)] = 1;
+            },
+            Type::Enumeration(_, base, _) => {
+                refs[type_index(base)] = 1;
             },
             Type::Array(element, _) => {
                 refs[type_index(element)] = 1;
@@ -750,7 +790,7 @@ fn local_types(
         return Ok(refs);
     }
     let writer = new TypeRefs(refs, Vec::new());
-    return Ok(writer.write(info, types));
+    return writer.write(info, types);
 }
 
 fn register_id(Code out, int reg) -> Result<(), string> {
@@ -953,7 +993,7 @@ fn validate_values(
 }
 
 fn validate_constant(Scalar kind, int n) -> Result<(), string> {
-    // check_type permits a constant type reference only for a pointer.
+    // check_type resolves enum bounds and rejects aggregate constants.
     if let Scalar::Type(_) = kind {
         return Ok(());
     }
@@ -1400,6 +1440,7 @@ fn write_info(
             }
         }
     }
+    let enums = false;
     let arrays = false;
     let tagged = false;
     for item in debug.types {
@@ -1407,9 +1448,24 @@ fn write_info(
             arrays = true;
         } else if let Type::Tagged(_, _, _, _) = item {
             tagged = true;
+        } else if let Type::Enumeration(_, _, _) = item {
+            enums = true;
         }
-        if arrays && tagged {
+        if arrays && tagged && enums {
             break;
+        }
+    }
+    if enums {
+        // DW_TAG_enumeration_type (name, underlying type, byte size).
+        // DW_TAG_enumerator children use signed or unsigned DW_AT_const_value.
+        let _ = abbrev.pop();
+        let enumeration: Vec<byte> = [36, 4, 1, 3, 8, 0x49, 0x13, 0x0b, 0x0b, 0, 0];
+        let signed: Vec<byte> = [37, 0x28, 0, 3, 8, 0x1c, 0x0d, 0, 0];
+        let unsigned: Vec<byte> = [38, 0x28, 0, 3, 8, 0x1c, 0x0f, 0, 0, 0];
+        for entry in [enumeration, signed, unsigned] {
+            for b in entry {
+                abbrev.push(b);
+            }
         }
     }
     if arrays {
