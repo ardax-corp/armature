@@ -160,8 +160,9 @@ GDB registration described below are Linux features.
    All aliases share the same lifetime. A close inside a callback fails
    with `Busy`. Later calls after release fail with `Closed`.
 
-Use trusted code on one thread. Never retain or return a borrowed address
-or a pointer into the image beyond its lifetime. Return normally from
+Use trusted code. Keep each `Loaded` handle on
+[one thread](#synchronize-entry-execution-and-close). Never retain or return
+a borrowed address or a pointer into the image beyond its lifetime. Return normally from
 callbacks. A native exception must be caught inside the native bridge,
 before control returns to Coil. Only throw across generated functions
 built with unwind support.
@@ -244,7 +245,8 @@ collection and registration.
 
 Each unwind plan contains a read-only, position-independent DWARF frame table.
 The loader registers it with libgcc after publishing code and removes it
-before unmapping, even when multiple loads share one plan. The final
+before unmapping, even when multiple loads share one plan. Closing one
+copy leaves the frames of the others in place. The final
 executable needs libgcc's frame registration functions. The usual Linux
 GCC toolchain supplies them. Stop all stack walks before closing the image.
 Registration enables stack walking. For releases during exception
@@ -379,6 +381,9 @@ original exception and checks the owner values and release order.
 Run `scripts/check-jit-cleanup.sh` with a C++17 compiler and libgcc.
 On an x86-64 Linux host add `--cross` to run the same graph under QEMU
 for AArch64 and RV64 using their Linux cross compilers.
+`scripts/check-owner-paths.sh --cross` fails
+[every host call in turn](modules.md#check-every-exit-of-an-owner) in two
+copies of an image.
 
 ## Show function names in GDB
 
@@ -639,8 +644,57 @@ closes the image without calling `remove` in that case.
 On close, `remove(token)` must return zero after releasing the registration
 or a negative errno if removal can be retried. A failed removal leaves
 the mapping intact and disables both entry calls and data borrows.
-Retry `close` to finish.
-Avoid capturing the loaded handle in the removal callback.
+Retry `close` to finish. Inside `remove` the handle is already retired.
+Calling `close` on it returns `Busy`, while an entry call or a data borrow
+returns `Closed`.
+
+## Synchronize entry, execution and close
+
+The loader takes no locks around generated code. Each step has one owner.
+
+| Step | Who synchronizes |
+| --- | --- |
+| Load | The loading thread. No other thread has the address yet. |
+| Publish the entry to other threads | The host, with a release store and an acquire load, a mutex or thread creation. |
+| Enter and execute | Nobody. Any number of threads may run, throw through and walk the same image. |
+| Access image data | The generated code and the host. The loader adds no ordering. Use [atomic helpers](memory.md#atomic-word-operations) for shared words. |
+| Close | The host. Stop new entries, then wait for every call, stack walk and borrowed address to finish. |
+
+A `Loaded` handle counts its borrows without atomic operations. Keep the
+handle, its aliases and its final drop on one thread. `Busy` protects
+against a close inside that thread's own `with_entry`, `with_data` or
+observer callback. It cannot see another thread that holds the raw address.
+The same applies to a thread suspended inside the image, including one
+that waits in an imported function.
+
+To run an image on several threads, call a native bridge from `with_entry`.
+Let the bridge start the workers and join them before it returns. The
+borrow then covers every execution. A host that owns the mapping directly
+can use the C functions in [linux_jit.h](../runtime/linux_jit.h) and
+[linux_frames.h](../runtime/linux_frames.h) with a reference count or an
+epoch. Retire in this order on one thread.
+
+1. Remove the entry from every place where a thread could find it.
+2. Wait until no thread executes, unwinds or walks through the image.
+3. Remove the debugger or profiler registration.
+4. Deregister the frames.
+5. Release the mapping.
+
+Separate images are independent. One thread can load and close an image
+while others execute, throw and walk through different images. Libgcc
+and the [GDB registry](../runtime/linux_debug.c) lock their own tables.
+
+Each mapping holds its own data. A [PC map](#recover-inlined-calls) holds
+only offsets, so it stays valid after the image closes. Subtract the load
+address when you save a sample, because a later image can reuse the
+same address range.
+
+- `scripts/check-owner-paths.sh --cross` runs four threads through one
+  image while another thread loads and unloads other copies. It then unloads
+  one of two copies and looks up the frames of the other.
+- `scripts/check-jit-lifetimes.sh` injects a failure into every step of
+  loading and closing. It also checks imports, machine and page
+  mismatches, repeated load and close and a PC map saved before unload.
 
 ## Permissions and errors
 
@@ -659,7 +713,12 @@ entry. `UnknownData` names a missing, non-data or unexported data symbol.
 `Unobserve` and `Release` carry positive
 errno values. The registration wrappers check addresses. Libgcc itself
 does not report registration failure.
-If release fails, a live handle can retry `close`.
+
+A failed load undoes the steps that already ran and returns the original
+error, even when the undo fails too. The loader tries the undo twice. If both
+attempts fail, the mapping leaks and stays mapped. If `close` itself fails,
+the handle stays retired and you can call `close` again. It resumes at the
+step that failed. Dropping the last handle makes one more attempt.
 
 For native memory checks and execution of cross-compiled fixtures on an
 x86-64 Linux host, run `scripts/check-jit-image.sh --cross` with AArch64 and

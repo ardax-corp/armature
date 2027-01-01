@@ -132,6 +132,14 @@ The RISC-V helper requires the A extension. The ordinary `riscv64`
 profile is rejected for helper generation. The linker merges the helper's
 architecture attributes into the final executable.
 
+An address that is not a multiple of eight is outside the contract. AArch64
+and RV64 can fault on it. On x86-64 an access that crosses a cache line is
+slow, and Linux can be configured to reject it. The helpers do not check.
+Run `scripts/check-atomic-exchange.sh --cross` to test all six helpers. The [native test](../tests/atomic_contention.c) checks that
+contending threads each receive a distinct previous word, that words on
+either side stay unchanged, and that the sequentially consistent order holds
+between two words.
+
 ## Local stack storage
 
 `Node::StackSlot(bytes)` produces an I64 address of uninitialized

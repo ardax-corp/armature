@@ -1,0 +1,236 @@
+// Resource ownership across every exit of a generated function. The host
+// in tests/owner_paths.cpp counts opaque rows and injects one failure at a
+// time. The same graphs are emitted as an object and as a flat image.
+// Run scripts/check-owner-paths.sh.
+use armature::builtins::Native;
+use armature::builtins::linux_target;
+use armature::cleanup_values::ReleaseValue;
+use armature::elf::Module as Elf;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use collections::map::HashMap;
+use env::args;
+use io::stdout;
+use io::sync::println;
+use io::sync::write_all;
+
+class Body {
+    pub name: string,
+    pub graph: Graph,
+    pub drops: Vec<ReleaseValue>,
+}
+
+fn close(Block b, int owner) {
+    let _ = b.push(Node::Direct("close_row", [owner], Width::Void));
+}
+
+// Opaque zero means that the host had no row to give.
+fn present(Block b, int owner) -> int {
+    let none = b.push(Node::Const(Width::I64, 0));
+    return b.push(Node::Apply(Binary::Ne, owner, none));
+}
+
+fn finish(Block b, int value) {
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, value)));
+}
+
+// int64_t visit(int64_t row):
+//   temp = open_row(2); if (!temp) return -2;
+//   status = read_rows(row, temp);
+//   close_row(temp); return status;
+// Borrows its argument and owns one temporary.
+fn visit() -> Body {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let kind = entry.push(Node::Const(w, 2));
+    let temp = entry.push(Node::Direct("open_row", [kind], w));
+    entry.exit = Exit::Branch(present(entry, temp), new Edge(2, [0, temp]), new Edge(1, []));
+    let none = Block::new(Vec::new());
+    finish(none, -2);
+    let some = Block::new([w, w]);
+    let status = some.push(Node::Direct("read_rows", [0, 1], w));
+    close(some, 1);
+    some.exit = Exit::Return(status);
+    return new Body(
+        "visit",
+        new Graph([entry, none, some], w),
+        [new ReleaseValue(2, status, 1, "close_row")],
+    );
+}
+
+// int64_t transfer(Consume *consume):
+//   a = open_row(0); if (!a) return -1;
+//   b = open_row(1); if (!b) { close_row(a); return -1; }
+//   status = visit(b);
+//   if (status < 0) { close_row(b); close_row(a); return status; }
+//   result = consume(b);       // takes b, even when it throws
+//   close_row(a); return result;
+fn transfer() -> Body {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let a = entry.push(Node::Direct("open_row", [zero], w));
+    entry.exit = Exit::Branch(present(entry, a), new Edge(2, [0, a]), new Edge(1, []));
+    let nothing = Block::new(Vec::new());
+    finish(nothing, -1);
+
+    let second = Block::new([w, w]);
+    let one = second.push(Node::Const(w, 1));
+    let b = second.push(Node::Direct("open_row", [one], w));
+    second.exit = Exit::Branch(present(second, b), new Edge(4, [0, 1, b]), new Edge(3, [1]));
+    let early = Block::new([w]);
+    close(early, 0);
+    finish(early, -1);
+
+    // Parameters are the callback, a and b.
+    let both = Block::new([w, w, w]);
+    let status = both.push(Node::Direct("visit", [2], w));
+    let none = both.push(Node::Const(w, 0));
+    let failed = both.push(Node::Apply(Binary::LtS, status, none));
+    both.exit = Exit::Branch(failed, new Edge(5, [1, 2, status]), new Edge(6, [0, 1, 2]));
+    let undo = Block::new([w, w, w]);
+    close(undo, 1);
+    close(undo, 0);
+    undo.exit = Exit::Return(2);
+    let move_b = Block::new([w, w, w]);
+    let result = move_b.push(Node::Indirect(0, [2], new Prototype([w], w)));
+    close(move_b, 1);
+    move_b.exit = Exit::Return(result);
+    return new Body(
+        "transfer",
+        new Graph([entry, nothing, second, early, both, undo, move_b], w),
+        [
+            new ReleaseValue(2, b, 1, "close_row"),
+            // Release in reverse order of acquisition.
+            new ReleaseValue(4, status, 2, "close_row"),
+            new ReleaseValue(4, status, 1, "close_row"),
+            new ReleaseValue(6, result, 1, "close_row"),
+        ],
+    );
+}
+
+// int64_t rotate(int64_t n): replace the owned row on every iteration.
+//   row = open_row(0); if (!row) return -1;
+//   total = 0;
+//   while (n) {
+//       total += visit(row);
+//       next = open_row(1); if (!next) break;
+//       close_row(row); row = next; --n;
+//   }
+//   close_row(row); return total;
+fn rotate() -> Body {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let first = entry.push(Node::Direct("open_row", [zero], w));
+    entry.exit = Exit::Branch(
+        present(entry, first),
+        new Edge(2, [0, first, zero]),
+        new Edge(1, []),
+    );
+    let nothing = Block::new(Vec::new());
+    finish(nothing, -1);
+
+    // Remaining iterations, current owner, running total.
+    let head = Block::new([w, w, w]);
+    head.exit = Exit::Branch(present(head, 0), new Edge(3, [0, 1, 2]), new Edge(5, [1, 2]));
+    let body = Block::new([w, w, w]);
+    let status = body.push(Node::Direct("visit", [1], w));
+    let total = body.push(Node::Apply(Binary::Add, 2, status));
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Direct("open_row", [one], w));
+    let fresh = Block::new([w, w, w, w]);
+    close(fresh, 1);
+    let step = fresh.push(Node::Const(w, -1));
+    let left = fresh.push(Node::Apply(Binary::Add, 0, step));
+    fresh.exit = Exit::Jump(new Edge(2, [left, 2, 3]));
+    body.exit = Exit::Branch(
+        present(body, next),
+        new Edge(4, [0, 1, next, total]),
+        new Edge(5, [1, total]),
+    );
+    let done = Block::new([w, w]);
+    close(done, 0);
+    done.exit = Exit::Return(1);
+    return new Body(
+        "rotate",
+        new Graph([entry, nothing, head, body, fresh, done], w),
+        [new ReleaseValue(3, status, 1, "close_row"), new ReleaseValue(3, next, 1, "close_row")],
+    );
+}
+
+fn bodies() -> Vec<Body> {
+    return [transfer(), rotate(), visit()];
+}
+
+fn write(Vec<byte> bytes) -> Result<unit, Error> {
+    if write_all(stdout(), bytes).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+    return Ok(());
+}
+
+fn object(Native cpu) -> Result<Vec<byte>, Error> {
+    let m = Elf::unwind(cpu);
+    for body in bodies() {
+        let _ = m.graph_cleanup_values(body.name, body.graph, body.drops)?;
+    }
+    return Ok(m.finish());
+}
+
+// The image host replaces each marker with an address in its own process.
+fn imports() -> Vec<string> {
+    return ["open_row", "close_row", "read_rows", "_Unwind_Resume", "__gcc_personality_v0"];
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 && argv.len() != 3 {
+        raise Error::Unsupported("usage: owner_paths TARGET [--image|--layout]");
+    }
+    let cpu = match linux_target(argv[1]) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    if argv.len() == 2 {
+        write(object(cpu)?)?;
+        return;
+    }
+    let m = Image::unwind(cpu);
+    for body in bodies() {
+        let _ = m.graph_cleanup_values(body.name, body.graph, body.drops)?;
+    }
+    let plan = m.plan(4096)?;
+    if argv[2] == "--layout" {
+        let fields = [
+            plan.readonly,
+            plan.writable,
+            plan.size,
+            plan.frame_offset(),
+            plan.entry("transfer")?,
+            plan.entry("rotate")?,
+        ];
+        let line = "";
+        for value in fields {
+            line += value.show() + ",";
+        }
+        let _ = println(line);
+        return;
+    }
+    let bindings: HashMap<string, int> = HashMap::new();
+    let names = imports();
+    for i in 0..names.len() {
+        let _ = bindings.insert(names[i], (i + 1) * 8);
+    }
+    write(plan.link(0, bindings)?)?;
+}

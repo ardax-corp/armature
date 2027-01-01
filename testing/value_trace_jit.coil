@@ -1,0 +1,52 @@
+// Trace the same function in two live images. The second trace starts
+// after the first image is gone. Run scripts/check-value-trace.sh.
+use armature::image::Module;
+use armature::ir::Error;
+use armature::jit::LoadError;
+use armature::jit::Loaded;
+use armature::jit::host;
+use armature::jit::page_size;
+use armature::jit_debug::load_debug_inline;
+use collections::map::HashMap;
+use value_trace::compile;
+
+extern "trace_host" {
+    fn probe_address() -> int;
+    fn run_trace(int address) -> int;
+}
+
+fn linked<T>(Result<T, Error> result) -> Result<T, LoadError> {
+    return match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(LoadError::Link(error)),
+    };
+}
+
+fn trace(Loaded code) -> Result<unit, LoadError> {
+    if code.with_entry("follow", fn (int address) => run_trace(address))? != 1 {
+        panic "incorrect result from the traced image";
+    }
+    return Ok(());
+}
+
+fn main() {
+    let cpu = host()?;
+    let output = match compile(cpu) {
+        Ok(value) => value,
+        Err(message) => {
+            raise LoadError::SourceMap(message);
+        },
+    };
+    let m = Module::unwind(cpu);
+    let id = linked(m.define_framed("follow", output.body))?;
+    let plan = linked(m.debug_plan(page_size()?))?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("probe", probe_address());
+    let (rows, scopes, sites) = (output.rows(id), output.scopes(id), output.sites(id));
+    let a = load_debug_inline(plan, imports, ["follow"], rows, scopes, sites)?;
+    let b = load_debug_inline(plan, imports, ["follow"], rows, scopes, sites)?;
+    trace(a)?;
+    a.close()?;
+    trace(b)?;
+    b.close()?;
+}
