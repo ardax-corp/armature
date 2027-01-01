@@ -1,0 +1,144 @@
+use armature::builtins::Native;
+use armature::builtins::linux_elf;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_with;
+use armature::inline_debug::compile_with_kernels;
+use armature::inspect_target::profile;
+use armature::inspect_target::kernels as kernel_profile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::mapped;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use armature::vector::Kernel;
+use armature::vector::Shape;
+use armature::vector::Step;
+use armature::vector::scalarize;
+use armature::vector_lower::expand_graph;
+use tests::assert;
+
+// The first kernel needs more than the shared scratch pair. Keeping a
+// floating argument live forces just that kernel to expand on SSE2/NEON.
+// RV64 without V expands both. The second kernel consumes the first
+// kernel's destination, which aliases an input after scalarization.
+fn kernels(bool shared) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let args: Vec<int> = [];
+    if shared {
+        b.params.push(Width::F64);
+        args.push(3);
+    }
+    let k = Kernel::new(Shape::F64x2, 2);
+    let product = k.push(Step::Float(FloatOp::Mul, 0, 1));
+    let sum = k.push(Step::Float(FloatOp::Add, 0, 1));
+    k.output = k.push(Step::Float(FloatOp::Sub, product, sum));
+    let first = b.push(Node::Vector(k, [0, 1, 2]));
+    let small = Kernel::new(Shape::F64x2, 1);
+    small.output = small.push(Step::Float(FloatOp::Add, 0, 0));
+    args.push(b.push(Node::Vector(small, [first, first])));
+    b.exit = Exit::Return(b.push(Node::Direct("probe", args, w)));
+    return new Graph([b], w);
+}
+
+fn check_rows(Module m, Vec<Line> rows) -> Result<(), string> {
+    assert!(rows.len() == 4);
+    let last = -1;
+    for i in 0..rows.len() {
+        let row = rows[i];
+        assert!(row.id == 0 && row.path == "kernel.coil");
+        assert!(row.line == i + 10 && row.column == 5 && row.offset > last);
+        last = row.offset;
+    }
+    let calls = m.call_sites(0)?;
+    assert!(calls.len() == 1);
+    let (pc, symbol) = calls[0];
+    assert!(symbol == "probe" && rows[2].offset <= pc && pc < rows[3].offset);
+    assert!(m.finish_debug(rows).is_ok());
+    return Ok(());
+}
+
+test("packed kernels and lane expansion preserve source rows and unwind tables") {
+    let positions: Vec<Source> = [];
+    for i in 10..14 {
+        positions.push(new Source("kernel.coil", i, 5));
+    }
+    for shared in [false, true] {
+        let g = kernels(shared);
+        let input = mapped(g, positions)?;
+        for (arch, cpu) in [
+            ("x86_64", Native::SystemV64),
+            ("aarch64", Native::Aapcs64),
+            ("riscv64", Native::Lp64d),
+        ] {
+            let expected = Module::unwind(cpu);
+            let _ = expected.graph("entry", g)?;
+            let framed = compile_unwind(cpu, input)?;
+            assert!(input.graph.blocks[0].nodes.len() == 3);
+            assert!(input.positions[0].len() == 4);
+            let elf = Module::unwind(cpu);
+            let id = elf.define_framed("entry", framed.body)?;
+            // This compares the text, call relocation and entire .eh_frame.
+            assert!(elf.finish() == expected.finish());
+            let rows = framed.rows(id);
+            check_rows(elf, rows)?;
+            if cpu == Native::Lp64d {
+                // Baseline RV64 always scalarizes both kernels. Assign positions directly
+                // to the scalar lane operations as an independent check of their bounds.
+                let expanded: Vec<Source> = [];
+                for i in 0..2 {
+                    if let Node::Vector(k, _) = g.blocks[0].nodes[i] {
+                        let f = scalarize(k)?;
+                        for node in f.nodes {
+                            expanded.push(positions[i]);
+                        }
+                    }
+                }
+                expanded.push(positions[2]);
+                expanded.push(positions[3]);
+                let reference = compile_unwind(Native::Lp64d, mapped(expand_graph(g)?, expanded)?)?;
+                let direct = reference.rows(0);
+                assert!(direct.len() == rows.len());
+                for i in 0..rows.len() {
+                    assert!(direct[i].offset == rows[i].offset);
+                }
+            }
+            let output = compile(TargetSpec::parse(arch)?, input)?;
+            let plain = Module::with_target(linux_elf(arch)?)?;
+            let entry = plain.define_artifact("entry", output.artifact)?;
+            check_rows(plain, output.rows(entry))?;
+            assert!(input.graph.blocks[0].nodes.len() == 3 && input.positions[0].len() == 4);
+        }
+    }
+}
+
+test("RISC-V kernel policy selects packed code independently of the host") {
+    let positions: Vec<Source> = [];
+    for i in 10..14 {
+        positions.push(new Source("kernel.coil", i, 5));
+    }
+    let input = mapped(kernels(false), positions)?;
+    let spec = TargetSpec::parse("riscv64+v")?;
+    let target = profile(spec, true)?;
+    let packed = compile(spec, input)?;
+    let custom = compile_with_kernels(target, input, kernel_profile(spec))?;
+    let fallback = compile_with(target, input)?;
+    let baseline = compile(TargetSpec::parse("riscv64")?, input)?;
+    assert!(packed.artifact.bytes == custom.artifact.bytes);
+    assert!(fallback.artifact.bytes == baseline.artifact.bytes);
+    assert!(packed.artifact.bytes != fallback.artifact.bytes);
+    for out in [packed, fallback] {
+        let rows = out.rows(0);
+        assert!(rows.len() == 4);
+        for i in 0..rows.len() {
+            assert!(rows[i].line == i + 10);
+        }
+    }
+}

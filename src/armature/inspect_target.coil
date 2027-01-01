@@ -1,6 +1,13 @@
 // Scalar ABI and physical-to-DWARF register mapping for inspection points.
 // Markers are single, flag-preserving instructions with no memory accesses.
 use armature::Code;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::vector_packed::Packing;
+use armature::targets::Isa;
+use armature::x64::full_range as x_range;
+use armature::a64::full_range as arm_range;
+use armature::rv64::Rv64;
 use armature::builtins::Native;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
@@ -26,6 +33,30 @@ class Profile {
     pub floating: fn(int) -> int,
     pub stack: int,
     pub marker: fn(Code) -> unit,
+}
+
+/// Packed kernels may borrow more registers in a block that has no
+/// scalar floating-point values. The default emitter handles shared blocks.
+class Kernels {
+    pub packing: Packing,
+    pub unshared: Option<
+        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
+    >,
+}
+
+fn kernels(TargetSpec spec) -> Kernels {
+    return match spec.isa() {
+        Isa::X86_64 => new Kernels(Packing::Sse2, Some(x_range)),
+        Isa::Aarch64 => new Kernels(Packing::Neon, Some(arm_range)),
+        Isa::Riscv64 => {
+            let cpu = if spec.riscv_v {
+                Rv64::with_v()
+            } else {
+                Rv64::baseline()
+            };
+            new Kernels(cpu.packing(), None)
+        },
+    };
 }
 
 fn x86_integer(int reg) -> int {

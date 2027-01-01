@@ -29,7 +29,15 @@ use armature::inlining::ValueMap;
 use armature::inspect_target::Profile;
 use armature::inspect::checked_types;
 use armature::inspect::graph_profile;
-use armature::inspect::check_scalar;
+use armature::wide::has_wide;
+use armature::vector_lower::ExpansionMap;
+use armature::vector_lower::expand_tracked;
+use armature::vector_lower::first_kernel;
+use armature::vector_lower::requirements_from;
+use armature::vector_packed::Packing;
+use armature::scalar_graph::bank_usage;
+use armature::inspect_target::Kernels;
+use armature::inspect_target::kernels;
 use armature::reachability::reachable_ids;
 use armature::reachability::retain_reachable;
 use armature::fp::Markers;
@@ -39,7 +47,6 @@ use armature::targets::TargetSpec;
 use armature::targets::ObjectFormat;
 use armature::ir::Error;
 use armature::ir::Width;
-use armature::ir::buffer_result;
 use text::Searchable;
 
 class Source {
@@ -457,7 +464,12 @@ fn compile(TargetSpec spec, Mapped input) -> Result<Output, string> {
     if spec.format() == ObjectFormat::Coff {
         raise "inline debugging requires a DWARF target";
     }
-    return compile_with(graph_profile(spec, input.graph)?, input);
+    return compile_with_kernels(graph_profile(spec, input.graph)?, input, kernels(spec));
+}
+
+/// Supply a target's packed kernel policy and optional full-bank emitter.
+fn compile_with_kernels(Profile target, Mapped input, Kernels policy) -> Result<Output, string> {
+    return compile_ranges(target, input, checked_types(input.graph)?, None, policy);
 }
 
 /// Supply the scalar profile for a custom DWARF target. It must support
@@ -494,7 +506,8 @@ fn compile_unwind(Native cpu, Mapped input) -> Result<FramedOutput, string> {
     let (_, frames, p) = with_profile(cpu);
     let (m, saves) = prepare_frame(p, p.machine());
     let target = linux_profile(cpu, m, scalar(p, m));
-    let output = compile_body(target, input, types, Some(saves))?;
+    let policy = new Kernels(p.packing, Some(p.unshared));
+    let output = compile_ranges(target, input, types, Some(saves), policy)?;
     let body = Framed::capture(frames, output.artifact, input.graph, pending);
     return Ok(new FramedOutput(body, output));
 }
@@ -505,18 +518,95 @@ fn compile_body(
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
 ) -> Result<Output, string> {
-    check_layout(input)?;
-    let g = input.graph;
-    if buffer_result(g.result) {
-        raise "inline debugging requires a scalar result";
+    return compile_ranges(target, input, types, saves, new Kernels(Packing::Scalar, None));
+}
+
+// Scalarization preserves blocks and inline spans. Rebuild only the rows
+// and sparse watch groups of blocks that actually expand.
+fn expand_kernels(
+    Mapped input,
+    Vec<Vec<Width>> types,
+    Packing packing,
+) -> Result<(Mapped, Vec<Vec<Width>>), string> {
+    let changed = false;
+    let cursor = 0;
+    for i in 0..input.graph.blocks.len() {
+        let b = input.graph.blocks[i];
+        if has_wide(types[i]) {
+            raise "map I128 and first-class vector values after wide legalization";
+        }
+        let first = first_kernel(b.nodes);
+        if first < 0 {
+            continue;
+        }
+        let (_, shared_fp) = bank_usage(b.nodes, types[i]);
+        let (needed, after) = requirements_from(b.nodes, packing, shared_fp, first);
+        if !needed {
+            continue;
+        }
+        let map = new ExpansionMap(Vec::with_capacity(b.nodes.len() + 1), []);
+        let lowered = match expand_tracked(b, packing, after, Some(map)) {
+            Ok(block) => block,
+            Err(_) => {
+                raise "cannot expand mapped vector kernel";
+            },
+        };
+        if map.starts.len() != b.nodes.len() + 1 {
+            raise "missing vector expansion boundaries";
+        }
+        let old = input.positions[i];
+        let row: Vec<Source> = Vec::with_capacity(lowered.nodes.len() + 1);
+        for j in 0..b.nodes.len() {
+            for k in map.starts[j]..map.starts[j + 1] {
+                row.push(old[j]);
+            }
+        }
+        row.push(old[b.nodes.len()]);
+        input.positions[i] = row;
+        input.graph.blocks[i] = lowered;
+        changed = true;
+        let params = b.params.len();
+        while cursor < input.stops.len() && input.stops[cursor].block <= i {
+            let stop = input.stops[cursor];
+            if stop.block == i {
+                let before = params + map.starts[stop.before - params];
+                let until = params + map.starts[stop.until - params];
+                let values: Vec<Watch> = Vec::with_capacity(stop.values.len());
+                for v in stop.values {
+                    values.push(new Watch(map.ids[v.id], v.name, v.kind));
+                }
+                input.stops[cursor] = new Statement(i, before, until, values);
+            }
+            cursor += 1;
+        }
     }
+    if changed {
+        types = checked_types(input.graph)?;
+        validate_stops(input.graph, input.stops, types, true)?;
+    }
+    return Ok((input, types));
+}
+
+fn compile_ranges(
+    Profile target,
+    Mapped source,
+    Vec<Vec<Width>> original,
+    Option<SaveMap> saves,
+    Kernels policy,
+) -> Result<Output, string> {
+    check_layout(source)?;
+    validate_stops(source.graph, source.stops, original, true)?;
+    // A caller may compile the same map for several target profiles.
+    // Keep the original graph, positions and watches intact on all paths.
+    let work = source;
+    let widths = original;
+    let (input, types) = expand_kernels(work, widths, policy.packing)?;
+    let g = input.graph;
     let stops = input.stops;
-    validate_stops(g, stops, types, true)?;
     let cursor = 0;
     let blocks: Vec<Option<Markers>> = Vec::with_capacity(g.blocks.len());
     for b in g.blocks {
         let i = blocks.len();
-        check_scalar(b, types[i])?;
         // One boundary per run keeps a long expression on one source
         // line from fragmenting integer emission or the DWARF line table.
         let bounds: Vec<(int, int)> = Vec::new();
@@ -556,7 +646,7 @@ fn compile_body(
         g,
         types,
         saves,
-        None,
+        policy.unshared,
         Some(trace),
         offsets,
         stops.len() > 0,

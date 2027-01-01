@@ -422,7 +422,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    and [statement ranges](docs/blocks.md#step-through-an-inlined-statement)
    across nested expansions. [Framed inline graphs](docs/blocks.md#unwind-an-expanded-graph)
    preserve saved locals and unwind information at retained Linux calls
-   in ELF objects and JIT images. Extend inline records to CodeView.
+   in ELF objects and JIT images. Source maps cover
+   [pair returns, result buffers and vector kernels](docs/blocks.md#map-pair-results-and-vector-kernels)
+   including scalar fallback. Extend inline records to CodeView.
    [ELF stack walks](docs/modules.md#linux-stack-walking) run on all three
    Linux targets, including [relocated stubs](docs/modules.md#unwind-through-hand-written-code).
    JIT plans cover import tail jumps with a single frame record.

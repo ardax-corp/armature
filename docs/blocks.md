@@ -576,7 +576,7 @@ caller available if you want to fall back to a normal call.
 
 ### Preserve source locations through inlining
 
-For scalar graphs on Linux and macOS, use `armature::inline_debug`.
+For graphs on Linux and macOS, use `armature::inline_debug`.
 The [worked example](../examples/inline_graph.coil) expands two calls,
 including a callee with two returns. You can stop in either branch and
 see all three logical functions in GDB.
@@ -606,7 +606,18 @@ see all three logical functions in GDB.
 
 For a custom DWARF target, use `compile_with(profile, input)?` with
 an `armature::inspect_target::Profile` whose machine and scalar calling
-convention cover any remaining calls. Consecutive nodes with identical
+convention cover any remaining calls. This entry point lowers vector
+kernels to scalar operations. For a target with a packed emitter, use
+`compile_with_kernels(profile, input, policy)?`. The
+`armature::inspect_target::kernels(spec)` helper returns the built-in
+policy. For a custom policy, construct `new Kernels(packing, unshared)`
+from the same module. Set `packing` to the target's
+`armature::vector_packed::Packing`. Supply an optional integer range
+emitter for blocks where vector operations can borrow the whole register
+bank. With `None`, the ordinary emitter must support every kernel
+accepted by the policy.
+
+Consecutive nodes with identical
 coordinates in one block share a single line entry unless a requested stop
 needs a distinct address. With `mapped`, source positions add no marker
 instructions and `output.scopes(id)` is empty.
@@ -614,6 +625,32 @@ For custom passes that already know their final byte ranges, supply
 [`InlineSite` records directly](modules.md#inspect-inline-calls).
 Run `scripts/check-inline-graph.sh --cross` to check both paths through
 the example, including the source lines after each return.
+
+### Map pair results and vector kernels
+
+Both `compile` and `compile_unwind` accept physical functions and
+retained calls that return register pairs or use a result buffer.
+For example, give `Node::Direct("receive", [0], Width::I64Pair)` one
+source position and each subsequent `Node::Word` projection its own.
+Watch a scalar projection once it is live. The debugger's scalar
+watch types do not describe the pair itself. Keep calls returning
+records or buffers as calls when using `expand`, which still requires
+a scalar or void callee result.
+
+Supply one source position per `Node::Vector`, regardless of lane
+count. When the target expands the kernel, its lane operations inherit
+that position. Continue to use the original graph IDs for stops and
+watches. A watch on the kernel result follows the destination pointer.
+The [watch example](../tests/inline_kernel_watches.coil) covers stops
+on both sides of a kernel. You can reuse the input map across targets.
+
+On x86-64 and AArch64 the compiler selects SSE2 or NEON when the kernel
+and available registers allow it. For plain compilation, use
+`TargetSpec::parse("riscv64+v")?` to enable RVV. Baseline RV64 and
+`compile_unwind(Native::Lp64d, input)` use scalar fallback. Graphs
+with I128 or first-class vector values still require wide legalization
+before assigning positions. The mapping API accepts memory-based
+kernels directly.
 
 ### Watch variables through inlining
 
@@ -705,7 +742,7 @@ both ELF objects and JIT images on x86-64, AArch64 and RV64.
 1. To inspect a caller inside a callee, use
    `armature::inline_debug::call_statements(graph, positions, ranges)?`.
    It accepts the same stable ranges as `statements` plus ranges covering
-   exactly one retained scalar call. If `call` is the call node's local
+   exactly one retained call. If `call` is the call node's local
    ID, use `new Statement(block, call, call + 1, watches)`. Each value
    must be live after the call. To inspect a value only before the call,
    use a point ending at `call`.

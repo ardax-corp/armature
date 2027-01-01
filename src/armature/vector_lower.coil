@@ -74,6 +74,22 @@ fn needs_expansion(Vec<Node> nodes, Packing packing, bool shared_fp) -> bool {
 }
 
 fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
+    return expand_tracked(b, packing, shared_fp, None);
+}
+
+/// Optional block-local map. A kernel's first emitted instruction and
+/// its result (the destination address) have different SSA identities.
+shared class ExpansionMap {
+    pub starts: Vec<int>,
+    pub ids: Vec<int>,
+}
+
+fn expand_tracked(
+    Block b,
+    Packing packing,
+    bool shared_fp,
+    Option<ExpansionMap> mapping,
+) -> Result<Block, Error> {
     // IDs are block-local. Keep the original block when no region changes.
     let first = 0;
     while first < b.nodes.len() {
@@ -92,10 +108,18 @@ fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
         ids.push(ids.len());
     }
     let out = Block::new(b.params);
+    if let Some(map) = mapping {
+        for i in 0..first {
+            map.starts.push(i);
+        }
+    }
     for i in 0..first {
         ids.push(out.push(b.nodes[i]));
     }
     for i in first..b.nodes.len() {
+        if let Some(map) = mapping {
+            map.starts.push(out.nodes.len());
+        }
         let node = b.nodes[i];
         if let Node::Vector(k, args) = node {
             if i != first && !fallback(k, packing, shared_fp) {
@@ -113,6 +137,10 @@ fn expand(Block b, Packing packing, bool shared_fp) -> Result<Block, Error> {
         }
     }
     out.exit = remap_exit(b.exit, ids);
+    if let Some(map) = mapping {
+        map.starts.push(out.nodes.len());
+        map.ids = ids;
+    }
     return Ok(out);
 }
 

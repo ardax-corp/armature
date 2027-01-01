@@ -1,0 +1,102 @@
+use armature::dwarf::Line;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Scope;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::statements;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::{assert, matches};
+
+fn watch(int id, string name) -> Watch {
+    return new Watch(id, name, Scalar::I64);
+}
+
+fn check(Vec<Line> rows, Vec<Scope> scopes) {
+    assert!(scopes.len() == 5);
+    // A lowered kernel returns the original pointer, not the last store's
+    // result. Watch the original parameter and its alias on opposite sides.
+    let dst = scopes[0].variables[0];
+    let alias = scopes[1].variables[0];
+    assert!(dst.name == "dst" && alias.name == "alias" && dst.location == alias.location);
+    assert!(scopes[0].end < scopes[1].start);
+    assert!(scopes[1].end == scopes[2].start && scopes[2].end == scopes[3].start);
+    for i in [2, 3] {
+        let offset = scopes[i].variables[0];
+        assert!(offset.name == "offset" && matches!(Location::Constant(37), offset.location));
+    }
+    assert!(scopes[3].variables[1].name == "bits" && scopes[4].variables[0].name == "result");
+    let lines = [10, 11, 12, 14, 15];
+    let cursor = 0;
+    for row in rows {
+        if cursor < scopes.len() && row.offset == scopes[cursor].start {
+            assert!(row.line == lines[cursor] && row.path == "kernel");
+            cursor += 1;
+        }
+    }
+    assert!(cursor == scopes.len());
+}
+
+fn original(Mapped input) {
+    assert!(input.graph.blocks[0].nodes.len() == 5 && input.positions[0].len() == 6);
+    assert!(matches!(Node::Vector(_, _), input.graph.blocks[0].nodes[0]));
+    assert!(input.stops[1].before == 5 && input.stops[1].until == 6);
+    assert!(input.stops[1].values[0].id == 4 && input.stops[2].values[0].id == 5);
+}
+
+test("scalarizing a kernel remaps its pointer result, later watches and statement endpoints") {
+    // The scalar FP load shares the vector bank. Three live inputs exceed
+    // the two scratch registers on SSE2 and NEON. RV64 also scalarizes.
+    let k = Kernel::new(Shape::I64x2, 3);
+    let first = k.push(Step::Apply(Binary::Add, 0, 1));
+    k.output = k.push(Step::Apply(Binary::Sub, first, 2));
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w]);
+    let alias = b.push(Node::Vector(k, [0, 1, 2, 3]));
+    let offset = b.push(Node::Const(w, 37));
+    let load = b.push(Node::Load(Width::F64, alias));
+    let bits = b.push(Node::Convert(Conversion::Bitcast, load));
+    let result = b.push(Node::Apply(Binary::Add, bits, offset));
+    b.exit = Exit::Return(result);
+    let source: Vec<Source> = [];
+    for line in 10..16 {
+        source.push(new Source("kernel", line, 1));
+    }
+    let addend = watch(offset, "offset");
+    let stops: Vec<Statement> = [
+        new Statement(0, alias, alias, [watch(0, "dst")]),
+        new Statement(0, offset, load, [watch(alias, "alias")]),
+        new Statement(0, load, result, [addend]),
+        new Statement(0, result, result, [addend, watch(bits, "bits")]),
+        new Statement(0, result + 1, result + 1, [watch(result, "result")]),
+    ];
+    let input = statements(new Graph([b], w), source, stops)?;
+    original(input)?;
+    for arch in ["x86_64", "aarch64", "riscv64"] {
+        let spec = TargetSpec::parse(arch)?;
+        let plain = compile(spec, input)?;
+        check(plain.rows(0), plain.scopes(0))?;
+        original(input)?;
+        if let Some(cpu) = spec.linux_abi() {
+            let framed = compile_unwind(cpu, input)?;
+            check(framed.rows(0), framed.scopes(0))?;
+            original(input)?;
+        } else {
+            panic "missing Linux ABI";
+        }
+    }
+}

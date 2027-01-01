@@ -1,0 +1,134 @@
+use armature::builtins::Native;
+use armature::dwarf::Line;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Mapped;
+use armature::inline_debug::Source;
+use armature::inline_debug::compile;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::expand;
+use armature::inline_debug::mapped;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+// Keep one field across arithmetic and reconstruct the result, so missing
+// either result register changes the code compared with ordinary lowering.
+fn helper(Width pair) -> Result<Mapped, string> {
+    let b = Block::new([Width::I64]);
+    let received = b.push(Node::Direct("receive", [0], pair));
+    let lo = b.push(Node::Word(received, 0));
+    let hi = b.push(Node::Word(received, 1));
+    let sum = b.push(Node::Apply(Binary::Add, lo, 0));
+    b.exit = Exit::Return(b.push(Node::Words(sum, hi)));
+    let positions: Vec<Source> = Vec::new();
+    for i in 10..16 {
+        positions.push(new Source("helper.coil", i, 3));
+    }
+    return mapped(new Graph([b], pair), positions);
+}
+
+fn check_pair_rows(Vec<Line> rows, int id, int pc) {
+    let last = -1;
+    let found = false;
+    for row in rows {
+        assert!(row.id == id && row.offset > last);
+        last = row.offset;
+        if row.offset <= pc {
+            found = row.path == "helper.coil" && row.line == 10 && row.column == 3;
+        }
+    }
+    assert!(found && last > pc);
+}
+
+test("pair functions preserve an inlined call ABI, source rows and frame rules") {
+    for pair in [Width::I64Pair, Width::I64F64] {
+        let field = if pair == Width::I64Pair {
+            Width::I64
+        } else {
+            Width::F64
+        };
+        let inner = Block::new([Width::I64]);
+        let call = inner.push(Node::Direct("receive", [0], pair));
+        inner.exit = Exit::Return(inner.push(Node::Word(call, 1)));
+        let body = mapped(
+            new Graph([inner], field),
+            [
+                new Source("helper.coil", 10, 3),
+                new Source("helper.coil", 11, 1),
+                new Source("helper.coil", 12, 1),
+            ],
+        )?;
+        let b = Block::new([Width::I64]);
+        let hi = b.push(Node::Direct("helper", [0], field));
+        b.exit = Exit::Return(b.push(Node::Words(0, hi)));
+        let outer = mapped(
+            new Graph([b], pair),
+            [
+                new Source("outer.coil", 2, 5),
+                new Source("outer.coil", 3, 1),
+                new Source("outer.coil", 4, 1),
+            ],
+        )?;
+        let input = expand(outer, "helper", body)?;
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let ordinary = Module::unwind(cpu);
+            let _ = ordinary.graph("caller", input.graph)?;
+            let out = compile_unwind(cpu, input)?;
+            let elf = Module::unwind(cpu);
+            let id = elf.define_framed("caller", out.body)?;
+            assert!(elf.finish() == ordinary.finish());
+            let calls = elf.call_sites(id)?;
+            assert!(calls.len() == 1);
+            let (pc, name) = calls[0];
+            assert!(name == "receive");
+            let rows = out.rows(id);
+            check_pair_rows(rows, id, pc)?;
+            let sites = out.sites(id);
+            assert!(sites.len() == 1 && sites[0].name == "helper");
+            assert!(sites[0].start <= pc && pc < sites[0].end);
+            let object = elf.finish_debug_inline(rows, out.scopes(id), sites)?;
+            assert!(object.len() > elf.finish().len());
+            assert!(elf.declare("receive", [Width::I64], Width::I64).is_err());
+        }
+    }
+}
+
+test("unframed DWARF targets retain source rows for pair calls and returns") {
+    for pair in [Width::I64Pair, Width::I64F64] {
+        let input = helper(pair)?;
+        for arch in ["x86_64", "aarch64", "riscv64", "riscv64+v", "x86_64-macos", "aarch64-macos"] {
+            let out = compile(TargetSpec::parse(arch)?, input)?;
+            let calls = out.artifact.relocations;
+            assert!(calls.len() == 1 && calls[0].symbol == "receive");
+            check_pair_rows(out.rows(5), 5, calls[0].offset)?;
+        }
+    }
+}
+
+test("mapped result buffers retain the target's hidden argument convention") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let buffer = Width::IndirectResult;
+    let output = b.push(Node::Direct("fill", [0, 1], buffer));
+    b.exit = Exit::Return(output);
+    let g = new Graph([b], buffer);
+    let input = mapped(g, [new Source("helper.coil", 10, 3), new Source("helper.coil", 11, 1)])?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let ordinary = Module::unwind(cpu);
+        let _ = ordinary.graph("forward", g)?;
+        let framed = compile_unwind(cpu, input)?;
+        let elf = Module::unwind(cpu);
+        let id = elf.define_framed("forward", framed.body)?;
+        assert!(elf.finish() == ordinary.finish());
+        let calls = elf.call_sites(id)?;
+        assert!(calls.len() == 1);
+        let (pc, name) = calls[0];
+        assert!(name == "fill");
+        check_pair_rows(framed.rows(id), id, pc)?;
+    }
+}
