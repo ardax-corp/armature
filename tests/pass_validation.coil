@@ -1,0 +1,153 @@
+// Only blocks that a pass touched are validated again. Every way to break
+// a graph must still be found, also when the broken edge leaves a block
+// that the pass never touched.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::graph::validate_graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::reorder;
+use armature::pipeline::scalar_graphs;
+use tests::{assert, matches};
+
+fn sample() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let less = entry.push(Node::Apply(Binary::LtS, 0, 1));
+    entry.exit = Exit::Branch(less, new Edge(1, [0]), new Edge(2, [0, 1]));
+    let left = Block::new([w]);
+    let next = left.push(Node::Load(w, 0));
+    left.exit = Exit::Jump(new Edge(2, [0, next]));
+    let end = Block::new([w, w]);
+    let sum = end.push(Node::Apply(Binary::Add, 0, 1));
+    end.exit = Exit::Return(sum);
+    return new Graph([entry, left, end], w);
+}
+
+fn same(Graph g) -> Graph {
+    return g;
+}
+
+fn bad_operand(Graph g) -> Graph {
+    g.blocks[1].nodes[0] = Node::Load(Width::I64, 7);
+    return g;
+}
+
+fn bad_exit(Graph g) -> Graph {
+    g.blocks[2].exit = Exit::Return(9);
+    return g;
+}
+
+fn bad_argument(Graph g) -> Graph {
+    if let Exit::Jump(e) = g.blocks[1].exit {
+        let args = e.args;
+        args.push(0);
+        g.blocks[1].exit = Exit::Jump(new Edge(e.target, args));
+    }
+    return g;
+}
+
+// Two untouched blocks lead to the changed one.
+fn extra_parameter(Graph g) -> Graph {
+    g.blocks[2].params.push(Width::I64);
+    return g;
+}
+
+fn other_parameter(Graph g) -> Graph {
+    g.blocks[2] = new Block([Width::I64, Width::I32], [], Exit::Return(0));
+    return g;
+}
+
+fn missing_block(Graph g) -> Graph {
+    return new Graph([g.blocks[0], g.blocks[1]], g.result);
+}
+
+// The same objects under other numbers.
+fn swapped_blocks(Graph g) -> Graph {
+    return new Graph([g.blocks[0], g.blocks[2], g.blocks[1]], g.result);
+}
+
+fn other_result(Graph g) -> Graph {
+    return new Graph(g.blocks, Width::I32);
+}
+
+fn other_signature(Graph g) -> Graph {
+    g.blocks[0].params.push(Width::I64);
+    g.blocks[0].nodes = [Node::Apply(Binary::LtS, 0, 1)];
+    g.blocks[0].exit = Exit::Branch(3, new Edge(1, [0]), new Edge(2, [0, 1]));
+    return g;
+}
+
+fn no_blocks(Graph g) -> Graph {
+    return new Graph([], g.result);
+}
+
+fn fewer_arguments(Graph g) -> Graph {
+    let w = Width::I64;
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let entry = new Block(
+        g.blocks[0].params,
+        g.blocks[0].nodes,
+        Exit::Branch(2, new Edge(1, [0]), new Edge(2, [0])),
+    );
+    let left = Block::new([w]);
+    left.exit = Exit::Jump(new Edge(2, [0]));
+    return new Graph([entry, left, end], g.result);
+}
+
+fn failure(Graph -> Graph pass) -> Option<Error> {
+    let g = sample();
+    let once = match transform_graph(g, pass) {
+        Ok(_) => None,
+        Err(e) => Some(e),
+    };
+    // The input stays valid, and a later pass is checked like the first.
+    if validate_graph(g).is_err() || g.blocks[1].nodes[0] != Node::Load(Width::I64, 0) {
+        return None;
+    }
+    let later = match transform_graph_many(g, [same, fewer_arguments, same]) {
+        Ok(_) => transform_graph_many(g, [same, pass, same]),
+        Err(_) => {
+            return None;
+        },
+    };
+    return if later.is_err() {
+        once
+    } else {
+        None
+    };
+}
+
+test("every broken block and edge is found after a pass") {
+    assert!(matches!(Some(Error::InvalidOperand(1, 7)), failure(bad_operand)));
+    assert!(matches!(Some(Error::InvalidLocal(2, 9)), failure(bad_exit)));
+    assert!(matches!(Some(Error::EdgeArity(1, 2)), failure(bad_argument)));
+    assert!(matches!(Some(Error::EdgeArity(0, 2)), failure(extra_parameter)));
+    assert!(matches!(Some(Error::EdgeWidth(0, 2, 1)), failure(other_parameter)));
+    assert!(matches!(Some(Error::InvalidTarget(0, 2)), failure(missing_block)));
+    assert!(matches!(Some(Error::EdgeArity(0, 1)), failure(swapped_blocks)));
+    assert!(matches!(Some(Error::WrongResult), failure(other_result)));
+    assert!(matches!(Some(Error::ChangedSignature), failure(other_signature)));
+    assert!(matches!(Some(Error::EmptyGraph), failure(no_blocks)));
+}
+
+test("a graph with nothing to improve keeps its block objects through every pass") {
+    let g = sample();
+    let passes = scalar_graphs(false);
+    passes.push(reorder);
+    for pass in passes {
+        let out = transform_graph(g, pass)?;
+        assert!(out.blocks.len() == 3);
+        for i in 0..3 {
+            // Blocks have no Eq instance, so this compares identity.
+            assert!(out.blocks[i] == g.blocks[i]);
+        }
+    }
+}
