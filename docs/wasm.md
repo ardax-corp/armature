@@ -19,6 +19,35 @@ take two I32 offsets and return an I32 errno. Other imports use `env`.
 The producer supplies the command or reactor entry point. Armature
 does not embed a runtime or grant host capabilities.
 
+Both WASI profiles lower calls to `coil_wasm_pages`, `coil_wasm_grow`,
+`coil_wasm_copy`, `coil_wasm_fill` and `coil_wasm_trap` to Wasm instructions
+using Coil's I64 signatures. Only referenced helpers are linked. A
+definition from the producer takes precedence.
+
+## WASI threads
+
+Select `wasm32-wasip1-threads` and supply shared `env.memory` to each
+instance of the module. The host must provide fresh zeroed memory for
+a new program, with a declared maximum of at most 65536 pages. Page
+zero is available to the client. Static data starts at page one. When
+there is initialized data, reserve an extra four-byte aligned word
+after static storage for atomic initialization. The first instance
+copies passive data segments once. Later instances preserve changes.
+
+Each instance with addressable slots or outgoing argument space grows
+the shared memory by 16 pages at startup. Allow enough space for every
+worker. Startup traps if the allocation fails. Stacks are permanent
+allocations, so reuse worker instances for long-running programs.
+
+The producer supplies `wasi_thread_start(i32, i32) -> void`. The host
+implements `wasi.thread-spawn(i32) -> i32` when requested. A worker
+instantiates the same module with the same shared memory and calls
+`wasi_thread_start` with its thread ID and argument. Armature adapts
+`coil_wasm_spawn` to Coil's zero-on-success convention and lowers
+`coil_wasm_wait` and `coil_wasm_notify` to atomic instructions. Ordinary
+loads and stores still require appropriate synchronization. See the
+[worker test](../tests/typed_threads.mjs) for an example host.
+
 ## Try it
 
 Run from the Armature checkout with Coil and Node on PATH.
@@ -88,7 +117,7 @@ a trap offset from a Node stack trace.
 
 - Every definition is exported by name. Direct calls can resolve forward
   or recursively. A called but undefined name imports a function from
-  `env` with that name, except for the WASI bindings above.
+  `env` with that name, except for the WASI bindings and helpers above.
   Declarations alone create no imports. Inspect
   `WebAssembly.Module.imports(module)` before instantiation and supply
   only the host functions the program should have.
@@ -123,7 +152,7 @@ a trap offset from a Node stack trace.
   name in these modules. Pointers are I64 byte offsets. Effective
   addresses must fit wasm32 and the entire access must fit memory.
   Memory starts with at least one 64 KiB page and the host can grow it.
-- With slots or outgoing argument space, the module reserves at least
+- Outside the threaded profile, slots or outgoing arguments reserve at least
   17 pages. Page zero remains
   available to the client. Pages 1 through 16 hold a downward-growing
   stack with 16-byte aligned slots. Frames larger than 1 MiB fail

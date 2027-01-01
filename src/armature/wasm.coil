@@ -1,3 +1,7 @@
+use collections::set::HashSet;
+use armature::wasm_runtime::adapter;
+use armature::wasm_runtime::start_body;
+use armature::wasm_runtime::SPAWN;
 use armature::wasm_cleanup::protected_body;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_values::sites_for;
@@ -100,6 +104,7 @@ class Module {
     offsets: HashMap<string, int>,
     trace: Option<Layout>,
     wasi: bool,
+    threads: bool,
 }
 
 impl Module {
@@ -108,10 +113,12 @@ impl Module {
     }
 
     pub static fn with_layout(Option<Layout> trace) -> Module {
-        return Module::with_profile(trace, false);
+        return Module::with_target(trace, "wasm32");
     }
 
-    pub static fn with_profile(Option<Layout> trace, bool wasi) -> Module {
+    pub static fn with_target(Option<Layout> trace, string arch) -> Module {
+        let threads = arch == "wasm32-wasip1-threads";
+        let wasi = threads || arch == "wasm32-wasip1";
         return new Module(
             Signatures::new(),
             Vec::new(),
@@ -121,6 +128,7 @@ impl Module {
             HashMap::new(),
             trace,
             wasi,
+            threads,
         );
     }
 
@@ -291,6 +299,42 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
+        let visible = self.names.len();
+        if !self.wasi {
+            return self.link(visible);
+        }
+        let used: HashSet<string> = HashSet::new();
+        for name in self.names {
+            let body = required(self.bodies.get(name))?;
+            for (_, fixup) in body.calls {
+                if let Fixup::Direct(target) = fixup {
+                    let _ = used.insert(target);
+                }
+            }
+        }
+        let linked = self;
+        for (name, proto) in self.signatures.ordered() {
+            if !used.contains(name) || self.bodies.contains(name) {
+                continue;
+            }
+            if let Some(body) = adapter(name, proto, self.threads)? {
+                if self.signatures.variadic(name) {
+                    raise Error::Unsupported("variadic runtime helper");
+                }
+                if name == "coil_wasm_spawn" {
+                    if self.bodies.contains(SPAWN) {
+                        raise Error::DuplicateSymbol;
+                    }
+                    let _ = linked.declare(SPAWN, [Width::I32], Width::I32)?;
+                }
+                linked.names.push(name);
+                let _ = linked.bodies.insert(name, body);
+            }
+        }
+        return linked.link(visible);
+    }
+
+    fn link(int visible) -> Result<Vec<byte>, Error> {
         let out = Code::reserve(128);
         out.word(0x6d736100);
         out.word(1);
@@ -353,7 +397,15 @@ impl Module {
                 params.push(Width::I32);
             }
             if indices.contains(name) {
-                let _ = bindings.insert(name, host_import(self.wasi, name, params, proto.result)?);
+                let binding = if self.threads && name == SPAWN {
+                    if params.len() != 1 || params[0] != Width::I32 || proto.result != Width::I32 {
+                        raise Error::Unsupported("invalid WASI thread-spawn signature");
+                    }
+                    ("wasi", "thread-spawn")
+                } else {
+                    host_import(self.wasi, name, params, proto.result)?
+                };
+                let _ = bindings.insert(name, binding);
             }
             if self.wasi &&
                self.bodies.contains(name) &&
@@ -361,18 +413,67 @@ impl Module {
                (params.len() != 0 || proto.result != Width::Void) {
                 raise Error::Unsupported("WASI entry point must be () -> void");
             }
+            if self.threads &&
+               self.bodies.contains(name) &&
+               name == "wasi_thread_start" &&
+               (params.len() != 2 ||
+                params[0] != Width::I32 ||
+                params[1] != Width::I32 ||
+                proto.result != Width::Void) {
+                raise Error::Unsupported("wasi_thread_start requires (i32, i32) -> void");
+            }
             let _ = types.insert(name, signature(params, proto.result)?);
         }
+        // Zeroed storage consumes address space but no bytes in the file.
+        let initialized = 0;
+        for item in self.storage.items {
+            if item.bytes.len() > 0 {
+                initialized += 1;
+            }
+        }
+        let pages = if stack && !self.threads {
+            1 + STACK_PAGES
+        } else {
+            1
+        };
+        let base = pages * 65536;
+        let guard = if self.threads && initialized > 0 {
+            (base + self.storage.size + 3) & -4
+        } else {
+            0
+        };
+        let end = if guard > 0 {
+            guard + 4
+        } else {
+            base + self.storage.size
+        };
+        if end > 0x100000000 {
+            raise Error::Unsupported("static storage exceeds wasm32 memory");
+        }
+        let minimum = (end + 65535) >> 16;
+        let start = self.threads && (stack || guard > 0);
         let count = self.names.len();
+        let definitions = if start {
+            count + 1
+        } else {
+            count
+        };
         let signatures = Code::reserve(32);
         let hosts = Code::reserve(32);
         let functions = Code::reserve(32);
         let exports = Code::reserve(32);
         let code = Code::reserve(64);
-        uleb(signatures, imports.len() + count + sites);
-        uleb(hosts, imports.len());
-        uleb(functions, count);
-        let export_count = count + self.storage.items.len();
+        uleb(signatures, imports.len() + definitions + sites);
+        uleb(
+            hosts,
+            imports.len() + if self.threads {
+                1
+            } else {
+                0
+            },
+        );
+        uleb(functions, definitions);
+        let export_count = visible + self.storage.items.len();
         if self.memory {
             export_count += 1;
         }
@@ -380,7 +481,7 @@ impl Module {
             export_count += 1;
         }
         uleb(exports, export_count);
-        uleb(code, count);
+        uleb(code, definitions);
         for name in imports {
             append(signatures, required(types.get(name))?);
             let (namespace, field) = required(bindings.get(name))?;
@@ -389,19 +490,34 @@ impl Module {
             hosts.emit(0);
             uleb(hosts, required(indices.get(name))?);
         }
+        if self.threads {
+            blob(hosts, to_bytes("env"));
+            blob(hosts, to_bytes("memory"));
+            hosts.emit(2);
+            hosts.emit(3); // shared memory with maximum
+            uleb(hosts, minimum);
+            uleb(hosts, 65536);
+        }
         for i in 0..count {
             let name = self.names[i];
             let index = imports.len() + i;
             let _ = indices.insert(name, index);
             append(signatures, required(types.get(name))?);
             uleb(functions, index);
+            if i >= visible {
+                continue;
+            }
             blob(exports, to_bytes(name));
             exports.emit(0);
             uleb(exports, index);
         }
         append(signatures, indirect.finish());
+        if start {
+            append(signatures, signature(Vec::new(), Width::Void)?);
+            uleb(functions, imports.len() + count + sites);
+        }
         section(out, 1, signatures);
-        if imports.len() > 0 {
+        if self.threads || imports.len() > 0 {
             section(out, 2, hosts);
         }
         section(out, 3, functions);
@@ -413,27 +529,20 @@ impl Module {
             uleb(refs, count + 1);
             section(out, 4, refs);
         }
-        let pages = if stack {
-            1 + STACK_PAGES
-        } else {
-            1
-        };
-        let base = pages * 65536;
-        if self.storage.size > 0x100000000 - base {
-            raise Error::Unsupported("static storage exceeds wasm32 memory");
-        }
-        if self.memory {
+        if self.memory && !self.threads {
             let mem = Code::reserve(5);
             mem.emit(1);
             mem.emit(0);
-            uleb(mem, pages + ((self.storage.size + 65535) >> 16));
+            uleb(mem, minimum);
             section(out, 5, mem);
+        }
+        if self.memory {
             blob(exports, to_bytes("memory"));
             exports.emit(2);
             exports.emit(0);
         }
         let first = if stack {
-            1
+            2
         } else {
             0
         };
@@ -445,6 +554,18 @@ impl Module {
                 globals.emit(1);
                 globals.emit(0x41);
                 sleb(globals, base);
+                globals.emit(0x0b);
+                globals.emit(0x7f);
+                globals
+                    .emit(
+                        if self.threads {
+                            1
+                        } else {
+                            0
+                        },
+                    );
+                globals.emit(0x41);
+                sleb(globals, 65536);
                 globals.emit(0x0b);
             }
             for i in 0..self.storage.items.len() {
@@ -470,6 +591,11 @@ impl Module {
             exports.emit(0);
         }
         section(out, 7, exports);
+        if start {
+            let init = Code::reserve(5);
+            uleb(init, imports.len() + count);
+            section(out, 8, init);
+        }
         if table {
             // Reserve index zero for null. A definition's pointer is its
             // stable module ID + 1, independent of the number of imports.
@@ -489,6 +615,11 @@ impl Module {
             layout.starts.clear();
             layout.symbols.clear();
             layout.extra.clear();
+        }
+        if guard > 0 {
+            let segments = Code::reserve(5);
+            uleb(segments, initialized);
+            section(out, 12, segments);
         }
         let next_type = imports.len() + count;
         for name in self.names {
@@ -539,6 +670,9 @@ impl Module {
                 layout.extra.push(extra);
             }
         }
+        if start {
+            blob(code, start_body(self.storage, base, guard, stack));
+        }
         section(out, 10, code);
         if let Some(layout) = self.trace {
             layout.code = out.offset() - code.offset();
@@ -558,13 +692,6 @@ impl Module {
             blob(custom, names.finish());
             section(out, 0, custom);
         }
-        // Zeroed storage consumes address space but no bytes in the file.
-        let initialized = 0;
-        for item in self.storage.items {
-            if item.bytes.len() > 0 {
-                initialized += 1;
-            }
-        }
         if initialized > 0 {
             let data = Code::reserve(32);
             uleb(data, initialized);
@@ -573,10 +700,14 @@ impl Module {
                 if item.bytes.len() == 0 {
                     continue;
                 }
-                data.emit(0);
-                data.emit(0x41);
-                sleb(data, ((base + item.offset) << 32) >> 32);
-                data.emit(0x0b);
+                if self.threads {
+                    data.emit(1); // passive until the first instance starts
+                } else {
+                    data.emit(0);
+                    data.emit(0x41);
+                    sleb(data, ((base + item.offset) << 32) >> 32);
+                    data.emit(0x0b);
+                }
                 let bytes = item.bytes;
                 while next < self.storage.pointers.len() {
                     let fix = self.storage.pointers[next];

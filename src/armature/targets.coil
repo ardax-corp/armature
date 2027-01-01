@@ -517,7 +517,7 @@ fn open_object(string arch, bool tables) -> Result<ObjectWriter, string> {
         if tables {
             raise "wasm32 does not support native unwind tables";
         }
-        let m = new Session(Wasm::with_profile(None, arch == "wasm32-wasip1"));
+        let m = new Session(Wasm::with_target(None, arch));
         let code = new Emitter(
             fn (string name, Vec<Width> params, Width result) use (m) => m
                 .writer

@@ -1,0 +1,178 @@
+// Private adapters for the runtime's I64 ABI. These are resolved only
+// after seeing all definitions, so the producer can supply its own.
+use armature::Code;
+use armature::data::Segment;
+use armature::dwarf::uleb;
+use armature::ir::Error;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::wasm_body::Body;
+use armature::wasm_body::Fixup;
+use armature::wasm_body::STACK_PAGES;
+use armature::wasm_ops::constant;
+use armature::wasm_ops::get;
+use armature::wasm_ops::index32;
+
+const SPAWN = "coil_wasi_thread_spawn";
+
+fn adapter(string name, Prototype proto, bool threads) -> Result<Option<Body>, Error> {
+    let c = Code::reserve(32);
+    c.emit(0); // no locals
+    let calls: Vec<(int, Fixup)> = Vec::new();
+    let arity = 0;
+    if name == "coil_wasm_pages" {
+        c.emit(0x3f);
+        c.emit(0);
+        c.emit(0xad);
+    } else if name == "coil_wasm_grow" {
+        arity = 1;
+        index32(c, 0, 0);
+        c.emit(0x40);
+        c.emit(0);
+        c.emit(0xac);
+    } else if name == "coil_wasm_copy" || name == "coil_wasm_fill" {
+        arity = 3;
+        index32(c, 0, 0);
+        if name == "coil_wasm_copy" {
+            index32(c, 1, 0);
+        } else {
+            get(c, 1);
+            c.emit(0xa7);
+        }
+        index32(c, 2, 0);
+        c.emit(0xfc);
+        if name == "coil_wasm_copy" {
+            c.emit(10);
+            c.emit(0);
+            c.emit(0);
+        } else {
+            c.emit(11);
+            c.emit(0);
+        }
+        constant(c, Width::I64, 0);
+    } else if name == "coil_wasm_trap" {
+        c.emit(0);
+    } else if threads && name == "coil_wasm_spawn" {
+        arity = 1;
+        index32(c, 0, 0);
+        c.emit(0x10);
+        calls.push((c.offset(), Fixup::Direct(SPAWN)));
+        constant(c, Width::I32, 0);
+        c.emit(0x48); // runtime returns 1 for a negative WASI status
+        c.emit(0xad);
+    } else if threads && (name == "coil_wasm_wait" || name == "coil_wasm_notify") {
+        arity = 2;
+        index32(c, 0, 0);
+        get(c, 1);
+        c.emit(0xa7);
+        if name == "coil_wasm_wait" {
+            arity = 3;
+            get(c, 2);
+        }
+        atomic(c, if arity == 3 {
+            1
+        } else {
+            0
+        });
+        c.emit(0xad);
+    } else {
+        return Ok(None);
+    }
+    if proto.result != Width::I64 || proto.params.len() != arity {
+        raise Error::Unsupported("invalid Wasm runtime helper signature");
+    }
+    for w in proto.params {
+        if w != Width::I64 {
+            raise Error::Unsupported("expected I64 runtime argument");
+        }
+    }
+    c.emit(0x0b);
+    return Ok(Some(new Body(c, calls, true, 0, 1)));
+}
+
+fn atomic(Code c, int op) {
+    c.emit(0xfe);
+    c.emit(op);
+    c.emit(2);
+    c.emit(0);
+}
+
+// A fresh instance owns its globals but shares linear memory. Growing
+// memory allocates disjoint stack pages even with concurrent starts.
+fn start_body(Segment storage, int base, int guard, bool stack) -> Vec<byte> {
+    let c = Code::reserve(96);
+    c.emit(0);
+    if stack {
+        constant(c, Width::I32, STACK_PAGES);
+        c.emit(0x40);
+        c.emit(0); // memory.grow
+        c.emit(0x24);
+        c.emit(1); // old page count
+        c.emit(0x23);
+        c.emit(1);
+        constant(c, Width::I32, -1);
+        c.emit(0x46);
+        c.emit(4);
+        c.emit(0x40);
+        c.emit(0);
+        c.emit(11);
+        c.emit(0x23);
+        c.emit(1);
+        constant(c, Width::I32, 16);
+        c.emit(0x74);
+        c.emit(0x24);
+        c.emit(1); // stack floor
+        c.emit(0x23);
+        c.emit(1);
+        constant(c, Width::I32, STACK_PAGES * 65536);
+        c.emit(0x6a);
+        c.emit(0x24);
+        c.emit(0);
+    }
+    if guard > 0 {
+        // 0 = fresh, 1 = copying, 2 = published. Only the winner writes
+        // static data. Later instances must preserve live mutations.
+        constant(c, Width::I32, guard);
+        constant(c, Width::I32, 0);
+        constant(c, Width::I32, 1);
+        atomic(c, 0x48); // i32.atomic.rmw.cmpxchg
+        c.emit(0x45);
+        c.emit(4);
+        c.emit(0x40);
+        let id = 0;
+        for item in storage.items {
+            if item.bytes.len() == 0 {
+                continue;
+            }
+            constant(c, Width::I32, base + item.offset);
+            constant(c, Width::I32, 0);
+            constant(c, Width::I32, item.bytes.len());
+            c.emit(0xfc);
+            c.emit(8);
+            uleb(c, id);
+            c.emit(0);
+            id += 1;
+        }
+        constant(c, Width::I32, guard);
+        constant(c, Width::I32, 2);
+        atomic(c, 0x17); // i32.atomic.store
+        c.emit(5);
+        c.emit(3);
+        c.emit(0x40);
+        constant(c, Width::I32, guard);
+        atomic(c, 0x10); // i32.atomic.load
+        constant(c, Width::I32, 2);
+        c.emit(0x47);
+        c.emit(0x0d);
+        c.emit(0);
+        c.emit(11);
+        c.emit(11);
+        for i in 0..id {
+            c.emit(0xfc);
+            c.emit(9);
+            uleb(c, i);
+        }
+    }
+    c.emit(11);
+    return c.finish();
+}

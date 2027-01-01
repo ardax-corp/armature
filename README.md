@@ -6,7 +6,8 @@ including [branches and loops](docs/blocks.md#floating-point-branches),
 to raw machine code or linkable ELF64, Mach-O and COFF objects
 with one or more C-callable functions. A Linux x86-64 host can emit all listed objects without
 a cross-assembler, target SDK or linker.
-The typed API also emits standalone [WebAssembly modules](docs/wasm.md)
+The typed API also emits [WebAssembly modules](docs/wasm.md) for
+freestanding hosts, WASI Preview 1 and WASI threads
 with `open_target("wasm32", false)` or the [typed C interface](docs/handoff.md#webassembly-output).
 
 A compiler written in another language can send [typed functions from C](docs/handoff.md)

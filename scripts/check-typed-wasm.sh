@@ -12,7 +12,7 @@ cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_tables.c 
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm-tables
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_wasi.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasi
-for group in vararg_unwind guard_cleanup; do
+for group in vararg_unwind guard_cleanup threads; do
     cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface "tests/typed_$group.c" \
         -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o "target/wasm-$group"
 done
@@ -28,6 +28,7 @@ for flags in 0 1; do
             node -e 'new WebAssembly.Module(require("node:fs").readFileSync(0))' ||
             { echo "Invalid wasm32 output for $group with flags $flags" >&2; exit 1; }
     done
+    target/wasm-threads "$flags" | node tests/typed_threads.mjs
     target/typed-wasm "$flags" | node tests/typed_wasm.mjs
     target/typed-wasm "$flags" wide | node tests/typed_unwind_wasm.mjs wide
     target/typed-wasm-host wasm32 "$flags" vectors | node tests/typed_vectors_wasm.mjs

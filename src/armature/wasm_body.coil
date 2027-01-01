@@ -420,7 +420,10 @@ fn adjust_stack(Code c, int frame, bool enter) {
     }
     if enter {
         stack_pointer(c);
-        constant(c, Width::I32, 65536 + frame);
+        c.emit(0x23);
+        c.emit(1); // per-instance stack floor
+        c.emit(0x6b);
+        constant(c, Width::I32, frame);
         c.emit(0x49); // i32.lt_u
         c.emit(0x04);
         c.emit(0x40);

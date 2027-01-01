@@ -1843,7 +1843,7 @@ impl Input {
     // Keep the wire decoder, ownership checks and optional scalar passes
     // common. A finished Wasm module needs no native image or frame ABI.
     pub fn emit_wasm(
-        bool wasi,
+        string arch,
         bool unwind,
         Option<TypedCache> cache,
         bool optimize,
@@ -1857,13 +1857,13 @@ impl Input {
         self.definitions = n;
         let layout = WasmLayout::new();
         let writer = new Session(
-            Wasm::with_profile(
+            Wasm::with_target(
                 if locations.is_some() {
                     Some(layout)
                 } else {
                     None
                 },
-                wasi,
+                arch,
             ),
         );
         self.install_tables(
@@ -2388,7 +2388,7 @@ fn compile_output(
         }
         reader
             .emit_wasm(
-                target == "wasm32-wasip1",
+                target,
                 (flags & 2) != 0,
                 cache,
                 (flags & 1) != 0,
