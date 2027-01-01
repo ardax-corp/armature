@@ -625,7 +625,8 @@ fn expand_graph_watched(
                 let queries: Option<Cursor> = None;
                 if let Some(trace) = watches {
                     if trace.rows[index].len() > 0 {
-                        queries = Some(new Cursor(trace.rows[index], 0));
+                        let pending = trace.rows[index];
+                        queries = Some(new Cursor(pending, 0, Vec::with_capacity(pending.len())));
                     }
                 }
                 let keys = new Origins(row, Vec::with_capacity(row.len()), queries);
@@ -635,7 +636,7 @@ fn expand_graph_watched(
                     );
                 if let Some(trace) = watches {
                     if let Some(cursor) = queries {
-                        trace.rows[index] = cursor.queries;
+                        trace.rows[index] = cursor.words;
                     }
                 }
                 map.rows[index] = keys.row;

@@ -234,6 +234,8 @@ fn storage(Scalar kind) -> Width {
         Scalar::U32 => Width::I32,
         Scalar::I64 => Width::I64,
         Scalar::U64 => Width::I64,
+        Scalar::I128 => Width::I128,
+        Scalar::U128 => Width::I128,
         Scalar::F32 => Width::F32,
         Scalar::F64 => Width::F64,
         Scalar::Bool => Width::Bool,

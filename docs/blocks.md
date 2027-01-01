@@ -683,15 +683,27 @@ Use `output.slot(block, id)` with IDs from the mapped graph, even when
 division splits that block. Compiler scratch slots are omitted.
 
 Use `watched`, `statements` or `call_statements` with the original
-block and value IDs to inspect live scalars alongside wide operations.
-The division example passes `new Watch(0, "bias", Scalar::U64)`
-to a statement spanning just the call. Armature follows the parameter
-into the continuation block and locates its saved copy during the call.
-Argument padding and unpacking the returned pair fall outside that scope.
+block and value IDs to inspect live values alongside wide operations.
+For example, the division example watches both the parameter and the
+unsigned quotient while the caller is suspended.
 
-A watch describes a scalar. To inspect a word of an I128, watch the ID
-returned by `block.push(Node::Word(pair, 1))` at a later use. A watch
-doesn't keep a value alive. Whole I128 and vector watches are unsupported.
+```coil excerpt
+let bias = new Watch(0, "bias", Scalar::U64);
+let quotient = new Watch(q, "quotient", Scalar::U128);
+let call = new Statement(0, result, result + 1, [bias, quotient]);
+```
+
+Here `q` is the division's result ID and `result` is the call ID.
+Armature follows both values into the continuation block and tracks
+each word as the caller saves registers. Argument padding and unpacking
+the returned pair fall outside the call's scope.
+
+Use `Scalar::I128` for signed display and `Scalar::U128` for unsigned
+display. Both require an I128 value and a DWARF output. A watch doesn't
+keep a value alive. If only the high word survives, watch the ID returned
+by `block.push(Node::Word(pair, 1))` at a later use. CodeView and whole
+vector watches don't support this two-word representation.
+
 Choose a point with a surviving instruction or a block exit. An alias
 that emits no code and the interior of a fused operation have no separate
 breakpoint. Split statement ranges around division and calls. Remove
@@ -700,7 +712,7 @@ unreachable blocks before mapping watches on graphs with division loops.
 Run `scripts/check-debug-wide.sh --cross` to link the example with its
 [C callback](../tests/debug_wide.c) on Linux x86-64, AArch64 and RV64.
 Set `CHECK_GDB=1` to verify the x86-64 backtrace and inspect the saved
-`bias` in the caller on two successive callbacks.
+`bias` and full `quotient` in the caller on two successive callbacks.
 
 ### Watch variables through inlining
 

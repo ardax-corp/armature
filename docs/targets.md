@@ -164,13 +164,15 @@ directly on verified IR and read `places.rows` after success. This step
 can change the physical signature, so run it after the ordinary
 signature-preserving pass pipeline.
 
-For live scalar IDs as well as positions, pass a fifth argument
+For live value IDs as well as positions, pass a fifth argument
 `Some(watches)` to `wide::expand_graph_watched` with the same first
 four arguments. Construct `new WatchRows(rows)` from
 `armature::wide_watches` with one row per block, including empty rows.
 Each row lists `(before, value)` pairs in ascending boundary order.
 Both numbers count parameters first. Repeat a boundary to inspect
-several values. Read the rewritten rows only after success. This tracks
+several values. Read the rewritten rows only after success. A split
+value produces two entries at the same boundary, low word first. A
+scalar produces one entry. This tracks
 IDs through legalization. Use the higher-level `inline_debug` API for
 source breakpoint validation and machine locations.
 

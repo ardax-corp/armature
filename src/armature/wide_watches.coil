@@ -1,7 +1,8 @@
 use armature::ir::Error;
 
 // Sparse observations, in source order. Every pair names a position
-// before an instruction and a live scalar value, including parameters.
+// before an instruction and a live value, including parameters. A wide
+// observation becomes two adjacent entries in low, high order.
 shared class WatchRows {
     pub rows: Vec<Vec<(int, int)>>,
 }
@@ -11,6 +12,7 @@ shared class WatchRows {
 shared class Cursor {
     pub queries: Vec<(int, int)>,
     pub next: int,
+    pub words: Vec<(int, int)>,
 }
 
 impl Cursor {
@@ -24,12 +26,15 @@ impl Cursor {
                id < 0 ||
                id >= before ||
                id >= lo.len() ||
-               hi[id] >= 0 ||
+               hi[id] >= position ||
                lo[id] < 0 ||
                lo[id] >= position {
-                raise Error::Unsupported("unavailable scalar watch during wide legalization");
+                raise Error::Unsupported("unavailable watch during wide legalization");
             }
-            self.queries[self.next] = (position, lo[id]);
+            self.words.push((position, lo[id]));
+            if hi[id] >= 0 {
+                self.words.push((position, hi[id]));
+            }
             self.next += 1;
         }
         return Ok(());

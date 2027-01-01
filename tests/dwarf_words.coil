@@ -1,0 +1,88 @@
+use armature::dwarf::{DebugInfo, Field, Line, Location, LocationRange, Parameters, Scalar, Sections, Type, Variable, encode_jit_info};
+use tests::assert;
+
+fn encode(Scalar kind, Location loc, Vec<Type> types) -> Result<Sections, string> {
+    let debug = DebugInfo::new([new Line(0, 0, "wide", 1, 0)]);
+    debug.parameters = [new Parameters(0, [new Variable("p", kind, loc)])];
+    debug.types = types;
+    return encode_jit_info(4096, 4, ["entry"], [16], [12], debug);
+}
+
+fn read(Vec<byte> data, int start, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[start + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+test("128-bit parameter types use a single low-first DWARF expression") {
+    let pair = Location::Words([Location::Register(128), Location::Relative(7, -65)]);
+    for (kind, encoding) in [(Scalar::I128, 5), (Scalar::U128, 7)] {
+        let encoded = encode(kind, pair, [])?;
+        let info = encoded.info;
+        let found = false;
+        for i in 0..(info.len() - 18) {
+            if read(info, i, 3) == 0x00700b {
+                let base = read(info, i + 3, 4);
+                assert!(
+                    info[base] == 5 && info[base + 6] as int == encoding && info[base + 7] == 16,
+                );
+                // DW_OP_regx 128, piece 8, bregx 7 -65, piece 8.
+                assert!(read(info, i + 7, 6) == 0x08930180900b);
+                assert!(read(info, i + 13, 6) == 0x08937fbf0792);
+                found = true;
+            }
+        }
+        assert!(found);
+    }
+}
+
+test("a DWARF list can move a word pair from mixed constants to contiguous storage") {
+    let pair = Location::Words([Location::Constant(-1), Location::Register(1)]);
+    let ranges = Location::Ranges(
+        [new LocationRange(0, 4, pair), new LocationRange(4, 12, Location::Relative(7, 8))],
+    );
+    let encoded = encode(Scalar::U128, ranges, [])?;
+    let data = encoded.locations;
+    // DW_OP_const8u takes all 64 bits and DW_OP_stack_value applies
+    // only to the first piece. The list lengths are little-endian u16.
+    assert!(read(data, 16, 3) == 0x0e0010 && read(data, 19, 8) == -1);
+    assert!(read(data, 27, 7) == 0x0893019008939f);
+    assert!(read(data, 34, 8) == 4 && read(data, 42, 8) == 12);
+    assert!(read(data, 50, 5) == 0x0807920003 && data.len() == 71);
+}
+
+test("word locations require exactly two valid pieces and a matching integer type") {
+    let reg = Location::Register(1);
+    let words = Location::Words([reg, reg]);
+    let list = Location::Ranges([new LocationRange(0, 4, words)]);
+    for loc in [
+        reg,
+        Location::Constant(-1),
+        Location::Words([]),
+        Location::Words([reg]),
+        Location::Words([reg, reg, reg]),
+        Location::Words([words, reg]),
+        Location::Words([reg, list]),
+        Location::Words([reg, Location::Register(65536)]),
+        Location::Words([Location::Relative(-1, 0), reg]),
+    ] {
+        assert!(encode(Scalar::I128, loc, []).is_err());
+        let range = new LocationRange(0, 4, loc);
+        assert!(encode(Scalar::U128, Location::Ranges([range]), []).is_err());
+    }
+    assert!(encode(Scalar::U64, words, []).is_err());
+    assert!(encode(Scalar::I64, list, []).is_err());
+    let pointer = Type::Pointer(Scalar::I128);
+    assert!(encode(Scalar::Type(0), words, [pointer]).is_err());
+}
+
+test("128-bit fields require all sixteen bytes within the record") {
+    let fields: Vec<Field> = [new Field("x", Scalar::U128, 8)];
+    let mem = Location::Relative(7, 16);
+    for size in [23, 24] {
+        let record = Type::Record("R", size, fields);
+        assert!(encode(Scalar::Type(0), mem, [record]).is_ok() == (size == 24));
+    }
+}

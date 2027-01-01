@@ -25,9 +25,13 @@ for arch in "${targets[@]}"; do
             "$work/run" >"$work/backtrace" 2>&1 || { cat "$work/backtrace" >&2; exit 1; }
         grep -E '^#1[[:space:]].*adjusted .*debug_wide[.]coil:4' "$work/backtrace"
         grep -E '^#2[[:space:]].*main ' "$work/backtrace"
-        # Distinct values on successive calls catch stale locations.
+        # Match the unsigned decimal strings exactly. Numeric awk comparisons
+        # would round away the low bits of these 128-bit quotients.
         awk '$1 == "bias" && $2 == "=" {bias[++n] = $3}
-             END {exit !(n == 2 && bias[1] == 3 && bias[2] == 9)}' "$work/backtrace" || {
+             $1 == "quotient" && $2 == "=" {q[++m] = $3}
+             END {exit !(n == 2 && bias[1] == 3 && bias[2] == 9 && m == 2 &&
+                         q[1] ~ /^9671406556917033397652156$/ &&
+                         q[2] ~ /^170141183460469231750134047789593657599$/)}' "$work/backtrace" || {
             cat "$work/backtrace" >&2
             exit 1
         }

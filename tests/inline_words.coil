@@ -1,0 +1,113 @@
+use armature::builtins::Native;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_debug::Source;
+use armature::inline_debug::Statement;
+use armature::inline_debug::Stop;
+use armature::inline_debug::call_statements;
+use armature::inline_debug::compile_unwind;
+use armature::inline_debug::watched;
+use armature::inspect::Watch;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use tests::{assert, matches};
+
+fn positions(Block b) -> Vec<Source> {
+    let rows: Vec<Source> = [];
+    for i in 0..(b.nodes.len() + 1) {
+        rows.push(new Source("words.coil", i + 1, 1));
+    }
+    return rows;
+}
+
+test("a signed wide constant keeps both words and its position among scalar watches") {
+    let w = Width::I128;
+    let b = Block::new([Width::I64]);
+    let x = b.push(Node::WideConst(29, -17));
+    let lo = b.push(Node::Word(x, 0));
+    let y = b.push(Node::Load(w, 0));
+    let sum = b.push(Node::Apply(Binary::Add, x, y));
+    let hi = b.push(Node::Word(sum, 1));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, hi, lo)));
+    let group: Vec<Watch> = [
+        new Watch(0, "ptr", Scalar::U64),
+        new Watch(x, "x", Scalar::I128),
+        new Watch(lo, "low", Scalar::U64),
+    ];
+    let input = watched(new Graph([b], Width::I64), positions(b), [new Stop(0, y, group)])?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let out = compile_unwind(cpu, input)?;
+        let scopes = out.scopes(0);
+        assert!(scopes.len() == 1);
+        let vars = scopes[0].variables;
+        assert!(vars.len() == 3);
+        assert!(vars[0].name == "ptr" && matches!(Location::Register(_), vars[0].location));
+        assert!(vars[1].name == "x" && vars[1].kind == Scalar::I128);
+        assert!(vars[2].name == "low" && vars[2].location == Location::Constant(29));
+        assert!(vars[1].location == Location::Words([vars[2].location, Location::Constant(-17)]));
+    }
+    assert!(input.stops[0].values.len() == 3 && input.stops[0].values[1].id == x);
+}
+
+test("a wide parameter follows each saved word through a call and a pair return") {
+    let w = Width::I128;
+    let b = Block::new([w]);
+    let low = b.push(Node::Word(0, 0));
+    let high = b.push(Node::Word(0, 1));
+    let call = b.push(Node::Direct("step", [0], w));
+    let next = b.push(Node::Apply(Binary::Add, call, 0));
+    let x = b.push(Node::Word(next, 0));
+    let y = b.push(Node::Word(next, 1));
+    let a = b.push(Node::Apply(Binary::Xor, x, low));
+    let c = b.push(Node::Apply(Binary::Xor, y, high));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, a, c)));
+    // The separate projections are an oracle for the piece order in every
+    // scope, including the transitions into and out of the call frame.
+    let saved: Vec<Watch> = [
+        new Watch(0, "arg", Scalar::U128),
+        new Watch(low, "low", Scalar::U64),
+        new Watch(high, "high", Scalar::U64),
+    ];
+    let result: Vec<Watch> = [
+        new Watch(call, "result", Scalar::I128),
+        new Watch(0, "arg", Scalar::U128),
+    ];
+    let stops: Vec<Statement> = [
+        new Statement(0, call, next, saved),
+        new Statement(0, next, next, result),
+    ];
+    let input = call_statements(new Graph([b], Width::I64), positions(b), stops)?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let out = compile_unwind(cpu, input)?;
+        let m = Module::unwind(cpu);
+        let id = m.define_framed("caller", out.body)?;
+        let (pc, symbol) = m.call_sites(id)?[0];
+        assert!(symbol == "step");
+        let scopes = out.scopes(id);
+        let suspended = false;
+        for i in 0..(scopes.len() - 1) {
+            let scope = scopes[i];
+            let vars = scope.variables;
+            assert!(vars.len() == 3 && vars[0].name == "arg" && vars[0].kind == Scalar::U128);
+            let lo = vars[1].location;
+            let hi = vars[2].location;
+            assert!(lo != hi && vars[0].location == Location::Words([lo, hi]));
+            if scope.start <= pc && pc < scope.end {
+                assert!(matches!(Location::Relative(_, _), lo));
+                assert!(matches!(Location::Relative(_, _), hi));
+                suspended = true;
+            }
+        }
+        assert!(suspended);
+        let after = scopes[scopes.len() - 1].variables;
+        assert!(after.len() == 2 && after[0].name == "result" && after[1].name == "arg");
+        assert!(matches!(Location::Words(_), after[0].location));
+        assert!(after[1].location == scopes[0].variables[0].location);
+        assert!(m.finish_debug_locals(out.rows(id), scopes).is_ok());
+    }
+}

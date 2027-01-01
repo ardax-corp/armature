@@ -104,6 +104,18 @@ test("CodeView rejects unsupported register classes and field overflow before wr
     assert!(out.offset() == 0);
 }
 
+test("CodeView rejects wide types and split locations before writing a local") {
+    let out = Code::reserve(16);
+    let reg = Location::Register(0);
+    let words = Location::Words([reg, Location::Register(1)]);
+    for kind in [Scalar::I128, Scalar::U128] {
+        assert!(emit_local(out, new Variable("x", kind, reg)).is_err());
+    }
+    assert!(emit_local(out, new Variable("x", Scalar::I64, words)).is_err());
+    assert!(out.offset() == 0);
+    assert!(ranged(20, Scalar::U64, [new LocationRange(8, 12, words)]).is_err());
+}
+
 test("CodeView rejects DWARF table references before writing a local") {
     let out = Code::reserve(16);
     let item = new Variable("ptr", Scalar::Type(0), Location::Register(0));

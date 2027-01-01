@@ -4,6 +4,9 @@ use armature::Artifact;
 use armature::places::Places;
 use armature::places::transform as transform_places;
 use armature::dwarf::Scope;
+use armature::dwarf::Location;
+use armature::dwarf::Scalar;
+use armature::dwarf::Variable;
 use armature::builtins::Native;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::with_profile;
@@ -802,6 +805,41 @@ fn wide_queries(Mapped source) -> WatchRows {
     return new WatchRows(rows);
 }
 
+fn two_words(Scalar kind) -> bool {
+    return kind == Scalar::I128 || kind == Scalar::U128;
+}
+
+// Restore the logical variables after the allocator has located each
+// word. A call can move either word independently in each save interval.
+fn join_words(Vec<Scope> scopes, int first, Vec<Watch> logical) -> Result<(), string> {
+    for i in first..scopes.len() {
+        let scope = scopes[i];
+        let words = scope.variables;
+        let values: Vec<Variable> = Vec::with_capacity(logical.len());
+        let j = 0;
+        for v in logical {
+            if j >= words.len() {
+                raise "missing watch location";
+            }
+            let loc = words[j].location;
+            j += 1;
+            if two_words(v.kind) {
+                if j >= words.len() {
+                    raise "missing upper watch location";
+                }
+                loc = Location::Words([loc, words[j].location]);
+                j += 1;
+            }
+            values.push(new Variable(v.name, v.kind, loc));
+        }
+        if j != words.len() {
+            raise "extra watch location";
+        }
+        scopes[i] = new Scope(scope.id, scope.start, scope.end, values);
+    }
+    return Ok(());
+}
+
 // A source statement covers all the words generated for its operations.
 // A retained call is special: the save/restore trace describes just the
 // physical call, excluding any ABI argument padding and result projections.
@@ -821,17 +859,42 @@ fn wide_stops(
             }
             let stop = source.stops[result.len()];
             let (before, _) = row[j];
-            let group: Vec<Watch> = Vec::with_capacity(stop.values.len());
+            let size = stop.values.len();
             for v in stop.values {
-                if j >= row.len() {
-                    raise "incomplete wide watch group";
+                if two_words(v.kind) {
+                    size += 1;
                 }
-                let (position, id) = row[j];
-                if position != before {
-                    raise "split wide watch group";
+            }
+            let split = size != stop.values.len();
+            let group: Vec<Watch> = Vec::with_capacity(size);
+            for v in stop.values {
+                let count = if two_words(v.kind) {
+                    2
+                } else {
+                    1
+                };
+                for _ in 0..count {
+                    if j >= row.len() {
+                        raise "incomplete wide watch group";
+                    }
+                    let (position, id) = row[j];
+                    if position != before {
+                        raise "split wide watch group";
+                    }
+                    // Private ordinals cannot collide with user names.
+                    let name = if split {
+                        group.len().show()
+                    } else {
+                        v.name
+                    };
+                    let kind = if count == 2 {
+                        Scalar::U64
+                    } else {
+                        v.kind
+                    };
+                    group.push(new Watch(id, name, kind));
+                    j += 1;
                 }
-                group.push(new Watch(id, v.name, v.kind));
-                j += 1;
             }
             let until = before;
             let original = source.graph.blocks[stop.block];
@@ -921,7 +984,7 @@ fn compile_classified(
             saves,
             policy,
             framed,
-            Some((source.graph, rows)),
+            Some((source, rows)),
         );
     }
     return compile_physical(target, source, original, saves, policy, framed, None);
@@ -934,7 +997,7 @@ fn compile_physical(
     Option<SaveMap> saves,
     Kernels policy,
     Option<Native> framed,
-    Option<(Graph, Vec<Vec<int>>)> origins,
+    Option<(Mapped, Vec<Vec<int>>)> origins,
 ) -> Result<Output, string> {
     check_layout(source)?;
     validate_stops(source.graph, source.stops, original, true)?;
@@ -1051,6 +1114,7 @@ fn compile_physical(
                     if end <= pc || end > offsets[i + 1] {
                         raise "invalid inline watch marker";
                     }
+                    let first = scopes.len();
                     frame = append_scopes(
                         target,
                         g.blocks[i],
@@ -1063,6 +1127,13 @@ fn compile_physical(
                         frame,
                         j,
                     )?;
+                    if let Some(pair) = origins {
+                        let (logical, _) = pair;
+                        let values = logical.stops[cursor].values;
+                        if values.len() != stops[cursor].values.len() {
+                            join_words(scopes, first, values)?;
+                        }
+                    }
                     cursor += 1;
                 }
                 let p = input.positions[i][id - g.blocks[i].params.len()];
@@ -1089,7 +1160,7 @@ fn compile_physical(
     let slots = describe_slots(source.graph, layout, target.stack, framed, renames)?;
     if let Some(pair) = origins {
         let (logical, rows) = pair;
-        slots = wide_slots(logical, source.graph, rows, slots);
+        slots = wide_slots(logical.graph, source.graph, rows, slots);
     }
     return Ok(new Output(artifact, lines, sites, scopes, slots));
 }

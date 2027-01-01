@@ -15,6 +15,12 @@ fn primitive(Scalar kind) -> Result<int, string> {
         Scalar::F32 => 0x40,
         Scalar::F64 => 0x41,
         Scalar::Bool => 0x30,
+        Scalar::I128 => {
+            raise "CodeView does not support 128-bit integers";
+        },
+        Scalar::U128 => {
+            raise "CodeView does not support 128-bit integers";
+        },
         Scalar::Type(_) => {
             raise "CodeView requires primitive scalar types";
         },
@@ -94,6 +100,9 @@ fn emit_local(Code out, Variable variable) -> Result<unit, string> {
     let type_id = primitive(kind)?;
     let start = out.offset();
     match variable.location {
+        Location::Words(_) => {
+            raise "CodeView does not support split locations";
+        },
         Location::Ranges(_) => {
             raise "CodeView location lists require an enclosing scope";
         },
@@ -228,8 +237,9 @@ fn emit_value(
     }
     let name = to_bytes(variable.name);
     let start = out.offset();
+    let type_id = primitive(variable.kind)?;
     header(out, 0x113e, 6, name.len())?; // S_LOCAL
-    out.word(primitive(variable.kind)?);
+    out.word(type_id);
     half(out, if parameter {
         1
     } else {

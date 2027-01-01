@@ -2,7 +2,7 @@
 // adjusted(bias, x, y):
 //   quotient = x / y
 //   result = adjust(bias, quotient)
-//   return result + widen(bias)
+//   return result + widen(bias) + quotient
 use armature::builtins::linux_target;
 use armature::dwarf::Scalar;
 use armature::elf::Module;
@@ -34,15 +34,17 @@ fn main() {
     let q = b.push(Node::Apply(Binary::DivU, 1, 2));
     let result = b.push(Node::Direct("adjust", [0, q], wide));
     let addend = b.push(Node::Convert(Conversion::Extend128(Extension::Unsigned), 0));
-    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, result, addend)));
+    let sum = b.push(Node::Apply(Binary::Add, result, addend));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, sum, q)));
     let positions: Vec<Source> = [];
-    for line in [3, 4, 5, 5, 5] {
+    for line in [3, 4, 5, 5, 5, 5] {
         positions.push(new Source("examples/debug_wide.coil", line, 6));
     }
-    // The scalar bias stays live through the callback. Use the original
-    // call and input IDs even though division will split this block.
+    // Both values stay live through the callback. Use original graph IDs
+    // even though division splits the block and the quotient occupies two words.
     let bias = new Watch(0, "bias", Scalar::U64);
-    let call = new Statement(0, result, result + 1, [bias]);
+    let quotient = new Watch(q, "quotient", Scalar::U128);
+    let call = new Statement(0, result, result + 1, [bias, quotient]);
     let input = call_statements(new Graph([b], wide), positions, [call])?;
     let frame = compile_unwind(cpu, input)?;
     let m = Module::unwind(cpu);

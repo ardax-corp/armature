@@ -15,6 +15,8 @@ enum Scalar {
     Bool,
     // Zero-based index into DebugInfo.types.
     Type(int),
+    I128,
+    U128,
 }
 
 /// Byte layout supplied by the frontend for the destination ABI.
@@ -62,6 +64,8 @@ fn storage(Scalar kind, Vec<Type> types) -> Result<(int, int), string> {
         Scalar::I64 => Ok((8, -1)),
         Scalar::U64 => Ok((8, -1)),
         Scalar::F64 => Ok((8, -1)),
+        Scalar::I128 => Ok((16, -1)),
+        Scalar::U128 => Ok((16, -1)),
     };
 }
 

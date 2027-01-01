@@ -66,3 +66,31 @@ test("a watch on a folded word projection cannot move to the next source line") 
     let input = watched(new Graph([b], w), positions, [stop])?;
     assert!(compile_unwind(Native::SystemV64, input).is_err());
 }
+
+test("a later projection alone cannot keep the other half of a watch alive") {
+    let w = Width::I64;
+    let b = Block::new([Width::I128, w]);
+    let at = b.push(Node::Apply(Binary::Add, 1, 1));
+    let high = b.push(Node::Word(0, 1));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, at, high)));
+    let positions: Vec<Source> = [];
+    for line in 1..5 {
+        positions.push(new Source("wide", line, 1));
+    }
+    let stop = new Stop(0, at, [new Watch(0, "pair", Scalar::I128)]);
+    let input = watched(new Graph([b], w), positions, [stop])?;
+    assert!(compile_unwind(Native::SystemV64, input).is_err());
+}
+
+test("a whole wide return value can be watched before the block exit") {
+    let w = Width::I128;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    let stop = new Stop(0, 1, [new Watch(0, "pair", Scalar::U128)]);
+    let input = watched(new Graph([b], w), [new Source("wide", 1, 1)], [stop])?;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let out = compile_unwind(cpu, input)?;
+        let v = out.scopes(0)[0].variables[0];
+        assert!(v.name == "pair" && matches!(Location::Words(_), v.location));
+    }
+}

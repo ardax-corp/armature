@@ -783,7 +783,7 @@ or section offset is needed.
   instruction boundaries inside the enclosing function, site or scope.
 - Leave a gap when the value is unavailable. A debugger can show it as
   optimized out there. Avoid extending the preceding location into the gap.
-- Use a register, memory location or constant in each interval. The type
+- Use a register, memory location, constant or word pair in each interval. The type
   rules for single locations apply to each entry. Never nest lists.
 - ELF, Mach-O and Linux JIT images emit DWARF 4 `.debug_loc` only when
   used. [Windows CodeView](#windows-x64-arguments-and-moving-locals)
@@ -1137,9 +1137,19 @@ A value ID in a graph is insufficient to describe a register or a spill.
 | `Location::Register(reg)` | The value is in the named machine register. |
 | `Location::Relative(reg, bytes)` | Read the value from memory at the register plus a signed byte displacement. Update the location when the stack pointer changes. |
 | `Location::Constant(bits)` | A fixed integer or Boolean. Use 0 or 1 for Bool and pass U64 as its raw 64-bit pattern. |
+| `Location::Words([low, high])` | Two eight-byte pieces of an I128 or U128 in DWARF. |
 | `Location::Ranges(entries)` | One entry per live interval. Windows accepts register and memory entries. |
 
-Use `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
+For a DWARF `Scalar::I128` or `Scalar::U128`, use `Relative` for 16
+consecutive bytes in memory or `Words` for separate locations. Each
+word can be a register, a memory location or a constant holding the raw
+64 bits. For example, `Location::Words([Location::Register(0),
+Location::Constant(-1)])` takes the low word from register zero and sets
+all high bits. When either piece moves, start a new range describing
+both words. For [automatic watches](blocks.md#debug-wide-integers-and-first-class-vectors)
+the compiler constructs these descriptions for you.
+
+All formats accept `Scalar::I32`, `U32`, `I64`, `U64`, `F32`, `F64` or `Bool`.
 Floating values require a register or memory location. Use **DWARF register
 numbers** even on Windows. For example, the first integer argument at
 function entry uses 5 for System V RDI, 2 for Windows RCX, 0 for AArch64
