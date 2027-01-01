@@ -17,6 +17,7 @@ use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::remap_exit;
+use armature::passes::is_store;
 use armature::passes::remap_node;
 use armature::flow::filled;
 
@@ -216,14 +217,28 @@ fn escapes(Vec<int> last, int start, int end) -> bool {
     return false;
 }
 
-fn rewrite_tracked(Block b, int index, Option<Places> places) -> Option<Block> {
-    if b.nodes.len() < 8 {
-        return None;
+// The first node that could begin a group, or -1. A group starts with a
+// load and ends with one store for each lane. Most blocks have none, and
+// passing a block on for a closer look copies it.
+fn first_candidate(Block b) -> int {
+    let size = b.nodes.len();
+    for i in 0..(size - 7) {
+        if let Some(pair) = load_shape(b.nodes[i]) {
+            let (shape, _) = pair;
+            let n = lanes(shape);
+            if i + 4 * n <= size && is_store(b.nodes[i + 3 * n]) {
+                return i;
+            }
+        }
     }
+    return -1;
+}
+
+fn rewrite_tracked(Block b, int start, int index, Option<Places> places) -> Option<Block> {
     let p = b.params.len();
     let ids: Vec<int> = Vec::new();
     let out = Block::new(b.params);
-    let i = 0;
+    let i = start;
     while i < b.nodes.len() {
         if i + 8 <= b.nodes.len() {
             if let Some(region) = candidate(b, i) {
@@ -270,7 +285,11 @@ fn rewrite_tracked(Block b, int index, Option<Places> places) -> Option<Block> {
 }
 
 fn rewrite(Block b) -> Option<Block> {
-    return rewrite_tracked(b, 0, None);
+    let start = first_candidate(b);
+    if start < 0 {
+        return None;
+    }
+    return rewrite_tracked(b, start, 0, None);
 }
 
 fn vectorize(Function f) -> Function {
@@ -289,8 +308,11 @@ fn vectorize_graph(Graph g) -> Graph {
 /// A fused snapshot inherits the position of its first scalar load.
 fn vectorize_graph_tracked(Graph g, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(b) = rewrite_tracked(g.blocks[i], i, places) {
-            g.blocks[i] = b;
+        let start = first_candidate(g.blocks[i]);
+        if start >= 0 {
+            if let Some(b) = rewrite_tracked(g.blocks[i], start, i, places) {
+                g.blocks[i] = b;
+            }
         }
     }
     return g;
