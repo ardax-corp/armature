@@ -57,6 +57,13 @@ declined, retry with its exact name, for example
 `COIL_ARMATURE_LEAVES=leaf_bits,fallback_print`. Named mode reports
 missing names separately from known functions that require fallback.
 
+Set `COIL_ARMATURE_AUDIT=1` alongside `COIL_ARMATURE_LEAVES='*'` to
+count the first refusal for each body. Each `armature: audit COUNT REASON`
+line describes one category. Add the counts to the selected count to
+recover the number of bodies considered in that package attempt.
+A whole-package skip prints a single reason. Named selection continues
+to report individual refusals.
+
 The [Mixed Coil packages workflow](../.github/workflows/mixed.yml)
 runs these checks for changes to the integration and can be started
 manually for backend changes.
@@ -117,7 +124,7 @@ rejects the request as a whole. Install
 code only after validating the results and preserve the host implementation
 for every refusal. The adapter uses a scoped worker to avoid replacing the
 calling thread's runtime. It borrows the input MIR and verifies each
-requested body once. Temporary code batches contain at most 128 requests
+accepted body, including transformed MIR when applicable. Temporary code batches contain at most 128 requests
 and normally at most 16,384 MIR values. A larger individual request gets
 a batch of its own. The example compiler separately limits frame size.
 
@@ -298,7 +305,7 @@ into the continuation. Each callee can independently use a full Coil
 body or an Armature implementation behind its own wrapper.
 
 The entry block may include scalar literals, arithmetic, comparisons,
-negation and selection before or between direct calls. Coil executes
+negation, selection and scalar conversions before or between direct calls. Coil executes
 these instructions through the last call, preserving the original
 checks. Armature compiles the remaining work. For example, try
 `COIL_ARMATURE_LEAVES=arithmetic_calls` with the same package command,
@@ -309,7 +316,12 @@ for a checked addition that returns 30. With inputs
 `9223372036854775807 1 0 -1`, subtraction fails between the calls.
 The second helper and the final addition never execute.
 
-A cast before a call, a call in another block, an entry tail call or
+For example, `converted_calls` converts an integer to F64 before a
+subtraction helper and converts the difference back to I64 before a
+multiplication helper. The converted integer survives the second call.
+The wrapper uses the same conversion rules as Coil, including saturation.
+
+An unsupported conversion, a call in another block, an entry tail call or
 a simple return after the calls keeps the body on Coil's usual path.
 Inlining and constant folding can change which instructions qualify.
 The wrapper requires exact scalar signatures and excludes calls needing
@@ -334,7 +346,7 @@ alternation independently of recursion depth.
 
 ### Compile continuations from Rust
 
-The mixed compiler uses
+For scalar inputs use
 `armature_select::compile_selected_bodies(bodies, indices, arch, optimize)`.
 It compiles ordinary scalar bodies and continuations on one worker in
 bounded batches. Each requested index yields a refusal or a `SelectedBody`.
@@ -383,6 +395,59 @@ original. The input body is unchanged.
    Checked sites still refer to the original MIR destinations. Budget
    `code.stack_bytes` for the continuation independently of the leading
    calls and the wrapper's outgoing arguments.
+
+## Match an enum through its tag
+
+The mixed compiler calls
+`armature_select::compile_projected_bodies(bodies, indices, arch, optimize)`.
+It accepts the same scalar bodies and continuations as
+`compile_selected_bodies` and also recognizes functions that inspect a
+single borrowed boxed enum exclusively through payload-free tag tests.
+The first test must end the entry block and only constants may precede it.
+A payload binding, an escaping reference or a niche representation
+requires the original implementation.
+
+On a successful result inspect `SelectedBody::enum_tag` first. For
+`Some(id)`, run the ordinary entry checks, read that parameter's tag
+using Coil's checked runtime operation at the original entry terminator,
+and preserve the normal failure path. Pass the zero-extended 32-bit tag
+as I64 in place of that argument. Keep the remaining parameters, result
+convention and arithmetic failure sites unchanged. No object address
+crosses the private ABI and `inputs` is `None`. When `enum_tag` is
+`None`, follow the [scalar wrapper rules](#compile-continuations-from-rust).
+
+Run `scripts/check-mixed-tags.sh` or `scripts/check-mixed-tags.sh --aarch64`
+to compare [the enum fixture](../adapters/fixtures/mixed_tags.coil) with
+ordinary Coil. The checks cover unit variants, a variant with fields,
+fallback for a payload read and a checked overflow with its caller trace.
+
+## Measure driver coverage
+
+After building the shared library, run `scripts/check-self-projections.sh --cross`
+to compile the native Armature driver to an archive and try its functions
+through the package provider. The script runs seven recompiled classifiers
+for IR widths, shifts, comparisons, vector lanes, x86 immediates and DWARF
+types. Omit `--cross` for native x86-64 only. To reuse a trusted driver
+archive set `ARMATURE_DRIVER_ARCHIVE` to its path.
+
+For an arbitrary trusted archive, inspect the provider without linking
+or running the generated code.
+
+```sh
+scripts/prepare-archive.sh
+LIBRARY_PATH="$PWD/target" LD_LIBRARY_PATH="$PWD/target" \
+  cargo run --manifest-path target/archive-driver/Cargo.toml \
+    --target-dir target/archive-build --features leaves --example coverage \
+    -- target/driver.ccoil x86_64
+```
+
+The report on standard error separates scalar implementations, continuations
+and enum projections, then lists refusals by frequency. These are candidate
+counts. The package host still checks runtime dependencies, call conventions,
+polling obligations and stack bounds. Use the package audit to measure
+actual installation. The optional trailing function names used by the
+test script emit unchecked tag implementations to standard output as ELF
+assembly with labels `tag_0`, `tag_1` and so on in argument order.
 
 ## Compile functions that call each other
 

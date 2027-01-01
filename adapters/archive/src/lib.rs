@@ -4,6 +4,7 @@
 
 mod cleanup;
 mod continuation;
+mod tag_input;
 pub use continuation::{continuation_prefix, package_continuation, selected_prefix};
 mod leaf_batch;
 mod package_group;
@@ -53,7 +54,7 @@ pub struct PackageLeaf {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
-    Plain, Package, Unpolled, Functions, Results, Continuations, Selected, Group, ResultGroup,
+    Plain, Package, Unpolled, Functions, Results, Continuations, Selected, Projected, Group, ResultGroup,
     CheckedGroup { allow_loops: bool },
 }
 
@@ -219,6 +220,9 @@ pub struct SelectedBody {
     /// requires executing [selected_prefix] and passing exactly these
     /// original MIR values in order, before any trailing output pointer.
     pub inputs: Option<Vec<ValueId>>,
+    /// For projected bodies only, replace this borrowed enum parameter
+    /// with its zero-extended I64 tag after the host's entry checks.
+    pub enum_tag: Option<ValueId>,
 }
 
 /// Compile ordinary scalar bodies and compact continuations in one worker.
@@ -234,7 +238,19 @@ pub fn compile_selected_bodies(
     let target = leaf_batch::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
     on_worker(|| compile(bodies, indices, target, optimize, Mode::Selected,
-        |leaf, inputs| SelectedBody { leaf, inputs }))
+        |leaf, inputs, enum_tag| SelectedBody { leaf, inputs, enum_tag }))
+}
+
+/// As [compile_selected_bodies], also accepting classifiers of one boxed
+/// enum parameter. The host must implement [SelectedBody::enum_tag] with
+/// its ordinary checked tag operation and preserve the original trap site.
+pub fn compile_projected_bodies(
+    bodies: &[NativeBody], indices: &[usize], arch: &str, optimize: bool,
+) -> Result<Vec<Result<SelectedBody, String>>, String> {
+    let target = leaf_batch::target(arch)?;
+    if indices.is_empty() { return Ok(Vec::new()); }
+    on_worker(|| compile(bodies, indices, target, optimize, Mode::Projected,
+        |leaf, inputs, enum_tag| SelectedBody { leaf, inputs, enum_tag }))
 }
 
 fn run(
@@ -242,7 +258,7 @@ fn run(
 ) -> Result<Vec<Result<PackageLeaf, String>>, String> {
     let target = leaf_batch::target(arch)?;
     if indices.is_empty() { return Ok(Vec::new()); }
-    on_worker(|| compile(bodies, indices, target, optimize, mode, |leaf, _| leaf))
+    on_worker(|| compile(bodies, indices, target, optimize, mode, |leaf, _, _| leaf))
 }
 
 fn on_worker<T: Send>(job: impl FnOnce() -> Result<T, String> + Send) -> Result<T, String> {
@@ -268,7 +284,7 @@ fn batch_len(bodies: &[NativeBody], indices: &[usize]) -> usize {
 
 fn compile<T>(
     bodies: &[NativeBody], indices: &[usize], target: leaf_batch::Target, optimize: bool, mode: Mode,
-    assemble: impl Fn(PackageLeaf, Option<Vec<ValueId>>) -> T,
+    assemble: impl Fn(PackageLeaf, Option<Vec<ValueId>>, Option<ValueId>) -> T,
 ) -> Result<Vec<Result<T, String>>, String> {
     let mut backend = None;
     let mut results = Vec::with_capacity(indices.len());
@@ -283,29 +299,36 @@ fn compile<T>(
         for &id in batch {
             let candidate = bodies.get(id).ok_or_else(|| format!("unknown body index {id}"))
                 .and_then(|body| {
-                    let compact = mode == Mode::Selected && !selected_prefix(&body.mir).is_empty();
+                    if mode == Mode::Projected && let Some(input) = tag_input::candidate(body) {
+                        let (projected, sites) = tag_input::prepare(body, input)?;
+                        let index = continuations.len();
+                        continuations.push(projected);
+                        return Ok((sites, Some(index), Some(input)));
+                    }
+                    let selected = matches!(mode, Mode::Selected | Mode::Projected);
+                    let compact = selected && !selected_prefix(&body.mir).is_empty();
                     if mode == Mode::Continuations || compact {
                         let prepare = if compact { continuation::prepare_compact } else { continuation::prepare };
                         let (suffix, sites) = prepare(body)?;
                         let index = continuations.len();
                         continuations.push(suffix);
-                        Ok((sites, Some(index)))
+                        Ok((sites, Some(index), None))
                     } else {
-                        let profile = if mode == Mode::Selected { Mode::Results } else { mode };
-                        Ok((eligible(body, profile)?, None))
+                        let profile = if selected { Mode::Results } else { mode };
+                        Ok((eligible(body, profile)?, None, None))
                     }
                 });
             match candidate {
                 Err(reason) => results.push(Err(reason)),
-                Ok((sites, suffix)) => {
-                    slots.push((results.len(), id, sites, suffix));
+                Ok((sites, suffix, tag)) => {
+                    slots.push((results.len(), id, sites, suffix, tag));
                     results.push(Err(String::new()));
                 }
             }
         }
         // Borrow the transformed bodies only after their storage stops growing.
         // Interleave ordinary bodies without copying them or reordering sites.
-        let selected: Vec<_> = slots.iter().map(|&(_, id, _, suffix)| {
+        let selected: Vec<_> = slots.iter().map(|&(_, id, _, suffix, _)| {
             suffix.map_or(&bodies[id], |i| &continuations[i])
         }).collect();
         if selected.is_empty() { continue; }
@@ -314,15 +337,15 @@ fn compile<T>(
             None => backend.insert(bridge::Backend::new()?),
         };
         let status = if mode != Mode::Plain {
-            slots.iter().map(|(_, _, sites, _)| !sites.is_empty()).collect()
+            slots.iter().map(|(_, _, sites, _, _)| !sites.is_empty()).collect()
         } else {
             Vec::new()
         };
         let (bytes, entries) = host.compile_verified_leaves(&selected, status, target.arch, optimize)?;
         let leaves = leaf_batch::extract(bytes, target, &entries)?;
-        for ((slot, _, sites, suffix), code) in slots.into_iter().zip(leaves) {
-            let inputs = suffix.map(|i| std::mem::take(&mut continuations[i].mir.params));
-            results[slot] = Ok(assemble(PackageLeaf { code, sites }, inputs));
+        for ((slot, _, sites, suffix, tag), code) in slots.into_iter().zip(leaves) {
+            let inputs = suffix.filter(|_| tag.is_none()).map(|i| std::mem::take(&mut continuations[i].mir.params));
+            results[slot] = Ok(assemble(PackageLeaf { code, sites }, inputs, tag));
         }
     }
     Ok(results)

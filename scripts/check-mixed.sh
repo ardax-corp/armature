@@ -27,9 +27,9 @@ defined=(leaf_bits leaf_blend leaf_pick leaf_invert leaf_different leaf_stack
          'wide_triple$words' 'checked_wide$words')
 fallback=(fallback_print)
 for mode in automatic mixed baseline; do
-    unset COIL_ARMATURE_LEAVES
+    unset COIL_ARMATURE_LEAVES COIL_ARMATURE_AUDIT
     if [[ $mode == automatic ]]; then
-        export COIL_ARMATURE_LEAVES='*'
+        export COIL_ARMATURE_LEAVES='*' COIL_ARMATURE_AUDIT=1
     elif [[ $mode == mixed ]]; then
         COIL_ARMATURE_LEAVES=$(IFS=,; echo "${defined[*]},${fallback[*]},absent_function")
         export COIL_ARMATURE_LEAVES
@@ -44,6 +44,13 @@ done
 if grep -q '^armature: defined ' "$work/baseline.log"; then exit 1; fi
 grep -q '^armature: no compiled body named absent_function$' "$work/mixed.log"
 grep -Eq '^armature: selected [1-9][0-9]* of [1-9][0-9]* package bodies$' "$work/automatic.log"
+# The audit counts every refusal once, even when several checks apply.
+awk '
+    /^armature: audit / { declined += $3 }
+    /^armature: selected / { if (!declined || declined + $3 != $5) exit 1; declined = 0 }
+    END { if (declined) exit 1 }
+' "$work/automatic.log"
+if grep -q '^armature: audit ' "$work/mixed.log" "$work/baseline.log"; then exit 1; fi
 for name in "${defined[@]}"; do
     grep -Fq "armature: defined $name (" "$work/automatic.log"
     grep -Fq "armature: defined $name (" "$work/mixed.log"

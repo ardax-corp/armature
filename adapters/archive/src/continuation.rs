@@ -25,6 +25,10 @@ fn prefix_through_call(f: &MirFunc, compact: bool) -> &[MirInst] {
         match op {
             MirInst::Call { .. } => end = i + 1,
             MirInst::Const { dest, c } if f.types.get(dest.index()) == Some(&c.ty()) => {}
+            MirInst::Cast { dest, kind, src, to } if compact
+                && f.types.get(dest.index()) == Some(to)
+                && f.types.get(src.index()).is_some_and(|&from|
+                    crate::typed::inline_cast(*kind, from, *to).is_some()) => {}
             MirInst::Bin { .. } | MirInst::Cmp { .. } | MirInst::Unary { .. }
                 | MirInst::Select { .. } if compact => {}
             _ => break,
@@ -285,7 +289,7 @@ mod tests {
     fn compact_stops_before_other_instruction_kinds_and_rejects_invalid_prefixes() {
         use compiler::native_mir::{MirCastKind, MirUnaryOp};
         for barrier in [
-            MirInst::Cast { dest: ValueId(7), kind: MirCastKind::Word, src: ValueId(1), to: MirTy::I64 },
+            MirInst::Cast { dest: ValueId(7), kind: MirCastKind::Word, src: ValueId(0), to: MirTy::I64 },
             MirInst::Phi { dest: ValueId(7), ty: MirTy::I64, args: vec![] },
             MirInst::HostInvoke {
                 native_id: 0, dest: ValueId(7), args: vec![], dest_hi: None, layout: 0,

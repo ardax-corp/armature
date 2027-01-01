@@ -144,7 +144,7 @@ fn inline_binary(ty: Ty, op: Bin) -> Option<i64> {
 }
 
 // Each tag consumes one value. A second conversion consumes the first result.
-fn inline_cast(kind: Cast, from: Ty, to: Ty) -> Option<(i64, Option<i64>)> {
+pub(crate) fn inline_cast(kind: Cast, from: Ty, to: Ty) -> Option<(i64, Option<i64>)> {
     Some(match (kind, from, to) {
         (Cast::RoundF32, Ty::F64, Ty::F64) => (DEMOTE, Some(PROMOTE)),
         (Cast::IntToFloat, Ty::I64, Ty::F64) => (76, None),

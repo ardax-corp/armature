@@ -215,6 +215,7 @@ jobs:
           scripts/build-inprocess.sh
           scripts/check-library.sh
           ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross
+          scripts/check-self-projections.sh --cross
           scripts/check-closed-text.sh
       - uses: actions/upload-artifact@v4
         with:

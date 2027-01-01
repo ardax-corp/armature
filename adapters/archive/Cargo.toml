@@ -37,3 +37,7 @@ required-features = ["leaves"]
 [[example]]
 name = "leaf-abi"
 required-features = ["cli", "leaves"]
+
+[[example]]
+name = "coverage"
+required-features = ["cli", "leaves"]

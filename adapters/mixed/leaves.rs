@@ -13,19 +13,39 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
     if request.is_empty() {
         return result;
     }
+    let automatic = request == "*";
+    let audit = automatic && std::env::var("COIL_ARMATURE_AUDIT").as_deref() == Ok("1");
     let arch = match triple {
         "x86_64-unknown-linux-gnu" => "x86_64",
         "aarch64-unknown-linux-gnu" => "aarch64",
         _ => {
             eprintln!("armature: skipping unsupported target {triple}");
+            if audit { eprintln!("armature: audit {} unsupported target", plan.compile.len()); }
             return result;
         }
     };
     if entry.debug.is_some() || plan.stops.is_some() || plan.probes || plan.count_spills || plan.cow_sites.is_some() {
         eprintln!("armature: skipping debug or instrumented package");
+        if audit { eprintln!("armature: audit {} debug or instrumented package", plan.compile.len()); }
         return result;
     }
-    let automatic = request == "*";
+    // Count only the first refusal for each body. A batch failure declines
+    // every remaining candidate, even if some individual bodies were valid.
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut decline = |name: Option<&str>, reason: &str, count: usize| {
+        if let Some(name) = name {
+            if !automatic { eprintln!("armature: fallback {name} ({reason})"); }
+        } else {
+            eprintln!("armature: fallback ({reason})");
+        }
+        if audit && count != 0 {
+            if let Some(n) = counts.get_mut(reason) {
+                *n += count;
+            } else {
+                counts.insert(reason.to_owned(), count);
+            }
+        }
+    };
     let mut requested: HashSet<_> = request.split(',').filter(|s| !s.is_empty()).collect();
     let mut candidates = Vec::new();
     for &i in &plan.compile {
@@ -37,21 +57,21 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
         // A program-wide pin set can include pure arithmetic when unrelated
         // code uses COW. The provider rejects all actual pin operations.
         if plan.steps.contains_key(&i) || plan.runtime_reach.contains(&i) {
-            if !automatic { eprintln!("armature: fallback {name} (generator or runtime dependency)"); }
+            decline(Some(name), "generator or runtime dependency", 1);
             continue;
         }
         if plan.drop_polls.contains(&i) {
-            if !automatic { eprintln!("armature: fallback {name} (drop polling)"); }
+            decline(Some(name), "drop polling", 1);
             continue;
         }
         if needs_loop_poll(plan, i, &bodies[i].mir) {
-            if !automatic { eprintln!("armature: fallback {name} (loop polling)"); }
+            decline(Some(name), "loop polling", 1);
             continue;
         }
         if prefix(&bodies[i].mir).is_empty() || ordinary_calls(plan, bodies, i) {
             candidates.push(i);
-        } else if !automatic {
-            eprintln!("armature: fallback {name} (call requirements)");
+        } else {
+            decline(Some(name), "call requirements", 1);
         }
     }
     if !automatic {
@@ -59,26 +79,30 @@ pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints
             eprintln!("armature: no compiled body named {name}");
         }
     }
-    match armature_select::compile_selected_bodies(bodies, &candidates, arch, true) {
+    match armature_select::compile_projected_bodies(bodies, &candidates, arch, true) {
         Ok(leaves) if leaves.len() == candidates.len() => {
             for (i, leaf) in candidates.into_iter().zip(leaves) {
                 match leaf {
                     Ok(selected) if selected.leaf.code.stack_bytes <= PRIVATE_STACK_BUDGET => {
+                        if selected.enum_tag.is_some() {
+                            eprintln!("armature: projected {} (enum tag)", bodies[i].name);
+                        }
                         if let Some(inputs) = &selected.inputs {
                             eprintln!("armature: continuation {} (calls {}, inputs {})",
                                 bodies[i].name, leading_calls(&bodies[i].mir).count(), inputs.len());
                         }
                         result.insert(i, selected);
                     }
-                    Ok(_) if automatic => {}
-                    Ok(_) => eprintln!("armature: fallback {} (frame budget)", bodies[i].name),
-                    Err(_) if automatic => {}
-                    Err(why) => eprintln!("armature: fallback {} ({why})", bodies[i].name),
+                    Ok(_) => decline(Some(&bodies[i].name), "frame budget", 1),
+                    Err(why) => decline(Some(&bodies[i].name), &why, 1),
                 }
             }
         }
-        Ok(_) => eprintln!("armature: fallback (unexpected result count)"),
-        Err(why) => eprintln!("armature: fallback ({why})"),
+        Ok(_) => decline(None, "unexpected result count", candidates.len()),
+        Err(why) => decline(None, &why, candidates.len()),
+    }
+    for (reason, count) in counts {
+        eprintln!("armature: audit {count} {}", reason.replace(['\r', '\n'], " "));
     }
     if automatic {
         eprintln!("armature: selected {} of {} package bodies", result.len(), plan.compile.len());
@@ -143,7 +167,7 @@ pub(super) fn signature(module: &impl Module, f: &MirFunc, selected: &armature_s
     let inputs = selected.inputs.as_deref().unwrap_or(&f.params);
     sig.params.extend(inputs.iter().map(|&id| {
         let ty = f.ty(id);
-        AbiParam::new(if ty == MirTy::Bool { types::I32 } else { cl_ty(ty) })
+        AbiParam::new(if selected.enum_tag == Some(id) { types::I64 } else if ty == MirTy::Bool { types::I32 } else { cl_ty(ty) })
     }));
     if f.ret_hi_ty.is_some() {
         // Only two words travel in registers, including F64 bits.
@@ -191,7 +215,10 @@ impl Lower<'_> {
             args.extend(inputs.iter().map(|&id| self.get(f, id)));
         }
         for (arg, &id) in args.iter_mut().zip(inputs) {
-            if f.ty(id) == MirTy::Bool {
+            if selected.enum_tag == Some(id) {
+                self.at(Some(f.term_loc(f.entry)));
+                *arg = self.enum_tag(*arg);
+            } else if f.ty(id) == MirTy::Bool {
                 let truth = self.b.ins().icmp_imm_u(IntCC::NotEqual, *arg, 0);
                 *arg = self.b.ins().uextend(types::I32, truth);
             }

@@ -21,7 +21,7 @@ case ${1:-} in
 esac
 
 continuations=(add_then_scale chain_calls literal_chain literal_branch mixed_branch pair_tail 'wide_tail$words'
-               late_call arithmetic_calls selected_call)
+               late_call arithmetic_calls selected_call converted_calls)
 helpers=(prefix_add prefix_multiply prefix_less prefix_diff prefix_flag prefix_pair 'prefix_wide$words')
 for mode in mixed automatic baseline; do
     unset COIL_ARMATURE_LEAVES
@@ -49,6 +49,7 @@ for mode in mixed automatic baseline; do
     grep -Fq "armature: continuation literal_branch (calls 3, inputs 2)" "$log"
     # The computed value before the first call and the last call result survive.
     grep -Fq "armature: continuation arithmetic_calls (calls 2, inputs 2)" "$log"
+    grep -Fq "armature: continuation converted_calls (calls 2, inputs 3)" "$log"
     grep -Fq "armature: continuation selected_call (calls 2, inputs 2)" "$log"
     if grep -Eq '^armature: (defined|continuation) conditional_call ' "$log"; then exit 1; fi
 done
@@ -123,6 +124,11 @@ check_case 1 arithmetic_calls arithmetic 4611686018427387904 1 1 1
 check_case 0 -10 selected 2 7 4 0
 check_case 0 7 selected 5 -3 1 0
 check_case 1 selected_call selected -9223372036854775808 0 0 0
+check_case 0 25 converted 7 3 1 0
+check_case 0 -19 converted -7 2 2 0
+check_case 0 "$max" converted "$max" 0 0 0
+check_case 1 prefix_multiply converted "$max" 2 0 0
+check_case 1 converted_calls converted "$max" 0 1 0
 # Calls in separate conditional blocks stay on Coil. The untaken arm overflows.
 check_case 0 "$max" conditional 2 9223372036854775805 0 0
 check_case 0 "$max" conditional "$max" 1 0 0

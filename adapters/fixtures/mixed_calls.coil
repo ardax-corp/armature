@@ -124,6 +124,16 @@ fn selected_call(int x, int y, int z) -> int {
     return value ^ small;
 }
 
+// Both conversions precede direct calls. Keep the rounded integer
+// live across the second call and check the final sum in Armature.
+#[inline(never)]
+fn converted_calls(int x, int y, int z) -> int {
+    let diff = prefix_diff(x as float, 0.75);
+    let rounded = diff as int;
+    let product = prefix_multiply(rounded, y);
+    return product + rounded + z;
+}
+
 #[inline(never)]
 fn conditional_call(int x, int y) -> int {
     if x < y {
@@ -161,6 +171,8 @@ fn main() {
             println(arithmetic_calls(x, y, factor, divisor).show())?;
         } else if argv[1] == "selected" {
             println(selected_call(x, y, factor).show())?;
+        } else if argv[1] == "converted" {
+            println(converted_calls(x, y, factor).show())?;
         } else if argv[1] == "conditional" {
             println(conditional_call(x, y).show())?;
         }
