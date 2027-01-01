@@ -1,0 +1,140 @@
+use armature::codeview_types::Types;
+use armature::dwarf::Field;
+use armature::dwarf::Lane;
+use armature::dwarf::Scalar;
+use armature::dwarf::Type;
+use armature::dwarf::Variant;
+use tests::assert;
+
+fn read(Vec<byte> data, int at, int count) -> int {
+    let value = 0;
+    for i in 0..count {
+        value |= (data[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn record(Vec<byte> data, int id, int leaf) -> Result<int, string> {
+    assert!(id >= 0x1000 && read(data, 0, 4) == 4);
+    let at = 4;
+    for _ in 0x1000..id {
+        at += read(data, at, 2) + 2;
+    }
+    assert!(at % 4 == 0 && read(data, at + 2, 2) == leaf);
+    return Ok(at);
+}
+
+fn check_name(Vec<byte> data, int at, string name) -> Result<(), string> {
+    for i in 0..name.len() {
+        assert!(data[at + i] == name[i]);
+    }
+    assert!(data[at + name.len()] == 0);
+    return Ok(());
+}
+
+// All fixtures fit the immediate numeric encoding for byte sizes and offsets.
+fn fields(Vec<byte> data, int index, int leaf, int count, int size) -> Result<int, string> {
+    let at = record(data, index, leaf)?;
+    assert!(read(data, at + 4, 4) == count);
+    if leaf == 0x1506 {
+        assert!(read(data, at + 12, 2) == size);
+        check_name(data, at + 14, "Choice")?;
+    } else {
+        assert!(read(data, at + 20, 2) == size);
+        check_name(data, at + 22, "<unnamed-tag>")?;
+    }
+    let list = read(data, at + 8, 4);
+    assert!(list < index);
+    let start = record(data, list, 0x1203)?;
+    if count == 0 {
+        assert!(read(data, start, 2) == 2);
+    }
+    return Ok(start + 4);
+}
+
+fn member(Vec<byte> data, int at, string name, int offset) -> Result<(int, int), string> {
+    assert!(read(data, at, 4) == 0x0003150d); // public LF_MEMBER
+    assert!(read(data, at + 8, 2) == offset);
+    check_name(data, at + 10, name)?;
+    return Ok((read(data, at + 4, 4), (at + 11 + name.len() + 3) & -4));
+}
+
+test("CodeView variant names preserve tag width and raw bits even for empty payloads") {
+    for (base, primitive, value, name) in [
+        (Scalar::Bool, 0x30, 1, "case_0x01"),
+        (Scalar::I8, 0x68, -128, "case_0x80"),
+        (Scalar::I16, 0x72, -7, "case_0xfff9"),
+        (Scalar::U32, 0x75, 1, "case_0x00000001"),
+        (Scalar::I64, 0x76, -0x7fffffffffffffff - 1, "case_0x8000000000000000"),
+        (Scalar::U64, 0x77, -1, "case_0xffffffffffffffff"),
+    ] {
+        let types = Types::new();
+        let tag = new Field("kind", base, 8);
+        types.declare([Type::Tagged("Choice", 16, tag, [new Variant(value, [])])])?;
+        let index = types.resolve(Scalar::Type(0))?;
+        let data = types.finish();
+        let start = fields(data, index, 0x1506, 2, 16)?;
+        let (header, next) = member(data, start, "header", 0)?;
+        let (payload, _) = member(data, next, name, 0)?;
+        let tag_at = fields(data, header, 0x1505, 1, 16)?;
+        let (kind, _) = member(data, tag_at, "kind", 8)?;
+        assert!(kind == primitive);
+        let _ = fields(data, payload, 0x1505, 0, 16)?;
+    }
+}
+
+test("CodeView variant views keep recursive pointers and vector fields at object offsets") {
+    let types = Types::new();
+    let node = Scalar::Type(0);
+    let link = Scalar::Type(1);
+    let tag = new Field("kind", Scalar::U8, 8);
+    let cases: Vec<Variant> = [
+        new Variant(2, [new Field("item", link, 0), new Field("length", Scalar::U32, 12)]),
+        new Variant(1, [new Field("item", Scalar::Vector(Lane::F32), 16)]),
+    ];
+    types
+        .declare(
+            [Type::Tagged("Choice", 32, tag, cases), Type::Pointer(node), Type::Array(node, 3)],
+        )?;
+    let data = types.finish();
+    let pointer = types.resolve(link)?;
+    let target = read(data, record(data, pointer, 0x1002)? + 4, 4);
+    let forward = record(data, target, 0x1506)?;
+    assert!(read(data, forward + 6, 2) == 0x80);
+    check_name(data, forward + 14, "Choice")?;
+    let array = record(data, types.resolve(Scalar::Type(2))?, 0x1503)?;
+    assert!(read(data, array + 4, 4) == target && read(data, array + 12, 2) == 96);
+    let start = fields(data, types.resolve(node)?, 0x1506, 3, 32)?;
+    let (_, first) = member(data, start, "header", 0)?;
+    let (pair, second) = member(data, first, "case_0x02", 0)?;
+    let (vector, _) = member(data, second, "case_0x01", 0)?;
+    let (item, length) = member(data, fields(data, pair, 0x1505, 2, 32)?, "item", 0)?;
+    let (count, _) = member(data, length, "length", 12)?;
+    assert!(item == pointer && count == 0x75);
+    let (lanes, _) = member(data, fields(data, vector, 0x1505, 1, 32)?, "item", 16)?;
+    let lane_array = record(data, lanes, 0x1503)?;
+    assert!(read(data, lane_array + 4, 4) == 0x40 && read(data, lane_array + 12, 2) == 16);
+}
+
+test("CodeView rejects conflicting tags and invalid variant payloads before emitting views") {
+    let tag = new Field("kind", Scalar::U8, 4);
+    let empty = new Variant(0, []);
+    let x = new Field("x", Scalar::U32, 0);
+    let bad: Vec<Type> = [
+        Type::Tagged("Bad", 8, tag, []),
+        Type::Tagged("Bad", 8, tag, [empty, empty]),
+        Type::Tagged("Bad", 8, tag, [new Variant(256, [])]),
+        Type::Tagged("Bad", 4, tag, [empty]),
+        Type::Tagged("Bad", 8, new Field("kind", Scalar::F32, 0), [empty]),
+        Type::Tagged("Bad", 8, tag, [new Variant(1, [new Field("kind", Scalar::U8, 0)])]),
+        Type::Tagged("Bad", 8, tag, [new Variant(1, [new Field("overlap", Scalar::U64, 0)])]),
+        Type::Tagged("Bad", 8, tag, [new Variant(1, [x, new Field("y", Scalar::U32, 2)])]),
+        Type::Tagged("Bad", 8, tag, [new Variant(1, [new Field("past", Scalar::U32, 5)])]),
+        Type::Tagged("Bad", 8, tag, [new Variant(1, [new Field("loop", Scalar::Type(0), 0)])]),
+    ];
+    for declaration in bad {
+        assert!(Types::new().declare([declaration]).is_err());
+    }
+    let valid = Type::Tagged("Choice", 8, tag, [empty]);
+    assert!(Types::new().declare([valid, Type::Record("Choice", 8, [])]).is_err());
+}

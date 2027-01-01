@@ -228,7 +228,7 @@ test("CodeView interns nested callback pointers and procedures across source typ
     assert!(word(data, tail + 12) == 0);
 }
 
-test("CodeView rejects unresolved, unsupported and cyclic callback dependencies") {
+test("CodeView rejects unresolved and cyclic anonymous callback dependencies") {
     let root = Scalar::Type(0);
     let child = Scalar::Type(1);
     let sig = new Signature(0, [root], None, false);
@@ -240,7 +240,6 @@ test("CodeView rejects unresolved, unsupported and cyclic callback dependencies"
     }
     let callback = Type::FunctionPointer([child], None, false);
     for bad in [
-        Type::Tagged("Header", 8, new Field("tag", Scalar::U8, 0), [new Variant(0, [])]),
         Type::Array(root, 2),
         Type::Pointer(root),
         Type::FunctionPointer([], Some(root), false),
@@ -339,5 +338,50 @@ test("CodeView arrays of callbacks use pointer width through deep forward chains
         let at = first + 16 * i;
         assert!(word(data, at) == 0x1503000e && word(data, at + 4) == 0x1002 + i);
         assert!(word(data, at + 12) == 0xf1000018);
+    }
+}
+
+test("CodeView callback signatures can recurse through a tagged payload") {
+    let callback = Scalar::Type(0);
+    let state = Scalar::Type(1);
+    let tag = new Field("tag", Scalar::U8, 8);
+    let active = new Variant(1, [new Field("step", callback, 0)]);
+    let types: Vec<Type> = [
+        Type::FunctionPointer([state], Some(state), false),
+        Type::Tagged("State", 16, tag, [active]),
+    ];
+    let sig = new Signature(0, [callback, state], Some(state), false);
+    let output = typed(types, [sig])?;
+    let data = output.types;
+    let (symbol, _) = output.sites[0];
+    let id = word(output.bytes, symbol - 4);
+    let proc = dependency(data, id + 1, id, 0x1008)?;
+    let args = word(data, proc + 12);
+    let list = dependency(data, id, args, 0x1201)?;
+    let pointer = word(data, list + 8);
+    let full = word(data, list + 12);
+    assert!(word(data, proc + 4) == full);
+    let state_type = dependency(data, args, full, 0x1506)?;
+    assert!(word(data, state_type + 4) == 2);
+    // The first LF_MEMBER (header) occupies 20 bytes after the list prefix.
+    let fields = word(data, state_type + 8);
+    let members = dependency(data, full, fields, 0x1203)?;
+    let payload = word(data, members + 28);
+    let view = dependency(data, fields, payload, 0x1505)?;
+    let body = dependency(data, payload, word(data, view + 8), 0x1203)?;
+    assert!(word(data, body + 8) == pointer);
+    let target = pointee(data, args, pointer)?;
+    let step = dependency(data, pointer, target, 0x1008)?;
+    let inputs = word(data, step + 12);
+    let params = dependency(data, target, inputs, 0x1201)?;
+    let forward = word(data, step + 4);
+    assert!(word(data, params + 8) == forward);
+    let declaration = dependency(data, inputs, forward, 0x1506)?;
+    assert!(word(data, declaration + 4) == 0x00800000);
+    let name = "State\0";
+    for at in [declaration, state_type] {
+        for i in 0..name.len() {
+            assert!(data[at + 14 + i] == name[i]);
+        }
     }
 }

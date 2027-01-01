@@ -4,7 +4,7 @@ use armature::codeview_enums::name_record;
 use armature::codeview_locals::emit_numeric;
 use armature::codeview_locals::half;
 use armature::codeview_locals::numeric_leaf;
-use armature::dwarf::Field;
+use string::{from_bytes, to_bytes};
 use armature::dwarf::Scalar;
 
 fn unsigned_leaf(int value) -> Result<(int, int), string> {
@@ -20,9 +20,26 @@ fn unsigned_leaf(int value) -> Result<(int, int), string> {
     return numeric_leaf(Scalar::U64, value);
 }
 
+// Use the stored bit width so names are unambiguous for signed tags,
+// unsigned values above INT64_MAX, and enum aliases.
+fn case_name(int value, int width) -> Result<string, string> {
+    let bytes = to_bytes("case_0x");
+    let digits = "0123456789abcdef";
+    let shift = 8 * width;
+    while shift > 0 {
+        shift -= 4;
+        bytes.push(digits[(value >> shift) & 15]);
+    }
+    return match from_bytes(bytes) {
+        Ok(name) => Ok(name),
+        Err(_) => Err("invalid CodeView case name"),
+    };
+}
+
+// Each entry holds the member name, resolved type index and byte offset.
 // Emit whole members in declaration order within each list. Start with
 // the last list so continuation links can refer to earlier type indices.
-fn field_lists(Code out, int first, Vec<Field> fields, Vec<int> indices) -> Result<int, string> {
+fn field_lists(Code out, int first, Vec<(string, int, int)> fields) -> Result<int, string> {
     let index = first;
     let end = fields.len();
     while true {
@@ -33,10 +50,10 @@ fn field_lists(Code out, int first, Vec<Field> fields, Vec<int> indices) -> Resu
             12
         };
         while start > 0 {
-            let field = fields[start - 1];
-            let (_, bytes) = unsigned_leaf(field.offset)?;
+            let (name, _, offset) = fields[start - 1];
+            let (_, bytes) = unsigned_leaf(offset)?;
             // LF_MEMBER, access, type, numeric offset and NUL-terminated name.
-            let next = (length + 11 + bytes + field.name.len() + 3) & -4;
+            let next = (length + 11 + bytes + name.len() + 3) & -4;
             if next > 0xff00 {
                 break;
             }
@@ -49,13 +66,13 @@ fn field_lists(Code out, int first, Vec<Field> fields, Vec<int> indices) -> Resu
         half(out, length - 2);
         half(out, 0x1203); // LF_FIELDLIST, including empty records
         for i in start..end {
-            let field = fields[i];
+            let (name, kind, offset) = fields[i];
             half(out, 0x150d); // LF_MEMBER
             half(out, 3); // public
-            out.word(indices[i]);
-            let (leaf, bytes) = unsigned_leaf(field.offset)?;
-            emit_numeric(out, field.offset, leaf, bytes);
-            name_record(out, field.name);
+            out.word(kind);
+            let (leaf, bytes) = unsigned_leaf(offset)?;
+            emit_numeric(out, offset, leaf, bytes);
+            name_record(out, name);
         }
         if index > first {
             out.word(0x1404); // LF_INDEX and reserved halfword
@@ -76,16 +93,12 @@ fn aggregate(
     int first,
     string name,
     int size,
-    Vec<Field> fields,
-    Vec<int> indices,
+    Vec<(string, int, int)> fields,
     bool union_type,
     bool forward,
 ) -> Result<int, string> {
     if fields.len() > 65535 {
         raise "too many CodeView fields";
-    }
-    if !forward && fields.len() != indices.len() {
-        raise "missing CodeView field type";
     }
     let width = if forward {
         0
@@ -109,7 +122,7 @@ fn aggregate(
     let list = 0;
     let count = 0;
     if !forward {
-        list = field_lists(out, first, fields, indices)?;
+        list = field_lists(out, first, fields)?;
         index = list + 1;
         count = fields.len();
     }

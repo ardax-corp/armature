@@ -26,6 +26,7 @@ in registers, stack slots or constants. DWARF can describe
 [tagged variants](docs/modules.md#inspect-tagged-variants) in memory.
 Windows x64 supports [data and function pointers](docs/modules.md#windows-x64-data-and-function-pointers),
 [records and unions](docs/modules.md#windows-x64-records-and-unions),
+[tagged variants](docs/modules.md#windows-x64-tagged-variants),
 [integer enums](docs/modules.md#windows-x64-integer-enums)
 and [fixed arrays](docs/modules.md#windows-x64-fixed-arrays) in CodeView and linked PDBs.
 For scalar functions and [control-flow graphs](docs/modules.md#inspect-branches-and-loops),

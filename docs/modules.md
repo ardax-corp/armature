@@ -1055,6 +1055,8 @@ supported. There is no default case or inferred tag in a pointer.
 Give the object a memory location or describe a pointer to it using
 `Type::Pointer`. Run `scripts/check-debug-types.sh --cross` to check how
 GDB selects the active field on two consecutive calls to `identity`.
+In [Windows x64 CodeView](#windows-x64-tagged-variants), inspect the
+stored tag to choose the corresponding payload view.
 
 ## Inspect allocated values
 
@@ -2335,7 +2337,7 @@ a final `types` byte vector. Use `[]` for an untyped object.
 ### Windows x64 data and function pointers
 
 Set `DebugInfo.types` to a table of `Type::Pointer`, `Type::Array`,
-`Type::Record`, `Type::Union`, `Type::Enumeration` and `Type::FunctionPointer`
+`Type::Record`, `Type::Union`, `Type::Tagged`, `Type::Enumeration` and `Type::FunctionPointer`
 entries from `armature::dwarf`. Reference them
 by zero-based index with `Scalar::Type(i)`. The same table applies to
 locals, parameters, return types and inline frames. Use
@@ -2375,8 +2377,8 @@ for the pointer value. In the example, `score` enters in RCX and the
 local `selected` is in RAX at the return instruction. Pointer constants
 and split locations are unsupported. The Windows type table accepts
 forward references and nested pointers. Recursive pointers need a
-named record or union in the cycle. Missing entries and `Type::Tagged`
-declarations are rejected.
+named record, union or tagged type in the cycle. Missing entries are
+rejected.
 
 ### Windows x64 fixed arrays
 
@@ -2408,7 +2410,7 @@ procedure types share records even when their source indices differ.
 
 Use the same [record](#inspect-pointers-and-records) and
 [union](#inspect-untagged-unions) layouts as for DWARF. Supply sizes
-and field offsets in bytes for the target ABI. Each record or union
+and field offsets in bytes for the target ABI. Each record, union or tagged type
 needs a distinct name in the module so the debugger can match forward
 declarations to complete definitions.
 
@@ -2447,6 +2449,48 @@ inside itself by value is invalid, including through arrays or unions.
 Run `scripts/check-windows-records.sh` to check the recursive pointer,
 member types, byte offsets and variable locations in the object and
 linked PDB.
+
+### Windows x64 tagged variants
+
+Use the same [tagged layout](#inspect-tagged-variants) as for DWARF.
+CodeView exposes a union of views over the original storage. **Read the
+tag first.** All payload views are visible, including inactive cases.
+Only the matching case describes the current value.
+
+In [windows_variants.coil](../examples/windows_variants.coil), the
+16-byte `Choice` object has a payload at byte 0 and an `Operation` enum
+at byte 8. The enum uses an unsigned 32-bit integer. The example puts
+`Choice` at type index 1 and `Operation` at index 2.
+
+```coil excerpt
+Type::Tagged(
+    "Choice",
+    16,
+    new Field("tag", Scalar::Type(2), 8),
+    [
+        new Variant(1, [new Field("debit", Scalar::I64, 0)]),
+        new Variant(2, [new Field("credit", Scalar::U64, 0)]),
+    ],
+)
+```
+
+For a local named `choice`, inspect `choice.header.tag`. The field after
+`header` keeps the source tag name.
+
+| Stored tag | Payload to inspect |
+| --- | --- |
+| `Debit` (1) | `choice.case_0x00000001.debit` |
+| `Credit` (2) | `choice.case_0x00000002.credit` |
+
+Case names use the raw bits in lowercase hexadecimal with two digits
+per byte. An `I8` tag of −1 selects `case_0xff`. A true Boolean selects
+`case_0x01`. An empty case has no payload fields. If no case matches,
+only the tag is meaningful. The header uses one union member, leaving
+room for up to 65,534 cases.
+
+Use a memory location for the whole object, or pass a pointer and
+dereference it in the debugger. Run `scripts/check-windows-variants.sh`
+to verify the tag, case names and field offsets in COFF and the linked PDB.
 
 ### Windows x64 integer enums
 

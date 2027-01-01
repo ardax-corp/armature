@@ -1,6 +1,8 @@
 // CodeView C13 TPI records for Windows x64 procedures.
 use armature::Code;
 use armature::codeview_records::aggregate;
+use armature::codeview_records::case_name;
+use armature::dwarf::Field;
 use armature::codeview_records::unsigned_leaf;
 use armature::codeview_enums::name_record;
 use armature::codeview_locals::emit_numeric;
@@ -149,26 +151,66 @@ impl Types {
         return index;
     }
 
+    fn members(Vec<Field> fields) -> Result<Vec<(string, int, int)>, string> {
+        if fields.len() > 65535 {
+            raise "too many CodeView fields";
+        }
+        let resolved: Vec<(string, int, int)> = Vec::with_capacity(fields.len());
+        for member in fields {
+            resolved.push((member.name, self.resolve(member.kind)?, member.offset));
+        }
+        return Ok(resolved);
+    }
+
+    fn layout(
+        string name,
+        int size,
+        Vec<(string, int, int)> fields,
+        bool union_type,
+        bool forward,
+    ) -> Result<int, string> {
+        // Resolving vector fields may itself append type records.
+        let first = self.next_index();
+        let last = aggregate(self.data, first, name, size, fields, union_type, forward)?;
+        self.extra_records += last - first + 1;
+        return Ok(last);
+    }
+
     fn emit_aggregate(Type item, bool forward) -> Result<int, string> {
-        let (name, size, fields, union_type) = match item {
-            Type::Record(title, bytes, members) => (title, bytes, members, false),
-            Type::Union(title, bytes, members) => (title, bytes, members, true),
+        if let Type::Tagged(name, size, tag, cases) = item {
+            if cases.len() > 65534 {
+                raise "too many CodeView variant cases";
+            }
+            if forward {
+                let empty: Vec<(string, int, int)> = Vec::new();
+                return self.layout(name, size, empty, true, true);
+            }
+            // CodeView has no active-case selector. Overlay full-size
+            // views so even a trailing tag and disjoint payload fields
+            // retain their original offsets without copying any data.
+            let width = scalar_bytes(tag_storage(tag.kind, self.declarations))?;
+            let views: Vec<(string, int, int)> = Vec::with_capacity(cases.len() + 1);
+            let header = self.layout("<unnamed-tag>", size, self.members([tag])?, false, false)?;
+            views.push(("header", header, 0));
+            for variant in cases {
+                let fields = self.members(variant.fields)?;
+                let view = self.layout("<unnamed-tag>", size, fields, false, false)?;
+                views.push((case_name(variant.value, width)?, view, 0));
+            }
+            return self.layout(name, size, views, true, false);
+        }
+        let (title, bytes, fields, union_type) = match item {
+            Type::Record(name, size, members) => (name, size, members, false),
+            Type::Union(name, size, members) => (name, size, members, true),
             default => {
                 raise "expected a CodeView record or union";
             },
         };
-        let indices: Vec<int> = Vec::new();
-        if !forward {
-            indices = Vec::with_capacity(fields.len());
-            for member in fields {
-                indices.push(self.resolve(member.kind)?);
-            }
+        if forward {
+            let empty: Vec<(string, int, int)> = Vec::new();
+            return self.layout(title, bytes, empty, union_type, true);
         }
-        // Resolving vector fields may itself append type records.
-        let first = self.next_index();
-        let last = aggregate(self.data, first, name, size, fields, indices, union_type, forward)?;
-        self.extra_records += last - first + 1;
-        return Ok(last);
+        return self.layout(title, bytes, self.members(fields)?, union_type, false);
     }
 
     // A CodeView record can refer only to earlier indices. Suspend the
@@ -184,9 +226,7 @@ impl Types {
             let (name, width) = match types[i] {
                 Type::Record(title, size, _) => (Some(title), size),
                 Type::Union(title, size, _) => (Some(title), size),
-                Type::Tagged(_, _, _, _) => {
-                    raise "unsupported CodeView tagged type";
-                },
+                Type::Tagged(title, size, _, _) => (Some(title), size),
                 default => (None, 0),
             };
             if let Some(title) = name {

@@ -190,9 +190,6 @@ test("CodeView rejects unhandled DWARF descriptor fields") {
     info.metadata = Some(new CompilationUnit("f.coil", ".", "compiler", 12));
     assert!(encode(info).is_err());
     info.metadata = None;
-    info.types = [Type::Tagged("Object", 8, new Field("tag", Scalar::U8, 0), [new Variant(0, [])])];
-    assert!(encode(info).is_err());
-    info.types = [];
     info.subprograms = [new Subprogram(0, "original", true)];
     assert!(encode(info).is_err());
 }
@@ -527,4 +524,40 @@ test("CodeView inline record parameters keep their full layout across recursive 
     assert!(forward < full && read(types, forward + 6, 2) == 0x80);
     info.inline_parameters = [new Parameters(0, [new Variable("h", node, Location::Register(2))])];
     assert!(encode_functions(functions(), info, [], [sig]).is_err());
+}
+
+test("CodeView inline tagged arguments use the full union only in memory") {
+    let info = nested();
+    let tag = new Field("tag", Scalar::Bool, 0);
+    let present = new Variant(1, [new Field("value", Scalar::I32, 4)]);
+    info.types = [Type::Tagged("Maybe", 8, tag, [new Variant(0, []), present])];
+    let kind = Scalar::Type(0);
+    let sig = new Signature(0, [kind], Some(kind), false);
+    let slot = Location::Relative(7, 40);
+    let first = new LocationRange(2, 4, slot);
+    let last = new LocationRange(5, 7, Location::Relative(6, -8));
+    let arg = new Variable("v", kind, Location::Ranges([first, last]));
+    info.inline_parameters = [new Parameters(0, [arg])];
+    let output = encode_functions(functions(), info, [], [sig])?;
+    let types = output.types;
+    let inlinee = record(types, inline_ids(output)[0], 0x1601)?;
+    let proc = record(types, read(types, inlinee + 8, 4), 0x1008)?;
+    let list = record(types, read(types, proc + 12, 4), 0x1201)?;
+    let index = read(types, list + 8, 4);
+    assert!(read(types, proc + 4, 4) == index);
+    let full = record(types, index, 0x1506)?;
+    assert!(read(types, full + 4, 4) == 3 && read(types, full + 12, 2) == 8);
+    let (at, _) = output.sites[1];
+    assert!(read(output.bytes, at - 20, 4) == index);
+    for (i, offset) in [(1, 40), (2, 0xfffffff8)] {
+        let (start, _) = output.sites[i];
+        assert!(read(output.bytes, start - 10, 2) == 0x1145);
+        assert!(read(output.bytes, start - 4, 4) == offset);
+    }
+    let reg = Location::Register(2);
+    let mixed = Location::Ranges([first, new LocationRange(5, 7, reg)]);
+    for invalid in [reg, mixed, Location::Words([slot, slot]), Location::Constant(1)] {
+        info.inline_parameters = [new Parameters(0, [new Variable("v", kind, invalid)])];
+        assert!(encode_functions(functions(), info, [], [sig]).is_err());
+    }
 }
