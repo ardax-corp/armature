@@ -153,6 +153,7 @@ jobs:
       - run: scripts/check-rvv.sh
       - run: scripts/check-encodings.sh
       - run: scripts/differential.sh --seed 0 --count 48
+      - run: scripts/check-matrix.sh --seed 0 --count 200
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
       - run: scripts/bench-fib.sh 2
@@ -274,6 +275,8 @@ jobs:
   macos:
     needs: [test, archive]
     strategy:
+      # The two runners test different ABIs.
+      fail-fast: false
       matrix:
         runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}

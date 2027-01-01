@@ -306,8 +306,13 @@ With the emulation dependencies above, add Capstone and run the CI batch.
 ```sh
 python3 -m pip install capstone==5.0.6
 scripts/differential.sh --seed 0 --count 48
+scripts/check-matrix.sh --seed 0 --count 200
 scripts/check-encodings.sh
 ```
+
+[The mixed-type matrix](docs/differential.md#mixed-types-traps-and-rounding)
+adds I128, Bool and floating values, checked arithmetic, traps, rounding modes,
+switches, inlining and automatic vectorization to the same comparison.
 
 The [encoding checks](docs/differential.md#instruction-encodings) disassemble
 the emitted instructions for all three targets, including register combinations

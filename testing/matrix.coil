@@ -1,0 +1,437 @@
+// Test-only reader for the integer records produced by matrix_cases.py.
+// Emit one symbol per case and pass variant into a single object, so that
+// a batch of several hundred graphs needs one compiler process per target.
+use armature::coalesce_params::coalesce_params;
+use armature::dead::remove_dead_values;
+use armature::dead_stores::remove_dead_graph_stores;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::inlining::inline_calls;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Function;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::transform_many;
+use armature::builtins::Native;
+use armature::builtins::linux_target;
+use armature::loops::reorder;
+use armature::offsets::fold_graph_offsets;
+use armature::pipeline::scalar_functions;
+use armature::pipeline::scalar_graphs;
+use armature::slp::vectorize_graph;
+use armature::switches::Case;
+use armature::switches::Dispatch;
+use armature::switches::lower_many;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use conv::parse_int;
+use env::args;
+use io::file::read_text;
+use io::stderr;
+use io::stdout;
+use io::sync::write_all;
+use string::to_bytes;
+use symbolic::check_case;
+use text::Searchable;
+
+fn width(int code) -> Width {
+    return match code {
+        0 => Width::I32,
+        1 => Width::I64,
+        2 => Width::I128,
+        3 => Width::Bool,
+        4 => Width::F32,
+        5 => Width::F64,
+        default => Width::Void,
+    };
+}
+
+fn sign(int code) -> Extension {
+    return if code == 0 {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+}
+
+fn narrow(int code) -> Narrow {
+    return if code == 0 {
+        Narrow::Byte
+    } else {
+        Narrow::Half
+    };
+}
+
+fn binary(int code) -> Binary {
+    return [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Eq,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::Ne,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+        Binary::RotL,
+        Binary::RotR,
+        Binary::DivS,
+        Binary::DivU,
+        Binary::RemS,
+        Binary::RemU,
+        Binary::MulHighS,
+        Binary::MulHighU,
+    ][code];
+}
+
+fn unary(int code) -> Unary {
+    return [
+        Unary::FloatNeg,
+        Unary::FloatAbs,
+        Unary::Sqrt,
+        Unary::ByteSwap,
+        Unary::Clz,
+        Unary::Ctz,
+        Unary::PopCount,
+        Unary::Not,
+    ][code];
+}
+
+fn relation(int code) -> FloatCmp {
+    return [
+        FloatCmp::Eq,
+        FloatCmp::Ne,
+        FloatCmp::Lt,
+        FloatCmp::Le,
+        FloatCmp::Gt,
+        FloatCmp::Ge,
+        FloatCmp::Ordered,
+        FloatCmp::Unordered,
+    ][code];
+}
+
+fn conversion(int code) -> Conversion {
+    return match code {
+        0 => Conversion::Truncate,
+        1 => Conversion::SignExtend,
+        2 => Conversion::ZeroExtend,
+        3 => Conversion::Extend128(Extension::Signed),
+        4 => Conversion::Extend128(Extension::Unsigned),
+        5 => Conversion::ToBool,
+        6 => Conversion::BoolToI32,
+        7 => Conversion::Promote,
+        8 => Conversion::Demote,
+        9 => Conversion::Bitcast,
+        10 => Conversion::SaturateI32(Extension::Signed),
+        11 => Conversion::SaturateI32(Extension::Unsigned),
+        12 => Conversion::SaturateI64(Extension::Signed),
+        13 => Conversion::SaturateI64(Extension::Unsigned),
+        14 => Conversion::SaturateI128(Extension::Signed),
+        15 => Conversion::SaturateI128(Extension::Unsigned),
+        16 => Conversion::ToF32(Extension::Signed),
+        17 => Conversion::ToF32(Extension::Unsigned),
+        18 => Conversion::ToF64(Extension::Signed),
+        default => Conversion::ToF64(Extension::Unsigned),
+    };
+}
+
+class Reader {
+    tokens: Vec<int>,
+    index: int,
+}
+
+impl Reader {
+    fn take() -> int {
+        let v = self.tokens[self.index];
+        self.index += 1;
+        return v;
+    }
+
+    fn ids(int count) -> Vec<int> {
+        let ids: Vec<int> = Vec::with_capacity(count);
+        while ids.len() < count {
+            ids.push(self.take());
+        }
+        return ids;
+    }
+
+    fn widths(int count) -> Vec<Width> {
+        let widths: Vec<Width> = Vec::with_capacity(count);
+        while widths.len() < count {
+            widths.push(width(self.take()));
+        }
+        return widths;
+    }
+
+    fn edge() -> Edge {
+        let target = self.take();
+        return new Edge(target, self.ids(self.take()));
+    }
+
+    fn call() -> Node {
+        let pointer = self.take();
+        let count = self.take();
+        let values = self.ids(count);
+        let params = self.widths(count);
+        return Node::Indirect(pointer, values, new Prototype(params, width(self.take())));
+    }
+
+    fn node() -> Node {
+        let kind = self.take();
+        if kind == 12 {
+            return self.call();
+        }
+        if kind == 16 {
+            let args = self.ids(self.take());
+            return Node::Direct("inner", args, width(self.take()));
+        }
+        let sizes = [2, 2, 3, 3, 3, 2, 2, 3, 3, 3, 5, 4, 0, 2, 2, 2];
+        let a = self.ids(sizes[kind]);
+        return match kind {
+            0 => Node::Const(width(a[0]), a[1]),
+            1 => Node::WideConst(a[0], a[1]),
+            2 => Node::Apply(binary(a[0]), a[1], a[2]),
+            3 => Node::Float(
+                [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div][a[0]],
+                a[1],
+                a[2],
+            ),
+            4 => Node::CompareFloat(relation(a[0]), a[1], a[2]),
+            5 => Node::Unary(unary(a[0]), a[1]),
+            6 => Node::Convert(conversion(a[0]), a[1]),
+            7 => Node::Select(a[0], a[1], a[2]),
+            8 => if a[2] == 0 {
+                Node::Load(width(a[0]), a[1])
+            } else {
+                Node::LoadAt(width(a[0]), a[1], a[2])
+            },
+            9 => if a[1] == 0 {
+                Node::Store(a[0], a[2])
+            } else {
+                Node::StoreAt(a[0], a[1], a[2])
+            },
+            10 => if a[4] == 0 {
+                Node::LoadNarrow(narrow(a[0]), sign(a[1]), width(a[2]), a[3])
+            } else {
+                Node::LoadNarrowAt(narrow(a[0]), sign(a[1]), width(a[2]), a[3], a[4])
+            },
+            11 => if a[2] == 0 {
+                Node::StoreNarrow(narrow(a[0]), a[1], a[3])
+            } else {
+                Node::StoreNarrowAt(narrow(a[0]), a[1], a[2], a[3])
+            },
+            13 => Node::Join(a[0], a[1]),
+            14 => Node::Word(a[0], a[1]),
+            default => Node::AlignedSlot(a[0], a[1]),
+        };
+    }
+
+    pub fn graph() -> Result<Graph, Error> {
+        let result = width(self.take());
+        let count = self.take();
+        let blocks: Vec<Block> = Vec::with_capacity(count);
+        let sites: Vec<Dispatch> = Vec::new();
+        while blocks.len() < count {
+            let b = Block::new(self.widths(self.take()));
+            let n = self.take();
+            while b.nodes.len() < n {
+                b.nodes.push(self.node());
+            }
+            let kind = self.take();
+            if kind == 0 {
+                b.exit = Exit::Return(self.take());
+            } else if kind == 1 {
+                let reason = self.take();
+                b.exit = Exit::Trap(reason, self.take());
+            } else if kind == 2 {
+                b.exit = Exit::Jump(self.edge());
+            } else if kind == 4 {
+                let selector = self.take();
+                let unsigned = self.take() == 1;
+                let arms = self.take();
+                let fallback = self.edge();
+                let cases: Vec<Case> = Vec::new();
+                while cases.len() < arms {
+                    let key = self.take();
+                    cases.push(new Case(key, self.edge()));
+                }
+                sites.push(new Dispatch(blocks.len(), selector, cases, fallback, unsigned));
+            } else {
+                let cond = self.take();
+                let yes = self.edge();
+                b.exit = Exit::Branch(cond, yes, self.edge());
+            }
+            blocks.push(b);
+        }
+        let g = match lower_many(new Graph(blocks, result), sites) {
+            Ok(lowered) => lowered,
+            Err(_) => {
+                raise Error::Unsupported("invalid switch");
+            },
+        };
+        if self.take() == 0 {
+            return Ok(g);
+        }
+        return inline_calls(g, "inner", self.graph()?);
+    }
+}
+
+// The symbolic checker models the integer register file only.
+fn integer_only(Graph g) -> bool {
+    for b in g.blocks {
+        for w in b.params {
+            if w == Width::F32 || w == Width::F64 || w == Width::I128 {
+                return false;
+            }
+        }
+        for node in b.nodes {
+            let plain = match node {
+                Node::AlignedSlot(_, _) => false,
+                Node::WideConst(_, _) => false,
+                Node::Join(_, _) => false,
+                Node::Word(_, _) => false,
+                Node::Vector(_, _) => false,
+                Node::Float(_, _, _) => false,
+                Node::CompareFloat(_, _, _) => false,
+                Node::Convert(op, _) => match op {
+                    Conversion::Truncate => true,
+                    Conversion::SignExtend => true,
+                    Conversion::ZeroExtend => true,
+                    Conversion::ToBool => true,
+                    Conversion::BoolToI32 => true,
+                    default => false,
+                },
+                Node::Const(w, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
+                Node::Load(w, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
+                Node::LoadAt(w, _, _) => w == Width::I32 || w == Width::I64 || w == Width::Bool,
+                Node::Indirect(_, _, sig) => {
+                    let ok = sig.result == Width::I32 ||
+                             sig.result == Width::I64 ||
+                             sig.result == Width::Bool ||
+                             sig.result == Width::Void;
+                    ok
+                },
+                default => true,
+            };
+            if !plain {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn variant(Graph g, int kind) -> Result<Graph, Error> {
+    if kind == 0 {
+        return Ok(g);
+    }
+    if kind == 2 {
+        g = transform_graph_many(g, [vectorize_graph])?;
+    }
+    let passes = scalar_graphs(kind == 2);
+    if kind == 2 {
+        passes.push(fold_graph_offsets);
+        passes.push(remove_dead_values);
+        passes.push(remove_dead_graph_stores);
+    }
+    passes.push(coalesce_params);
+    passes.push(remove_dead_values);
+    if kind == 2 {
+        passes.push(reorder);
+    }
+    return transform_graph_many(g, passes);
+}
+
+fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
+    if g.blocks.len() == 1 {
+        let b = g.blocks[0];
+        if let Exit::Return(id) = b.exit {
+            let f = new Function(b.params, g.result, b.nodes, id);
+            if kind != 0 {
+                f = transform_many(f, scalar_functions(kind == 2))?;
+            }
+            return out.function(name, f);
+        }
+    }
+    return out.graph(name, variant(g, kind)?);
+}
+
+fn report(string message) {
+    let _ = write_all(stderr(), to_bytes(message + "\n"));
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 3 {
+        raise "expected architecture and case file";
+    }
+    let target: Native = linux_target(argv[1])?;
+    let out = open_target(argv[1], true)?;
+    let at = 0;
+    for line in read_text(argv[2]).unwrap_or("").split("\n") {
+        if line == "" {
+            continue;
+        }
+        let tokens: Vec<int> = Vec::new();
+        for token in line.split(" ") {
+            tokens.push(parse_int(token)?);
+        }
+        let g = match new Reader(tokens, 0).graph() {
+            Ok(graph) => graph,
+            Err(e) => {
+                raise "case " + at.show() + " " + e.show();
+            },
+        };
+        for kind in 0..3 {
+            let name = "c" + at.show() + "_" + kind.show();
+            match variant(g, kind) {
+                Ok(optimized) => {
+                    if integer_only(optimized) {
+                        if let Err(message) = check_case(target, optimized) {
+                            report(name + " allocation " + message);
+                            continue;
+                        }
+                    }
+                },
+                Err(e) => {
+                    report(name + " optimize " + e.show());
+                    continue;
+                },
+            }
+            if let Err(e) = emit(out, name, g, kind) {
+                report(name + " emit " + e.show());
+            }
+        }
+        at += 1;
+    }
+    let bytes = match out.finish() {
+        Ok(data) => data,
+        Err(e) => {
+            raise "object " + e.show();
+        },
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise "cannot write object";
+    }
+}
