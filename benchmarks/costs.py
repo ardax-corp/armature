@@ -379,12 +379,16 @@ def record(rows):
     LIMITS.write_text("\n".join(lines) + "\n")
 
 
-def regressions(rows):
+def recorded():
     limits = {}
     for line in LIMITS.read_text().splitlines():
         if not line.startswith("#"):
             arch, case, label, *values = line.split()
             limits[arch, case, label] = dict(zip(COLUMNS, map(int, values), strict=True))
+    return limits
+
+
+def regressions(rows, limits):
     if rows.keys() != limits.keys():
         return [f"measured and recorded configurations differ: {sorted(rows.keys() ^ limits.keys())}"]
     failures = []
@@ -426,13 +430,15 @@ def main():
             kept = {key: row for key, row in rows.items() if key[2] in limited}
             if args.record:
                 record(kept)
-            failures = regressions(kept)
+            limits = recorded()
+            failures = regressions(kept, limits)
             if failures:
                 raise SystemExit("\n".join(failures))
-            # A limit one below the measurement must fail.
-            key = next(iter(kept))
-            worse = {**kept, key: {**kept[key], "stack_accesses": kept[key]["stack_accesses"] + 1}}
-            if len(regressions(worse)) != 1:
+            # One stack access above the recorded limit must fail, even when
+            # the measured code has improved since.
+            key = next(iter(limits))
+            worse = {**limits, key: {**limits[key], "stack_accesses": limits[key]["stack_accesses"] + 1}}
+            if len(regressions(worse, limits)) != 1:
                 raise SystemExit("the limits missed an extra stack access")
             print(f"{len(rows)} programs returned the reference result on {len(TARGETS)} targets. "
                   f"{len(kept)} sets of size, stack and allocation limits passed.")
