@@ -8,29 +8,33 @@
  common = { path = "../common" }
 --- a/coil-native/src/lib.rs
 +++ b/coil-native/src/lib.rs
-@@ -23,4 +23,5 @@
+@@ -23,4 +23,6 @@
  pub use coil_jit::{BindExtern, CoilImage, CoilJit, coil_image, exit_process, is_coil_image, jit_coil, load_coil, process_function};
  pub use func_cache::FuncCache;
 +mod leaves;
++mod tails;
  use func_cache::Kept;
 
-@@ -230,5 +231,6 @@
+@@ -230,5 +232,7 @@
      loop {
          let isa = aot_isa(&entry.target_cpu, entry.target.as_deref())?;
 -        let plan = linked_plan(bodies, &excluded, body_ids, entry, &isa.triple().to_string());
 +        let mut plan = linked_plan(bodies, &excluded, body_ids, entry, &isa.triple().to_string());
++        plan.armature_tail_arch = tails::target(&plan, entry, &isa.triple().to_string());
 +        plan.leaves = leaves::prepare(&plan, bodies, entry, &isa.triple().to_string());
          let refused = plan.refused.clone();
          let compile_isa = isa.clone();
-@@ -1636,4 +1638,5 @@
+@@ -1636,4 +1640,6 @@
 
  struct Plan {
++    armature_tail_arch: Option<&'static str>,
 +    leaves: HashMap<usize, armature_select::SelectedBody>,
      /// A library on the runtime written in Coil: its host calls the
      /// embedding API ([`common::RUNTIME_EMBED_ENTRIES`]).
-@@ -1853,4 +1856,14 @@
+@@ -1853,4 +1859,15 @@
      define_strategy_entries(module, &ids, plan)?;
      define_runtime(module, &ids, plan, isa)?;
++    let mut armature_returns = tails::install(module, plan, bodies)?;
 +    let mut leaves = HashMap::default();
 +    for &i in &plan.compile {
 +        if let Some(selected) = plan.leaves.get(&i) {
@@ -43,30 +47,44 @@
 +    }
      let fcfg = module.isa().frontend_config();
      let mut fbc = FunctionBuilderContext::new();
-@@ -1878,4 +1891,5 @@
+@@ -1878,4 +1895,6 @@
                  // Only this body's own pad: every body declaring every pad is
                  // quadratic in the program (#3572).
++                let returns = tails::local(module, &mut ctx.func, &mut armature_returns, i);
 +                let leaf = leaves.get(&i).map(|&id| module.declare_func_in_func(id, &mut ctx.func));
                  let pad = ids.pad.get(&i).map(|&id| module.declare_func_in_func(id, &mut ctx.func));
                  let first = plan.stops.as_ref().and_then(|s| s.get(&i));
-@@ -1889,5 +1903,8 @@
+@@ -1889,5 +1908,9 @@
                  lower.stops = stops;
                  lower.steps = plan.steps.get(&i).map(|frame| Steps { frame, words: None, resumed: Vec::new() });
 -                let r = lower.body(&body.mir);
++                lower.armature_returns = returns;
 +                let r = match leaf {
 +                    Some(id) => lower.call_leaf(&body.mir, id, &plan.leaves[&i]),
 +                    None => lower.body(&body.mir),
 +                };
                  if r.is_ok() {
                      lower.b.finalize(fcfg);
-@@ -3117,5 +3134,5 @@
+@@ -3117,5 +3140,5 @@
          })
          .collect();
 -    Plan { embed: false, byte_hooks: false, rt_inline: false, wait_records: false, count_spills: false, cow_sites: None, stops: None, active_records: false, compile, by_label, refused, moves, may_gc, speculative, pcs, drops, runtime_reach, used_params, pair_ops, pair_access, tail_sites, tail_conv, pins, drop_polls, ffi_callbacks, shares, cycles: !arena && may_cycle(bodies), cyclic_types: cyclic_types(bodies), hooks, stack_hooks: compiler::macros::STACK_HOOKS.map(hook), slab_hooks: compiler::macros::SLAB_HOOKS.map(hook), rt_funcs, rt_host_calls: Default::default(), born_count, born_traced, stills, owned_types, region_alloc, defer_rt: false, probes: false, func_cache: None, frame_allocs, steps }
-+    Plan { leaves: HashMap::default(), embed: false, byte_hooks: false, rt_inline: false, wait_records: false, count_spills: false, cow_sites: None, stops: None, active_records: false, compile, by_label, refused, moves, may_gc, speculative, pcs, drops, runtime_reach, used_params, pair_ops, pair_access, tail_sites, tail_conv, pins, drop_polls, ffi_callbacks, shares, cycles: !arena && may_cycle(bodies), cyclic_types: cyclic_types(bodies), hooks, stack_hooks: compiler::macros::STACK_HOOKS.map(hook), slab_hooks: compiler::macros::SLAB_HOOKS.map(hook), rt_funcs, rt_host_calls: Default::default(), born_count, born_traced, stills, owned_types, region_alloc, defer_rt: false, probes: false, func_cache: None, frame_allocs, steps }
++    Plan { armature_tail_arch: None, leaves: HashMap::default(), embed: false, byte_hooks: false, rt_inline: false, wait_records: false, count_spills: false, cow_sites: None, stops: None, active_records: false, compile, by_label, refused, moves, may_gc, speculative, pcs, drops, runtime_reach, used_params, pair_ops, pair_access, tail_sites, tail_conv, pins, drop_polls, ffi_callbacks, shares, cycles: !arena && may_cycle(bodies), cyclic_types: cyclic_types(bodies), hooks, stack_hooks: compiler::macros::STACK_HOOKS.map(hook), slab_hooks: compiler::macros::SLAB_HOOKS.map(hook), rt_funcs, rt_host_calls: Default::default(), born_count, born_traced, stills, owned_types, region_alloc, defer_rt: false, probes: false, func_cache: None, frame_allocs, steps }
  }
 
-@@ -11131,18 +11148,5 @@
+@@ -7573,4 +7596,5 @@
+
+ struct Lower<'a> {
++    armature_returns: Option<Box<tails::Local>>,
+     x64: bool,
+     b: FunctionBuilder<'a>,
+@@ -8214,4 +8238,5 @@
+             frame_slots: HashMap::default(),
+             pins: false,
++            armature_returns: None,
+             is_pad: false,
+             lanes_checked: false,
+@@ -11131,18 +11156,5 @@
          // MIR block ids are dense and follow layout order.
          self.blocks = f.blocks.iter().map(|_| self.b.create_block()).collect();
 -        // Trap before the stack runs out. No site of its own: the caller's
@@ -86,7 +104,7 @@
 +        self.entry_checks(gc);
          // A loop that may run forever with no call in it polls the stack
          // limit at its header as an entry does, so a cancelled
-@@ -11248,4 +11252,25 @@
+@@ -11248,4 +11260,25 @@
          }
 
 +        self.finish_body(f)
@@ -112,13 +130,31 @@
 +    fn finish_body(&mut self, f: &MirFunc) -> Result<(), String> {
          // Bail or panic (`coil_native_unwind` decides), return a dummy word.
          self.b.switch_to_block(self.bail);
+@@ -11402,4 +11435,5 @@
+         // it is done ([`MirInst::defers_release_poll`]).
+         let mut owed = false;
++        let mut armature_return = self.armature_returns.as_mut().and_then(|r| r.remove(&blk.id));
+         let memory_join = if plain { None } else { self.pair_memory(f) };
+         if !plain && self.packed_sum(f) {
+@@ -11421,4 +11455,9 @@
+             }
+             self.stop_at(blk.id, ii);
++            if armature_return.as_ref().is_some_and(|t| t.start == ii) {
++                self.at(Some(f.op_loc(inst.dest())));
++                self.call_return_tail(f, blk.id, armature_return.take().unwrap());
++                break;
++            }
+             // An element update checks its element once: in view, both
+             // the read and the store run unchecked; otherwise both as
 --- a/src/package_app.rs
 +++ b/src/package_app.rs
-@@ -1541,4 +1541,8 @@
+@@ -1541,4 +1541,10 @@
      /// compile, `None` with the cache off) as `link` says.
      pub fn new(options: Option<&str>, filename: &'a str, output: &str, link: &LinkInputs) -> Option<Self> {
 +        // External Armature libraries can change without a new Coil build.
-+        if std::env::var_os("COIL_ARMATURE_LEAVES").is_some_and(|v| !v.is_empty()) {
++        if std::env::var_os("COIL_ARMATURE_LEAVES").is_some_and(|v| !v.is_empty())
++            || std::env::var("COIL_ARMATURE_TAILS").as_deref() == Ok("1")
++        {
 +            return None;
 +        }
          #[cfg(not(target_family = "wasm"))]

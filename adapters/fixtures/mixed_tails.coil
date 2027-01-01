@@ -1,0 +1,46 @@
+use env::args;
+use conv::parse_int;
+use io::sync::println;
+
+// Keep the loop and all its bounds checks in the host. The scalar return
+// uses the accumulator at the exit and two original arguments.
+#[inline(never)]
+fn tail_score(Vec<int> values, int count, int factor) -> int {
+    let total = 0;
+    let i = 0;
+    while i < count {
+        total += values[i];
+        i += 1;
+    }
+    let scaled = total * factor;
+    let weighted = (scaled - count) * 3;
+    let low = total & 7;
+    return (weighted ^ low) + factor;
+}
+
+// Each path reads a different array element before its checked boolean tail.
+#[inline(never)]
+fn tail_flag(Vec<int> values, int index, int x) -> bool {
+    if index < 0 {
+        let first = values[0];
+        let adjusted = (x + first) * 3 - index;
+        return (adjusted ^ x) > first;
+    }
+    let value = values[index];
+    let adjusted = (x - value) * 5 + index;
+    return (adjusted ^ value) <= x;
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() == 4 {
+        let index = parse_int(argv[2]).unwrap_or(0);
+        let x = parse_int(argv[3]).unwrap_or(0);
+        let values: Vec<int> = [4, -2, 7];
+        if argv[1] == "score" {
+            println(tail_score(values, index, x).show())?;
+        } else {
+            println(tail_flag(values, index, x).show())?;
+        }
+    }
+}

@@ -5,7 +5,8 @@ inside Coil's native package build, including calls from ordinary Coil
 code. The installed compiler and the source checkout stay unchanged.
 Set `COIL_ARMATURE_LEAVES` to a comma-separated list of exact MIR names
 to try specific functions, or to `*` to try every eligible package body.
-Leaving it unset keeps Coil's usual compiler. The JIT is unchanged.
+Leave it and `COIL_ARMATURE_TAILS` unset for Coil's usual compiler.
+The JIT is unchanged.
 
 ## Run the example
 
@@ -210,8 +211,10 @@ target/mixed-demo loop 4 2305843009213693952 0 0 0
 On Linux x86-64, run `scripts/check-mixed-poll.sh` with Python 3 to test
 [signal delivery](../adapters/fixtures/mixed_poll.coil). The test checks
 that Armature compiles a counted loop in the same package as a loop with
-a runtime step. Coil keeps the latter because a step of zero may spin
-forever. The test sends SIGTERM to that process and expects the handler's
+a runtime step. Coil keeps the latter loop because a step of zero may
+spin forever. Armature compiles its [return expression](#compile-arithmetic-at-the-end-of-a-managed-function)
+when the loop terminates. The test checks the finite result, then sends
+SIGTERM to a spinning process and expects the handler's
 exit code of 7. A third loop calls `wrapping_add`. Coil marks this host
 operation as potentially allocating, so the compiler preserves the loop
 header's GC safepoint even though the iteration count is known.
@@ -430,6 +433,48 @@ Set `ARMATURE_MIXED_COMPILER=target/mixed-build/ci-debug/coil` to test the
 [optimized compiler](mixed-build.md). The [array fixture](../adapters/fixtures/mixed_reads.coil)
 packs eight shuffle indices and checks the first and last out-of-bounds
 access. It also compares overflow before and after a read with stock Coil.
+
+## Compile arithmetic at the end of a managed function
+
+Set `COIL_ARMATURE_TAILS=1` for an experimental Linux package build on
+x86-64 or AArch64. This option works independently of
+`COIL_ARMATURE_LEAVES`. If both are enabled, whole-function selection
+runs first. The log reports each additional block as
+`armature: return tail NAME block N (M bytes)`. Count these separately
+from installed whole functions. Each block adds a private call, so
+measure the cost on your workload before enabling this option routinely.
+
+Coil executes the original function through the last operation that
+requires the host, including loops, allocations, polls, array reads and
+branches. At an eligible return, Armature computes the remaining integer
+or Boolean expression. Coil handles the result, failure and normal
+function exit. No managed reference enters the private function.
+The mixed driver tries runs with at least four nonconstant scalar
+operations and a single result. It skips instrumented code, generators,
+cleanup frames, runtime dependencies and blocks with tail transfers.
+
+Run `scripts/check-mixed-tails.sh` or `scripts/check-mixed-tails.sh --aarch64`
+to compare [a loop and two separate return paths](../adapters/fixtures/mixed_tails.coil)
+with ordinary Coil. The checks include out-of-bounds reads before the
+private call and arithmetic failures inside it.
+
+### Integrate return blocks in a compiler host
+
+1. Call `armature_select::return_tails(&body, min_ops)` on verified MIR.
+   Keep the original function available. For each eligible block the
+   result gives the first instruction index to replace in `start` and
+   the original operand IDs in private parameter order in `inputs`.
+2. Compile the extracted `body` values together with
+   `compile_package_results`. Keep the original block on refusal or
+   insufficient stack budget. The host still owns all entry, loop,
+   release and return checks. Never replace a tail transfer.
+3. At `start`, pass the listed live values with the ordinary scalar
+   private ABI. Replace the remaining instructions with this one call.
+   On success assign the result to the original return operand and execute
+   the original terminator.
+4. The private implementation uses dense value IDs. Match a checked
+   failure against the returned `sites` in that numbering, then use
+   `original[site.index()]` to locate the source operation in the caller.
 
 ## Match an enum through its tag
 

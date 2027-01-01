@@ -5,6 +5,8 @@
 mod cleanup;
 mod continuation;
 mod tag_input;
+mod return_tail;
+pub use return_tail::{return_tails, ReturnTail};
 pub use continuation::{continuation_prefix, package_continuation, projected_prefix, selected_prefix};
 mod leaf_batch;
 mod package_group;

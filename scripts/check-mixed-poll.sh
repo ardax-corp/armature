@@ -6,12 +6,14 @@ work=$(mktemp -d target/mixed-poll.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
 export LD_LIBRARY_PATH="$PWD/target${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export RUST_MIN_STACK=${RUST_MIN_STACK:-8388608}
+export COIL_ARMATURE_TAILS=1
 export COIL_ARMATURE_LEAVES=poll_loop,counted_loop,poll_host
-target/mixed-build/debug/coil package --no-build-cache --fold-calls off --auto-par off \
+"${ARMATURE_MIXED_COMPILER:-target/mixed-build/debug/coil}" package --no-build-cache --fold-calls off --auto-par off \
     --root "${COIL_STDLIB:-../coil-stdlib/src}" adapters/fixtures/mixed_poll.coil \
     -o "$work/package" 2>"$work/log" || { cat "$work/log" >&2; exit 1; }
 cat "$work/log" >&2
 grep -qx 'armature: fallback poll_loop (loop polling)' "$work/log"
+grep -q '^armature: return tail poll_loop block ' "$work/log"
 grep -qx 'armature: fallback poll_host (loop polling)' "$work/log"
 grep -q '^armature: defined counted_loop ' "$work/log"
 if grep -Eq '^armature: defined (poll_loop|poll_host) ' "$work/log"; then exit 1; fi
@@ -23,7 +25,7 @@ import time
 
 binary = sys.argv[1]
 finite = subprocess.check_output([binary], timeout=10)
-if finite != b"12\n-1\n":
+if finite != b"12\n10\n":
     raise SystemExit(f"unexpected loop output {finite!r}")
 
 # Wait for handler installation and the counted result before asking the

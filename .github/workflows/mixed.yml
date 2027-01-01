@@ -8,6 +8,7 @@ on:
       - 'adapters/mixed/**'
       - 'adapters/archive/src/lib.rs'
       - 'adapters/archive/src/tag_input.rs'
+      - 'adapters/archive/src/return_tail.rs'
       - 'adapters/archive/src/typed.rs'
       - 'adapters/archive/src/bridge.rs'
       - 'adapters/archive/src/leaf_batch.rs'
@@ -24,6 +25,7 @@ on:
       - 'adapters/mixed/**'
       - 'adapters/archive/src/lib.rs'
       - 'adapters/archive/src/tag_input.rs'
+      - 'adapters/archive/src/return_tail.rs'
       - 'adapters/archive/src/typed.rs'
       - 'adapters/archive/src/bridge.rs'
       - 'adapters/archive/src/leaf_batch.rs'
@@ -71,6 +73,7 @@ jobs:
           scripts/check-mixed-tags.sh
           scripts/check-mixed-fields.sh
           scripts/check-mixed-reads.sh
+          scripts/check-mixed-tails.sh
           export CC=aarch64-linux-gnu-gcc QEMU_LD_PREFIX=/usr/aarch64-linux-gnu
           scripts/check-mixed.sh --aarch64
           scripts/check-mixed-calls.sh --aarch64
@@ -78,3 +81,4 @@ jobs:
           scripts/check-mixed-tags.sh --aarch64
           scripts/check-mixed-fields.sh --aarch64
           scripts/check-mixed-reads.sh --aarch64
+          scripts/check-mixed-tails.sh --aarch64

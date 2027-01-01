@@ -5,7 +5,7 @@ use armature_select::projected_prefix as prefix;
 // The Coil wrapper checks SP after reserving its frame and outgoing args.
 // Keep at least half the 64 KiB between its stack limit and the guard free.
 // The provider counts transient SP changes and the x86 call return address.
-const PRIVATE_STACK_BUDGET: usize = 32 * 1024;
+pub(super) const PRIVATE_STACK_BUDGET: usize = 32 * 1024;
 
 pub(super) fn prepare(plan: &Plan, bodies: &[NativeBody], entry: &AotEntryPoints, triple: &str) -> HashMap<usize, armature_select::SelectedBody> {
     let mut result = HashMap::default();
@@ -260,7 +260,7 @@ impl Lower<'_> {
         let mut low = self.b.inst_results(call)[0];
         if !sites.is_empty() {
             let reason = self.b.inst_results(call)[1];
-            self.check_status(f, sites, low, reason);
+            self.check_status(f, sites, low, reason, None);
         }
         // A status failure carries a site ID, not a value. Interpret the
         // result bits and load the optional output only on the success edge.
@@ -295,7 +295,10 @@ impl Lower<'_> {
 
     // On error the low word is the failed MIR destination. The high word
     // carries the reason. Only the cold edge needs to resolve the site.
-    fn check_status(&mut self, f: &MirFunc, sites: &[ValueId], dest: cranelift_codegen::ir::Value, reason: cranelift_codegen::ir::Value) {
+    pub(super) fn check_status(&mut self, f: &MirFunc, sites: &[ValueId], dest: cranelift_codegen::ir::Value, reason: cranelift_codegen::ir::Value, original: Option<&[ValueId]>) {
+        // Extracted blocks have dense IDs. Compare against the private
+        // destination but report the source site from the enclosing body.
+        let source = |id: ValueId| original.map_or(id, |ids| ids[id.index()]);
         const _: () = assert!(TRAP_OVERFLOW == 1 && TRAP_DIV_ZERO == 2
             && TRAP_NEGATIVE_EXPONENT == 3 && TRAP_SHIFT == 4);
         let success = self.b.create_block();
@@ -303,11 +306,11 @@ impl Lower<'_> {
         self.b.ins().brif(reason, failure, &[], success, &[]);
         self.b.set_cold_block(failure);
         self.b.switch_to_block(failure);
-        self.at(Some(f.op_loc(sites[0])));
+        self.at(Some(f.op_loc(source(sites[0]))));
         let first = self.site();
         let mut site = self.b.ins().iconst(types::I64, first);
         for &id in &sites[1..] {
-            self.at(Some(f.op_loc(id)));
+            self.at(Some(f.op_loc(source(id))));
             let index = self.site();
             let current = self.b.ins().iconst(types::I64, index);
             let matches = self.b.ins().icmp_imm_u(IntCC::Equal, dest, i64::from(id.0));

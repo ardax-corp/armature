@@ -10,7 +10,9 @@ fn poll_loop(int n, int step) -> int {
     while n > 0 {
         n = n - step;
     }
-    return n;
+    // After the polled loop only the scalar result runs in Armature.
+    let residue = n * step;
+    return ((residue ^ n) + step) * 3 - n;
 }
 
 #[inline(never)]

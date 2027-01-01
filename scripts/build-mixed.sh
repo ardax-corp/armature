@@ -23,7 +23,7 @@ if ! git -C "$work/coil-lang" apply --no-index "$PWD/adapters/mixed/coil.patch";
     exit 1
 fi
 test -f target/libarmature.so || scripts/build-library.sh
-cp adapters/mixed/leaves.rs "$work/coil-lang/coil-native/src/"
+cp adapters/mixed/leaves.rs adapters/mixed/tails.rs "$work/coil-lang/coil-native/src/"
 cp -R adapters/archive/src adapters/archive/examples "$work/adapter/"
 sed 's|path = "coil-lang/|path = "../coil-lang/|g' adapters/archive/Cargo.toml >"$work/adapter/Cargo.toml"
 export LIBRARY_PATH="$PWD/target${LIBRARY_PATH:+:$LIBRARY_PATH}"
