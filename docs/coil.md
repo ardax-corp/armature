@@ -6463,8 +6463,9 @@ hooks, even when your runtime always declines views. For a single
 numeric store, Armature checks every logical range, requests read views
 in store-expression order, then any additional reduction input, and
 requests the writable destination last. The reduction can use a separate
-expression. Across both expressions the loop can read up to two distinct
-pairs of vector and offset. Each vector has its own element type.
+expression. Each expression can read up to two elements, for a total
+of up to four distinct pairs of vector and offset across both expressions.
+Each vector has its own element type.
 The output and accumulator can also differ in type. Repeated reads at
 the same offset share one load. The arithmetic can use different
 constants, different argument values or either order of the inputs.
@@ -6578,11 +6579,56 @@ scripts/run-linux-fixture.sh x86_64 target/check-independent \
 | `kept_bits` | `a[i] - b[i]` | XOR of `b[i]` starting from 7 |
 | `triple_total` | `a[i] - b[i]` | Sum of `b[i] + c[i]` |
 
-The first three functions use the direct loop when views are available.
-The last needs three distinct reads and therefore uses the original
-scalar loop. Multiple store destinations also use the scalar loop.
+All four functions use the direct loop when views are available.
+For `triple_total`, Armature requests read views for `a`, `b` and `c`
+in order, then a write view for `out`. The two uses of `b[i]` share a
+load. If the runtime declines the view for `c`, the loop resumes at
+`from` without requesting a writable view. Loops with multiple store
+destinations still use the scalar loop.
 If the reduction fails after a successful store in source order, the
 scalar retry performs that store once before reporting the failure.
+
+#### Write from one pair and sum another
+
+The [four-input example](../adapters/fixtures/four_inputs.coil) exports
+`four_total(ctx, out, a, b, c, d, start)`. Pass handles for integer
+vectors `a` and `d` and floating-point vectors `out`, `b` and `c`.
+For each index from `start` up to but excluding `a.len()`, it writes
+`(a[i] as float) - b[i]` to `out[i]` and adds `(c[i] as int) + d[i]`
+to a checked integer sum starting at 7.
+
+The runtime can choose packed or word storage separately for all five
+views. Keep all five valid through the loop, even when `out` aliases
+`b` or `c`. Armature reserves 16 bytes of descriptor storage per view
+on the stack. All layouts with at least one packed vector share a single
+loop body.
+
+```bash
+coil compile --root ../coil-stdlib/src --auto-par off --fold-calls off \
+    adapters/fixtures/four_inputs.coil -o target/four_inputs.ccoil
+scripts/archive-object.sh target/four_inputs.ccoil four_total \
+    x86_64 target/four_inputs.o --coil-unwind report_panic --optimize --unwind-tables
+scripts/run-linux-fixture.sh x86_64 target/check-four-inputs tests/four_inputs.c target/four_inputs.o
+```
+
+To measure the cost of requesting five views, link the same object
+with the [benchmark](../benchmarks/four_inputs.c) on a matching Linux host.
+
+```bash
+cc -std=c11 -O2 benchmarks/four_inputs.c target/four_inputs.o -o target/bench-four-inputs
+target/bench-four-inputs
+```
+
+The benchmark alternates between declining views, granting five word
+views and granting five packed views. It reports median CPU time per
+call over seven samples, checking the sum and each stored element.
+Small inputs expose the setup cost. The scalar callbacks access plain
+arrays, so use the results to compare these paths on your machine.
+
+The direct loops add code alongside the scalar continuation. For this
+example, the x86-64 object built with the flags above grew from 2,224
+bytes of `.text` on `fb314be` to 7,970 bytes with the two direct loops.
+Use `size -A target/four_inputs.o` to check the cost on your build.
 
 #### Count matches and combine masks
 

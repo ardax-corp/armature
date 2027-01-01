@@ -8,9 +8,9 @@ use coil::mir::{Source, position};
 
 class LaneTerm {
     pub entry: Source,
-    pub element: int,
-    // Only a differently typed second input needs an override.
-    pub other: Option<Width>,
+    // Bit i is set for a floating load. Each expression has at most
+    // two loads and a joined store can have four distinct sources.
+    pub float_mask: int,
     pub load: Vec<int>,
     pub values: Vec<int>,
     pub widths: Vec<Width>,
@@ -22,7 +22,6 @@ class LaneStore {
     pub output: int,
     pub offset: int,
     pub plan: LaneTerm,
-    pub paired: bool,
     pub results: (int, int),
     pub destination: Width,
 }
@@ -40,37 +39,41 @@ fn resolve_term(LaneTerm plan, int inputs) {
 }
 
 fn lane_plan(Source entry) -> LaneTerm {
-    return new LaneTerm(entry, 0, None, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
+    return new LaneTerm(entry, 0, Vec::new(), Vec::new(), Vec::new(), Vec::new(), [-1, 1, 1]);
 }
 
-// A resolved term uses index 0, first load 1, then its invariants,
-// optional distinct second load, and finally the expression nodes.
-fn paired(LaneTerm plan) -> bool {
-    return plan.load.len() == 4 && (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
-}
-
-// Slot numbers follow load order, independently of the order of node
-// evaluation or the destination and accumulator types.
-fn source_width(LaneTerm plan, int slot) -> Width {
-    if slot == 1 {
-        if let Some(width) = plan.other {
-            return width;
-        }
+// Duplicate loads in a parsed expression share one slot. A joined
+// plan already has a unique entry for each (handle, offset) pair.
+fn source_count(LaneTerm plan) -> int {
+    if plan.load.len() == 4 && plan.load[0] == plan.load[2] && plan.load[1] == plan.load[3] {
+        return 1;
     }
-    return if plan.element == 1 {
-        Width::I64
-    } else {
+    return plan.load.len() / 2;
+}
+
+fn source_width(LaneTerm plan, int slot) -> Width {
+    return if (plan.float_mask & (1 << slot)) != 0 {
         Width::F64
+    } else {
+        Width::I64
     };
+}
+
+fn add_source(LaneTerm plan, int array, int offset, Width width) {
+    if width == Width::F64 {
+        plan.float_mask = plan.float_mask | (1 << (plan.load.len() / 2));
+    }
+    plan.load.push(array);
+    plan.load.push(offset);
 }
 
 fn source_widths(LaneTerm plan) -> Vec<Width> {
-    let first = source_width(plan, 0);
-    return if paired(plan) {
-        [first, source_width(plan, 1)]
-    } else {
-        [first]
-    };
+    let count = source_count(plan);
+    let widths: Vec<Width> = Vec::with_capacity(count);
+    for i in 0..count {
+        widths.push(source_width(plan, i));
+    }
+    return widths;
 }
 
 fn compatible_destination(LaneTerm plan, int output, Width destination) -> bool {
@@ -86,12 +89,7 @@ fn last_value(LaneTerm plan) -> int {
     if plan.nodes.len() == 0 {
         return 1;
     }
-    let last = 1 + plan.values.len() + plan.nodes.len();
-    return if paired(plan) {
-        last + 1
-    } else {
-        last
-    };
+    return source_count(plan) + plan.values.len() + plan.nodes.len();
 }
 
 fn input_slot(Vec<int> loads, int array, int offset) -> int {
@@ -108,7 +106,7 @@ fn input_id(LaneTerm joint, LaneTerm source, int index) -> int {
     return if slot == 0 {
         1
     } else {
-        2 + joint.values.len()
+        1 + joint.values.len() + slot
     };
 }
 
@@ -122,13 +120,10 @@ fn append_term(LaneTerm joint, LaneTerm source) -> int {
     for value in source.values {
         ids.push(2 + position(joint.values, value));
     }
-    if paired(source) {
-        ids.push(input_id(joint, source, 2));
+    for i in 1..source_count(source) {
+        ids.push(input_id(joint, source, i * 2));
     }
-    let base = 2 + joint.values.len();
-    if paired(joint) {
-        base += 1;
-    }
+    let base = 1 + joint.values.len() + source_count(joint);
     for node in source.nodes {
         ids.push(base + joint.nodes.len());
         joint.nodes.push(remap_node(node, ids));
@@ -165,21 +160,12 @@ fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
         return Some(store);
     }
     let joint = lane_plan(saved.entry);
-    joint.element = saved.element;
     for term in [saved, reduction] {
         for i in 0..(term.load.len() / 2) {
             let array = term.load[2 * i];
             let offset = term.load[2 * i + 1];
             if input_slot(joint.load, array, offset) < 0 {
-                if joint.load.len() == 4 {
-                    return None;
-                }
-                let width = source_width(term, i);
-                if width != source_width(joint, 0) {
-                    joint.other = Some(width);
-                }
-                joint.load.push(array);
-                joint.load.push(offset);
+                add_source(joint, array, offset, source_width(term, i));
             }
         }
         for i in 0..term.values.len() {
@@ -195,13 +181,6 @@ fn combine_store(LaneStore store, LaneTerm reduction) -> Option<LaneStore> {
     let stored = append_term(joint, saved);
     let reduced = append_term(joint, reduction);
     return Some(
-        new LaneStore(
-            store.output,
-            store.offset,
-            joint,
-            paired(joint),
-            (stored, reduced),
-            store.destination,
-        ),
+        new LaneStore(store.output, store.offset, joint, (stored, reduced), store.destination),
     );
 }

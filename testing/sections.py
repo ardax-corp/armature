@@ -2174,7 +2174,7 @@ def check_mapped_fixture(fixture, expected):
             undefined = subprocess.check_output(["nm", "-u", obj])
             assert b"!mapped" not in undefined
             assert b"coil_native_view" in undefined
-            if fixture in ("store_loops", "store_ranges", "mixed_stores"):
+            if fixture in ("store_loops", "store_ranges", "mixed_stores", "four_inputs"):
                 assert b"coil_native_store_index" in undefined
 
     return header, bodies, options
@@ -2192,6 +2192,9 @@ def mapped_reductions():
         b"i += 1", b"a[i]", b"b[i]", b"out[i] = x - y", b"i += 1",
         b"a[i]", b"b[i]", b"out[i] = x - y", b"x - y", b"i += 1",
         b"a[i]", b"b[i]", b"c[i]", b"out[i] = x - y", b"x - y", b"y + z", b"total += y + z", b"i += 1"])
+    check_mapped_fixture("four_inputs", [
+        b"a[i]", b"b[i]", b"c[i]", b"d[i]", b"out[i] = (x as float) - y",
+        b"(z as int) + w", b"total += (z as int) + w", b"i += 1"])
     header, bodies, options = check_mapped_fixture("mixed_stores", [
         b"a[i]", b"b[i]", b"out[i] = item", b"i += 1",
         b"a[i]", b"b[i]", b"out[i] = item", b"a[i] + (b[i] as int)", b"total += item", b"i += 1",

@@ -140,3 +140,29 @@ test("mixed stores fold the opposite input type in either source order") {
         check_views(g, [left, right, w])?;
     }
 }
+
+test("four inputs share arithmetic across the 31 packed layouts") {
+    let w = Width::I64;
+    let f = Width::F64;
+    // IDs 2 and 3 are invariant arguments, 4 through 6 are the other reads.
+    let term: Vec<Node> = [
+        Node::Convert(Conversion::ToF64(Extension::Signed), 1),
+        Node::Float(FloatOp::Sub, 7, 4),
+        Node::Float(FloatOp::Mul, 8, 2),
+        Node::Convert(Conversion::SaturateI64(Extension::Signed), 5),
+        Node::Apply(Binary::Add, 10, 6),
+        Node::Apply(Binary::Xor, 11, 3),
+    ];
+    let g = typed_store_map("test", f, [f, w], term, [w, f, f, w], w, 0, (9, 12));
+    check_views(g, [w, f, f, w, f])?;
+    let products = 0;
+    for block in g.blocks {
+        for node in block.nodes {
+            if let Node::Float(FloatOp::Mul, _, _) = node {
+                products += 1;
+            }
+        }
+    }
+    // Exactly one all-word path and one variable-stride path.
+    assert!(products == 2);
+}

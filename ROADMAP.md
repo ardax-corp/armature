@@ -298,6 +298,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [Mixed numeric stores](docs/coil.md#write-mixed-numeric-results)
    allow the output and running sum to use different types and retry
    the first uncommitted iteration when packed storage loses precision.
+   [Independent store and reduction expressions](docs/coil.md#write-from-one-pair-and-sum-another)
+   share repeated loads and support up to four distinct reads per iteration.
    [Minimum and maximum reductions](docs/coil.md#choose-a-minimum-or-maximum)
    preserve comparison order, signed-zero ties and unordered inputs.
    Ordered folds read directly from validated word

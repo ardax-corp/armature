@@ -37,6 +37,9 @@ use coil::mapped::mapped;
 use coil::mapped::mapped_pair;
 use coil::mapped::typed_store_map;
 use coil::store_terms::source_widths;
+use coil::store_terms::source_width;
+use coil::store_terms::source_count;
+use coil::store_terms::add_source;
 use coil::store_terms::compatible_destination;
 use coil::reduction::ROUND_ACC;
 use coil::reduction::ROUND_INPUT;
@@ -2948,16 +2951,10 @@ impl Reader {
             // A conversion can give the two loads different types. The
             // same source cannot change type, even at a different offset.
             let array = self.word()?;
-            if plan.element == 0 {
-                plan.element = lane;
-            } else if plan.element != lane {
-                if array == plan.load[0] {
-                    raise "conflicting MIR reduction element types";
-                }
-                plan.other = Some(width);
+            if plan.load.len() > 0 && array == plan.load[0] && source_width(plan, 0) != width {
+                raise "conflicting MIR reduction element types";
             }
-            plan.load.push(array);
-            plan.load.push(self.value(Width::I64)?);
+            add_source(plan, array, self.value(Width::I64)?, width);
             self.expect(lane)?;
             return Ok(plan.load.len() / 2);
         } else if tag == 3 {
@@ -3095,8 +3092,7 @@ impl Reader {
                 raise "conflicting MIR store element types";
             }
             if count == 1 && plan.load.len() > 0 {
-                let paired = plan.load.len() == 4 &&
-                             (plan.load[2] != plan.load[0] || plan.load[3] != plan.load[1]);
+                let paired = source_count(plan) == 2;
                 let inputs = 2 + plan.values.len();
                 if paired {
                     plan.ids[2] = inputs;
@@ -3110,9 +3106,7 @@ impl Reader {
                 if fixed + plan.values.len() <= MAX_ARGUMENTS {
                     resolve_term(plan, inputs);
                     let result = last_value(plan);
-                    direct = Some(
-                        new LaneStore(dst, offset, plan, paired, (result, result), destination),
-                    );
+                    direct = Some(new LaneStore(dst, offset, plan, (result, result), destination));
                 }
             }
         }
@@ -3150,25 +3144,12 @@ impl Reader {
                     store.results,
                 ),
             );
-        let bytes = if store.paired {
-            48
-        } else {
-            32
-        };
-        let slot = self.temporary(block, Node::StackSlot(bytes));
-        let args: Vec<int> = [
-            start,
-            limit,
-            init,
-            slot,
-            store.output,
-            store.offset,
-            plan.load[0],
-            plan.load[1],
-        ];
-        if store.paired {
-            args.push(plan.load[2]);
-            args.push(plan.load[3]);
+        // One two-word descriptor per read view and one for the output.
+        let count = source_count(plan);
+        let slot = self.temporary(block, Node::StackSlot(16 * (count + 1)));
+        let args: Vec<int> = [start, limit, init, slot, store.output, store.offset];
+        for i in 0..(count * 2) {
+            args.push(plan.load[i]);
         }
         for value in plan.values {
             args.push(value);
@@ -3284,7 +3265,7 @@ impl Reader {
             offset = plan.load[1];
             // Reuse a repeated read of the same handle at the same offset.
             // Local ID 2 already names the first element in this case.
-            paired = plan.load.len() == 4 && (plan.load[2] != array || plan.load[3] != offset);
+            paired = source_count(plan) == 2;
             // Keep the term's invariant IDs independent of load order.
             // A second element follows all invariants, before term nodes.
             let inputs = 2 + plan.values.len();
@@ -3354,7 +3335,7 @@ impl Reader {
             if let Some(output) = self.read_stores(entry, stores, uses_index, indexed == 1)? {
                 // Format 35 evaluates all reads before the store. A
                 // distinct reduction term can reuse either input, or
-                // contribute another input within the two-view budget.
+                // contribute another input from a different vector or offset.
                 let supported = if floating {
                     operation <= 1 || operation == 5 || operation == 6 || pending.is_some()
                 } else {
@@ -3365,8 +3346,7 @@ impl Reader {
                         plan
                     } else {
                         let plain = lane_plan(entry);
-                        plain.element = lane;
-                        plain.load = [array, offset];
+                        add_source(plain, array, offset, acc);
                         if simple {
                             plain.nodes.push(Node::Convert(Conversion::Demote, 1));
                             plain.nodes.push(Node::Convert(Conversion::Promote, 2));
@@ -3413,13 +3393,9 @@ impl Reader {
             raise "invalid MIR reduction inputs";
         }
         if let Some(plan) = pending {
-            let element = if plan.element == 1 {
-                Width::I64
-            } else {
-                Width::F64
-            };
+            let element = source_width(plan, 0);
             if paired {
-                let other = plan.other.unwrap_or(element);
+                let other = source_width(plan, 1);
                 expansions
                     .push(
                         mapped_pair(

@@ -1,5 +1,5 @@
 // The store expression defines the first two view slots. A reduction
-// may consume the second slot alone or use the slots in reverse order.
+// may consume the second slot alone or reverse them or add another.
 extern long biased_total(long, long, long, long, long, long, long);
 extern double reverse_delta(long, long, long, long, long);
 extern long kept_bits(long, long, long, long, long);
@@ -7,6 +7,8 @@ extern long triple_total(long, long, long, long, long, long);
 
 enum { count = 11, start = 2 };
 static long data[4][count], expected[count], context, inputs, dest;
+static unsigned char bytes[4][count];
+static long packed, decline;
 static long views, reads, writes, first, retains, retained, panics, site;
 #define CTX ((long)&context)
 #define OUT ((long)data[dest])
@@ -20,12 +22,14 @@ long coil_native_len(long handle) {
 }
 
 long coil_native_view(long handle, long store, long *out) {
-    if (inputs != 2 || views > 2 || store != (views == 2) ||
-        handle != (store ? OUT : views ? B : A)) __builtin_trap();
-    ++views;
-    out[0] = handle;
+    if (!out || views > inputs || store != (views == inputs)) __builtin_trap();
+    long row = store ? dest : views + 1;
+    if (handle != (long)data[row]) __builtin_trap();
+    if (views++ == decline) return 0;
+    long narrow = packed & (1L << row);
+    out[0] = narrow ? (long)bytes[row] : handle;
     out[1] = count;
-    return 1;
+    return narrow ? -2 : 1;
 }
 
 long coil_native_index(long ctx, long handle, long i) {
@@ -60,6 +64,8 @@ static void reset(long out, long sources) {
     dest = out;
     inputs = sources;
     first = start;
+    packed = 0;
+    decline = -1;
     reads = writes = views = panics = retains = 0;
     for (long i = 0; i < count; ++i) {
         data[0][i] = -99;
@@ -72,10 +78,10 @@ static void reset(long out, long sources) {
 
 static int complete(long got, long total, long scalar, long integer) {
     if (got != total || retains != integer || (integer && retained != total) ||
-        panics || views != (scalar ? 0 : 3) || writes != (scalar ? count - start : 0) ||
+        panics || views != (scalar ? decline + 1 : inputs + 1) || writes != (scalar ? count - start : 0) ||
         reads != inputs * writes) return 0;
     for (long i = 0; i < count; ++i)
-        if (data[dest][i] != expected[i]) return 0;
+        if ((packed & (1L << dest) ? bytes[dest][i] : data[dest][i]) != expected[i]) return 0;
     return 1;
 }
 
@@ -125,13 +131,32 @@ int main(void) {
     for (long i = 0; i < count; ++i)
         if (data[dest][i] != expected[i]) return 5;
 
-    // A third distinct source needs the original scalar continuation.
-    reset(3, 3);
-    long total = 0;
-    for (long i = start; i < count; ++i) {
-        expected[i] = data[1][i] - data[2][i];
-        total += data[2][i] + data[3][i];
+    // The third source doubles as the destination. Exercise independent
+    // input strides and a refusal just before the write view is requested.
+    for (int mode = 0; mode < 3; ++mode) {
+        reset(3, 3);
+        if (mode == 1) packed = (1L << 1) | (1L << 3);
+        if (mode == 2) decline = 2;
+        long total = 0;
+        for (long i = 0; i < count; ++i) {
+            bytes[1][i] = data[1][i] = 120 + i;
+            bytes[3][i] = data[3][i] = 3 * i;
+            expected[i] = i < start ? data[3][i] : data[1][i] - data[2][i];
+            if (i >= start) total += data[2][i] + data[3][i];
+        }
+        if (!complete(triple_total(CTX, OUT, A, B, C, start), total, mode == 2, 1))
+            return 6 + mode;
     }
-    if (!complete(triple_total(CTX, OUT, A, B, C, start), total, 1, 1)) return 6;
+
+    // The scalar retry must see the old c[i] before storing x - y and
+    // reporting overflow in y + z. Later elements must remain untouched.
+    reset(3, 3);
+    first = start + 3;
+    data[3][first] = 0x7fffffffffffffffL;
+    for (long i = start; i <= first; ++i) expected[i] = data[1][i] - data[2][i];
+    if (triple_total(CTX, OUT, A, B, C, start) || views != 4 || reads != 3 ||
+        writes != 1 || panics != 1 || site != 39 || retains) return 9;
+    for (long i = 0; i < count; ++i)
+        if (data[dest][i] != expected[i]) return 10;
     return 0;
 }

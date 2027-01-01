@@ -555,9 +555,9 @@ fn store_map(
     return typed_store_map(handler, element, splats, term, sources, acc, fold, results);
 }
 
-// Sources list one or two read views in operand order. Term IDs name
-// the index, the first load, all invariants, then the optional second
-// load. The stored value and accumulator can have independent types.
+// Sources list the distinct read views in operand order. Term IDs name
+// the index, the first load, all invariants, then the remaining
+// loads. The stored value and accumulator can have independent types.
 fn typed_store_map(
     string handler,
     Width element,

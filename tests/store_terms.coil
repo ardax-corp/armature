@@ -1,11 +1,11 @@
-use armature::ir::{Binary, Conversion, Extension, FloatOp, Node, Width};
+use armature::ir::{MAX_ARGUMENTS, Binary, Conversion, Extension, FloatOp, Node, Width};
 use coil::mir::Source;
 use coil::store_terms::LaneStore;
 use coil::store_terms::LaneTerm;
 use coil::store_terms::combine_store;
 use coil::store_terms::compatible_destination;
 use coil::store_terms::last_value;
-use coil::store_terms::paired;
+use coil::store_terms::source_count;
 use coil::store_terms::source_widths;
 use tests::assert;
 
@@ -14,12 +14,12 @@ fn term(Vec<int> loads, Vec<int> values, Vec<Node> nodes) -> LaneTerm {
     for _ in values {
         widths.push(Width::I64);
     }
-    return new LaneTerm(Source::new(0), 1, None, loads, values, widths, nodes, []);
+    return new LaneTerm(Source::new(0), 0, loads, values, widths, nodes, []);
 }
 
 fn output(LaneTerm t) -> LaneStore {
     let last = last_value(t);
-    return new LaneStore(90, 91, t, paired(t), (last, last), Width::I64);
+    return new LaneStore(90, 91, t, (last, last), Width::I64);
 }
 
 test("joining terms remaps shifted inputs, splats, index and prior nodes") {
@@ -50,13 +50,16 @@ test("joining terms remaps shifted inputs, splats, index and prior nodes") {
     assert!(joined.plan.nodes == expected);
     assert!(joined.results == (6, 10));
     assert!(joined.plan.values.len() == 2 && joined.plan.values[1] == 21);
-    assert!(joined.plan.load == saved.load && joined.paired);
+    assert!(joined.plan.load == saved.load && source_count(joined.plan) == 2);
     let bare = combine_store(output(saved), term([11, 1], [], []))
         .unwrap_or(output(term([1, 0], [], [])));
     assert!(bare.results == (5, 3));
     let same = combine_store(output(saved), saved).unwrap_or(output(term([1, 0], [], [])));
     assert!(same.plan.nodes == saved.nodes && same.results == (5, 5));
-    assert!(combine_store(output(saved), term([11, 2], [], [])).is_none());
+    let third = combine_store(output(saved), term([11, 2], [], [])).unwrap_or(output(saved));
+    let loads: Vec<int> = [11, 0, 11, 1, 11, 2];
+    assert!(third.plan.load == loads);
+    assert!(third.results == (6, 4));
 }
 
 test("a repeated read leaves room for a second source within the argument limit") {
@@ -68,7 +71,7 @@ test("a repeated read leaves room for a second source within the argument limit"
     let store = output(term(loads, splats, [Node::Apply(Binary::Add, 1, 1)]));
     let second = term([5, 0], [50], [Node::Apply(Binary::Mul, 1, 2)]);
     let joined = combine_store(store, second).unwrap_or(output(term([1, 0], [], [])));
-    assert!(joined.paired && joined.plan.load.len() == 4);
+    assert!(source_count(joined.plan) == 2 && joined.plan.load.len() == 4);
     assert!(joined.results == (249, 250));
     let extra = term([5, 0], [400], [Node::Apply(Binary::Mul, 1, 2)]);
     assert!(combine_store(store, extra).is_none());
@@ -79,7 +82,7 @@ test("a repeated read leaves room for a second source within the argument limit"
 test("a shared second descriptor must have the same type in both terms") {
     let plain = term([1, 0, 2, 0], [], []);
     let mixed = term([1, 0, 2, 0], [], []);
-    mixed.other = Some(Width::F64);
+    mixed.float_mask = 2;
     assert!(combine_store(output(plain), mixed).is_none());
     assert!(combine_store(output(mixed), plain).is_none());
 }
@@ -91,12 +94,11 @@ test("joining reversed mixed reads preserves input widths and remaps both terms"
         [9],
         [Node::Convert(convert, 1), Node::Float(FloatOp::Mul, 4, 3)],
     );
-    saved.other = Some(Width::F64);
+    saved.float_mask = 2;
     let store = output(saved);
     store.destination = Width::F64;
     let fold = term([2, 3, 1, 0], [], [Node::Convert(convert, 2), Node::Float(FloatOp::Add, 1, 3)]);
-    fold.element = 3;
-    fold.other = Some(Width::I64);
+    fold.float_mask = 1;
     let joined = combine_store(store, fold).unwrap_or(store);
     assert!(joined.results == (5, 7) && joined.destination == Width::F64);
     let widths: Vec<Width> = [Width::I64, Width::F64];
@@ -104,26 +106,106 @@ test("joining reversed mixed reads preserves input widths and remaps both terms"
     assert!(joined.plan.nodes[2] == Node::Convert(convert, 1));
     assert!(joined.plan.nodes[3] == Node::Float(FloatOp::Add, 3, 6));
     let simple = term([2, 3], [], []);
-    simple.element = 3;
+    simple.float_mask = 1;
     let bare = combine_store(store, simple).unwrap_or(store);
     assert!(bare.results == (5, 3) && bare.plan.nodes == saved.nodes);
-    assert!(combine_store(store, term([3, 0], [], [])).is_none());
+    let third = combine_store(store, term([3, 0], [], [])).unwrap_or(store);
+    let expanded: Vec<Width> = [Width::I64, Width::F64, Width::I64];
+    assert!(source_widths(third.plan) == expanded);
+    assert!(third.results == (6, 4));
 }
 
 test("independent fold with a different input type preserves a repeated first load") {
     let saved = term([5, 0, 5, 0], [], [Node::Float(FloatOp::Add, 1, 1)]);
-    saved.element = 3;
+    saved.float_mask = 3;
     let store = output(saved);
     store.destination = Width::F64;
     let fold = term([6, 0], [], []);
     let joined = combine_store(store, fold).unwrap_or(store);
     let widths: Vec<Width> = [Width::F64, Width::I64];
     assert!(source_widths(joined.plan) == widths);
-    assert!(joined.results == (3, 2) && joined.paired);
+    assert!(joined.results == (3, 2) && source_count(joined.plan) == 2);
     let loads: Vec<int> = [5, 0, 6, 0];
     assert!(joined.plan.load == loads);
     assert!(combine_store(store, term([5, 1], [], [])).is_none());
     assert!(combine_store(store, term([90, 0], [], [])).is_none());
     assert!(!compatible_destination(fold, 6, Width::F64));
     assert!(compatible_destination(fold, 6, Width::I64));
+}
+
+test("a third source can precede a shared load in the reduction") {
+    let saved = term([1, 0, 2, 0], [], [Node::Apply(Binary::Sub, 1, 2)]);
+    let fold = term([3, 0, 2, 0], [], [Node::Apply(Binary::Sub, 1, 2)]);
+    let joined = combine_store(output(saved), fold).unwrap_or(output(saved));
+    let loads: Vec<int> = [1, 0, 2, 0, 3, 0];
+    assert!(joined.plan.load == loads);
+    assert!(joined.results == (4, 5));
+    assert!(joined.plan.nodes[1] == Node::Apply(Binary::Sub, 3, 2));
+}
+
+test("four distinct mixed reads keep their types across reordered splats") {
+    let convert = Conversion::ToF64(Extension::Signed);
+    let saved = term(
+        [1, 0, 2, 0],
+        [7],
+        [Node::Apply(Binary::Add, 1, 2), Node::Convert(convert, 4), Node::Float(FloatOp::Mul, 5, 3)],
+    );
+    saved.float_mask = 2;
+    let store = output(saved);
+    store.destination = Width::F64;
+    let fold = term(
+        [3, 0, 4, 0],
+        [8, 7],
+        [
+            Node::Apply(Binary::Sub, 4, 2),
+            Node::Apply(Binary::Add, 5, 3),
+            Node::Convert(convert, 6),
+            Node::Float(FloatOp::Mul, 1, 7),
+        ],
+    );
+    fold.float_mask = 1;
+    let joined = combine_store(store, fold).unwrap_or(store);
+    let widths: Vec<Width> = [Width::I64, Width::F64, Width::F64, Width::I64];
+    let loads: Vec<int> = [1, 0, 2, 0, 3, 0, 4, 0];
+    let values: Vec<int> = [7, 8];
+    let expected: Vec<Node> = [
+        Node::Apply(Binary::Add, 1, 2),
+        Node::Convert(convert, 7),
+        Node::Float(FloatOp::Mul, 8, 4),
+        Node::Apply(Binary::Sub, 6, 3),
+        Node::Apply(Binary::Add, 10, 2),
+        Node::Convert(convert, 11),
+        Node::Float(FloatOp::Mul, 5, 12),
+    ];
+    assert!(joined.plan.load == loads && source_widths(joined.plan) == widths);
+    assert!(joined.plan.values == values && joined.plan.nodes == expected);
+    assert!(joined.results == (9, 13));
+}
+
+test("four read descriptors leave only the remaining argument slots for splats") {
+    // Six fixed arguments include the destination pair. Each read adds two.
+    let count = MAX_ARGUMENTS - 6 - 4 * 2;
+    let splats: Vec<int> = Vec::new();
+    for i in 0..count {
+        splats.push(50 + i);
+    }
+    let saved = term([1, 0, 2, 0], splats, [Node::Apply(Binary::Add, 1, count + 2)]);
+    let store = output(saved);
+    let fold = term(
+        [3, 0, 4, 0],
+        [50],
+        [
+            Node::Apply(Binary::Add, 1, 2),
+            Node::Convert(Conversion::ToF64(Extension::Signed), 4),
+            Node::Float(FloatOp::Mul, 5, 3),
+        ],
+    );
+    fold.float_mask = 2;
+    let joined = combine_store(store, fold).unwrap_or(store);
+    let widths: Vec<Width> = [Width::I64, Width::I64, Width::I64, Width::F64];
+    assert!(source_widths(joined.plan) == widths);
+    assert!(joined.results == (count + 5, count + 8));
+    assert!(joined.plan.nodes[3] == Node::Float(FloatOp::Mul, count + 7, count + 4));
+    fold.values[0] = 50 + count;
+    assert!(combine_store(store, fold).is_none());
 }

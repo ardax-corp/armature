@@ -1,0 +1,32 @@
+use io::sync::println;
+
+#[inline(never)]
+fn four_total(
+    Vec<float> out,
+    Vec<int> a,
+    Vec<float> b,
+    Vec<float> c,
+    Vec<int> d,
+    int start,
+) -> int {
+    let total = 7;
+    let i = start;
+    while i < a.len() {
+        let x = a[i];
+        let y = b[i];
+        let z = c[i];
+        let w = d[i];
+        out[i] = (x as float) - y;
+        total += (z as int) + w;
+        i += 1;
+    }
+    return total;
+}
+
+fn main() {
+    let a: Vec<int> = [1, 2, 3, 4];
+    let b: Vec<float> = [1.0, 2.5, 3.5, 4.0];
+    let c: Vec<float> = [1.0, 2.5, 3.5, 5.0];
+    let d: Vec<int> = [2, 3, 5, 7];
+    println(four_total(b, a, b, c, d, 1).show())?;
+}

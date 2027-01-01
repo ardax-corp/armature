@@ -2,12 +2,13 @@
 # Compare against the objects and trap handler produced by check-adapter.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+source scripts/section-fixtures.sh
 export PATH="$PWD/.tools:$PATH"
 stdlib=${COIL_STDLIB:-../coil-stdlib/src}
 mkdir -p target
 coil package --release --fold-calls off --allow-read --root src --root adapters --root "$stdlib" \
     adapters/native.coil -o target/test-section
-for fixture in integer floating boolean select recursion group pairs numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products construct forward child lanes text_rows elements reduce extrema mapped dot mixed_dot mixed_stores rounded counts masks lane_ops store_loops store_ranges; do
+for fixture in integer floating boolean select recursion group pairs numeric clock_calls callbacks choices captures two_captures iteration carried factory retained samples temporary small writes nested products construct forward child lanes text_rows elements reduce extrema "${mapped_fixtures[@]}"; do
     coil compile --auto-par off --fold-calls off --root "$stdlib" \
         "adapters/fixtures/$fixture.coil" -o "target/$fixture.ccoil"
 done
@@ -43,7 +44,7 @@ for engine in native wasm; do
         adapters/fixtures/retained.coil >> "target/group-$engine.txt"
 done
 host=$(uname -m)
-for mode in niche niche-opt forward forward-opt tag_fields tag_fields-opt child child-opt owned_child owned_child-opt owned_forward owned_forward-opt mapped mapped-opt dot dot-opt mixed_dot mixed_dot-opt mixed_stores mixed_stores-opt rounded rounded-opt counts counts-opt masks masks-opt lane_ops lane_ops-opt store_loops store_loops-opt store_ranges store_ranges-opt; do
+for mode in "${section_modes[@]}"; do
     cc -std=c11 -O2 -Wall -Wextra -Werror "tests/${mode%-opt}.c" "target/$host-$mode.o" -o "target/check-$mode"
     "target/check-$mode"
     if [[ $mode == store_ranges* ]]; then
