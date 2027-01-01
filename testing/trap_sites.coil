@@ -1,0 +1,139 @@
+// Emit functions that report a failure's reason and site before they trap.
+use armature::builtins::linux_elf;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::elf::Module;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Every failing branch of a function shares this block.
+fn report() -> Block {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let _ = b.push(Node::Direct("observe", [0, 1], w));
+    b.exit = Exit::Trap(0, 1);
+    return b;
+}
+
+// Branch to the report block when failed is set, otherwise to next.
+fn guard(Block b, int failed, int reason, int site, int fail, Edge next) {
+    let w = Width::I64;
+    let why = b.push(Node::Const(w, reason));
+    let origin = b.push(Node::Const(w, site));
+    b.exit = Exit::Branch(failed, new Edge(fail, [why, origin]), next);
+}
+
+fn sum() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let (value, failed) = checked_arithmetic(entry, w, Extension::Signed, Arithmetic::Add, 0, 1);
+    guard(entry, failed, 1, 0, 2, new Edge(1, [value]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, done, report()], w);
+}
+
+fn divide() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let empty = entry.push(Node::Apply(Binary::Eq, 1, zero));
+    guard(entry, empty, 2, 1, 3, new Edge(1, [0, 1]));
+    let ratio = Block::new([w, w]);
+    // Only the lowest value divided by -1 overflows.
+    let one = ratio.push(Node::Const(w, 1));
+    let shift = ratio.push(Node::Const(w, 63));
+    let low = ratio.push(Node::Apply(Binary::Shl, one, shift));
+    let minus = ratio.push(Node::Const(w, -1));
+    let x = ratio.push(Node::Apply(Binary::Xor, 0, low));
+    let y = ratio.push(Node::Apply(Binary::Xor, 1, minus));
+    let both = ratio.push(Node::Apply(Binary::Or, x, y));
+    let none = ratio.push(Node::Const(w, 0));
+    let failed = ratio.push(Node::Apply(Binary::Eq, both, none));
+    guard(ratio, failed, 1, 1, 3, new Edge(2, [0, 1]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::DivS, 0, 1)));
+    return new Graph([entry, ratio, done, report()], w);
+}
+
+// Multiply by three and add n, n times.
+fn series() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, zero]));
+    let head = Block::new([w, w, w]);
+    let more = head.push(Node::Apply(Binary::LtS, 2, 1));
+    head.exit = Exit::Branch(more, new Edge(2, [0, 1, 2]), new Edge(4, [0]));
+    let scale = Block::new([w, w, w]);
+    let three = scale.push(Node::Const(w, 3));
+    let (value, failed) = checked_arithmetic(
+        scale,
+        w,
+        Extension::Signed,
+        Arithmetic::Mul,
+        0,
+        three,
+    );
+    guard(scale, failed, 1, 3, 5, new Edge(3, [value, 1, 2]));
+    let add = Block::new([w, w, w]);
+    let (next, over) = checked_arithmetic(add, w, Extension::Signed, Arithmetic::Add, 0, 1);
+    let one = add.push(Node::Const(w, 1));
+    let index = add.push(Node::Apply(Binary::Add, 2, one));
+    guard(add, over, 1, 5, 5, new Edge(1, [next, 1, index]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, head, scale, add, done, report()], w);
+}
+
+fn left_shift() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let limit = entry.push(Node::Const(w, 64));
+    let failed = entry.push(Node::Apply(Binary::LeU, limit, 1));
+    guard(entry, failed, 4, 6, 2, new Edge(1, [0, 1]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Apply(Binary::Shl, 0, 1)));
+    return new Graph([entry, done, report()], w);
+}
+
+fn emit(Module m) -> Result<Vec<byte>, Error> {
+    let _ = m.graph("sum", sum())?;
+    let _ = m.graph("divide", divide())?;
+    let _ = m.graph("series", series())?;
+    let _ = m.graph("left_shift", left_shift())?;
+    return Ok(m.finish());
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected x86_64, aarch64 or riscv64";
+    }
+    let module = match Module::with_target(linux_elf(argv[1])?) {
+        Ok(module) => module,
+        Err(_) => {
+            raise "invalid target";
+        },
+    };
+    match emit(module) {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "write failed";
+            }
+        },
+        Err(_) => {
+            raise "code generation failed";
+        },
+    }
+}

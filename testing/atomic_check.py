@@ -2,9 +2,9 @@
 from pathlib import Path
 import struct
 import subprocess
+import sys
 
 from elf_functions import functions
-from sections import reject
 
 
 def assembly(arch):
@@ -42,19 +42,17 @@ def check(arch, machine):
     for name, body in zip(symbols, assembly(arch)):
         source += f".globl {name}\n.type {name},@function\n{name}:\n{body}\n.size {name},.-{name}\n"
     flags = ["-march=rv64imafd", "-mabi=lp64d"] if arch == "riscv64" else []
-    ref = Path(f"target/{arch}-atomic-ref.o")
+    ref = work / f"{arch}-atomic-ref.o"
     subprocess.run(["clang", f"--target={arch}-linux-gnu", *flags, "-x", "assembler",
                     "-c", "-", "-o", ref], input=source, text=True, check=True)
-    obj = Path(f"target/{arch}-atomics.o")
+    obj = work / f"{arch}-atomics.o"
     profile = arch + "+a" if arch == "riscv64" else arch
-    obj.write_bytes(subprocess.check_output([driver, profile, "--atomic-runtime"]))
+    obj.write_bytes(subprocess.check_output([driver, profile, "helpers"]))
     actual = functions(obj, machine)
     assert set(actual) == set(symbols)
     assert actual == functions(ref, machine), arch
-    caller = Path(f"target/{arch}-atomic-calls.o")
-    caller.write_bytes(subprocess.check_output([
-        driver, arch, names, path, "--host", "278", symbols[0], "i64,i64,i64,i64",
-        "--host", "279", symbols[1], "i64,i64,i64"]))
+    caller = work / f"{arch}-atomic-calls.o"
+    caller.write_bytes(subprocess.check_output([driver, arch, "calls"]))
     if arch == "riscv64":
         for file, enabled in ((obj, True), (caller, False)):
             tags = subprocess.check_output(["readelf", "-A", file], text=True)
@@ -82,20 +80,17 @@ movq %rdx,%rax
 lock xaddq %rax,(%rcx)
 ret
 """
-    ref = Path("target/win64-atomic-ref.obj")
+    ref = work / "win64-atomic-ref.obj"
     subprocess.run(["clang", "--target=x86_64-pc-windows-msvc", "-x", "assembler",
                     "-c", "-", "-o", ref], input=source, text=True, check=True)
-    obj = subprocess.check_output([driver, "x86_64-windows", "--atomic-runtime"])
+    obj = subprocess.check_output([driver, "x86_64-windows", "helpers"])
     assert coff_text(obj) == coff_text(ref.read_bytes())
     print("Win64 atomic helpers match Clang")
 
 
-driver = "target/test-section"
-names = "compare_word,increment_word,publish_word"
-path = Path("target/atomic.cnmir")
-data = path.read_bytes()
-reject(data, "unsupported MIR host 278", names, "--allow-memory")
-baseline = subprocess.run([driver, "riscv64", "--atomic-runtime"], capture_output=True)
+work = Path(sys.argv[1])
+driver = work / "emit"
+baseline = subprocess.run([driver, "riscv64", "helpers"], capture_output=True)
 assert baseline.returncode and not baseline.stdout and b"riscv64+a" in baseline.stderr
 for arch, machine in [("x86_64", 62), ("aarch64", 183), ("riscv64", 243)]:
     check(arch, machine)

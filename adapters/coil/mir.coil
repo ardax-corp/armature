@@ -1,8 +1,8 @@
 use armature::records::Sink;
-use coil::sites::Trace;
+use typed::sites::Trace;
 use collections::set::HashSet;
 use coil::power::Powers;
-use coil::guards::checked;
+use typed::guards::checked;
 use armature::ssa::Procedure;
 use armature::ssa::localize;
 use armature::ir::Error;

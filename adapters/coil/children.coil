@@ -1,8 +1,7 @@
 // A conditional constructor builds a common prefix, then selects children
 // in order. The arms may appear before or after their join in the archive.
 use armature::ir::{Node, Width};
-use coil::guards::OWNER_SNAPSHOT;
-use coil::guards::reason_for;
+use typed::guards::{OWNER_SNAPSHOT, width_reason};
 use coil::words::prepend;
 use coil::mir::Source;
 use collections::map::HashMap;
@@ -172,7 +171,7 @@ fn empty_enum_guards(Vec<Source> blocks, string handler, int empty, int homes) {
         let arithmetic = false;
         for j in 0..block.nodes.len() {
             if let Node::Apply(op, _, _) = block.nodes[j] {
-                arithmetic = arithmetic || reason_for(op, None) >= 0;
+                arithmetic = arithmetic || width_reason(op, None, Width::I64) >= 0;
             }
             if let Node::Direct(key, args, w) = block.nodes[j] {
                 // A shorter arm and an arithmetic snapshot between

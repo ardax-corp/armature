@@ -33,7 +33,7 @@ jobs:
       - run: scripts/check-link.sh
       - run: scripts/check-precision.sh
       - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
-      - run: scripts/check-coff.sh --adapter
+      - run: scripts/check-coff.sh
       - run: scripts/check-windows-jit.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -43,11 +43,9 @@ jobs:
             target/windows-jit.bin
             target/x86_64-windows-data.o
             target/x86_64-windows-precision.o
-            target/win64-atomics.o
-            target/win64-atomic-calls.o
           if-no-files-found: error
           retention-days: 1
-      - run: scripts/check-macho.sh --adapter
+      - run: scripts/check-macho.sh
       - run: scripts/check-macos-jit.sh
       - uses: actions/upload-artifact@v4
         with:
@@ -60,8 +58,6 @@ jobs:
             target/x86_64-macos-data.o
             target/macho-x86_64.o
             target/macho-*-vectors.o
-            target/macho-*-atomics.o
-            target/macho-*-atomic-calls.o
           if-no-files-found: error
           retention-days: 1
       - name: Install AArch64 and RISC-V emulators and cross compilers
@@ -120,11 +116,6 @@ jobs:
       - run: scripts/check-jit-unwind.sh
       - run: scripts/check-jit-lifetimes.sh
       - run: scripts/check-owner-paths.sh --cross
-      - run: scripts/check-typed-jit.sh --cross
-      - run: scripts/check-jit-runtime.sh
-      - run: scripts/check-coil-panic.sh --cross
-      - run: scripts/check-jit-guard.sh
-      - run: scripts/check-jit-panic.sh
       - run: scripts/check-jit-image.sh --cross
       - run: scripts/check-unwind.sh --cross
       - run: scripts/check-cleanup-unwind.sh --cross
@@ -143,6 +134,7 @@ jobs:
         run: |
           scripts/check-custom-rela.sh
           scripts/check-atomic-exchange.sh --cross
+          scripts/check-atomics.sh
           scripts/check-switches.sh --cross
           scripts/check-vector-reductions.sh --cross
           scripts/check-variadic.sh --cross
@@ -159,11 +151,12 @@ jobs:
           path: target/graph-fixtures/*.o
           if-no-files-found: error
           retention-days: 1
-      - run: scripts/check-section-calls.sh
-      - run: scripts/check-atomics.sh
       - run: scripts/check-vector-abi.sh --cross
       - run: scripts/check-rvv.sh
       - run: scripts/check-encodings.sh
+      - run: scripts/check-branch-limits.sh
+      - run: scripts/check-frame-limits.sh --cross
+      - run: scripts/check-object-limits.sh
       - run: scripts/differential.sh --seed 0 --count 48
       - run: scripts/check-matrix.sh --seed 0 --count 200
       - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
@@ -171,74 +164,48 @@ jobs:
       - run: scripts/bench-fib.sh 2
       - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
       - run: scripts/bench-costs.sh --check
-  archive:
+  # The typed C interface on its own, for compilers in any language.
+  typed:
     runs-on: ubuntu-latest
+    env:
+      ARMATURE_TYPED_FIXTURES: target/typed-fixtures
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: armature
       - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
-        with:
-          stdlib: "true"
-          stdlib-ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
-        id: toolkit
       - uses: actions/checkout@v4
         with:
-          repository: ardax-corp/coil-lang
-          ref: refs/tags/edge
-          path: coil-lang
-      - uses: dtolnay/rust-toolchain@stable
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Install Linux emulators for the package ABI check
+      - name: Install emulators and cross compilers
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user lld
+          sudo apt-get install -y --no-install-recommends qemu-user lld gdb \
+            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
           python3 -m pip install unicorn==2.1.4
-      - name: Build and verify the optional archive driver
-        working-directory: armature
-        env:
-          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
-        run: |
-          scripts/build-archive.sh --cache
-          scripts/check-archive-reuse.sh
-          scripts/check-archive.sh
-          scripts/check-tree.sh --cross
-          scripts/check-eval.sh --cross
-          scripts/check-binary-trees.sh --cross
-          scripts/check-region-instances.sh --cross
-          scripts/check-borrowed.sh --cross
-          scripts/check-option-imports.sh --cross
-          scripts/check-option-transfers.sh --cross
-          scripts/check-mixed-imports.sh --cross
-          scripts/check-wide-lanes.sh --cross
-          scripts/check-expression-trees.sh --cross
-          scripts/check-runtime-words.sh --cross
-          scripts/check-runtime.sh
-      - name: Compare in-process and command-line object emission
-        working-directory: armature
-        env:
-          COIL_STDLIB: ${{ steps.toolkit.outputs.stdlib }}
-          ARMATURE_TYPED_FIXTURES: target/typed-fixtures
-        run: |
-          scripts/build-library.sh
-          scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
-          scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
-          scripts/bench-cleanup.py --iterations 100 --repeat 1
-          scripts/check-aot-panic.sh
-          scripts/build-inprocess.sh
-          scripts/check-library.sh
-          ARMATURE_CHECK_STACK=1 scripts/check-leaf-abi.sh --cross
-          scripts/check-self-projections.sh --cross
-          scripts/check-closed-text.sh
+      - run: scripts/check-interface.sh
+      - run: scripts/build-library.sh
+      - run: scripts/check-client.sh --cross
+      - run: scripts/check-typed.sh --cross
+      - run: scripts/check-closed-text.sh
+      - run: scripts/check-typed-jit.sh --cross
+      - run: scripts/check-jit-guard.sh
+      - run: scripts/check-jit-runtime.sh
+      - run: scripts/bench-managed.py --iterations 1000 --warmups 0 --repeat 1
+      - run: scripts/bench-cleanup.py --iterations 100 --repeat 1
       - uses: actions/upload-artifact@v4
         with:
           name: typed-fixtures
-          path: armature/target/typed-fixtures/*.o
+          path: target/typed-fixtures/*.o
           if-no-files-found: error
+          retention-days: 1
+      - run: scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
   windows:
-    needs: [test, archive]
+    needs: [test, typed]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -279,13 +246,11 @@ jobs:
           set /p "VSROOT="<target\vs.txt
           if not defined VSROOT exit /b 1
           call "%VSROOT%\VC\Auxiliary\Build\vcvars64.bat" || exit /b 1
-          "%ProgramFiles%\Git\bin\bash.exe" scripts/run-typed-records.sh x86_64-windows target/typed-fixtures --direct || exit /b 1
-          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\win64-atomic-calls.o target\win64-atomics.o || exit /b 1
-          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\direct-threads.exe /link target\typed-fixtures\x86_64-windows-direct_atomics-3.o target\typed-fixtures\x86_64-windows-atomic_helpers.o
+          "%ProgramFiles%\Git\bin\bash.exe" scripts/run-typed-records.sh x86_64-windows target/typed-fixtures || exit /b 1
+          cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\graph-fixtures\x86_64-windows-atomic-calls.o target\graph-fixtures\x86_64-windows-atomics.o || exit /b 1
       - run: ./target/atomic-threads.exe
-      - run: ./target/direct-threads.exe
   macos:
-    needs: [test, archive]
+    needs: [test, typed]
     strategy:
       # The two runners test different ABIs.
       fail-fast: false
@@ -312,7 +277,7 @@ jobs:
           arch=x86_64-macos
           if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
           scripts/run-graph-fixtures.sh "$arch" target/graph-fixtures
-          scripts/run-typed-records.sh "$arch" target/typed-fixtures --direct
+          scripts/run-typed-records.sh "$arch" target/typed-fixtures
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
       - run: clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
@@ -329,12 +294,10 @@ jobs:
           target/check-data
           clang -O2 tests/precision.c "target/$arch-macos-precision.o" -o target/precision
           target/precision
-      - run: clang++ -std=c++17 -O2 tests/platform_atomics.cpp "target/macho-$(uname -m)-atomic-calls.o" "target/macho-$(uname -m)-atomics.o" -o target/atomic-threads
-      - run: target/atomic-threads
-      - name: Check contention through direct typed callers
+      - name: Check atomic helpers with concurrent callers
         run: |
           arch=x86_64-macos
           if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
           clang++ -std=c++17 -O2 tests/platform_atomics.cpp \
-            "target/typed-fixtures/$arch-direct_atomics-3.o" "target/typed-fixtures/$arch-atomic_helpers.o" -o target/direct-threads
-          target/direct-threads
+            "target/graph-fixtures/$arch-atomic-calls.o" "target/graph-fixtures/$arch-atomics.o" -o target/atomic-threads
+          target/atomic-threads

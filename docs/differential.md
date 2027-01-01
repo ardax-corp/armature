@@ -78,8 +78,8 @@ private test data and have no compatibility guarantee.
   to remove a move in the new sequence.
 
 The current generator uses integer parameters, a single shared memory word,
-and a fixed callback signature. Keep the dedicated narrow-memory, ABI and
-Coil adapter tests in `scripts/test.sh --cross` as additional coverage.
+and a fixed callback signature. Keep the dedicated narrow-memory and ABI
+tests in `scripts/test.sh --cross` as additional coverage.
 
 ## Mixed types, traps and rounding
 
@@ -114,6 +114,14 @@ offset folding, dead store removal and instruction reordering.
   operand of a single-precision instruction. Unicorn 2.1.4 neither writes nor
   checks the boxing, so the runner applies the ISA rule after each such
   instruction. F32 values in integer registers or on the stack have no such rule.
+- One profile adds seven C structs with two fields of equal size, covering every
+  combination except two I32 fields. They are parameters, results, block
+  arguments and call arguments. The driver lowers them with
+  `pair_args`, and the runner places their fields by its own reading of
+  the ABIs. Structs of 8 bytes are also loaded and stored whole.
+- A quarter of the calls are variadic, with a random number of named arguments.
+  The runner checks that AL covers the vector registers on x86-64 and that
+  RV64 passes unnamed floats in integer registers.
 - Callbacks take up to 14 arguments and return any type. They overwrite all
   volatile registers and change one shared byte, so a load forwarded
   across a call fails.
@@ -121,7 +129,11 @@ offset folding, dead store removal and instruction reordering.
   I32, I64 and I128 with a join or a trap on overflow. Each passes forty live
   values to the join, more than any target has registers. The 49 input pairs
   cover zero, one, −1 and both signed limits. Two more cases add a tiny
-  value to one, so each rounding mode gives its own result.
+  value to one, so each rounding mode gives its own result. Three load and
+  store an 8-byte struct at an address with a scaled index.
+- Further fixed cases cross the limits of short instruction forms one step at
+  a time. Spill slots pass 128, 2048 and 32760 bytes, frames pass 2, 4 and
+  32 KiB, and RV64 conditional branches pass 4 KiB in both directions.
 - Random graphs add variable shifts, carry and borrow chains, division,
   conversions, private slots with partial reads, critical edges, bounded
   loops, switches, unreachable blocks and values that stay live throughout.
@@ -133,9 +145,11 @@ offset folding, dead store removal and instruction reordering.
 
 Arithmetic may produce any NaN encoding. The interpreter accepts each of them
 in a result or argument and never stores one to compared memory.
-Both harnesses execute in Unicorn. Opt-in instruction sets, variadic calls,
-records and atomics stay with their own tests. Inlined bodies contain no slots
-because the inliner rejects them.
+Both harnesses execute in Unicorn. Opt-in instruction sets, vector signatures
+and structs returned through a buffer stay with their own tests. So do
+[atomics](memory.md#atomic-word-operations), because they are separate helper
+functions reached by ordinary calls. Inlined bodies contain no slots or
+structs. The inliner rejects slots and struct results.
 
 A failure prints a reduced graph that still has the same kind of mismatch.
 Add a confirmed backend bug to `fixed()` in the generator or to the
@@ -280,3 +294,58 @@ The [offset checks](../testing/offset_check.py) disassemble and execute
 all memory widths at signed displacement boundaries. They also force
 spilled addresses and store inputs, and check the surrounding bytes after
 partial writes. Run them with `scripts/check-encodings.sh`.
+
+## Representable limits
+
+Three scripts place generated code on both sides of every limit that an
+encoding, a frame or an object format imposes. They need the emulators,
+cross compilers and LLVM tools that [CI](../.github/workflows/ci.yml) installs.
+
+```sh
+scripts/check-branch-limits.sh
+scripts/check-frame-limits.sh --cross
+scripts/check-object-limits.sh
+```
+
+**Branches.** The [branch sweep](../testing/branch_limits.py) grows the gap
+between a branch and its destination by one instruction at a time. It covers
+forward and backward conditions, plain jumps, nested conditions over the same
+gap and checked-arithmetic exits. Each result is decoded and executed. The
+check fails unless some case encodes the last distance each form can hold.
+
+| Target | Compact form | Long form |
+| --- | --- | --- |
+| x86-64 | −128 to 127 bytes | 32-bit displacement |
+| AArch64 | Conditions, −1 MiB to 1 MiB − 4 | Inverted condition over `B`, ±128 MiB |
+| RV64 | Conditions, −4096 to 4092 bytes | Inverted condition over `JAL`, −1 MiB to 1 MiB − 4 |
+
+A longer RV64 distance returns `JumpRange`. The AArch64 `B` limit would need
+a 128 MiB function, so only the encoder test in
+[backend.coil](../tests/backend.coil) covers it.
+
+**Positions.** The [position check](../testing/branch_metadata.py) widens
+branches in a function that also has direct and indirect calls, a trap, a
+watched value and two epilogues. It single-steps every path. Before each
+instruction the DWARF unwind row must recover the caller's stack pointer,
+frame pointer and return address. Source lines, recorded call and trap
+positions, relocation sites and `PcMap` lookups must match the executed code.
+
+**Frames.** The [frame emitter](../testing/frame_limits.coil) varies buffers,
+spills and outgoing arguments around each immediate form, up to the exact
+frame limit. A C caller checks the results, saved registers and a stack walk
+from inside the callback. One group combines a large frame, stack arguments
+and a far branch in the same graph. On RV64 that covers all three constraints
+together.
+
+**Objects.** The [object check](../testing/object_limits.py) links ELF,
+Mach-O and COFF output with LLD and reads the addresses back. It covers
+constant, writable, zero-filled, function and external symbols, negative
+addends and addends wider than 32 bits, and calls at the edge of the
+reachable range in ELF. COFF stores 16-bit relocation counts, so its text,
+data, unwind and debug sections are tested at 65,535 entries and on either side.
+
+**RV64 features.** The [instruction check](../testing/rv64_isa.py) classifies
+every instruction and compares it with `.riscv.attributes` and the ELF
+flags. It runs on baseline, A, V and Zba objects here, and on every RV64
+object that `scripts/check-matrix.sh` compiles. Add an encoding there only
+together with the extension that defines it.

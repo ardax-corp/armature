@@ -18,6 +18,7 @@ use armature::ir::FloatCmp;
 use armature::registers::occupied;
 use armature::ir::Unary;
 use armature::ir::FloatOp;
+use armature::ir::floating;
 use armature::scalar_graph::bank_usage;
 use armature::convention::ArgumentStack;
 use armature::convention::Convention;
@@ -351,8 +352,8 @@ fn indexed_memory(
 ) {
     let ptr = reload(code, m, base, 11);
     let idx = reload(code, m, index, 10);
-    if w == Width::F32 || w == Width::F64 {
-        fp_at(code, w == Width::F64, dst, ptr, idx, shift, off, value >= 0);
+    if floating(w) {
+        fp_at(code, w != Width::F32, dst, ptr, idx, shift, off, value >= 0);
     } else if value < 0 {
         read_at(code, dst, ptr, idx, shift, off, w, bytes, signed);
     } else {

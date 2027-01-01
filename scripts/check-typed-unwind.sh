@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d target/typed-unwind.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iadapters tests/typed_host.c \
+cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN/..' -o "$work/host"
 
 targets=(x86_64)

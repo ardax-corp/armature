@@ -9,10 +9,10 @@ use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::pipeline::scalar_graphs;
 use armature::targets::TargetSpec;
-use coil::objects::resolve_body;
-use coil::objects::resolve_symbols;
-use coil::sites::CallOrigin;
-use coil::sites::CallOrigins;
+use typed::objects::resolve_body;
+use typed::objects::resolve_symbols;
+use typed::sites::CallOrigin;
+use typed::sites::CallOrigins;
 use collections::map::HashMap;
 use tests::assert;
 

@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory(dir="target") as tmp:
                       internal_retains=None, internal_copies=None)
         harness = ["benchmarks/runtime_values.c", "-I" + str(work), "-L" + str(work),
                    "-lruntime_values", "-Wl,-rpath,$ORIGIN"]
-    subprocess.run(["cc", *flags, *defines, "-Itarget", "-Iadapters",
+    subprocess.run(["cc", *flags, *defines, "-Itarget", "-Iinterface",
                     "benchmarks/managed.c", "-Ltarget", "-larmature", "-Wl,-rpath,$ORIGIN/..",
                     "-o", emit], check=True)
     for trial in range(args.warmups + args.repeat):

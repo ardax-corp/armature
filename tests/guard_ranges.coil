@@ -1,0 +1,144 @@
+use arith::Wrapping;
+use armature::ir::{Binary, Width};
+use tests::assert;
+use typed::guard_proofs::safe_arithmetic;
+use typed::guard_ranges::limits;
+use typed::guard_ranges::result_range;
+
+fn wrap(Width w, int n) -> int {
+    return if w == Width::I32 {
+        (n << 32) >> 32
+    } else {
+        n
+    };
+}
+
+// The ordinary result for operands that no check would reject.
+fn evaluate(Binary op, Width w, int x, int y) -> int {
+    return match op {
+        Binary::Add => wrap(w, x.wrapping_add(y)),
+        Binary::Sub => wrap(w, x.wrapping_sub(y)),
+        Binary::Mul => wrap(w, x.wrapping_mul(y)),
+        Binary::DivS => x / y,
+        Binary::RemS => x % y,
+        Binary::And => x & y,
+        Binary::Or => x | y,
+        Binary::Xor => x ^ y,
+        Binary::Shl => wrap(w, x << y),
+        Binary::ShrS => x >> y,
+        // Only nonnegative inputs, the function claims nothing for others.
+        default => if x < 0 {
+            0
+        } else {
+            x >> y
+        },
+    };
+}
+
+fn accepted(Binary op, Width w, int x, int y) -> bool {
+    return match op {
+        Binary::DivS => safe_arithmetic(op, w, x, x, y, y),
+        Binary::RemS => y != 0 && y != -1,
+        Binary::Shl => safe_arithmetic(op, w, x, x, y, y),
+        Binary::ShrS => safe_arithmetic(Binary::Shl, w, x, x, y, y),
+        Binary::ShrU => x >= 0 && safe_arithmetic(Binary::Shl, w, x, x, y, y),
+        default => true,
+    };
+}
+
+fn operations() -> Vec<Binary> {
+    return [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::DivS,
+        Binary::RemS,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Shl,
+        Binary::ShrS,
+        Binary::ShrU,
+    ];
+}
+
+// Try every rectangle of endpoints with its corners and some inner points.
+fn rectangles(Width w, Vec<int> grid) {
+    let n = grid.len();
+    for op in operations() {
+        for a in 0..n {
+            for b in a..n {
+                for c in 0..n {
+                    for d in c..n {
+                        check(op, w, (grid[a], grid[b]), (grid[c], grid[d]))?;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn points(int lo, int hi) -> Vec<int> {
+    let out: Vec<int> = [lo, hi];
+    if lo < hi {
+        out.push(lo + 1);
+        out.push(hi - 1);
+    }
+    for n in [-5, -1, 0, 1, 6, 85] {
+        if n > lo && n < hi {
+            out.push(n);
+        }
+    }
+    return out;
+}
+
+fn check(Binary op, Width w, (int, int) left, (int, int) right) {
+    let (lo, hi) = left;
+    let (low, high) = right;
+    let (from, to) = result_range(op, w, left, right, false);
+    let (first, last) = result_range(op, w, left, right, true);
+    assert!(first >= from && last <= to);
+    for x in points(lo, hi) {
+        for y in points(low, high) {
+            if !accepted(op, w, x, y) {
+                continue;
+            }
+            let value = evaluate(op, w, x, y);
+            let text = op.show() + " " + x.show() + " " + y.show() + " = " + value.show();
+            assert!(value >= from && value <= to, text);
+            // A failed overflow check never reaches the result.
+            if safe_arithmetic(op, w, x, x, y, y) {
+                assert!(value >= first && value <= last, text);
+            }
+        }
+    }
+}
+
+test("I32 results stay inside the interval of every endpoint rectangle") {
+    let (bottom, top) = limits(Width::I32);
+    rectangles(Width::I32, [bottom, -65536, -7, -1, 0, 1, 5, 31, 255, 46341, top])?;
+}
+
+test("I64 results stay inside the interval of every endpoint rectangle") {
+    let (bottom, top) = limits(Width::I64);
+    rectangles(Width::I64, [bottom, bottom + 2, -9, -1, 0, 1, 6, 63, 3037000500, top / 2, top])?;
+}
+
+test("small operands give exact bounds") {
+    let w = Width::I64;
+    for (op, want) in [
+        (Binary::Add, (-1, 25)),
+        (Binary::Sub, (-8, 18)),
+        (Binary::Mul, (-15, 100)),
+        (Binary::DivS, (-1, 10)),
+        (Binary::RemS, (-3, 4)),
+    ] {
+        assert!(result_range(op, w, (-3, 20), (2, 5), false) == want, op.show());
+    }
+    assert!(result_range(Binary::And, w, (0, 20), (-9, 9), false) == (0, 20));
+    assert!(result_range(Binary::Xor, w, (3, 20), (1, 9), false) == (0, 31));
+    assert!(result_range(Binary::Shl, w, (3, 20), (1, 2), false) == (6, 80));
+    let (bottom, top) = limits(w);
+    assert!(result_range(Binary::Add, w, (1, top), (1, 9), true) == (2, top));
+    assert!(result_range(Binary::Add, w, (1, top), (1, 9), false) == (bottom, top));
+}

@@ -1,23 +1,57 @@
-use armature::loops::reorder;
-use coil::mir::import_recursive_i64;
 use armature::builtins::linux_elf;
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
 use armature::elf::graph_for;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
 use env::args;
-use conv::parse_int;
-use io::file::read_text;
-use io::sync::write_all;
 use io::stdout;
+use io::sync::write_all;
+
+// Check one operation, then pass the live values and its result to a block.
+fn checked(Block b, Arithmetic kind, int x, int y, int next, Vec<int> live) {
+    let (value, failed) = checked_arithmetic(b, Width::I64, Extension::Signed, kind, x, y);
+    live.push(value);
+    b.exit = Exit::Branch(failed, new Edge(5, []), new Edge(next, live));
+}
+
+// fib(n) = n below two, otherwise fib(n - 1) + fib(n - 2). Trap on overflow.
+fn fib() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let two = entry.push(Node::Const(w, 2));
+    let small = entry.push(Node::Apply(Binary::LtS, 0, two));
+    entry.exit = Exit::Branch(small, new Edge(1, [0]), new Edge(2, [0]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let first = Block::new([w]);
+    let one = first.push(Node::Const(w, 1));
+    checked(first, Arithmetic::Sub, 0, one, 3, [0]);
+    let second = Block::new([w, w]);
+    let a = second.push(Node::Direct("fib", [1], w));
+    let step = second.push(Node::Const(w, 2));
+    checked(second, Arithmetic::Sub, 0, step, 4, [a]);
+    let sum = Block::new([w, w]);
+    let b = sum.push(Node::Direct("fib", [1], w));
+    checked(sum, Arithmetic::Add, 0, b, 1, []);
+    let overflow = Block::new(Vec::new());
+    let reason = overflow.push(Node::Const(w, 1));
+    overflow.exit = Exit::Trap(reason, reason);
+    return new Graph([entry, done, first, second, sum, overflow], w);
+}
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    let dump = match read_text(argv[2]) {
-        Ok(s) => s,
-        Err(_) => {
-            raise "cannot read fib MIR";
-        },
-    };
-    let graph = import_recursive_i64(dump, "fib", parse_int(argv[3])?)?;
-    match graph_for(linux_elf(argv[1])?, "fib", reorder(graph)) {
+    if argv.len() != 2 {
+        raise "usage: emit ARCH";
+    }
+    match graph_for(linux_elf(argv[1])?, "fib", fib()) {
         Ok(bytes) => {
             if write_all(stdout(), bytes).is_err() {
                 raise "write failed";

@@ -13,9 +13,14 @@ from floating_check import bits, number, saturated
 
 I32, I64, I128, BOOL, F32, F64 = range(6)
 VOID = 6
-NAMES = ("I32", "I64", "I128", "Bool", "F32", "F64", "Void")
-SIZE = (4, 8, 16, 1, 4, 8)
-BITS = (32, 64, 128, 1, 32, 64)
+# Two-field C structs. A value is the tuple of its fields in declaration order.
+FIELDS = {7: (F32, F32), 8: (I32, F32), 9: (F32, I32),
+          10: (I64, I64), 11: (F64, F64), 12: (I64, F64), 13: (F64, I64)}
+SMALL, LARGE = (7, 8, 9), (10, 11, 12, 13)
+NAMES = ("I32", "I64", "I128", "Bool", "F32", "F64", "Void", "{F32, F32}", "{I32, F32}",
+         "{F32, I32}", "{I64, I64}", "{F64, F64}", "{I64, F64}", "{F64, I64}")
+SIZE = (4, 8, 16, 1, 4, 8, 0, 8, 8, 8, 16, 16, 16, 16)
+BITS = (32, 64, 128, 1, 32, 64, 0, 64, 64, 64, 128, 128, 128, 128)
 INTEGERS, FLOATS = (I32, I64, I128), (F32, F64)
 ANY_NAN = "nan"
 MODES = ("nearest", "zero", "down", "up")
@@ -30,7 +35,7 @@ CONVERT = ("trunc sext zext wides wideu tobool booltoi32 promote demote bitcast 
            "sat32s sat32u sat64s sat64u sat128s sat128u "
            "tof32s tof32u tof64s tof64u").split()
 KINDS = ("const wide apply float compare unary convert select load store loadn storen "
-         "call join word slot inline").split()
+         "call join word slot inline words pack unpack").split()
 
 # Shared data, private slots and callbacks live at fixed interpreter addresses.
 # Only the shared and callback addresses reach the compiled code.
@@ -72,6 +77,19 @@ def unsigned(x, w):
     return x & ((1 << w) - 1)
 
 
+def joined(t, v):
+    """The bits of a value as they appear in memory."""
+    return v[0] | v[1] << BITS[FIELDS[t][0]] if t in FIELDS else v
+
+
+def parted(t, v):
+    """Inverse of joined."""
+    if t not in FIELDS:
+        return v
+    half = BITS[t] // 2
+    return v & (1 << half) - 1, v >> half
+
+
 def width_of(types, node):
     """Result type of a node, given the types of every earlier value."""
     kind, *a = node
@@ -95,6 +113,14 @@ def width_of(types, node):
         return I64 if a[3] == VOID else a[3]
     if kind == "inline":
         return a[1]
+    if kind == "words":
+        return next(t for t in LARGE if FIELDS[t] == (types[a[0]], types[a[1]]))
+    if kind == "word" and types[a[0]] != I128:
+        return FIELDS[types[a[0]]][a[1]]
+    if kind == "pack":
+        return a[0]
+    if kind == "unpack":
+        return F64
     if kind == "convert":
         op, v = a
         fixed = {"trunc": I32, "sext": I64, "zext": I64, "tobool": BOOL,
@@ -145,7 +171,7 @@ def operand_ids(node):
     return {"apply": (2, 3), "float": (2, 3), "compare": (2, 3), "unary": (2,),
             "convert": (2,), "select": (1, 2, 3), "load": (2,), "store": (1, 3),
             "loadn": (4,), "storen": (2, 4), "call": (1,), "join": (1, 2),
-            "word": (1,)}.get(kind, ())
+            "word": (1,), "words": (1, 2), "pack": (2,), "unpack": (2,)}.get(kind, ())
 
 
 def encode(case):
@@ -163,8 +189,8 @@ def encode(case):
             if kind in tables:
                 a[0] = tables[kind].index(a[0])
             if kind == "call":
-                pointer, args, params, result = a
-                out.extend([pointer, len(args), *args, *params, result])
+                pointer, args, params, result, named = a
+                out.extend([pointer, len(args), *args, *params, result, named])
             elif kind == "inline":
                 out.extend([len(a[0]), *a[0], a[1]])
             else:
@@ -321,7 +347,8 @@ def convert(op, x, source, target, mode):
 def reply(index, args, memory):
     """Result bits and the single memory byte a callback changes."""
     n = index + 1
-    for i, (_, v) in enumerate(args):
+    leaves = (x for _, v in args for x in (v if isinstance(v, tuple) else (v,)))
+    for i, v in enumerate(leaves):
         n += (2 * i + 1) * (0 if v is ANY_NAN else v)
     n = unsigned(n * 0x9E3779B97F4A7C15, 128) >> 20
     return n, n % WORDS
@@ -330,6 +357,8 @@ def reply(index, args, memory):
 def reply_value(n, t):
     if t == VOID:
         return 0
+    if t in FIELDS:
+        return tuple(reply_value(x, f) for x, f in zip((n, n >> 40), FIELDS[t]))
     if t in FLOATS:
         special = (0., -0., math.inf, -math.inf, math.nan, 1e-310, 3e38, 0.1)
         x = special[n >> 3 & 7] if n & 7 == 0 else ((n >> 3) % 4001 - 2000) / 16
@@ -339,13 +368,19 @@ def reply_value(n, t):
 
 def has_nan(t, v):
     """Collapse NaNs: calls and returns may carry an unspecified payload."""
+    if t in FIELDS:
+        return tuple(map(has_nan, FIELDS[t], v))
     if t in FLOATS and (v is ANY_NAN or math.isnan(number(v, BITS[t]))):
         return ANY_NAN
     return v
 
 
 def interpret(case, args, memory, mode):
-    """Return ("return", value) or ("trap", reason, site), memory and calls."""
+    """Return ("return", value) or ("trap", reason, site), memory and calls.
+
+    A call is its callback, typed arguments, the memory it sees, its result type
+    and the number of named parameters, or -1 if the callee is not variadic.
+    """
     shared, events = bytearray(memory), []
     outcome = run_graph(case, args, shared, events, mode, [0])
     if outcome[0] == "return":
@@ -388,6 +423,14 @@ def run_graph(case, args, shared, events, mode, allocated):
                 r = unsigned(a[0], 64) | unsigned(a[1], 64) << 64
             elif kind == "join":
                 r = v[a[0]] | v[a[1]] << 64
+            elif kind == "words":
+                r = v[a[0]], v[a[1]]
+            elif kind == "word" and types[a[0]] != I128:
+                r = v[a[0]][a[1]]
+            elif kind == "pack":
+                r = parted(t, exact(v[a[1]]))
+            elif kind == "unpack":
+                r = joined(a[0], v[a[1]])
             elif kind == "word":
                 r = unsigned(v[a[0]] >> 64 * a[1], 64)
             elif kind == "apply":
@@ -407,10 +450,10 @@ def run_graph(case, args, shared, events, mode, allocated):
             elif kind == "select":
                 r = v[a[1] if v[a[0]] else a[2]]
             elif kind == "load":
-                r = read(v[a[1]] + a[2], SIZE[t])
+                r = parted(t, read(v[a[1]] + a[2], SIZE[t]))
             elif kind == "store":
                 r = v[a[2]]
-                write(v[a[0]] + a[1], SIZE[t], r)
+                write(v[a[0]] + a[1], SIZE[t], joined(t, r))
             elif kind == "loadn":
                 w = 8 << a[0]
                 r = read(v[a[3]] + a[4], w // 8)
@@ -435,7 +478,7 @@ def run_graph(case, args, shared, events, mode, allocated):
                 if not 0 <= index < 16 or (v[a[0]] - CALLBACK) % 16:
                     raise ValueError("invalid callback")
                 values = [(w, has_nan(w, v[i])) for w, i in zip(a[2], a[1])]
-                events.append((index, values, bytes(shared)))
+                events.append((index, values, bytes(shared), a[3], a[4]))
                 n, touched = reply(index, values, shared)
                 shared[touched] ^= 0xff
                 r = reply_value(n, a[3])
@@ -474,7 +517,7 @@ def literal(rng, t):
 class Builder:
     def __init__(self, rng, block, types):
         self.rng, self.b, self.allowed = rng, block, types
-        self.pool = {t: [] for t in range(6)}
+        self.pool = {t: [] for t in range(len(NAMES))}
         self.exact = set()
         for i, t in enumerate(block.params):
             if i not in block.roles.values():
@@ -490,6 +533,10 @@ class Builder:
     def const(self, t):
         if t == I128 and self.rng.randrange(2):
             return self.push(t, "wide", literal(self.rng, I64), literal(self.rng, I64))
+        if t in LARGE:
+            return self.push(t, "words", *map(self.value, FIELDS[t]))
+        if t in SMALL:
+            return self.push(t, "pack", t, self.storable(F64), exact=True)
         return self.push(t, "const", t, literal(self.rng, t), exact=True)
 
     def value(self, t):
@@ -555,13 +602,13 @@ class Builder:
         p = b.push("slot", size, 16 if I128 in self.allowed else 8)
         known = []
         for _ in range(rng.randint(1, 4)):
-            t = rng.choice([x for x in self.allowed if x != BOOL])
+            t = rng.choice([x for x in self.allowed if x != BOOL and x not in LARGE])
             at = rng.randrange(size // SIZE[t]) * SIZE[t]
             b.push("store", p, at, self.storable(t))
             known.append((at, SIZE[t]))
         for _ in range(rng.randint(1, 3)):
             at, count = rng.choice(known)
-            t = rng.choice([x for x in self.allowed if x != BOOL and SIZE[x] <= count])
+            t = rng.choice([x for x in self.allowed if x != BOOL and x not in LARGE and SIZE[x] <= count])
             self.push(t, "load", t, p, at, exact=True)
             sign = rng.randrange(2)
             self.push(I64, "loadn", 0, sign, I64, p, at + rng.randrange(count))
@@ -573,9 +620,18 @@ class Builder:
         if index:
             pointer = b.push("apply", "add", pointer, b.push("const", I64, 16 * index))
         params = [rng.choice(self.allowed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
-        args = [self.value(t) for t in params]
         result = rng.choice([*self.allowed, VOID])
-        node = ("call", pointer, tuple(args), tuple(params), result)
+        named = -1
+        if rng.randrange(4) == 0:
+            # C promotes unnamed arguments. The IR takes scalars up to 64 bits.
+            named = rng.randint(0, len(params))
+            plain = [t for t in self.allowed if t != I128 and t not in FIELDS]
+            params = [t if t in plain else rng.choice(plain) for t in params]
+            promoted = {BOOL: I32, F32: F64 if F64 in plain else I32}
+            params = [t if i < named else promoted.get(t, t) for i, t in enumerate(params)]
+            result = result if result in (*plain, VOID) else rng.choice(plain)
+        args = [self.value(t) for t in params]
+        node = ("call", pointer, tuple(args), tuple(params), result, named)
         if result == VOID:
             b.push(*node)
         else:
@@ -585,7 +641,9 @@ class Builder:
         rng = self.rng
         t = rng.choice(self.allowed)
         action = rng.randrange(20)
-        if action == 0:
+        if t in FIELDS:
+            self.record(t, action)
+        elif action == 0:
             size = rng.randrange(2)
             base, at = self.address(I64, 1 << size)
             w = rng.choice((I32, I64))
@@ -630,6 +688,22 @@ class Builder:
         else:
             op = rng.choice(APPLY)
             self.push(I32 if op in COMPARE else t, "apply", op, self.value(t), self.value(t))
+
+    def record(self, t, action):
+        """Build, take apart, load or store a struct."""
+        rng = self.rng
+        if action < 6:
+            self.const(t)
+        elif t in LARGE:
+            i = rng.randrange(2)
+            self.push(FIELDS[t][i], "word", self.value(t), i)
+        elif action < 12:
+            self.push(F64, "unpack", t, self.value(t), exact=True)
+        elif action < 16:
+            self.push(t, "load", t, *self.address(t, 8), exact=True)
+        else:
+            value = self.value(t)
+            self.b.push("store", *self.address(t, 8), value)
 
     def lanes(self):
         """Adjacent integer updates that the SLP pass can pack."""
@@ -693,7 +767,8 @@ class Builder:
 
 
 PROFILES = ((I32, I64, BOOL), (I64, I32, BOOL, F32, F64), (I64, I32, I128, BOOL),
-            (I64, I32, BOOL, I128, F32, F64), (I32, I64, F32))
+            (I64, I32, BOOL, I128, F32, F64), (I32, I64, F32),
+            (I64, I32, F64, F32, I64, F64, BOOL, *FIELDS))
 
 
 def shape(rng, types, count):
@@ -710,7 +785,8 @@ def shape(rng, types, count):
 def generate(seed):
     rng = random.Random(seed * 7919 + 13)
     types = PROFILES[seed % len(PROFILES)]
-    inner = graph(rng, types, rng.choice((1, 1, 2, 3)), (1, 3, 7), (0, 2, 5), slots=False) \
+    plain = [t for t in types if t not in FIELDS]
+    inner = graph(rng, plain, rng.choice((1, 1, 2, 3)), (1, 3, 7), (0, 2, 5), slots=False) \
         if seed % 3 == 0 else None
     return graph(rng, types, rng.choice((1, 2, 3, 5, 7)), (2, 6, 12, 24), (0, 2, 6, 14, 26), inner)
 
@@ -748,6 +824,10 @@ def graph(rng, types, stages, steps, pressure, inner=None, slots=True):
                 g.push(t, "apply", "xor", v, g.value(t))
             elif t in INTEGERS:
                 g.push(t, "apply", rng.choice(("add", "xor", "sub")), v, g.value(t))
+            elif t in LARGE:
+                g.push(FIELDS[t][1], "word", v, 1)
+            elif t in SMALL:
+                g.push(F64, "unpack", t, v, exact=True)
             else:
                 g.push(t, "float", rng.choice(FLOAT), v, g.value(t))
         if i == stages - 1:
@@ -828,6 +908,8 @@ def inputs(case, seed, run):
             args.append({"base": DATA, "callback": CALLBACK, "count": 1 + run % 4}[role])
         elif t == I128:
             args.append(unsigned(literal(rng, I64), 64) | unsigned(literal(rng, I64), 64) << 64)
+        elif t in FIELDS:
+            args.append(tuple(unsigned(literal(rng, f), BITS[f]) for f in FIELDS[t]))
         else:
             args.append(unsigned(literal(rng, t), BITS[t]))
     memory = bytearray(rng.randbytes(WORDS))
@@ -857,7 +939,7 @@ def checked_join(w, sign, op, traps):
     reason, site = (entry.push("const", I64, n) for n in (7, 42))
     join = Block([I64, I64, *[w] * 41])
     words = [*range(2, 43)]
-    got = join.push("call", 1, (words[0], words[7], 0, words[40]), (w, w, I64, w), w)
+    got = join.push("call", 1, (words[0], words[7], 0, words[40]), (w, w, I64, w), w, -1)
     for i, v in enumerate(words):
         mixed = join.push("apply", "mul", got, join.push("const", w, 31))
         got = join.push("apply", "sub", mixed, v)
@@ -869,7 +951,7 @@ def checked_join(w, sign, op, traps):
         # The report runs first. Its memory effect must precede the trap.
         fail = Block([I64, I64, I64, I64, w])
         fail.push("store", 0, 32, 4)
-        fail.push("call", 1, (2, 3), (I64, I64), VOID)
+        fail.push("call", 1, (2, 3), (I64, I64), VOID, -1)
         fail.exit = ("trap", 2, 3)
         failed = (2, [0, 1, reason, site, low])
         blocks = [entry, join, fail]
@@ -886,6 +968,80 @@ def checked_join(w, sign, op, traps):
     return Case(blocks, w, vectors)
 
 
+def framed(size):
+    """Spills, a private object of the given size and outgoing stack arguments."""
+    b = Block([I64, I64, I64, F64, I128], roles={"base": 0, "callback": 1})
+    ints = [b.push("apply", "add", 2, b.push("const", I64, 3 * i + 1)) for i in range(34)]
+    reals = [b.push("float", "add", 3, b.push("const", F64, bits(i / 4, 64))) for i in range(34)]
+    wide = [b.push("apply", "xor", 4, b.push("wide", i, 7 * i)) for i in range(4)]
+    p = b.push("slot", size, 16)
+    last = size - 8
+    b.push("store", p, 0, 2)
+    b.push("store", p, last, ints[1])
+    params = (I64,) * 9 + (F64,) * 10 + (I128,)
+    got = b.push("call", 1, (*ints[:9], *reals[:10], wide[0]), params, I64, -1)
+    for at in (0, last):
+        got = b.push("apply", "xor", got, b.push("load", I64, p, at))
+    for i, v in enumerate(ints):
+        got = b.push("apply", "add", b.push("apply", "mul", got, b.push("const", I64, 31)), v)
+        if i % 8 == 0:
+            b.push("store", 0, i, got)
+    total = reals[0]
+    for v in reals[1:]:
+        total = b.push("float", "add", total, v)
+    b.push("store", 0, 64, total)
+    for i, v in enumerate(wide):
+        b.push("store", 0, 80 + 16 * i, v)
+    b.exit = ("return", got)
+    inputs = [DATA, CALLBACK, 0x123456789abcdef, bits(1.5, 64), 3 << 100 | 5]
+    return Case([b], I64, [(inputs, bytes(SHARED), "nearest")])
+
+
+def spilled(count):
+    """Integers and floats that all stay live across a call, in many slots."""
+    b = Block([I64, I64, I64, F64], roles={"base": 0, "callback": 1})
+    ints = [b.push("apply", "add", 2, b.push("const", I64, 3 * i + 1)) for i in range(count)]
+    reals = [b.push("float", "add", 3, b.push("const", F64, bits(i / 4, 64))) for i in range(40)]
+    got = b.push("call", 1, (2, 3), (I64, F64), I64, -1)
+    for v in ints:
+        got = b.push("apply", "sub", b.push("apply", "rotl", got, b.push("const", I64, 5)), v)
+    total = reals[0]
+    for v in reals[1:]:
+        total = b.push("float", "add", total, v)
+    b.push("store", 0, 0, total)
+    b.exit = ("return", got)
+    inputs = [DATA, CALLBACK, 0x123456789abcdef, bits(1.5, 64)]
+    return Case([b], I64, [(inputs, bytes(SHARED), "nearest")])
+
+
+def distant(count, taken):
+    """A loop whose branches cross a block of stores that never runs."""
+    entry = Block([I64, I64, I32], roles={"base": 0})
+    entry.exit = ("jump", (1, [0, 1, 2]))
+    head = Block([I64, I64, I32])
+    left = head.push("apply", "sub", 1, head.push("const", I64, 1))
+    over, into = (3, [0, left, 2]), (2, [0, left, 2])
+    head.exit = ("branch", 2, over, into) if taken else ("branch", 2, into, over)
+    skipped = Block([I64, I64, I32])
+    for i in range(count):
+        skipped.push("store", 0, i % 16 * 8, 1)
+    skipped.exit = ("jump", (3, [0, 1, 2]))
+    latch = Block([I64, I64, I32])
+    latch.push("store", 0, 128, latch.push("apply", "add", 1, latch.push("load", I64, 0, 128)))
+    latch.exit = ("branch", latch.push("apply", "ne", 1, latch.push("const", I64, 0)),
+                  (1, [0, 1, 2]), (4, [1]))
+    done = Block([I64])
+    done.exit = ("return", 0)
+    return Case([entry, head, skipped, latch, done], I64,
+                [([DATA, 3, int(taken)], bytes(SHARED), "nearest")])
+
+
+# Total frames around 2 KiB, 4 KiB and 32 KiB: immediate limits and the stack probe.
+FRAMES = (*range(16, 144, 16), *range(1400, 2080, 16), *range(3400, 4128, 16), *range(32000, 32800, 16))
+# Slots at 128, 2048 and 32760 bytes, the limits of x86-64, RV64 and AArch64.
+SPILLS = (*range(1, 24), *range(200, 260), *range(4075, 4096, 3))
+
+
 def fixed():
     """Named deterministic cases. Every listed input runs on each target."""
     for w in INTEGERS:
@@ -894,6 +1050,28 @@ def fixed():
                 for traps in (False, True):
                     name = f"{op} {NAMES[w]} {sign} {'trap' if traps else 'join'}"
                     yield name, checked_join(w, sign, op, traps)
+    # An opaque struct keeps its register file when an address is folded.
+    for t in SMALL:
+        b = Block([I64, I64, t, F64])
+        total = b.push("float", "add", 3, 3)
+        for shift in (0, 3):
+            at = b.push("apply", "shl", 1, b.push("const", I64, shift)) if shift else 1
+            b.push("store", b.push("apply", "add", 0, at), 32, 2)
+            at = b.push("apply", "shl", 1, b.push("const", I64, shift)) if shift else 1
+            got = b.push("load", t, b.push("apply", "add", 0, at), 32)
+            b.push("store", 0, 128 + shift * 8, got)
+        b.push("store", 0, 160, total)
+        b.exit = ("return", got)
+        fields = tuple(unsigned(n, 32) for n in (-5, 0x40490fdb))
+        yield f"indexed {NAMES[t]}", Case([b], t, [([DATA, 8, fields, bits(2.5, 64)], bytes(SHARED), "nearest")])
+    for size in FRAMES:
+        yield f"frame {size}", framed(size)
+    for count in SPILLS:
+        yield f"spill {count}", spilled(count)
+    # RV64 conditional branches reach 4 KiB. A store takes one 4-byte instruction.
+    for count in range(1000, 1032):
+        for taken in (True, False):
+            yield f"branch over {count} stores", distant(count, taken)
     # Each operation rounds 1 or -1 away from or toward its neighbor.
     for t in FLOATS:
         tiny = bits(2. ** (-30 if t == F32 else -60), BITS[t])

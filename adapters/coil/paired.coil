@@ -8,7 +8,7 @@ use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
-use coil::guards::guard;
+use typed::guards::guard;
 
 fn pass(Vec<int> fixed, int n) -> Vec<int> {
     for i in 0..n {

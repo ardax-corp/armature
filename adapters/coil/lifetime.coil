@@ -11,7 +11,7 @@ use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Unary;
 use armature::passes::remap_node;
-use coil::guards::finish;
+use typed::guards::finish;
 use collections::set::HashSet;
 use collections::map::HashMap;
 

@@ -419,17 +419,23 @@ def check_sites(arch):
     addr = symbols["observe"]
     cpu.hook_add(u.UC_HOOK_CODE, observe, begin=addr, end=addr)
     maximum = (1 << 63) - 1
-    for name, a, b, reason, site in [
-            ("sum", maximum, 1, 1, 0), ("divide", 1, 0, 2, 1),
-            ("divide", 1 << 63, MASK, 1, 1), ("power", 2, MASK, 3, 2),
-            ("power", maximum, 2, 1, 2), ("power", 3, 40, 1, 2),
-            ("series", maximum, 1, 1, 3), ("left_shift", 2, 64, 4, 6)]:
+    for name, a, b, expected in [
+            ("sum", maximum, 1, (1, 0)), ("sum", 5, MASK, 4),
+            ("divide", 1, 0, (2, 1)), ("divide", 1 << 63, MASK, (1, 1)),
+            ("divide", 1 << 63, 2, 3 << 62), ("series", maximum, 1, (1, 3)),
+            ("series", maximum // 3, 2, (1, 5)), ("series", 5, 2, 53),
+            ("left_shift", 2, 64, (4, 6)), ("left_shift", 2, MASK, (4, 6)),
+            ("left_shift", 1, 63, 1 << 63)]:
         observed.clear()
         prepare(cpu, arch, sp)
         cpu.reg_write(x, a)
         cpu.reg_write(y, b)
         cpu.emu_start(symbols[name], STOP, count=4096)
-        assert observed == [(reason, site)], (arch, name, observed)
+        if isinstance(expected, tuple):
+            assert observed == [expected], (arch, name, observed)
+        else:
+            assert not observed and cpu.reg_read(pc) == STOP, (arch, name, observed)
+            assert cpu.reg_read(result) == expected, (arch, name, a, b)
     print(arch, "located trap handlers received the expected reason and source site")
 
 

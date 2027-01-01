@@ -1,6 +1,6 @@
 // Emit the managed test stream for a different Linux machine. Each
 // import has a unique marker that the guest replaces before publication.
-use coil::handoff::compile_typed_image;
+use typed::handoff::compile_typed_image;
 use collections::map::HashMap;
 use io::stdout;
 use io::sync::println;

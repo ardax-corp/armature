@@ -1,0 +1,248 @@
+// Signed intervals for the values of one block. Each result builds on the
+// intervals of its operands, so a chain such as (a & 255) * 77 + (b & 255)
+// keeps its bounds. Values from other blocks can have any value.
+use arith::{INT_MAX, INT_MIN};
+use armature::graph::Block;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::local_range::signed_bounds;
+use num::{max, min};
+use typed::guard_proofs::{product_fits, safe_arithmetic};
+
+fn limits(Width w) -> (int, int) {
+    return if w == Width::I32 {
+        (-2147483648, 2147483647)
+    } else {
+        (INT_MIN, INT_MAX)
+    };
+}
+
+// Clip the exact result to the limits without overflowing in the compiler.
+fn clipped(Binary op, int x, int y, int bottom, int top) -> int {
+    if op == Binary::Mul {
+        if product_fits(x, y, bottom, top) {
+            return x * y;
+        }
+        return if (x < 0) == (y < 0) {
+            top
+        } else {
+            bottom
+        };
+    }
+    if op == Binary::Add {
+        if y > 0 && x > top - y {
+            return top;
+        }
+        if y < 0 && x < bottom - y {
+            return bottom;
+        }
+        return x + y;
+    }
+    if y < 0 && x > top + y {
+        return top;
+    }
+    if y > 0 && x < bottom + y {
+        return bottom;
+    }
+    return x - y;
+}
+
+// Every value between zero and hi also lies below the next power of two.
+fn filled(int hi) -> int {
+    let bits = hi;
+    for n in [1, 2, 4, 8, 16, 32] {
+        bits = bits | (bits >> n);
+    }
+    return bits;
+}
+
+/// Bounds of a result for operands inside both intervals. Addition,
+/// subtraction and multiplication wrap unless `checked` says that a failed
+/// check never reaches the result. Return the limits of w if unknown.
+fn result_range(Binary op, Width w, (int, int) left, (int, int) right, bool checked) -> (int, int) {
+    let (bottom, top) = limits(w);
+    let (lo, hi) = left;
+    let (low, high) = right;
+    let bits = if w == Width::I32 {
+        32
+    } else {
+        64
+    };
+    match op {
+        Binary::Add => {
+            if checked || safe_arithmetic(op, w, lo, hi, low, high) {
+                return (clipped(op, lo, low, bottom, top), clipped(op, hi, high, bottom, top));
+            }
+        },
+        Binary::Sub => {
+            if checked || safe_arithmetic(op, w, lo, hi, low, high) {
+                return (clipped(op, lo, high, bottom, top), clipped(op, hi, low, bottom, top));
+            }
+        },
+        Binary::Mul => {
+            if checked || safe_arithmetic(op, w, lo, hi, low, high) {
+                let a = clipped(op, lo, low, bottom, top);
+                let b = clipped(op, lo, high, bottom, top);
+                let c = clipped(op, hi, low, bottom, top);
+                let d = clipped(op, hi, high, bottom, top);
+                return (min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
+            }
+        },
+        Binary::DivS => {
+            if low > 0 {
+                return (
+                    lo / if lo < 0 {
+                        low
+                    } else {
+                        high
+                    },
+                    hi / if hi < 0 {
+                        high
+                    } else {
+                        low
+                    },
+                );
+            }
+        },
+        Binary::RemS => {
+            if low > 0 {
+                return (min(0, max(lo, 1 - high)), max(0, min(hi, high - 1)));
+            }
+        },
+        Binary::And => {
+            if lo >= 0 && low >= 0 {
+                return (0, min(hi, high));
+            }
+            if lo >= 0 {
+                return (0, hi);
+            }
+            if low >= 0 {
+                return (0, high);
+            }
+        },
+        Binary::Or => {
+            if lo >= 0 && low >= 0 {
+                return (max(lo, low), filled(hi | high));
+            }
+        },
+        Binary::Xor => {
+            if lo >= 0 && low >= 0 {
+                return (0, filled(hi | high));
+            }
+        },
+        Binary::Shl => {
+            // The shifted value wraps, even when its count is checked.
+            if low >= 0 && high < bits && lo >= 0 && hi <= (top >> high) {
+                return (lo << low, hi << high);
+            }
+        },
+        Binary::ShrS => {
+            if low >= 0 && high < bits {
+                return shifted(lo, hi, low, high);
+            }
+        },
+        Binary::ShrU => {
+            if low >= 0 && high < bits && lo >= 0 {
+                return shifted(lo, hi, low, high);
+            }
+        },
+        default => {},
+    }
+    return (bottom, top);
+}
+
+fn shifted(int lo, int hi, int low, int high) -> (int, int) {
+    return (
+        lo >> if lo < 0 {
+            low
+        } else {
+            high
+        },
+        hi >> if hi < 0 {
+            high
+        } else {
+            low
+        },
+    );
+}
+
+/// Extend the intervals of all earlier values in the block by one result.
+fn value_range(
+    Block b,
+    int id,
+    Vec<Width> widths,
+    Vec<(int, int)> ranges,
+    bool checked,
+) -> (int, int) {
+    let w = widths[id];
+    if w != Width::I32 && w != Width::I64 {
+        return (INT_MIN, INT_MAX);
+    }
+    let known = match b.nodes[id - b.params.len()] {
+        Node::Apply(op, x, y) => {
+            if is_comparison(op) || widths[x] != w || widths[y] != w {
+                limits(w)
+            } else {
+                result_range(op, w, ranges[x], ranges[y], checked)
+            }
+        },
+        Node::Select(_, x, y) => {
+            let (lo, hi) = ranges[x];
+            let (low, high) = ranges[y];
+            (min(lo, low), max(hi, high))
+        },
+        Node::Convert(kind, x) => converted(kind, w, ranges[x]),
+        default => limits(w),
+    };
+    // The producer alone can say more, for example for a literal mask.
+    let (lo, hi) = known;
+    let (low, high) = signed_bounds(b, id, w);
+    return if max(lo, low) <= min(hi, high) {
+        (max(lo, low), min(hi, high))
+    } else {
+        (low, high)
+    };
+}
+
+fn converted(Conversion kind, Width w, (int, int) range) -> (int, int) {
+    let (lo, hi) = range;
+    let (bottom, top) = limits(w);
+    if kind == Conversion::SignExtend ||
+       (kind == Conversion::ZeroExtend && lo >= 0) ||
+       (kind == Conversion::Truncate && lo >= bottom && hi <= top) {
+        return range;
+    }
+    return (bottom, top);
+}
+
+/// Whether a checked operation reads a value whose interval needs the
+/// operands of its producer. Most blocks only check parameters and loads.
+fn needs_ranges(Block b, Vec<int> sites) -> bool {
+    let i = 0;
+    for node in b.nodes {
+        if sites[i] >= 0 {
+            if let Node::Apply(_, x, y) = node {
+                if derived(b, x) || derived(b, y) {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn derived(Block b, int id) -> bool {
+    if id < b.params.len() {
+        return false;
+    }
+    return match b.nodes[id - b.params.len()] {
+        Node::Apply(op, _, _) => !is_comparison(op),
+        Node::Select(_, _, _) => true,
+        Node::Convert(_, _) => true,
+        default => false,
+    };
+}

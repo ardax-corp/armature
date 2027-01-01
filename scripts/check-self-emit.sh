@@ -9,7 +9,7 @@ targets=(x86_64)
 if [[ ${1:-} == --cross ]]; then
     targets+=(aarch64 riscv64)
 fi
-"${COIL:-coil}" compile --root src --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+"${COIL:-coil}" compile --root src --root interface --root adapters --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off --allow-read adapters/native.coil -o "$work/driver.ccoil"
 "${COIL:-coil}" compile --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
     --fold-calls off --auto-par off testing/self_block.coil -o "$work/block.ccoil"

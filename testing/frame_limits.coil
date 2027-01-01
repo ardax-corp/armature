@@ -1,0 +1,264 @@
+// Sweep fixed frames and stack displacements across every immediate limit.
+// Each function has incoming and outgoing stack arguments, spills in all
+// register files, saved registers, and a local buffer of the swept size.
+// With a third argument, print the matching C table instead of an object.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+use string::to_bytes;
+
+const INPUTS = 12;
+
+const FRAME_LIMIT = 98304;
+
+const MAX_CALL = 256;
+
+// Local buffer bytes, live values per register file, and the number of
+// operation pairs in the optional long block.
+class Shape {
+    pub name: string,
+    pub size: int,
+    pub live: int,
+    pub gap: int,
+}
+
+fn shapes(int largest) -> Vec<Shape> {
+    let out: Vec<Shape> = Vec::new();
+    // Cover the signed 8 and 12-bit, unsigned scaled 12-bit and 4 KiB page
+    // limits. Spills, saves and outgoing words shift the exact position,
+    // so step through a window around each one.
+    for center in [128, 2048, 4096, 16384, 32768, 65536] {
+        for step in 0..24 {
+            let size = center - 320 + step * 16;
+            if size >= 16 {
+                out.push(new Shape("frame_" + size.show(), size, 4, 0));
+            }
+        }
+    }
+    // Spill displacements grow with the number of live values instead.
+    for live in [
+        5, 20, 84, 85, 86, 87, 170, 172, 340, 343, 682, 684, 1022, 1024, 1026, 1028, 1364, 1366,
+        1368, 4060,
+    ] {
+        out.push(new Shape("spill_" + live.show(), 16, live, 0));
+    }
+    // A distant block, a large frame and stack arguments together.
+    for size in [16, 2048, 65536] {
+        out.push(new Shape("far_" + size.show(), size, 12, 2600));
+    }
+    out.push(new Shape("largest", largest, 4, 2600));
+    return out;
+}
+
+// Sum every value that had to survive the call in its own register file.
+fn total(Block b, Vec<int> ids, int start, int acc) -> int {
+    for i in start..ids.len() {
+        acc = b.push(Node::Apply(Binary::Add, acc, ids[i]));
+    }
+    return acc;
+}
+
+fn float_total(Block b, Vec<int> ids) -> int {
+    let acc = ids[0];
+    for i in 1..ids.len() {
+        acc = b.push(Node::Float(FloatOp::Add, acc, ids[i]));
+    }
+    return acc;
+}
+
+// callback(buffer, size, words..., doubles..., singles...)
+fn prototype() -> Prototype {
+    let params: Vec<Width> = [Width::I64, Width::I64];
+    for w in [Width::I64, Width::F64, Width::F32] {
+        for _ in 0..INPUTS {
+            params.push(w);
+        }
+    }
+    return new Prototype(params, Width::I64);
+}
+
+fn build(Shape shape) -> Graph {
+    let w = Width::I64;
+    // callback, data, nine words, a double, a single and a last word. The
+    // words exhaust the integer registers on every target.
+    let b = Block::new([w, w, w, w, w, w, w, w, w, w, w, Width::F64, Width::F32, w]);
+    let buffer = b.push(Node::StackSlot(shape.size));
+    let aligned = b.push(Node::AlignedSlot(16, 16));
+    let _ = b.push(Node::Store(buffer, 2));
+    let _ = b.push(Node::StoreAt(buffer, shape.size - 8, 13));
+    let _ = b.push(Node::Store(aligned, 9));
+    let _ = b.push(Node::StoreAt(aligned, 8, 11));
+    let words: Vec<int> = Vec::new();
+    let doubles: Vec<int> = Vec::new();
+    let singles: Vec<int> = Vec::new();
+    let count = if shape.live < INPUTS {
+        INPUTS
+    } else {
+        shape.live
+    };
+    for i in 0..count {
+        words.push(b.push(Node::LoadAt(w, 1, 8 * i)));
+        doubles.push(b.push(Node::LoadAt(Width::F64, 1, 8 * (count + i))));
+        singles.push(b.push(Node::LoadAt(Width::F32, 1, 16 * count + 4 * i)));
+    }
+    let inputs: Vec<int> = [buffer, b.push(Node::Const(w, shape.size))];
+    for ids in [words, doubles, singles] {
+        for i in 0..INPUTS {
+            inputs.push(ids[count - 1 - i]);
+        }
+    }
+    // Two calls make it worthwhile to keep values in saved registers.
+    let first = b.push(Node::Indirect(0, inputs, prototype()));
+    let second = b.push(Node::Indirect(0, inputs, prototype()));
+    let reply = b.push(Node::Apply(Binary::Add, first, second));
+    // The callback overwrote the data, so these must come from the frame.
+    let sum = total(b, words, 0, reply);
+    for id in [
+        b.push(Node::Load(w, buffer)),
+        b.push(Node::LoadAt(w, buffer, shape.size - 8)),
+        b.push(Node::Load(w, aligned)),
+    ] {
+        sum = b.push(Node::Apply(Binary::Add, sum, id));
+    }
+    let fp = b.push(
+        Node::Float(
+            FloatOp::Add,
+            float_total(b, doubles),
+            b.push(Node::LoadAt(Width::F64, aligned, 8)),
+        ),
+    );
+    let fs = b.push(Node::Float(FloatOp::Add, float_total(b, singles), 12));
+    let _ = b.push(Node::StoreAt(1, 0, fp));
+    let _ = b.push(Node::StoreAt(1, 8, fs));
+    if shape.gap == 0 {
+        let out = b.push(Node::Apply(Binary::Add, sum, 10));
+        b.exit = Exit::Return(out);
+        return new Graph([b], w);
+    }
+    // Return from a long block, or branch over it. The distant block walks
+    // the stack after an epilogue has already appeared in the function.
+    let skip = b.push(Node::Apply(Binary::LtS, 10, 9));
+    b.exit = Exit::Branch(skip, new Edge(2, [buffer, sum, 10]), new Edge(1, [sum, 10]));
+    let gap = Block::new([w, w]);
+    let x = 0;
+    for _ in 0..shape.gap {
+        x = gap.push(Node::Apply(Binary::Add, gap.push(Node::Apply(Binary::Xor, x, 1)), 1));
+    }
+    gap.exit = Exit::Return(gap.push(Node::Direct("frame_mark", [x], w)));
+    let end = Block::new([w, w, w]);
+    let mark = end.push(Node::Direct("frame_mark", [1], w));
+    let back = end.push(Node::LoadAt(w, 0, shape.size - 8));
+    let out = end.push(Node::Apply(Binary::Add, back, mark));
+    end.exit = Exit::Return(end.push(Node::Apply(Binary::Add, out, 2)));
+    return new Graph([b, gap, end], w);
+}
+
+// A call with count words, mostly on the stack. Live values saved around
+// it share the outgoing area, which crosses the 2 KiB probe limit.
+fn outgoing(int count) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let inputs: Vec<int> = [b.push(Node::Const(w, count))];
+    let params: Vec<Width> = [w];
+    for i in 1..count {
+        inputs.push(b.push(Node::LoadAt(w, 1, 8 * i)));
+        params.push(w);
+    }
+    let live: Vec<int> = Vec::new();
+    for i in 0..INPUTS {
+        live.push(b.push(Node::LoadAt(w, 1, 8 * (MAX_CALL + i))));
+    }
+    let proto = new Prototype(params, w);
+    let reply = b.push(proto.variadic_indirect(0, inputs, 1));
+    b.exit = Exit::Return(total(b, live, 0, reply));
+    return new Graph([b], w);
+}
+
+fn open(string arch) -> Result<Emitter, Error> {
+    return match open_target(arch, true) {
+        Ok(writer) => Ok(writer),
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+}
+
+fn accepts(string arch, int size) -> Result<bool, Error> {
+    let m = open(arch)?;
+    return match m.graph("largest", build(new Shape("largest", size, 4, 2600))) {
+        Ok(_) => Ok(true),
+        Err(Error::FrameLimit(_)) => Ok(false),
+        Err(_) => {
+            raise Error::Unsupported("a frame past the limit must report FrameLimit");
+        },
+    };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let arch = argv[1];
+    // Find the exact limit for this target's spills and saved registers.
+    let largest = FRAME_LIMIT;
+    while !accepts(arch, largest)? {
+        largest -= 8;
+    }
+    let text = "";
+    let m = open(arch)?;
+    for shape in shapes(largest) {
+        if argv.len() > 2 {
+            text = text + "CASE(" + shape.name + ", " + shape.size.show() + ", " + shape
+                .live
+                .show() + ", " + shape.gap.show() + ")\n";
+        } else {
+            let _ = m.graph(shape.name, build(shape))?;
+        }
+    }
+    for count in [
+        9,
+        128,
+        240,
+        241,
+        242,
+        243,
+        244,
+        245,
+        246,
+        247,
+        248,
+        249,
+        250,
+        251,
+        252,
+        253,
+        254,
+        255,
+        MAX_CALL,
+    ] {
+        let name = "call_" + count.show();
+        if argv.len() > 2 {
+            text = text + "CALL(" + name + ", " + count.show() + ")\n";
+        } else {
+            let _ = m.graph(name, outgoing(count))?;
+        }
+    }
+    let bytes = if argv.len() > 2 {
+        to_bytes(text)
+    } else {
+        m.finish()?
+    };
+    if write_all(stdout(), bytes).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}
