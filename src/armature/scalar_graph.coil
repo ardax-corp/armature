@@ -38,6 +38,7 @@ use armature::branches::transfer;
 use armature::branches::schedule;
 use armature::branches::copy_reg;
 use armature::fp::FloatTarget;
+use armature::fp::SOURCE_ONLY;
 use armature::fp::SaveMap;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
@@ -488,6 +489,20 @@ impl SlotLayout {
                     }
                 }
                 id += 1;
+            }
+        }
+    }
+
+    // Return to the value IDs from before the live ranges were split.
+    pub fn rename(SplitGraph split) {
+        for k in 0..self.slots.len() {
+            let (i, id, offset) = self.slots[k];
+            let placed = split.placed[i];
+            for j in 0..placed.len() {
+                if placed[j] == id {
+                    self.slots[k] = (i, split.graph.blocks[i].params.len() + j, offset);
+                    break;
+                }
             }
         }
     }
@@ -1159,7 +1174,7 @@ fn improve_mixed(
     Signature sig,
     GraphPlan plan,
     bool tracked,
-) -> Result<Option<(GraphPlan, Graph, Vec<Vec<Width>>)>, Error> {
+) -> Result<Option<(GraphPlan, SplitGraph)>, Error> {
     let spilled = plan.spills > 0;
     for p in plan.blocks {
         spilled = spilled || p.spills();
@@ -1170,7 +1185,7 @@ fn improve_mixed(
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
     let best = plan_cost(m, g, plan_homes(plan), loops.depth);
-    let result: Option<(GraphPlan, Graph, Vec<Vec<Width>>)> = None;
+    let result: Option<(GraphPlan, SplitGraph)> = None;
     let most = if t.abi.setup.is_none() || tracked {
         capacity(m.abi, 0)
     } else {
@@ -1194,7 +1209,7 @@ fn improve_mixed(
             let cost = plan_cost(m, s.graph, plan_homes(next), loops.depth);
             if cost < best {
                 best = cost;
-                result = Some((next, s.graph, s.types));
+                result = Some((next, s));
             }
         }
         kept = if kept == most && smaller {
@@ -1303,6 +1318,55 @@ fn place_mixed(
     return Ok(new GraphPlan(plans, spills, aligned, frame, locals + wide > 0, kept));
 }
 
+/// Whether markers only ask for instruction offsets, not for values.
+fn source_only(GraphMarkers trace) -> bool {
+    for block in trace.blocks {
+        if let Some(points) = block {
+            for bound in points.bounds {
+                let (_, until) = bound;
+                if until != SOURCE_ONLY {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// Name the same instructions in a graph with split live ranges, so that a
+// line table does not change the code it describes.
+fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
+    let blocks: Vec<Option<Markers>> = Vec::with_capacity(trace.blocks.len());
+    for i in 0..trace.blocks.len() {
+        if let Some(points) = trace.blocks[i] {
+            let params = g.blocks[i].params.len();
+            let placed = split.placed[i];
+            let bounds: Vec<(int, int)> = Vec::with_capacity(points.bounds.len());
+            for bound in points.bounds {
+                let (before, until) = bound;
+                let k = before - params;
+                bounds
+                    .push(
+                        (
+                            if k < 0 {
+                                before
+                            } else if k < placed.len() {
+                                placed[k]
+                            } else {
+                                split.types[i].len()
+                            },
+                            until,
+                        ),
+                    );
+            }
+            blocks.push(Some(new Markers(bounds, points.emit, Vec::new(), Vec::new())));
+        } else {
+            blocks.push(None);
+        }
+    }
+    return new GraphMarkers(blocks, Vec::new());
+}
+
 fn emit_with_layout(
     Machine m,
     FloatTarget t,
@@ -1339,14 +1403,25 @@ fn emit_with_layout(
     if markers.is_some() && watches {
         m.indexed = None;
     }
-    // Traces and hooks name the values of the original graph.
+    // Value ranges and hooks name the values of the original graph. A line
+    // table only names its instructions, which keep their order.
+    let plain = !captures_values(t) && !(watches && layout.is_some());
+    if let Some(trace) = markers {
+        plain = plain && !watches && source_only(trace);
+    }
+    let renamed: Option<SplitGraph> = None;
+    let active = markers;
     let plan = plan_graph(m, t, g, types, sig, markers.is_some() && watches, saves.is_some())?;
-    if markers.is_none() && layout.is_none() && !captures_values(t) {
+    if plain {
         if let Some(better) = improve_mixed(m, t, g, types, sig, plan, saves.is_some())? {
-            let (next, split, widths) = better;
+            let (next, split) = better;
             plan = next;
-            g = split;
-            types = widths;
+            if let Some(trace) = markers {
+                active = Some(move_markers(trace, g, split));
+            }
+            renamed = Some(split);
+            g = split.graph;
+            types = split.types;
         }
     }
     let plans = plan.blocks;
@@ -1389,17 +1464,39 @@ fn emit_with_layout(
         }
         homes.push(row);
     }
-    let body = new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers);
+    let body = new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, active);
     if mapped {
         let artifact = emit_layout_labels(body, m, g, types, homes, frame, kept, offsets)?;
         // Wait for the final branch layout. Retries reuse the same frame,
         // including any spill compaction and preserved register prefix.
         if let Some(map) = layout {
             map.capture(g, plans, local_bases, m.abi.aligned(frame + kept * 8));
+            if let Some(split) = renamed {
+                map.rename(split);
+            }
         }
+        copy_ranges(active, markers);
         return Ok(artifact);
     }
-    return emit_layout(body, m, g, types, homes, frame, kept);
+    let artifact = emit_layout(body, m, g, types, homes, frame, kept)?;
+    copy_ranges(active, markers);
+    return Ok(artifact);
+}
+
+// Give the results to the markers of the caller.
+fn copy_ranges(Option<GraphMarkers> from, Option<GraphMarkers> to) {
+    if let Some(source) = from {
+        if let Some(trace) = to {
+            for i in 0..source.blocks.len() {
+                if let Some(points) = trace.blocks[i] {
+                    if let Some(found) = source.blocks[i] {
+                        points.ranges = found.ranges;
+                        points.frames = found.frames;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn plan_blocks(

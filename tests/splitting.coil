@@ -10,6 +10,7 @@ use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Error;
+use armature::ir::FloatOp;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -19,6 +20,7 @@ use armature::split_homes::improve;
 use armature::stack::FIRST_SLOT;
 use armature::targets::open_target;
 use splits::check_split;
+use banked::check_case as check_mixed;
 use symbolic::check_case;
 use tests::assert;
 
@@ -246,6 +248,57 @@ test("a block that is never reached does not disturb the split") {
         // With unwind tables the emitter plans both register files itself.
         if let Ok(m) = open_target(name, true) {
             assert!(m.graph("lost", h).is_ok());
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+// Only the second block has integer values, and it has too many.
+test("a split block can follow one without integer values") {
+    let d = Width::F64;
+    let w = Width::I64;
+    let entry = Block::new([d, d]);
+    entry.exit = Exit::Jump(new Edge(1, [entry.push(Node::Float(FloatOp::Add, 0, 1)), 1]));
+    let b = Block::new([d, d]);
+    let first = b.push(Node::Convert(Conversion::Bitcast, 0));
+    let live: Vec<int> = [first];
+    for i in 1..30 {
+        live.push(b.push(Node::Apply(Binary::Mul, first, live[i - 1])));
+    }
+    let total = first;
+    for _ in 0..2 {
+        for v in live {
+            total = b.push(Node::Apply(Binary::Xor, total, v));
+        }
+    }
+    b.exit = Exit::Return(total);
+    let g = new Graph([entry, b], w);
+    for t in targets() {
+        assert!(check_mixed(t, g).is_ok());
+    }
+}
+
+// Neither block has an integer value to plan, only calls that need the
+// floating ones in memory.
+test("live ranges split in code without integer values") {
+    let d = Width::F64;
+    let entry = Block::new([d]);
+    entry.exit = Exit::Jump(new Edge(1, [0]));
+    let b = Block::new([d]);
+    let x = b.push(Node::Float(FloatOp::Mul, 0, 0));
+    for _ in 0..3 {
+        x = b.push(Node::Direct("probe", [x], d));
+    }
+    b.exit = Exit::Return(b.push(Node::Float(FloatOp::Add, x, 0)));
+    let g = new Graph([entry, b], d);
+    for t in targets() {
+        assert!(check_mixed(t, g).is_ok());
+    }
+    for name in ["x86_64", "aarch64", "riscv64", "x86_64-macos", "x86_64-windows"] {
+        if let Ok(m) = open_target(name, true) {
+            let _ = m.declare("probe", [d], d);
+            assert!(m.graph("caller", g).is_ok());
         } else {
             assert!(false);
         }

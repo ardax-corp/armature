@@ -1028,7 +1028,11 @@ fn marked_nodes(
         }
         if let Node::Convert(kind, v) = node {
             if moves_home(kind) && regs[id] >= 0 && regs[v] == regs[id] {
-                // Both names share one home.
+                // Both names share one home. Without integer values there
+                // is no integer plan that could cover this node.
+                if start == id {
+                    start = id + 1;
+                }
                 id = id + 1;
                 continue;
             }

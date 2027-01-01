@@ -85,6 +85,7 @@ fn physical(Machine m, Vec<Node> nodes, int params, int id, Vec<int> marks, Vec<
 class Split {
     pub block: Block,
     pub widths: Vec<Width>,
+    pub placed: Vec<int>,
 }
 
 // Uses of one block, shared by both rounds of the search.
@@ -281,6 +282,8 @@ class Search {
     pub nodes: Vec<Node>,
     pub types: Vec<Width>,
     pub cold: Vec<bool>,
+    // The new ID of each original instruction, in order.
+    pub placed: Vec<int>,
 }
 
 // Constants are cheaper to recreate than to reload.
@@ -396,9 +399,12 @@ impl Search {
         for id in self.pending {
             let node = self.block.nodes[id - self.block.params.len()];
             self.ids[id] = self.push(remap_node(node, self.ids), self.widths[id]);
+            self.placed.push(self.ids[id]);
         }
         self.pending.clear();
-        return self.push(remap_node(last, self.ids), w);
+        let fresh = self.push(remap_node(last, self.ids), w);
+        self.placed.push(fresh);
+        return fresh;
     }
 
     // Choose which inputs begin in registers.
@@ -638,6 +644,7 @@ impl Search {
         for id in self.pending {
             let node = self.block.nodes[id - self.block.params.len()];
             self.ids[id] = self.push(remap_node(node, self.ids), self.widths[id]);
+            self.placed.push(self.ids[id]);
         }
         self.pending.clear();
         self.recreate();
@@ -711,6 +718,7 @@ fn split_block(
         Vec::with_capacity(b.nodes.len() + 8),
         types,
         cold,
+        Vec::with_capacity(b.nodes.len()),
     );
     s.arrive(cold);
     for i in 0..b.nodes.len() {
@@ -724,7 +732,7 @@ fn split_block(
         }
     }
     let exit = s.finish(targets);
-    return (new Split(new Block(b.params, s.nodes, exit), s.types), s.cold);
+    return (new Split(new Block(b.params, s.nodes, exit), s.types, s.placed), s.cold);
 }
 
 /// Which block parameters reach an instruction, a condition or a return,

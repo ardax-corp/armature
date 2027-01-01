@@ -50,6 +50,8 @@ use armature::stack::FIRST_SLOT;
 class SplitGraph {
     pub graph: Graph,
     pub types: Vec<Vec<Width>>,
+    // The new value ID of each source instruction, in the same order.
+    pub placed: Vec<Vec<int>>,
     pub live: Vec<Vec<bool>>,
     // Block parameters that are still needed after some later call.
     pub lasting: Vec<Vec<bool>>,
@@ -138,11 +140,13 @@ fn split_graph(
     }
     let blocks: Vec<Block> = Vec::new();
     let widths: Vec<Vec<Width>> = Vec::new();
+    let placed: Vec<Vec<int>> = Vec::new();
     // The first round finds the parameters that should start in memory. The
     // second one knows where its neighbors expect them.
     for round in 0..2 {
         blocks = Vec::with_capacity(n);
         widths = Vec::with_capacity(n);
+        placed = Vec::with_capacity(n);
         for i in 0..n {
             let (part, row) = split_block(
                 budget,
@@ -157,6 +161,7 @@ fn split_graph(
             cold[i] = row;
             blocks.push(part.block);
             widths.push(part.widths);
+            placed.push(part.placed);
         }
         if !has(cold, true) {
             break;
@@ -165,7 +170,13 @@ fn split_graph(
             spread_cold(g, cold, live, read);
         }
     }
-    return new SplitGraph(new Graph(blocks, g.result), widths, live, lasting_params(g, marks));
+    return new SplitGraph(
+        new Graph(blocks, g.result),
+        widths,
+        placed,
+        live,
+        lasting_params(g, marks),
+    );
 }
 
 // A parameter lasts if a call runs before its last use in this block or
@@ -426,7 +437,7 @@ fn hints(Graph g, int id, int from, Vec<int> previous, int usable) -> Vec<int> {
     let args = edge_args(g.blocks[from].exit, id);
     let wanted: Vec<int> = Vec::with_capacity(args.len());
     for v in args {
-        let loc = previous[v];
+        let loc = at(previous, v);
         if loc >= 0 && loc < FIRST_SLOT && (usable & (1 << loc)) != 0 {
             wanted.push(loc);
             usable &= ~(1 << loc);

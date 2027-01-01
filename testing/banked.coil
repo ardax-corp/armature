@@ -198,7 +198,9 @@ fn plan_splits(Native t, Mixed from) -> Result<Option<Mixed>, Error> {
     let sig = target.abi.classify(g.blocks[0].params, g.result)?;
     let plan = plan_graph(m, target, g, from.types, sig, false, true)?;
     if let Some(better) = improve_mixed(m, target, g, from.types, sig, plan, true)? {
-        let (next, split, types) = better;
+        let (next, rewritten) = better;
+        let split = rewritten.graph;
+        let types = rewritten.types;
         if verify_graph(split)? != types {
             raise Error::Unsupported("split graph has the wrong types");
         }
