@@ -31,6 +31,7 @@ use armature::fp::CallHooks;
 use armature::fp::CallUses;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_values::plan_values;
+use armature::convention::Bare;
 use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
@@ -51,9 +52,11 @@ use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
+use armature::x64::steady as x_steady;
 use armature::x64::float_target as x_float;
 use armature::a64::full_range as a_range;
 use armature::a64::float_target as a_float;
+use armature::dwarf::uleb;
 use armature::rv64::Rv64;
 use armature::rv64::emit_range as rv_range;
 use armature::rv64::float_target as rv_float;
@@ -70,7 +73,13 @@ shared class Profile {
     pub unshared: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     pub pairs: PairRule,
     pub packing: Packing,
+    pub steady: fn(Node) -> bool,
+    // Whether the function has a frame record.
+    pub framed: bool,
     pub saved: int,
+    pub saved_floats: int,
+    // The number of the first floating register in unwind tables.
+    pub first_float: int,
 }
 
 fn arm_table() -> Frames {
@@ -140,9 +149,20 @@ fn rv_leave(Trace trace, Code code) {
 }
 
 fn enter(Profile p, Code code) {
-    p.saved = 0;
-    p.trace.begin();
+    begin(p, true);
     p.setup(p.trace, code);
+}
+
+fn always_steady(Node node) -> bool {
+    return true;
+}
+
+// The rules of the table's common entry hold until the function returns.
+fn begin(Profile p, bool framed) {
+    p.framed = framed;
+    p.saved = 0;
+    p.saved_floats = 0;
+    p.trace.begin();
 }
 
 // All three profiles use the encoder numbers for their preserved GPRs
@@ -158,25 +178,20 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
     }
 }
 
-// Code that runs before the saves can follow the saving path in the
-// final layout.
-fn forget_saves(Profile p, int pc, Vec<int> regs, int count) {
+// These saves sit below the locals, at any distance that a frame allows.
+fn record_floats(Profile p, int pc, Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
     for i in 0..count {
-        p.trace.rules.emit(0x08); // DW_CFA_same_value
-        p.trace.rules.emit(regs[i]);
+        p.trace.rules.emit(0x05); // DW_CFA_offset_extended
+        p.trace.rules.emit(p.first_float + regs[i]);
+        uleb(p.trace.rules, distance / 8 - i);
+        p.saved_floats = p.saved_floats | (1 << regs[i]);
     }
-    p.saved = 0;
 }
 
-fn exit_frame(Profile p, Code code, Code -> unit last) {
-    // Restore the active frame rules at the next block in layout order.
-    p.trace.advance(code.offset());
-    p.trace.rules.emit(0x0a); // DW_CFA_remember_state
-    // The common epilogue has reloaded all registers and released the
-    // spill frame. Switch rules before popping the frame record.
-    let mask = p.saved;
-    let reg = 0;
+// The registers hold the values of the caller again.
+fn same_values(Profile p, int mask, int first) {
+    let reg = first;
     while mask != 0 {
         if (mask & 1) != 0 {
             p.trace.rules.emit(0x08); // DW_CFA_same_value
@@ -185,6 +200,30 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
         reg = reg + 1;
         mask = mask >> 1;
     }
+}
+
+// Code that runs before the saves can follow the saving path in the
+// final layout.
+fn forget_saves(Profile p, int pc) {
+    p.trace.advance(pc);
+    same_values(p, p.saved, 0);
+    same_values(p, p.saved_floats, p.first_float);
+    p.saved = 0;
+    p.saved_floats = 0;
+}
+
+fn exit_frame(Profile p, Code code, Code -> unit last) {
+    if !p.framed {
+        last(code);
+        return;
+    }
+    // Restore the active frame rules at the next block in layout order.
+    p.trace.advance(code.offset());
+    p.trace.rules.emit(0x0a); // DW_CFA_remember_state
+    // The common epilogue has reloaded all registers and released the
+    // spill frame. Switch rules before popping the frame record.
+    same_values(p, p.saved, 0);
+    same_values(p, p.saved_floats, p.first_float);
     p.leave(p.trace, code);
     last(code);
     p.trace.advance(code.offset());
@@ -194,6 +233,7 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
 fn scalar(Profile p, Machine m) -> FloatTarget {
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
+    t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
     return t;
 }
 
@@ -213,7 +253,14 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
             count,
             distance,
         ),
-        fn (int pc, Vec<int> regs, int count) use (p) => forget_saves(p, pc, regs, count),
+        fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_floats(
+            p,
+            pc,
+            regs,
+            count,
+            distance,
+        ),
+        fn (int pc) use (p) => forget_saves(p, pc),
     );
     return (m, saves);
 }
@@ -497,6 +544,10 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             x_range,
             PairRule::Consecutive,
             Packing::Sse2,
+            x_steady,
+            true,
+            0,
+            0,
             0,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
@@ -512,7 +563,11 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             a_range,
             PairRule::Even,
             Packing::Neon,
+            always_steady,
+            true,
             0,
+            0,
+            64,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -537,7 +592,11 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         rv_range,
         PairRule::Split,
         cpu.packing(),
+        always_steady,
+        true,
         0,
+        0,
+        32,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }

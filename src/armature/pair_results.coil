@@ -1,0 +1,150 @@
+// Results of two words that never need a home of their own. A call can
+// write each word straight to the value that reads it, and a return can
+// take both words from the values that they come from.
+use armature::addressing::FOLDED;
+use armature::flow::filled;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::fixed_inputs;
+use armature::ir::is_packed_call;
+use armature::ir::two_fields;
+use armature::ir::variable_inputs;
+
+/// For each node that returns two words, the values that read the first
+/// and the second one, or -1. A row of -2 keeps the pair together. The
+/// table is empty if no call in the block returns a pair.
+fn word_readers(int params, Vec<Node> nodes, Vec<Width> widths, Vec<int> last) -> Vec<int> {
+    let found = false;
+    for i in 0..nodes.len() {
+        if two_fields(widths[params + i]) && call_inputs(nodes[i]).is_some() {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return Vec::new();
+    }
+    let rows = filled(nodes.len() * 2, -2);
+    for i in 0..nodes.len() {
+        let id = params + i;
+        let node = nodes[i];
+        if last[id] == -1 {
+            continue;
+        }
+        if let Node::Word(pair, index) = node {
+            if pair >= params {
+                let at = (pair - params) * 2;
+                if rows[at + index] >= 0 {
+                    rows[at] = -2;
+                    rows[at + 1] = -2;
+                } else if rows[at + index] == -1 {
+                    rows[at + index] = id;
+                }
+            }
+            continue;
+        }
+        let (a, b, extra) = fixed_inputs(node);
+        for v in [a, b, extra] {
+            keep(rows, params, v);
+        }
+        if let Some(inputs) = variable_inputs(node) {
+            let (pointer, args) = inputs;
+            keep(rows, params, pointer);
+            for v in args {
+                keep(rows, params, v);
+            }
+            if two_fields(widths[id]) && !is_packed_call(node) && last[id] < last.len() {
+                rows[2 * i] = -1;
+                rows[2 * i + 1] = -1;
+            }
+        }
+    }
+    return rows;
+}
+
+fn keep(Vec<int> rows, int params, int id) {
+    if id >= params {
+        rows[(id - params) * 2] = -2;
+        rows[(id - params) * 2 + 1] = -2;
+    }
+}
+
+/// Retire such pairs from the table of last uses. The result lists the
+/// nodes with the reads moved up to their calls, or nothing if they are
+/// already there. Only the allocator needs that order.
+fn forward_pairs(
+    int params,
+    Vec<Node> nodes,
+    Vec<Width> widths,
+    Vec<int> last,
+    int output,
+) -> Vec<int> {
+    let end = last.len();
+    if output >= params && output + 1 == end && last[output] == end {
+        if let Node::Words(a, b) = nodes[output - params] {
+            last[a] = end;
+            last[b] = end;
+            last[output] = FOLDED;
+        }
+    }
+    let rows = word_readers(params, nodes, widths, last);
+    if rows.len() == 0 {
+        return rows;
+    }
+    let order: Vec<int> = Vec::with_capacity(nodes.len());
+    let moved = false;
+    for i in 0..nodes.len() {
+        if let Node::Word(pair, _) = nodes[i] {
+            if last[params + i] >= 0 && pair >= params && rows[(pair - params) * 2] != -2 {
+                continue;
+            }
+        }
+        moved = moved || order.len() != i;
+        order.push(i);
+        if rows[2 * i] >= 0 || rows[2 * i + 1] >= 0 {
+            last[params + i] = params + i;
+            for id in [rows[2 * i], rows[2 * i + 1]] {
+                if id >= 0 {
+                    moved = moved || id != params + order.len();
+                    order.push(id - params);
+                }
+            }
+        }
+    }
+    return if moved {
+        order
+    } else {
+        Vec::new()
+    };
+}
+
+/// The same entries in the new order, after those of the parameters.
+fn permuted<T>(Vec<T> row, int params, Vec<int> order) -> Vec<T> {
+    if row.len() != params + order.len() {
+        return row;
+    }
+    let out: Vec<T> = Vec::with_capacity(row.len());
+    for id in 0..params {
+        out.push(row[id]);
+    }
+    for i in order {
+        out.push(row[params + i]);
+    }
+    return out;
+}
+
+/// Undo permuted.
+fn restored(Vec<int> row, int params, Vec<int> order) -> Vec<int> {
+    if row.len() != params + order.len() {
+        return row;
+    }
+    let out = filled(row.len(), -1);
+    for id in 0..params {
+        out[id] = row[id];
+    }
+    for i in 0..order.len() {
+        out[params + order[i]] = row[params + i];
+    }
+    return out;
+}

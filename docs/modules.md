@@ -1491,8 +1491,15 @@ Raw definitions from `define` and `define_artifact` get no inferred rules.
 | RV64 lp64d | s0 | Caller s0 and ra, 16 bytes |
 
 This mode uses the mixed scalar allocator and keeps the frame pointer
-stable across stack arguments and local storage. It adds instructions
-and metadata even to leaf functions. The ordinary module constructors
+stable across stack arguments and local storage.
+
+A function that calls nothing and uses no stack [has no frame record](design.md#leaf-functions-without-a-frame-record).
+The unwind tables still describe it at every instruction. A profiler that
+only follows frame pointers, such as `perf record --call-graph fp`, misses
+the caller of such a function. Use the tables instead, for example with
+`--call-graph dwarf`.
+
+The ordinary module constructors
 keep their existing lowering and omit unwind tables. The RISC-V profile
 uses the baseline ISA. Construct a separate module per compilation worker.
 

@@ -268,7 +268,7 @@ test("integer homes align in a mixed loop without extra saves or changes to the 
         };
 
         let sig = t.abi.classify(entry.params, w)?;
-        let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
+        let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
         let fp = plans[2].regs;
         let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
         assert!(kept == 0 && frame == 0 && plans[2].regs == fp);
@@ -344,8 +344,8 @@ test("reclaimed mixed loop homes remain separate from floating spills") {
     let m = native_machine(Native::SystemV64);
     let t = x86(m);
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
-    let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
-    let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true)?;
+    let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
+    let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
     let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
     assert!(kept > 0 && spills(old[2].regs) > 0);
     for id in 0..plans.len() {
@@ -456,8 +456,8 @@ test("mixed acyclic blocks reclaim GP slots only when repeated calls pay for sav
                 Native::Lp64d => rv(m),
             };
             let sig = t.abi.classify(g.blocks[0].params, g.result)?;
-            let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true)?;
-            let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true)?;
+            let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
+            let (old, _, _, _, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
             assert!(old[3].gp_live.len() == count && old[3].gp_live[0] != 0);
             assert!(old[3].fp_live[0] != 0 && spills(old[1].regs) > 0);
             let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
@@ -513,7 +513,7 @@ test("mixed call masks count twice only on a shared reachable path") {
         }
         let g = new Graph(blocks, w);
         let sig = t.abi.classify(entry.params, w)?;
-        let (plans, _, _, frame, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true)?;
+        let (plans, _, _, frame, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true, false)?;
         let mask = plans[1].gp_live[0];
         assert!(mask != 0 && mask == plans[2].gp_live[0]);
         let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;

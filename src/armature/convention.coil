@@ -6,6 +6,7 @@ use armature::ir::buffer_result;
 use armature::ir::check_signature;
 use armature::ir::check_variadic;
 use armature::ir::check_variadic_result;
+use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_vector;
 use armature::ir::Error;
@@ -78,6 +79,15 @@ enum VectorRule {
     Words,
 }
 
+/// Entry of a function without calls, frame, saves or stack arguments.
+/// The return and trap callbacks must then skip the end of the setup.
+class Bare {
+    pub begin: fn(Code) -> unit,
+    // Whether the code for a node leaves the stack pointer alone. A
+    // function with any other node keeps its setup.
+    pub steady: fn(Node) -> bool,
+}
+
 /// Scalar convention with separate integer and FP banks.
 class Convention {
     pub integer: Abi,
@@ -93,6 +103,8 @@ class Convention {
     // Optional fixed entry sequence, paired with the machine return
     // and trap callbacks. Account for its size in integer.entry_bytes.
     pub setup: Option<fn(Code) -> unit>,
+    // Optional replacement for setup in functions that need no frame.
+    pub bare: Option<Bare>,
     pub variadic: Variadic,
     pub vectors: VectorRule,
 }

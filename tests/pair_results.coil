@@ -1,0 +1,116 @@
+use armature::addressing::FOLDED;
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::registers::EFFECT_ONLY;
+use banked::{Mixed, check_case, check_mixed, plan_mixed, plan_splits};
+use tests::assert;
+
+const I = Width::I64;
+
+const F = Width::F64;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+// The ordinary plan, without markers that name values.
+fn planned(Native t, Graph g) -> Result<Mixed, string> {
+    if let Ok(found) = plan_mixed(t, g) {
+        let (_, mixed) = found;
+        if let Some(all) = mixed {
+            if let Ok(plans) = plan_splits(t, all) {
+                return Ok(plans[0]);
+            }
+        }
+    }
+    raise "expected a plan with both register files";
+}
+
+// (a, b) = f(); (c, d) = g(); return (b, c) in the widths of the pair.
+// The words of the first result are read only after the second call.
+fn late(Width pair) -> Graph {
+    let none: Vec<Width> = [];
+    let b = Block::new(none);
+    let first = b.push(Node::Direct("f", [], pair));
+    let second = b.push(Node::Direct("g", [], pair));
+    let low = b.push(Node::Word(second, 0));
+    let _ = b.push(Node::Word(first, 0));
+    let high = b.push(Node::Word(first, 1));
+    b.exit = Exit::Return(b.push(Node::Words(low, high)));
+    return new Graph([b], pair);
+}
+
+fn pairs() -> Vec<(Width, Width, Width)> {
+    return [
+        (Width::I64Pair, I, I),
+        (Width::F64Pair, F, F),
+        (Width::I64F64, I, F),
+        (Width::F64I64, F, I),
+    ];
+}
+
+test("the words of a call result need no pair") {
+    for t in targets() {
+        for (pair, x, y) in pairs() {
+            let g = late(pair);
+            assert!(check_case(t, g)?);
+            let all = planned(t, g)?;
+            assert!(all.plans[0].regs[0] == EFFECT_ONLY);
+            assert!(all.plans[0].regs[1] == EFFECT_ONLY);
+            assert!(all.plans[0].regs[5] == FOLDED);
+            // The call writes the second word, so its home must survive g.
+            let home = if y == F {
+                all.plans[0].regs[4]
+            } else {
+                all.plans[0].gp[4]
+            };
+            assert!(home >= 0);
+            all.plans[0].fp_live = [0, 0];
+            all.plans[0].gp_live = [0, 0];
+            all.kept = 0;
+            all.floats = 0;
+            assert!(check_mixed(t, all).is_err());
+        }
+    }
+}
+
+test("a pair that something else reads keeps its home") {
+    let none: Vec<Width> = [];
+    for t in targets() {
+        // Another call takes the whole result.
+        let b = Block::new(none);
+        let first = b.push(Node::Direct("f", [], Width::F64Pair));
+        let word = b.push(Node::Word(first, 0));
+        let other = b.push(Node::Word(first, 0));
+        let sum = b.push(Node::Words(word, other));
+        b.exit = Exit::Return(sum);
+        let g = new Graph([b], Width::F64Pair);
+        assert!(check_case(t, g)?);
+        let found = planned(t, g)?;
+        assert!(found.plans[0].regs[0] != EFFECT_ONLY);
+        // A return reads both the pair and one of its words.
+        let c = Block::new([I]);
+        let first = c.push(Node::Direct("f", [], Width::I64Pair));
+        let _ = c.push(Node::Store(0, c.push(Node::Word(first, 1))));
+        c.exit = Exit::Return(first);
+        let g = new Graph([c], Width::I64Pair);
+        assert!(check_case(t, g)?);
+        let found = planned(t, g)?;
+        assert!(found.plans[0].regs[1] >= 0);
+    }
+}
+
+// Unused words have no home, and the call still runs.
+test("a call result can stay unread") {
+    let none: Vec<Width> = [];
+    let b = Block::new([Width::I128, I]);
+    let _ = b.push(Node::Direct("g", [], Width::I128));
+    b.exit = Exit::Return(0);
+    for t in targets() {
+        assert!(check_case(t, new Graph([b], Width::I128))?);
+    }
+}

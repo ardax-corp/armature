@@ -23,7 +23,7 @@ use armature::ir::call_inputs;
 use armature::ir::moves_home;
 use armature::late_saves::LateSaves;
 use armature::late_saves::Region;
-use armature::late_saves::arrive;
+use armature::late_saves::save_later;
 use armature::late_saves::call_region;
 use armature::late_saves::reaches;
 use armature::loop_homes::align_loop_homes;
@@ -115,7 +115,12 @@ fn split_graph(
     Option<Region> region,
 ) -> SplitGraph {
     // Blocks that run before the saves cannot use the saved registers.
-    let plain = new Budget(budget.integer - budget.stable, 0, budget.float);
+    let plain = new Budget(
+        budget.integer - budget.stable,
+        0,
+        budget.float - budget.stable_float,
+        0,
+    );
     let n = g.blocks.len();
     // Treat every parameter as live first to find those that are not. Their
     // arguments need no home, so a second round leaves them out.
@@ -267,6 +272,7 @@ class Homes {
     pub floats: Vec<Vec<int>>,
     pub integer_saves: Vec<Vec<int>>,
     pub float_saves: Vec<Vec<int>>,
+    // Preserved registers of both files that the function saves.
     pub kept: int,
     pub late: Option<LateSaves>,
 }
@@ -586,10 +592,39 @@ fn place_split(
     let late: Option<LateSaves> = None;
     if let Some(part) = region {
         if kept > 0 {
-            late = arrive(m, g, part, rows, kept);
+            late = save_later(m, g, part, rows, kept);
         }
     }
     return Ok(new Placements(rows, saves, sizes, frame, kept, late, live_calls));
+}
+
+/// Whether no other plan can save a memory access. A value that is needed
+/// after a call is written and read once in any plan, or the preserved
+/// register that holds it is. A plan without slots that saves registers for
+/// one call, outside every loop, pays no more than that.
+fn saves_once(Graph g, Homes homes) -> bool {
+    let (calls, saving, block) = (0, 0, 0);
+    for i in 0..g.blocks.len() {
+        let integers = homes.integer_saves[i];
+        calls += integers.len();
+        for call in 0..integers.len() {
+            let floats = homes.float_saves.len() > 0 && homes.float_saves[i][call] != 0;
+            if integers[call] != 0 || floats {
+                saving += 1;
+                block = i;
+            }
+        }
+    }
+    if saving != 1 || (homes.kept > 0 && calls > 1) {
+        return false;
+    }
+    for i in block..g.blocks.len() {
+        let (x, y) = successors(g.blocks[i].exit);
+        if (x >= 0 && x <= block) || (y >= 0 && y <= block) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// Return a better plan with the graph it belongs to, or none.
@@ -606,9 +641,13 @@ fn improve(
     if !spilled {
         return Ok(None);
     }
+    let first = integer_homes(plan);
+    if plan.frame == 0 && saves_once(g, first) {
+        return Ok(None);
+    }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
-    let best = plan_cost(m, g, integer_homes(plan), loops.depth);
+    let best = plan_cost(m, g, first, loops.depth);
     let result: Option<(Placements, Graph, Vec<Vec<Width>>)> = None;
     let most = capacity(m.abi, 0);
     let region = call_region(g, flow);
@@ -617,7 +656,7 @@ fn improve(
     let kept = most;
     while kept >= 0 {
         let smaller = most > plan.kept;
-        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0), loops.depth, region);
+        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0, 0), loops.depth, region);
         if let Ok(next) = place_split(m, s, kept, flow, loops, region) {
             smaller = next.kept > plan.kept;
             let cost = plan_cost(m, s.graph, integer_homes(next), loops.depth);

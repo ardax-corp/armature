@@ -18,6 +18,8 @@ use armature::ir::Width;
 use armature::ir::infer;
 use armature::registers::saves_registers;
 use armature::split_homes::improve;
+use armature::split_homes::integer_homes;
+use armature::split_homes::saves_once;
 use armature::split_homes::split_graph;
 use armature::splitting::Budget;
 use armature::stack::FIRST_SLOT;
@@ -353,7 +355,7 @@ test("instructions that an encoder combines stay together") {
             let types = verify_graph(g)?;
             // Few registers, so that every step has to move a value.
             for size in 3..9 {
-                let split = split_graph(m, g, types, new Budget(size, 0, 0), [0], None).graph;
+                let split = split_graph(m, g, types, new Budget(size, 0, 0, 0), [0], None).graph;
                 assert!(check_split(g, split).is_ok());
                 let nodes = split.blocks[0].nodes;
                 let found = 0;
@@ -365,5 +367,55 @@ test("instructions that an encoder combines stay together") {
                 assert!(found == 1);
             }
         }
+    }
+}
+
+// Issue #72: planning again is most of the compile time of a function that
+// keeps a value across its only call, and cannot make it cheaper.
+fn planned_once(Native t, Graph g) -> Result<bool, Error> {
+    let m = native_machine(t);
+    let _ = verify_graph(g)?;
+    let plan = plan_for(new LocalAllocator(m), m, g)?;
+    return Ok(plan.frame == 0 && saves_once(g, integer_homes(plan)));
+}
+
+// Block 1 calls `count` times and then reads its second parameter. It
+// repeats if `again` is set.
+fn reads_after(int count, bool again) -> Graph {
+    let w = Width::I64;
+    let head = Block::new([w, w]);
+    head.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let body = Block::new([w, w]);
+    let value = 0;
+    for _ in 0..count {
+        value = body.push(Node::Direct("step", [value], w));
+    }
+    let sum = body.push(Node::Apply(Binary::Add, value, 1));
+    body.exit = if again {
+        let more = body.push(Node::Apply(Binary::LtU, sum, 1));
+        Exit::Branch(more, new Edge(1, [sum, 1]), new Edge(2, [sum]))
+    } else {
+        Exit::Jump(new Edge(2, [sum]))
+    };
+    let tail = Block::new([w]);
+    tail.exit = Exit::Return(0);
+    return new Graph([head, body, tail], w);
+}
+
+test("issue 72: one save outside loops needs no second plan") {
+    for t in targets() {
+        let g = reads_after(1, false);
+        assert!(planned_once(t, g)?);
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        let better = improve(m, g, verify_graph(g)?, plan)?;
+        assert!(better.is_none());
+    }
+}
+
+// The save would run in every iteration, so another plan can be cheaper.
+test("issue 72: a save in a loop is planned again") {
+    for t in targets() {
+        assert!(!planned_once(t, reads_after(1, true))?);
     }
 }

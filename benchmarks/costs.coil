@@ -125,7 +125,7 @@ fn plan(Native cpu, Graph g) -> Result<int, Error> {
     };
     let (legal, widths, _) = legalize_ranges(g, types, packing)?;
     let sig = t.abi.classify(legal.blocks[0].params, legal.result)?;
-    let (plans, _, _, _, _) = plan_blocks(m, t, legal, widths, sig, true)?;
+    let (plans, _, _, _, _) = plan_blocks(m, t, legal, widths, sig, true, true)?;
     return Ok(plans.len());
 }
 

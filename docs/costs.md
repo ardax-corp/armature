@@ -71,10 +71,11 @@ These results are from revision `eb368e2` on a shared Intel Xeon host at
 `0181c4a`, GCC 13.3.0, Python 3.13.18, Unicorn 2.1.4, Capstone 5.0.6 and
 Valgrind 3.22.0. The commands were
 `scripts/bench-costs.sh --samples 9` and `scripts/bench-costs.sh --instructions`.
-The second table has newer rows for `tuples`, `pressure` and `calls`, taken
-after values that do not fit got [split live ranges](design.md#split-live-ranges).
-Those three take longer to compile than the first table shows. The
-`recursion` workload is newer than the first table.
+The second table is newer than the first. It was taken after values that do
+not fit got [split live ranges](design.md#split-live-ranges), and after
+[calls and small leaf functions](design.md#registers-around-internal-calls)
+got cheaper. `tuples`, `pressure` and `calls` take longer to compile than
+the first table shows. The `recursion` workload is newer than that table.
 
 Compile time per module for x86-64 in microseconds.
 
@@ -93,13 +94,13 @@ Code bytes and executed instructions for the same three configurations.
 
 | Workload | x86-64 bytes | x86-64 executed | AArch64 executed | RV64 executed |
 | --- | ---: | ---: | ---: | ---: |
-| arrays | 308 / 276 / 548 | 721 / 669 / 419 | 666 / 627 / 422 | 721 / 682 / 590 |
-| tuples | 302 / 299 / 290 | 422 / 421 / 418 | 421 / 420 / 417 | 520 / 519 / 516 |
-| tagged | 260 / 244 / 228 | 659 / 615 / 595 | 565 / 521 / 501 | 687 / 643 / 623 |
-| tiny | 2,125 / 1,353 / 1,353 | 1,105 / 840 / 840 | 1,011 / 866 / 866 | 1,297 / 1,128 / 1,128 |
-| large | 5,863 / 3,797 / 3,794 | 2,065 / 1,628 / 1,627 | 2,066 / 1,548 / 1,547 | 1,904 / 1,386 / 1,385 |
+| arrays | 292 / 276 / 548 | 712 / 660 / 413 | 657 / 618 / 416 | 700 / 661 / 576 |
+| tuples | 274 / 271 / 260 | 286 / 285 / 282 | 291 / 290 / 287 | 302 / 301 / 298 |
+| tagged | 260 / 244 / 228 | 659 / 615 / 595 | 505 / 461 / 441 | 547 / 503 / 483 |
+| tiny | 1,741 / 1,353 / 1,353 | 817 / 552 / 552 | 723 / 578 / 578 | 625 / 456 / 456 |
+| large | 5,858 / 3,792 / 3,789 | 2,062 / 1,625 / 1,624 | 2,063 / 1,545 / 1,544 | 1,897 / 1,379 / 1,378 |
 | pressure | 1,038 / 1,035 / 942 | 1,047 / 1,046 / 1,005 | 594 / 571 / 548 | 695 / 672 / 631 |
-| calls | 490 / 484 / 451 | 676 / 674 / 663 | 641 / 639 / 628 | 973 / 971 / 960 |
+| calls | 474 / 468 / 435 | 532 / 530 / 519 | 497 / 495 / 484 | 637 / 635 / 624 |
 | recursion | 139 / 139 / 139 | 2,282 / 2,282 / 2,282 | 2,390 / 2,390 / 2,390 | 2,885 / 2,885 / 2,885 |
 | locals | 232 / 213 / 173 | 539 / 458 / 383 | 576 / 491 / 418 | 560 / 475 / 402 |
 

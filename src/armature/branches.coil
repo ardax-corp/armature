@@ -45,7 +45,7 @@ use armature::preserve::choose;
 use armature::preserve::rename;
 use armature::late_saves::LateSaves;
 use armature::late_saves::Region;
-use armature::late_saves::arrive;
+use armature::late_saves::save_later;
 use armature::late_saves::find_region;
 use armature::late_saves::may_skip;
 use armature::late_saves::reaches;
@@ -940,7 +940,7 @@ fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placement
     }
     if let Some(next) = plan.late {
         let part = new Region(next.block, next.inside);
-        plan.late = arrive(target, g, part, plan.regs, plan.kept);
+        plan.late = save_later(target, g, part, plan.regs, plan.kept);
     }
     return Ok(plan);
 }
@@ -1005,7 +1005,7 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
         }
         if let Some(part) = region {
             // The homes of its parameters can still move to other slots.
-            plan.late = Some(new LateSaves(part.block, part.inside, []));
+            plan.late = Some(new LateSaves(part.block, part.inside, [], []));
         }
     }
     return Ok(plan);
@@ -1210,6 +1210,8 @@ trait GraphBody<T> {
     // runs with (or without) saved registers.
     fn save(T body, Code code, Machine m, int frame) -> unit {}
     fn resume(T body, Code code, Machine m, int frame, bool held) -> unit {}
+    // Restore what the shared epilogue does not know about.
+    fn restore(T body, Code code) -> unit {}
     fn instructions(
         T body,
         Code code,
@@ -1219,7 +1221,16 @@ trait GraphBody<T> {
         Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {}
-    fn result(T body, Code code, Machine m, int index, int id, Width w) -> unit {}
+    fn result(
+        T body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) -> unit {}
     fn moves(T body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) -> unit {}
 }
 
@@ -1240,6 +1251,7 @@ impl GraphBody for IntegerBody {
         save_kept(code, m, frame, body.plan.kept);
     }
     pub fn resume(IntegerBody body, Code code, Machine m, int frame, bool held) {}
+    pub fn restore(IntegerBody body, Code code) {}
     pub fn instructions(
         IntegerBody body,
         Code code,
@@ -1260,7 +1272,16 @@ impl GraphBody for IntegerBody {
         }
         return Ok(());
     }
-    pub fn result(IntegerBody body, Code code, Machine m, int index, int id, Width w) {
+    pub fn result(
+        IntegerBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) {
         copy_reg(code, m, m.abi.result, body.plan.regs[index][id]);
     }
     pub fn moves(IntegerBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
@@ -1437,15 +1458,24 @@ fn emit_labeled_body<T: GraphBody>(
             },
             Exit::Return(id) => {
                 if g.result != Width::Void {
-                    body.result(code, target, index, id, g.result);
+                    body.result(code, target, index, g.blocks[index], types[index], id, g.result);
+                }
+                if held {
+                    body.restore(code);
                 }
                 leave_held(code, target, frame, kept, held);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
+                if held {
+                    body.restore(code);
+                }
                 trap_exit(code, target, regs, reason, site, frame, kept, held)?;
             },
             Exit::TrapAt(reason, site, key, log) => {
+                if held {
+                    body.restore(code);
+                }
                 trap_exit(code, target, regs, reason, site, frame, kept, held)?;
                 traps.push((log, key, code.offset()));
             },
