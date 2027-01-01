@@ -1197,16 +1197,19 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     // ID 0 is the input owner, 1 the imported pair, 2 and 3 its fields.
     // Keep the scalar projection live through the observer and both drops.
     #define ACQUIRE(index) ARM_CALL, index, 1, 0, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1
-    #define DROP(id) ARM_CALL, 14, 1, id
+    #define DROP(id) ARM_CALL, 17, 1, id
     #define MIXED(index, owner, value) 1, 6, ACQUIRE(index), \
-        ARM_CALL, 13, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
+        ARM_CALL, 16, 2, owner, 0, DROP(owner), DROP(0), ARM_RETURN, value
     int64_t input[] = {
-        ARM_CLEANUP_HEADER(8, 7, 14),
+        ARM_BORROW_PAIR_HEADER(11, 9), 17,
         ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER, ARM_I64, 1, ARM_OWNER,
         ARM_F64, 1, ARM_OWNER, ARM_F64, 2, ARM_OWNER, ARM_I64,
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 2, ARM_OWNER, ARM_PAIR(ARM_OWNER, ARM_OWNER),
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_PAIR(ARM_OWNER, ARM_OWNER),
         ARM_PAIR(ARM_F64, ARM_OWNER), 2, ARM_PAIR(ARM_OWNER, ARM_F64), ARM_PAIR(ARM_F64, ARM_OWNER),
+        ARM_I64, 2, ARM_PAIR(ARM_BORROW, ARM_OWNER), ARM_I64,
+        ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_I64),
+        ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
         ARM_PAIR(ARM_OWNER, ARM_OWNER), 1, ARM_BORROW,
         ARM_PAIR(ARM_OWNER, ARM_I64), 1, ARM_BORROW,
         ARM_PAIR(ARM_I64, ARM_OWNER), 1, ARM_BORROW,
@@ -1214,29 +1217,37 @@ static coil_handle managed_pairs(const char *arch, int flags) {
         ARM_PAIR(ARM_F64, ARM_OWNER), 1, ARM_BORROW,
         ARM_I64, 2, ARM_BORROW, ARM_BORROW,
         ARM_VOID, 1, ARM_OWNER,
-        1, 7, ACQUIRE(8), ARM_CALL, 13, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
-        MIXED(9, 2, 3), MIXED(10, 3, 2), MIXED(11, 2, 3),
+        ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_I64),
+        ARM_I64, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
+        1, 7, ACQUIRE(11), ARM_CALL, 16, 2, 2, 3, DROP(3), DROP(2), DROP(0), ARM_RETURN, 4,
+        MIXED(12, 2, 3), MIXED(13, 3, 2), MIXED(14, 2, 3),
         // One extra input for the callback. The F64 field is ID 3.
-        1, 6, ARM_INDIRECT, 1, 12, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
-        ARM_CALL, 13, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
+        1, 6, ARM_INDIRECT, 1, 15, 1, 0, ARM_FIELD, 2, 0, ARM_FIELD, 2, 1,
+        ARM_CALL, 16, 2, 4, 0, DROP(4), DROP(0), ARM_RETURN, 3,
         // Outer retains only ID 0 while the inner frame owns the pair.
         // After the call it owns all three until the explicit drop.
         1, 9, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1, ARM_MAKE_PAIR, 2, 3, ARM_CALL, 6, 1, 4,
-        ARM_FIELD, 5, 0, ARM_FIELD, 5, 1, ARM_CALL, 13, 2, 6, 7, DROP(0),
+        ARM_FIELD, 5, 0, ARM_FIELD, 5, 1, ARM_CALL, 16, 2, 6, 7, DROP(0),
         ARM_MAKE_PAIR, 6, 7, ARM_RETURN, 10,
         // Inner inspects and returns both owners in reverse order.
-        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_CALL, 13, 2, 1, 2,
+        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_CALL, 16, 2, 1, 2,
         ARM_MAKE_PAIR, 2, 1, ARM_RETURN, 4,
         // Two mixed parameters must be split in signature order.
         1, 8, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_FIELD, 1, 0, ARM_FIELD, 1, 1,
-        ARM_CALL, 13, 2, 2, 5, ARM_FADD, 3, 4, DROP(5), ARM_MAKE_PAIR, 7, 2, ARM_RETURN, 9,
+        ARM_CALL, 16, 2, 2, 5, ARM_FADD, 3, 4, DROP(5), ARM_MAKE_PAIR, 7, 2, ARM_RETURN, 9,
+        // The outer frame keeps its one owner through both calls.
+        1, 5, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 2, 1,
+        ARM_CALL, 9, 1, 4, DROP(3), ARM_RETURN, 5,
+        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 1, 2,
+        ARM_CALL, 18, 1, 3, ARM_RETURN, 4,
+        // Swap the two borrowed fields before entering the C observer.
+        1, 4, ARM_FIELD, 0, 0, ARM_FIELD, 0, 1, ARM_MAKE_PAIR, 2, 1,
+        ARM_CALL, 19, 1, 3, ARM_RETURN, 4,
     };
     #undef MIXED
     #undef DROP
     #undef ACQUIRE
-    input[2] = 24;
-    input[3] |= ARM_FEATURE_PAIRS | ARM_FEATURE_MANAGED_PAIRS | ARM_FEATURE_PAIR_ARGS |
-                ARM_FEATURE_PAIR_TRANSFERS;
+    input[3] |= ARM_FEATURE_CLEANUP;
     int64_t count = COUNT(input);
     if (!(flags & 2)) {
         // The ordinary handle ABI has no release index in its header.
@@ -1247,7 +1258,9 @@ static coil_handle managed_pairs(const char *arch, int flags) {
     return armature_compile_typed_v1(arch,
         "managed_oo,managed_oi,managed_io,managed_of,managed_fo,"
         "transfer_outer,transfer_inner,transfer_mixed,"
-        "acquire_oo,acquire_oi,acquire_io,acquire_of,callback_type,inspect_pair,drop_managed",
+        "borrow_outer,borrow_inner,borrow_swap,"
+        "acquire_oo,acquire_oi,acquire_io,acquire_of,callback_type,inspect_pair,drop_managed,"
+        "observe_number,observe_both",
         input, count, flags);
 }
 
@@ -1374,6 +1387,62 @@ static void invalid_pair_transfers(void) {
     #undef IO
     #undef OI
     #undef OO
+}
+
+static void invalid_borrow_pairs(void) {
+    #define BI ARM_PAIR(ARM_BORROW, ARM_I64)
+    #define SPLIT_BI ARM_FIELD, 0, 0, ARM_FIELD, 0, 1
+    int64_t v[] = {ARM_BORROW_PAIR_HEADER(1, 0), ARM_I64, 1, BI,
+                   1, 2, SPLIT_BI, ARM_RETURN, 2};
+    coil_handle h = armature_compile_typed_v1("x86_64", "read", v, COUNT(v), 0);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    // Mixed FP/integer lanes in an indirect call still use one logical argument.
+    int64_t fp[] = {ARM_BORROW_PAIR_HEADER(1, 1), ARM_F64, 3, ARM_I64, ARM_F64, ARM_BORROW,
+                    ARM_F64, 1, ARM_PAIR(ARM_F64, ARM_BORROW),
+                    1, 2, ARM_MAKE_PAIR, 1, 2, ARM_INDIRECT, 0, 1, 1, 3, ARM_RETURN, 4};
+    h = armature_compile_typed_v1("x86_64", "invoke,callback", fp, COUNT(fp), 1);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    // The documented repeated borrow leaves the owner available to return.
+    int64_t twice[] = {ARM_BORROW_PAIR_HEADER(1, 1), ARM_OWNER, 1, ARM_OWNER,
+                       ARM_VOID, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
+                       1, 2, ARM_MAKE_PAIR, 0, 0, ARM_CALL, 1, 1, 1, ARM_RETURN, 0};
+    h = armature_compile_typed_v1("x86_64", "read_twice,observe", twice, COUNT(twice), 1);
+    assert(h && armature_size_v1(h) > 0);
+    assert(coil_handle_release(h));
+    twice[14] = ARM_OWNER; // Can't move either occurrence during the same call.
+    reject("read_twice,observe", twice, COUNT(twice), "ownership mismatch at call");
+    v[2] = 31;
+    reject("read", v, COUNT(v), "borrowed pair");
+    v[2] = 32;
+    const int required[] = {ARM_FEATURE_BORROW_PAIRS, ARM_FEATURE_PAIR_TRANSFERS, ARM_FEATURE_PAIR_ARGS};
+    for (int i = 0; i < COUNT(required); ++i) {
+        v[3] &= ~required[i];
+        reject("read", v, COUNT(v), "borrowed pair");
+        v[3] |= required[i];
+    }
+    v[11] = ARM_I32;
+    reject("read", v, COUNT(v), "borrowed pair");
+    v[11] = ARM_I64;
+    v[COUNT(v) - 1] = 1; // The borrow cannot escape as an integer.
+    reject("read", v, COUNT(v), "ownership mismatch at return");
+    int64_t result[] = {ARM_BORROW_PAIR_HEADER(1, 1), ARM_VOID, 0, BI, 0,
+                        1, 0, ARM_RETURN_VOID};
+    reject("read,get", result, COUNT(result), "borrowed pair");
+    int64_t consume[] = {ARM_BORROW_PAIR_HEADER(1, 1), ARM_I64, 1, BI, ARM_VOID, 1, ARM_OWNER,
+                         1, 3, SPLIT_BI, ARM_CALL, 1, 1, 1, ARM_RETURN, 2};
+    reject("read,drop", consume, COUNT(consume), "ownership mismatch at call");
+    int64_t leak[] = {ARM_BORROW_PAIR_HEADER(1, 0), ARM_VOID, 1, ARM_PAIR(ARM_BORROW, ARM_OWNER),
+                      1, 2, SPLIT_BI, ARM_RETURN_VOID};
+    reject("leak", leak, COUNT(leak), "unreleased owner");
+    // Identical machine carriers do not turn an integer into a borrow.
+    int64_t forged[] = {ARM_BORROW_PAIR_HEADER(1, 1), ARM_VOID, 2, ARM_I64, ARM_I64,
+                        ARM_VOID, 1, BI, 1, 2, ARM_MAKE_PAIR, 0, 1, ARM_CALL, 1, 1, 2,
+                        ARM_RETURN_VOID};
+    reject("send,inspect", forged, COUNT(forged), "ownership mismatch at call");
+    #undef SPLIT_BI
+    #undef BI
 }
 
 static void cleanup_contract(void) {
@@ -1529,6 +1598,7 @@ static void invalid(coil_runtime *runtime) {
     invalid_workers();
     invalid_managed_pairs();
     invalid_pair_transfers();
+    invalid_borrow_pairs();
     cleanup_contract();
     invalid_select();
     invalid_variadic_reporter();
@@ -1604,7 +1674,7 @@ static void invalid(coil_runtime *runtime) {
     tiny[1] = 2;
     reject("x", tiny, COUNT(tiny), "version 1.x");
     tiny[1] = 1;
-    tiny[3] = 1073741824;
+    tiny[3] = INT64_C(2147483648);
     reject("x", tiny, COUNT(tiny), "feature bits");
     tiny[3] = 0;
     tiny[4] = 35;

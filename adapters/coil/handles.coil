@@ -16,8 +16,24 @@ const TRY_OWNER = 10;
 const ON_SUCCESS = 11;
 
 // Internal signature tags. Bits zero and one identify independently owned
-// fields. Plain scalar pairs keep the ordinary scalar role.
+// fields, bits two and three identify borrowed fields. Plain scalar pairs
+// keep the ordinary scalar role.
 const PAIR_BASE = 100;
+
+// Pending packs point into the reusable field list, outside signature tags.
+const PACK_BASE = PAIR_BASE + 16;
+
+fn field_role(int tag, int index) -> int {
+    let mask = tag - PAIR_BASE;
+    if (mask & (1 << index)) != 0 {
+        return OWNER;
+    }
+    return if (mask & (4 << index)) != 0 {
+        BORROW
+    } else {
+        0
+    };
+}
 
 const FIELD_ORDER = "managed pair requires ARM_FIELD 0 then ARM_FIELD 1 immediately after the call";
 
@@ -51,6 +67,7 @@ shared class Handles {
     pub results: Vec<int>,
     pub pending: Vec<int>,
     pub callee: int,
+    pub borrow_pairs: bool,
     pub pair_transfers: bool,
     pub local_projections: bool,
     params: Vec<Vec<int>>,
@@ -64,6 +81,7 @@ shared class Handles {
     pair: int,
     field: int,
     packed: int,
+    fields: Vec<int>,
     unwind_ids: Vec<int>,
     scanned: int,
 }
@@ -77,6 +95,7 @@ impl Handles {
             -1,
             false,
             false,
+            false,
             [],
             [],
             [],
@@ -88,6 +107,7 @@ impl Handles {
             -1,
             0,
             0,
+            [],
             [],
             0,
         );
@@ -120,7 +140,11 @@ impl Handles {
         }
         for role in self.pending {
             if role >= PAIR_BASE {
-                if role == PAIR_BASE || role > PAIR_BASE + 3 {
+                let mask = role - PAIR_BASE;
+                if mask == 0 ||
+                   mask > 15 ||
+                   (mask & (mask >> 2)) != 0 ||
+                   (mask > 3 && !self.borrow_pairs) {
                     raise "invalid managed pair ownership mask";
                 }
                 if !self.pair_transfers {
@@ -157,6 +181,7 @@ impl Handles {
         self.pair = -1;
         self.field = 0;
         self.packed = 0;
+        self.fields.clear();
         for role in self.pending {
             if role >= PAIR_BASE && self.pair < 0 {
                 self.pair = self.roles.len();
@@ -215,12 +240,10 @@ impl Handles {
         }
         if let Node::Word(id, index) = node {
             if id == pair && index == self.field {
-                let mask = self.roles[pair] - PAIR_BASE;
-                if (mask & (1 << index)) != 0 {
-                    self.roles.push(OWNER);
+                let role = field_role(self.roles[pair], index);
+                self.roles.push(role);
+                if role == OWNER {
                     self.live += 1;
-                } else {
-                    self.roles.push(0);
                 }
                 if index == 0 {
                     self.field = 1;
@@ -267,6 +290,15 @@ impl Handles {
             self.roles.push(0);
             return Ok(());
         }
+        if self.borrow_pairs {
+            // An owner may be lent or moved. The consuming signature
+            // determines which, so keep both IDs until that instruction.
+            self.roles.push(PACK_BASE + self.fields.len());
+            self.fields.push(a);
+            self.fields.push(b);
+            self.packed += 1;
+            return Ok(());
+        }
         if a == b || (x != 0 && x != OWNER) || (y != 0 && y != OWNER) {
             raise "managed pair fields require distinct owners or scalars";
         }
@@ -284,6 +316,57 @@ impl Handles {
         self.packed += 1;
         self.roles.push(tag);
         return Ok(());
+    }
+
+    fn argument(int v, int expected, int i) -> Result<unit, string> {
+        let role = self.roles[v];
+        if owned(expected) && owned(role) {
+            if expected == ON_SUCCESS {
+                self.restore.push((v, role));
+            } else if role == ON_SUCCESS {
+                self.intact -= 1;
+            }
+            self.roles[v] = MOVED;
+            self.live -= 1;
+        } else if expected == BORROW && role != BORROW {
+            // A child borrow also borrows its original owner for
+            // this entire call, independent of argument order.
+            let root = borrow_root(v, role);
+            let source = self.roles[root];
+            if owned(source) {
+                self.roles[root] = -source;
+            } else if !owned(-source) {
+                if role <= LOCAL {
+                    raise "local projection used after transfer of owner " + root.show();
+                }
+                raise "ownership mismatch at call argument " + i.show() + " value " + v.show();
+            }
+        } else if role != expected {
+            raise "ownership mismatch at call argument " + i.show() + " value " + v.show();
+        }
+        return Ok(());
+    }
+
+    fn consume_pair(int v, int tag, int arg) -> Result<unit, string> {
+        let start = self.roles[v] - PACK_BASE;
+        for index in 0..2 {
+            let id = self.fields[start + index];
+            let expected = field_role(tag, index);
+            if expected == OWNER && self.roles[id] == ON_SUCCESS {
+                raise "conditional owners cannot be transferred through a pair";
+            }
+            self.argument(id, expected, arg)?;
+        }
+        self.roles[v] = MOVED;
+        self.packed -= 1;
+        return Ok(());
+    }
+
+    fn release_borrow(int v) {
+        let root = borrow_root(v, self.roles[v]);
+        if owned(-self.roles[root]) {
+            self.roles[root] = -self.roles[root];
+        }
     }
 
     // call() already checked every operand ID and the signature arity.
@@ -353,42 +436,22 @@ impl Handles {
                 if role > PAIR_BASE && role == expected[i] {
                     self.roles[v] = MOVED;
                     self.packed -= 1;
-                } else if owned(expected[i]) && owned(role) {
-                    if expected[i] == ON_SUCCESS {
-                        self.restore.push((v, role));
-                    } else if role == ON_SUCCESS {
-                        self.intact -= 1;
-                    }
-                    self.roles[v] = MOVED;
-                    self.live -= 1;
-                } else if expected[i] == BORROW && role != BORROW {
-                    // A child borrow also borrows its original owner for
-                    // this entire call, independent of argument order.
-                    let root = borrow_root(v, role);
-                    let source = self.roles[root];
-                    if owned(source) {
-                        self.roles[root] = -source;
-                    } else if !owned(-source) {
-                        if role <= LOCAL {
-                            raise "local projection used after transfer of owner " + root.show();
-                        }
-                        raise "ownership mismatch at call argument " + i.show() + " value " +
-                              v.show();
-                    }
-                } else if role != expected[i] {
-                    raise "ownership mismatch at call argument " + i.show() + " value " + v.show();
+                } else if role >= PACK_BASE && expected[i] > PAIR_BASE {
+                    self.consume_pair(v, expected[i], i)?;
+                } else {
+                    self.argument(v, expected[i], i)?;
                 }
             }
             if self.packed != 0 {
                 raise PACK_ORDER;
             }
             for v in args {
-                let role = self.roles[v];
-                let root = borrow_root(v, role);
-                if owned(-self.roles[root]) {
-                    self.roles[root] = -self.roles[root];
-                }
+                self.release_borrow(v);
             }
+            for v in self.fields {
+                self.release_borrow(v);
+            }
+            self.fields.clear();
             if result == TRY_OWNER {
                 self.waiting = true;
             }
@@ -606,7 +669,9 @@ impl Handles {
                 }
                 let role = self.roles[v];
                 let result = self.results[index];
-                if role > PAIR_BASE && role == result {
+                if role >= PACK_BASE && result > PAIR_BASE {
+                    self.consume_pair(v, result, 0)?;
+                } else if role > PAIR_BASE && role == result {
                     self.roles[v] = MOVED;
                     self.packed -= 1;
                 } else if owned(role) && (result == OWNER || result == TRY_OWNER) {

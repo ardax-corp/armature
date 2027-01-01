@@ -1,6 +1,6 @@
 # Typed input from C
 
-Use this experimental version 1.31 profile to compile a group of
+Use this experimental version 1.32 profile to compile a group of
 standalone functions from an in-process host. It supports native F32,
 F64, explicit precision changes, integer arithmetic, calls,
 [variadic C calls](#variadic-c-calls-127),
@@ -12,6 +12,7 @@ loops, [integer switches](#integer-switches-121), [two-field results](#two-field
 [local stack storage](#local-stack-storage-17),
 [opaque handles](#opaque-handles-18), [managed pair results](#managed-pair-results-123),
 [managed pair transfers](#managed-pair-transfers-124),
+[borrowed pair parameters](#borrowed-pair-parameters-132),
 [cleanup on failed checks](#cleanup-on-failed-checks-125),
 [returning check failures](#returning-check-failures-128),
 [fallible calls](#fallible-handle-calls-19),
@@ -229,8 +230,9 @@ native bridge must catch the exception before returning to Coil. See the
 [typed program](../tests/typed_jit_host.cpp) and [loader](../testing/typed_jit.coil).
 Run `scripts/check-typed-jit.sh` to check exceptions before acquisition
 and after transferring an owner to a nested call. The nested function
-inspects a view returned by a generated helper and passes the resulting
-integer to a variadic function. The test checks the same source line for
+packs a view returned by a generated helper with a number in a
+[borrowed pair](#borrowed-pair-parameters-132). It passes the integer that the inspector
+returns to a variadic function. The test checks the same source line for
 a named call and a call through a function pointer. If either call throws,
 the unwinder releases the child and then its parent exactly once each.
 The view has no destructor. Add `--cross` on x86-64
@@ -1058,7 +1060,8 @@ Returning a borrow from a definition requires the
 Forging a handle constant, using handles as raw memory addresses,
 packing them into ordinary scalar pairs and passing them as raw I64 values
 are rejected. Use [managed pairs](#managed-pair-transfers-124) to transfer
-multiple owners in one C struct. Use a host function to inspect or update the object. Reacquire
+multiple owners in one C struct or [borrow fields](#borrowed-pair-parameters-132)
+for a single call. Use a host function to inspect or update the object. Reacquire
 any raw interior address after an operation that could invalidate it.
 The reader cannot verify host implementations, raw pointer aliases,
 uniqueness, foreign exceptions or cleanup inside imports.
@@ -2059,7 +2062,8 @@ owners still held by the caller, in descending local ID order.
 
 With the 1.23 header, only import results accept owned fields. Use the
 [1.24 extension](#managed-pair-transfers-124) for generated results or
-by-value parameters. Borrowed fields, conditional fields and
+by-value parameters. [Version 1.32](#borrowed-pair-parameters-132) adds
+borrowed parameter fields. Conditional fields and
 nested records are unsupported. Run `scripts/check-typed-unwind.sh --cross`
 after building the library to exercise all five layouts on Linux.
 
@@ -2110,8 +2114,8 @@ extern struct adjusted adjust(struct weighted input, double delta);
    managed arguments and transfer them all in the next `ARM_CALL` or
    `ARM_INDIRECT`. For a return, pack one pair and immediately use
    `ARM_RETURN`. The field order, scalar types and ownership positions
-   must match the signature. Borrowed and conditional handles cannot
-   be packed.
+   must match the signature. Version 1.24 excludes borrowed and
+   conditional fields.
 4. After a call returning a managed pair, immediately extract fields
    zero and one as in [1.23](#managed-pair-results-123). To forward the
    returned pair, extract its fields and pack them again.
@@ -2125,6 +2129,53 @@ set word 2 to 24 and add `ARM_FEATURE_PAIRS`, `ARM_FEATURE_PAIR_ARGS`,
 Pass compile flag 2 for unwind tables. See the
 [host fixture](../tests/typed_host.c) and
 [exception tests](../tests/typed_managed_pairs.cpp) for a nested call.
+
+## Borrowed pair parameters (1.32)
+
+Use `ARM_BORROW_PAIR_HEADER(defs, imports)` to lend either or both fields
+of a two-word argument to a generated function, import or callback.
+For a custom header, use minor 32 or later and add
+`ARM_FEATURE_BORROW_PAIRS` (1073741824) to the
+[transfer features](#managed-pair-transfers-124), including
+`ARM_FEATURE_PAIR_ARGS`. A borrowed field uses the same ABI as
+`ARM_I64`. Its sibling can be `ARM_I64`, `ARM_F64`, `ARM_OWNER` or
+another `ARM_BORROW`. Pair results still exclude borrows.
+
+For example, compile this group with symbols `read_twice,observe`.
+The generated function lends the same owner twice to the imported
+observer, then returns the original owner to its caller.
+
+```c
+int64_t words[] = {
+    ARM_BORROW_PAIR_HEADER(1, 1),
+    ARM_OWNER, 1, ARM_OWNER,
+    ARM_VOID, 1, ARM_PAIR(ARM_BORROW, ARM_BORROW),
+    1, 2,
+    ARM_MAKE_PAIR, 0, 0,
+    ARM_CALL, 1, 1, 1,
+    ARM_RETURN, 0
+};
+
+struct views { int64_t first, second; };
+extern int64_t read_twice(int64_t owner);
+extern void observe(struct views input);
+```
+
+Prepare all other arguments first. Pack managed pairs consecutively
+immediately before the call. The receiving signature decides which
+owners move. A call may borrow the same owner several times, including
+through a [local projection](#local-projections-130). It cannot also
+transfer that owner in any argument. An incoming `ARM_ON_SUCCESS`
+handle can be lent this way, but cannot move through a pair.
+With [unwind cleanup](#handle-cleanup-on-unwind-122),
+the lending frame remains responsible for the owner if the call throws.
+
+At entry, extract both fields with `ARM_FIELD` in order as in version
+1.24. For `ARM_PAIR(ARM_BORROW, ARM_OWNER)`, keep the first field
+borrowed and release or transfer the second exactly once. Pass the
+fields separately as `ARM_BORROW` and `ARM_OWNER` across block edges.
+An imported function must keep its use of the borrowed field within
+the call. To keep a reference longer, acquire an independent owner.
 
 ## Cleanup on failed checks (1.25)
 

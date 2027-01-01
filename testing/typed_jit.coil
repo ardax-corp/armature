@@ -42,11 +42,11 @@ fn main() {
     let page = page_size()?;
     let symbols = "outer,inner,view,make_child,inspect,release,combine";
     // Keys are word indices of the original calls, before optimization.
-    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t43\t11\t3\tmanaged.coil\n" +
-                 "0\t48\t12\t3\tmanaged.coil\n" + "0\t54\t13\t3\tmanaged.coil\n" +
-                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t62\t21\t3\tmanaged.coil\n" +
-                 "1\t66\t22\t3\tmanaged.coil\n" + "1\t71\t23\t3\tmanaged.coil\n" +
-                 "1\t77\t24\t3\tmanaged.coil\n" + "2\t-1\t30\t1\tmanaged.coil\n";
+    let source = "0\t-1\t10\t1\tmanaged.coil\n" + "0\t44\t11\t3\tmanaged.coil\n" +
+                 "0\t49\t12\t3\tmanaged.coil\n" + "0\t55\t13\t3\tmanaged.coil\n" +
+                 "1\t-1\t20\t1\tmanaged.coil\n" + "1\t63\t21\t3\tmanaged.coil\n" +
+                 "1\t70\t22\t3\tmanaged.coil\n" + "1\t74\t23\t3\tmanaged.coil\n" +
+                 "1\t80\t24\t3\tmanaged.coil\n" + "2\t-1\t30\t1\tmanaged.coil\n";
     let imports: HashMap<string, int> = HashMap::new();
     let _ = imports.insert("make_child", typed_make());
     let _ = imports.insert("combine", typed_combine());

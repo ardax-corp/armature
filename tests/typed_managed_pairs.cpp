@@ -24,7 +24,7 @@ static constexpr H input = INT64_MIN, integer = 0x7123456789abcdef;
 static constexpr double number = -123.25;
 static H first, second;
 enum Failure { None, Acquire, Inspect, Returned };
-enum Path { Imported, Inner, Outer, Mixed };
+enum Path { Imported, Inner, Outer, Mixed, Borrowed };
 static Path path;
 static H released[3];
 static Failure fail;
@@ -131,12 +131,55 @@ static void transfer(Failure mode) {
     assert(!std::uncaught_exceptions());
 }
 
+extern "C" H borrow_outer(Words, H);
+extern "C" H borrow_swap(Words);
+
+extern "C" H observe_number(Words pair) {
+    assert(pair.first == first && pair.second == integer && !calls && !drops);
+    ++calls;
+    if (fail == Inspect) throw Inspect;
+    return input;
+}
+
+extern "C" H observe_both(Words pair) {
+    assert(pair.first == second && pair.second == first && !calls && !drops);
+    ++calls;
+    if (fail == Inspect) throw Inspect;
+    return integer;
+}
+
+static void borrowed(Failure mode, bool owns) {
+    path = Borrowed;
+    fail = mode;
+    calls = drops = 0;
+    try {
+        Words fields{first, second};
+        H result = owns ? borrow_outer(fields, integer) : borrow_swap(fields);
+        assert(mode == None && result == (owns ? input : integer));
+    } catch (Failure origin) {
+        assert(mode == Inspect && origin == Inspect);
+    }
+    assert(calls == 1 && drops == (owns ? 1u : 0u));
+    if (owns) assert(released[0] == second);
+    assert(!std::uncaught_exceptions());
+}
+
 int main() {
     check(managed_oo, integer, true);
     check(managed_oi, integer, false);
     check(managed_io, integer, false);
     check(managed_of, number, false);
     check(+[](H h) { return managed_fo(h, acquire_fo); }, number, false);
+    for (bool alias : {false, true}) {
+        first = INT64_MAX;
+        second = alias ? first : -97;
+        for (bool owns : {false, true}) {
+#ifndef NO_CLEANUP
+            borrowed(Inspect, owns);
+#endif
+            borrowed(None, owns);
+        }
+    }
     for (Path route : {Inner, Outer, Mixed}) {
         path = route;
         for (bool alias : {false, true}) {

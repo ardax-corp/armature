@@ -209,6 +209,13 @@ enum arm_shape {
     0x41524d54, 1, 31, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
                        ARM_FEATURE_VARIADIC), 0, (defs), (imports)
 
+/* v1.32: a pair parameter may borrow either word for the duration of a call. */
+#define ARM_FEATURE_BORROW_PAIRS 1073741824
+#define ARM_BORROW_PAIR_HEADER(defs, imports) \
+    0x41524d54, 1, 32, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_HANDLES | \
+                       ARM_FEATURE_PAIRS | ARM_FEATURE_PAIR_ARGS | ARM_FEATURE_MANAGED_PAIRS | \
+                       ARM_FEATURE_PAIR_TRANSFERS | ARM_FEATURE_BORROW_PAIRS), 0, (defs), (imports)
+
 enum arm_vector_type {
     ARM_VI8X16 = 13, ARM_VI16X8, ARM_VI32X4, ARM_VI64X2, ARM_VF32X4, ARM_VF64X2
 };

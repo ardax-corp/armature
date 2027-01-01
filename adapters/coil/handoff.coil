@@ -13,6 +13,7 @@ use armature::copy::Access;
 use armature::copy::move_bytes;
 use armature::inlining::inline_calls;
 use coil::handles::Handles;
+use coil::handles::BORROW;
 use coil::handles::OWNER;
 use coil::handles::PAIR_BASE;
 use coil::handle_cleanup::CleanupCalls;
@@ -186,6 +187,8 @@ fn expand_compact(Block b, Width w, Node node) -> (int, Width) {
 // Producer names are comma-separated. No user call or source-map alias
 // can collide with this temporary, which is eliminated before emission.
 const MANAGED_PAIRS = 4194304;
+
+const BORROW_PAIRS = 1073741824;
 
 const PAIR_TRANSFERS = 8388608;
 
@@ -388,14 +391,18 @@ impl Input {
 
     // Ownership stays in the adapter. ABI planning sees the same two
     // words as a C struct with an integer in each handle position.
-    fn pair_type(bool allow_managed) -> Result<(Width, int), string> {
+    fn pair_type(bool allow_managed, bool parameter) -> Result<(Width, int), string> {
         if (self.features & 4) == 0 {
             raise "pair type requires ARM_FEATURE_PAIRS";
         }
         let a = self.word()?;
         let b = self.word()?;
         let tag = 0;
-        if a == OWNER || b == OWNER {
+        let borrowed = a == BORROW || b == BORROW;
+        if borrowed && (!parameter || (self.features & BORROW_PAIRS) == 0) {
+            raise "borrowed pair fields require ARM_FEATURE_BORROW_PAIRS and a function parameter";
+        }
+        if a == OWNER || b == OWNER || borrowed {
             if !allow_managed {
                 raise "managed pair parameters require ARM_FEATURE_PAIR_TRANSFERS and a function signature";
             }
@@ -406,9 +413,15 @@ impl Input {
             if a == OWNER {
                 tag += 1;
                 a = 3;
+            } else if a == BORROW {
+                tag += 4;
+                a = 3;
             }
             if b == OWNER {
                 tag += 2;
+                b = 3;
+            } else if b == BORROW {
+                tag += 8;
                 b = 3;
             }
         }
@@ -416,6 +429,9 @@ impl Input {
         let second = self.scalar(b)?;
         if let Some(width) = word_pair_width(first, second) {
             return Ok((width, tag));
+        }
+        if borrowed {
+            raise "borrowed pair fields must be ARM_BORROW, ARM_OWNER, ARM_I64 or ARM_F64";
         }
         if tag != 0 {
             raise "managed pair fields must be ARM_OWNER, ARM_I64 or ARM_F64";
@@ -495,6 +511,7 @@ impl Input {
                 // target may split its two fields between registers and stack.
                 let (width, role) = self.pair_type(
                     signature && (self.features & PAIR_TRANSFERS) != 0,
+                    signature,
                 )?;
                 result.push(width);
                 if let Some(h) = self.handles {
@@ -539,7 +556,7 @@ impl Input {
             raise "expected typed version 1.x, received " + major.show() + "." + minor.show();
         }
         let features = self.word()?;
-        if (features & ~1073741823) != 0 {
+        if (features & ~2147483647) != 0 {
             raise "unsupported required feature bits " + features.show();
         }
         if (features & LOCAL_PROJECTIONS) != 0 && (minor < 30 || (features & 8192) == 0) {
@@ -571,6 +588,10 @@ impl Input {
         if (features & GUARD_CLEANUP) != 0 &&
            (minor < 25 || (features & 2097152) == 0 || (features & 1024) == 0) {
             raise "guard cleanup requires typed version 1.25 and cleanup and checked feature bits";
+        }
+        if (features & BORROW_PAIRS) != 0 &&
+           (minor < 32 || (features & PAIR_TRANSFERS) == 0 || (features & 8) == 0) {
+            raise "borrowed pair parameters require typed version 1.32, ARM_FEATURE_PAIR_ARGS and ARM_FEATURE_PAIR_TRANSFERS";
         }
         if (features & PAIR_TRANSFERS) != 0 && (minor < 24 || (features & MANAGED_PAIRS) == 0) {
             raise "pair transfers require typed version 1.24 and ARM_FEATURE_MANAGED_PAIRS";
@@ -631,6 +652,7 @@ impl Input {
             }
             let h = Handles::new();
             h.local_projections = (features & LOCAL_PROJECTIONS) != 0;
+            h.borrow_pairs = (features & BORROW_PAIRS) != 0;
             h.pair_transfers = (features & PAIR_TRANSFERS) != 0;
             self.handles = Some(h);
         }
@@ -688,7 +710,7 @@ impl Input {
             self.function = name;
             let tag = self.word()?;
             let (result, role) = if tag == 7 {
-                self.pair_type(true)?
+                self.pair_type(true, false)?
             } else {
                 (self.value_type(tag, true)?, tag)
             };

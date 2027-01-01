@@ -157,7 +157,9 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    propagate contained Coil panics through typed objects and JIT code.
    [Managed pairs](docs/handoff.md#managed-pair-transfers-124)
    can carry one or two owners through by-value parameters and results
-   of imports and generated definitions. Extend this to larger records.
+   of imports and generated definitions. [Borrowed fields](docs/handoff.md#borrowed-pair-parameters-132)
+   can share a parameter with an owner, scalar or another borrow.
+   Extend this to larger records.
    Scalar calls can target local definitions or [typed imports](docs/coil.md#link-a-second-object-or-c-helper)
    in another object. [Two-word scalar results](docs/coil.md#return-two-scalar-words)
    and [three to sixteen scalar words](docs/coil.md#return-three-to-sixteen-scalar-words)

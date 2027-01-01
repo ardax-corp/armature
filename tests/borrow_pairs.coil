@@ -1,0 +1,190 @@
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Width;
+use coil::handles::{Handles, OWNER, BORROW, ON_SUCCESS, TRY_OWNER};
+use tests::assert;
+
+fn entry(Vec<int> params, int result) -> Result<Handles, string> {
+    let h = Handles::new();
+    h.pair_transfers = true;
+    h.borrow_pairs = true;
+    h.pending = params;
+    h.signature(result, false, false)?;
+    h.begin(0, 0);
+    return Ok(h);
+}
+
+fn call(Handles h, Vec<int> params, int result, Node node) -> Result<Vec<int>, string> {
+    h.callee = h.results.len();
+    h.pending = params;
+    h.signature(result, false, true)?;
+    h.instruction(node)?;
+    return h.unwind_owners(node);
+}
+
+test("pair borrow masks apply only to parameters and require both features") {
+    for tag in [104, 106, 108, 109, 112] {
+        let h = Handles::new();
+        h.borrow_pairs = true;
+        h.pending = [tag];
+        assert!(h.signature(0, false, true).is_err());
+        let k = entry([tag], 0)?;
+        assert!(k.signature(tag, false, true).is_err());
+        assert!(entry([], tag).is_err());
+    }
+    // Owned and borrowed bits for a single field may never overlap.
+    for tag in [100, 105, 107, 110, 111, 113, 114, 115, 116] {
+        assert!(entry([tag], 0).is_err());
+    }
+}
+
+test("caller-backed fields cross logical block edges as separate borrows") {
+    let h = entry([112], 0)?;
+    h.instruction(Node::Word(0, 0))?;
+    h.instruction(Node::Word(0, 1))?;
+    assert!(h.permits_guard(-1));
+    h.finish(0, 0, Exit::Jump(new Edge(1, [2, 1])))?;
+    h.pending = [BORROW, BORROW];
+    h.begin(0, 1);
+    h.instruction(Node::Words(1, 0))?;
+    let read = Node::Direct("read", [2], Width::I64);
+    assert!((call(h, [112], 0, read)?).len() == 0);
+    h.finish(0, 1, Exit::Return(3))?;
+    h.verify()?;
+}
+
+test("mixed entry pairs preserve exactly the owned field through a throwing call") {
+    for tag in [106, 109] {
+        let h = entry([tag], OWNER)?;
+        h.instruction(Node::Word(0, 0))?;
+        h.instruction(Node::Word(0, 1))?;
+        let owner = if tag == 106 {
+            2
+        } else {
+            1
+        };
+        let expected: Vec<int> = [owner];
+        assert!(h.guard_owners() == expected);
+        h.instruction(Node::Words(1, 2))?;
+        let read = Node::Direct("read", [3], Width::I64);
+        assert!(call(h, [112], 0, read)? == expected);
+        h.finish(0, 0, Exit::Return(owner))?;
+    }
+}
+
+test("two borrowed fields may name the same owner and leave it available for transfer") {
+    let h = entry([OWNER], 0)?;
+    h.instruction(Node::Words(0, 0))?;
+    let expected: Vec<int> = [0];
+    let read = Node::Direct("observe", [1, 0], Width::I64);
+    assert!(call(h, [112, BORROW], 0, read)? == expected);
+    let drop = Node::Direct("drop", [0], Width::Void);
+    assert!((call(h, [OWNER], 0, drop)?).len() == 0);
+    h.finish(0, 0, Exit::Return(2))?;
+}
+
+test("borrowing and transferring the same owner conflict in either argument order") {
+    for tag in [106, 109] {
+        let h = entry([OWNER], 0)?;
+        h.instruction(Node::Words(0, 0))?;
+        assert!(call(h, [tag], 0, Node::Direct("mix", [1], Width::Void)).is_err());
+    }
+    for first in [true, false] {
+        let h = entry([OWNER, 0], 0)?;
+        h.instruction(Node::Words(0, 1))?;
+        let params: Vec<int> = if first {
+            [104, OWNER]
+        } else {
+            [OWNER, 104]
+        };
+        let args: Vec<int> = if first {
+            [2, 0]
+        } else {
+            [0, 2]
+        };
+        assert!(call(h, params, 0, Node::Direct("mix", args, Width::Void)).is_err());
+    }
+}
+
+test("a local child keeps its parent alive while another field transfers") {
+    let h = entry([OWNER, OWNER], 103)?;
+    h.local_projections = true;
+    let child = Node::Direct("child", [0], Width::I64);
+    let before: Vec<int> = [1, 0];
+    assert!(call(h, [BORROW], BORROW, child)? == before);
+    h.instruction(Node::Words(2, 1))?;
+    let replace = Node::Direct("replace", [3], Width::I64);
+    let during: Vec<int> = [0];
+    assert!(call(h, [106], OWNER, replace)? == during);
+    let after: Vec<int> = [4, 0];
+    assert!(h.guard_owners() == after);
+    h.instruction(Node::Words(4, 0))?;
+    h.finish(0, 0, Exit::Return(5))?;
+}
+
+test("a local field cannot outlive its parent through another pair field") {
+    for tag in [106, 109] {
+        let h = entry([OWNER], 0)?;
+        h.local_projections = true;
+        let child = Node::Direct("child", [0], Width::I64);
+        let _ = call(h, [BORROW], BORROW, child)?;
+        if tag == 106 {
+            h.instruction(Node::Words(1, 0))?;
+        } else {
+            h.instruction(Node::Words(0, 1))?;
+        }
+        assert!(call(h, [tag], 0, Node::Direct("mix", [2], Width::Void)).is_err());
+    }
+}
+
+test("repacking caller-backed borrows cannot manufacture ownership") {
+    for tag in [106, 109, 103] {
+        let h = entry([BORROW, BORROW], 0)?;
+        h.instruction(Node::Words(0, 1))?;
+        assert!(call(h, [tag], 0, Node::Direct("take", [2], Width::Void)).is_err());
+    }
+    let h = entry([BORROW, OWNER], 103)?;
+    h.instruction(Node::Words(0, 1))?;
+    assert!(h.finish(0, 0, Exit::Return(2)).is_err());
+}
+
+test("distinct packs can share a borrow and transfer different owners in reverse order") {
+    let h = entry([OWNER, OWNER, OWNER], OWNER)?;
+    h.instruction(Node::Words(0, 1))?;
+    h.instruction(Node::Words(2, 0))?;
+    let during: Vec<int> = [0];
+    let replace = Node::Direct("transfer", [4, 3], Width::Void);
+    assert!(call(h, [109, 106], 0, replace)? == during);
+    h.finish(0, 0, Exit::Return(0))?;
+}
+
+test("a pack is consumed once even when its fields are reusable") {
+    let h = entry([BORROW], 0)?;
+    h.instruction(Node::Words(0, 0))?;
+    assert!(call(h, [112, 112], 0, Node::Direct("observe", [1, 1], Width::Void)).is_err());
+    let k = entry([BORROW], 0)?;
+    k.instruction(Node::Words(0, 0))?;
+    let _ = call(k, [112], 0, Node::Direct("observe", [1], Width::Void))?;
+    k.instruction(Node::Words(0, 0))?;
+    assert!(call(k, [112], 0, Node::Direct("observe", [1], Width::Void)).is_err());
+}
+
+test("lending a conditional owner preserves the caller's obligation on failure") {
+    for tag in [104, 101] {
+        let h = Handles::new();
+        h.pair_transfers = true;
+        h.borrow_pairs = true;
+        h.pending = [ON_SUCCESS, 0];
+        h.signature(TRY_OWNER, true, false)?;
+        h.begin(0, 0);
+        h.instruction(Node::Words(0, 1))?;
+        let result = call(h, [tag], 0, Node::Direct("observe", [2], Width::Void));
+        if tag == 104 {
+            assert!((result?).len() == 0);
+            h.failure(0)?;
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
