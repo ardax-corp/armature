@@ -210,15 +210,23 @@ impl Code {
         return log.is_none();
     }
 
-    /// Supply the log of the earliest call that has none.
-    pub fn claim(CallLog log) {
-        for i in 0..self.pending.len() {
-            let (known, key, offset) = self.pending[i];
+    /// How many calls are marked so far.
+    pub fn marked() -> int {
+        return self.pending.len();
+    }
+
+    /// Supply the log of the last call without one among the first `limit`
+    /// calls. The result is the limit for the call before it.
+    pub fn claim(CallLog log, int limit) -> int {
+        while limit > 0 {
+            limit -= 1;
+            let (known, key, offset) = self.pending[limit];
             if known.is_none() {
-                self.pending[i] = (Some(log), key, offset);
-                return;
+                self.pending[limit] = (Some(log), key, offset);
+                return limit;
             }
         }
+        return 0;
     }
 
     /// Lengthen two-byte x86-64 jumps in place of emitting the body again.

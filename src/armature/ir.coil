@@ -681,19 +681,24 @@ fn call_inputs(readonly Node node) -> Option<(int, readonly Vec<int>)> {
 }
 
 /// Supply the logs of the calls that calls::integer_call marked in this block.
+/// Its calls are the last ones in the code, so go backwards. Starting at the
+/// first call would visit those of all earlier blocks again.
 fn claim_calls(Code code, Vec<Node> nodes) {
     if !code.unclaimed() {
         return;
     }
-    for node in nodes {
+    let limit = code.marked();
+    let i = nodes.len();
+    while i > 0 {
+        i -= 1;
         if let Node::IndirectAt(
             _,
             _,
             _,
             _,
             log,
-        ) = node {
-            code.claim(log);
+        ) = nodes[i] {
+            limit = code.claim(log, limit);
         }
     }
 }
