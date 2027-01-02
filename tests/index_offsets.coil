@@ -1,0 +1,117 @@
+use tests::assert;
+use armature::addresses::Form;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::index_offsets::separate_offsets;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+
+/// p[i - 1] + p[i] + p[i + 1]
+fn neighbours() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let three = b.push(Node::Const(w, 3));
+    let sum = -1;
+    for n in [-1, 0, 1] {
+        let index = 1;
+        if n != 0 {
+            let step = b.push(Node::Const(w, n));
+            index = b.push(Node::Apply(Binary::Add, 1, step));
+        }
+        let scaled = b.push(Node::Apply(Binary::Shl, index, three));
+        let at = b.push(Node::Apply(Binary::Add, 0, scaled));
+        let value = b.push(Node::Load(w, at));
+        sum = if sum < 0 {
+            value
+        } else {
+            b.push(Node::Apply(Binary::Add, sum, value))
+        };
+    }
+    b.exit = Exit::Return(sum);
+    return new Graph([b], w);
+}
+
+fn offsets(Graph g) -> Vec<int> {
+    let found: Vec<int> = Vec::new();
+    for node in g.blocks[0].nodes {
+        match node {
+            Node::LoadAt(_, _, off) => found.push(off),
+            Node::Load(_, _) => found.push(0),
+            default => {},
+        }
+    }
+    return found;
+}
+
+test("neighbouring elements share an index") {
+    for form in [Form::Plain, Form::Scaled, Form::Sized] {
+        let out = transform_graph(
+            neighbours(),
+            fn (Graph g) use (form) => separate_offsets(g, form),
+        )?;
+        let want: Vec<int> = [-8, 0, 8];
+        assert!(offsets(out) == want);
+    }
+}
+
+/// p[2 * i + 1] and p[2 * i] with four bytes each, as in a list of pairs.
+fn fields() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let one = b.push(Node::Const(w, 1));
+    let two = b.push(Node::Const(w, 2));
+    let pair = b.push(Node::Apply(Binary::Mul, 1, two));
+    let second = b.push(Node::Apply(Binary::Add, pair, one));
+    let first = b.push(Node::Apply(Binary::Shl, pair, two));
+    let after = b.push(Node::Apply(Binary::Shl, second, two));
+    let x = b.push(Node::Load(Width::I32, b.push(Node::Apply(Binary::Add, 0, first))));
+    let y = b.push(Node::LoadAt(Width::I32, b.push(Node::Apply(Binary::Add, 0, after)), 8));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, y)));
+    return new Graph([b], Width::I32);
+}
+
+test("an index times two sizes is multiplied once") {
+    let want: Vec<int> = [0, 12];
+    for form in [Form::Plain, Form::Scaled, Form::Sized] {
+        let out = transform_graph(fields(), fn (Graph g) use (form) => separate_offsets(g, form))?;
+        assert!(offsets(out) == want);
+        // Both accesses start at the same sum, p + i * 8.
+        let bases: Vec<int> = Vec::new();
+        for node in out.blocks[0].nodes {
+            if let Node::LoadAt(_, p, _) = node {
+                bases.push(p);
+            }
+        }
+        assert!(bases.len() == 2 && bases[0] == bases[1]);
+    }
+}
+
+/// Load p[i + n].
+fn element(int n) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let step = b.push(Node::Const(w, n));
+    let index = b.push(Node::Apply(Binary::Add, 1, step));
+    let scaled = b.push(Node::Apply(Binary::Shl, index, b.push(Node::Const(w, 3))));
+    b.exit = Exit::Return(b.push(Node::Load(w, b.push(Node::Apply(Binary::Add, 0, scaled)))));
+    return new Graph([b], w);
+}
+
+fn offset_of(Form form, int n) -> int {
+    return offsets(separate_offsets(element(n), form))[0];
+}
+
+test("an offset fits into the access") {
+    let near = offset_of(Form::Plain, 255);
+    let far = offset_of(Form::Plain, 256);
+    assert!(near == 2040 && far == 0);
+    let wide = offset_of(Form::Scaled, 256);
+    let most = offset_of(Form::Scaled, 1 << 28);
+    assert!(wide == 2048 && most == 0);
+    // The displacement takes the place of the index, so this saves nothing.
+    let alone = offset_of(Form::Sized, 1);
+    assert!(alone == 0);
+}

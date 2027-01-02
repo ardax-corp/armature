@@ -21,6 +21,7 @@ use armature::targets::Emitter;
 use armature::updates::delay_updates_tracked;
 use armature::addresses::Form;
 use armature::addresses::address_form;
+use armature::index_offsets::separate_offsets_tracked;
 use armature::strides::simplify_indices_tracked;
 use armature::targets::Isa;
 use armature::targets::TargetSpec;
@@ -142,6 +143,14 @@ fn tracked_level(
             passes.push(vectorize_search_loops_tracked);
         }
     }
+    passes
+        .push(
+            fn (Graph g, Option<Places> places) use (form) => separate_offsets_tracked(
+                g,
+                form,
+                places,
+            ),
+        );
     passes.push(fold_graph_offsets_tracked);
     passes.push(promote_graph_slots_tracked);
     // Promoted fields leave blocks empty and tests repeated.
@@ -187,8 +196,9 @@ fn tracked_level(
                 places,
             ),
         );
-    passes.push(delay_updates_tracked);
     passes.push(remove_dead_values_tracked);
+    // An unused operation would still count as a use of the counter.
+    passes.push(delay_updates_tracked);
     passes.push(reorder_tracked);
     return passes;
 }

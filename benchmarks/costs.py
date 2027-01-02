@@ -37,12 +37,12 @@ STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", 
 # need the loop's original shape, with each element read once. Offset folding
 # exposes private fields to slot promotion and dead-store elimination. Slot
 # promotion leaves empty blocks, and a rotated loop needs its blocks merged.
-FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "rotate", "merge:3",
-        "divisions", "reciprocals", "reuse", "addresses", "updates", "dead", "schedule")
-FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
-        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4",
+FAST = ("fold", "branches", "jumps", "merge", "separate", "offsets", "slots", "jumps:2", "rotate",
+        "merge:3", "divisions", "reciprocals", "reuse", "addresses", "dead", "updates", "schedule")
+FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "separate",
+        "offsets", "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4",
         "indices", "merge:5", "masks", "divisions", "reciprocals", "reuse", "stores",
-        "coalesce", "slp", "addresses", "updates", "dead", "schedule")
+        "coalesce", "slp", "addresses", "dead", "updates", "schedule")
 LIMITED = ("none", "standard", "fast", "full", "inlined")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.

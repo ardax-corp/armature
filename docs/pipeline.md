@@ -203,6 +203,7 @@ you pass to `optimize` or `places::transform`.
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
+| [`index_offsets::separate_offsets_tracked`](memory.md#share-a-base-between-neighbouring-elements) | A new operation takes the position of its access. |
 | [`strides::simplify_indices_tracked`](rotate-loops.md#replace-index-arithmetic) | Operations in front of a loop take the position of its first one. |
 | [`masks::remove_masks_tracked`](values-across-blocks.md#remove-masks-that-change-nothing) | A removed mask loses its position. |
 | [`reciprocal::multiply_divisions_tracked`](typed.md#reducing-scalar-division-by-constants) | The last operation in place of a division keeps its position. |

@@ -1,0 +1,348 @@
+// Take constants out of scaled indices: p + (i + 1) * 8 becomes
+// p + i * 8 + 8. A load or store contains the last part as its offset, and
+// the accesses to neighbouring elements share the first one.
+use arith::Wrapping;
+use armature::addresses::Access;
+use armature::addresses::Form;
+use armature::addresses::access;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::fixed_inputs;
+use armature::ir::variable_inputs;
+use armature::offsets::at_offset;
+use armature::passes::remap_node;
+use armature::places::Places;
+use armature::places::rewrite_row;
+
+/// Operations that one address may nest.
+const DEPTH = 6;
+
+// The constant part of an address. It moves if it comes from an index that
+// is then multiplied, or if an index is multiplied twice.
+class Part {
+    pub delta: int,
+    pub moves: bool,
+}
+
+fn node_of(readonly Block b, int id) -> readonly Node {
+    return b.nodes[id - b.params.len()];
+}
+
+fn literal_of(readonly Block b, int id) -> Option<int> {
+    if id >= b.params.len() {
+        if let Node::Const(_, n) = node_of(b, id) {
+            return Some(n);
+        }
+    }
+    return None;
+}
+
+// The operand and the factor of a product with a constant.
+fn scaled(readonly Block b, int id) -> Option<(int, int)> {
+    if id >= b.params.len() {
+        if let Node::Apply(op, x, k) = node_of(b, id) {
+            if op == Binary::Mul || op == Binary::Shl {
+                if let Some(n) = literal_of(b, k) {
+                    return Some(
+                        (
+                            x,
+                            if op == Binary::Mul {
+                                n
+                            } else {
+                                1 << (n & 63)
+                            },
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    return None;
+}
+
+fn split(readonly Block b, int id, bool under, int depth) -> Part {
+    if id < b.params.len() || depth == 0 {
+        return new Part(0, false);
+    }
+    if let Some(product) = scaled(b, id) {
+        let (x, factor) = product;
+        let inner = split(b, x, true, depth - 1);
+        return new Part(inner.delta.wrapping_mul(factor), inner.moves || scaled(b, x).is_some());
+    }
+    match node_of(b, id) {
+        Node::Const(_, n) => {
+            return new Part(n, under);
+        },
+        Node::Apply(op, x, y) => {
+            if op == Binary::Add || op == Binary::Sub {
+                let first = split(b, x, under, depth - 1);
+                let second = split(b, y, under, depth - 1);
+                let delta = if op == Binary::Add {
+                    first.delta.wrapping_add(second.delta)
+                } else {
+                    first.delta.wrapping_sub(second.delta)
+                };
+                return new Part(delta, first.moves || second.moves);
+            }
+        },
+        default => {},
+    }
+    return new Part(0, false);
+}
+
+// Whether the instruction of an access has room for an offset.
+fn fits(Form form, int bytes, int offset) -> bool {
+    return match form {
+        Form::Scaled => offset >= -2147483648 && offset <= 2147483647,
+        Form::Sized => bytes > 0 &&
+                       ((offset >= -256 && offset <= 255) ||
+                        (offset >= 0 && offset < 4096 * bytes && offset % bytes == 0)),
+        Form::Plain => offset >= -2048 && offset <= 2047,
+    };
+}
+
+fn rewritten(Block b, Form form, Node node) -> Option<(Access, Part)> {
+    if let Some(a) = access(b, node) {
+        let part = split(b, a.pointer, false, DEPTH);
+        if part.moves && fits(form, a.bytes, a.offset.wrapping_add(part.delta)) {
+            return Some((a, part));
+        }
+    }
+    return None;
+}
+
+shared class Rest {
+    pub old: Block,
+    pub out: Block,
+    pub ids: Vec<int>,
+    // The operations added for earlier accesses.
+    pub made: Vec<int>,
+}
+
+impl Rest {
+    pub fn make(Node node) -> int {
+        let params = self.out.params.len();
+        for id in self.made {
+            if self.out.nodes[id - params] == node {
+                return id;
+            }
+        }
+        let id = self.out.push(node);
+        self.made.push(id);
+        return id;
+    }
+
+    pub fn times(int id, int factor) -> int {
+        if id < 0 || factor == 1 {
+            return id;
+        }
+        for k in 1..63 {
+            if factor == 1 << k {
+                let count = self.make(Node::Const(Width::I64, k));
+                return self.make(Node::Apply(Binary::Shl, id, count));
+            }
+        }
+        let other = self.make(Node::Const(Width::I64, factor));
+        return self.make(Node::Apply(Binary::Mul, id, other));
+    }
+
+    // A value times a factor without the constants that split has found,
+    // or -1 if nothing else is left.
+    pub fn without(int id, int factor, int depth) -> int {
+        if id < self.old.params.len() || depth == 0 {
+            return self.times(self.ids[id], factor);
+        }
+        if factor == 1 {
+            let part = split(self.old, id, false, depth);
+            if part.delta == 0 && !part.moves {
+                return self.ids[id];
+            }
+        }
+        if let Some(product) = scaled(self.old, id) {
+            let (x, k) = product;
+            return self.without(x, factor.wrapping_mul(k), depth - 1);
+        }
+        match node_of(self.old, id) {
+            Node::Const(_, _) => {
+                return -1;
+            },
+            Node::Apply(op, x, y) => {
+                if op == Binary::Add || op == Binary::Sub {
+                    if depth > 1 && literal_of(self.old, y).is_some() {
+                        return self.without(x, factor, depth - 1);
+                    }
+                    let first = self.without(x, 1, depth - 1);
+                    let second = self.without(y, 1, depth - 1);
+                    if second < 0 {
+                        return self.times(first, factor);
+                    }
+                    if first < 0 {
+                        if op == Binary::Add {
+                            return self.times(second, factor);
+                        }
+                        first = self.make(Node::Const(Width::I64, 0));
+                    }
+                    return self.times(self.make(Node::Apply(op, first, second)), factor);
+                }
+            },
+            default => {},
+        }
+        return self.times(self.ids[id], factor);
+    }
+}
+
+shared class Marks {
+    pub kept: Vec<int>,
+    // Products that an access contains at no cost.
+    pub free: Vec<int>,
+}
+
+impl Marks {
+    pub fn keep(int id) {
+        if id >= 0 {
+            self.kept[id] = 1;
+        }
+    }
+}
+
+// An access with an index has no offset in this form, so each new sum takes
+// an addition. Compare those with the operations that nothing needs then.
+fn fewer(Block b, Form form, int sums) -> bool {
+    let params = b.params.len();
+    let total = params + b.nodes.len();
+    let marks = new Marks(filled(total, 0), filled(total, 0));
+    for id in exit_inputs(b.exit) {
+        marks.keep(id);
+    }
+    let saved = 0;
+    let i = b.nodes.len() - 1;
+    while i >= 0 {
+        let id = params + i;
+        let node = b.nodes[i];
+        i -= 1;
+        if let Some(found) = rewritten(b, form, node) {
+            let (a, _) = found;
+            marks.keep(a.value);
+            if let Node::Apply(Binary::Add, x, y) = node_of(b, a.pointer) {
+                for v in [x, y] {
+                    if let Some(product) = scaled(b, v) {
+                        let (_, factor) = product;
+                        if factor == a.bytes {
+                            marks.free[v] = 1;
+                        }
+                    }
+                }
+            }
+        } else if let Node::Apply(op, x, y) = node {
+            let product = scaled(b, id).is_some();
+            if marks.kept[id] != 0 || !(product || op == Binary::Add || op == Binary::Sub) {
+                marks.keep(x);
+                marks.keep(y);
+            } else if (product && marks.free[id] == 0) || (!product && literal_of(b, y).is_some()) {
+                saved += 1;
+            }
+        } else if let Some(call) = variable_inputs(node) {
+            let (target, args) = call;
+            marks.keep(target);
+            for arg in args {
+                marks.keep(arg);
+            }
+        } else {
+            let (x, y, z) = fixed_inputs(node);
+            marks.keep(x);
+            marks.keep(y);
+            marks.keep(z);
+        }
+    }
+    return saved > sums;
+}
+
+fn has(readonly Vec<int> row, int id) -> bool {
+    for x in row {
+        if x == id {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn rewrite(Block b, Form form, Option<Places> places, int index) -> Option<Block> {
+    let first = -1;
+    for i in 0..b.nodes.len() {
+        if rewritten(b, form, b.nodes[i]).is_some() {
+            first = i;
+            break;
+        }
+    }
+    if first < 0 {
+        return None;
+    }
+    let params = b.params.len();
+    let out = new Block(b.params, Vec::with_capacity(b.nodes.len() + 8), Exit::Unset);
+    let rest = new Rest(b, out, Vec::with_capacity(params + b.nodes.len()), Vec::new());
+    for id in 0..params {
+        rest.ids.push(id);
+    }
+    let sums: Vec<int> = Vec::new();
+    for i in 0..b.nodes.len() {
+        let node = b.nodes[i];
+        if i >= first {
+            if let Some(found) = rewritten(b, form, node) {
+                let (a, part) = found;
+                let base = rest.without(a.pointer, 1, DEPTH);
+                if base >= 0 {
+                    let offset = a.offset.wrapping_add(part.delta);
+                    if offset != 0 && !has(sums, base) {
+                        sums.push(base);
+                    }
+                    let value = if a.value < 0 {
+                        -1
+                    } else {
+                        rest.ids[a.value]
+                    };
+                    rest.ids.push(rest.out.push(at_offset(node, base, offset, value)));
+                    continue;
+                }
+            }
+        }
+        rest.ids.push(rest.out.push(remap_node(node, rest.ids)));
+    }
+    if form == Form::Sized && !fewer(b, form, sums.len()) {
+        return None;
+    }
+    if let Some(map) = places {
+        map.rows[index] = rewrite_row(
+            map.rows[index],
+            rest.ids,
+            params,
+            params,
+            rest.out.nodes.len(),
+        );
+    }
+    let done = rest.out;
+    done.exit = remap_exit(b.exit, rest.ids);
+    return Some(done);
+}
+
+/// Optional pass for transform_graph on verified graphs. Remove dead values
+/// after it.
+fn separate_offsets(Graph g, Form form) -> Graph {
+    return separate_offsets_tracked(g, form, None);
+}
+
+/// A new operation takes the position of its load or store.
+fn separate_offsets_tracked(Graph g, Form form, Option<Places> places) -> Graph {
+    for i in 0..g.blocks.len() {
+        if let Some(changed) = rewrite(g.blocks[i], form, places, i) {
+            g.blocks[i] = changed;
+        }
+    }
+    return g;
+}
