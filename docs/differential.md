@@ -185,19 +185,20 @@ scalar [after an I128](calls.md#128-bit-integer-arguments).
   an F64 in second place uses XMM1 and leaves RDX unused. A caller must leave
   room for four registers above the return address. Callbacks overwrite that
   area and all stack arguments.
-- **Windows structs.** A 16-byte struct is passed as the address of a private
-  copy. The copy must be aligned to 16 bytes, and callbacks overwrite it. Each
-  struct result of 16 bytes or more uses a buffer, whose address is returned
-  in RAX. Unnamed floats must be in both registers of their position.
+- **Windows structs and vectors.** A 16-byte struct or vector is passed as
+  the address of a private copy. The copy must be aligned to 16 bytes, and
+  callbacks overwrite it. Each struct result of 16 bytes or more uses a
+  buffer, whose address is returned in RAX. A vector result is in XMM0.
+  Unnamed floats must be in both registers of their position.
 - **Windows stack.** There is no red zone, and only the page below the last
   committed one may be touched. XMM6 to XMM15, RDI and RSI are preserved.
 - **macOS arm64.** Stack arguments use their own size and alignment. Unnamed
   arguments are always on the stack. X18 must not change.
-- **Rejected signatures.** Windows x64 has no rule here for I128 and vectors in
-  signatures, and macOS arm64 has none for vectors. Such a program must fail
-  with `Error::Unsupported`. The runner then checks the same seed without
-  these types in signatures. They still occur inside functions. When an ABI
-  gains a rule, remove the type from `Machine.banned`.
+- **Rejected signatures.** Armature has no rule for I128 in signatures on
+  Windows x64 or for vectors on macOS arm64. Such a program must fail with
+  `Error::Unsupported`. The runner then checks the same seed without these
+  types in signatures. They still occur inside functions. When an ABI gains
+  a rule, remove the type from `Machine.banned`.
 - **Unwinding.** [The readers](../testing/matrix_desktop.py) follow `.pdata`
   and `.xdata` on Windows, including epilogues, and `__compact_unwind` on
   macOS. Every function needs an entry. A compact entry describes only the

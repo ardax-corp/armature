@@ -45,7 +45,7 @@ class Machine:
         # Apple Arm64 packs stack arguments by their size.
         self.packs = self.apple and arch == "aarch64"
         # Types that the compiler rejects in signatures of this target.
-        self.banned = {I128, *m.VECTORS} if self.windows else set(m.VECTORS) if self.packs else set()
+        self.banned = {I128} if self.windows else set(m.VECTORS) if self.packs else set()
         # Bytes below the stack pointer that no signal handler overwrites.
         self.red_zone = 128 if arch == "x86_64" and not self.windows or self.packs else 0
         if arch == "x86_64":
@@ -213,6 +213,8 @@ class Machine:
     def positions(self, types, named, result):
         """Windows x64: one register or stack word for each argument, chosen by its index."""
         out = []
+        if result and types[0] in m.VECTORS:
+            return [[(self.wide[0], VECTOR, 0)]], 0
         for i, t in enumerate(types):
             whole = t not in m.LARGE and t not in m.VECTORS
             # An unnamed float is in both registers. Callees read the integer one.
