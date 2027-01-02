@@ -29,6 +29,7 @@ use armature::ir::transform_many;
 use armature::builtins::Native;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
+use armature::pair_args::PairPlan;
 use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
@@ -40,7 +41,10 @@ use armature::switches::Dispatch;
 use armature::switches::lower_many;
 use armature::targets::Emitter;
 use armature::targets::PlatformAbi;
+use armature::targets::Session;
 use armature::targets::TargetSpec;
+use armature::wasm::Module;
+use armature::wasm_target::is_wasm;
 use conv::parse_int;
 use env::args;
 use io::file::read_text;
@@ -203,7 +207,8 @@ fn conversion(int code) -> Conversion {
 class Reader {
     tokens: Vec<int>,
     index: int,
-    abi: PlatformAbi,
+    // None for WebAssembly, which has no registers to assign.
+    abi: Option<PlatformAbi>,
 }
 
 impl Reader {
@@ -235,7 +240,7 @@ impl Reader {
         if code < 16 {
             return width(code);
         }
-        if code == 16 || self.abi != PlatformAbi::LinuxAapcs64 {
+        if code == 16 || self.abi != Some(PlatformAbi::LinuxAapcs64) {
             return Width::IndirectResult;
         }
         return if code == 17 {
@@ -254,6 +259,13 @@ impl Reader {
         return new Edge(target, args);
     }
 
+    fn signature(Vec<Width> params, Width result) -> Option<PairPlan> {
+        return match self.abi {
+            Some(abi) => plan_signature(abi, params, result).unwrap_or(None),
+            None => None,
+        };
+    }
+
     // Struct arguments become the registers and stack words of the target
     // ABI, as a frontend would do it. The result maps original value IDs.
     fn lower_calls(Block b) -> (Block, Vec<int>) {
@@ -265,7 +277,7 @@ impl Reader {
         for node in b.nodes {
             let moved = remap_node(node, ids);
             if let Node::Indirect(_, _, sig) = moved {
-                if let Ok(Some(plan)) = plan_signature(self.abi, sig.params, sig.result) {
+                if let Some(plan) = self.signature(sig.params, sig.result) {
                     if let Ok(lowered) = plan.lower_call(out, moved) {
                         moved = lowered;
                     }
@@ -387,7 +399,7 @@ impl Reader {
                 raise Error::Unsupported("invalid switch");
             },
         };
-        if let Ok(Some(plan)) = plan_signature(self.abi, g.blocks[0].params, g.result) {
+        if let Some(plan) = self.signature(g.blocks[0].params, g.result) {
             g = plan.lower_entry(g);
         }
         if self.take() == 0 {
@@ -436,20 +448,42 @@ fn report(string message) {
     let _ = write_all(stderr(), to_bytes(message + "\n"));
 }
 
+fn web(bool trusted) -> Emitter {
+    let m = new Session(Module::new());
+    if trusted {
+        m.writer.trust_pointers();
+        m.writer.count_calls();
+        m.writer.tail_calls();
+    }
+    return new Emitter(
+        fn (string name, Vec<Width> params, Width result) use (m) => m
+            .writer
+            .declare(name, params, result),
+        fn (string name, Function f) use (m) => m.writer.function(name, f),
+        fn (string name, Graph g) use (m) => m.writer.graph(name, g),
+        fn () use (m) => m.writer.finish(),
+        None,
+    );
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 3 {
         raise "expected architecture and case file";
     }
-    let spec = TargetSpec::parse(argv[1])?;
-    let target: Native = match spec.linux_abi() {
-        Some(cpu) => cpu,
-        None => {
-            raise "expected a Linux target";
-        },
+    let native: Option<Native> = None;
+    let abi: Option<PlatformAbi> = None;
+    let out: Emitter = if is_wasm(argv[1].split("+")[0]) {
+        web(argv[1].ends_with("+pointers"))
+    } else {
+        let spec = TargetSpec::parse(argv[1])?;
+        native = spec.linux_abi();
+        if native.is_none() {
+            raise "expected a Linux or WebAssembly target";
+        }
+        abi = Some(spec.abi);
+        spec.open(true)?
     };
-    let abi = spec.abi;
-    let out = spec.open(true)?;
     let at = 0;
     for line in read_text(argv[2]).unwrap_or("").split("\n") {
         if line == "" {
@@ -469,9 +503,11 @@ fn main() {
             let name = "c" + at.show() + "_" + kind.show();
             match variant(g, kind) {
                 Ok(optimized) => {
-                    if let Err(message) = check_case(target, optimized) {
-                        report(name + " allocation " + message);
-                        continue;
+                    if let Some(target) = native {
+                        if let Err(message) = check_case(target, optimized) {
+                            report(name + " allocation " + message);
+                            continue;
+                        }
                     }
                 },
                 Err(e) => {

@@ -3,6 +3,7 @@ use armature::ir::Prototype;
 use armature::wasm_binary::append;
 use armature::wasm_binary::blob;
 use armature::wasm_binary::section;
+use armature::wasm_choices::Choices;
 use armature::wasm_object::relocatable;
 use collections::set::HashSet;
 use armature::wasm_runtime::start_body;
@@ -24,6 +25,7 @@ use armature::data::Pointer;
 use armature::dwarf::uleb;
 use armature::dwarf::sleb;
 use armature::wasm_body::Fixup;
+use armature::dead::remove_dead_values;
 use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -83,6 +85,8 @@ class BodyCache {
     pub publish: fn(Body) -> bool,
 }
 
+const TABLE: string = "__indirect_function_table";
+
 class Module {
     signatures: Signatures,
     names: Vec<string>,
@@ -92,6 +96,9 @@ class Module {
     offsets: HashMap<string, int>,
     trace: Option<Layout>,
     arch: string,
+    choices: Choices,
+    // The names it exports, nothing for all.
+    exported: Option<HashMap<string, bool>>,
 }
 
 impl Module {
@@ -115,7 +122,49 @@ impl Module {
             HashMap::new(),
             trace,
             arch,
+            Choices::new(),
+            None,
         );
+    }
+
+    /// Vouches that each pointer of the functions defined from now on, and its sum
+    /// with a displacement, fits 32 bits. Accesses then have no check of
+    /// their own for that. Each is still checked against the size of the memory.
+    pub fn trust_pointers() {
+        self.choices.trusted = true;
+    }
+
+    /// Makes the frame of each function defined from now on that has one at least as
+    /// large as what the function may take of the engine's stack. A program that compares
+    /// the address of a stack slot with a limit then ends a deep recursion itself. The
+    /// engine's own end to one cannot be caught, and differs between engines.
+    pub fn count_calls() {
+        self.choices.counted = true;
+    }
+
+    /// Makes a tail call of each direct call in the functions defined from now on whose
+    /// result the function returns at once, so that such calls take no stack. The stack
+    /// slots of the function are gone as the other one starts. The producer
+    /// vouches that it gets no address of one. Needs an engine with tail calls.
+    pub fn tail_calls() {
+        self.choices.tails = true;
+    }
+
+    /// Exports only the definitions, data and table with these names, and the memory
+    /// of a module that has one. `finish` fails where a name is not there.
+    pub fn export_only(Vec<string> names) {
+        let all: HashMap<string, bool> = HashMap::new();
+        for name in names {
+            let _ = all.insert(name, true);
+        }
+        self.exported = Some(all);
+    }
+
+    fn exports(string name) -> bool {
+        return match self.exported {
+            Some(names) => names.contains(name),
+            None => true,
+        };
     }
 
     // One linear address space. The base follows the optional shadow stack
@@ -245,7 +294,7 @@ impl Module {
                 }
                 self.signatures.stage(pending, action.release, [Width::I64], Width::Void)?;
             }
-            lower(g, types, self.trace.is_some(), cleanup)?
+            lower(g, types, self.trace.is_some(), cleanup, self.choices)?
         } else {
             self.lower_cached(g, types, cache)?
         };
@@ -277,11 +326,11 @@ impl Module {
             if let Some(body) = store.lookup() {
                 return Ok(body);
             }
-            let body = lower(g, types, debug, None)?;
+            let body = lower(g, types, debug, None, self.choices)?;
             let _ = store.publish(body);
             return Ok(body);
         }
-        return lower(g, types, debug, None);
+        return lower(g, types, debug, None, self.choices);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
@@ -500,11 +549,28 @@ impl Module {
             },
         );
         uleb(functions, definitions);
-        let export_count = visible + self.storage.items.len();
-        if self.memory {
+        let shown: Vec<int> = [];
+        for i in 0..self.storage.items.len() {
+            if self.exports(self.storage.items[i].symbol) {
+                shown.push(i);
+            }
+        }
+        let export_count = shown.len();
+        for i in 0..visible {
+            if self.exports(self.names[i]) {
+                export_count += 1;
+            }
+        }
+        let shares = callbacks && self.exports(TABLE);
+        if shares {
             export_count += 1;
         }
-        if callbacks {
+        if let Some(names) = self.exported {
+            if export_count != names.len() {
+                raise Error::BadSymbol;
+            }
+        }
+        if self.memory {
             export_count += 1;
         }
         uleb(exports, export_count);
@@ -531,7 +597,7 @@ impl Module {
             let _ = indices.insert(name, index);
             append(signatures, required(types.get(name))?);
             uleb(functions, index);
-            if i >= visible {
+            if i >= visible || !self.exports(name) {
                 continue;
             }
             blob(exports, to_bytes(name));
@@ -573,9 +639,9 @@ impl Module {
         } else {
             0
         };
-        if stack || self.storage.items.len() > 0 {
+        if stack || shown.len() > 0 {
             let globals = Code::reserve(12);
-            uleb(globals, first + self.storage.items.len());
+            uleb(globals, first + shown.len());
             if stack {
                 globals.emit(0x7f);
                 globals.emit(1);
@@ -595,8 +661,8 @@ impl Module {
                 sleb(globals, 65536);
                 globals.emit(0x0b);
             }
-            for i in 0..self.storage.items.len() {
-                let item = self.storage.items[i];
+            for i in 0..shown.len() {
+                let item = self.storage.items[shown[i]];
                 globals.emit(0x7e);
                 globals.emit(0);
                 globals.emit(0x42);
@@ -608,12 +674,11 @@ impl Module {
             }
             section(out, 6, globals);
         }
-        if callbacks {
-            let name = "__indirect_function_table";
-            if self.bodies.contains(name) || self.offsets.contains(name) {
+        if shares {
+            if self.bodies.contains(TABLE) || self.offsets.contains(TABLE) {
                 raise Error::DuplicateSymbol;
             }
-            blob(exports, to_bytes(name));
+            blob(exports, to_bytes(TABLE));
             exports.emit(1);
             exports.emit(0);
         }
@@ -780,10 +845,11 @@ fn lower(
     Vec<Vec<Width>> types,
     bool debug,
     Option<Vec<ReleaseValue>> cleanup,
+    Choices choices,
 ) -> Result<Body, Error> {
     if let Some(actions) = cleanup {
         if actions.len() > 0 {
-            return protected_body(g, types, debug, actions);
+            return protected_body(g, types, debug, actions, choices);
         }
     }
     // Stage logical signatures before splitting wide arguments, so
@@ -799,5 +865,18 @@ fn lower(
         g = lowered;
         types = verify_graph(g)?;
     }
-    return encode(g, types, debug, cleanup);
+    let lean = remove_dead_values(g);
+    if size_of(lean) < size_of(g) {
+        g = lean;
+        types = verify_graph(g)?;
+    }
+    return encode(g, types, debug, cleanup, choices);
+}
+
+fn size_of(Graph g) -> int {
+    let n = 0;
+    for block in g.blocks {
+        n += block.params.len() + block.nodes.len();
+    }
+    return n;
 }

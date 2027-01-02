@@ -19,7 +19,7 @@ scripts/fuzz.py --only matrix --only integers --seed 5000000 --count 200
 
 | Generator | Programs | Compared with |
 | --- | --- | --- |
-| `matrix` | [Mixed-type graphs](differential.md#mixed-types-traps-and-rounding), also with optional CPU features | Python interpreter |
+| `matrix` | [Mixed-type graphs](differential.md#mixed-types-traps-and-rounding), also with optional CPU features and as WebAssembly in Node | Python interpreter |
 | `integers` | [Integer graphs](differential.md#what-is-checked) | Python interpreter |
 | `loops` | [Counted loops](counted-loops.md#cost-and-testing), also on RV64 with V | Their scalar form |
 | `signatures` | [Calls that mix vectors, scalars and records](vectors.md), with a stack walk | C compiler |

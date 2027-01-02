@@ -1,0 +1,17 @@
+/// What a producer knows or wants of the functions of a WebAssembly module.
+class Choices {
+    /// Each pointer, and its sum with a displacement, fits 32 bits.
+    pub trusted: bool,
+    /// A frame in memory is at least as large as what the function may take
+    /// of the engine's stack.
+    pub counted: bool,
+    /// A direct call whose result the function returns at once takes the place of
+    /// the function, whose frame is gone then.
+    pub tails: bool,
+}
+
+impl Choices {
+    pub static fn new() -> Choices {
+        return new Choices(false, false, false);
+    }
+}

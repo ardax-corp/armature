@@ -10,7 +10,8 @@ if [[ " $* " == *" --arch"* ]]; then
     exec python3 -B testing/matrix.py "$@"
 fi
 runs=()
-for arch in x86_64 aarch64 riscv64 x86_64+popcnt+lzcnt+bmi1+bmi2 riscv64+zba+zbb; do
+for arch in x86_64 aarch64 riscv64 x86_64+popcnt+lzcnt+bmi1+bmi2 riscv64+zba+zbb \
+    wasm32 wasm32+pointers; do
     python3 -B testing/matrix.py "$@" --arch "$arch" &
     runs+=($!)
 done

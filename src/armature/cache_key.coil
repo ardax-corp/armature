@@ -21,6 +21,7 @@ use armature::ir::Width;
 use armature::targets::Environment;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
+use armature::wasm_choices::Choices;
 use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
@@ -603,15 +604,18 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
     return graph_digest(out, g);
 }
 
-fn wasm_key(Graph g, bool debug) -> string {
+/// `choices` are those of the module.
+fn wasm_key(Graph g, bool debug, Choices choices) -> string {
     let out = Code::reserve(40 + g.blocks.len() * 16);
-    text(out, "armature.wasm32.v3");
+    text(out, "armature.wasm32.v5");
     number(out, CODEGEN_VERSION);
-    out.emit(if debug {
-        1
-    } else {
-        0
-    });
+    for flag in [debug, choices.trusted, choices.counted, choices.tails] {
+        out.emit(if flag {
+            1
+        } else {
+            0
+        });
+    }
     return graph_digest(out, g);
 }
 

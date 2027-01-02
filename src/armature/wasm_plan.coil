@@ -1,0 +1,689 @@
+// Where each value of a graph lives: on the operand stack, in a local that
+// it shares with values of other times, or nowhere.
+//
+// Values are local to their block, so the live locals at the start of a block
+// are those of its parameters. They take over the locals of the first edge
+// that leads there, and later edges aim for the same ones.
+use armature::cleanup_values::ReleaseValue;
+use armature::flow::filled;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::is_division;
+use armature::ir::is_extremum;
+use armature::ir::two_fields;
+use armature::ir::variadic_signature;
+use armature::wasm_ops::high;
+use armature::wasm_ops::low;
+use armature::wasm_ops::tag;
+
+// Nobody asks for the value, it is in a local, or each use computes it.
+const UNUSED: int = 0;
+
+const HELD: int = 1;
+
+const INLINE: int = 2;
+
+// An expression may not take more of the encoder's own stack than this.
+const DEEPEST: int = 64;
+
+enum Kind {
+    // As cheap as reading a local: never kept in one.
+    Free,
+    Pure,
+    Read,
+    Effect,
+}
+
+fn kind(Node node) -> Kind {
+    return match node {
+        Node::Const(_, _) => Kind::Free,
+        Node::Address(_) => Kind::Free,
+        Node::StackSlot(_) => Kind::Free,
+        Node::AlignedSlot(_, _) => Kind::Free,
+        Node::Word(_, _) => Kind::Free,
+        Node::Words(_, _) => Kind::Pure,
+        Node::Apply(_, _, _) => Kind::Pure,
+        Node::Float(_, _, _) => Kind::Pure,
+        Node::CompareFloat(_, _, _) => Kind::Pure,
+        Node::Convert(_, _) => Kind::Pure,
+        Node::Unary(_, _) => Kind::Pure,
+        Node::Select(_, _, _) => Kind::Pure,
+        Node::Load(_, _) => Kind::Read,
+        Node::LoadAt(_, _, _) => Kind::Read,
+        Node::LoadNarrow(_, _, _, _) => Kind::Read,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => Kind::Read,
+        default => Kind::Effect,
+    };
+}
+
+/// The value that the result of a store or a kernel is another name of.
+fn same_as(Node node) -> int {
+    return match node {
+        Node::Store(_, v) => v,
+        Node::StoreAt(_, _, v) => v,
+        Node::StoreNarrow(_, _, v) => v,
+        Node::StoreNarrowAt(_, _, _, v) => v,
+        Node::Vector(_, args) => args[0],
+        default => -1,
+    };
+}
+
+/// Whether the plain instruction divides right by this divisor.
+fn plain_divisor(Node node) -> bool {
+    return match node {
+        Node::Const(_, n) => {
+            let low = n & 0xffffffff;
+            low != 0 && low != 0xffffffff
+        },
+        default => false,
+    };
+}
+
+fn is_high(Binary op) -> bool {
+    return op == Binary::MulHighS || op == Binary::MulHighU;
+}
+
+// A list for each of the four types that values have.
+fn group(int t) -> int {
+    return 0x7f - t;
+}
+
+shared class Plan {
+    graph: Graph,
+    types: Vec<Vec<Width>>,
+    // Whether pointers are known to fit 32 bits.
+    trusted: bool,
+    // Calls stay where they are, each in code that catches exceptions.
+    guarded: bool,
+    /// The first value of each block in the lists that follow.
+    pub bases: Vec<int>,
+    pub mode: Vec<int>,
+    /// The local of each value that is in one, and that of its second half.
+    pub low: Vec<int>,
+    pub high: Vec<int>,
+    /// The type of each local.
+    pub locals: Vec<int>,
+    // For each value of the block at hand how often it is pushed, the last
+    // operation that does, whether only one way out does, and how deep in
+    // an expression.
+    needs: Vec<int>,
+    last: Vec<int>,
+    partly: Vec<bool>,
+    depth: Vec<int>,
+    // Whether the parameters of a block have their locals.
+    placed: Vec<bool>,
+    // For each local whether a value of the block at hand is in it. The idle
+    // ones of each type may also have some that are busy again.
+    busy: Vec<bool>,
+    idle: Vec<Vec<int>>,
+    // The locals that parameters of the block being entered have.
+    owned: Vec<bool>,
+}
+
+impl Plan {
+    /// `order` has the blocks that can run, in the order of their code.
+    pub static fn of(
+        Graph g,
+        Vec<Vec<Width>> types,
+        Vec<int> order,
+        Option<Vec<ReleaseValue>> cleanup,
+        bool trusted,
+    ) -> Result<Plan, Error> {
+        let bases: Vec<int> = Vec::with_capacity(types.len());
+        let placed: Vec<bool> = Vec::with_capacity(types.len());
+        let count = 0;
+        for row in types {
+            bases.push(count);
+            placed.push(false);
+            count += row.len();
+        }
+        let p = new Plan(
+            g,
+            types,
+            trusted,
+            cleanup.is_some(),
+            bases,
+            filled(count, UNUSED),
+            filled(count, -1),
+            filled(count, -1),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            placed,
+            Vec::new(),
+            [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+            Vec::new(),
+        );
+        let actions = cleanup ?? Vec::new();
+        // The actions are in the order of their blocks.
+        let first = filled(types.len(), actions.len());
+        let k = actions.len();
+        while k > 0 {
+            k -= 1;
+            first[actions[k].block] = k;
+        }
+        p.enter()?;
+        for b in order {
+            p.choose(b, actions, first[b]);
+            p.allocate(b)?;
+        }
+        return Ok(p);
+    }
+
+    // The function's own parameters are its first locals.
+    fn enter() -> Result<unit, Error> {
+        let params = self.graph.blocks[0].params;
+        for i in 0..params.len() {
+            self.low[i] = self.local(tag(params[i])?);
+        }
+        self.placed[0] = true;
+        return Ok(());
+    }
+
+    fn local(int t) -> int {
+        self.locals.push(t);
+        self.busy.push(false);
+        self.owned.push(false);
+        return self.locals.len() - 1;
+    }
+
+    // `v` is pushed `times` times by the operation at `at`.
+    fn want(int v, int times, int at, bool partly, int depth) {
+        if self.needs[v] == 0 {
+            self.last[v] = at;
+            self.partly[v] = partly;
+            self.depth[v] = depth;
+        } else if self.last[v] < at {
+            self.last[v] = at;
+        }
+        self.needs[v] += times;
+    }
+
+    fn want_edge(Edge e, int at, bool partly) {
+        for v in e.args {
+            self.want(v, 1, at, partly, 0);
+        }
+    }
+
+    // How often an address is pushed.
+    fn looks(Vec<Node> nodes, int first, int v, int offset) -> int {
+        if self.trusted {
+            return 1;
+        }
+        if offset >= 0 && v >= first {
+            if let Node::Convert(Conversion::ZeroExtend, _) = nodes[v - first] {
+                return 1;
+            }
+        }
+        return 2;
+    }
+
+    fn want_inputs(Vec<Node> nodes, int first, int i, int at, bool partly, int depth) {
+        let node = nodes[i];
+        match node {
+            Node::Const(_, _) => {},
+            Node::Address(_) => {},
+            Node::StackSlot(_) => {},
+            Node::AlignedSlot(_, _) => {},
+            // Both halves are in locals.
+            Node::Word(v, _) => self.want(v, 2, at, partly, depth),
+            Node::Words(a, b) => {
+                self.want(a, 1, at, partly, depth);
+                self.want(b, 1, at, partly, depth);
+            },
+            Node::Apply(op, a, b) => {
+                let times = 1;
+                if is_high(op) || is_extremum(op) {
+                    times = 2;
+                } else if is_division(op) {
+                    times = if b >= first && plain_divisor(nodes[b - first]) {
+                        1
+                    } else {
+                        2
+                    };
+                }
+                self.want(a, times, at, partly, depth);
+                self.want(b, times, at, partly, depth);
+            },
+            Node::Float(_, a, b) => {
+                self.want(a, 1, at, partly, depth);
+                self.want(b, 1, at, partly, depth);
+            },
+            Node::CompareFloat(op, a, b) => {
+                let times = if op == FloatCmp::Ordered || op == FloatCmp::Unordered {
+                    2
+                } else {
+                    1
+                };
+                self.want(a, times, at, partly, depth);
+                self.want(b, times, at, partly, depth);
+            },
+            Node::Convert(_, v) => self.want(v, 1, at, partly, depth),
+            Node::Unary(op, v) => self.want(
+                v,
+                if op == Unary::ByteSwap {
+                    2
+                } else {
+                    1
+                },
+                at,
+                partly,
+                depth,
+            ),
+            Node::Select(cond, yes, no) => {
+                self.want(yes, 1, at, partly, depth);
+                self.want(no, 1, at, partly, depth);
+                self.want(cond, 1, at, partly, depth);
+            },
+            Node::Load(_, p) => self.want(p, self.looks(nodes, first, p, 0), at, partly, depth),
+            Node::LoadAt(_, p, offset) => self.want(
+                p,
+                self.looks(nodes, first, p, offset),
+                at,
+                partly,
+                depth,
+            ),
+            Node::LoadNarrow(_, _, _, p) => self.want(
+                p,
+                self.looks(nodes, first, p, 0),
+                at,
+                partly,
+                depth,
+            ),
+            Node::LoadNarrowAt(
+                _,
+                _,
+                _,
+                p,
+                offset,
+            ) => self.want(p, self.looks(nodes, first, p, offset), at, partly, depth),
+            Node::Store(p, v) => {
+                self.want(p, self.looks(nodes, first, p, 0), at, false, 0);
+                self.want(v, 1, at, false, 0);
+            },
+            Node::StoreAt(p, offset, v) => {
+                self.want(p, self.looks(nodes, first, p, offset), at, false, 0);
+                self.want(v, 1, at, false, 0);
+            },
+            Node::StoreNarrow(_, p, v) => {
+                self.want(p, self.looks(nodes, first, p, 0), at, false, 0);
+                self.want(v, 1, at, false, 0);
+            },
+            Node::StoreNarrowAt(_, p, offset, v) => {
+                self.want(p, self.looks(nodes, first, p, offset), at, false, 0);
+                self.want(v, 1, at, false, 0);
+            },
+            Node::Vector(_, args) => {
+                for v in args {
+                    self.want(v, 2, at, false, 0);
+                }
+            },
+            default => {
+                if let Some(call) = call_inputs(node) {
+                    let (pointer, args) = call;
+                    // Two keeps them in locals. Another variadic call among
+                    // them would use the area that this one is filling.
+                    let times = if variadic_signature(node).is_some() {
+                        2
+                    } else {
+                        1
+                    };
+                    for v in args {
+                        self.want(v, times, at, false, 0);
+                    }
+                    if pointer >= 0 {
+                        let looks = self.looks(nodes, first, pointer, 0);
+                        self.want(pointer, times * looks, at, false, 0);
+                    }
+                }
+            },
+        }
+    }
+
+    // Backwards, so the uses of each value are known before the value. An
+    // expression moves to its use unless something between the two writes
+    // what it reads. Operands move along, which keeps their own locals
+    // until then.
+    fn choose(int id, Vec<ReleaseValue> actions, int site) {
+        let block = self.graph.blocks[id];
+        let nodes = block.nodes;
+        let widths = self.types[id];
+        let base = self.bases[id];
+        let first = block.params.len();
+        let count = widths.len();
+        let end = nodes.len();
+        self.needs = filled(count, 0);
+        self.last = filled(count, -1);
+        self.depth = filled(count, 0);
+        self.partly = Vec::with_capacity(count);
+        for _ in 0..count {
+            self.partly.push(false);
+        }
+        // How many writes come before each node, and how many reads and writes.
+        let writes: Vec<int> = Vec::with_capacity(end + 1);
+        let both: Vec<int> = Vec::with_capacity(end + 1);
+        let w = 0;
+        let r = 0;
+        for node in nodes {
+            writes.push(w);
+            both.push(w + r);
+            match kind(node) {
+                Kind::Effect => {
+                    w += 1;
+                },
+                Kind::Read => {
+                    r += 1;
+                },
+                default => {},
+            }
+        }
+        writes.push(w);
+        both.push(w + r);
+        while site < actions.len() && actions[site].block == id {
+            self.want(actions[site].owner, 2, actions[site].value - first, false, 0);
+            site += 1;
+        }
+        match block.exit {
+            Exit::Return(v) => {
+                if self.graph.result != Width::Void {
+                    self.want(v, 1, end, false, 0);
+                }
+            },
+            Exit::Jump(e) => self.want_edge(e, end, false),
+            Exit::Branch(cond, yes, no) => {
+                self.want(cond, 1, end, false, 0);
+                self.want_edge(yes, end, true);
+                self.want_edge(no, end, true);
+            },
+            default => {},
+        }
+        let i = end;
+        while i > 0 {
+            i -= 1;
+            let v = first + i;
+            let node = nodes[i];
+            let needed = self.needs[v] > 0;
+            let k = kind(node);
+            let at = self.last[v];
+            let alias = same_as(node);
+            if k == Kind::Free {
+                if needed {
+                    self.mode[base + v] = INLINE;
+                    self.want_inputs(nodes, first, i, at, self.partly[v], self.depth[v] + 1);
+                }
+                continue;
+            }
+            if alias >= 0 {
+                if needed {
+                    self.mode[base + v] = INLINE;
+                    // Two, as the store itself pushes it also.
+                    self.want(alias, 2, at, self.partly[v], self.depth[v] + 1);
+                }
+                self.want_inputs(nodes, first, i, i, false, 0);
+                continue;
+            }
+            let moves = self.needs[v] == 1 &&
+                        self.depth[v] < DEEPEST &&
+                        !two_fields(widths[v]) &&
+                        match k {
+                Kind::Pure => match node {
+                    // It needs a local for what it computes on the way.
+                    Node::Apply(op, _, _) => !is_high(op),
+                    default => true,
+                },
+                Kind::Read => writes[at] == writes[i + 1],
+                default => !self.guarded && !self.partly[v] && both[at] == both[i + 1],
+            };
+            if moves {
+                self.mode[base + v] = INLINE;
+                self.want_inputs(nodes, first, i, at, self.partly[v], self.depth[v] + 1);
+            } else if needed || k == Kind::Effect {
+                if needed {
+                    self.mode[base + v] = HELD;
+                }
+                self.want_inputs(nodes, first, i, i, false, 0);
+            }
+        }
+        for j in 0..first {
+            self.mode[base + j] = HELD;
+        }
+    }
+
+    fn give(int id) {
+        if id >= 0 && self.busy[id] {
+            self.busy[id] = false;
+            self.idle[group(self.locals[id])].push(id);
+        }
+    }
+
+    // A local of this type that nothing is in, `hint` if that is one.
+    fn free_local(int t, int hint) -> int {
+        if hint >= 0 && !self.busy[hint] && self.locals[hint] == t {
+            self.busy[hint] = true;
+            return hint;
+        }
+        let g = group(t);
+        while let Some(id) = self.idle[g].pop() {
+            if !self.busy[id] {
+                self.busy[id] = true;
+                return id;
+            }
+        }
+        let id = self.local(t);
+        self.busy[id] = true;
+        return id;
+    }
+
+    fn hint_edge(Edge e, Vec<int> hints) {
+        if !self.placed[e.target] {
+            return;
+        }
+        let target = self.bases[e.target];
+        for j in 0..e.args.len() {
+            if hints[e.args[j]] < 0 {
+                hints[e.args[j]] = target + j;
+            }
+        }
+    }
+
+    // One that no value of this block needs at its end, if there is such.
+    fn unowned(int t) -> int {
+        let g = group(t);
+        while let Some(id) = self.idle[g].pop() {
+            if !self.busy[id] && !self.owned[id] {
+                return id;
+            }
+        }
+        return self.local(t);
+    }
+
+    // The locals for the parameters of a block where none has led yet.
+    fn place_params(int base, Edge e) -> Result<unit, Error> {
+        if self.placed[e.target] {
+            return Ok(());
+        }
+        self.placed[e.target] = true;
+        let target = self.bases[e.target];
+        let params = self.graph.blocks[e.target].params;
+        let taken: Vec<int> = Vec::new();
+        for j in 0..params.len() {
+            let v = base + e.args[j];
+            if self.mode[v] == HELD && !self.owned[self.low[v]] {
+                self.low[target + j] = self.low[v];
+                self.owned[self.low[v]] = true;
+                taken.push(self.low[v]);
+                if self.high[v] >= 0 {
+                    self.high[target + j] = self.high[v];
+                    self.owned[self.high[v]] = true;
+                    taken.push(self.high[v]);
+                }
+            }
+        }
+        for j in 0..params.len() {
+            if self.low[target + j] >= 0 {
+                continue;
+            }
+            self.low[target + j] = self.unowned(tag(low(params[j]))?);
+            taken.push(self.low[target + j]);
+            if two_fields(params[j]) {
+                self.high[target + j] = self.unowned(tag(high(params[j]))?);
+                taken.push(self.high[target + j]);
+            }
+        }
+        for id in taken {
+            self.owned[id] = false;
+        }
+        return Ok(());
+    }
+
+    fn release(int v) {
+        self.give(self.low[v]);
+        self.give(self.high[v]);
+    }
+
+    // In order, each value to a local that the values which are still needed
+    // leave free.
+    fn allocate(int id) -> Result<unit, Error> {
+        let block = self.graph.blocks[id];
+        let base = self.bases[id];
+        let first = block.params.len();
+        let count = self.types[id].len();
+        let end = block.nodes.len();
+        for g in 0..self.idle.len() {
+            self.idle[g].clear();
+        }
+        for k in 0..self.busy.len() {
+            self.busy[k] = false;
+        }
+        for v in base..base + first {
+            self.busy[self.low[v]] = true;
+            if self.high[v] >= 0 {
+                self.busy[self.high[v]] = true;
+            }
+        }
+        let k = self.busy.len();
+        while k > 0 {
+            k -= 1;
+            if !self.busy[k] {
+                self.idle[group(self.locals[k])].push(k);
+            }
+        }
+        // The values that each operation is the last to push, as lists.
+        let head = filled(end + 1, -1);
+        let next = filled(count, -1);
+        for v in 0..count {
+            if self.mode[base + v] != HELD {
+                continue;
+            }
+            let at = self.last[v];
+            if at >= 0 {
+                next[v] = head[at];
+                head[at] = v;
+            } else if v < first {
+                self.release(base + v);
+            }
+        }
+        let hints = filled(count, -1);
+        match block.exit {
+            Exit::Jump(e) => self.hint_edge(e, hints),
+            Exit::Branch(_, yes, no) => {
+                self.hint_edge(yes, hints);
+                self.hint_edge(no, hints);
+            },
+            default => {},
+        }
+        for i in 0..end {
+            let v = first + i;
+            // The high product uses its own local before its last operand.
+            let early = match block.nodes[i] {
+                Node::Apply(op, _, _) => is_high(op),
+                default => false,
+            };
+            if !early {
+                self.release_all(base, head[i], next);
+            }
+            if self.mode[base + v] == HELD {
+                let width = self.types[id][v];
+                let hint = hints[v];
+                self.low[base + v] = self.free_local(
+                    tag(low(width))?,
+                    if hint < 0 {
+                        -1
+                    } else {
+                        self.low[hint]
+                    },
+                );
+                if two_fields(width) {
+                    self.high[base + v] = self.free_local(
+                        tag(high(width))?,
+                        if hint < 0 {
+                            -1
+                        } else {
+                            self.high[hint]
+                        },
+                    );
+                }
+            }
+            if early {
+                self.release_all(base, head[i], next);
+            }
+        }
+        match block.exit {
+            Exit::Jump(e) => self.place_params(base, e)?,
+            Exit::Branch(_, yes, no) => {
+                self.place_params(base, yes)?;
+                self.place_params(base, no)?;
+            },
+            default => {},
+        }
+        return Ok(());
+    }
+
+    fn release_all(int base, int v, Vec<int> next) {
+        while v >= 0 {
+            self.release(base + v);
+            v = next[v];
+        }
+    }
+
+    /// The final number of each local, with those of one type together behind
+    /// the `params` of the function, and how many there are of each type.
+    pub fn numbers(int params) -> (Vec<int>, Vec<(int, int)>) {
+        let numbers = filled(self.locals.len(), -1);
+        for i in 0..params {
+            numbers[i] = i;
+        }
+        let next = params;
+        let ranges: Vec<(int, int)> = Vec::new();
+        for t in [0x7f, 0x7e, 0x7d, 0x7c] {
+            let start = next;
+            for i in params..self.locals.len() {
+                if self.locals[i] == t {
+                    numbers[i] = next;
+                    next += 1;
+                }
+            }
+            if next > start {
+                ranges.push((next - start, t));
+            }
+        }
+        return (numbers, ranges);
+    }
+}

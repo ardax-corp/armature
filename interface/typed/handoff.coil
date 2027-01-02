@@ -1,4 +1,5 @@
 use armature::wasm_adapter::Adapter as WasmAdapter;
+use armature::wasm_choices::Choices;
 use armature::wasm_target::is_wasm;
 use armature::wasm::BodyCache;
 use armature::wasm_body::Body as WasmBody;
@@ -1888,7 +1889,7 @@ impl Input {
                 }
             }
             let bodies = if let Some(store) = cache {
-                Some(store.wasm(wasm_key(ready, locations.is_some())))
+                Some(store.wasm(wasm_key(ready, locations.is_some(), Choices::new())))
             } else {
                 None
             };

@@ -11,6 +11,7 @@ use armature::places::Places;
 use armature::vector_lower::ExpansionMap;
 use armature::vector_lower::expand_tracked;
 use armature::vector_packed::Packing;
+use armature::wasm_choices::Choices;
 use armature::wasm_simd::packed;
 use armature::wide::expand_with_layout;
 use armature::wide::has_wide;
@@ -79,6 +80,7 @@ fn protected_body(
     Vec<Vec<Width>> types,
     bool debug,
     Vec<ReleaseValue> actions,
+    Choices choices,
 ) -> Result<Body, Error> {
     for row in types {
         if has_wide(row) {
@@ -102,5 +104,5 @@ fn protected_body(
     }
     let verified = verify_graph(g)?;
     let sites = sites_for(g, verified, actions)?;
-    return encode(g, verified, debug, Some(sites));
+    return encode(g, verified, debug, Some(sites), choices);
 }
