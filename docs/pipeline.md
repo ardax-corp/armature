@@ -75,8 +75,8 @@ Compile work counts the host instructions of a whole build for x86-64.
 | Level | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | no passes | 0.82 | 1.10 | 1.14 | 1.13 | 1.11 |
-| `Level::Fast` | 1.09 | 0.89 | 0.89 | 0.91 | 0.97 |
-| `Level::Full` | 1.52 | 0.85 | 0.85 | 0.88 | 1.04 |
+| `Level::Fast` | 1.14 | 0.88 | 0.88 | 0.90 | 0.96 |
+| `Level::Full` | 1.85 | 0.86 | 0.85 | 0.85 | 1.20 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
   [loop tests at the bottom](rotate-loops.md), [one base for neighbouring
@@ -92,9 +92,8 @@ Compile work counts the host instructions of a whole build for x86-64.
   arithmetic](rotate-loops.md#replace-index-arithmetic), [overwritten stores](dead-stores.md),
   [repeated parameters](coalesce-params.md) and [neighbouring
   operations](vectors.md#automatic-straight-line-vectorization). On the
-  [62 kernels](kernels.md) it executes 24% fewer instructions than the
-  scalar passes on x86-64 and 33% fewer on AArch64, with 63% and 43% more
-  code.
+  [62 kernels](kernels.md) it executes half the instructions of the
+  scalar passes, with 101% more code on x86-64 and 75% more on AArch64.
 
 Both promote private stack slots, so read about [which slots stay in
 memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines

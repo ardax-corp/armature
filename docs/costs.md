@@ -341,24 +341,23 @@ higher cost in the pull request.
 linear algebra and models, bytes, hashes, images, data structures and bits.
 See [the kernels](kernels.md) for the list, the options and the rules.
 
-Taken on 2 January 2027 from revision `a7d198e` with the
-[load reuse pass](graph-forward.md), with the tools of the baseline and
-Clang 18.1.3, on a 2.80 GHz Xeon. Ratios are geometric means, and lower is
+Taken on 2 January 2027 from revision `3f00254` with the tools of the
+baseline and Clang 18.1.3, on a shared 2.10 GHz Xeon. Ratios are geometric means, and lower is
 better.
 *Scalar* is GCC `-O2` without vectorizing. *Strict* is the better of GCC and
 Clang at `-O3`, and *relaxed* the same with `-ffast-math`.
 
 | Family | x86-64 time, `standard` / scalar | x86-64 time, `full` / strict | x86-64 time, `full` / relaxed | AArch64 executed, `standard` / scalar | AArch64 executed, `full` / strict |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Models | 1.46 | 3.07 | 5.16 | 1.73 | 4.60 |
-| Bytes and text | 1.43 | 2.16 | 2.16 | 1.54 | 2.99 |
-| Hashes and ciphers | 1.51 | 1.73 | 1.72 | 2.08 | 2.48 |
-| Images and signals | 1.91 | 6.14 | 6.49 | 1.70 | 11.31 |
-| Data structures | 1.67 | 2.28 | 2.27 | 1.69 | 1.99 |
-| Bits | 1.90 | 4.88 | 4.90 | 3.25 | 5.47 |
-| Held back | 2.06 | 4.08 | 4.70 | 2.17 | 4.28 |
-| Not held back | 1.55 | 2.92 | 3.23 | 1.85 | 4.12 |
-| All | 1.64 | 3.11 | 3.47 | 1.91 | 4.15 |
+| Models | 1.56 | 2.69 | 4.08 | 1.45 | 2.92 |
+| Bytes and text | 1.33 | 1.11 | 1.07 | 1.46 | 1.33 |
+| Hashes and ciphers | 1.22 | 1.33 | 1.34 | 1.91 | 2.01 |
+| Images and signals | 2.01 | 2.83 | 2.85 | 1.56 | 4.51 |
+| Data structures | 1.32 | 1.57 | 1.57 | 1.29 | 1.32 |
+| Bits | 1.83 | 1.94 | 1.94 | 3.01 | 3.86 |
+| Held back | 2.39 | 2.47 | 2.77 | 1.89 | 2.47 |
+| Not held back | 1.38 | 1.72 | 1.84 | 1.63 | 2.39 |
+| All | 1.53 | 1.84 | 1.99 | 1.68 | 2.41 |
 
 ### Largest gaps
 
@@ -368,37 +367,30 @@ of the run time.
 
 | Kernel | x86-64 time | x86-64 executed | AArch64 executed | What is missing |
 | --- | ---: | ---: | ---: | --- |
-| `clip_f32` | 25.7 | 12.1 | 9.0 | Float minimum and maximum. A float `Select` goes through integer registers |
-| `hex_decode` | 15.6 | 15.0 | 31.1 | Packed `Select`, every second element, narrow results |
-| `relu_f32` | 13.8 | 14.8 | 13.7 | As `clip_f32` |
-| `fir_f32` | 11.2 | 14.0 | 15.3 | Inner loops of a fixed short length are neither unrolled nor packed |
-| `power_f32` | 6.6 | 5.7 | 9.6 | Loads of interleaved pairs |
-
-The times and the table of families are from before kernels could
-[shift all lanes by one count](vectors.md#shift-all-lanes-by-one-count) and
-before the loop pass packed [totals and stores that need more bits than their
-elements](counted-loops.md). Kernels that left the table since then, by
-executed instructions against the better compiler:
-
-| Kernel | x86-64 before | x86-64 now | AArch64 before | AArch64 now |
-| --- | ---: | ---: | ---: | ---: |
-| `rotate_shifts` | 7.9 | 1.7 | 3.6 | 2.6 |
-| `absolute_shifts` | 7.1 | 1.7 | 4.2 | 3.2 |
-| `parity_folds` | 3.4 | 1.3 | 3.0 | 1.6 |
-| `blur_u8` | 8.4 | 1.3 | 17.5 | 2.5 |
-| `blend_u8` | 8.8 | 4.4 | 14.3 | 3.5 |
+| `clip_f32` | 45.7 | 11.0 | 7.3 | Float minimum and maximum. A float `Select` goes through integer registers |
+| `relu_f32` | 20.6 | 13.1 | 10.8 | As `clip_f32` |
+| `hex_decode` | 15.2 | 14.6 | 29.0 | Packed `Select`, every second element, narrow results |
+| `fir_f32` | 7.8 | 9.5 | 9.5 | Inner loops of a fixed short length are neither unrolled nor packed |
+| `intersect_u64` | 5.6 | 2.8 | 3.0 | A packed total in a register. It is in memory here, so every iteration waits for the one before |
+| `blend_u8` | 5.2 | 4.4 | 3.5 | Products in 16-bit lanes. SSE2 has no product of 32-bit lanes, so each takes two instructions and shuffles |
+| `table_rows_f32` | 4.2 | 4.8 | 4.5 | Inner loops of a fixed length without a test for the remainder |
+| `dequantize_i8` | 3.4 | 3.9 | 5.5 | Packed conversions of integers to floats |
+| `power_f32` | 3.2 | 3.4 | 6.2 | Loads of interleaved pairs |
 
 Some gaps show on one target or under one rule only:
 
-- On AArch64 `gray_u8` is 26.9 times behind, `popcount_loop` 16.7 and
-  `dot_i8` 3.4. One instruction of the target does the work there: a load of
-  three streams, a bit count, or a widening operation.
-- With relaxed floats `dot_f32` is 8.0 times behind, `matvec_f32` 7.6 and
-  `matmul_f32` 3.5, against 1.0, 1.6 and 1.7 with strict ones. A float total needs the
-  client's permission to change the order of additions.
+- On AArch64 `gray_u8` is 21.8 times behind and `popcount_loop` 13.2. One
+  instruction of the target does the work there: a load of three streams, or
+  a bit count.
+- With relaxed floats `dot_f32`, `matvec_f32` and `matmul_f32` are further
+  behind than with strict ones. A float total needs the client's permission to
+  change the order of additions.
 
-Scalar code is 1.6 times behind GCC's on average. Addresses are
-multiplied out at each access and loops test at the top.
+Scalar code is 1.5 times behind GCC's on average in run time. `full`, which
+also packs loops, is 11% faster than it. `full` takes longer than `standard`
+on a few kernels although it executes less. `clip_f32` needs 1.7 times as long,
+because the two comparisons in an iteration set the low byte of one register,
+and the processor waits for its older value.
 
 ### Recorded kernels
 
