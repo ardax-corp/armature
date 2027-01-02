@@ -236,14 +236,14 @@ enum PlatformAbi {
     WindowsArm64,
 }
 
-/// Every optional scalar instruction with an encoder for this machine.
+/// Every optional instruction with an encoder for this machine.
 fn available(Native cpu) -> Features {
     return match cpu {
         Native::SystemV64 => Features::of(
             [Feature::Popcnt, Feature::Lzcnt, Feature::Bmi1, Feature::Bmi2],
         ),
         Native::Aapcs64 => Features::of([Feature::Lse]),
-        Native::LoongArch64 => Features::none(),
+        Native::LoongArch64 => Features::of([Feature::Lsx, Feature::Lasx]),
         Native::Lp64d => Features::of([Feature::Zba, Feature::Zbb]),
     };
 }
@@ -611,7 +611,12 @@ impl TargetSpec {
                 caps.simd = true;
                 caps
             },
-            Isa::LoongArch64 => Capabilities::scalar(self.unwind_format(), host),
+            Isa::LoongArch64 => {
+                let caps = Capabilities::scalar(self.unwind_format(), host);
+                caps.atomics = true;
+                caps.simd = !self.features.is_empty();
+                caps
+            },
             Isa::Riscv64 => {
                 let caps = Capabilities::scalar(self.unwind_format(), host);
                 // A is a separate helper profile.

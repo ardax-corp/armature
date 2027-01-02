@@ -6,6 +6,7 @@ test("atomic objects preserve the two-helper API and support standalone exchange
         "x86_64",
         "aarch64",
         "riscv64+a",
+        "loongarch64",
         "x86_64-macos",
         "aarch64-macos",
         "x86_64-windows",
@@ -31,7 +32,7 @@ test("atomic objects preserve the two-helper API and support standalone exchange
 
 test("atomic helpers require an operation and explicit RV64 A support") {
     assert!(atomic_helpers("x86_64", Vec::new()).is_err());
-    for arch in ["riscv64", "riscv64+v", "loongarch64", "unknown"] {
+    for arch in ["riscv64", "riscv64+v", "unknown"] {
         assert!(atomic_helpers(arch, [(Operation::Exchange, "swap")]).is_err());
     }
 }
@@ -46,6 +47,7 @@ test("select any subset of bitwise operations with caller-chosen C names") {
         "x86_64",
         "aarch64",
         "riscv64+a",
+        "loongarch64",
         "x86_64-macos",
         "aarch64-macos",
         "x86_64-windows",

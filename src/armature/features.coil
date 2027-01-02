@@ -1,4 +1,4 @@
-// Optional scalar instructions, selected for the destination. Nothing here
+// Optional instructions, selected for the destination. Nothing here
 // reads the build host. The integer vector extension V has its own flag.
 use text::Searchable;
 
@@ -10,6 +10,8 @@ enum Feature {
     Bmi1,
     Bmi2,
     Lse,
+    Lsx,
+    Lasx,
 }
 
 // These bits reach cache records and the C runtime. Never renumber them.
@@ -22,6 +24,8 @@ fn bit(Feature value) -> int {
         Feature::Bmi1 => 16,
         Feature::Bmi2 => 32,
         Feature::Lse => 64,
+        Feature::Lsx => 128,
+        Feature::Lasx => 256,
     };
 }
 
@@ -34,6 +38,8 @@ fn every() -> Vec<(Feature, string)> {
         (Feature::Bmi1, "bmi1"),
         (Feature::Bmi2, "bmi2"),
         (Feature::Lse, "lse"),
+        (Feature::Lsx, "lsx"),
+        (Feature::Lasx, "lasx"),
     ];
 }
 

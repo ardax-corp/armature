@@ -191,7 +191,7 @@ fn write_target(Code out, Platform platform) {
                 match cpu {
                     Native::SystemV64 => 0,
                     Native::Aapcs64 => 1,
-                    Native::LoongArch64 => 255,
+                    Native::LoongArch64 => 18,
                     Native::Lp64d => if v {
                         3
                     } else {
@@ -432,6 +432,7 @@ fn read_tuned(Reader r) -> Option<Platform> {
         1 => (Native::Aapcs64, false),
         2 => (Native::Lp64d, false),
         3 => (Native::Lp64d, true),
+        18 => (Native::LoongArch64, false),
         default => {
             return None;
         },

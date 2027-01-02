@@ -1,0 +1,39 @@
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Function;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::targets::open_object;
+use armature::lsx::pair;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let m = match open_object("loongarch64+lasx", true) {
+        Ok(writer) => writer,
+        Err(msg) => {
+            raise Error::Unsupported(msg);
+        },
+    };
+    let w = Width::I64;
+    let k = Kernel::new(Shape::I32x4, 2);
+    let sum = k.push(Step::Apply(Binary::Add, 0, 1));
+    k.output = k.push(Step::Shift(Binary::Shl, sum, 2));
+    let f = Function::new([w, w, w], w);
+    f.output = f.push(Node::Vector(k, [0, 1, 2]));
+    let _ = m.code.function("one", f)?;
+    let _ = m.define("two", pair(k)?)?;
+    let fp = Kernel::new(Shape::F64x2, 2);
+    fp.output = fp.push(Step::Float(FloatOp::Mul, 0, 1));
+    let _ = m.define("products", pair(fp)?)?;
+    fp.output = fp.push(Step::CompareFloat(FloatCmp::Ge, 0, 1));
+    let _ = m.define("greater_equal", pair(fp)?)?;
+    if write_all(stdout(), m.code.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

@@ -1,0 +1,191 @@
+// LSX and LASX alias the scalar FP bank. Use only volatile registers
+// and scalarize regions that can overlap live scalar FP values.
+use armature::Code;
+use armature::features::Features;
+use armature::features::Feature;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::FloatCmp;
+use armature::ir::Kernel;
+use armature::ir::Step;
+use armature::ir::Error;
+use armature::ir::verify_kernel;
+use armature::machine::Machine;
+use armature::stack::reload;
+use armature::vector_packed::Packing;
+use armature::vector_packed::schedule_mask;
+use armature::vector_packed::size;
+
+const AVAILABLE = 0xffffff;
+
+fn packing(Features features) -> Packing {
+    if features.has(Feature::Lsx) || features.has(Feature::Lasx) {
+        return Packing::Custom(supports);
+    }
+    return Packing::Scalar;
+}
+
+fn integer_op(Binary op, int lane) -> int {
+    let w = lane << 15;
+    return match op {
+        Binary::Add => 0x700a0000 | w,
+        Binary::Sub => 0x700c0000 | w,
+        Binary::Mul => 0x70840000 | w,
+        Binary::And => 0x71260000,
+        Binary::Or => 0x71268000,
+        Binary::Xor => 0x71270000,
+        Binary::Eq => 0x70000000 | w,
+        Binary::Ne => 0x70000000 | w,
+        Binary::LtS => 0x70060000 | w,
+        Binary::GtS => 0x70060000 | w,
+        Binary::LtU => 0x70080000 | w,
+        Binary::GtU => 0x70080000 | w,
+        Binary::LeS => 0x70020000 | w,
+        Binary::GeS => 0x70020000 | w,
+        Binary::LeU => 0x70040000 | w,
+        Binary::GeU => 0x70040000 | w,
+        Binary::Shl => 0x70e80000 | w,
+        Binary::ShrU => 0x70ea0000 | w,
+        Binary::ShrS => 0x70ec0000 | w,
+        default => 0,
+    };
+}
+
+fn plan(readonly Kernel k) -> Result<Vec<int>, Error> {
+    let last = verify_kernel(k)?;
+    for step in k.steps {
+        let valid = match step {
+            Step::Apply(op, _, _) => integer_op(op, 0) != 0,
+            Step::Shift(op, _, _) => op == Binary::Shl || op == Binary::ShrS || op == Binary::ShrU,
+            Step::Permute(_, _) => false,
+            Step::Mask(_) => false,
+            default => true,
+        };
+        if !valid {
+            raise Error::Unsupported("unsupported LSX operation");
+        }
+    }
+    if let Some(regs) = schedule_mask(k, last, AVAILABLE, false) {
+        return Ok(regs);
+    }
+    raise Error::Unsupported("LSX register pressure");
+}
+
+fn supports(readonly Kernel k, bool shared_fp) -> bool {
+    return !shared_fp && plan(k).is_ok();
+}
+
+fn vv(Code c, int op, int dst, int a, int b, bool flip) {
+    if flip {
+        c.word(op | dst | (b << 5) | (a << 10));
+    } else {
+        c.word(op | dst | (a << 5) | (b << 10));
+    }
+}
+
+fn compute(Code c, readonly Kernel k, readonly Vec<int> regs, bool wide) {
+    let lane = size(k.shape);
+    let ext = if wide {
+        0x04000000
+    } else {
+        0
+    };
+    for i in 0..k.steps.len() {
+        let dst = regs[k.inputs + i];
+        if dst < 0 {
+            continue;
+        }
+        match k.steps[i] {
+            Step::Apply(op, a, b) => {
+                let flip = op == Binary::GtS ||
+                           op == Binary::GtU ||
+                           op == Binary::GeS ||
+                           op == Binary::GeU;
+                vv(c, ext | integer_op(op, lane), dst, regs[a], regs[b], flip);
+                if op == Binary::Ne {
+                    vv(c, ext | 0x71278000, dst, dst, dst, false);
+                }
+            },
+            Step::Shift(op, a, count) => {
+                let base = match op {
+                    Binary::Shl => 0x732c0000,
+                    Binary::ShrU => 0x73300000,
+                    default => 0x73340000,
+                };
+                c.word(base | ext | (0x2000 << lane) | (count << 10) | (regs[a] << 5) | dst);
+            },
+            Step::Float(op, a, b) => {
+                let base = match op {
+                    FloatOp::Add => 0x71308000,
+                    FloatOp::Sub => 0x71328000,
+                    FloatOp::Mul => 0x71388000,
+                    FloatOp::Div => 0x713a8000,
+                };
+                vv(c, ext | (base + ((lane - 2) << 15)), dst, regs[a], regs[b], false);
+            },
+            Step::CompareFloat(op, a, b) => {
+                let base = match op {
+                    FloatCmp::Eq => 0x0c520000,
+                    FloatCmp::Ne => 0x0c5c0000,
+                    FloatCmp::Lt => 0x0c510000,
+                    FloatCmp::Gt => 0x0c510000,
+                    FloatCmp::Le => 0x0c530000,
+                    FloatCmp::Ge => 0x0c530000,
+                    FloatCmp::Ordered => 0x0c5a0000,
+                    FloatCmp::Unordered => 0x0c540000,
+                };
+                vv(
+                    c,
+                    base + ((lane - 2) << 20) + (ext >> 4),
+                    dst,
+                    regs[a],
+                    regs[b],
+                    op == FloatCmp::Gt || op == FloatCmp::Ge,
+                );
+            },
+            default => {},
+        }
+    }
+}
+
+fn emit_region(
+    Code c,
+    readonly Machine m,
+    readonly Kernel k,
+    readonly Vec<int> args,
+    readonly Vec<int> homes,
+    int result,
+) {
+    let regs = plan(k).unwrap_or(Vec::new());
+    for i in 0..k.inputs {
+        if regs[i] >= 0 {
+            let base = reload(c, m, homes[args[i + 1]], m.abi.pointer);
+            c.word(0x2c000000 | (base << 5) | regs[i]);
+        }
+    }
+    compute(c, k, regs, false);
+    let base = reload(c, m, homes[args[0]], m.abi.pointer);
+    c.word(0x2c400000 | (base << 5) | regs[k.output]);
+    if result >= 0 && result != base {
+        m.copy(c, result, base);
+    }
+}
+
+/// LASX leaf with output in a0 and up to seven inputs in a1..a7.
+/// Each pointer must address two contiguous 16-byte vectors. Returns a0.
+fn pair(readonly Kernel k) -> Result<Vec<byte>, Error> {
+    let regs = plan(k)?;
+    if k.inputs > 7 {
+        raise Error::TooManyParameters(k.inputs);
+    }
+    let c = Code::reserve(64);
+    for i in 0..k.inputs {
+        if regs[i] >= 0 {
+            c.word(0x2c800000 | ((5 + i) << 5) | regs[i]);
+        }
+    }
+    compute(c, k, regs, true);
+    c.word(0x2cc00080 | regs[k.output]);
+    c.word(0x4c000020);
+    return Ok(c.finish());
+}
