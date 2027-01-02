@@ -129,6 +129,8 @@ fn tracked_graphs(bool slots) -> Vec<fn(Graph, Option<Places>) -> Graph> {
 enum Level {
     Fast,
     Full,
+    // Permit packed searches to read surrounding bytes in the same page.
+    FullPageReads,
 }
 
 // Without vectors, RV64 tests each byte of a mask by itself. A counted loop
@@ -147,7 +149,7 @@ fn tracked_level(
     Level level,
     Option<TargetSpec> target,
 ) -> Vec<fn(Graph, Option<Places>) -> Graph> {
-    let full = level == Level::Full;
+    let full = level != Level::Fast;
     let form = match target {
         Some(spec) => address_form(spec),
         None => Form::Plain,
@@ -163,7 +165,7 @@ fn tracked_level(
         // They find more once each element is read only once.
         passes.push(reuse_graph_loads_tracked);
         passes.push(vectorize_counted_loops_tracked);
-        if masks_lanes(target) {
+        if level == Level::FullPageReads && masks_lanes(target) {
             passes.push(vectorize_search_loops_tracked);
         }
     }

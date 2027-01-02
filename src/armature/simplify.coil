@@ -25,11 +25,21 @@ fn same_edge(Edge a, Edge b) -> bool {
     return true;
 }
 
+// I32 literals carry arbitrary high bits. Keep the low word for unsigned
+// operations and tests for zero. Wider literals use the entire payload.
+fn unsigned_value(Width w, int n) -> int {
+    return if w == Width::I32 {
+        n & 4294967295
+    } else {
+        n
+    };
+}
+
 // Use sign-extended values for every width. I128 literals already
 // sign-extend their I64 payload, preserving both orderings.
 fn signed_value(Width w, int n) -> int {
     if w == Width::I32 {
-        return ((n & 4294967295) ^ 2147483648) - 2147483648;
+        return (unsigned_value(w, n) ^ 2147483648) - 2147483648;
     }
     return n;
 }

@@ -25,15 +25,9 @@ use armature::ir::is_high_product;
 use armature::simplify::compare;
 use armature::simplify::select_operand;
 use armature::simplify::signed_value;
+use armature::simplify::unsigned_value;
 
 const MASK32 = 4294967295;
-
-fn unsigned(Width w, int x) -> int {
-    if w == Width::I32 {
-        return x & MASK32;
-    }
-    return x;
-}
 
 fn shift(Binary op, Width w, int x, int y) -> int {
     let bits = if w == Width::I32 {
@@ -45,7 +39,7 @@ fn shift(Binary op, Width w, int x, int y) -> int {
     if n == 0 {
         return x;
     }
-    let u = unsigned(w, x);
+    let u = unsigned_value(w, x);
     return match op {
         Binary::Shl => x << n,
         Binary::ShrS => x >> n,
@@ -118,8 +112,8 @@ fn divide(Binary op, Width w, int x, int y) -> int {
             x / y
         };
     }
-    let a = unsigned(w, x);
-    let b = unsigned(w, y);
+    let a = unsigned_value(w, x);
+    let b = unsigned_value(w, y);
     let q = quotient(a, b);
     return if rem {
         a.wrapping_sub(q.wrapping_mul(b))
@@ -334,7 +328,7 @@ fn evaluate(Vec<Node> nodes, int base, Node node) -> Option<Node> {
                         if ext == Extension::Signed {
                             Some(Node::Const(Width::I128, signed_value(w, x)))
                         } else {
-                            Some(Node::WideConst(unsigned(w, x), 0))
+                            Some(Node::WideConst(unsigned_value(w, x), 0))
                         }
                     },
                     Conversion::Truncate => Some(

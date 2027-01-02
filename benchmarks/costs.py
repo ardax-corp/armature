@@ -36,7 +36,7 @@ BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/r
 # checks the graph once, where the separate passes below check after each.
 LIBRARY = ("library",)
 STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
-# pipeline::level_graphs(Level::Fast) and Level::Full. The vector loop passes
+# pipeline::level_graphs(Level::Fast) and Level::FullPageReads. The vector loop passes
 # need the loop's original shape, with each element read once. Offset folding
 # exposes private fields to slot promotion and dead-store elimination. Slot
 # promotion leaves empty blocks, and a rotated loop needs its blocks merged.

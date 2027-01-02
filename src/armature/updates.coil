@@ -73,7 +73,7 @@ fn ranges(Block b) -> Reach {
     return found;
 }
 
-fn joins_bits(Node node) -> bool {
+fn joins_bits(readonly Node node) -> bool {
     return match node {
         Node::Apply(Binary::And, _, _) => true,
         Node::Apply(Binary::Or, _, _) => true,
@@ -82,7 +82,7 @@ fn joins_bits(Node node) -> bool {
     };
 }
 
-fn is_arithmetic(Node node) -> bool {
+fn is_arithmetic(readonly Node node) -> bool {
     return if let Node::Apply(op, _, _) = node {
         !is_comparison(op)
     } else {
@@ -93,19 +93,10 @@ fn is_arithmetic(Node node) -> bool {
 // Encoders combine operations that directly follow each other: an address
 // with its access, a test with its branch, both halves of a product. None
 // combines arithmetic with a bit operation, as in a rotation by shifts.
-fn belong(Block b, int i) -> bool {
-    let n = b.nodes.len();
-    if i == 0 {
-        return false;
-    }
+fn belong(readonly Block b, int i, readonly Reach uses) -> bool {
     let before = b.params.len() + i - 1;
-    if i == n {
-        for id in exit_inputs(b.exit) {
-            if id == before {
-                return true;
-            }
-        }
-        return false;
+    if i == b.nodes.len() {
+        return uses.last[before] == i;
     }
     let (x, y, z) = fixed_inputs(b.nodes[i]);
     if x == before || y == before || z == before {
@@ -130,6 +121,10 @@ fn moves(Block b) -> Option<Vec<int>> {
         return None;
     }
     let uses = ranges(b);
+    // Many updates can run into the same chain of adjacent operations.
+    // Compute its end once, lazily on the first candidate.
+    let n = b.nodes.len();
+    let boundary: Vec<int> = Vec::new();
     let to: Vec<int> = Vec::new();
     for i in 0..b.nodes.len() {
         let old = updated(b, i);
@@ -138,10 +133,18 @@ fn moves(Block b) -> Option<Vec<int>> {
             // A call ends the life of its arguments before it returns.
             let end = uses.last[old];
             if end < uses.first[params + i] && variable_inputs(b.nodes[end]).is_none() {
-                place = end + 1;
-                while place <= uses.first[params + i] && belong(b, place) {
-                    place += 1;
+                if boundary.len() == 0 {
+                    boundary = filled(n + 2, n + 1);
+                    for offset in 0..n {
+                        let j = n - offset;
+                        boundary[j] = if belong(b, j, uses) {
+                            boundary[j + 1]
+                        } else {
+                            j
+                        };
+                    }
                 }
+                place = boundary[end + 1];
                 if place > uses.first[params + i] {
                     place = -1;
                 }
@@ -166,21 +169,21 @@ fn moves(Block b) -> Option<Vec<int>> {
 fn rewrite(Block b, Vec<int> to, Option<Places> places, int index) -> Block {
     let params = b.params.len();
     let n = b.nodes.len();
-    // Nodes that wait for the same place keep their order.
-    let waiting: Vec<int> = Vec::new();
+    // Prepend in reverse order so moves to the same destination stay
+    // stable. Each node is linked and visited once, including moves to exit.
+    let head = filled(n + 1, -1);
+    let next = filled(n, -1);
+    for offset in 0..n {
+        let j = n - 1 - offset;
+        next[j] = head[to[j]];
+        head[to[j]] = j;
+    }
     let order: Vec<int> = Vec::with_capacity(n);
     for i in 0..n + 1 {
-        for j in waiting {
-            if to[j] == i {
-                order.push(j);
-            }
-        }
-        if i < n {
-            if to[i] == i {
-                order.push(i);
-            } else {
-                waiting.push(i);
-            }
+        let j = head[i];
+        while j >= 0 {
+            order.push(j);
+            j = next[j];
         }
     }
     let ids: Vec<int> = Vec::with_capacity(params + n);

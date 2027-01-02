@@ -1091,6 +1091,25 @@ and compilation copies less.
 - `pipeline::scalar_graphs(slots)` returns one pass instead of eight or nine.
   Use `scalar_graph_steps(slots)` to run or check them one at a time.
 
+## Verifying a native target
+
+Record the OS, architecture, ABI, CPU features, toolchain and revision for
+each run. Distinguish object inspection, [emulated execution](differential.md)
+and execution on the target OS and CPU. Report each capability separately.
+
+- Before claiming native object support, link with the platform toolchain
+  and run calls in both directions with C. Cover register and stack
+  arguments, preserved registers and aggregate returns.
+- For JIT support, load, relocate, invoke and release an image on that
+  platform. Include calls to host functions and check the platform's
+  executable memory and instruction cache requirements.
+- For unwind support, walk a generated frame with the system unwinder.
+  For exception cleanup, propagate an exception across that frame and
+  verify that each cleanup runs once.
+- For optional instructions, run on a CPU with the feature and exercise
+  the baseline path without it. Record the optimization levels exercised
+  and any checks skipped.
+
 ## Adding an object format
 
 Use `armature::object::Unit::new(instruction_bytes, machine, emit,

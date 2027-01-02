@@ -123,6 +123,11 @@ same for the optimization levels and `define_level`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Level revision 2 corrects mask elimination for I32 divisors with nonzero
+high bits and makes packed searches opt-in. It repopulates `define_level`
+entries and gives `FullPageReads` a distinct key from `Full`. Raw graph and
+scalar keys stay unchanged.
+
 Scalar revision 8 turns multiplications by a power of two into shifts.
 Upgrading from scalar revision 7 repopulates `define_scalar` entries and
 leaves raw graph keys unchanged.

@@ -102,3 +102,17 @@ test("source positions move along") {
     let (_, rows) = transform(sum_up(), places, [delay_updates_tracked])?;
     assert!(rows[0].show() == "[10, 12, 13, 14, 11, 15, 16]");
 }
+
+test("updates at one destination retain their order and source positions") {
+    let b = Block::new([W, W]);
+    let one = b.push(Node::Const(W, 1));
+    let up = b.push(Node::Apply(Binary::Add, 0, one));
+    let down = b.push(Node::Apply(Binary::Sub, 0, one));
+    let old = b.push(Node::Apply(Binary::Mul, 0, 1));
+    let both = b.push(Node::Apply(Binary::Xor, up, down));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Or, old, both)));
+    let rows: Vec<Vec<int>> = [[0, 1, 2, 3, 4, 5, 6]];
+    let (out, moved) = transform(new Graph([b], W), rows, [delay_updates_tracked])?;
+    assert!(moved[0].show() == "[0, 3, 1, 2, 4, 5, 6]");
+    assert!(out.blocks[0].nodes[4] == Node::Apply(Binary::Xor, 4, 5));
+}

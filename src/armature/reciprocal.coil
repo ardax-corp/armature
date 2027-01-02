@@ -14,6 +14,7 @@ use armature::passes::remap_node;
 use armature::places::Places;
 use armature::places::rewrite_row;
 use armature::simplify::signed_value;
+use armature::simplify::unsigned_value;
 
 const MOST = 9223372036854775807;
 
@@ -67,9 +68,7 @@ fn divisor(Node node, Binary op) -> Option<(Width, int)> {
         }
         let d = signed_value(w, raw);
         if op == Binary::DivU || op == Binary::RemU {
-            if w == Width::I32 {
-                d = d & 4294967295;
-            }
+            d = unsigned_value(w, raw);
         } else {
             d = if d < 0 {
                 d.wrapping_neg()

@@ -70,7 +70,7 @@ fn main() {
 }
 ```
 
-The [cost report](costs.md) measured both levels on fifteen programs. The
+The [cost report](costs.md) measured the following configurations on fifteen programs. The
 numbers are geometric means against `scalar_graphs(false)` with `reorder`.
 Compile work counts the host instructions of a whole build for x86-64.
 
@@ -78,7 +78,7 @@ Compile work counts the host instructions of a whole build for x86-64.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | no passes | 0.77 | 1.10 | 1.14 | 1.13 | 1.10 |
 | `Level::Fast` | 1.12 | 0.87 | 0.88 | 0.90 | 0.96 |
-| `Level::Full` | 1.88 | 0.83 | 0.84 | 0.85 | 1.18 |
+| `Level::FullPageReads` | 1.88 | 0.83 | 0.84 | 0.85 | 1.18 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
   [loop tests at the bottom](rotate-loops.md), [one base for neighbouring
@@ -88,17 +88,20 @@ Compile work counts the host instructions of a whole build for x86-64.
   passes, and [divides by any constant](typed.md#reducing-scalar-division-by-constants)
   without a division. Use it while developing, and for code that runs once.
 - `Level::Full` adds every other pass of this library that needs no
-  decision from you: vector versions of [counted loops](counted-loops.md)
-  and [searches](search-loops.md) (not on RV64 without the V extension), [values across blocks and out of
+  decision from you: vector versions of [counted loops](counted-loops.md),
+  [values across blocks and out of
   loops](values-across-blocks.md), [pointers in place of index
   arithmetic](rotate-loops.md#replace-index-arithmetic), [overwritten stores](dead-stores.md),
   [repeated parameters](coalesce-params.md) and [neighbouring
-  operations](vectors.md#automatic-straight-line-vectorization). On the
+  operations](vectors.md#automatic-straight-line-vectorization).
+- `Level::FullPageReads` adds [packed searches](search-loops.md#memory-behind-the-match)
+  where supported (RV64 requires V). Choose this only if every search can
+  safely read surrounding bytes in the same page. On the
   [62 kernels](kernels.md) it executes half the instructions of the
   scalar passes, with 101% more code on x86-64 and 75% more on AArch64.
 
-Both promote private stack slots, so read about [which slots stay in
-memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
+All levels promote private stack slots, so read about [which slots stay in
+memory](typed.md#promoting-stack-fields-to-ssa) first. No level inlines
 calls, because only you know the other functions. [Inline small
 functions](blocks.md#choose-small-callees-by-size) before you run a level. Use
 `tracked_level(level, target)` to

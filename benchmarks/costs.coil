@@ -130,7 +130,7 @@ fn select_passes(TargetSpec spec, string names) -> Result<Selection, string> {
     let passes: Vec<Graph -> Graph> = Vec::new();
     if names.starts_with("library") {
         passes = if names == "library full" {
-            level_graphs(Level::Full, Some(spec))
+            level_graphs(Level::FullPageReads, Some(spec))
         } else if names == "library fast" {
             level_graphs(Level::Fast, Some(spec))
         } else {
