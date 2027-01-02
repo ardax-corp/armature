@@ -115,13 +115,8 @@ impl CleanupCalls {
         int definitions,
     ) -> Result<CleanupCalls, string> {
         let _ = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
-        let writer = if let Some(cpu) = spec.linux_abi() {
-            let module = if spec.riscv_v {
-                Module::rvv_unwind()
-            } else {
-                Module::unwind(cpu)
-            };
-            Destination::Elf(new Session(module))
+        let writer = if spec.elf_abi().is_some() {
+            Destination::Elf(new Session(spec.open_elf(true)?))
         } else if spec.abi == PlatformAbi::AppleArm64 {
             Destination::Apple(new Session(Mach::unwind_arm64()))
         } else if spec.abi == PlatformAbi::MacX86_64 {

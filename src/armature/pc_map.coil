@@ -5,6 +5,7 @@ use armature::dwarf::enter_range;
 use armature::dwarf::check_position;
 use armature::image::Plan;
 use armature::macho::CPU_ARM64;
+use armature::compiled::FREEBSD_ARM64;
 use text::Searchable;
 
 // A change selects the innermost active site from its image offset
@@ -67,7 +68,11 @@ impl PcMap {
             },
         };
         let machine = plan.machine();
-        let stride = if machine == 183 || machine == 243 || machine == CPU_ARM64 {
+        let stride = if machine == 183 ||
+                        machine == 243 ||
+                        machine == CPU_ARM64 ||
+                        machine == FREEBSD_ARM64 ||
+                        machine == 0xaa64 {
             4
         } else {
             1

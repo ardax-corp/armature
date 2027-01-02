@@ -5,7 +5,6 @@ use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
 use armature::coff::Module as Coff;
-use armature::elf::Module as Elf;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::macho::Module as Mach;
@@ -73,13 +72,7 @@ fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     if spec.format() == ObjectFormat::MachO {
         return Ok(apple(Mach::tuned(arm, true, spec.features), spec.abi));
     }
-    let cpu = match spec.linux_abi() {
-        Some(native) => native,
-        None => {
-            raise "this target has no cleanup";
-        },
-    };
-    let m = new Session(Elf::tuned_unwind(cpu, spec.riscv_v, spec.features));
+    let m = new Session(spec.open_elf(true)?);
     return Ok(
         new CleanupWriter(
             elf_object(m),

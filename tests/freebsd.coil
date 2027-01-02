@@ -1,0 +1,63 @@
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Width;
+use armature::registry::TargetRegistry;
+use armature::targets::OperatingSystem;
+use armature::targets::ObjectFormat;
+use armature::targets::Environment;
+use armature::targets::Minimum;
+use armature::targets::TargetSpec;
+use tests::assert;
+use armature::jit_symbols::build_plan;
+
+test("FreeBSD shares ELF calling conventions and isolates objects, caches and images") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], Width::I64);
+    for (arch, machine, feature) in [("x86_64", 62, "+popcnt"), ("aarch64", 183, "+lse")] {
+        let name = arch + "-freebsd";
+        let registry = TargetRegistry::new();
+        let writer = registry.open_object(name, true)?;
+        let _ = writer.code.graph("id", g)?;
+        let bytes = writer.code.finish()?;
+        assert!(bytes[7] == 9 as byte && bytes[18] == machine as byte);
+        for suffix in ["", feature] {
+            let bsd = TargetSpec::parse(name + suffix)?;
+            let linux = TargetSpec::parse(arch + suffix)?;
+            assert!(bsd.os() == OperatingSystem::FreeBsd && bsd.format() == ObjectFormat::Elf64);
+            assert!(bsd.elf_abi() == linux.linux_abi() && bsd.linux_abi().is_none());
+            assert!(bsd.convention() == linux.convention());
+            for tables in [false, true] {
+                assert!(key(bsd, tables, "", g) != key(linux, tables, "", g));
+                let body = compile(bsd, tables, g)?;
+                let other = compile(linux, tables, g)?;
+                let object = bsd.open_compiled(tables)?;
+                assert!(object.define_compiled("identity", other).is_err());
+                assert!(object.define_compiled("identity", body)? == 0);
+                let image = Image::for_target(bsd, tables)?;
+                assert!(image.define_compiled("identity", other).is_err());
+                assert!(image.define_compiled("identity", body)? == 0);
+                let plan = image.debug_plan(4096)?;
+                let symbols = build_plan(plan, 0x10000000, Vec::new(), None)?;
+                assert!(symbols[7] == 9 as byte && symbols[18] == machine as byte);
+                assert!(plan.machine() == (0x90000 | machine));
+                assert!(plan.required_features() == bsd.features);
+                assert!((plan.frame_offset() != 0) == tables);
+            }
+        }
+        let spec = TargetSpec::parse(name)?;
+        let model = spec.model()?;
+        model.minimum = Minimum::AndroidApi(28);
+        assert!(model.resolve().is_err());
+        model.minimum = Minimum::Unspecified;
+        model.environment = Environment::Simulator;
+        assert!(model.resolve().is_err());
+    }
+    assert!(TargetSpec::parse("riscv64-freebsd").is_err());
+    assert!(TargetSpec::parse("x86_64-freebsd+lse").is_err());
+    assert!(TargetSpec::parse("aarch64-freebsd+v").is_err());
+}

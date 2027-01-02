@@ -251,6 +251,7 @@ enum Destination {
 }
 
 enum OperatingSystem {
+    FreeBsd,
     Android,
     Linux,
     MacOS,
@@ -270,6 +271,7 @@ class IosDeployment {
 }
 
 enum Deployment {
+    FreeBsd,
     AndroidApi(int),
     Ios(IosDeployment),
     Android,
@@ -420,6 +422,16 @@ impl TargetSpec {
         if os == OperatingSystem::Windows && isa == Isa::X86_64 {
             return Ok(TargetSpec::baseline(PlatformAbi::WindowsX64));
         }
+        if os == OperatingSystem::FreeBsd {
+            let abi = match isa {
+                Isa::X86_64 => PlatformAbi::LinuxSystemV,
+                Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                Isa::Riscv64 => {
+                    raise "unsupported FreeBSD architecture";
+                },
+            };
+            return Ok(new TargetSpec(abi, false, Features::none(), Some(Deployment::FreeBsd)));
+        }
         if os == OperatingSystem::Linux {
             return Ok(
                 TargetSpec::baseline(
@@ -494,7 +506,8 @@ impl TargetSpec {
 
     pub fn capabilities() -> Capabilities {
         let os = self.os();
-        let desktop = os == OperatingSystem::Linux ||
+        let desktop = os == OperatingSystem::FreeBsd ||
+                      os == OperatingSystem::Linux ||
                       os == OperatingSystem::MacOS ||
                       os == OperatingSystem::Windows;
         let unwind = self.unwind_format();
@@ -539,6 +552,9 @@ impl TargetSpec {
     }
 
     pub fn os() -> OperatingSystem {
+        if let Some(Deployment::FreeBsd) = self.deployment {
+            return OperatingSystem::FreeBsd;
+        }
         if self.android() {
             return OperatingSystem::Android;
         }
@@ -574,6 +590,8 @@ impl TargetSpec {
             ("x86_64", Isa::X86_64, OperatingSystem::Linux, native, none),
             ("aarch64", Isa::Aarch64, OperatingSystem::Linux, native, none),
             ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
+            ("x86_64-freebsd", Isa::X86_64, OperatingSystem::FreeBsd, native, none),
+            ("aarch64-freebsd", Isa::Aarch64, OperatingSystem::FreeBsd, native, none),
             ("x86_64-macos", Isa::X86_64, OperatingSystem::MacOS, native, mac),
             ("aarch64-macos", Isa::Aarch64, OperatingSystem::MacOS, native, mac),
             ("aarch64-windows", Isa::Aarch64, OperatingSystem::Windows, native, none),
@@ -608,6 +626,11 @@ impl TargetSpec {
     /// Reject instructions which the selected target cannot have. Every
     /// writer, image, worker and inspection entry point applies this rule.
     pub fn check() -> Result<unit, string> {
+        if self.os() == OperatingSystem::FreeBsd &&
+           self.abi != PlatformAbi::LinuxSystemV &&
+           self.abi != PlatformAbi::LinuxAapcs64 {
+            raise "FreeBSD requires x86-64 or ARM64 ELF";
+        }
         if let Some(Deployment::AndroidApi(api)) = self.deployment {
             if api < ANDROID_MIN || api > 0x7fffffff {
                 raise "Android requires API 28 or later";
@@ -682,6 +705,9 @@ impl TargetSpec {
             if let Minimum::AndroidApi(api) = self.minimum() {
                 return android_platform(cpu, api);
             }
+            if self.os() == OperatingSystem::FreeBsd {
+                return Platform::FreeBsd(cpu, self.features);
+            }
             return linux_platform(cpu, self.riscv_v, self.features);
         }
         let system = match self.abi {
@@ -719,6 +745,14 @@ impl TargetSpec {
     }
 
     pub fn linux_abi() -> Option<Native> {
+        if self.os() != OperatingSystem::Linux {
+            return None;
+        }
+        return self.elf_abi();
+    }
+
+    /// ELF profiles supported by the host image and closed-text APIs.
+    pub fn host_elf_abi() -> Option<Native> {
         if self.android() {
             return None;
         }
@@ -741,6 +775,7 @@ impl TargetSpec {
             OperatingSystem::Ios => ObjectFormat::MachO,
             OperatingSystem::Windows => ObjectFormat::Coff,
             OperatingSystem::Android => ObjectFormat::Elf64,
+            OperatingSystem::FreeBsd => ObjectFormat::Elf64,
             OperatingSystem::Linux => ObjectFormat::Elf64,
         };
     }
@@ -902,6 +937,12 @@ impl TargetSpec {
             let arm = self.isa() == Isa::Aarch64;
             return Ok(Destination::Apple(Mach::tuned(arm, tables, self.features)));
         }
+        return Ok(Destination::Elf(self.open_elf(tables)?));
+    }
+
+    /// Keep ordinary, debug and cleanup writers on the same deployment.
+    pub fn open_elf(bool tables) -> Result<Elf, string> {
+        self.check()?;
         let native = match self.elf_abi() {
             Some(cpu) => cpu,
             None => {
@@ -909,12 +950,15 @@ impl TargetSpec {
             },
         };
         if let Minimum::AndroidApi(api) = self.minimum() {
-            return Ok(Destination::Elf(Elf::android_api(native, api, tables)?));
+            return Elf::android_api(native, api, tables);
+        }
+        if self.os() == OperatingSystem::FreeBsd {
+            return Elf::freebsd(native, self.features, tables);
         }
         if tables {
-            return Ok(Destination::Elf(Elf::tuned_unwind(native, self.riscv_v, self.features)));
+            return Ok(Elf::tuned_unwind(native, self.riscv_v, self.features));
         }
-        return Ok(Destination::Elf(Elf::tuned(native, self.riscv_v, self.features)));
+        return Ok(Elf::tuned(native, self.riscv_v, self.features));
     }
 }
 

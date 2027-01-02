@@ -33,6 +33,7 @@ use armature::builtins::Native;
 use armature::compiled::Body;
 use armature::compiled::Platform;
 use armature::compiled::ANDROID_MIN;
+use armature::compiled::FREEBSD_OSABI;
 use armature::compiled::android_platform;
 use armature::compiled::linux_platform;
 use armature::features::Features;
@@ -210,6 +211,30 @@ impl Writer {
         Option<Sections> debug,
         Vec<Segment> segments,
         int pointer_relocation,
+    ) -> Vec<byte> {
+        return Writer::assemble_abi(
+            machine,
+            flags,
+            functions,
+            attributes,
+            frames,
+            debug,
+            segments,
+            pointer_relocation,
+            0,
+        );
+    }
+
+    pub static fn assemble_abi(
+        int machine,
+        int flags,
+        Vec<Definition> functions,
+        Option<(string, int, Vec<byte>)> attributes,
+        Option<Frames> frames,
+        Option<Sections> debug,
+        Vec<Segment> segments,
+        int pointer_relocation,
+        int osabi,
     ) -> Vec<byte> {
         // One string table serves both section headers and symbols.
         let names = to_bytes("\0.text\0.symtab\0.strtab\0.note.GNU-stack\0");
@@ -423,7 +448,7 @@ impl Writer {
         }
         let out: Vec<byte> = Vec::with_capacity(sections + num_sections * 64);
         let at = blank(out, 64);
-        store_bytes(out, at, (0x00010102464c457f, 0)); // ELF64, little endian, current
+        store_bytes(out, at, (0x00010102464c457f | (osabi << 56), 0)); // ELF64, little endian, current
         store_bytes(out, at + 16, (1 | machine << 16 | 1 << 32, 0)); // ET_REL
         store_bytes(out, at + 32, (0, sections));
         // e_flags, e_ehsize, no program headers, e_shentsize, e_shnum, .strtab
@@ -909,14 +934,46 @@ impl Module {
     /// Used by TargetSpec, which checks that the features fit the machine.
     /// ELF metadata alone cannot tell most feature sets apart.
     pub static fn tuned(Native cpu, bool vector, Features features) -> Module {
-        let platform = linux_platform(cpu, vector, features);
-        return Module::create_for(tuned_elf(cpu, vector, features), Some(platform));
+        return Module::for_platform(
+            cpu,
+            vector,
+            features,
+            false,
+            linux_platform(cpu, vector, features),
+        );
     }
 
-    /// The same with a frame pointer and DWARF unwind information.
     pub static fn tuned_unwind(Native cpu, bool vector, Features features) -> Module {
+        return Module::for_platform(
+            cpu,
+            vector,
+            features,
+            true,
+            linux_platform(cpu, vector, features),
+        );
+    }
+
+    pub static fn freebsd(Native cpu, Features features, bool tables) -> Result<Module, string> {
+        if cpu == Native::Lp64d {
+            raise "FreeBSD requires x86-64 or ARM64";
+        }
+        return Ok(
+            Module::for_platform(cpu, false, features, tables, Platform::FreeBsd(cpu, features)),
+        );
+    }
+
+    static fn for_platform(
+        Native cpu,
+        bool vector,
+        Features features,
+        bool tables,
+        Platform platform,
+    ) -> Module {
+        if !tables {
+            return Module::create_for(tuned_elf(cpu, vector, features), Some(platform));
+        }
         let (target, frames, profile) = tuned_profile(cpu, vector, features);
-        let module = Module::create_for(target, Some(linux_platform(cpu, vector, features)));
+        let module = Module::create_for(target, Some(platform));
         module.profile = Some(profile);
         module.frames = Some(frames);
         return module;
@@ -1248,6 +1305,13 @@ impl Module {
     }
 
     /// Attach source names, arguments, lexical scopes and inline frames.
+    fn osabi() -> int {
+        if let Some(Platform::FreeBsd(_, _)) = self.compiled {
+            return FREEBSD_OSABI;
+        }
+        return 0;
+    }
+
     pub fn finish_debug_info(DebugInfo source) -> Result<Vec<byte>, string> {
         let types = match self.debug {
             Some(pair) => pair,
@@ -1260,7 +1324,7 @@ impl Module {
             source,
         )?;
         return Ok(
-            Writer::assemble_with(
+            Writer::assemble_abi(
                 self.target.machine,
                 self.target.flags,
                 self.unit.functions,
@@ -1269,12 +1333,13 @@ impl Module {
                 Some(sections),
                 self.unit.segments,
                 self.pointer_type(),
+                self.osabi(),
             ),
         );
     }
 
     pub fn finish() -> Vec<byte> {
-        return Writer::assemble_with(
+        return Writer::assemble_abi(
             self.target.machine,
             self.target.flags,
             self.unit.functions,
@@ -1283,6 +1348,7 @@ impl Module {
             None,
             self.unit.segments,
             self.pointer_type(),
+            self.osabi(),
         );
     }
 }

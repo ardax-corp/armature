@@ -22,6 +22,7 @@ use armature::targets::Environment;
 use armature::pipeline::Level;
 use armature::targets::UnwindFormat;
 use armature::targets::Minimum;
+use armature::targets::OperatingSystem;
 use armature::compiled::ANDROID_MIN;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
@@ -599,7 +600,10 @@ fn level_key(TargetSpec spec, bool tables, string pipeline, Graph g, Level level
 fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
-    if let Minimum::AndroidApi(api) = spec.minimum() {
+    if spec.os() == OperatingSystem::FreeBsd {
+        out.emit(11);
+        out.emit(abi_tag(spec.abi));
+    } else if let Minimum::AndroidApi(api) = spec.minimum() {
         if api == ANDROID_MIN {
             out.emit(8);
         } else {

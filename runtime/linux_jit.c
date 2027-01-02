@@ -3,8 +3,10 @@
 
 #include <errno.h>
 #include <sys/mman.h>
+#if defined(__linux__)
 #include <sys/personality.h>
 #include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 #if defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
@@ -38,13 +40,19 @@ struct hwprobe_pair {
 enum { ZBA = 1, ZBB = 2, POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32, LSE = 64 };
 
 int64_t armature_jit_machine(void) {
-#if defined(__linux__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
-# if defined(__x86_64__)
+#if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
+# if defined(__FreeBSD__) && defined(__x86_64__)
+    return 0x9003e; /* ELFOSABI_FREEBSD << 16 | EM_X86_64 */
+# elif defined(__FreeBSD__) && defined(__aarch64__)
+    return 0x900b7; /* ELFOSABI_FREEBSD << 16 | EM_AARCH64 */
+# elif defined(__linux__)
+#  if defined(__x86_64__)
     return 62;
-# elif defined(__aarch64__)
+#  elif defined(__aarch64__)
     return 183;
-# elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
+#  elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
     return 243;
+#  endif
 # endif
 #endif
     return 0;
@@ -78,7 +86,12 @@ int64_t armature_jit_features(void) {
     /* Without this bit the LZCNT encoding silently executes as BSR. */
     if (__get_cpuid(0x80000001, &a, &b, &c, &d) && (c >> 5 & 1)) found |= LZCNT;
 #elif defined(__aarch64__)
+#if defined(__FreeBSD__)
+    unsigned long caps = 0;
+    if (elf_aux_info(AT_HWCAP, &caps, sizeof(caps)) == 0 && (caps & (1UL << 8))) found |= LSE;
+#else
     if (getauxval(AT_HWCAP) >> 8 & 1) found |= LSE; /* HWCAP_ATOMICS */
+#endif
 #elif defined(__riscv)
     /* An empty CPU set asks for extensions common to all online harts.
      * Older kernels fail the call, and unknown keys come back negative. */
@@ -102,9 +115,13 @@ int64_t armature_jit_page(void) {
 /* On legacy Linux personalities an explicit read permission can implicitly
  * grant execute permission, even when a mapping is also writable. */
 static int check_permissions(void) {
+#if defined(__linux__)
     int flags = personality(0xffffffffUL);
     if (flags < 0) return -errno;
     return (flags & READ_IMPLIES_EXEC) ? -EPERM : 0;
+#else
+    return 0;
+#endif
 }
 
 int64_t armature_jit_reserve(int64_t size) {

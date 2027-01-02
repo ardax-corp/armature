@@ -276,6 +276,50 @@ jobs:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: jq -e 'map_values(.result) | ., all(. == "success")' <<< "$RESULTS"
+  freebsd-cross:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          cross: 'false'
+      - run: scripts/check-freebsd.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: freebsd-fixtures
+          path: |
+            target/freebsd/*/data.o
+            target/freebsd/*/graph.o
+            target/freebsd/*/cleanup.image
+            target/freebsd/*/cleanup_layout.h
+          if-no-files-found: error
+          retention-days: 1
+  freebsd:
+    needs: freebsd-cross
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86-64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: freebsd-fixtures
+          path: target/freebsd
+      - uses: cross-platform-actions/action@db61eca8a6cb4d8310b1822dc596b86eac820d4e # v1.9.0
+        with:
+          operating_system: freebsd
+          version: '14.4'
+          architecture: ${{ matrix.arch }}
+          sync_files: runner-to-vm
+      - name: Link and execute objects and JIT cleanup in FreeBSD
+        shell: cpa.sh {0}
+        run: sh scripts/run-freebsd.sh
   windows-arm64:
     needs: fixtures
     runs-on: windows-11-arm

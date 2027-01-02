@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-/* Linux little-endian ELF machine (62, 183, 243), or zero if unsupported. */
+/* Linux ELF machine (62, 183, 243), FreeBSD (0x9003e, 0x900b7), or zero. */
 int64_t armature_jit_machine(void);
 /* One only for Linux RV64 LP64D with V present and enabled on this thread.
  * Query again on each execution thread. Does not change vector policy. */

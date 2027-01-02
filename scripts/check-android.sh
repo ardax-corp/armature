@@ -9,5 +9,5 @@ for triple in aarch64-linux-android x86_64-linux-android; do
         -c tests/data.c -o "$prefix-c.o"
     ld.lld -shared -z defs -z text -z max-page-size=16384 \
         "$prefix-data.o" "$prefix-c.o" -o "$prefix.so"
-    python3 tests/android.py "$prefix.so" "$triple"
+    python3 tests/elf_shared.py "$prefix.so" "$triple"
 done

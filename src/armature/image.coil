@@ -18,6 +18,8 @@ use armature::macho::plain_unit;
 use armature::macho::patch_size as mac_patch_size;
 use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::FREEBSD_AMD64;
+use armature::compiled::FREEBSD_ARM64;
 use armature::compiled::desktop_platform;
 use armature::coff::windows_unit;
 use armature::coff::windows_arm_unit;
@@ -189,7 +191,7 @@ impl Plan {
         return Some((self.unwind_at, bytes));
     }
 
-    /// ELF e_machine, Mach CPU type or Windows IMAGE_FILE_MACHINE value.
+    /// Linux e_machine, FreeBSD OSABI << 16 | e_machine, Mach CPU type or Windows machine.
     /// The loader must distinguish both x86-64 calling conventions.
     pub fn machine() -> int {
         return self.machine_id;
@@ -315,6 +317,7 @@ impl Plan {
             }
             if self.calls.contains(fix.symbol) {
                 if ((self.machine_id == 0xaa64 ||
+                     self.machine_id == FREEBSD_ARM64 ||
                      self.machine_id == 183 ||
                      self.machine_id == CPU_ARM64) &&
                     (address & 3) != 0) ||
@@ -447,12 +450,12 @@ impl Module {
             }
             return Ok(Module::windows(spec.features));
         }
-        if let Some(cpu) = spec.linux_abi() {
+        if let Some(cpu) = spec.host_elf_abi() {
             if unwind {
-                return Ok(Module::tuned_unwind(cpu, spec.riscv_v, spec.features));
+                return Ok(Module::unwind_for(cpu, spec.riscv_v, spec.features, spec.platform()));
             }
             let format = tuned_elf(cpu, spec.riscv_v, spec.features);
-            let platform = linux_platform(cpu, spec.riscv_v, spec.features);
+            let platform = spec.platform();
             return Ok(Module::create(platform, format, None));
         }
         raise "unsupported image target";
@@ -480,8 +483,12 @@ impl Module {
     }
 
     static fn tuned_unwind(Native cpu, bool vector, Features features) -> Module {
+        return Module::unwind_for(cpu, vector, features, linux_platform(cpu, vector, features));
+    }
+
+    static fn unwind_for(Native cpu, bool vector, Features features, Platform platform) -> Module {
         let (format, frames, profile) = tuned_profile(cpu, vector, features);
-        let module = Module::create(linux_platform(cpu, vector, features), format, Some(frames));
+        let module = Module::create(platform, format, Some(frames));
         module.profile = Some(profile);
         return module;
     }
@@ -737,6 +744,8 @@ impl Module {
             Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
             Platform::WindowsArm64 => (Isa::Aarch64, 0xaa64, false),
             Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
+            Platform::FreeBsd(Native::Aapcs64, _) => (Isa::Aarch64, FREEBSD_ARM64, false),
+            Platform::FreeBsd(Native::SystemV64, _) => (Isa::X86_64, FREEBSD_AMD64, false),
             Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv),
             default => {
                 raise Error::Unsupported("unsupported image platform");

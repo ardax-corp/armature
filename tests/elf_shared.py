@@ -1,4 +1,4 @@
-"""Load a freestanding Android shared library at two addresses without an SDK."""
+"""Load a freestanding ELF shared library at two addresses without an SDK."""
 import struct
 import sys
 
@@ -62,6 +62,8 @@ def run(elf, aarch64, base):
 
 with open(sys.argv[1], "rb") as stream:
     library = ELFFile(stream)
+    if sys.argv[2].endswith("-freebsd"):
+        assert library["e_ident"]["EI_OSABI"] == "ELFOSABI_FREEBSD"
     for address in (0x100000, 0x120000000):
-        run(library, sys.argv[2] == "aarch64-linux-android", address)
+        run(library, sys.argv[2].startswith("aarch64-"), address)
     print(sys.argv[2], "shared library passed at both load addresses")

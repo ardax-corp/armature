@@ -3,6 +3,9 @@
 use armature::builtins::Native;
 use armature::image::Plan;
 use armature::compiled::Platform;
+use armature::compiled::FREEBSD_AMD64;
+use armature::compiled::FREEBSD_ARM64;
+use armature::targets::Deployment;
 use armature::features::Features;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
@@ -51,7 +54,10 @@ enum LoadError {
 /// Baseline target for Module::for_target, parallel jobs and the cache.
 /// Do not silently enable optional extensions on the compilation thread.
 fn host_target() -> Result<TargetSpec, LoadError> {
-    let abi = match armature_jit_machine() {
+    let machine = armature_jit_machine();
+    let abi = match machine {
+        FREEBSD_AMD64 => PlatformAbi::LinuxSystemV,
+        FREEBSD_ARM64 => PlatformAbi::LinuxAapcs64,
         62 => PlatformAbi::LinuxSystemV,
         183 => PlatformAbi::LinuxAapcs64,
         243 => PlatformAbi::LinuxLp64d,
@@ -63,7 +69,11 @@ fn host_target() -> Result<TargetSpec, LoadError> {
             raise LoadError::UnsupportedHost;
         },
     };
-    return Ok(TargetSpec::baseline(abi));
+    let spec = TargetSpec::baseline(abi);
+    if machine == FREEBSD_AMD64 || machine == FREEBSD_ARM64 {
+        spec.deployment = Some(Deployment::FreeBsd);
+    }
+    return Ok(spec);
 }
 
 /// Baseline code generation platform for this process, including its ABI.

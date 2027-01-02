@@ -154,6 +154,16 @@ fn write_target(Code out, Platform platform) {
                 Native::Lp64d => 255,
             },
         ),
+        Platform::FreeBsd(cpu, features) => {
+            out.emit(
+                match cpu {
+                    Native::SystemV64 => 16,
+                    Native::Aapcs64 => 17,
+                    Native::Lp64d => 255,
+                },
+            );
+            out.word(features.mask());
+        },
         Platform::Linux(cpu, v) => {
             let tag = match cpu {
                 Native::SystemV64 => 0,
@@ -440,6 +450,14 @@ fn read_ios(Reader r, bool simulator) -> Option<Platform> {
     return Some(Platform::IosArm64(simulator, minimum));
 }
 
+fn read_freebsd(Reader r, Native cpu) -> Option<Platform> {
+    let features = Features::from_mask(r.number(4)?)?;
+    if !available(cpu).covers(features) {
+        return None;
+    }
+    return Some(Platform::FreeBsd(cpu, features));
+}
+
 fn read_target(Reader r) -> Option<Platform> {
     let tag = r.number(1)?;
     return match tag {
@@ -451,6 +469,8 @@ fn read_target(Reader r) -> Option<Platform> {
         5 => Some(Platform::AppleArm64),
         6 => Some(Platform::WindowsX64),
         15 => Some(Platform::WindowsArm64),
+        16 => read_freebsd(r, Native::SystemV64),
+        17 => read_freebsd(r, Native::Aapcs64),
         7 => Some(Platform::Custom(r.name(false)?)),
         8 => read_tuned(r),
         9 => read_ios(r, false),
@@ -490,6 +510,7 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
     if tag == 3 {
         let number = r.number(4)?;
         let expected = match target {
+            Platform::FreeBsd(cpu, _) => unwind_relocation(cpu),
             Platform::Linux(cpu, _) => unwind_relocation(cpu),
             Platform::Android(cpu) => unwind_relocation(cpu),
             Platform::AndroidApi(cpu, _) => unwind_relocation(cpu),
@@ -555,6 +576,7 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     let (proto, _) = r.signature(false)?;
     let code = r.blob()?;
     let machine = match target {
+        Platform::FreeBsd(cpu, _) => linux_machine(cpu),
         Platform::Linux(cpu, _) => linux_machine(cpu),
         Platform::Android(cpu) => linux_machine(cpu),
         Platform::AndroidApi(cpu, _) => linux_machine(cpu),

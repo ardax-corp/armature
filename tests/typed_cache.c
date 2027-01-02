@@ -109,6 +109,7 @@ int main(void) {
     const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v",
                              "x86_64-macos", "aarch64-macos", "x86_64-windows",
                              "aarch64-linux-android", "x86_64-linux-android",
+                             "x86_64-freebsd", "aarch64-freebsd",
                              "aarch64-apple-ios", "aarch64-apple-ios-sim"};
     for (int i = 0; i < COUNT(targets); ++i) {
         compare(cache, targets[i], 3, 3, first, 0, 3);
