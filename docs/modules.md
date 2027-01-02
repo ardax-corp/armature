@@ -1447,6 +1447,14 @@ The cross targets run under QEMU with `gdb-multiarch`.
 `scripts/check-value-trace-lldb.sh` makes the same checks in LLDB on a
 Linux or macOS host, with an object and two images on each.
 
+On Windows the same graph becomes a DLL with a PDB.
+`scripts/check-windows-value-trace.sh` links it, and a
+[native program](../tests/windows_value_trace.c) stops before each instruction
+of the function and reads the variables with DbgHelp, the library behind
+Microsoft's debuggers. It also unwinds to the caller from every address and
+compares all preserved registers, including XMM6 to XMM15. Wine does not
+show the constant, so only the native run checks that home.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
@@ -2813,6 +2821,12 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   indices for `info.inline_parameters`. Both accept [register and memory
   ranges](#windows-x64-arguments-and-moving-locals). A lexical block
   matching an inline interval belongs to its innermost call.
+- Windows debuggers show the variables of a lexical block inside an inline
+  call in the frame of the physical function. The writer therefore writes
+  them directly in the call and uses the block only to limit their ranges.
+  A debugger lists such a variable during the whole call and gives it no
+  value outside its block. A constant that does not hold throughout the
+  call has no value at all, because CodeView cannot limit its range.
 - Leave `info.metadata` and `info.subprograms` at their defaults.
   Use `info.types` for [pointers](#windows-x64-data-and-function-pointers).
   Each inline annotation record must fit in 61,440 bytes.

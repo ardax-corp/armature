@@ -34,13 +34,13 @@ import subprocess
 work = Path(sys.argv[1])
 obj = (work / "coff").read_text()
 expected = """S_GPROC32 S_INLINESITE S_LOCAL S_DEFRANGE_REGISTER
-              S_INLINESITE S_LOCAL S_DEFRANGE_REGISTER S_BLOCK32 S_REGISTER
-              S_END S_INLINESITE_END S_INLINESITE_END S_END""".split()
+              S_INLINESITE S_LOCAL S_DEFRANGE_REGISTER S_LOCAL S_DEFRANGE_REGISTER
+              S_INLINESITE_END S_INLINESITE_END S_END""".split()
 assert re.findall(r"Kind: (S_\w+)", obj) == expected, obj
 assert re.findall(r"IsParameter[^}]*VarName: (\w+)", obj) == ["original", "term"], obj
-assert re.search(r"Kind: S_REGISTER[^}]*RAX[^}]*Name: part", obj), obj
+assert re.search(r"VarName: part\b[^}]*\}[^}]*Kind: S_DEFRANGE_REGISTER [^}]*RAX", obj), obj
 ranges = re.findall(r"OffsetStart: double_input\+(0x\w+)[^}]*Range: (0x\w+)", obj)
-assert [(int(at, 16), int(size, 16)) for at, size in ranges] == [(3, 15), (7, 7)], obj
+assert [(int(at, 16), int(size, 16)) for at, size in ranges] == [(3, 15), (7, 7), (10, 4)], obj
 
 # The physical line table shows the outer call. A nested call appears
 # only in its parent's annotations, with its own body in a second site.
