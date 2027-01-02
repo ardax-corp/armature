@@ -1,0 +1,196 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::masks::remove_masks;
+use armature::masks::remove_masks_tracked;
+use armature::places::transform;
+use tests::assert;
+
+// The number of masks left.
+fn masks(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        for node in b.nodes {
+            count += match node {
+                Node::Apply(Binary::And, _, _) => 1,
+                default => 0,
+            };
+        }
+    }
+    return count;
+}
+
+fn byte(Block b, int pointer, Width w) -> int {
+    return b.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, w, pointer));
+}
+
+// Whether a mask of some low bits is removed from the value of a node. Value
+// 0 is a pointer, 1 a word, 2 an unsigned byte, 3 the literal.
+fn removed(Node node, int literal, int mask) -> bool {
+    let w = Width::I32;
+    let b = Block::new([Width::I64, w]);
+    let _ = byte(b, 0, w);
+    let _ = b.push(Node::Const(w, literal));
+    let x = b.push(node);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::And, x, b.push(Node::Const(w, mask)))));
+    let before = masks(new Graph([b], w));
+    return if let Ok(g) = transform_graph(new Graph([b], w), remove_masks) {
+        masks(g) < before
+    } else {
+        false
+    };
+}
+
+test("the widths of operations decide whether a mask stays") {
+    // Exact limits: one bit less must keep the mask.
+    for (node, literal, mask) in [
+        (Node::Apply(Binary::Or, 2, 3), 511, 511),
+        (Node::Apply(Binary::Xor, 2, 3), 256, 511),
+        (Node::Apply(Binary::And, 1, 3), 127, 127),
+        (Node::Apply(Binary::ShrU, 1, 3), 24, 255),
+        (Node::Apply(Binary::ShrU, 2, 3), 4, 15),
+        (Node::Apply(Binary::ShrU, 1, 3), 56, 255),
+        (Node::Apply(Binary::DivU, 2, 3), 3, 255),
+        (Node::Apply(Binary::RemU, 1, 3), 100, 127),
+        (Node::Apply(Binary::RemU, 2, 1), 0, 255),
+        (Node::Select(1, 2, 3), 1023, 1023),
+    ] {
+        assert!(removed(node, literal, mask) && !removed(node, literal, mask >> 1));
+    }
+}
+
+test("values of any size keep their mask") {
+    for (node, literal) in [
+        (Node::Apply(Binary::Add, 2, 2), 0),
+        (Node::Apply(Binary::Sub, 2, 3), 1),
+        (Node::Apply(Binary::Mul, 2, 2), 0),
+        (Node::Apply(Binary::Shl, 2, 3), 1),
+        (Node::Apply(Binary::ShrS, 1, 3), 24),
+        (Node::Apply(Binary::DivU, 2, 1), 0),
+        (Node::Apply(Binary::DivU, 2, 3), 0),
+        (Node::Apply(Binary::RemU, 1, 3), 0),
+        (Node::Apply(Binary::Or, 2, 3), -1),
+        (Node::LoadNarrow(Narrow::Byte, Extension::Signed, Width::I32, 0), 0),
+        (Node::LoadNarrow(Narrow::Half, Extension::Unsigned, Width::I32, 0), 0),
+    ] {
+        assert!(!removed(node, literal, 255));
+    }
+    // Bits above the gap are cleared, but can't be set either.
+    assert!(removed(Node::Apply(Binary::Or, 2, 3), 0, 4095));
+    assert!(!removed(Node::Apply(Binary::Or, 2, 3), 0, 254));
+}
+
+// state = first; loop { state = step(state, byte) & 255 } while (byte)
+fn machine(Binary op, int first) -> Graph {
+    let w = Width::I64;
+    let start = Block::new([w]);
+    let initial = start.push(Node::Const(w, first));
+    start.exit = Exit::Jump(new Edge(1, [0, initial]));
+    let body = Block::new([w, w]);
+    let x = byte(body, 0, w);
+    let mixed = body.push(Node::Apply(op, 1, x));
+    let kept = body.push(Node::Apply(Binary::And, mixed, body.push(Node::Const(w, 255))));
+    let next = body.push(Node::Apply(Binary::Add, 0, body.push(Node::Const(w, 1))));
+    let more = body.push(Node::Convert(Conversion::ToBool, x));
+    body.exit = Exit::Branch(more, new Edge(1, [next, kept]), new Edge(2, [kept]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    return new Graph([start, body, end], w);
+}
+
+test("the value that a loop carries is followed around it") {
+    assert!(masks(transform_graph(machine(Binary::Xor, 7), remove_masks)?) == 0);
+    // The first value is too large, or the loop can make it so.
+    assert!(masks(transform_graph(machine(Binary::Xor, 256), remove_masks)?) == 1);
+    assert!(masks(transform_graph(machine(Binary::Add, 7), remove_masks)?) == 1);
+}
+
+test("a word that is cut and extended again") {
+    let w = Width::I64;
+    for (shift, left) in [(32, 0), (31, 1)] {
+        let b = Block::new([w]);
+        let x = b.push(Node::Apply(Binary::ShrU, 0, b.push(Node::Const(w, shift))));
+        let word = b.push(Node::Convert(Conversion::Truncate, x));
+        let y = b.push(Node::Convert(Conversion::ZeroExtend, word));
+        b.exit = Exit::Return(y);
+        let g = transform_graph(new Graph([b], w), remove_masks)?;
+        let count = 0;
+        for node in g.blocks[0].nodes {
+            if let Node::Convert(Conversion::ZeroExtend, _) = node {
+                count += 1;
+            }
+        }
+        assert!(count == left);
+    }
+}
+
+test("bytes that meet from two blocks") {
+    for extension in [Extension::Unsigned, Extension::Signed] {
+        let w = Width::I64;
+        let entry = Block::new([w, w, w]);
+        let less = entry.push(Node::Apply(Binary::LtS, 1, 2));
+        entry.exit = Exit::Branch(less, new Edge(1, [0, 1]), new Edge(2, [0]));
+        let a = Block::new([w, w]);
+        let x = a.push(
+            Node::LoadNarrow(Narrow::Byte, extension, w, a.push(Node::Apply(Binary::Add, 0, 1))),
+        );
+        a.exit = Exit::Jump(new Edge(3, [x]));
+        let b = Block::new([w]);
+        b.exit = Exit::Jump(new Edge(3, [byte(b, 0, w)]));
+        let end = Block::new([w]);
+        let mask = end.push(Node::Const(w, 255));
+        end.exit = Exit::Return(end.push(Node::Apply(Binary::And, 0, mask)));
+        let g = transform_graph(new Graph([entry, a, b, end], w), remove_masks)?;
+        assert!(
+            masks(g) == (if extension == Extension::Unsigned {
+                0
+            } else {
+                1
+            }),
+        );
+    }
+}
+
+test("the other operations keep their source positions") {
+    let g = machine(Binary::Xor, 7);
+    let rows: Vec<Vec<int>> = [
+        Vec::from([0, 1]),
+        Vec::from([10, 11, 12, 13, 14, 15, 16, 17]),
+        Vec::from([20]),
+    ];
+    let (out, ids) = transform(g, rows, [remove_masks_tracked])?;
+    assert!(out.blocks[1].nodes.len() == 6);
+    let positions = "";
+    for id in ids[1] {
+        positions = positions + id.show() + " ";
+    }
+    assert!(positions == "10 11 12 14 15 16 17 ");
+}
+
+test("an I128 shift keeps bits above the first word") {
+    let b = Block::new([Width::I128]);
+    let x = b.push(Node::Apply(Binary::ShrU, 0, b.push(Node::Const(Width::I128, 3))));
+    let m = b.push(Node::Const(Width::I128, 2305843009213693951));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::And, x, m)));
+    let g = transform_graph(new Graph([b], Width::I128), remove_masks)?;
+    assert!(g.blocks[0].nodes.len() == 4, "the mask was removed");
+}
+
+test("a word cut from a short I128 stays a word") {
+    let b = Block::new([Width::I64]);
+    let x = b.push(Node::Const(Width::I128, 4934));
+    let low = b.push(Node::Convert(Conversion::Truncate, x));
+    b.exit = Exit::Return(b.push(Node::Convert(Conversion::ZeroExtend, low)));
+    assert!(
+        transform_graph(new Graph([b], Width::I64), remove_masks).is_ok(),
+        "the graph is not valid",
+    );
+}

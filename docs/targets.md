@@ -396,7 +396,8 @@ jump reserves a displacement byte at `site` and returns
 `armature::SHORT_JUMP - site`.
 Both patch callbacks decode that token and accept distances from 0
 through 127 bytes after the instruction. Outside that range they return
-false. A local branch over edge moves does not receive this hint.
+false. A local branch over edge moves does not receive this hint. A branch
+to moves that stand after the last block does.
 
 For conditional branches with `far` false, return a site for `resolve`.
 With `far` true, return a site for `patch`. A target can emit an inverted

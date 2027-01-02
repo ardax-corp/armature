@@ -123,3 +123,26 @@ on the [62 kernels](kernels.md).
 | Workloads | RV64 | 1.155 | 1.131 | 1.110 → 1.104 |
 | Kernels | x86-64 | 1.082 | 1.063 | |
 | Kernels | AArch64 | 1.197 | 1.175 | |
+
+## Remove masks that change nothing
+
+`armature::masks::remove_masks` removes an `And` with a literal of low ones,
+and the zero extension of a truncated value, when the bits they clear are
+never set. It knows how many low bits each operation can set:
+
+- an unsigned narrow load 8 or 16, a comparison 1, a literal its own length;
+- `And` the shorter operand, `Or`, `Xor` and `Select` the longer one;
+- `ShrU` by a literal fewer bits, `DivU` and `RemU` by a literal other than
+  zero no more than before.
+
+The arguments of every edge decide what a block parameter holds. A state that
+goes around a loop keeps its eight bits if each round does:
+
+```text
+state = (state ^ byte) & 255     the mask goes if the first state is a byte
+state = (state + byte) & 255     the mask stays
+```
+
+Functions without such a mask cost one look at each operation. The pass is part
+of the full level. Use `remove_masks_tracked` with source positions, and remove
+unused values afterwards.

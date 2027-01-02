@@ -1,0 +1,225 @@
+// Compute the next value of a counter or pointer after the last use of the
+// old one, so that both can share a register.
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::fixed_inputs;
+use armature::ir::is_division;
+use armature::ir::is_comparison;
+use armature::ir::variable_inputs;
+use armature::passes::remap_node;
+use armature::places::Places;
+
+// The value that an operation with a literal updates, or -1.
+fn updated(readonly Block b, int i) -> int {
+    let params = b.params.len();
+    if let Node::Apply(op, x, k) = b.nodes[i] {
+        if k >= params && !is_division(op) {
+            if let Node::Const(_, _) = b.nodes[k - params] {
+                return x;
+            }
+        }
+    }
+    return -1;
+}
+
+shared class Reach {
+    // The nodes with the first and the last use of each value. The exit
+    // comes after all nodes.
+    pub first: Vec<int>,
+    pub last: Vec<int>,
+}
+
+impl Reach {
+    pub fn note(int id, int at) {
+        if id >= 0 {
+            if self.first[id] < 0 {
+                self.first[id] = at;
+            }
+            self.last[id] = at;
+        }
+    }
+}
+
+fn ranges(Block b) -> Reach {
+    let total = b.params.len() + b.nodes.len();
+    let found = new Reach(filled(total, -1), filled(total, -1));
+    for i in 0..b.nodes.len() {
+        let node = b.nodes[i];
+        if let Node::Apply(_, x, y) = node {
+            found.note(x, i);
+            found.note(y, i);
+        } else if let Some(call) = variable_inputs(node) {
+            let (target, args) = call;
+            found.note(target, i);
+            for id in args {
+                found.note(id, i);
+            }
+        } else {
+            let (x, y, z) = fixed_inputs(node);
+            found.note(x, i);
+            found.note(y, i);
+            found.note(z, i);
+        }
+    }
+    for id in exit_inputs(b.exit) {
+        found.note(id, b.nodes.len());
+    }
+    return found;
+}
+
+fn joins_bits(Node node) -> bool {
+    return match node {
+        Node::Apply(Binary::And, _, _) => true,
+        Node::Apply(Binary::Or, _, _) => true,
+        Node::Apply(Binary::Xor, _, _) => true,
+        default => false,
+    };
+}
+
+fn is_arithmetic(Node node) -> bool {
+    return if let Node::Apply(op, _, _) = node {
+        !is_comparison(op)
+    } else {
+        false
+    };
+}
+
+// Encoders combine operations that directly follow each other: an address
+// with its access, a test with its branch, both halves of a product. None
+// combines arithmetic with a bit operation, as in a rotation by shifts.
+fn belong(Block b, int i) -> bool {
+    let n = b.nodes.len();
+    if i == 0 {
+        return false;
+    }
+    let before = b.params.len() + i - 1;
+    if i == n {
+        for id in exit_inputs(b.exit) {
+            if id == before {
+                return true;
+            }
+        }
+        return false;
+    }
+    let (x, y, z) = fixed_inputs(b.nodes[i]);
+    if x == before || y == before || z == before {
+        return !joins_bits(b.nodes[i]) || !is_arithmetic(b.nodes[i - 1]);
+    }
+    if let Node::Apply(_, c, d) = b.nodes[i] {
+        if let Node::Apply(_, e, f) = b.nodes[i - 1] {
+            return c == e && d == f;
+        }
+    }
+    return false;
+}
+
+// Where each node goes: in front of the node with this number.
+fn moves(Block b) -> Option<Vec<int>> {
+    let params = b.params.len();
+    let found = false;
+    for i in 0..b.nodes.len() {
+        found = found || updated(b, i) >= 0;
+    }
+    if !found {
+        return None;
+    }
+    let uses = ranges(b);
+    let to: Vec<int> = Vec::new();
+    for i in 0..b.nodes.len() {
+        let old = updated(b, i);
+        let place = -1;
+        if old >= 0 && uses.last[old] > i {
+            // A call ends the life of its arguments before it returns.
+            let end = uses.last[old];
+            if end < uses.first[params + i] && variable_inputs(b.nodes[end]).is_none() {
+                place = end + 1;
+                while place <= uses.first[params + i] && belong(b, place) {
+                    place += 1;
+                }
+                if place > uses.first[params + i] {
+                    place = -1;
+                }
+            }
+        }
+        if place >= 0 {
+            while to.len() < i {
+                to.push(to.len());
+            }
+            to.push(place);
+        } else if to.len() > 0 {
+            to.push(i);
+        }
+    }
+    return if to.len() > 0 {
+        Some(to)
+    } else {
+        None
+    };
+}
+
+fn rewrite(Block b, Vec<int> to, Option<Places> places, int index) -> Block {
+    let params = b.params.len();
+    let n = b.nodes.len();
+    // Nodes that wait for the same place keep their order.
+    let waiting: Vec<int> = Vec::new();
+    let order: Vec<int> = Vec::with_capacity(n);
+    for i in 0..n + 1 {
+        for j in waiting {
+            if to[j] == i {
+                order.push(j);
+            }
+        }
+        if i < n {
+            if to[i] == i {
+                order.push(i);
+            } else {
+                waiting.push(i);
+            }
+        }
+    }
+    let ids: Vec<int> = Vec::with_capacity(params + n);
+    for id in 0..params + n {
+        ids.push(id);
+    }
+    for at in 0..n {
+        ids[params + order[at]] = params + at;
+    }
+    let out = new Block(b.params, Vec::with_capacity(n), Exit::Unset);
+    for i in order {
+        let _ = out.push(remap_node(b.nodes[i], ids));
+    }
+    out.exit = remap_exit(b.exit, ids);
+    if let Some(map) = places {
+        let row = map.rows[index];
+        let moved: Vec<int> = Vec::with_capacity(n + 1);
+        for i in order {
+            moved.push(row[i]);
+        }
+        moved.push(row[n]);
+        map.rows[index] = moved;
+    }
+    return out;
+}
+
+/// Optional pass for transform_graph on verified graphs. Run it after the
+/// passes that merge values, because they move uses.
+fn delay_updates(Graph g) -> Graph {
+    return delay_updates_tracked(g, None);
+}
+
+/// Each operation keeps its source position.
+fn delay_updates_tracked(Graph g, Option<Places> places) -> Graph {
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Some(to) = moves(b) {
+            g.blocks[i] = rewrite(b, to, places, i);
+        }
+    }
+    return g;
+}

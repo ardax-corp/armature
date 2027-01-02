@@ -2,6 +2,8 @@
 use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::graph::transform_graph_many;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
 use armature::pipeline::scalar_graphs;
 use armature::loops::reorder;
 use armature::compile_unit::compile_isolated;
@@ -25,13 +27,15 @@ const MOST = 128;
 enum Plan {
     Raw,
     Scalar(bool, bool),
+    Level(Level),
 }
 
-fn pipeline(Plan plan) -> Vec<Graph -> Graph> {
-    if let Plan::Scalar(slots, _) = plan {
-        return scalar_graphs(slots);
-    }
-    return Vec::new();
+fn pipeline(Plan plan, TargetSpec spec) -> Vec<Graph -> Graph> {
+    return match plan {
+        Plan::Raw => Vec::new(),
+        Plan::Scalar(slots, _) => scalar_graphs(slots),
+        Plan::Level(level) => level_graphs(level, Some(spec)),
+    };
 }
 
 // Apply the passes to the whole group before the first emission. Both are
@@ -45,7 +49,12 @@ fn group(
     Vec<Isolated> inputs,
 ) -> Vec<Result<Body, Error>> {
     let failure: Option<Error> = None;
-    if let Plan::Scalar(_, schedule) = plan {
+    // A level places the blocks with its last pass.
+    let schedule = match plan {
+        Plan::Scalar(_, schedule) => schedule,
+        default => false,
+    };
+    if passes.len() > 0 {
         for i in 0..inputs.len() {
             match transform_graph_many(inputs[i].graph, passes) {
                 Ok(g) => {
@@ -101,7 +110,7 @@ fn lower(Batch batch) -> Vec<Result<Body, Error>> {
     for input in batch.inputs {
         inputs.push(input.isolated());
     }
-    return group(batch.spec, batch.tables, batch.plan, pipeline(batch.plan), inputs);
+    return group(batch.spec, batch.tables, batch.plan, pipeline(batch.plan, batch.spec), inputs);
 }
 
 fn sequential(
@@ -169,6 +178,19 @@ fn define_scalar(
     return run(Plan::Scalar(slots, schedule), spec, tables, workers, functions, define);
 }
 
+/// The same with every pass of an optimization level, which always places
+/// the blocks.
+fn define_level(
+    TargetSpec spec,
+    bool tables,
+    int workers,
+    Vec<(string, Graph)> functions,
+    Level level,
+    fn(string, Body) -> Result<int, Error> define,
+) -> Result<int, Error> {
+    return run(Plan::Level(level), spec, tables, workers, functions, define);
+}
+
 // How many functions the calling thread and each of the others take next,
 // in rounds of equal size. Handing a function over and defining its result
 // takes the caller about a twentieth of the time to compile it, so the
@@ -203,7 +225,7 @@ fn run(
         raise Error::Unsupported("expected a positive compiler thread count");
     }
     let n = functions.len();
-    let passes = pipeline(plan);
+    let passes = pipeline(plan, spec);
     if workers == 1 || n < 2 {
         return sequential(plan, passes, spec, tables, functions, 0, n, define);
     }

@@ -1,0 +1,79 @@
+use armature::a64::Aapcs;
+use armature::extensions::clears_upper;
+use armature::extensions::not_negative;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::rv64::Lp64d;
+use armature::x64::SystemV;
+use tests::assert;
+
+// Adds what a node makes of a pointer, extended, to the other parameter.
+fn sum(Node node, Conversion extension) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let x = b.push(Node::Convert(extension, b.push(node)));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, 1)));
+    return new Graph([b], w);
+}
+
+fn sizes(Graph g) -> Result<(int, int, int), Error> {
+    let x = generate_graph(new SystemV(), g)?;
+    let a = generate_graph(new Aapcs(), g)?;
+    let r = generate_graph(new Lp64d(), g)?;
+    return Ok((x.len(), a.len(), r.len()));
+}
+
+test("a load is its own zero extension on every target") {
+    for node in [
+        Node::Load(Width::I32, 0),
+        Node::LoadAt(Width::I32, 0, 4),
+        Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I32, 0),
+    ] {
+        let (x, a, r) = sizes(sum(node, Conversion::ZeroExtend))?;
+        // One instruction on x86-64 and AArch64. RV64 always keeps the sign.
+        let (sign_x, sign_a, sign_r) = sizes(sum(node, Conversion::SignExtend))?;
+        assert!(x == sign_x - 3 && a == sign_a - 4 && r == sign_r);
+    }
+}
+
+test("other values are extended when their upper half can be set") {
+    let word = Width::I32;
+    let nodes: Vec<Node> = [
+        Node::Const(word, 255),
+        Node::Const(word, 4294967295),
+        Node::Apply(Binary::And, 1, 2),
+        Node::Apply(Binary::And, 1, 3),
+        Node::Apply(Binary::ShrU, 1, 2),
+        Node::Apply(Binary::ShrU, 1, 1),
+        Node::LoadNarrow(Narrow::Byte, Extension::Signed, word, 0),
+        Node::Convert(Conversion::Truncate, 0),
+        Node::Select(1, 1, 1),
+        Node::Const(word, 32),
+        Node::Apply(Binary::ShrU, 1, 11),
+    ];
+    let signs = "";
+    let halves = "";
+    for id in 0..13 {
+        signs = signs + (if not_negative(nodes, 2, id) {
+            "+"
+        } else {
+            "?"
+        });
+        halves = halves + (if clears_upper(nodes, 2, id) {
+            "0"
+        } else {
+            "?"
+        });
+    }
+    assert!(signs == "????+?+??????");
+    assert!(halves == "????000?0????");
+}

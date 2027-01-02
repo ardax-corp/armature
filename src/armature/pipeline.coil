@@ -5,6 +5,7 @@ use armature::places::Places;
 use armature::fold::fold_graph_constants_tracked;
 use armature::simplify::propagate_branches_tracked;
 use armature::jumps::bypass_jumps_tracked;
+use armature::masks::remove_masks_tracked;
 use armature::merge::merge_blocks_tracked;
 use armature::scalarize::promote_graph_slots_tracked;
 use armature::division::reduce_graph_divisions_tracked;
@@ -17,6 +18,14 @@ use armature::ir::transform_many;
 use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::targets::Emitter;
+use armature::updates::delay_updates_tracked;
+use armature::addresses::Form;
+use armature::addresses::address_form;
+use armature::index_offsets::separate_offsets_tracked;
+use armature::strides::simplify_indices_tracked;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use armature::addresses::repeat_addresses_tracked;
 use armature::fold::fold_constants;
 use armature::fold::fold_graph_constants;
 use armature::simplify::propagate_branches;
@@ -31,6 +40,16 @@ use armature::offsets::fold_graph_offsets_tracked;
 use armature::offsets::fold_offsets;
 use armature::scalarize::promote_slots;
 use armature::scalarize::promote_graph_slots;
+use armature::coalesce_params::coalesce_params_tracked;
+use armature::counted_loops::vectorize_counted_loops_tracked;
+use armature::dead_stores::remove_dead_graph_stores_tracked;
+use armature::global::hoist_loop_values_tracked;
+use armature::global::reuse_across_blocks_tracked;
+use armature::loops::reorder_tracked;
+use armature::rotate::rotate_loops_tracked;
+use armature::reciprocal::multiply_divisions_tracked;
+use armature::search_loops::vectorize_search_loops_tracked;
+use armature::slp::vectorize_graph_tracked;
 
 fn scalar_functions(bool slots) -> Vec<Function -> Function> {
     let passes: Vec<Function -> Function> = [fold_constants];
@@ -103,6 +122,128 @@ fn tracked_graphs(bool slots) -> Vec<fn(Graph, Option<Places>) -> Graph> {
     passes.push(reuse_graph_loads_tracked);
     passes.push(remove_dead_values_tracked);
     return passes;
+}
+
+/// How much compile time to spend on a graph. docs/costs.md has the price
+/// and the effect of each.
+enum Level {
+    Fast,
+    Full,
+}
+
+// Without vectors, RV64 tests each byte of a mask by itself. A counted loop
+// still gains from whole words.
+fn masks_lanes(Option<TargetSpec> target) -> bool {
+    return match target {
+        Some(spec) => spec.isa() != Isa::Riscv64 || spec.riscv_v,
+        None => true,
+    };
+}
+
+/// Every pass of a level in order, with source tracking. The list ends with
+/// the placement of the blocks, so nothing has to follow it. The target
+/// decides how addresses are computed. WebAssembly has no spec: pass None.
+fn tracked_level(
+    Level level,
+    Option<TargetSpec> target,
+) -> Vec<fn(Graph, Option<Places>) -> Graph> {
+    let full = level == Level::Full;
+    let form = match target {
+        Some(spec) => address_form(spec),
+        None => Form::Plain,
+    };
+    let passes: Vec<fn(Graph, Option<Places>) -> Graph> = [
+        fold_graph_constants_tracked,
+        propagate_branches_tracked,
+        bypass_jumps_tracked,
+        merge_blocks_tracked,
+    ];
+    if full {
+        // The loops still have the shape that the vector passes look for.
+        // They find more once each element is read only once.
+        passes.push(reuse_graph_loads_tracked);
+        passes.push(vectorize_counted_loops_tracked);
+        if masks_lanes(target) {
+            passes.push(vectorize_search_loops_tracked);
+        }
+    }
+    passes
+        .push(
+            fn (Graph g, Option<Places> places) use (form) => separate_offsets_tracked(
+                g,
+                form,
+                places,
+            ),
+        );
+    passes.push(fold_graph_offsets_tracked);
+    passes.push(promote_graph_slots_tracked);
+    // Promoted fields leave blocks empty and tests repeated.
+    passes.push(bypass_jumps_tracked);
+    if full {
+        passes.push(reuse_across_blocks_tracked);
+        passes.push(merge_blocks_tracked);
+    }
+    passes.push(rotate_loops_tracked);
+    passes.push(merge_blocks_tracked);
+    if full {
+        // A test at the bottom makes the whole round run if the loop does.
+        passes.push(hoist_loop_values_tracked);
+        passes.push(merge_blocks_tracked);
+        passes
+            .push(
+                fn (Graph g, Option<Places> places) use (form) => simplify_indices_tracked(
+                    g,
+                    form,
+                    places,
+                ),
+            );
+        passes.push(merge_blocks_tracked);
+        passes.push(remove_masks_tracked);
+    }
+    passes.push(reduce_graph_divisions_tracked);
+    if target.is_some() {
+        // The engines of WebAssembly do this, and it has no high product.
+        passes.push(multiply_divisions_tracked);
+    }
+    passes.push(reuse_graph_loads_tracked);
+    if full {
+        passes.push(remove_dead_graph_stores_tracked);
+        passes.push(coalesce_params_tracked);
+        passes.push(vectorize_graph_tracked);
+    }
+    // No pass may merge equal addresses after this one.
+    passes
+        .push(
+            fn (Graph g, Option<Places> places) use (form) => repeat_addresses_tracked(
+                g,
+                form,
+                places,
+            ),
+        );
+    passes.push(remove_dead_values_tracked);
+    // An unused operation would still count as a use of the counter.
+    passes.push(delay_updates_tracked);
+    passes.push(reorder_tracked);
+    return passes;
+}
+
+/// The passes of tracked_level as one pass for graphs without source
+/// positions, so that transform_graph_many checks their result once. To check
+/// the graph after each of them, run tracked_level one pass at a time.
+fn level_graphs(Level level, Option<TargetSpec> target) -> Vec<Graph -> Graph> {
+    let passes = new Steps(tracked_level(level, target));
+    return [fn (Graph g) use (passes) => run_steps(passes, g)];
+}
+
+shared class Steps {
+    pub passes: Vec<fn(Graph, Option<Places>) -> Graph>,
+}
+
+fn run_steps(Steps steps, Graph g) -> Graph {
+    for pass in steps.passes {
+        g = pass(g, None);
+    }
+    return g;
 }
 
 shared class Chain<T> {

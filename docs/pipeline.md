@@ -38,6 +38,74 @@ fn main() {
 }
 ```
 
+## Start from an optimization level
+
+`level_graphs(level, target)` returns a complete list for graphs, including the
+final [block order](blocks.md). Use it instead of `scalar_graphs` unless you
+need your own order. The level depends on the target in a few places. Pass
+`Some(spec)`, or `None` for WebAssembly. Like `scalar_graphs`, the list holds
+one combined pass, and the graph is checked once after it. If the result is
+wrong, run the passes of `tracked_level` one at a time to find the cause.
+
+```coil
+use armature::graph::{Block, Exit, Graph, transform_graph_many};
+use armature::ir::{Binary, Node, Width};
+use armature::pipeline::{Level, level_graphs};
+use armature::targets::{PlatformAbi, TargetSpec};
+
+fn main() {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let x = b.push(Node::Load(w, slot));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, x)));
+    let spec = TargetSpec::baseline(PlatformAbi::LinuxAapcs64);
+    let passes = level_graphs(Level::Fast, Some(spec));
+    let g = transform_graph_many(new Graph([b], w), passes)?;
+    // Only the addition is left.
+    if g.blocks[0].nodes.len() != 1 {
+        raise armature::ir::Error::BadBody;
+    }
+}
+```
+
+The [cost report](costs.md) measured both levels on fifteen programs. The
+numbers are geometric means against `scalar_graphs(false)` with `reorder`.
+Compile work counts the host instructions of a whole build for x86-64.
+
+| Level | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| no passes | 0.77 | 1.10 | 1.14 | 1.13 | 1.10 |
+| `Level::Fast` | 1.12 | 0.87 | 0.88 | 0.90 | 0.96 |
+| `Level::Full` | 1.88 | 0.83 | 0.84 | 0.85 | 1.18 |
+
+- `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
+  [loop tests at the bottom](rotate-loops.md), [one base for neighbouring
+  elements](memory.md#share-a-base-between-neighbouring-elements), [addresses
+  inside accesses](memory.md#share-an-index-between-accesses) and [later counter
+  updates](rotate-loops.md#update-a-counter-after-its-last-use) to the scalar
+  passes, and [divides by any constant](typed.md#reducing-scalar-division-by-constants)
+  without a division. Use it while developing, and for code that runs once.
+- `Level::Full` adds every other pass of this library that needs no
+  decision from you: vector versions of [counted loops](counted-loops.md)
+  and [searches](search-loops.md) (not on RV64 without the V extension), [values across blocks and out of
+  loops](values-across-blocks.md), [pointers in place of index
+  arithmetic](rotate-loops.md#replace-index-arithmetic), [overwritten stores](dead-stores.md),
+  [repeated parameters](coalesce-params.md) and [neighbouring
+  operations](vectors.md#automatic-straight-line-vectorization). On the
+  [62 kernels](kernels.md) it executes half the instructions of the
+  scalar passes, with 101% more code on x86-64 and 75% more on AArch64.
+
+Both promote private stack slots, so read about [which slots stay in
+memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
+calls, because only you know the other functions. [Inline small
+functions](blocks.md#choose-small-callees-by-size) before you run a level. Use
+`tracked_level(level, target)` to
+[keep source positions](#preserve-source-positions-through-optimization),
+and `define_level` to run a level on [compiler
+threads](parallel-scalar.md) or behind a [cache](cache.md#skip-scalar-passes-on-a-hit).
+
 ## Choosing the order
 
 - `scalar_functions(slots)` folds constants, optionally promotes private
@@ -104,7 +172,8 @@ changes the call's node number, but the call still points to line 8.
    with `mapped(graph, positions)?` for each function.
 2. Choose `armature::pipeline::tracked_graphs(false)` for the same pass
    order as `scalar_graphs(false)`. Pass `true` to promote private slots.
-   Append `armature::loops::reorder_tracked` for loop scheduling.
+   Append `armature::loops::reorder_tracked` for loop scheduling. Or
+   choose `tracked_level(level, target)`, which already ends with it.
 3. Call `optimize(input, passes)?` and use the returned map for inlining
    and compilation. Plan watches using the optimized graph's value IDs.
    Optimization rejects maps that already contain inline spans or watch
@@ -136,9 +205,15 @@ you pass to `optimize` or `places::transform`.
 | [`counted_loops::vectorize_counted_loops_tracked`](counted-loops.md#keep-source-positions) | Each packed kernel takes the position of its store or total. |
 | [`search_loops::vectorize_search_loops_tracked`](search-loops.md#keep-source-positions) | Each packed kernel takes the position of a test on loaded data. |
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
+| [`addresses::repeat_addresses_tracked`](memory.md#share-an-index-between-accesses) | A repeated operation takes the position of its load or store. |
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
+| [`index_offsets::separate_offsets_tracked`](memory.md#share-a-base-between-neighbouring-elements) | A new operation takes the position of its access. |
+| [`strides::simplify_indices_tracked`](rotate-loops.md#replace-index-arithmetic) | Operations in front of a loop take the position of its first one. |
+| [`masks::remove_masks_tracked`](values-across-blocks.md#remove-masks-that-change-nothing) | A removed mask loses its position. |
+| [`reciprocal::multiply_divisions_tracked`](typed.md#reducing-scalar-division-by-constants) | The last operation in place of a division keeps its position. |
+| [`updates::delay_updates_tracked`](rotate-loops.md#update-a-counter-after-its-last-use) | Each operation keeps its position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
 Run `dead::remove_dead_values_tracked` after offset folding so unused

@@ -7,6 +7,8 @@ use kernels::corpus::kernel;
 use armature::a64::float_target as arm_floats;
 use armature::branches::LocalAllocator;
 use armature::branches::plan_for;
+use armature::addresses::address_form;
+use armature::addresses::repeat_addresses;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
 use armature::cache::Cache;
@@ -28,12 +30,17 @@ use armature::graph::transform_graph_many;
 use armature::graph::validate_graph;
 use armature::graph::verify_graph;
 use armature::image::Module;
+use armature::inline_small::inline_small;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::jumps::bypass_jumps;
 use armature::loops::reorder;
+use armature::masks::remove_masks;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
+use armature::pipeline::masks_lanes;
 use armature::pipeline::scalar_graphs;
 use armature::global::hoist_loop_values;
 use armature::global::reuse_across_blocks;
@@ -44,12 +51,14 @@ use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::plan_blocks;
 use armature::scalarize::promote_graph_slots;
 use armature::simplify::propagate_branches;
+use armature::reciprocal::multiply_divisions;
 use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
+use armature::strides::simplify_indices;
+use armature::index_offsets::separate_offsets;
 use armature::targets::TargetSpec;
-use armature::vector_loops::vectorize_loops;
+use armature::updates::delay_updates;
 use armature::vector_packed::Packing;
-use armature::vector_reductions::vectorize_reductions;
 use armature::x64::float_target as x86_floats;
 use clock::mono_nanos;
 use collections::map::HashMap;
@@ -63,7 +72,8 @@ use text::{Searchable, Text};
 
 const IMAGE_BASE = 0x40000000;
 
-fn known_passes() -> Vec<(string, Graph -> Graph)> {
+fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
+    let form = address_form(spec);
     return [
         ("fold", fold_graph_constants),
         ("branches", propagate_branches),
@@ -77,19 +87,31 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("slots", promote_graph_slots),
         ("stores", remove_dead_graph_stores),
         ("coalesce", coalesce_params),
-        ("maps", vectorize_loops),
-        ("reductions", vectorize_reductions),
         ("counted", vectorize_counted_loops),
-        ("searches", vectorize_search_loops),
+        // The level leaves it out on the same targets.
+        (
+            "searches",
+            if masks_lanes(Some(spec)) {
+                vectorize_search_loops
+            } else {
+                fn (Graph g) => g
+            },
+        ),
         ("slp", vectorize_graph),
+        ("updates", delay_updates),
+        ("masks", remove_masks),
+        ("separate", fn (Graph g) use (form) => separate_offsets(g, form)),
+        ("indices", fn (Graph g) use (form) => simplify_indices(g, form)),
+        ("reciprocals", multiply_divisions),
+        ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),
         ("across", reuse_across_blocks),
         ("hoist", hoist_loop_values),
     ];
 }
 
-fn find_pass(string wanted) -> Result<Graph -> Graph, string> {
-    for (name, pass) in known_passes() {
+fn find_pass(TargetSpec spec, string wanted) -> Result<Graph -> Graph, string> {
+    for (name, pass) in known_passes(spec) {
         if name == wanted {
             return Ok(pass);
         }
@@ -102,13 +124,21 @@ class Selection {
     pub passes: Vec<Graph -> Graph>,
 }
 
-// The library's own list catches a stale pass order in the Python driver.
-fn select_passes(string names) -> Result<Selection, string> {
+// The library's own lists catch a stale pass order in the Python driver.
+fn select_passes(TargetSpec spec, string names) -> Result<Selection, string> {
     let labels: Vec<string> = Vec::new();
     let passes: Vec<Graph -> Graph> = Vec::new();
-    if names == "library" {
-        passes = scalar_graphs(false);
-        passes.push(reorder);
+    if names.starts_with("library") {
+        passes = if names == "library full" {
+            level_graphs(Level::Full, Some(spec))
+        } else if names == "library fast" {
+            level_graphs(Level::Fast, Some(spec))
+        } else {
+            scalar_graphs(false)
+        };
+        if names == "library" {
+            passes.push(reorder);
+        }
         for i in 0..passes.len() {
             labels.push("library" + i.show());
         }
@@ -116,7 +146,7 @@ fn select_passes(string names) -> Result<Selection, string> {
         for name in names.split(",") {
             labels.push(name);
             // A second run of a pass has a label of its own, like merge:2.
-            passes.push(find_pass(name.split(":")[0])?);
+            passes.push(find_pass(spec, name.split(":")[0])?);
         }
     }
     return Ok(new Selection(labels, passes));
@@ -304,6 +334,23 @@ fn peak_kib() -> Result<int, string> {
     raise "expected VmHWM from Linux /proc/self/status";
 }
 
+// A list can start with inline:SIZE, which works on the whole module.
+fn expanded(
+    Vec<(string, Graph)> functions,
+    string list,
+) -> Result<(Vec<(string, Graph)>, string), string> {
+    if !list.starts_with("inline:") {
+        return Ok((functions, list));
+    }
+    let names = list.split(",");
+    let size = parse_int(names[0].split(":")[1])?;
+    let rest = list.slice(names[0].len() + 1, list.len()).unwrap_or("");
+    return match inline_small(functions, size) {
+        Ok(result) => Ok((result, rest)),
+        Err(_) => Err("cannot inline"),
+    };
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 7 {
@@ -332,7 +379,11 @@ fn main() {
     }
     // Only "builds" accepts several lists, separated by semicolons.
     let lists = argv[3].split(";");
-    let selection = select_passes(lists[0])?;
+    let source = functions;
+    let (chosen, rest) = expanded(functions, lists[0])?;
+    functions = chosen;
+    lists[0] = rest;
+    let selection = select_passes(spec, lists[0])?;
     let labels = selection.labels;
     let passes = selection.passes;
     let bytes: Vec<byte> = Vec::new();
@@ -366,12 +417,14 @@ fn main() {
         lines.push("growth " + (peak - before).show());
     } else if mode == "builds" {
         for i in 0..lists.len() {
-            let choice = select_passes(lists[i])?;
+            let (_, passes_only) = expanded(Vec::new(), lists[i])?;
+            let choice = select_passes(spec, passes_only)?;
             // The first build may fill pools that later builds reuse.
             let start = 0;
             for _ in 0..2 {
                 start = mono_nanos();
-                bytes = match build(spec, functions, choice.passes) {
+                let (ready, _) = expanded(source, lists[i])?;
+                bytes = match build(spec, ready, choice.passes) {
                     Ok(object) => object,
                     Err(_) => {
                         raise "build failed";

@@ -114,7 +114,7 @@ Its support is suspended. It is not built or tested in CI.
   arithmetic, [comparisons](docs/floating.md#comparisons),
   [integer inputs](docs/floating.md#converting-integers-to-floats),
   [saturating casts](docs/floating.md#converting-floats-to-integers), [mixed C calls](docs/calls.md#mixed-scalar-calls) and memory access.
-- [Choose optimization passes](docs/pipeline.md) once for an emitter or per definition.
+- [Choose an optimization level or your own passes](docs/pipeline.md) once for an emitter or per definition.
 - Use [typed blocks](docs/blocks.md) for conditional jumps, loops and explicit
   values passed between blocks. Use [integer switches](docs/switches.md)
   to dispatch on signed or unsigned keys and ranges. Use a [trap exit](docs/blocks.md#runtime-traps)

@@ -2,6 +2,9 @@
 // values and its parameters, so first find where each parameter comes
 // from. Then number all values in an order where a block follows those
 // that dominate it. Memory takes part as one more parameter of each block.
+use armature::addresses::ADDRESS;
+use armature::addresses::Form;
+use armature::addresses::uses_of;
 use armature::cse::commutes;
 use armature::flow::Flow;
 use armature::flow::complete_flow;
@@ -840,7 +843,8 @@ impl Values {
                 let moves = load;
                 if !load && worth_moving(node) && self.home(found) != b {
                     // Equal to a value from outside the loop, or not far away.
-                    moves = (inner > 0 && self.outside(found, inner)) || self.undisturbed(found, b);
+                    moves = (inner > 0 && self.outside(found, inner)) ||
+                            (self.undisturbed(found, b) && !self.addressing(block, b, id));
                     moves = moves && one_register(self.width(id));
                 }
                 if moves {
@@ -898,6 +902,18 @@ impl Values {
             }
         }
         return -1;
+    }
+
+    // Whether the loads and stores of a block can compute this value
+    // themselves, which beats keeping it in a register.
+    pub fn addressing(Block b, int i, int id) -> bool {
+        let at = id - self.base[i];
+        if let Node::Apply(_, _, _) = b.nodes[at - b.params.len()] {
+            if let Some(uses) = uses_of(b, Form::Scaled) {
+                return uses.kind[at] == ADDRESS;
+            }
+        }
+        return false;
     }
 
     // Whether nothing writes, and so nothing calls, between the end of the

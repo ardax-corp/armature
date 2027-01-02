@@ -19,6 +19,7 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::targets::Environment;
+use armature::pipeline::Level;
 use armature::targets::UnwindFormat;
 use armature::targets::Minimum;
 use armature::compiled::ANDROID_MIN;
@@ -29,11 +30,14 @@ use string::to_bytes;
 
 // Bump whenever code generation or the graph encoding changes. The cache
 // record format has its own independent revision.
-const CODEGEN_VERSION = 30;
+const CODEGEN_VERSION = 34;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
-const SCALAR_VERSION = 7;
+const SCALAR_VERSION = 8;
+
+// The same for the passes of an optimization level.
+const LEVEL_VERSION = 1;
 
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.
@@ -575,6 +579,18 @@ fn scalar_key(
         1
     } else {
         0
+    });
+    return finish_key(out, spec, tables, pipeline, g);
+}
+
+/// A third domain for the passes of an optimization level.
+fn level_key(TargetSpec spec, bool tables, string pipeline, Graph g, Level level) -> string {
+    let out = Code::reserve(40 + g.blocks.len() * 16);
+    text(out, "armature.level");
+    number(out, LEVEL_VERSION);
+    out.emit(match level {
+        Level::Fast => 0,
+        Level::Full => 1,
     });
     return finish_key(out, spec, tables, pipeline, g);
 }

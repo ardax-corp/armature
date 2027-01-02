@@ -49,6 +49,7 @@ use armature::immediates::select;
 use armature::flags::tests_wrap;
 use armature::flags::selects_flags;
 use armature::flags::next_limb;
+use armature::extensions::clears_upper;
 use armature::flags::zero_word;
 use armature::flags::internal_step;
 use armature::passes::live_until;
@@ -440,6 +441,26 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
         code.x86_rr(0x8b, 11, count, true);
         count = 11;
     }
+    if immediate && group == 4 && dst != lhs && count >= 1 && count <= 3 {
+        // One address computation replaces a copy and a shift.
+        if count == 1 {
+            scaled_address(code, 0x8d, wide, lhs, dst, lhs, 0, 0);
+            return;
+        }
+        // A SIB byte with base 5 and mode 0 has a displacement but no base.
+        code.emit(
+            0x40 | (if wide {
+                8
+            } else {
+                0
+            }) | ((dst >> 3) << 2) | ((lhs >> 3) << 1),
+        );
+        code.emit(0x8d);
+        code.emit(((dst & 7) << 3) | 4);
+        code.emit((count << 6) | ((lhs & 7) << 3) | 5);
+        code.word(0);
+        return;
+    }
     if dst != lhs {
         code.x86_rr(0x8b, dst, lhs, wide);
     }
@@ -486,9 +507,9 @@ fn product(
 ) {
     let save_a = low != 0 && high != 0 && (used & 1) != 0;
     let save_d = low != 2 && high != 2 && (used & 4) != 0;
-    // Keep the common RAX pair stack-free if R11 is unused in the block.
-    // R11 may hold a transient reload even when it has no assigned value.
-    let scratch = low == 0 && lhs != 11 && rhs != 11 && (used & (1 << 11)) == 0;
+    // Keep the common pair and a lone high half stack-free if R11 is unused
+    // in the block. It may hold a transient reload without an assigned value.
+    let scratch = low <= 0 && lhs != 11 && rhs != 11 && (used & (1 << 11)) == 0;
     let pushed = 0;
     if save_a {
         code.emit(0x50);
@@ -1115,7 +1136,11 @@ fn emit_body(
                             code.x86_rr(0x8b, dst, src, false);
                         }
                     },
-                    Conversion::ZeroExtend => code.x86_rr(0x8b, dst, src, false),
+                    Conversion::ZeroExtend => {
+                        if dst != src || !clears_upper(nodes, params, value) {
+                            code.x86_rr(0x8b, dst, src, false);
+                        }
+                    },
                     Conversion::SignExtend => code.x86_rr(0x63, dst, src, true),
                 }
             },
