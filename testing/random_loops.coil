@@ -37,8 +37,9 @@ shared class Loop {
     pub index: int,
     pub lane: int,
     pub kind: Extension,
-    // Read only element i of the first array, so that the loop is a search.
-    pub single: bool,
+    // Read only element i of this many arrays for a search, or also its
+    // neighbors in all three for zero.
+    pub arrays: int,
 }
 
 fn put(Loop l, Node node) -> int {
@@ -58,13 +59,12 @@ fn place(Loop l, int base) -> int {
 }
 
 fn load(Loop l, int base) -> int {
-    let p = place(l, if l.single {
-        A
-    } else {
-        base
-    });
+    if l.arrays == 1 || (l.arrays == 2 && base == DST) {
+        base = A;
+    }
+    let p = place(l, base);
     let offset = l.r.next(5);
-    if l.single {
+    if l.arrays > 0 {
         offset = 0;
     } else if offset == 1 {
         offset = l.bytes;
@@ -335,9 +335,10 @@ fn stop(Loop l) -> int {
     return result;
 }
 
-/// Search elements 1 to n with one or two stop conditions, each with its
-/// own exit.
-fn random_search(int seed) -> Result<Graph, Error> {
+/// Search elements 1 to n of up to three arrays with one or two stop
+/// conditions, each with its own exit. With more than one array, most
+/// loops also store before, between or after them.
+fn random_search(int seed, int arrays) -> Result<Graph, Error> {
     let r = new Random((seed * 7919 + 17) & 0x7fffffff);
     for _ in 0..3 {
         let _ = r.next(2);
@@ -357,7 +358,15 @@ fn random_search(int seed) -> Result<Graph, Error> {
         Extension::Unsigned
     };
     let index = bounds.index(b, i, i + 1);
-    let l = new Loop(b, r, width, bytes, index, lane, kind, true);
+    let l = new Loop(b, r, width, bytes, index, lane, kind, arrays);
+    let form = if arrays > 1 {
+        l.r.next(5)
+    } else {
+        4
+    };
+    if form == 0 {
+        store(l, DST, expression(l, 1));
+    }
     let first = stop(l);
     let flipped = r.next(2) == 0;
     l
@@ -380,11 +389,17 @@ fn random_search(int seed) -> Result<Graph, Error> {
         l.b.end(Exit::Return(code));
     }
     block(l.b);
+    if form == 1 {
+        store(l, DST, expression(l, 2));
+    }
     let twice = r.next(2) == 0;
     if twice {
         let second = stop(l);
         l.b.end(branch(second, 4, 6));
         block(l.b);
+    }
+    if form == 2 || form == 3 {
+        store(l, DST, expression(l, 2));
     }
     let count = apply(l, Binary::Add, i + 1, number(l, 1));
     l.b.end(jump(1, [bounds.next(l, i), count]));
@@ -424,7 +439,7 @@ fn random_loop(int seed) -> Result<Graph, Error> {
     } else {
         Extension::Unsigned
     };
-    let l = new Loop(b, r, width, bytes, index, lane, kind, false);
+    let l = new Loop(b, r, width, bytes, index, lane, kind, 0);
     let result = i + 1;
     let form = r.next(8);
     let sums = whole && form < 4;
