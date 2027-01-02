@@ -493,6 +493,31 @@ fn twice() -> Result<Graph, Error> {
 }
 
 /// Loops that the pass must convert, with their C reference names.
+fn folded(Width w) -> Result<Graph, Error> {
+    // d[i] = (a[i] >> 9) + ((a[i] << 7) ^ (b[i] >> 3)), the last with sign fill
+
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    let left = op(b, Binary::Shl, x, b.push(Node::Const(w, 7)));
+    let right = op(b, Binary::ShrS, element(b, w, B, i), b.push(Node::Const(w, 3)));
+    let high = op(b, Binary::ShrU, x, b.push(Node::Const(w, 9)));
+    let y = op(b, Binary::Add, high, op(b, Binary::Xor, left, right));
+    let _ = b.push(Node::Store(at(b, DST, i, width_bytes(w)), y));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = a[i] >> b[i], with the count modulo the element's bits
+fn varied(Width w) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let y = op(b, Binary::ShrU, element(b, w, A, i), element(b, w, B, i));
+    let _ = b.push(Node::Store(at(b, DST, i, width_bytes(w)), y));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
 fn shapes() -> Result<Vec<(string, Graph)>, Error> {
     let list: Vec<(string, Graph)> = [
         ("scale32", scale(Width::I32)?),
@@ -523,6 +548,10 @@ fn shapes() -> Result<Vec<(string, Graph)>, Error> {
         ("split", split()?),
         ("wrapping", wrapping()?),
         ("twice", twice()?),
+        ("folded32", folded(Width::I32)?),
+        ("folded64", folded(Width::I64)?),
+        ("varied32", varied(Width::I32)?),
+        ("varied64", varied(Width::I64)?),
     ];
     return Ok(list);
 }

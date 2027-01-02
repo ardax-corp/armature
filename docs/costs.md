@@ -328,11 +328,15 @@ of the run time.
 | `relu_f32` | 13.8 | 14.8 | 13.7 | As `clip_f32` |
 | `fir_f32` | 11.2 | 14.0 | 15.3 | Inner loops of a fixed short length are neither unrolled nor packed |
 | `blur_u8` | 9.1 | 8.4 | 17.5 | Bytes widened, added and narrowed in a packed loop |
-| `rotate_shifts` | 7.8 | 7.9 | 3.6 | Packed shifts by a constant on x86-64. See below |
 | `blend_u8` | 7.8 | 8.8 | 14.3 | As `blur_u8`, with products |
 | `power_f32` | 6.6 | 5.7 | 9.6 | Loads of interleaved pairs |
-| `absolute_shifts` | 6.5 | 7.1 | 4.2 | As `rotate_shifts` |
-| `parity_folds` | 5.2 | 3.4 | 3.0 | As `rotate_shifts` |
+
+The times and the table of families are from before kernels could
+[shift all lanes by one count](vectors.md#shift-all-lanes-by-one-count).
+Since then `full` executes 15% to 60% of the earlier instructions on seven of
+the bit kernels on x86-64. `rotate_shifts`, `absolute_shifts` and
+`parity_folds` left the table: they went from 7.9, 7.1 and 3.4 times the
+better compiler to 1.7, 1.7 and 1.3.
 
 Some gaps show on one target or under one rule only:
 
@@ -344,15 +348,8 @@ Some gaps show on one target or under one rule only:
   `matmul_f32` 3.5, against 1.0, 1.6 and 1.7 with strict ones. A float total needs the
   client's permission to change the order of additions.
 
-Two causes cost many kernels a little or a few a lot:
-
-- **Packed shifts on x86-64 fall back to one lane at a time,** even by a
-  constant, for which SSE2 has an instruction. `full` is therefore slower
-  than `standard` on `popcount_masks`, `byte_swap_shifts`, `parity_folds`
-  and `bit_reverse_masks`, up to 2.4 times. See
-  [issue #80](https://github.com/ardax-corp/armature/issues/80).
-- **Scalar code is 1.6 times behind GCC's.** Addresses are multiplied out
-  at each access and loops test at the top.
+Scalar code is 1.6 times behind GCC's on average. Addresses are
+multiplied out at each access and loops test at the top.
 
 ### Recorded kernels
 

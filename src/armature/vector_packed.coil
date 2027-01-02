@@ -65,6 +65,12 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
                 continue;
             }
         }
+        if let Step::Shift(op, _, count) = k.steps[i] {
+            if x86 && shift_scratch(k.shape, op, count) {
+                free &= ~(1 << scratch);
+            }
+            continue;
+        }
         if let Step::Apply(op, _, _) = k.steps[i] {
             if x86 && is_comparison(op) {
                 let count = compare_scratch(k.shape, op);
@@ -276,6 +282,13 @@ fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
                     sse(code, k.shape, op, dst, regs[a], regs[b], scratch);
                 } else {
                     neon(code, k.shape, op, dst, regs[a], regs[b]);
+                }
+            },
+            Step::Shift(op, _, count) => {
+                if x86 {
+                    sse_shift(code, k.shape, op, dst, regs[a], count, scratch);
+                } else {
+                    neon_shift(code, k.shape, op, dst, regs[a], count);
                 }
             },
             Step::Mask(_) => emit_mask(code, x86, k.shape, dst, regs[a], scratch),
@@ -590,6 +603,94 @@ fn sse_narrow_shift(Code code, Shape shape, Binary op, int dst, int b, int scrat
             rr(code, add, counts, counts);
         }
     }
+}
+
+// Whether one shift of all lanes needs a register besides its result.
+fn shift_scratch(Shape shape, Binary op, int count) -> bool {
+    return match shape {
+        Shape::I8x16 => count > 0 && !(op == Binary::Shl && count == 1),
+        Shape::I64x2 => count > 0 && op == Binary::ShrS,
+        default => false,
+    };
+}
+
+// SSE2 shifts words, dwords and qwords by an immediate, except for a right
+// shift of a qword with sign fill. Bytes shift inside their words.
+fn sse_shift(Code code, Shape shape, Binary op, int dst, int a, int count, int scratch) {
+    if dst != a {
+        rr(code, 0x6f, dst, a);
+    }
+    if count == 0 {
+        return;
+    }
+    let direction = match op {
+        Binary::Shl => 6,
+        Binary::ShrU => 2,
+        default => 4,
+    };
+    if shape == Shape::I8x16 {
+        if op == Binary::Shl && count == 1 {
+            rr(code, 0xfc, dst, dst); // PADDB
+            return;
+        }
+        if op == Binary::ShrS {
+            rr(code, 0x6f, scratch, dst);
+            rr(code, 0x60, dst, dst); // PUNPCKLBW
+            rr(code, 0x68, scratch, scratch); // PUNPCKHBW
+            for reg in [dst, scratch] {
+                rr(code, 0x71, 4, reg); // PSRAW
+                code.emit(8 + count);
+            }
+            rr(code, 0x63, dst, scratch); // PACKSSWB
+            return;
+        }
+        // Clear the bits that would cross into the other byte. Every byte
+        // of the mask is 255 >> count.
+        rr(code, 0x76, scratch, scratch); // PCMPEQD
+        rr(code, 0x71, 2, scratch); // PSRLW
+        code.emit(8 + count);
+        rr(code, 0x67, scratch, scratch); // PACKUSWB
+        if op == Binary::Shl {
+            rr(code, 0xdb, dst, scratch);
+        }
+        rr(code, 0x71, direction, dst);
+        code.emit(count);
+        if op == Binary::ShrU {
+            rr(code, 0xdb, dst, scratch);
+        }
+        return;
+    }
+    let signed = shape == Shape::I64x2 && op == Binary::ShrS;
+    if signed {
+        // Complement negative lanes before and after the logical shift.
+        rr(code, 0x70, scratch, dst); // PSHUFD [1,1,3,3]
+        code.emit(0xf5);
+        rr(code, 0x72, 4, scratch); // PSRAD
+        code.emit(31);
+        rr(code, 0xef, dst, scratch);
+        direction = 2;
+    }
+    rr(code, 0x70 + size(shape), direction, dst);
+    code.emit(count);
+    if signed {
+        rr(code, 0xef, dst, scratch);
+    }
+}
+
+fn neon_shift(Code code, Shape shape, Binary op, int dst, int a, int count) {
+    if count == 0 {
+        if dst != a {
+            code.word(0x4ea01c00 | (a << 16) | (a << 5) | dst); // MOV
+        }
+        return;
+    }
+    let bits = 8 << size(shape);
+    let word = match op {
+        Binary::Shl => 0x4f005400 | ((bits + count) << 16), // SHL
+        Binary::ShrU => 0x6f000400 | ((2 * bits - count) << 16), // USHR
+        default => 0x4f000400 | ((2 * bits - count) << 16), // SSHR
+    };
+    code.word(word | (a << 5) | dst);
 }
 
 // SSE2 compares overwrite their first source. Reverse the operands

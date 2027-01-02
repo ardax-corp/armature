@@ -297,6 +297,7 @@ impl Lanes {
                 Step::Apply(op, a, b) => Step::Apply(op, place(a, n), place(b, n)),
                 Step::Float(op, a, b) => Step::Float(op, place(a, n), place(b, n)),
                 Step::CompareFloat(op, a, b) => Step::CompareFloat(op, place(a, n), place(b, n)),
+                Step::Shift(op, a, count) => Step::Shift(op, place(a, n), count),
                 Step::Mask(a) => Step::Mask(place(a, n)),
                 default => s,
             };
@@ -397,8 +398,13 @@ impl Lanes {
         return self.apply(Binary::And, self.flag(id), self.literal(1));
     }
 
-    // Multiplication by a power of two needs fewer SSE2 instructions than
-    // a shift with separate counts, and the same number elsewhere.
+    fn shift(Binary op, int x, int count) -> int {
+        if x == NONE || self.steps.len() >= MAX_STEPS {
+            return NONE;
+        }
+        return self.step(Step::Shift(op, x, count));
+    }
+
     fn shift_left(int id, int a, int b) -> int {
         let x = self.value(a);
         if let Some(n) = self.trace.literal(b) {
@@ -411,16 +417,10 @@ impl Lanes {
             if count == 0 {
                 return x;
             }
-            if count == 1 {
-                return self.apply(Binary::Add, x, x);
-            }
             if count >= 8 * self.bytes {
                 return self.literal(0);
             }
-            if self.bytes == 2 || self.bytes == 4 {
-                return self.apply(Binary::Mul, x, self.literal(1 << count));
-            }
-            return self.apply(Binary::Shl, x, self.literal(count));
+            return self.shift(Binary::Shl, x, count);
         }
         if self.narrow() {
             return NONE;
@@ -441,9 +441,14 @@ impl Lanes {
             } else if op != Binary::ShrS || !self.extends(a, true) {
                 return NONE;
             }
-            if count == 0 {
-                return self.value(a);
-            }
+            return if count == 0 {
+                self.value(a)
+            } else {
+                self.shift(op, self.value(a), count)
+            };
+        }
+        if let Some(n) = self.trace.literal(b) {
+            return self.shift(op, self.value(a), n & (8 * self.bytes - 1));
         }
         return self.apply(op, self.value(a), self.value(b));
     }

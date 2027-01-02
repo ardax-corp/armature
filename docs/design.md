@@ -2329,7 +2329,33 @@ do not establish execution speed for longer kernels.
 
 ## Packed integer shifts
 
-SSE2 immediate shifts use one amount across the register. For
+SSE2 immediate shifts use one amount across the register, which is what
+[`Step::Shift`](vectors.md#shift-all-lanes-by-one-count) asks for. Bytes
+have no shift of their own. For a logical shift, move the words and clear
+the bits that come from the other byte, with a mask built from ones by
+`PCMPEQD`, `PSRLW` and `PACKUSWB`. For an arithmetic right shift, duplicate
+each byte into a word, shift the words by eight more and pack them again.
+A left shift of bytes by one is `PADDB`. SSE2 has no arithmetic right shift
+of 64-bit lanes, so complement negative lanes before and after the logical
+one. NEON and RISC-V V have every shift. RISC-V V takes five bits of count,
+so 64-bit lanes need up to three.
+
+[Counted loops](counted-loops.md) use this form for literal counts. Before
+it, each count was a vector, and on x86-64 a packed loop ran more
+instructions than the scalar one. Executed instructions for 1,024 elements:
+
+| Loop on x86-64 | Scalar | Packed before | Packed now |
+| --- | ---: | ---: | ---: |
+| Bit counts with masks | 26,636 | 37,454 | 18,489 |
+| Byte order reversal | 19,477 | 30,790 | 5,681 |
+| Parity by folding | 26,636 | 39,493 | 15,399 |
+
+Shifts by a different count in each lane stay packed as well. They execute
+more instructions than the scalar loop, but each scalar shift by a register
+takes several cycles. On a shared Xeon at 2.1 GHz, `d[i] = a[i] >> b[i]`
+over 1,024 I32 elements took 1.2 µs instead of 1.9 µs.
+
+For
 [`I16x8` per-lane shifts](vectors.md#per-lane-integer-shifts), first
 copy the count lanes and shift them left by 12. This discards the high
 bits and preserves the original counts when data and counts share a
