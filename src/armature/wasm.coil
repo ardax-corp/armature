@@ -558,6 +558,15 @@ impl Module {
             if self.trace.is_some() {
                 raise Error::Unsupported("source maps require a linked Wasm module");
             }
+            // What a linker, and a tool behind it, lets a module have only if an object says so.
+            let features: Vec<string> = [];
+            if self.choices.tails {
+                features.push("tail-call");
+            }
+            if self.gives_stacks {
+                features.push("atomics");
+                features.push("bulk-memory");
+            }
             return relocatable(
                 imports,
                 bindings,
@@ -572,6 +581,7 @@ impl Module {
                 table,
                 stack,
                 self.gives_stacks,
+                features,
             );
         }
         // Zeroed storage consumes address space but no bytes in the file.

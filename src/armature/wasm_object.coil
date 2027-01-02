@@ -105,6 +105,7 @@ fn relocatable(
     bool table,
     bool stack,
     bool floor,
+    Vec<string> features,
 ) -> Result<Vec<byte>, Error> {
     let out = Code::reserve(128);
     out.word(0x6d736100);
@@ -392,16 +393,15 @@ fn relocatable(
     section(out, 0, linking);
     relocations(out, "reloc.CODE", code_id, patches);
     relocations(out, "reloc.DATA", code_id + 1, pointers);
-    if floor {
-        // A linker shares the memory only if an object says that it uses these.
-        let features = Code::reserve(48);
-        name(features, "target_features");
-        features.emit(2);
-        for feature in ["atomics", "bulk-memory"] {
-            features.emit(0x2b);
-            name(features, feature);
+    if features.len() > 0 {
+        let told = Code::reserve(48);
+        name(told, "target_features");
+        uleb(told, features.len());
+        for feature in features {
+            told.emit(0x2b);
+            name(told, feature);
         }
-        section(out, 0, features);
+        section(out, 0, told);
     }
     return Ok(out.finish());
 }
