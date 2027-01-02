@@ -136,6 +136,13 @@ fn write_sites(Code out, Vec<(int, int)> sites) {
 
 fn write_target(Code out, Platform platform) {
     match platform {
+        Platform::Android(cpu) => out.emit(
+            match cpu {
+                Native::SystemV64 => 11,
+                Native::Aapcs64 => 12,
+                Native::Lp64d => 255,
+            },
+        ),
         Platform::Linux(cpu, v) => {
             let tag = match cpu {
                 Native::SystemV64 => 0,
@@ -425,6 +432,8 @@ fn read_target(Reader r) -> Option<Platform> {
         8 => read_tuned(r),
         9 => read_ios(r, false),
         10 => read_ios(r, true),
+        11 => Some(Platform::Android(Native::SystemV64)),
+        12 => Some(Platform::Android(Native::Aapcs64)),
         default => None,
     };
 }
@@ -457,6 +466,7 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
         let number = r.number(4)?;
         let expected = match target {
             Platform::Linux(cpu, _) => unwind_relocation(cpu),
+            Platform::Android(cpu) => unwind_relocation(cpu),
             Platform::Tuned(cpu, _, _) => unwind_relocation(cpu),
             Platform::Custom(_) => number,
             default => 0,
@@ -520,6 +530,7 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     let code = r.blob()?;
     let machine = match target {
         Platform::Linux(cpu, _) => linux_machine(cpu),
+        Platform::Android(cpu) => linux_machine(cpu),
         Platform::Tuned(cpu, _, _) => linux_machine(cpu),
         Platform::AppleArm64 => 183,
         Platform::IosArm64(_, _) => 183,

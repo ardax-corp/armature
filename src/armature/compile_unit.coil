@@ -33,7 +33,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         raise Error::Unsupported(reason);
     }
     let platform = spec.platform();
-    if let Some(cpu) = spec.linux_abi() {
+    if let Some(cpu) = spec.elf_abi() {
         if tables {
             let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
             return emit(platform, format.graph, Unwind::Plain, Some(frames), input);

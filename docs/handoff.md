@@ -40,6 +40,12 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## Android object output
+
+Pass `"aarch64-linux-android"` or `"x86_64-linux-android"` to the ordinary,
+cached or debug typed entry points. Link the resulting [ELF64 objects](modules.md#android)
+with the NDK for your minimum API level.
+
 ## iOS object output
 
 Pass `"aarch64-apple-ios"` or `"aarch64-apple-ios-sim"` to the ordinary,
