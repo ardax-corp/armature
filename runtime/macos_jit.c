@@ -5,6 +5,11 @@
 #include <mach/machine.h>
 #include <string.h>
 #include <sys/mman.h>
+#if defined(__x86_64__)
+#include <cpuid.h>
+#else
+#include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 int64_t armature_jit_machine(void) {
@@ -22,7 +27,30 @@ int64_t armature_jit_has_rvv(void) {
 }
 
 int64_t armature_jit_features(void) {
-    return 0;
+    int64_t found = 0;
+    if (!armature_jit_machine()) return 0;
+#if defined(__x86_64__)
+    enum { POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32 };
+    /* These only use general registers, so no XSAVE state is involved. */
+    unsigned a, b, c, d;
+    if (__get_cpuid(1, &a, &b, &c, &d) && (c >> 23 & 1)) found |= POPCNT;
+    if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+        if (b >> 3 & 1) found |= BMI1;
+        if (b >> 8 & 1) found |= BMI2;
+    }
+    /* Without this bit the LZCNT encoding silently executes as BSR. */
+    if (__get_cpuid(0x80000001, &a, &b, &c, &d) && (c >> 5 & 1)) found |= LZCNT;
+#elif defined(__aarch64__)
+    enum { LSE = 64 };
+    int value = 0;
+    size_t size = sizeof value;
+    /* The first name appeared in macOS 12. */
+    if ((!sysctlbyname("hw.optional.arm.FEAT_LSE", &value, &size, NULL, 0) ||
+         !sysctlbyname("hw.optional.armv8_1_atomics", &value, &size, NULL, 0)) && value) {
+        found |= LSE;
+    }
+#endif
+    return found;
 }
 
 int64_t armature_jit_page(void) {

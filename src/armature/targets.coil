@@ -5,7 +5,9 @@ use armature::wasm_target::is_wasm;
 use armature::Artifact;
 use armature::wasm::Module as Wasm;
 use armature::compiled::Body;
+use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::desktop_platform;
 use armature::compiled::linux_platform;
 use armature::cfi::Trace;
 use armature::data::Pointer;
@@ -313,8 +315,8 @@ impl TargetSpec {
         return Environment::Native;
     }
 
-    /// A target name, or a Linux name followed by CPU features in any
-    /// order, such as "riscv64+v+zba+zbb" or "x86_64+popcnt+bmi1".
+    /// A target name, optionally followed by CPU features in any order,
+    /// such as "riscv64+v+zba+zbb" or "x86_64-windows+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
         if name == "aarch64-apple-ios" {
             return TargetSpec::ios_arm64(Environment::Native, 0x000e0000);
@@ -348,6 +350,9 @@ impl TargetSpec {
     /// writer, image, worker and inspection entry point applies this rule.
     pub fn check() -> Result<unit, string> {
         if let Some(deployment) = self.ios {
+            if !self.features.is_empty() {
+                raise "iOS requires baseline ARMv8.0";
+            }
             if self.abi != PlatformAbi::AppleArm64 ||
                deployment.minimum < 0x000e0000 ||
                deployment.minimum > 0xffffffff {
@@ -360,11 +365,10 @@ impl TargetSpec {
         if self.features.is_empty() {
             return Ok(());
         }
-        let cpu = match self.linux_abi() {
-            Some(native) => native,
-            None => {
-                raise "optional CPU features require a Linux target";
-            },
+        let cpu = match self.isa() {
+            Isa::X86_64 => Native::SystemV64,
+            Isa::Aarch64 => Native::Aapcs64,
+            Isa::Riscv64 => Native::Lp64d,
         };
         if !available(cpu).covers(self.features) {
             raise "CPU feature belongs to another architecture";
@@ -408,11 +412,12 @@ impl TargetSpec {
         if let Some(cpu) = self.linux_abi() {
             return linux_platform(cpu, self.riscv_v, self.features);
         }
-        return match self.abi {
-            PlatformAbi::MacX86_64 => Platform::MacX86_64,
-            PlatformAbi::AppleArm64 => Platform::AppleArm64,
-            default => Platform::WindowsX64,
+        let system = match self.abi {
+            PlatformAbi::MacX86_64 => Desktop::MacX86_64,
+            PlatformAbi::AppleArm64 => Desktop::AppleArm64,
+            default => Desktop::WindowsX64,
         };
+        return desktop_platform(system, self.features);
     }
 
     pub fn isa() -> Isa {
@@ -600,27 +605,15 @@ impl TargetSpec {
     fn destination(bool tables) -> Result<Destination, string> {
         self.check()?;
         if self.abi == PlatformAbi::WindowsX64 {
-            return Ok(Destination::Windows(Coff::x86_64()));
+            return Ok(Destination::Windows(Coff::tuned(self.features)));
         }
-        if self.abi == PlatformAbi::MacX86_64 {
-            let writer = if tables {
-                Mach::unwind_x86_64()
-            } else {
-                Mach::x86_64()
-            };
-            return Ok(Destination::Apple(writer));
+        if let Some(deployment) = self.ios {
+            let simulator = deployment.environment == Environment::Simulator;
+            return Ok(Destination::Apple(Mach::ios(simulator, deployment.minimum, tables)?));
         }
-        if self.abi == PlatformAbi::AppleArm64 {
-            if let Some(deployment) = self.ios {
-                let simulator = deployment.environment == Environment::Simulator;
-                return Ok(Destination::Apple(Mach::ios(simulator, deployment.minimum, tables)?));
-            }
-            let writer = if tables {
-                Mach::unwind_arm64()
-            } else {
-                Mach::arm64()
-            };
-            return Ok(Destination::Apple(writer));
+        if self.abi == PlatformAbi::MacX86_64 || self.abi == PlatformAbi::AppleArm64 {
+            let arm = self.abi == PlatformAbi::AppleArm64;
+            return Ok(Destination::Apple(Mach::tuned(arm, tables, self.features)));
         }
         let native = match self.linux_abi() {
             Some(cpu) => cpu,

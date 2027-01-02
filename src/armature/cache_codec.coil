@@ -9,7 +9,7 @@ use armature::Relocation;
 use armature::instruction_prefix;
 use armature::builtins::Native;
 use armature::compiled::Body;
-use armature::compiled::darwin_platform;
+use armature::compiled::Desktop;
 use armature::compiled::Platform;
 use armature::builtins::linux_machine;
 use armature::features::Features;
@@ -179,6 +179,17 @@ fn write_target(Code out, Platform platform) {
             out.word(minimum);
         },
         Platform::WindowsX64 => out.emit(6),
+        Platform::TunedDesktop(system, features) => {
+            out.emit(8);
+            out.emit(
+                match system {
+                    Desktop::MacX86_64 => 4,
+                    Desktop::AppleArm64 => 5,
+                    Desktop::WindowsX64 => 6,
+                },
+            );
+            out.word(features.mask());
+        },
         Platform::Custom(key) => {
             out.emit(7);
             write_name(out, key);
@@ -350,7 +361,22 @@ impl Reader {
 
 // Accept only features that the writer could have selected for this machine.
 fn read_tuned(Reader r) -> Option<Platform> {
-    let (cpu, vector) = match r.number(1)? {
+    let tag = r.number(1)?;
+    let desktop = match tag {
+        4 => Some((Desktop::MacX86_64, Native::SystemV64)),
+        5 => Some((Desktop::AppleArm64, Native::Aapcs64)),
+        6 => Some((Desktop::WindowsX64, Native::SystemV64)),
+        default => None,
+    };
+    if let Some(pair) = desktop {
+        let (system, cpu) = pair;
+        let features = Features::from_mask(r.number(4)?)?;
+        if features.is_empty() || !available(cpu).covers(features) {
+            return None;
+        }
+        return Some(Platform::TunedDesktop(system, features));
+    }
+    let (cpu, vector) = match tag {
         0 => (Native::SystemV64, false),
         1 => (Native::Aapcs64, false),
         2 => (Native::Lp64d, false),
@@ -403,16 +429,16 @@ fn unwind_relocation(Native cpu) -> int {
 
 fn read_frame(Reader r, Platform target) -> Option<Unwind> {
     let tag = r.number(1)?;
-    if tag == 0 && target != Platform::WindowsX64 {
+    if tag == 0 && !target.is_windows() {
         return Some(Unwind::Plain);
     }
-    if tag == 1 && darwin_platform(target) {
+    if tag == 1 && target.is_darwin() {
         return Some(Unwind::Compact);
     }
-    if tag == 4 && darwin_platform(target) {
+    if tag == 4 && target.is_darwin() {
         return Some(Unwind::CompactCfi(r.blob()?));
     }
-    if tag == 2 && target == Platform::WindowsX64 {
+    if tag == 2 && target.is_windows() {
         return Some(Unwind::Win64);
     }
     if tag == 3 {
@@ -485,6 +511,7 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
         Platform::Tuned(cpu, _, _) => linux_machine(cpu),
         Platform::AppleArm64 => 183,
         Platform::IosArm64(_, _) => 183,
+        Platform::TunedDesktop(Desktop::AppleArm64, _) => 183,
         Platform::Custom(_) => 0,
         default => 62,
     };
@@ -509,8 +536,8 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
             return None;
         }
         if machine == 62 &&
-           ((kind == RelocKind::X86Address32 && target != Platform::WindowsX64) ||
-            (kind == RelocKind::X86Got32 && target == Platform::WindowsX64)) {
+           ((kind == RelocKind::X86Address32 && !target.is_windows()) ||
+            (kind == RelocKind::X86Got32 && target.is_windows())) {
             return None;
         }
         relocations.push(new Relocation(offset, kind, r.name(true)?, addend));

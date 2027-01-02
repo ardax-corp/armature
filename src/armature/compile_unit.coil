@@ -2,7 +2,7 @@
 // position only when the destination module accepts the complete body.
 use armature::Artifact;
 use armature::builtins::tuned_elf;
-use armature::builtins::x86_graph;
+use armature::builtins::Native;
 use armature::cfi::Frames;
 use armature::compiled::Body;
 use armature::compiled::Platform;
@@ -19,7 +19,7 @@ use armature::ir::Error;
 use armature::signatures::Signatures;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
-use armature::win64::graph_body;
+use armature::win64::tuned_graph;
 
 /// Compile one independent graph. The Windows ABI always records unwind
 /// data. Other targets require the same tables flag at module creation.
@@ -49,22 +49,30 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
     }
     if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
         let arm = spec.abi == PlatformAbi::AppleArm64;
+        let features = spec.features;
         if tables {
             // Workers need only the per-function rule stream. The final
             // destination owns the CIE and all record placement.
             let trace = new Trace(Code::reserve(0), 0);
-            let lower = fn (Graph g) use (trace, arm) => darwin_graph(trace, arm, g);
+            let lower = fn (Graph g) use (trace, arm, features) => darwin_graph(
+                trace,
+                arm,
+                features,
+                g,
+            );
             return emit(platform, lower, Unwind::Compact, Some((0, trace)), input);
         }
         let lower = if arm {
             arm_graph
         } else {
-            x86_graph
+            tuned_elf(Native::SystemV64, false, features).graph
         };
         return emit(platform, lower, Unwind::Plain, None, input);
     }
     if spec.abi == PlatformAbi::WindowsX64 {
-        return emit(platform, graph_body, Unwind::Win64, None, input);
+        let features = spec.features;
+        let lower = fn (Graph g) use (features) => tuned_graph(features, g);
+        return emit(platform, lower, Unwind::Win64, None, input);
     }
     raise Error::Unsupported("unknown compilation target");
 }

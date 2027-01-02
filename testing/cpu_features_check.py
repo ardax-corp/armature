@@ -116,7 +116,7 @@ def check_encodings():
 
 def mnemonics(target, modes):
     """Every mnemonic in the objects for this target, and their code sizes."""
-    arch = target.split("+")[0]
+    arch, _, system = target.split("+")[0].partition("-")
     found, sizes = set(), defaultdict(int)
     options = ["-M", "no-aliases"] if arch == "riscv64" else []
     for mode in modes:
@@ -134,8 +134,9 @@ def mnemonics(target, modes):
         # Zero bytes pad the gaps between functions.
         assert all(name != "<unknown>" or not int(raw.replace(" ", ""), 16) for raw, name in rows), target
         found |= {name for _, name in rows}
-        for name, code in functions(path, MACHINES[arch]).items():
-            sizes[name] += len(code)
+        if not system:
+            for name, code in functions(path, MACHINES[arch]).items():
+                sizes[name] += len(code)
     return found, sizes
 
 
@@ -156,6 +157,22 @@ def check_sets():
         print(f"{arch}: baseline has no optional instruction, {', '.join(features)} add only their own")
 
 
+def check_desktop():
+    for target, features in (("x86_64-windows", ["popcnt", "lzcnt", "bmi1", "bmi2"]),
+                             ("x86_64-macos", ["popcnt", "lzcnt", "bmi1", "bmi2"]),
+                             ("aarch64-macos", ["lse"])):
+        arch = target.split("-")[0]
+        modes = ["functions", "loops"] + ["atomics"] * (arch == "aarch64")
+        optional = set.union(*(OWN[f] for f in features))
+        everything = optional | set(OTHER[arch].split())
+        plain, _ = mnemonics(target, modes)
+        assert not plain & everything, (target, plain & everything)
+        for feature in features:
+            found, _ = mnemonics(f"{target}+{feature}", modes)
+            assert found & everything == OWN[feature], (target, feature, found & everything ^ OWN[feature])
+        print(f"{target}: baseline has no optional instruction, {', '.join(features)} add only their own")
+
+
 def check_attributes():
     for target, names in (("riscv64", ()), ("riscv64+zba", ("zba1p0",)), ("riscv64+zbb", ("zbb1p0",)),
                           ("riscv64+v+zba+zbb", ("v1p0", "zba1p0", "zbb1p0"))):
@@ -170,4 +187,5 @@ def check_attributes():
 if __name__ == "__main__":
     check_encodings()
     check_sets()
+    check_desktop()
     check_attributes()

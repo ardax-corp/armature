@@ -2,6 +2,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #include <string.h>
 
 #if !defined(_WIN64) || (!defined(_M_X64) && !defined(__x86_64__))
@@ -17,7 +18,28 @@ int64_t armature_jit_has_rvv(void) {
 }
 
 int64_t armature_jit_features(void) {
-    return 0;
+    enum { POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32 };
+    int64_t found = 0;
+    /* EAX, EBX, ECX, EDX. Leaf zero and 0x80000000 hold the last leaf.
+     * These instructions only use general registers, so the operating
+     * system has no additional state to enable. */
+    int word[4];
+    __cpuid(word, 0);
+    int last = word[0];
+    __cpuid(word, 1);
+    if (word[2] >> 23 & 1) found |= POPCNT;
+    if (last >= 7) {
+        __cpuidex(word, 7, 0);
+        if (word[1] >> 3 & 1) found |= BMI1;
+        if (word[1] >> 8 & 1) found |= BMI2;
+    }
+    __cpuid(word, (int)0x80000000);
+    if ((unsigned)word[0] > 0x80000000) {
+        __cpuid(word, (int)0x80000001);
+        /* Without this bit the LZCNT encoding silently executes as BSR. */
+        if (word[2] >> 5 & 1) found |= LZCNT;
+    }
+    return found;
 }
 
 int64_t armature_jit_page(void) {

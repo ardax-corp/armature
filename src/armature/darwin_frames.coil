@@ -14,12 +14,14 @@ use armature::x64::return_frame;
 use armature::elf_unwind::arm_setup;
 use armature::elf_unwind::arm_leave;
 use armature::elf_unwind::arm_table;
+use armature::features::Features;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::verify;
+use armature::native_forms::native_graph;
 use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
@@ -63,14 +65,17 @@ fn leave(Trace trace, bool arm, Code code, Code -> unit ret) {
 fn lower(
     Option<Trace> capture,
     bool arm,
+    Features features,
     Graph g,
     Vec<Vec<Width>> types,
 ) -> Result<Artifact, Error> {
+    g = native_graph(g, types, features);
     let m = if arm {
         arm_machine()
     } else {
         machine()
     };
+    m.features = features;
     m.abi.entry_bytes = 16;
     m.abi.link = -1;
     // As with compact unwind, traps retain the caller's frame record.
@@ -112,10 +117,10 @@ fn lower(
     );
 }
 
-fn function_body(Trace trace, bool arm, Function f) -> Result<Artifact, Error> {
-    return lower(Some(trace), arm, as_graph(f), [verify(f)?]);
+fn function_body(Trace trace, bool arm, Features features, Function f) -> Result<Artifact, Error> {
+    return lower(Some(trace), arm, features, as_graph(f), [verify(f)?]);
 }
 
-fn graph_body(Trace trace, bool arm, Graph g) -> Result<Artifact, Error> {
-    return lower(Some(trace), arm, g, verify_graph(g)?);
+fn graph_body(Trace trace, bool arm, Features features, Graph g) -> Result<Artifact, Error> {
+    return lower(Some(trace), arm, features, g, verify_graph(g)?);
 }

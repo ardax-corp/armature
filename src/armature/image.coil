@@ -15,7 +15,9 @@ use armature::macho::CPU_X86_64;
 use armature::macho::CPU_ARM64;
 use armature::macho::plain_unit;
 use armature::macho::patch_size as mac_patch_size;
+use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::desktop_platform;
 use armature::coff::windows_unit;
 use armature::coff::check_frame;
 use armature::coff::unwind_info;
@@ -376,17 +378,23 @@ impl Module {
     /// Typed definitions always use the Win64 RBP prologue. Unframed
     /// leaf artifacts and import tail jumps use Windows leaf unwinding.
     pub static fn windows_x64() -> Module {
-        return new Module(Platform::WindowsX64, windows_unit(), [], None, None);
+        return Module::windows(Features::none());
     }
 
-    static fn macos(bool arm, bool unwind) -> Module {
-        let platform = if arm {
-            Platform::AppleArm64
+    static fn windows(Features features) -> Module {
+        let platform = desktop_platform(Desktop::WindowsX64, features);
+        return new Module(platform, windows_unit(features), [], None, None);
+    }
+
+    static fn macos(bool arm, bool unwind, Features features) -> Module {
+        let system = if arm {
+            Desktop::AppleArm64
         } else {
-            Platform::MacX86_64
+            Desktop::MacX86_64
         };
+        let platform = desktop_platform(system, features);
         if !unwind {
-            return new Module(platform, plain_unit(arm), [], None, None);
+            return new Module(platform, plain_unit(arm, features), [], None, None);
         }
         let frames = new_frames(arm);
         let trace = frames.trace;
@@ -401,8 +409,8 @@ impl Module {
             } else {
                 CPU_X86_64
             },
-            fn (Function f) use (trace, arm) => function_body(trace, arm, f),
-            fn (Graph g) use (trace, arm) => graph_body(trace, arm, g),
+            fn (Function f) use (trace, arm, features) => function_body(trace, arm, features, f),
+            fn (Graph g) use (trace, arm, features) => graph_body(trace, arm, features, g),
             mac_patch_size,
         );
         return new Module(platform, unit, [], Some(frames), None);
@@ -415,10 +423,11 @@ impl Module {
             raise "iOS supports ahead-of-time objects only";
         }
         if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
-            return Ok(Module::macos(spec.abi == PlatformAbi::AppleArm64, unwind));
+            let arm = spec.abi == PlatformAbi::AppleArm64;
+            return Ok(Module::macos(arm, unwind, spec.features));
         }
         if spec.abi == PlatformAbi::WindowsX64 {
-            return Ok(Module::windows_x64());
+            return Ok(Module::windows(spec.features));
         }
         if let Some(cpu) = spec.linux_abi() {
             if unwind {
@@ -471,7 +480,7 @@ impl Module {
     }
 
     fn record(int id) -> int {
-        if self.platform == Platform::WindowsX64 {
+        if self.platform.is_windows() {
             self.win_frames.push(id);
         }
         if let Some(frames) = self.frames {
@@ -550,7 +559,7 @@ impl Module {
     /// Compiled bodies must match the selected ISA, including RVV.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
         let platform = self.platform;
-        if platform == Platform::WindowsX64 {
+        if platform.is_windows() {
             let id = body.install(self.unit, name, platform, true)?;
             return Ok(self.record(id));
         }
@@ -594,7 +603,7 @@ impl Module {
 
     /// The caller guarantees the Win64 frame contract for the entire body.
     pub fn define_frame_artifact(string name, Artifact artifact) -> Result<int, Error> {
-        if self.platform != Platform::WindowsX64 {
+        if !self.platform.is_windows() {
             raise Error::Unsupported("expected a Windows x64 image");
         }
         check_frame(artifact)?;
@@ -681,13 +690,12 @@ impl Module {
         }
         // Fixups and tail stubs depend only on instruction encoding. Keep
         // their shared x86 selector separate from ABI and loader identity.
-        let plain = Features::none();
-        let (encoding, machine_id, vector, features) = match self.platform {
-            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false, plain),
-            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false, plain),
-            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false, plain),
-            Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv, plain),
-            Platform::Tuned(cpu, rvv, extra) => (linux_isa(cpu), linux_machine(cpu), rvv, extra),
+        let features = self.platform.features();
+        let (encoding, machine_id, vector) = match self.platform.baseline() {
+            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
+            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
+            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
+            Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv),
             default => {
                 raise Error::Unsupported("unsupported image platform");
             },

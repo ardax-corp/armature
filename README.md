@@ -131,7 +131,7 @@ Its support is suspended. It is not built or tested in CI.
   Optional passes [reuse known loads](docs/graph-forward.md) and
   [remove overwritten private stores](docs/dead-stores.md).
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
-- Opt in to [POPCNT, BMI, Zba, Zbb and LSE](docs/cpu-features.md) for a known Linux destination.
+- Opt in to [POPCNT, BMI, Zba, Zbb and LSE](docs/cpu-features.md) for a known destination CPU.
 - [Register target factories](docs/targets.md#registering-a-target-by-name) and
   supply [custom ELF relocations](docs/targets.md#external-elf-relocations).
 - [Reuse compiled functions](docs/cache.md) between builds with a local
