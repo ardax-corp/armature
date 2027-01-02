@@ -1,5 +1,6 @@
 // The inner definition owns the temporary. The original remains the outer
 // definition's responsibility until the imported hook returns a nonzero owner.
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -26,7 +27,7 @@ extern "C" H conditional_try(H owner, H requested) {
 extern "C" void conditional_drop(H owner) noexcept {
     assert(calls == 1 && drops < (mode == Throw ? 2u : 1u));
     assert(owner == (drops == 0 ? temporary : original));
-    assert(std::uncaught_exceptions() == (mode == Throw ? 1 : 0));
+    assert(releasing(mode == Throw));
     ++drops;
 }
 

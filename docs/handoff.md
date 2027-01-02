@@ -40,6 +40,25 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## iOS object output
+
+Pass `"aarch64-apple-ios"` or `"aarch64-apple-ios-sim"` to the ordinary,
+cached or debug typed entry points. Both produce [ARM64 Mach-O objects](modules.md#ios-device-and-simulator)
+for iOS 14.0. Use the same target for every object in a static library.
+The device and simulator use separate cache entries. Image and closed
+text output are unavailable on iOS.
+
+## WebAssembly output
+
+Pass `"wasm32"`, `"wasm32-unknown-unknown"`, `"wasm32-wasip1"` or
+`"wasm32-wasip1-threads"` to the ordinary, cached or debug typed entry point to receive
+a complete WebAssembly module. See the [Wasm host contract](wasm.md)
+for imports, pair and I128 layouts, callbacks, memory and source maps.
+For [linker input](wasm.md#relocatable-objects), select `"wasm32-object"`
+or `"wasm32-unknown-emscripten"` with the ordinary or cached entry point.
+For Coil prelude calls, use the [optional runtime adapter](../adapters/coil_wasm/README.md).
+Wasm uses the same cache API and compiles serially. Native unwind tables are unavailable.
+
 ## Compile several functions in parallel
 
 When compiling a group, add `ARM_TYPED_JOBS(n)` to the flags of
@@ -787,7 +806,7 @@ follow the [scalar variadic rules](#variadic-c-calls-127). An opaque
 handle is invalid in all these positions even when its representation
 fits in an I64. Use `ARM_CALL` or `ARM_INDIRECT` for a handle transfer.
 
-For throwing hooks on Linux, add [unwind cleanup](#handle-cleanup-on-unwind-122)
+For throwing hooks, add [unwind cleanup](#handle-cleanup-on-unwind-122)
 and enable unwind tables. Both named and indirect variadic calls release
 live owners on exceptional exit. The [throwing example](../tests/typed_vararg_unwind.c)
 shows the extended header. Run `scripts/check-typed-varargs.sh --cross`
@@ -1977,8 +1996,12 @@ host permission, runtime symbol or jump table is required.
 
 ## Handle cleanup on unwind (1.22)
 
-On `x86_64`, `aarch64`, `riscv64`, `riscv64+v`, `x86_64-macos` and
-`aarch64-macos`, use
+The [Wasm targets](wasm.md#exceptions-and-ownership) accept the same
+header and flag 2 for standard Wasm exception handling. They bypass the
+body cache for these groups.
+
+On `x86_64`, `aarch64`, `riscv64`, `riscv64+v`, `x86_64-macos`,
+`aarch64-macos` and `x86_64-windows`, use
 `ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
 (unwind tables). The release index counts from zero across all definitions
 and imports. It must name a nonthrowing imported `void release(int64_t)`
@@ -2057,8 +2080,11 @@ compares every acquisition and release with an interpreter of the same
 program and counts the handles left at the end. Set
 `ARMATURE_OWNER_SEEDS` to run more programs.
 
-A release hook must never throw. Keep `__gcc_personality_v0` and `_Unwind_Resume` available
-to the system unwinder. This feature alone does not add cleanup to hard traps,
+A release hook must never throw. On Linux keep `__gcc_personality_v0` and
+`_Unwind_Resume` available to the system unwinder, on Windows
+`__C_specific_handler` from the C runtime. None of these can name your own
+function. Windows [releases owners](modules.md#release-owners-on-windows)
+for every kind of unwinding. This feature alone does not add cleanup to hard traps,
 zero returns, or ordinary control flow. Keep explicit releases on those
 paths. See the [Coil host example](coil.md#release-handles-when-a-hook-throws).
 
@@ -2283,7 +2309,7 @@ for the [parent and child example](../tests/typed_projection.c) and
 ## Cleanup on failed checks (1.25)
 
 Use `ARM_GUARD_CLEANUP_HEADER(defs, imports, release)` with flags 2 or 3
-on the [Linux unwind targets](#handle-cleanup-on-unwind-122). For a custom
+on the [unwind targets](#handle-cleanup-on-unwind-122). For a custom
 header use minor 25 or later, add `ARM_FEATURE_GUARD_CLEANUP` (16777216)
 and `ARM_FEATURE_CHECKED` to the unwind cleanup features and keep the same
 release index. Add the usual power, bounds or width features as needed.

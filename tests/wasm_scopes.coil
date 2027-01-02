@@ -1,0 +1,137 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::wasm_scopes::Structure;
+use armature::wasm_scopes::structure;
+use tests::assert;
+
+fn block(int yes, int no) -> Block {
+    let b = Block::new(Vec::new());
+    b.exit = if yes < 0 {
+        Exit::Return(0)
+    } else if no < 0 {
+        Exit::Jump(new Edge(yes, []))
+    } else {
+        Exit::Branch(0, new Edge(yes, []), new Edge(no, []))
+    };
+    return b;
+}
+
+// Walks the scopes the way an engine does. Every jump must find a scope
+// around it that leads to its target, unless it goes to the next block.
+fn sound(Vec<Block> blocks, Structure s) -> bool {
+    let open: Vec<(int, int, bool)> = Vec::new();
+    for p in 0..s.order.len() {
+        while open.len() > 0 {
+            let (_, end, _) = open[open.len() - 1];
+            if end > p {
+                break;
+            }
+            let _ = open.pop();
+        }
+        for scope in s.opens[p] {
+            if scope.start != p || scope.end <= p {
+                return false;
+            }
+            if open.len() > 0 {
+                let (_, end, _) = open[open.len() - 1];
+                if scope.end > end {
+                    return false;
+                }
+            }
+            open.push((scope.start, scope.end, scope.repeats));
+        }
+        let (a, b) = match blocks[s.order[p]].exit {
+            Exit::Jump(e) => (s.position[e.target], -1),
+            Exit::Branch(_, yes, no) => (s.position[yes.target], s.position[no.target]),
+            default => (-1, -1),
+        };
+        for t in [a, b] {
+            let found = t < 0 || t == p + 1;
+            for (start, end, repeats) in open {
+                found = found ||
+                        (repeats && start == t && t <= p) ||
+                        (!repeats && end == t && t > p);
+            }
+            if !found {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+test("nested loops with two ways out") {
+    // 1 and 2 are loop headers. Block 3 repeats both and 4 leaves both.
+    let blocks: Vec<Block> = [
+        block(1, -1),
+        block(2, 5),
+        block(3, 4),
+        block(2, 1),
+        block(5, -1),
+        block(-1, -1),
+    ];
+    let s = structure(blocks)?;
+    assert!(s.regular);
+    assert!(sound(blocks, s));
+    let loops = 0;
+    for row in s.opens {
+        for scope in row {
+            if scope.repeats {
+                loops += 1;
+            }
+        }
+    }
+    assert!(loops == 2);
+}
+
+test("a cycle with two entries has no scopes") {
+    let s = structure([block(1, 2), block(2, 3), block(1, 3), block(-1, -1)])?;
+    assert!(!s.regular);
+    assert!(s.order.len() == 4);
+}
+
+test("every jump of a random graph finds its scope") {
+    let seed = 7;
+    let regular = 0;
+    for _ in 0..4000 {
+        let picks: Vec<int> = Vec::new();
+        for _ in 0..40 {
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            picks.push(seed >> 8);
+        }
+        let n = 2 + picks[0] % 12;
+        let blocks: Vec<Block> = Vec::new();
+        for i in 0..n {
+            let a = picks[2 * i + 1];
+            let b = picks[2 * i + 2];
+            blocks
+                .push(
+                    match a % 7 {
+                        0 => block(-1, -1),
+                        1 => block(b % n, -1),
+                        // Mostly forward, so that most graphs have proper loops.
+                        2 => block(b % n, (a >> 8) % n),
+                        default => block(
+                            if i + 1 < n {
+                                i + 1
+                            } else {
+                                -1
+                            },
+                            if i + 1 < n {
+                                i + 1 + b % (n - i - 1)
+                            } else {
+                                -1
+                            },
+                        ),
+                    },
+                );
+        }
+        let s = structure(blocks)?;
+        if s.regular {
+            regular += 1;
+            assert!(sound(blocks, s));
+        }
+    }
+    assert!(regular > 2000 && regular < 4000);
+}

@@ -1,4 +1,4 @@
-"""Compare random typed graphs on six targets with the matrix_cases interpreter."""
+"""Compare random typed graphs on native and WebAssembly targets with the matrix_cases interpreter."""
 import argparse
 from bisect import bisect_right
 import copy
@@ -16,6 +16,7 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 from elf_functions import functions
 import matrix_cases as m
+import matrix_wasm
 import matrix_desktop as desktop
 import rv64_isa
 import rv64_optional as optional
@@ -29,6 +30,7 @@ TOP, BASE, STOP = 0x80000, 0x100000, 0x200000
 # The object reader of each target, or its ELF machine number.
 MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243, "x86_64-windows": desktop.windows,
             "x86_64-macos": desktop.macos, "aarch64-macos": desktop.macos}
+WASM = "wasm32"
 FIELD, VECTOR, COPY = "field", "vector", "copy"
 REJECTED = re.compile(r"(optimize|emit) Error::Unsupported")
 VARIANTS = ("as written", "scalar passes", "all passes")
@@ -45,7 +47,7 @@ class Machine:
         # Apple Arm64 packs stack arguments by their size.
         self.packs = self.apple and arch == "aarch64"
         # Types that the compiler rejects in signatures of this target.
-        self.banned = {I128} if self.windows else set(m.VECTORS) if self.packs else set()
+        self.banned = {I128} if self.windows else set()
         # Bytes below the stack pointer that no signal handler overwrites.
         self.red_zone = 128 if arch == "x86_64" and not self.windows or self.packs else 0
         if arch == "x86_64":
@@ -633,9 +635,9 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     return outcome, bytes(cpu.mem_read(DATA, SHARED)), events
 
 
-def compile_cases(target, cases, directory):
+def compile_cases(machine, cases, directory):
     """Symbols per case index and messages for the ones that failed."""
-    machine = Machine(target)
+    target = machine.target
     path = Path(directory) / f"{machine.name}.txt"
     path.write_text("\n".join(map(encode, cases)) + "\n")
     try:
@@ -650,7 +652,7 @@ def compile_cases(target, cases, directory):
         # Separate the failing case from the rest of the batch.
         half = len(cases) // 2
         for start, part in ((0, cases[:half]), (half, cases[half:])):
-            good, bad = compile_cases(target, part, directory)
+            good, bad = compile_cases(machine, part, directory)
             for source, out in ((good, symbols), (bad, errors)):
                 for name, value in source.items():
                     i, kind = name[1:].split("_")
@@ -661,6 +663,8 @@ def compile_cases(target, cases, directory):
     errors = dict(line.split(" ", 1) for line in run.stderr.decode().splitlines())
     if len(errors) == len(VARIANTS) * len(cases):
         return {}, errors  # There is no section to read.
+    if machine.arch == WASM:
+        return machine.load(obj), errors
     if callable(read := MACHINES[machine.name]):
         bodies = read(obj)
     else:
@@ -676,9 +680,17 @@ def compile_cases(target, cases, directory):
 def check_code(machine, code, case, seed, runs, wanted=None):
     for run in runs:
         args, memory, mode = inputs(case, seed, run)
+        if machine.arch == WASM:
+            mode = "nearest"
         want = wanted[run] if wanted else interpret(case, args, memory, mode)
         try:
-            got = execute(machine, code, case, args, memory, mode, seed * 31 + run, want[2])
+            if machine.arch == WASM:
+                got = machine.execute(code, case, args, memory, want[2])
+                # The reason of a trap does not leave the module.
+                if want[0][0] == got[0][0] == "trap":
+                    want = got[:1] + want[1:]
+            else:
+                got = execute(machine, code, case, args, memory, mode, seed * 31 + run, want[2])
         except ValueError as error:
             return run, "execution", str(error)
         # Report the earliest visible difference: calls see memory as it was.
@@ -868,7 +880,7 @@ def shrink(machine, case, seed, run, label, kind, directory, spoil=lambda case: 
         found = None
         pending = (c for c in reductions(case) if valid(c, seed, run))
         while batch := list(islice(pending, 32)):
-            symbols, errors = compile_cases(machine.target, [spoil(c) for c in batch], directory)
+            symbols, errors = compile_cases(machine, [spoil(c) for c in batch], directory)
             found = next((c for i, c in enumerate(batch) if fails(symbols, errors, i, c)), None)
             if found:
                 break
@@ -958,7 +970,7 @@ def damaged_rows(code):
 def probe_unwind(machine, directory):
     """Every kind of damage to the unwind information must be reported."""
     case = m.early(True, False)
-    symbols, errors = compile_cases(machine.name, [case], directory)
+    symbols, errors = compile_cases(machine, [case], directory)
     assert not errors, errors
     code = symbols["c0_0"]
     for _ in code.frame.damaged() if hasattr(code, "frame") else damaged_rows(code):
@@ -972,13 +984,16 @@ def probe(machine, directory):
     """Prove that the comparison notices damage and that reduction keeps it."""
     if machine.arch == "riscv64":
         probe_boxing(machine)
-    if machine.windows:
-        probe_windows(machine)
-    probe_unwind(machine, directory)
+    if machine.arch != WASM:
+        if machine.windows:
+            probe_windows(machine)
+        probe_unwind(machine, directory)
     good = m.checked_join(I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
+        if name == "trap" and machine.arch == WASM:
+            continue
         spoil = spoiled(change)
-        symbols, errors = compile_cases(machine.target, [spoil(good)], directory)
+        symbols, errors = compile_cases(machine, [spoil(good)], directory)
         assert not errors, errors
         for kind in range(len(VARIANTS)):
             failures = [check_code(machine, symbols[f"c0_{kind}"], good, 0, (run,))
@@ -1012,11 +1027,19 @@ def describe(case):
 
 
 def check_batch(machine, batch, directory, keep_going, counts):
-    batch = [*adapted(machine, batch)]
-    symbols, errors = compile_cases(machine.target, [case for _, _, case, _, _ in batch], directory)
+    if machine.arch == WASM:
+        batch = [(*row, False) for row in batch if matrix_wasm.supported(row[2])]
+    else:
+        batch = [*adapted(machine, batch)]
+    if not batch:
+        return 0
+    symbols, errors = compile_cases(machine, [case for _, _, case, _, _ in batch], directory)
     failed = 0
     for i, (title, seed, case, runs, rejected) in enumerate(batch):
-        wanted = [interpret(case, *inputs(case, seed, run)) for run in runs]
+        wanted = []
+        for run in runs:
+            args, memory, mode = inputs(case, seed, run)
+            wanted.append(interpret(case, args, memory, "nearest" if machine.arch == WASM else mode))
         counts["rejected"] += rejected
         for outcome, _, events in () if rejected else wanted:
             counts[outcome[0]] += 1
@@ -1047,7 +1070,7 @@ def check_batch(machine, batch, directory, keep_going, counts):
 
 
 def target_name(text):
-    if text.split("+")[0] not in MACHINES:
+    if text.split("+")[0] not in (*MACHINES, WASM):
         raise argparse.ArgumentTypeError(f"unknown target {text}")
     return text
 
@@ -1067,7 +1090,8 @@ def main():
     cases = ((f"seed {seed}", seed, generate(seed), range(opts.runs)) for seed in seeds)
     batches = [[(name, 0, case, range(len(case.vectors))) for name, case in named]] if named else []
     batches = chain(batches, iter(lambda: list(islice(cases, 200)), []))
-    machines = [Machine(arch) for arch in opts.arch or MACHINES]
+    machines = [matrix_wasm.Wasm(arch) if arch.split("+")[0] == WASM else Machine(arch)
+                for arch in opts.arch or (*MACHINES, WASM)]
     counts = {"return": 0, "trap": 0, "calls": 0, "rejected": 0}
     failed = 0
     with tempfile.TemporaryDirectory(dir="target") as directory:
@@ -1079,7 +1103,7 @@ def main():
                 failed += check_batch(machine, batch, directory, opts.keep_going, counts)
     if failed:
         raise SystemExit(f"{failed} failures")
-    print(f"{', '.join(opts.arch or MACHINES)}: {len(named)} fixed cases and seeds"
+    print(f"{', '.join(machine.target for machine in machines)}: {len(named)} fixed cases and seeds"
           f" {seeds[0]}..{seeds[-1]} passed: {counts['return']} returns,"
           f" {counts['trap']} traps and {counts['calls']} calls per variant."
           + (f" {counts['rejected']} signatures rejected." if counts["rejected"] else ""))

@@ -1,9 +1,10 @@
 # Search loops
 
 Use `armature::search_loops::vectorize_search_loops` to run loops that stop
-on loaded data with SIMD: find a value, find the end of a string, or find
-the first element outside a range. Callers need no promise about the memory
-behind the match. The pass changes nothing it can't prove. Run it before
+on loaded data with SIMD: find a value or the end of a string, find the
+first difference of two arrays, or copy up to a terminator. Callers need no
+promise about the memory behind the match. The pass changes nothing it
+can't prove. Run it before
 block layout, in any order with [counted loops](counted-loops.md), which
 handles the loops that stop on an index alone.
 
@@ -75,35 +76,50 @@ own.
    to check.
 2. A copy of the loop runs the first eight iterations. Many searches end
    there, before the setup below would pay off.
-3. A packed loop tests blocks of 16 bytes until it reaches a multiple of 64
-   bytes, then four blocks at a time.
+3. A packed loop tests blocks of 16 bytes, and four blocks at a time as
+   soon as it can.
 4. When a lane would leave the loop, its index follows from the position of
    the lowest set bit in the mask. The original loop continues there, and
    also where the limit is reached.
 
 If the guard fails, the original loop runs from the start.
 
+A loop that **stores** writes a block only after its mask has shown that no
+lane leaves. The original loop runs the last block from its beginning and
+stores what comes before the stop. The guard also checks the distance
+between the arrays, as for [counted loops](counted-loops.md#what-runs), so
+overlapping arrays give the result of the original loop.
+
 ## Memory behind the match
 
 The original loop stops at the match, so the elements behind it may be on a
-page that is not mapped. The packed loop reads only aligned blocks that
-contain at least one element the original loop reads as well. An aligned
-block of 16 or 64 bytes lies in a single page, so it never causes a fault
-that the original loop would not have caused.
+page that is not mapped. The packed loop never causes a fault that the
+original loop would not have caused, because it reads a block only if the
+original loop reads an element in the same page.
 
-- It can **read** up to 15 bytes in front of the array and up to 63 bytes
-  behind the last element that the original loop reads. Those values never
-  affect the result.
-- It expects elements at a multiple of their size. The guard sends other
-  arrays to the original loop.
+- **One array** is read in aligned blocks, which never cross a page. They
+  have 16 bytes up to a multiple of 64, and then 64.
+- **Several arrays** rarely have the same alignment. The packed loop runs
+  until the next block of any of them would cross a page of 4 KiB. A copy of
+  the scalar loop takes 16 bytes across it, then the packed loop starts
+  again. Loops with stores work the same way.
+
+Some consequences:
+
+- It can **read** up to 15 bytes in front of a single array and up to 63
+  bytes behind the last element that the original loop reads. Those values
+  never affect the result. It never **writes** anything that the original
+  loop does not.
+- It expects elements at a multiple of their size in a loop over one array
+  that stores nothing. The guard sends other arrays to the original loop.
 - Tools that track memory in smaller units than a page report these reads,
   for example Valgrind and Arm memory tagging. Leave the pass out of such
   builds, and use it for ordinary memory only, not for device registers.
 
 If every element below the index limit is readable even behind a match, as
 in a slice, promise that with `vectorize_search_loops_if(g, select, true)`.
-The packed loop then starts at the first element, needs no alignment, and
-reads nothing outside the limit. The code is smaller, too.
+The packed loop then ignores pages and alignment and reads nothing outside
+the limit, and the code for one array is smaller.
 The promise has no effect on a loop without an index limit.
 
 ## Accepted loops
@@ -115,9 +131,10 @@ The loop must be a single path from its header back to itself, over up to
 | --- | --- |
 | Tests on data | Any number, each with its own exit. Each compares calculated lanes with constants or unchanging values. Joined tests (`And`, `Or`) and negated ones work |
 | Other tests | None, or any number of those that counted loops accept |
-| Addresses | One array. Each iteration loads the same element, once or several times, and moves forward by one element |
+| Addresses | Up to three. Each iteration loads or stores the element at each of them and moves forward by one element. Two elements of one array count as two addresses |
 | Elements | 8, 16, 32 and 64-bit integers, F32 and F64 |
-| Operations before the test | Those of a counted loop, in lanes of the element size |
+| Operations on elements | Those of a counted loop, in lanes of the element size |
+| Stores | Before, between or behind the tests |
 | Values that change | I32 and I64 values that move by a constant, such as an index, a pointer or a remaining length |
 
 NaN and negative zero behave as in the scalar comparison. A narrow element
@@ -126,17 +143,18 @@ the element, and the original loop runs if it does not.
 
 These loops stay as they are:
 
-- Two arrays, such as `memcmp`, and loops that store, such as `strcpy`.
 - Loops that keep a total or the last element, call, or use atomics.
-- Arrays that move backwards or skip elements.
+- Arrays that move backwards or skip elements, or have elements of different
+  sizes.
+- Loops that store an element which one of the next iterations loads.
 
 ## Choosing loops for a target
 
 The default takes a loop if its kernels fit both SSE2 and NEON, as
 [described for counted loops](counted-loops.md#choosing-loops-for-a-target).
 Supply a `Kernel -> bool` callback to decide for yourself. It sees the
-kernel for one block first and then those for several. The pass keeps the
-largest group of blocks that it allows.
+kernels that store first, then the mask of one block and then those of
+several. The pass keeps the largest group of blocks that it allows.
 
 Skip the pass for baseline RV64, which has no packed instructions. With the
 vector extension the same aligned blocks are used, so no fault-only-first
@@ -182,3 +200,9 @@ lane of the first groups at every start offset, surrounds the array with
 elements that match as well, and ends it at a protected page, with limits
 far behind that page. [`scripts/fuzz.py --only searches`](fuzzing.md) tries
 other random loops.
+
+`scripts/check-graph-runtime.sh vector_pairs --cross` does the same for
+[14 loops](../testing/pair_shapes.coil) over two arrays or with stores. Each
+array ends at a protected page of its own right behind the last element that
+the scalar loop touches, and destinations overlap the sources at every
+distance up to 100 bytes.

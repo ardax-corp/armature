@@ -39,6 +39,43 @@ class PairPlan {
     logical: Vec<Width>,
     pub slots: Vec<Width>,
     words: Option<WordPlan>,
+    flat: bool,
+}
+
+// No register banks or padding. Compact pairs occupy one raw i64 slot.
+fn flat_pairs(Vec<Width> params) -> Option<PairPlan> {
+    let slots: Vec<Width> = Vec::new();
+    let found = false;
+    for w in params {
+        if two_fields(w) {
+            found = true;
+            slots
+                .push(
+                    if w == Width::F64Pair || w == Width::F64I64 {
+                        Width::F64
+                    } else {
+                        Width::I64
+                    },
+                );
+            slots
+                .push(
+                    if w == Width::F64Pair || w == Width::I64F64 {
+                        Width::F64
+                    } else {
+                        Width::I64
+                    },
+                );
+        } else if record_width(w) {
+            found = true;
+            slots.push(Width::I64);
+        } else {
+            slots.push(w);
+        }
+    }
+    if found {
+        return Some(new PairPlan(params, slots, None, true));
+    }
+    return None;
 }
 
 fn plan_pairs(PlatformAbi abi, Vec<Width> params) -> Result<Option<PairPlan>, PlanError> {
@@ -75,7 +112,7 @@ fn plan_signature(
                     },
                 );
         }
-        return Ok(Some(new PairPlan(params, slots, None)));
+        return Ok(Some(new PairPlan(params, slots, None, false)));
     }
     let args: Vec<Argument> = Vec::new();
     for w in params {
@@ -105,7 +142,7 @@ fn plan_signature(
         } else {
             indirect_word_plan(Native::Aapcs64, args)?
         };
-        return Ok(Some(new PairPlan(params, plan.slots(), Some(plan))));
+        return Ok(Some(new PairPlan(params, plan.slots(), Some(plan), false)));
     }
     let plan = match abi {
         PlatformAbi::LinuxSystemV => word_plan(Native::SystemV64, args)?,
@@ -117,7 +154,7 @@ fn plan_signature(
             raise PlanError::InvalidRegisterCount;
         },
     };
-    return Ok(Some(new PairPlan(params, plan.slots(), Some(plan))));
+    return Ok(Some(new PairPlan(params, plan.slots(), Some(plan), false)));
 }
 
 fn returns_to_entry(Graph g) -> bool {
@@ -169,9 +206,12 @@ impl PairPlan {
                 }
             }
         } else {
-            for i in 0..self.logical.len() {
-                let w = self.logical[i];
-                if two_fields(w) {
+            let i = 0;
+            for w in self.logical {
+                if two_fields(w) && self.flat {
+                    ids.push(b.push(Node::Words(i, i + 1)));
+                    i += 1;
+                } else if two_fields(w) {
                     let first = if w == Width::F64Pair || w == Width::F64I64 {
                         Width::F64
                     } else {
@@ -191,6 +231,7 @@ impl PairPlan {
                 } else {
                     ids.push(i);
                 }
+                i += 1;
             }
         }
         return ids;
@@ -207,7 +248,7 @@ impl PairPlan {
             if two_fields(w) {
                 let x = b.push(Node::Word(id, 0));
                 let y = b.push(Node::Word(id, 1));
-                if self.words.is_some() {
+                if self.flat || self.words.is_some() {
                     fields.push(x);
                     fields.push(y);
                 } else {

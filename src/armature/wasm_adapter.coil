@@ -1,0 +1,21 @@
+// Optional link-time hooks for frontend runtimes. Cached bodies retain
+// symbolic calls, so adapter selection never changes a function cache key.
+use armature::ir::Error;
+use armature::ir::Prototype;
+use armature::wasm_body::Body;
+
+class Dependency {
+    pub symbol: string,
+    pub external: string,
+    pub prototype: Prototype,
+}
+
+class Helper {
+    pub body: Body,
+    pub dependency: Option<Dependency>,
+}
+
+class Adapter {
+    pub resolve: fn(string, string, Prototype) -> Result<Option<Helper>, Error>,
+    pub bind: fn(string, string, Prototype) -> Result<(string, string), Error>,
+}

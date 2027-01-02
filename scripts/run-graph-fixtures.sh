@@ -8,7 +8,7 @@ cc=(${CC:-clang})
 run() {
     if [[ -n ${RUNNER:-} ]]; then "$RUNNER" "$@"; else "$@"; fi
 }
-for group in switch reduction exchange bits variadic large_frames indexed_access vector_compare vector_search vector_counted vector_find select overflow leaf_pressure; do
+for group in switch reduction exchange bits variadic large_frames indexed_access vector_compare vector_search vector_counted vector_find vector_pairs select overflow leaf_pressure; do
     case $group in
         switch) src=tests/switch_run.c ;;
         reduction) src=tests/vector_reductions.c ;;
@@ -21,17 +21,15 @@ for group in switch reduction exchange bits variadic large_frames indexed_access
     echo "$arch $group passed"
 done
 # Vectors beside scalars and records in ordinary signatures.
-if [[ $arch == *-windows ]]; then
-    for mode in frames plain; do
-        output="$fixtures/$arch-vector-signatures-$mode.exe"
-        flags=(-funwind-tables "-I$fixtures/$arch-vector-signatures")
-        if [[ $mode == plain ]]; then flags+=(-DPLAIN); fi
-        "${cc[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror "${flags[@]}" tests/vector_signature.c \
-            "$fixtures/$arch-vector-signatures-$mode.o" -o "$output"
-        run "$output"
-    done
-    echo "$arch vector signatures passed"
-fi
+for mode in frames plain; do
+    output="$fixtures/$arch-vector-signatures-$mode.exe"
+    flags=(-funwind-tables "-I$fixtures/$arch-vector-signatures")
+    if [[ $mode == plain ]]; then flags+=(-DPLAIN); fi
+    "${cc[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror "${flags[@]}" tests/vector_signature.c \
+        "$fixtures/$arch-vector-signatures-$mode.o" -o "$output"
+    run "$output"
+done
+echo "$arch vector signatures passed"
 # Optional CPU instructions. Every machine that runs these fixtures has all of
 # them, so the loader must report exactly that set before the code runs.
 objects=("$fixtures/$arch-cpu-base.o" "$fixtures/$arch-cpu-tuned.o")

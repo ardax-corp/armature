@@ -32,6 +32,8 @@ test("target callbacks share definitions, signatures and one unwind table") {
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let out = open_target(arch, true)?;
@@ -73,6 +75,8 @@ test("target properties come from the destination ABI and explicit features") {
         ("riscv64+v", Isa::Riscv64, ObjectFormat::Elf64),
         ("x86_64-macos", Isa::X86_64, ObjectFormat::MachO),
         ("aarch64-macos", Isa::Aarch64, ObjectFormat::MachO),
+        ("aarch64-apple-ios", Isa::Aarch64, ObjectFormat::MachO),
+        ("aarch64-apple-ios-sim", Isa::Aarch64, ObjectFormat::MachO),
         ("x86_64-windows", Isa::X86_64, ObjectFormat::Coff),
     ] {
         let spec = TargetSpec::parse(name)?;
@@ -81,7 +85,7 @@ test("target properties come from the destination ABI and explicit features") {
         assert!(spec.linux_abi().is_some() == (format == ObjectFormat::Elf64));
         assert!(spec.unaligned_integers() == (isa != Isa::Riscv64));
         assert!(spec.riscv_v == (name == "riscv64+v"));
-        let explicit = new TargetSpec(spec.abi, spec.riscv_v, spec.features);
+        let explicit = new TargetSpec(spec.abi, spec.riscv_v, spec.features, spec.ios);
         let a = explicit.open(false)?;
         let b = open_target(name, false)?;
         let f = Function::new([Width::I64], Width::I64);
@@ -90,7 +94,7 @@ test("target properties come from the destination ABI and explicit features") {
         let _ = b.function("identity", f)?;
         assert!(a.finish()? == b.finish()?);
     }
-    let invalid = new TargetSpec(PlatformAbi::AppleArm64, true, Features::none());
+    let invalid = new TargetSpec(PlatformAbi::AppleArm64, true, Features::none(), None);
     assert!(invalid.open(false).is_err());
     assert!(invalid.open(true).is_err());
     assert!(TargetSpec::parse("x86_64+v").is_err());
@@ -106,6 +110,8 @@ test("object callbacks share names, raw function IDs and storage across snapshot
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let writer = open_object(arch, true)?;
@@ -191,6 +197,8 @@ test("vector call plans select the platform route and keep logical types") {
         "x86_64",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let target = TargetSpec::parse(arch)?;
@@ -261,6 +269,8 @@ test("vector callback logs identify the final caller instruction on every native
         "x86_64",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let target = TargetSpec::parse(arch)?;
@@ -348,6 +358,8 @@ test("local snapshots share target definitions and preserve ordinary output afte
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let spec = TargetSpec::parse(arch)?;

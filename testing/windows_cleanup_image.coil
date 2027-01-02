@@ -1,0 +1,27 @@
+// Write the Windows image for tests/windows_jit_cleanup.cpp. The host binds
+// real addresses, so every import holds a small marker.
+use cleanup_image::build;
+use armature::Code;
+use armature::ir::Error;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use collections::map::HashMap;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let plan = build(TargetSpec::baseline(PlatformAbi::WindowsX64), 4096)?;
+    let names = ["probe", "release", "__C_specific_handler"];
+    let imports: HashMap<string, int> = HashMap::new();
+    for i in 0..names.len() {
+        let _ = imports.insert(names[i], (i + 1) * 8);
+    }
+    let header = Code::reserve(20);
+    for word in [plan.size, plan.readonly, plan.writable, plan.frame_offset(), plan.entry("outer")?] {
+        header.word(word);
+    }
+    let image = plan.link(0, imports)?;
+    if write_all(stdout(), header.finish()).is_err() || write_all(stdout(), image).is_err() {
+        raise Error::Unsupported("image write failed");
+    }
+}

@@ -221,9 +221,24 @@ fn record_call(Node node) -> bool {
     return record_width(call_result(node));
 }
 
+/// Where each original local went. A record call also produces the nodes
+/// that rebuild its value, so calls has the call itself.
+class LoweredPairs {
+    pub graph: Graph,
+    pub values: Vec<Vec<int>>,
+    pub calls: Vec<Vec<int>>,
+}
+
+fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
+    if let Some(lowered) = map_pairs(g)? {
+        return Ok(Some(lowered.graph));
+    }
+    return Ok(None);
+}
+
 // Run only after signature checking. The public symbol table and call
 // metadata retain the original types and instruction order.
-fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
+fn map_pairs(Graph g) -> Result<Option<LoweredPairs>, Error> {
     let hidden = two_fields(g.result);
     let needed = record_width(g.result);
     if !needed {
@@ -243,6 +258,8 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         }
     }
     let blocks: Vec<Block> = Vec::new();
+    let values: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
+    let calls: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
     for b in g.blocks {
         let out = Block::new(
             if hidden {
@@ -253,8 +270,10 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         );
         let ids: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
         let shift = out.params.len() - b.params.len();
+        let sites: Vec<int> = Vec::with_capacity(b.params.len() + b.nodes.len());
         for i in 0..b.params.len() {
             ids.push(shift + i);
+            sites.push(-1);
         }
         // The raw I64 call result is already the correct RAX payload.
         // Never forward a hidden buffer, which may alias caller storage.
@@ -276,9 +295,11 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
                 if two_fields(w) && buffer < 0 {
                     buffer = out.push(Node::AlignedSlot(16, 16));
                 }
+                sites.push(out.params.len() + out.nodes.len());
                 ids.push(receive_pair(out, mapped, w, buffer, ids.len() == forward_id)?);
             } else {
                 ids.push(out.push(mapped));
+                sites.push(ids[ids.len() - 1]);
             }
         }
         let exit = remap_exit(b.exit, ids);
@@ -294,19 +315,15 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
             exit
         };
         blocks.push(out);
+        values.push(ids);
+        calls.push(sites);
     }
-    return Ok(
-        Some(
-            new Graph(
-                blocks,
-                if hidden {
-                    Width::IndirectResult
-                } else if record_width(g.result) {
-                    Width::I64
-                } else {
-                    g.result
-                },
-            ),
-        ),
-    );
+    let result = if hidden {
+        Width::IndirectResult
+    } else if record_width(g.result) {
+        Width::I64
+    } else {
+        g.result
+    };
+    return Ok(Some(new LoweredPairs(new Graph(blocks, result), values, calls)));
 }
