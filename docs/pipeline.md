@@ -76,7 +76,7 @@ Compile work counts the host instructions of a whole build for x86-64.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | no passes | 0.82 | 1.10 | 1.14 | 1.13 | 1.11 |
 | `Level::Fast` | 1.14 | 0.88 | 0.88 | 0.90 | 0.96 |
-| `Level::Full` | 1.83 | 0.85 | 0.84 | 0.85 | 1.18 |
+| `Level::Full` | 1.83 | 0.83 | 0.84 | 0.85 | 1.18 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
   [loop tests at the bottom](rotate-loops.md), [one base for neighbouring

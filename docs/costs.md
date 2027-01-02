@@ -136,24 +136,24 @@ geometric means over the fifteen workloads.
 | fold | 0.995 | 1.035 | 1.020 | 1.033 | 1.035 |
 | branches | 0.995 | 1.008 | 1.007 | 1.013 | 1.007 |
 | jumps | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| merge | 1.001 | 1.004 | 1.002 | 1.004 | 1.009 |
-| counted | 0.939 | 1.032 | 1.028 | 1.008 | 0.944 |
-| searches | 0.871 | 0.965 | 0.990 | 1.000 | 0.881 |
+| merge | 1.000 | 1.004 | 1.002 | 1.004 | 1.009 |
+| counted | 0.940 | 1.032 | 1.028 | 1.008 | 0.944 |
+| searches | 0.872 | 0.987 | 0.990 | 1.000 | 0.882 |
 | separate | 0.993 | 1.000 | 1.000 | 1.000 | 1.000 |
-| offsets | 1.047 | 1.066 | 1.067 | 1.064 | 1.077 |
+| offsets | 1.046 | 1.066 | 1.067 | 1.064 | 1.077 |
 | slots | 1.007 | 1.043 | 1.043 | 1.044 | 1.027 |
-| across | 0.934 | 1.003 | 1.004 | 1.004 | 1.000 |
-| rotate | 0.962 | 1.050 | 1.042 | 1.066 | 0.950 |
-| hoist | 0.924 | 0.985 | 1.007 | 1.006 | 0.983 |
-| indices | 0.982 | 1.010 | 1.005 | 1.025 | 0.986 |
-| masks | 0.995 | 1.000 | 1.000 | 1.000 | 1.000 |
-| divisions | 0.981 | 1.030 | 1.076 | 1.031 | 1.018 |
-| reciprocals | 0.994 | 1.001 | 0.997 | 0.992 | 0.995 |
+| across | 0.935 | 1.003 | 1.004 | 1.004 | 1.000 |
+| rotate | 0.962 | 1.052 | 1.042 | 1.066 | 0.950 |
+| hoist | 0.924 | 1.008 | 1.007 | 1.006 | 0.984 |
+| indices | 0.981 | 1.010 | 1.005 | 1.025 | 0.986 |
+| masks | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
+| divisions | 0.980 | 1.030 | 1.076 | 1.031 | 1.018 |
+| reciprocals | 0.993 | 1.001 | 0.997 | 0.992 | 0.995 |
 | reuse | 0.995 | 1.016 | 1.024 | 1.029 | 1.035 |
 | stores | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
 | coalesce | 0.993 | 1.000 | 1.000 | 1.000 | 1.002 |
 | slp | 0.997 | 1.000 | 1.000 | 1.000 | 1.000 |
-| addresses | 0.984 | 1.021 | 1.021 | 1.000 | 1.013 |
+| addresses | 0.983 | 1.021 | 1.021 | 1.000 | 1.013 |
 | dead | 0.992 | 1.011 | 1.003 | 1.002 | 1.004 |
 | updates | 0.981 | 1.009 | 1.003 | 1.002 | 1.001 |
 
@@ -163,8 +163,8 @@ twice as many instructions. A pass at 1.000 finds nothing in these workloads,
 but does in the [kernels](kernels.md) or in
 [programs of clients](https://github.com/ardax-corp/armature/issues/104).
 `searches` loses here because of the `search` workload, which starts a short
-search thousands of times. The packed part is not used, but it takes registers
-away from the rest on x86-64.
+search thousands of times. Each one counts eight rounds before it looks at the
+packed part, which it never uses.
 
 ### Analysis cost budgets
 
