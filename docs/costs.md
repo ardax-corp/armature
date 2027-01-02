@@ -51,8 +51,8 @@ last six are small programs of a kind that clients compile.
 
 A configuration is a list of passes. `none` runs no passes and `standard`
 runs the [scalar pipeline](pipeline.md) with block scheduling. `-reuse`
-removes one pass from `standard` and `+slots` adds one. `full` enables
-every optional pass as well, including loop vectorization. A
+removes one pass from `standard` and `+slots` adds one. `fast` and `full`
+are the two [optimization levels](pipeline.md#start-from-an-optimization-level). A
 number, as in `merge:2`, marks another run of a pass. Adding slot promotion
 or dead-store elimination also adds offset folding, because neither can see
 through unfolded addresses. A pass that changes the shape of a loop comes

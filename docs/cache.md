@@ -78,7 +78,8 @@ the two switches to keep explicit stack storage and schedule blocks after
 the [standard scalar passes](pipeline.md). Set `slots` to true to promote
 eligible private fields. Use `schedule = false` to skip the final reorder.
 The batch uses the same thread budget, counters and error order as
-`define_all`.
+`define_all`. `cache.define_level(spec, tables, workers, jobs, level, writer.define_compiled)?`
+does the same for an [optimization level](pipeline.md#start-from-an-optimization-level).
 
 The cache hashes the input graph before running any passes. A hit skips
 optimization, scheduling and machine code generation. On a miss, one
@@ -109,14 +110,16 @@ upstream dependency tracking.
 The scalar path adds its own key prefix, scalar pass revision, slot
 promotion setting and scheduling setting. It can share a store and
 pipeline string with `define_all` without sharing entries. Include any
-frontend passes or external inputs in the pipeline string as usual.
+frontend passes or external inputs in the pipeline string as usual. An
+optimization level has a prefix and a revision of its own too.
 
 Backend maintainers should bump `CODEGEN_VERSION` in `cache_key.coil`
 when emitted code or canonical graph encoding changes. Bump
 `FORMAT_VERSION` in `cache_codec.coil` when the record layout changes.
 Bump `SCALAR_VERSION` in `cache_key.coil` when the built-in scalar
 sequence or scheduling can produce a different graph for the same input.
-This last revision affects only `define_scalar`. Update the corresponding
+This last revision affects only `define_scalar`. `LEVEL_VERSION` does the
+same for the optimization levels and `define_level`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 

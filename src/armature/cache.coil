@@ -4,6 +4,7 @@ use armature::cache_codec::encode;
 use armature::cache_codec::decode_prefix;
 use armature::cache_digest::Sha256;
 use armature::cache_key::key;
+use armature::cache_key::level_key;
 use armature::cache_key::scalar_key;
 use armature::cache_store::Store;
 use armature::compiled::Body;
@@ -12,6 +13,7 @@ use armature::graph::Graph;
 use armature::ir::Error;
 use armature::targets::TargetSpec;
 use armature::parallel::Plan;
+use armature::pipeline::Level;
 use armature::parallel::run as lower_all;
 use armature::parallel::pipeline as make_passes;
 use armature::parallel::emit;
@@ -61,6 +63,7 @@ fn identify(Plan plan, TargetSpec spec, bool tables, string pipeline, Graph g) -
     return match plan {
         Plan::Raw => key(spec, tables, pipeline, g),
         Plan::Scalar(slots, schedule) => scalar_key(spec, tables, pipeline, g, slots, schedule),
+        Plan::Level(level) => level_key(spec, tables, pipeline, g, level),
     };
 }
 
@@ -138,6 +141,18 @@ impl Cache {
         fn(string, Body) -> Result<int, Error> define,
     ) -> Result<int, Error> {
         return self.batch(Plan::Scalar(slots, schedule), spec, tables, workers, functions, define);
+    }
+
+    /// The same for every pass of an optimization level.
+    pub fn define_level(
+        TargetSpec spec,
+        bool tables,
+        int workers,
+        Vec<(string, Graph)> functions,
+        Level level,
+        fn(string, Body) -> Result<int, Error> define,
+    ) -> Result<int, Error> {
+        return self.batch(Plan::Level(level), spec, tables, workers, functions, define);
     }
 
     fn batch(

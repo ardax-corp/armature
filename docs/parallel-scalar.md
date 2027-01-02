@@ -9,7 +9,9 @@ input order and returns the number installed on success.
 
 Each thread builds its own pass list. Set `slots` to enable private stack
 field promotion and `schedule` to apply `armature::loops::reorder` after
-the scalar passes. For a custom pass sequence, transform the graphs in
+the scalar passes. Use `define_level(spec, tables, workers, jobs, level, writer.define_compiled)?`
+for an [optimization level](pipeline.md#start-from-an-optimization-level)
+instead. For a custom pass sequence, transform the graphs in
 your frontend before calling `define_all`.
 
 ## Measuring pass placement

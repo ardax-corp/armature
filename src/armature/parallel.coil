@@ -2,6 +2,8 @@
 use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::graph::transform_graph_many;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
 use armature::pipeline::scalar_graphs;
 use armature::loops::reorder;
 use armature::compile_unit::compile_isolated;
@@ -18,13 +20,15 @@ use thread::{Thread, spawn, join};
 enum Plan {
     Raw,
     Scalar(bool, bool),
+    Level(Level),
 }
 
 fn pipeline(Plan plan) -> Vec<Graph -> Graph> {
-    if let Plan::Scalar(slots, _) = plan {
-        return scalar_graphs(slots);
-    }
-    return Vec::new();
+    return match plan {
+        Plan::Raw => Vec::new(),
+        Plan::Scalar(slots, _) => scalar_graphs(slots),
+        Plan::Level(level) => level_graphs(level),
+    };
 }
 
 fn emit(
@@ -34,8 +38,10 @@ fn emit(
     Vec<Graph -> Graph> passes,
     Isolated input,
 ) -> Result<Body, Error> {
-    if let Plan::Scalar(_, schedule) = plan {
+    if passes.len() != 0 {
         input.graph = transform_graph_many(input.graph, passes)?;
+    }
+    if let Plan::Scalar(_, schedule) = plan {
         if schedule {
             input.graph = reorder(input.graph);
         }
@@ -120,6 +126,19 @@ fn define_scalar(
     fn(string, Body) -> Result<int, Error> define,
 ) -> Result<int, Error> {
     return run(Plan::Scalar(slots, schedule), spec, tables, workers, functions, define);
+}
+
+/// The same with every pass of an optimization level, which always places
+/// the blocks.
+fn define_level(
+    TargetSpec spec,
+    bool tables,
+    int workers,
+    Vec<(string, Graph)> functions,
+    Level level,
+    fn(string, Body) -> Result<int, Error> define,
+) -> Result<int, Error> {
+    return run(Plan::Level(level), spec, tables, workers, functions, define);
 }
 
 fn run(

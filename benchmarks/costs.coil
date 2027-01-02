@@ -34,6 +34,8 @@ use armature::jumps::bypass_jumps;
 use armature::loops::reorder;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
 use armature::pipeline::scalar_graphs;
 use armature::global::hoist_loop_values;
 use armature::global::reuse_across_blocks;
@@ -47,9 +49,7 @@ use armature::simplify::propagate_branches;
 use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
 use armature::targets::TargetSpec;
-use armature::vector_loops::vectorize_loops;
 use armature::vector_packed::Packing;
-use armature::vector_reductions::vectorize_reductions;
 use armature::x64::float_target as x86_floats;
 use clock::mono_nanos;
 use collections::map::HashMap;
@@ -77,8 +77,6 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("slots", promote_graph_slots),
         ("stores", remove_dead_graph_stores),
         ("coalesce", coalesce_params),
-        ("maps", vectorize_loops),
-        ("reductions", vectorize_reductions),
         ("counted", vectorize_counted_loops),
         ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
@@ -102,13 +100,21 @@ class Selection {
     pub passes: Vec<Graph -> Graph>,
 }
 
-// The library's own list catches a stale pass order in the Python driver.
+// The library's own lists catch a stale pass order in the Python driver.
 fn select_passes(string names) -> Result<Selection, string> {
     let labels: Vec<string> = Vec::new();
     let passes: Vec<Graph -> Graph> = Vec::new();
-    if names == "library" {
-        passes = scalar_graphs(false);
-        passes.push(reorder);
+    if names.starts_with("library") {
+        passes = if names == "library full" {
+            level_graphs(Level::Full)
+        } else if names == "library fast" {
+            level_graphs(Level::Fast)
+        } else {
+            scalar_graphs(false)
+        };
+        if names == "library" {
+            passes.push(reorder);
+        }
         for i in 0..passes.len() {
             labels.push("library" + i.show());
         }

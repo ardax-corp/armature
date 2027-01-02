@@ -38,6 +38,64 @@ fn main() {
 }
 ```
 
+## Start from an optimization level
+
+`level_graphs(level)` returns a complete list for graphs, including the
+final [block order](blocks.md). Use it instead of `scalar_graphs` unless you
+need your own order.
+
+```coil
+use armature::graph::{Block, Exit, Graph, transform_graph_many};
+use armature::ir::{Binary, Node, Width};
+use armature::pipeline::{Level, level_graphs};
+
+fn main() {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let x = b.push(Node::Load(w, slot));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, x)));
+    let g = transform_graph_many(new Graph([b], w), level_graphs(Level::Fast))?;
+    // Only the addition is left.
+    if g.blocks[0].nodes.len() != 1 {
+        raise armature::ir::Error::BadBody;
+    }
+}
+```
+
+The [cost report](costs.md) measured both levels on fifteen programs. The
+numbers are geometric means against `scalar_graphs(false)` with `reorder`.
+Compile work counts the host instructions of a whole build for x86-64.
+
+| Level | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| no passes | 0.85 | 1.08 | 1.08 | 1.09 | 1.08 |
+| `Level::Fast` | 1.08 | 0.91 | 0.91 | 0.91 | 0.99 |
+| `Level::Full` | 1.51 | 0.87 | 0.88 | 0.88 | 1.05 |
+
+- `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa)
+  and [loop tests at the bottom](rotate-loops.md) to the scalar passes. Use
+  it while developing, and for code that runs once.
+- `Level::Full` adds every other pass of this library that needs no
+  decision from you: vector versions of [counted loops](counted-loops.md)
+  and [searches](search-loops.md), [values across blocks and out of
+  loops](values-across-blocks.md), [overwritten stores](dead-stores.md),
+  [repeated parameters](coalesce-params.md) and [neighbouring
+  operations](vectors.md#automatic-straight-line-vectorization). On the
+  [62 kernels](kernels.md) it executes 23% fewer instructions than the
+  scalar passes on x86-64 and 32% fewer on AArch64, with 61% and 41% more
+  code.
+
+Both promote private stack slots, so read about [which slots stay in
+memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
+calls, because only you know the other functions.
+[Inline](blocks.md#inlining-direct-calls) before you run a level. Use
+`tracked_level(level)` to
+[keep source positions](#preserve-source-positions-through-optimization),
+and `define_level` to run a level on [compiler
+threads](parallel-scalar.md) or behind a [cache](cache.md#skip-scalar-passes-on-a-hit).
+
 ## Choosing the order
 
 - `scalar_functions(slots)` folds constants, optionally promotes private
@@ -100,7 +158,8 @@ changes the call's node number, but the call still points to line 8.
    with `mapped(graph, positions)?` for each function.
 2. Choose `armature::pipeline::tracked_graphs(false)` for the same pass
    order as `scalar_graphs(false)`. Pass `true` to promote private slots.
-   Append `armature::loops::reorder_tracked` for loop scheduling.
+   Append `armature::loops::reorder_tracked` for loop scheduling. Or
+   choose `tracked_level(level)`, which already ends with it.
 3. Call `optimize(input, passes)?` and use the returned map for inlining
    and compilation. Plan watches using the optimized graph's value IDs.
    Optimization rejects maps that already contain inline spans or watch

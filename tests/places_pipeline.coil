@@ -1,3 +1,4 @@
+use armature::cache_key::key;
 use armature::coalesce_params::coalesce_params_tracked;
 use armature::offsets::fold_graph_offsets_tracked;
 use armature::dead::remove_dead_values_tracked;
@@ -22,8 +23,12 @@ use armature::ir::Node;
 use armature::ir::Error;
 use armature::loops::reorder;
 use armature::loops::reorder_tracked;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
 use armature::pipeline::scalar_graphs;
 use armature::pipeline::tracked_graphs;
+use armature::pipeline::tracked_level;
+use armature::targets::TargetSpec;
 use armature::places::Places;
 use armature::places::transform;
 use tests::{assert, matches};
@@ -90,6 +95,52 @@ test("tracked pipeline matches ordinary compilation and preserves final source p
         }
         assert!(source.graph.blocks.len() == 4 && source.positions[3][1].line == 41);
         assert!(rows.len() == 4 && rows[0][0] == 10 && rows[3].len() == 4);
+    }
+}
+
+// Sum words, with the limit loaded in every round.
+fn summing() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let zero = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, zero, zero]));
+    let test = Block::new([w, w, w, w]);
+    let limit = test.push(Node::Load(w, 1));
+    let more = test.push(Node::Apply(Binary::LtS, 2, limit));
+    test.exit = Exit::Branch(more, new Edge(2, [0, 1, 2, 3]), new Edge(3, [3]));
+    let body = Block::new([w, w, w, w]);
+    let at = body.push(Node::Apply(Binary::Add, 0, 2));
+    let x = body.push(Node::LoadAt(w, at, 8));
+    let sum = body.push(Node::Apply(Binary::Add, 3, x));
+    let one = body.push(Node::Const(w, 8));
+    let next = body.push(Node::Apply(Binary::Add, 2, one));
+    body.exit = Exit::Jump(new Edge(1, [0, 1, next, sum]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, test, body, done], w);
+}
+
+test("an optimization level makes the same graph with and without source positions") {
+    for graph in [sample(), summing()] {
+        let rows: Vec<Vec<int>> = Vec::new();
+        for i in 0..graph.blocks.len() {
+            let row: Vec<int> = Vec::new();
+            for j in 0..graph.blocks[i].nodes.len() + 1 {
+                row.push(i * 100 + j);
+            }
+            rows.push(row);
+        }
+        for level in [Level::Fast, Level::Full] {
+            let plain = transform_graph_many(graph, level_graphs(level))?;
+            let (out, ids) = transform(graph, rows, tracked_level(level))?;
+            // A cache key covers the whole graph.
+            let spec = TargetSpec::parse("x86_64")?;
+            assert!(key(spec, false, "", out) == key(spec, false, "", plain));
+            assert!(ids.len() == out.blocks.len());
+            for i in 0..out.blocks.len() {
+                assert!(ids[i].len() == out.blocks[i].nodes.len() + 1);
+            }
+        }
     }
 }
 

@@ -1,6 +1,8 @@
 use armature::CallLog;
 use armature::cache_key::key;
+use armature::cache_key::level_key;
 use armature::cache_key::scalar_key;
+use armature::pipeline::Level;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -67,6 +69,10 @@ test("cache revision, target, feature, table and pipeline contributions are stab
         keys.push(key(spec, true, "", g));
         keys.push(key(spec, false, "fold:1", g));
         keys.push(key(spec, false, "fold:1\0dce", g));
+        keys.push(level_key(spec, false, "", g, Level::Fast));
+        keys.push(level_key(spec, false, "", g, Level::Full));
+        keys.push(scalar_key(spec, false, "", g, false, false));
+        keys.push(scalar_key(spec, false, "", g, false, true));
     }
     unique(keys)?;
 }

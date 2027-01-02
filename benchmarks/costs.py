@@ -33,12 +33,16 @@ LIMITS = Path(__file__).with_name("costs.txt")
 BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
 
 STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
-# Loop vectorization first needs the loop's original shape. Offset folding
-# exposes private fields to slot promotion and dead-store elimination. Slot
-# promotion leaves empty blocks, and a rotated loop needs its blocks merged.
-FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "jumps:2",
-        "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions", "reuse",
-        "stores", "coalesce", "slp", "dead", "schedule")
+# pipeline::level_graphs(Level::Fast) and Level::Full. The vector loop passes
+# need the loop's original shape, with each element read once. Offset folding exposes private fields to
+# slot promotion and dead-store elimination. Slot promotion leaves empty
+# blocks, and a rotated loop needs its blocks merged.
+FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "rotate", "merge:3",
+        "divisions", "reuse", "dead", "schedule")
+FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
+        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions",
+        "reuse", "stores", "coalesce", "slp", "dead", "schedule")
+LIMITED = ("none", "standard", "fast", "full")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.
 NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
@@ -57,6 +61,7 @@ def configurations():
     for name in OPTIONAL:
         extra = {name} | NEEDS.get(name, set())
         result["+" + name] = tuple(p for p in FULL if p in STANDARD or p in extra)
+    result["fast"] = FAST
     result["full"] = FULL
     return result
 
@@ -211,9 +216,10 @@ def inspect_all(targets, cases, configs, directory, counted):
             raise
     for arch in targets:
         for case in cases:
-            _, code, _ = compile_case(arch, case, ("library",), "build", 1, directory / "library.o")
-            if code != objects[arch, case, "standard"]:
-                raise SystemExit("STANDARD differs from pipeline::scalar_graphs(false) and reorder")
+            for name, label in (("library", "standard"), ("library fast", "fast"), ("library full", "full")):
+                _, code, _ = compile_case(arch, case, (name,), "build", 1, directory / "library.o")
+                if (arch, case, label) in objects and code != objects[arch, case, label]:
+                    raise SystemExit(f"the {label} passes differ from those in pipeline.coil")
     return rows, objects
 
 
@@ -318,7 +324,7 @@ def measure_times(arch, cases, configs, samples, directory, runtime):
                 out["rss"].append(row["rss"])
                 if runtime:
                     out["run"].append(native_mean(case, images[label], loops[label], directory))
-                if label in ("none", "standard", "full"):
+                if label in LIMITED:
                     row, _, _ = compile_case(arch, case, configs[label], "stages", rounds[label], path)
                     for name, value in row.items():
                         out.setdefault("stage " + name, []).append(value)
@@ -382,7 +388,7 @@ def print_stages(cases, times, stages):
         table("Memory per process, KiB. Growth excludes startup and input construction.",
               ["passes", *cases],
               [[f"{label} {kind}", *(round(median(times[case, label][kind])) for case in cases)]
-               for label in ("none", "standard", "full") for kind in ("rss", "growth")])
+               for label in LIMITED for kind in ("rss", "growth")])
     if stages:
         table("Host instructions per stage and module with every pass enabled", ["stage", *cases],
               [[name, *(f"{stages[case, name]:,}" for case in cases)] for name in names])
@@ -472,7 +478,7 @@ def main():
         parser.error("--check and --record always cover every target and workload, without timings")
     configs = configurations()
     cases = args.case or list(CASES)
-    limited = ("none", "standard", "full")
+    limited = LIMITED
     with tempfile.TemporaryDirectory(dir="target") as tmp, \
             ThreadPoolExecutor(os.cpu_count()) as pool:
         directory = Path(tmp)
