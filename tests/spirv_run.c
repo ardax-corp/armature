@@ -6,15 +6,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ucontext.h>
 #include <vulkan/vulkan.h>
 #include <xmmintrin.h>
 
-enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
+enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50, MEMBERS = 32 };
 #define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
 
 typedef void (*Kernel)(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed);
 typedef void (*Pair)(uint32_t id, uint64_t *left, uint64_t *right);
 typedef void (*Grid)(uint32_t x, uint32_t y, uint32_t z, uint32_t *data);
+
+typedef void (*Member)(uint32_t local, uint32_t group, uint64_t *data, uint64_t *shared, uint32_t *words);
 
 /* The pushed parameters, in the layout a C compiler gives them. */
 struct Push {
@@ -74,7 +77,7 @@ static void open_device(void) {
     vkGetPhysicalDeviceFeatures2(physical, &have);
     if (!have.features.shaderInt64 || !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess ||
         !have.features.shaderInt16 || !have12.shaderInt8 ||
-        !have16.storageBuffer16BitAccess) {
+        !have16.storageBuffer16BitAccess || !have12.shaderBufferInt64Atomics || !have12.shaderSharedInt64Atomics) {
         fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
         exit(1);
     }
@@ -90,7 +93,8 @@ static void open_device(void) {
                                                    .storageBuffer16BitAccess = VK_TRUE};
     VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
-                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE};
+                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE,
+                                               .shaderBufferInt64Atomics = VK_TRUE, .shaderSharedInt64Atomics = VK_TRUE};
     VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
@@ -291,6 +295,77 @@ static void run_pair(VkPipeline pipeline, Pair native) {
     compare("pair", 1);
 }
 
+/* The invocations of one workgroup, as coroutines of this thread. */
+static struct {
+    ucontext_t host, member[MEMBERS];
+    int current, done[MEMBERS];
+    Member body;
+    uint32_t group;
+    uint64_t *data, shared[64 * MEMBERS];
+    uint32_t words[64];
+} team;
+
+static void member_start(void) {
+    team.body(team.current, team.group, team.data, team.shared, team.words);
+    team.done[team.current] = 1;
+}
+
+static void member_wait(void) { swapcontext(&team.member[team.current], &team.host); }
+
+/* Run up to the next barrier in turn, forward or backward. */
+static void run_team(Member body, uint64_t *data, int backward) {
+    static char stacks[MEMBERS][1 << 16];
+    team.body = body;
+    team.data = data;
+    for (team.group = 0; team.group < ROWS / MEMBERS; team.group++) {
+        for (int i = 0; i < 64 * MEMBERS; i++) team.shared[i] = random_word();
+        for (int i = 0; i < 64; i++) team.words[i] = random_word();
+        for (int i = 0; i < MEMBERS; i++) {
+            team.done[i] = 0;
+            getcontext(&team.member[i]);
+            team.member[i].uc_stack.ss_sp = stacks[i];
+            team.member[i].uc_stack.ss_size = sizeof stacks[i];
+            team.member[i].uc_link = &team.host;
+            makecontext(&team.member[i], member_start, 0);
+        }
+        while (!team.done[0]) {
+            for (int i = 0; i < MEMBERS; i++) {
+                team.current = backward ? MEMBERS - 1 - i : i;
+                swapcontext(&team.host, &team.member[team.current]);
+            }
+            for (int i = 1; i < MEMBERS; i++)
+                if (team.done[i] != team.done[0]) {
+                    fprintf(stderr, "a barrier without the whole workgroup\n");
+                    exit(1);
+                }
+        }
+    }
+}
+
+static void run_group(const char *name, VkPipeline pipeline, Member native) {
+    for (int round = 0; round < 3; round++) {
+        prepare(round, 0);
+        run_team(native, expected + GUARD, 0);
+        run_team(native, flushed + GUARD, 1);
+        if (memcmp(expected, flushed, BYTES)) {
+            fprintf(stderr, "%s depends on the order of its invocations\n", name);
+            exit(1);
+        }
+        uint64_t sum = 0;
+        for (int row = 0; row < ROWS && !strcmp(name, "group_scan"); row++) {
+            uint64_t *word = expected + GUARD + row * WORDS;
+            sum = word[0] + (row % MEMBERS ? sum : 0);
+            if (word[1] != sum) {
+                fprintf(stderr, "wrong native prefix sum\n");
+                exit(1);
+            }
+        }
+        uint64_t data = address + GUARD * 8;
+        dispatch(pipeline, &data, sizeof data, ROWS / MEMBERS, 1, 1);
+        compare(name, round);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     char path[4096], name[128];
@@ -300,6 +375,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", dlerror());
         return 1;
     }
+    *(void (**)(void))dlsym(reference, "next_invocation") = member_wait;
     open_device();
     open_buffer();
     int line = 0, first = atoi(argv[2]), step = atoi(argv[3]), ran = 0, changed = 0;
@@ -318,6 +394,9 @@ int main(int argc, char **argv) {
             changed++;
         } else if (!strcmp(name, "pair")) {
             run_pair(pipeline, (Pair)symbol);
+            changed++;
+        } else if (!strncmp(name, "group_", 6)) {
+            run_group(name, pipeline, (Member)symbol);
             changed++;
         } else {
             int floats = !strncmp(name, "float_", 6);

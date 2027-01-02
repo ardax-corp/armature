@@ -1,6 +1,6 @@
 // Which memory an address points into. A graph treats every address as I64,
-// but a shader reaches a storage buffer through a variable of its own. The
-// value of such an address is the offset in that buffer.
+// but a shader reaches storage buffers and workgroup memory through variables.
+// The value of such an address is the offset in that memory.
 use armature::flow::analyze_flow;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -12,7 +12,16 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_comparison;
 use armature::ir::verify_kernel;
+use armature::spirv_interface::Operation;
 use collections::map::HashMap;
+
+/// Memory that a shader reaches through variables.
+enum Place {
+    // Descriptor set and binding.
+    Buffer(int, int),
+    // Bytes per element and element count.
+    Workgroup(int, int),
+}
 
 // An ordinary number or a device address. Other values index the places.
 const PLAIN = -1;
@@ -43,6 +52,22 @@ class Program {
     pub bodies: Vec<Body>,
     // Whether some access uses a device address.
     pub addressed: bool,
+}
+
+fn address_escapes() -> Error {
+    return Error::Unsupported(
+        "an address in a storage buffer or workgroup memory only takes an offset",
+    );
+}
+
+/// The shader operation of this name.
+fn operation(Vec<(string, Operation)> operations, string name) -> Option<Operation> {
+    for (known, op) in operations {
+        if known == name {
+            return Some(op);
+        }
+    }
+    return None;
 }
 
 // Operations on an address that keep or drop its place.
@@ -97,7 +122,7 @@ fn origin(Node node, Vec<int> row) -> Result<int, Error> {
     };
     for id in inputs {
         if row[id] != PLAIN {
-            raise Error::Unsupported("the address of a storage buffer only takes an offset");
+            raise address_escapes();
         }
     }
     return Ok(PLAIN);
@@ -160,7 +185,9 @@ impl Rows {
             if known == UNKNOWN {
                 self.of[e.target][i] = from;
             } else if known != from {
-                raise Error::Unsupported("an address points into one storage buffer or another");
+                raise Error::Unsupported(
+                    "an address points into different storage buffers or workgroup memory",
+                );
             }
         }
         return Ok(());
@@ -174,6 +201,7 @@ fn trace(
     Vec<Vec<Width>> types,
     Vec<int> inputs,
     Vec<(string, Graph, Vec<Vec<Width>>)> functions,
+    Vec<(string, Operation)> operations,
 ) -> Result<Program, Error> {
     let known: HashMap<string, (Graph, Vec<Vec<Width>>)> = HashMap::new();
     for (name, body, verified) in functions {
@@ -204,6 +232,16 @@ fn trace(
                     for id in args {
                         passed.push(row[id]);
                     }
+                    if let Some(_) = operation(operations, name) {
+                        for i in 0..passed.len() {
+                            if i > 0 && passed[i] != PLAIN {
+                                raise address_escapes();
+                            }
+                        }
+                        program.addressed = program.addressed ||
+                                            (passed.len() > 0 && passed[0] == PLAIN);
+                        continue;
+                    }
                     if find(program.bodies, name, passed) < 0 {
                         if let Some(found) = known.get(name) {
                             let (callee, verified) = found;
@@ -226,7 +264,7 @@ fn trace(
                 Exit::Return(v) => {
                     if row[v] != PLAIN {
                         raise Error::Unsupported(
-                            "a function returns the address of a storage buffer",
+                            "a function returns an address in a storage buffer or workgroup memory",
                         );
                     }
                 },

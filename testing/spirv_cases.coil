@@ -23,6 +23,7 @@ use io::file::write_bytes;
 use io::stdout;
 use io::sync::write_all;
 use spirv_floats::{floats, mix, ratios};
+use spirv_groups::{MEMBERS, alone, contended, exchange, group_inputs, scan, shared_operations};
 use spirv_lanes::{operations, places, places_mix, quotients, weave};
 use spirv_memory::{bits, narrow, pair, pair_hash, stir};
 use string::to_bytes;
@@ -600,6 +601,20 @@ fn main() {
     let _ = m.graph("pair_hash", pair_hash())?;
     out.options.define("pair_hash", pair_hash());
     out.add("pair", new ComputeShader((8, 1, 1), both), pair())?;
+    out.options.functions = Vec::new();
+    out.options.operations = shared_operations();
+    let group = new ComputeShader((MEMBERS, 1, 1), group_inputs());
+    out.add("group_scan", group, scan())?;
+    out.add("group_contended", group, contended())?;
+    out.add("group_alone", group, alone())?;
+    for seed in 0..30 {
+        let callee = "group_body_" + seed.show();
+        let random = new Random(seed, Kind::Plain);
+        let body = new Program([pass()], random, false).finish(Width::I64, None);
+        let _ = m.graph(callee, body)?;
+        out.options.functions = [(callee, body)];
+        out.add("group_exchange_" + seed.show(), group, exchange(callee))?;
+    }
     out.options.functions = Vec::new();
     out.kernel("float_all", floats(kernel_params()))?;
     out.random("float_", Kind::Single, 100, 300)?;

@@ -280,7 +280,8 @@ metadata independently versioned.
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
 integer, F32 and vector kernels and compares them with native code on a
-software Vulkan driver. Workgroup memory and a run on a real GPU are open.
+software Vulkan driver. Workgroups can share memory. F64 and a run on a real
+GPU are open.
 
 ## Research issue index
 
