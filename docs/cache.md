@@ -125,6 +125,13 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 24 keeps floating values in
+[preserved registers](calls.md#preserved-registers) on AArch64 and RV64,
+passes two-word results [straight to their uses](design.md#two-word-results)
+and leaves the frame record out of [small leaf functions](design.md#leaf-functions-without-a-frame-record)
+with unwind tables. Upgrading from revision 23 repopulates both raw and
+scalar entries on every target. The record format stays at 1.
+
 Code generation revision 23 [saves preserved registers later](design.md#saves-after-an-early-return)
 in functions that can return without them. Upgrading from revision 22
 repopulates both raw and scalar entries on every target. The record format

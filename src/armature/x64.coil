@@ -1538,6 +1538,15 @@ fn call_reg(Code code, int reg) {
     code.emit(0xd0 | (reg & 7));
 }
 
+// These may push the fixed or scratch registers they overwrite.
+fn steady(Node node) -> bool {
+    return match node {
+        Node::Apply(op, _, _) => !is_division(op) && !is_high_product(op),
+        Node::Unary(op, _) => op != Unary::PopCount,
+        default => true,
+    };
+}
+
 fn fits(Binary op, int n) -> bool {
     if is_division(op) || is_high_product(op) || op == Binary::AndNot || is_extremum(op) {
         return false;
@@ -1765,6 +1774,7 @@ fn float_target(Machine m) -> FloatTarget {
         MixedReturn::Separate,
         ArgumentStack::Words,
         None,
+        None,
         Variadic::SysV(vector_count),
         VectorRule::Registers,
     );
@@ -1792,6 +1802,7 @@ fn float_target(Machine m) -> FloatTarget {
         emit_range,
         None,
         fp_choose,
+        [],
     );
 }
 

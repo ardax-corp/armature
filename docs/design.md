@@ -1918,6 +1918,14 @@ more on `large`, which stays in registers. The time grows in line with
 the number of blocks. A chain of 1,600 blocks that carries 30 values
 takes about five times as long to compile as with the first plan alone.
 
+There is no second plan when it cannot save a memory access. That is the
+case when the first plan has no slots and saves registers for a single
+call outside every loop: each value that the call would destroy needs one
+write and one read in any plan. This covers the common function that ends
+in a call and reads one more value after it. A module of 64 such functions
+with 25 to 37 blocks each compiles with 145 million host instructions
+instead of 745 million, to the same bytes (issue 72).
+
 The first plan is kept in these cases.
 
 - Code compiled with value ranges or with hooks that capture values,
@@ -1962,6 +1970,122 @@ an early return. With no graph passes, saving on entry compares as follows.
 Saves stay on entry when the two paths join again after the calls, in
 code compiled with value ranges or hooks that capture values, and for
 registers that hold loop inputs in functions without calls.
+
+### Registers around internal calls
+
+The [`tuples` and `tiny` workloads](costs.md) call small internal functions.
+Three changes reduce the work around such calls. The tables show code with
+every pass enabled, before and after all three.
+
+| Target | Workload | Code bytes | Executed stack accesses | Executed instructions |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | `tuples` | 290 → 260 | 119 → 73 | 418 → 282 |
+| x86-64 | `tiny` | 1,353 → 1,353 | 389 → 197 | 840 → 552 |
+| AArch64 | `tuples` | 296 → 244 | 120 → 14 | 417 → 287 |
+| AArch64 | `tiny` | 2,192 → 1,424 | 390 → 6 | 866 → 578 |
+| RV64 | `tuples` | 356 → 276 | 120 → 14 | 516 → 298 |
+| RV64 | `tiny` | 2,768 → 1,232 | 390 → 6 | 1,128 → 456 |
+
+Compiling `tuples` on AArch64 and RV64 now allocates about 45% more
+objects, because the emitter compares a plan with preserved floating
+registers. Elsewhere the number grows by less than 8%.
+
+### Floating registers across calls
+
+AArch64 preserves the low 64 bits of eight floating registers and RV64
+preserves twelve floating registers. If the best plan so far keeps a
+floating value in memory, the emitter tries one more plan that may use
+them. It takes that plan only if the estimated cost is lower, including
+the saves on entry and the loads before each return. The saved words share
+the function's frame, and unwind tables record them. They also follow
+[later saves](#saves-after-an-early-return).
+
+A function with a vector in a register does not try this plan. A call may
+change the high half of these registers on AArch64.
+
+### Two-word results
+
+A call that returns two words, such as two I64 values or two F64 values,
+leaves each in its own ABI register. A `Node::Word` node that reads one of
+them names that register's value. The allocator therefore gives the two
+words separate homes as soon as the call ends, and the pair itself has no
+home. Before, the first word of two floats crossed to an integer register
+and back.
+
+This applies when one `Node::Word` at most reads each word and nothing else
+uses the pair. The nodes need not be next to the call. Any other pair keeps
+the older form with both words in fixed banks. In the other direction, a
+return of a final `Node::Words` takes its two inputs from wherever they are.
+
+### Leaf functions without a frame record
+
+With Linux unwind tables, every function used to push a frame record with
+the caller's frame pointer and, on AArch64 and RV64, the return address. In
+`tiny` that was a third of all executed instructions. A function now has no
+record if it
+
+- makes no calls,
+- has no spill slots, local storage or saved registers, and
+- takes no arguments from the stack.
+
+The rules at the start of the table then hold for the whole function, so
+its entry is also shorter. On x86-64, division, high halves of products and
+bit counts can push a register for a few instructions. Functions with these
+operations keep the record, because the distance from the stack pointer to
+the caller's frame would change. Framed macOS functions and Windows
+functions are unchanged.
+
+### A private convention for internal calls
+
+[Issue #31](https://github.com/ardax-corp/armature/issues/31) asked whether
+calls between functions of one module should use their own argument and
+result registers. This table classifies the executed instructions that move
+a word to or from the stack, before frame records were left out. The return
+address that an x86-64 `call` pushes is not listed.
+
+| Target | Workload | Calls | Frame records | Preserved registers | Spills and saves around calls | All instructions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | `tuples` | 16 | 34 | 6 | 32 | 330 |
+| x86-64 | `tiny` | 96 | 194 | 2 | 0 | 840 |
+| x86-64 | `calls` | 48 | 98 | 14 | 39 | 663 |
+| x86-64 | `recursion` | 109 | 220 | 216 | 108 | 2,282 |
+| x86-64 | `tagged` | 20 | 42 | 4 | 0 | 595 |
+
+Arguments and results already travel in registers, so a private convention
+would mostly change which registers a callee may use. That can save at most
+part of the two rightmost kinds of traffic. Frame records cost more in every
+workload, and leaving them out needs no agreement between caller and callee.
+Armature therefore keeps the platform convention for every function. This
+also keeps any function callable from C and through pointers.
+
+To pass the fields of a record as separate arguments, use a
+[field call](blocks.md#passing-private-fields-to-a-fixed-callee). It gives the
+private copy of the callee another signature under the same convention.
+
+### Records in memory and as fields
+
+These static counts compare a record of I32/F32 pairs that stays in memory
+with the same fields as separate values. They come from the
+[precision fixture](../testing/precision.coil), with the callee included for
+the two calls. Each pair is memory / fields.
+
+| Target | Case | Code bytes | Memory accesses | Register copies |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | 24 pairs across a callback | 2,968 / 2,072 | 348 / 218 | 31 / 30 |
+| AArch64 | 24 pairs across a callback | 1,520 / 1,232 | 206 / 176 | 73 / 52 |
+| RV64 | 24 pairs across a callback | 1,600 / 1,220 | 226 / 188 | 68 / 33 |
+| x86-64 | Call with one pair | 76 / 46 | 8 / 4 | 2 / 2 |
+| AArch64 | Call with one pair | 80 / 52 | 8 / 4 | 3 / 2 |
+| RV64 | Call with one pair | 100 / 76 | 10 / 6 | 2 / 2 |
+| x86-64 | Call with eight pairs | 442 / 352 | 56 / 34 | 3 / 6 |
+| AArch64 | Call with eight pairs | 332 / 256 | 50 / 24 | 3 / 10 |
+| RV64 | Call with eight pairs | 352 / 296 | 52 / 28 | 2 / 9 |
+
+Separate fields need less code and fewer memory accesses in each case, also
+when there are more of them than registers. The code contains no helper
+calls and no conversion between F32 and F64. The remaining copies on
+AArch64 and RV64 mostly belong to one edge of the first case, which
+reverses the order of all 24 pairs.
 
 ### Next-use spill decisions
 

@@ -111,8 +111,8 @@ test("mixed slot compaction preserves the floating bank and trims the integer su
                 Native::Lp64d => rv(m),
             };
             let sig = t.abi.classify(g.blocks[0].params, g.result)?;
-            let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
-            let (before, _, _, _, _) = plan_blocks(m, t, g, types, sig, true)?;
+            let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true, false)?;
+            let (before, _, _, _, _) = plan_blocks(m, t, g, types, sig, true, false)?;
             let prefix = m.abi.aligned(spill_bytes(before[1].regs));
             assert!(prefix > 0 && frame == before[1].frame && before[0].frame == 0);
             let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;

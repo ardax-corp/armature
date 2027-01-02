@@ -25,6 +25,8 @@ class LateSaves {
     pub block: int,
     pub inside: Vec<bool>,
     pub arrivals: Vec<int>,
+    // The same for the floating file, or empty if it has no saves.
+    pub floats: Vec<int>,
 }
 
 // Dominators tried before giving up.
@@ -137,13 +139,32 @@ fn reaches(Option<Region> region, int id) -> bool {
     };
 }
 
-/// Find a register for each parameter that the region keeps in a preserved
-/// one. Prefer the register that already holds it in the block before.
-fn arrive(Machine m, Graph g, Region region, Vec<Vec<int>> rows, int kept) -> Option<LateSaves> {
+fn save_later(
+    Machine m,
+    Graph g,
+    Region region,
+    Vec<Vec<int>> rows,
+    int kept,
+) -> Option<LateSaves> {
     let saved = 0;
     for i in 0..kept {
         saved |= 1 << m.abi.preserved[i];
     }
+    if let Some(homes) = arrive(g, region, rows, saved, m.abi.available & ~m.abi.reserved()) {
+        return Some(new LateSaves(region.block, region.inside, homes, []));
+    }
+    return None;
+}
+
+/// Find a register for each parameter that the region keeps in a saved
+/// one. Prefer the register that already holds it in the block before.
+fn arrive(
+    Graph g,
+    Region region,
+    Vec<Vec<int>> rows,
+    int saved,
+    int available,
+) -> Option<Vec<int>> {
     for i in 0..rows.len() {
         if !region.inside[i] && (occupied(rows[i]) & saved) != 0 {
             return None;
@@ -153,13 +174,13 @@ fn arrive(Machine m, Graph g, Region region, Vec<Vec<int>> rows, int kept) -> Op
     let row = rows[region.block];
     if row.len() == 0 {
         // No integer value exists in the block.
-        return Some(new LateSaves(region.block, region.inside, row));
+        return Some(row);
     }
     let homes: Vec<int> = Vec::with_capacity(params);
     for id in 0..params {
         homes.push(row[id]);
     }
-    let free = m.abi.available & ~m.abi.reserved() & ~occupied(homes);
+    let free = available & ~occupied(homes);
     for i in 0..rows.len() {
         if region.inside[i] || rows[i].len() == 0 {
             continue;
@@ -193,5 +214,5 @@ fn arrive(Machine m, Graph g, Region region, Vec<Vec<int>> rows, int kept) -> Op
             free &= ~(1 << homes[id]);
         }
     }
-    return Some(new LateSaves(region.block, region.inside, homes));
+    return Some(homes);
 }

@@ -210,6 +210,11 @@ checks, narrow elements, several results, totals, minima and maxima.
   below the index limit is readable, because the packed loop reads ahead.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
+- Chains of vector operations in a function that takes or returns vectors.
+  Each vector lives in two I64 registers between operations, so each
+  operation builds its inputs in a stack slot first. Every further F32x4
+  addition in a chain takes 11 instructions on x86-64 and AArch64, where
+  one would do. Keep such values in one vector register inside a block.
 - Shifts by one count in all lanes. SSE2 has such an instruction, but
   kernels describe a count per lane.
 
@@ -244,6 +249,8 @@ and [precision costs](precision.md).
   keeps the first plan: functions with value markers, straight-line
   functions that return aggregates in floating registers, and vectors kept
   as two words.
+- Two-word results used outside the block of their call still move
+  [through fixed register banks](design.md#two-word-results).
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
@@ -317,7 +324,7 @@ host and toolchain prerequisites.
 
 | Change | Representative checks under `scripts/` |
 | --- | --- |
-| Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
+| Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh`, `check-static-link.sh --cross` |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |

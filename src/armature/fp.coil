@@ -1,3 +1,4 @@
+use armature::ir::two_fields;
 use armature::ir::width_bytes;
 use armature::addressing::FOLDED;
 use armature::addressing::match_address;
@@ -19,6 +20,11 @@ use armature::ir::split_words;
 use armature::ir::mixed64;
 use armature::ir::record_width;
 use armature::ir::returns_record_call;
+use armature::pair_results::forward_pairs;
+use armature::pair_results::permuted;
+use armature::pair_results::restored;
+use armature::pair_results::word_readers;
+use armature::passes::remap_node;
 use armature::registers::EFFECT_ONLY;
 use armature::ir::FloatOp;
 use armature::ir::Unary;
@@ -113,6 +119,10 @@ class FloatTarget {
     pub hooks: Option<CallHooks>,
     // Preserve the selected FP bit pattern, including signed zero and NaN payloads.
     pub choose: fn(Code, bool, int, int, int, int) -> unit,
+    // Registers outside the other masks whose low 64 bits survive calls,
+    // in the order to save them. Leave it empty if the unwinder cannot
+    // restore them.
+    pub preserved: Vec<int>,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -196,7 +206,7 @@ fn bank(
     let abi = t.abi;
     let gp = abi.integer;
     let mask = if fp {
-        t.available
+        t.available | stable
     } else {
         (gp.available & ~gp.reserved()) | stable
     };
@@ -284,9 +294,10 @@ fn scalar_plan(
     Vec<Width> widths,
     Vec<Location> args,
     Vec<int> roots,
+    bool forward,
 ) -> Result<ScalarPlan, Error> {
     let last = live_selected(m, f.params.len(), f.nodes, roots, m.indexed.is_some());
-    return plan_live(m, t, f, widths, args, last);
+    return plan_live(m, t, f, widths, args, last, forward);
 }
 
 fn plan_live(
@@ -296,8 +307,9 @@ fn plan_live(
     Vec<Width> widths,
     Vec<Location> args,
     Vec<int> last,
+    bool forward,
 ) -> Result<ScalarPlan, Error> {
-    return plan_near(m, t, f, widths, args, last, None);
+    return plan_near(m, t, f, widths, args, last, None, forward);
 }
 
 /// Homes where the edges around a block expect its values. Empty rows
@@ -305,6 +317,8 @@ fn plan_live(
 class Hints {
     // Callee-saved registers that integers can also use.
     pub stable: int,
+    // The same for floating values of up to 64 bits.
+    pub stable_floats: int,
     // Registers of parameters without ABI inputs.
     pub integers: Vec<int>,
     pub floats: Vec<int>,
@@ -334,6 +348,77 @@ fn shifted(Vec<int> homes, int slots) -> Vec<int> {
 }
 
 fn plan_near(
+    Machine m,
+    FloatTarget t,
+    Function f,
+    Vec<Width> widths,
+    Vec<Location> args,
+    Vec<int> last,
+    Option<Hints> near,
+    bool forward,
+) -> Result<ScalarPlan, Error> {
+    if !forward {
+        return plan_rows(m, t, f, widths, args, last, near);
+    }
+    let params = f.params.len();
+    let order = forward_pairs(params, f.nodes, widths, last, f.output);
+    if order.len() == 0 {
+        return plan_rows(m, t, f, widths, args, last, near);
+    }
+    // Allocate as if each word were read right after its call.
+    let ids = filled(widths.len() + 1, widths.len());
+    for id in 0..params {
+        ids[id] = id;
+    }
+    for i in 0..order.len() {
+        ids[params + order[i]] = params + i;
+    }
+    let nodes: Vec<Node> = Vec::with_capacity(order.len());
+    for i in order {
+        nodes.push(remap_node(f.nodes[i], ids));
+    }
+    let uses: Vec<int> = Vec::with_capacity(last.len());
+    for at in permuted(last, params, order) {
+        uses.push(if at < 0 {
+            at
+        } else {
+            ids[at]
+        });
+    }
+    let output = if f.output < 0 {
+        f.output
+    } else {
+        ids[f.output]
+    };
+    let hinted: Option<Hints> = None;
+    if let Some(hints) = near {
+        hinted = Some(
+            new Hints(
+                hints.stable,
+                hints.stable_floats,
+                hints.integers,
+                hints.floats,
+                permuted(hints.wanted, params, order),
+                permuted(hints.wanted_floats, params, order),
+                permuted(hints.lasting, params, order),
+            ),
+        );
+    }
+    let plan = plan_rows(
+        m,
+        t,
+        new Function(f.params, f.result, nodes, output),
+        permuted(widths, params, order),
+        args,
+        uses,
+        hinted,
+    )?;
+    plan.regs = restored(plan.regs, params, order);
+    plan.gp = restored(plan.gp, params, order);
+    return Ok(plan);
+}
+
+fn plan_rows(
     Machine m,
     FloatTarget t,
     Function f,
@@ -384,7 +469,15 @@ fn plan_near(
     }
     let near_floats = match near {
         Some(hints) => Some(
-            guide(f.params.len(), f.nodes, last, 0, hints.floats, hints.wanted_floats, Vec::new()),
+            guide(
+                f.params.len(),
+                f.nodes,
+                last,
+                hints.stable_floats,
+                hints.floats,
+                hints.wanted_floats,
+                hints.lasting,
+            ),
         ),
         None => None,
     };
@@ -606,7 +699,7 @@ fn stack_relay(
     if f.result == Width::Bool {
         gp[n] = m.abi.result;
     }
-    mixed_call(code, m, t, widths, gp, regs, pointer, inputs, name, node, n, 0, 0, None)?;
+    mixed_call(code, m, t, widths, gp, regs, pointer, inputs, name, node, n, 0, 0, (-1, -1), None)?;
     m.ret(code);
     return Ok(Some(code.artifact()));
 }
@@ -647,7 +740,7 @@ fn emit_classified(
             bytes = 0;
         }
     }
-    let plan = plan_live(m, t, f, widths, sig.args, last)?;
+    let plan = plan_live(m, t, f, widths, sig.args, last, t.hooks.is_none())?;
     let code = Code::reserve(8 * f.nodes.len() + 16);
     let (frame, aligned) = frame_size(
         m,
@@ -656,7 +749,20 @@ fn emit_classified(
         plan.aligned_bytes + bytes,
         f.output,
     )?;
-    scalar_entry(code, m, t, sig, f.params, plan, frame, 0, false, None);
+    scalar_entry(
+        code,
+        m,
+        t,
+        sig,
+        f.params,
+        plan,
+        frame,
+        0,
+        new FloatArea(0, 0),
+        false,
+        false,
+        None,
+    );
     scalar_nodes(code, m, t, f.nodes, widths, plan, plan.frame, aligned)?;
     if let Some(fields) = direct {
         let i = 0;
@@ -676,7 +782,7 @@ fn emit_classified(
             },
         );
     } else {
-        scalar_result(code, m, t, plan, f.output, f.result, sig.result);
+        scalar_result(code, m, t, plan, f.nodes, widths, f.output, f.result, sig.result);
     }
     adjust(code, m, frame, false);
     m.ret(code);
@@ -745,14 +851,56 @@ fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
 // again from this instruction on.
 class SaveMap {
     pub record: fn(int, Vec<int>, int, int) -> unit,
-    pub forget: fn(int, Vec<int>, int) -> unit,
+    pub record_floats: fn(int, Vec<int>, int, int) -> unit,
+    pub forget: fn(int) -> unit,
 }
 
-fn record_saves(Code code, Machine m, int frame, int kept, Option<SaveMap> saves) {
-    if let Some(map) = saves {
-        let total = m.abi.aligned(frame + kept * 8);
-        map.record(code.offset(), m.abi.preserved, kept, m.abi.entry_bytes + total - frame);
+/// Floating registers that a function saves, starting at an offset from
+/// the stack pointer inside its frame.
+class FloatArea {
+    pub count: int,
+    pub offset: int,
+}
+
+fn move_area(Code code, FloatTarget t, FloatArea area, bool store) {
+    for i in 0..area.count {
+        t.memory(code, true, t.preserved[i], t.sp, area.offset + i * 8, store);
     }
+}
+
+fn record_saves(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    int frame,
+    int kept,
+    FloatArea area,
+    Option<SaveMap> saves,
+) {
+    if let Some(map) = saves {
+        let top = m.abi.entry_bytes + m.abi.aligned(frame + kept * 8);
+        if kept > 0 {
+            map.record(code.offset(), m.abi.preserved, kept, top - frame);
+        }
+        if area.count > 0 {
+            map.record_floats(code.offset(), t.preserved, area.count, top - area.offset);
+        }
+    }
+}
+
+/// Save every preserved register that the function uses.
+fn save_all(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    int frame,
+    int kept,
+    FloatArea area,
+    Option<SaveMap> saves,
+) {
+    save_kept(code, m, frame, kept);
+    move_area(code, t, area, true);
+    record_saves(code, m, t, frame, kept, area, saves);
 }
 
 fn scalar_entry(
@@ -764,18 +912,26 @@ fn scalar_entry(
     ScalarPlan plan,
     int frame,
     int kept,
+    FloatArea area,
     bool held,
+    bool leaf,
     Option<SaveMap> saves,
 ) {
     let regs = plan.regs;
     let gp = plan.gp;
-    if let Some(setup) = t.abi.setup {
-        setup(code);
+    let bare = leaf && frame == 0 && kept == 0 && area.count == 0 && sig.stack_bytes == 0;
+    let setup = t.abi.setup;
+    if bare {
+        if let Some(next) = t.abi.bare {
+            setup = Some(next.begin);
+        }
+    }
+    if let Some(begin) = setup {
+        begin(code);
     }
     let total = open_frame(code, m, frame, kept);
-    if held && kept > 0 {
-        save_kept(code, m, frame, kept);
-        record_saves(code, m, frame, kept, saves);
+    if held {
+        save_all(code, m, t, frame, kept, area, saves);
     }
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
@@ -981,6 +1137,7 @@ fn marked_nodes(
     let saves: Vec<int> = Vec::new();
     let start = id;
     let call_index = 0;
+    let readers: Vec<int> = Vec::new();
     let next = match markers {
         Some(points) => points.next(),
         None => -1,
@@ -1071,6 +1228,26 @@ fn marked_nodes(
             } else {
                 gp_live[call_index]
             };
+            let fields = (-1, -1);
+            if two_fields(widths[id]) && regs[id] == EFFECT_ONLY {
+                let params = widths.len() - nodes.len();
+                if readers.len() == 0 {
+                    // Every live value has a home in one of the files.
+                    let homes: Vec<int> = Vec::with_capacity(regs.len());
+                    for at in 0..regs.len() {
+                        homes
+                            .push(
+                                if regs[at] == -1 && gp.len() > 0 {
+                                    gp[at]
+                                } else {
+                                    regs[at]
+                                },
+                            );
+                    }
+                    readers = word_readers(params, nodes, widths, homes);
+                }
+                fields = word_homes(readers, widths, gp, regs, 2 * (id - params));
+            }
             mixed_call(
                 code,
                 m,
@@ -1085,6 +1262,7 @@ fn marked_nodes(
                 id,
                 live,
                 fp_live[call_index],
+                fields,
                 markers,
             )?;
             call_index = call_index + 1;
@@ -1142,6 +1320,11 @@ fn marked_nodes(
             continue;
         }
         if let Node::Word(pair, index) = node {
+            if regs[pair] == EFFECT_ONLY {
+                // The call already wrote this word.
+                id = id + 1;
+                continue;
+            }
             if mixed64(widths[pair]) {
                 if widths[id] == Width::F64 {
                     if regs[id] >= 0 {
@@ -1407,6 +1590,8 @@ fn scalar_result(
     Machine m,
     FloatTarget t,
     ScalarPlan plan,
+    Vec<Node> nodes,
+    Vec<Width> widths,
     int output,
     Width w,
     Location result_loc,
@@ -1414,6 +1599,12 @@ fn scalar_result(
     let regs = plan.regs;
     let gp = plan.gp;
     if result_loc == Location::Void {
+        return;
+    }
+    if two_fields(w) && regs[output] == FOLDED {
+        if let Node::Words(a, b) = nodes[output - (widths.len() - nodes.len())] {
+            return_words(code, m, t, field_registers(t, w, result_loc), plan, widths, a, b);
+        }
         return;
     }
     if record_width(w) && regs[output] == EFFECT_ONLY {
@@ -1468,6 +1659,138 @@ fn scalar_result(
             t.record_result(code, w, false);
         }
     }
+}
+
+// The result register of each word. Floating ones follow the integer file.
+fn field_registers(FloatTarget t, Width w, Location result) -> (int, int) {
+    return match result {
+        Location::IntegerPair(first, second) => (first, second),
+        Location::FloatPair(first, second) => (FIRST_SLOT + first, FIRST_SLOT + second),
+        Location::Mixed(integer, value) => if w == Width::F64I64 {
+            (FIRST_SLOT + value, integer)
+        } else {
+            (integer, FIRST_SLOT + value)
+        },
+        default => (FIRST_SLOT + t.abi.float_result, FIRST_SLOT + t.abi.second_float_result),
+    };
+}
+
+// Move a word between a home and an ABI register of either file.
+fn return_word(Code code, Machine m, FloatTarget t, int to, int home, bool float) {
+    if to >= FIRST_SLOT {
+        let dst = to - FIRST_SLOT;
+        if float {
+            write(code, t, true, dst, read(code, t, true, home, dst));
+        } else {
+            bits_to_float(code, m, t, dst, home);
+        }
+    } else if float {
+        bits_to_integer(code, m, t, to, read(code, t, true, home, t.left));
+    } else {
+        move_integer(code, m, to, home);
+    }
+}
+
+fn accept_word(Code code, Machine m, FloatTarget t, int from, int home, bool float) {
+    if home < 0 {
+        return;
+    }
+    if from < FIRST_SLOT {
+        if float {
+            bits_to_float(code, m, t, home, from);
+        } else {
+            move_integer(code, m, home, from);
+        }
+    } else if float {
+        write(code, t, true, home, from - FIRST_SLOT);
+    } else {
+        bits_to_integer(code, m, t, home, from - FIRST_SLOT);
+    }
+}
+
+// Copy a word out of the way of the other one.
+fn park(Code code, Machine m, FloatTarget t, int reg, bool float) -> int {
+    if float {
+        t.copy(code, true, t.right, reg);
+        return t.right;
+    }
+    copy_reg(code, m, m.abi.temporary, reg);
+    return m.abi.temporary;
+}
+
+fn return_words(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    (int, int) to,
+    ScalarPlan plan,
+    Vec<Width> widths,
+    int a,
+    int b,
+) {
+    let (first, second) = to;
+    let float_a = floating(widths[a]);
+    let float_b = floating(widths[b]);
+    let x = if float_a {
+        plan.regs[a]
+    } else {
+        plan.gp[a]
+    };
+    let y = if float_b {
+        plan.regs[b]
+    } else {
+        plan.gp[b]
+    };
+    if takes(first, y, float_b) {
+        if !takes(second, x, float_a) {
+            return_word(code, m, t, second, y, float_b);
+            return_word(code, m, t, first, x, float_a);
+            return;
+        }
+        y = park(code, m, t, y, float_b);
+    }
+    return_word(code, m, t, first, x, float_a);
+    return_word(code, m, t, second, y, float_b);
+}
+
+// Whether an ABI register also holds the value of this home.
+fn takes(int reg, int home, bool float) -> bool {
+    return home >= 0 &&
+           home < FIRST_SLOT &&
+           reg == if float {
+        home + FIRST_SLOT
+    } else {
+        home
+    };
+}
+
+// Write the words of a call result to the values that read them.
+fn accept_words(
+    Code code,
+    Machine m,
+    FloatTarget t,
+    (int, int) from,
+    (int, int) homes,
+    (bool, bool) floats,
+) {
+    let (first, second) = from;
+    let (x, y) = homes;
+    let (float_x, float_y) = floats;
+    if takes(second, x, float_x) {
+        if !takes(first, y, float_y) {
+            accept_word(code, m, t, second, y, float_y);
+            accept_word(code, m, t, first, x, float_x);
+            return;
+        }
+        // A home in the same file as the register that it takes.
+        second = if float_x {
+            FIRST_SLOT + park(code, m, t, second - FIRST_SLOT, true)
+        } else {
+            park(code, m, t, second, false)
+        };
+    }
+    accept_word(code, m, t, first, x, float_x);
+    accept_word(code, m, t, second, y, float_y);
 }
 
 fn needs_integer(Vec<Width> widths) -> bool {
@@ -1675,6 +1998,29 @@ fn transfer_fields(Code code, FloatTarget t, int addr, int n, bool wide, bool st
     }
 }
 
+// The homes of the values that read the first and the second word of a
+// call result without a home of its own.
+fn word_homes(
+    Vec<int> readers,
+    Vec<Width> widths,
+    Vec<int> gp,
+    Vec<int> regs,
+    int at,
+) -> (int, int) {
+    let homes = [-1, -1];
+    for k in 0..2 {
+        let id = readers[at + k];
+        if id >= 0 {
+            homes[k] = if floating(widths[id]) {
+                regs[id]
+            } else {
+                gp[id]
+            };
+        }
+    }
+    return (homes[0], homes[1]);
+}
+
 fn mixed_call(
     Code code,
     Machine m,
@@ -1689,6 +2035,7 @@ fn mixed_call(
     int id,
     int live,
     int fp_live,
+    (int, int) fields,
     Option<Markers> markers,
 ) -> Result<unit, Error> {
     if is_packed_call(node) {
@@ -1809,6 +2156,18 @@ fn mixed_call(
         }
     }
     // Capture the result before restoring any live ABI result register.
+    let (x, y) = fields;
+    if x >= 0 || y >= 0 {
+        let (float_x, float_y) = match widths[id] {
+            Width::I64Pair => (false, false),
+            Width::F64Pair => (true, true),
+            Width::F64I64 => (true, false),
+            default => (false, true),
+        };
+        let from = field_registers(t, widths[id], sig.result);
+        let homes = (source(x, words), source(y, words));
+        accept_words(code, m, t, from, homes, (float_x, float_y));
+    }
     match sig.result {
         Location::Void => {
             if gp[id] >= 0 {

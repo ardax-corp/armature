@@ -109,7 +109,7 @@ test("SysV mixed leaf loops promote GP spills and record the preserved prefix on
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
-    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
+    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true, false)?;
     let fp = plans[1].regs;
     assert!(frame > 0 && plans[1].frame > 0);
     // A fixed unwind layout with no save map cannot describe new saves.
@@ -132,7 +132,8 @@ test("SysV mixed leaf loops promote GP spills and record the preserved prefix on
                 saves.registers.push(regs[i]);
             }
         },
-        fn (int pc, Vec<int> regs, int count) => (),
+        fn (int pc, Vec<int> regs, int count, int distance) => (),
+        fn (int pc) => (),
     );
     let artifact = emit_scalar_graph(m, t, g, types, Some(map), None)?;
     assert!(saves.events.len() == 1);

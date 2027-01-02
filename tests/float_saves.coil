@@ -1,0 +1,99 @@
+use armature::builtins::Native;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use banked::{Mixed, check_case, check_mixed, plan_mixed, plan_splits};
+use tests::assert;
+
+const I = Width::I64;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+// f(n, x, y) { do { (x, y) = (g(n), x + y) } while (--n > 0); return x - y }
+// An early exit for n <= 0 leaves the loop on a path of its own.
+fn rolling(Width w, bool early) -> Graph {
+    return rolling_after([I, w, w], w, early);
+}
+
+fn rolling_after(Vec<Width> params, Width w, bool early) -> Graph {
+    let head = Block::new(params);
+    let none = head.push(Node::Const(I, 0));
+    let stop = head.push(Node::Apply(Binary::LtS, 0, none));
+    let skip = if early {
+        new Edge(3, [1])
+    } else {
+        new Edge(2, [1, 2])
+    };
+    head.exit = Exit::Branch(stop, skip, new Edge(4, [0, 1, 2]));
+    let body = Block::new([I, w, w]);
+    let got = body.push(Node::Direct("g", [0], w));
+    let sum = body.push(Node::Float(FloatOp::Add, 1, 2));
+    let left = body.push(Node::Apply(Binary::Sub, 0, body.push(Node::Const(I, 1))));
+    let more = body.push(Node::Apply(Binary::GtS, left, body.push(Node::Const(I, 0))));
+    body.exit = Exit::Branch(more, new Edge(1, [left, got, sum]), new Edge(2, [got, sum]));
+    let done = Block::new([w, w]);
+    done.exit = Exit::Return(done.push(Node::Float(FloatOp::Sub, 0, 1)));
+    let leaf = Block::new([w]);
+    leaf.exit = Exit::Return(0);
+    let setup = Block::new([I, w, w]);
+    setup.exit = Exit::Jump(new Edge(1, [0, 1, 2]));
+    return new Graph([head, body, done, leaf, setup], w);
+}
+
+// The plan that the emitter prefers.
+fn chosen(Native t, Graph g) -> Result<Mixed, string> {
+    if let Ok(found) = plan_mixed(t, g) {
+        let (_, mixed) = found;
+        if let Some(all) = mixed {
+            if let Ok(plans) = plan_splits(t, all) {
+                return Ok(plans[plans.len() - 1]);
+            }
+        }
+    }
+    raise "expected a plan with both register files";
+}
+
+test("floating values stay in registers across the calls of a loop") {
+    for t in targets() {
+        for w in [Width::F32, Width::F64] {
+            for early in [false, true] {
+                let g = rolling(w, early);
+                assert!(check_case(t, g)?);
+                let all = chosen(t, g)?;
+                let saved = all.floats > 0;
+                assert!(saved == (t != Native::SystemV64));
+                assert!(all.late.is_some() == early);
+                if all.floats > 0 {
+                    for live in all.plans[1].fp_live {
+                        assert!(live == 0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+test("a preserved floating register needs a save") {
+    for t in [Native::Aapcs64, Native::Lp64d] {
+        let all = chosen(t, rolling(Width::F64, false))?;
+        assert!(check_mixed(t, all)?);
+        all.floats = 0;
+        assert!(check_mixed(t, all).is_err());
+    }
+}
+
+// Only the low half of a preserved register survives a call.
+test("a function with vectors does not use preserved floating registers") {
+    let g = rolling_after([I, Width::F64, Width::F64, Width::F32x4], Width::F64, false);
+    let b = g.blocks[0];
+    let _ = b.push(Node::Store(b.push(Node::StackSlot(16)), 3));
+    let all = chosen(Native::Aapcs64, g)?;
+    assert!(all.floats == 0);
+}

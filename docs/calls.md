@@ -1295,10 +1295,15 @@ callee-saved registers for integer values live across repeated calls.
 For example, a pointer can stay in a register through two calls taking
 and returning F32. In mixed graphs, two saves of the same register must
 occur on a common reachable path, or one save must occur in a loop.
-Two calls on mutually exclusive arms alone do not qualify. Floating
-registers still use per-call saves. [Linux unwind tables](modules.md#linux-stack-walking)
-track the integer saves. Windows and framed macOS functions keep per-call
-saves for both banks.
+Two calls on mutually exclusive arms alone do not qualify.
+[Linux unwind tables](modules.md#linux-stack-walking) track the saves.
+Windows and framed macOS functions keep per-call saves for both banks.
+
+F32 and F64 values can use the preserved floating registers of AArch64 and
+RV64 in the same way. System V x86-64 has none, so its floating values
+still go to the stack around a call. AArch64 preserves only the low 64 bits
+of these registers. A function that handles a vector in a register
+therefore leaves them alone.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
@@ -1306,16 +1311,17 @@ exits. Back edges to block zero skip this setup. A leaf loop can also
 use preserved registers for spills. An isolated call outside a loop
 keeps the usual caller saves.
 
-| Target | Eligible registers | Left available for a frame pointer |
-| --- | --- | --- |
-| System V x86-64 | RBX, R12–R15 | RBP |
-| AArch64 | X19–X28 | X29 |
-| RV64 | s1–s11 | s0 |
+| Target | Integer registers | Floating registers | Left available for a frame pointer |
+| --- | --- | --- | --- |
+| System V x86-64 | RBX, R12–R15 | none | RBP |
+| AArch64 | X19–X28 | D8–D15 | X29 |
+| RV64 | s1–s11 | fs0–fs11 | s0 |
 
 These registers share the 96 KiB fixed frame limit with spill slots.
 Spills take priority. If the saves would exceed the limit, the remaining
 values use caller saves. The choice is an optimization and may change
-between releases. See the [measurements](design.md#callee-saved-registers).
+between releases. See the measurements for [integer](design.md#callee-saved-registers)
+and [floating](design.md#registers-around-internal-calls) registers.
 
 ## Try a round trip
 

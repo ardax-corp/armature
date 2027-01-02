@@ -522,13 +522,13 @@ test("a mixed pair inherits the dying second field in its register bank") {
     let m = native_machine(Native::SystemV64);
     let t = x86(m);
     let sig = t.abi.classify(f.params, f.result)?;
-    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output])?;
+    let plan = scalar_plan(m, t, f, widths, sig.args, [f.output], false)?;
     assert!(plan.regs[value] == t.abi.float_result);
     assert!(plan.regs[f.output] == plan.regs[value]);
     // A second use of the float after packing keeps the two homes distinct.
     let pair = f.output;
     let _ = f.push(Node::Direct("observe", [value], w));
-    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [pair])?;
+    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [pair], false)?;
     assert!(live.regs[pair] != live.regs[value]);
 }
 
@@ -571,10 +571,10 @@ test("a later call keeps the earlier record live in both banks") {
     let m = native_machine(Native::SystemV64);
     let t = x86(m);
     let sig = t.abi.classify(f.params, f.result)?;
-    let terminal = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output])?;
+    let terminal = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output], false)?;
     assert!(terminal.regs[f.output] < 0 && terminal.gp[f.output] < 0);
     let _ = f.push(Node::Direct("tick", [], Width::F64Pair));
-    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output])?;
+    let live = scalar_plan(m, t, f, verify(f)?, sig.args, [f.output], false)?;
     assert!(live.regs[f.output] >= 0 && live.gp[f.output] >= 0);
 }
 
@@ -633,7 +633,7 @@ test("mixed loops rename live integer inputs but keep float saves and fixed fram
     let m = native_machine(Native::SystemV64);
     let t = x86(m);
     let sig = t.abi.classify(b.params, f)?;
-    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true)?;
+    let (plans, _, _, frame, _) = plan_blocks(m, t, g, types, sig, true, false)?;
     let saved = plans[0].gp_live[0];
     let fp = plans[0].fp_live[0];
     assert!(saved != 0 && fp != 0);
