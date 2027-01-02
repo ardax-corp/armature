@@ -43,6 +43,7 @@ impl VectorBackend for PlatformValue {
         let target = match backend.abi {
             PlatformAbi::LinuxSystemV => Native::SystemV64,
             PlatformAbi::MacX86_64 => Native::SystemV64,
+            PlatformAbi::WindowsArm64 => Native::Aapcs64,
             PlatformAbi::LinuxAapcs64 => Native::Aapcs64,
             PlatformAbi::AppleArm64 => Native::Aapcs64,
             PlatformAbi::LinuxLp64d => Native::Lp64d,

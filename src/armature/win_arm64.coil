@@ -1,0 +1,75 @@
+// Windows ARM64 uses the AAPCS64 register banks for fixed signatures.
+// Keep x18 reserved and spill across calls rather than saving nonvolatile
+// registers not described by our fixed FP/LR unwind sequence.
+use armature::Artifact;
+use armature::Code;
+use armature::a64::machine;
+use armature::a64::float_target;
+use armature::a64::full_range;
+use armature::convention::Variadic;
+use armature::a64::setup_frame;
+use armature::a64::leave_frame;
+use armature::a64::trap_frame;
+use armature::features::Features;
+use armature::fp::FloatTarget;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::verify;
+use armature::machine::Machine;
+use armature::native_forms::native_graph;
+use armature::scalar_graph::lower_classified;
+use armature::vector_packed::Packing;
+use armature::wide_args::PairRule;
+use armature::wide_div::as_graph;
+
+fn windows_machine(Features features) -> Machine {
+    let m = machine();
+    m.features = features;
+    m.abi.preserved = [];
+    m.abi.entry_bytes = 16;
+    m.abi.link = -1;
+    m.leave_with(leave_frame);
+    m.trap = trap_frame;
+    return m;
+}
+
+fn windows_scalar(Machine m) -> FloatTarget {
+    let t = float_target(m);
+    t.abi.setup = Some(setup_frame);
+    t.abi.variadic = Variadic::Unsupported;
+    t.preserved = [];
+    return t;
+}
+
+fn windows_graph(Features features, Graph g) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    let m = windows_machine(features);
+    return lower_classified(
+        m,
+        native_graph(g, types, features),
+        types,
+        windows_scalar(m),
+        full_range,
+        Some(PairRule::Even),
+        Packing::Neon,
+    );
+}
+
+fn windows_function(Features features, Function f) -> Result<Artifact, Error> {
+    let _ = verify(f)?;
+    return windows_graph(features, as_graph(f));
+}
+
+fn instruction(readonly Vec<byte> body, int at) -> int {
+    return (body[at] as int) | ((body[at + 1] as int) << 8) | ((body[at + 2] as int) << 16) |
+           ((body[at + 3] as int) << 24);
+}
+
+fn framed_arm(readonly Vec<byte> body, int start, int end) -> bool {
+    return end - start >= 12 &&
+           (end - start) % 4 == 0 &&
+           instruction(body, start) == 0xa9bf7bfd &&
+           instruction(body, start + 4) == 0x910003fd;
+}

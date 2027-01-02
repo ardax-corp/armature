@@ -197,6 +197,7 @@ fn write_target(Code out, Platform platform) {
             out.word(minimum);
         },
         Platform::WindowsX64 => out.emit(6),
+        Platform::WindowsArm64 => out.emit(15),
         Platform::TunedDesktop(system, features) => {
             out.emit(8);
             out.emit(
@@ -204,6 +205,7 @@ fn write_target(Code out, Platform platform) {
                     Desktop::MacX86_64 => 4,
                     Desktop::AppleArm64 => 5,
                     Desktop::WindowsX64 => 6,
+                    Desktop::WindowsArm64 => 15,
                 },
             );
             out.word(features.mask());
@@ -394,6 +396,7 @@ fn read_tuned(Reader r) -> Option<Platform> {
     let desktop = match tag {
         4 => Some((Desktop::MacX86_64, Native::SystemV64)),
         5 => Some((Desktop::AppleArm64, Native::Aapcs64)),
+        15 => Some((Desktop::WindowsArm64, Native::Aapcs64)),
         6 => Some((Desktop::WindowsX64, Native::SystemV64)),
         default => None,
     };
@@ -447,6 +450,7 @@ fn read_target(Reader r) -> Option<Platform> {
         4 => Some(Platform::MacX86_64),
         5 => Some(Platform::AppleArm64),
         6 => Some(Platform::WindowsX64),
+        15 => Some(Platform::WindowsArm64),
         7 => Some(Platform::Custom(r.name(false)?)),
         8 => read_tuned(r),
         9 => read_ios(r, false),
@@ -556,6 +560,8 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
         Platform::AndroidApi(cpu, _) => linux_machine(cpu),
         Platform::Tuned(cpu, _, _) => linux_machine(cpu),
         Platform::AppleArm64 => 183,
+        Platform::WindowsArm64 => 183,
+        Platform::TunedDesktop(Desktop::WindowsArm64, _) => 183,
         Platform::IosArm64(_, _) => 183,
         Platform::TunedDesktop(Desktop::AppleArm64, _) => 183,
         Platform::Custom(_) => 0,

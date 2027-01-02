@@ -7,6 +7,8 @@ use armature::ssa::number_graph;
 use armature::ssa::localize;
 use armature::darwin::Arm64;
 use armature::win64::Win64;
+use armature::features::Features;
+use armature::win_arm64::windows_graph;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::rv64::Lp64d;
@@ -157,6 +159,10 @@ impl Reader {
 // Raw code without unwind tables where the platform has such a form.
 // Intel Macs run the System V code of Linux.
 fn compile(Graph g, PlatformAbi abi) -> Result<Vec<byte>, Error> {
+    if abi == PlatformAbi::WindowsArm64 {
+        let body = windows_graph(Features::none(), g)?;
+        return Ok(body.bytes);
+    }
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {

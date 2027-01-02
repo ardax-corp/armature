@@ -1207,6 +1207,27 @@ fn probe(Code code, int size) {
     }
 }
 
+// Keep a frame record throughout every non-leaf body. The incoming
+// link is saved once, outside the temporary area for outgoing arguments.
+fn setup_frame(Code code) {
+    code.word(0xa9bf7bfd); // STP X29, X30, [SP, #-16]!
+    code.word(0x910003fd); // MOV X29, SP
+}
+
+fn return_frame(Code code) {
+    leave_frame(code, fn (Code out) => out.word(0xd65f03c0));
+}
+
+fn leave_frame(Code code, Code -> unit last) {
+    code.word(0xa8c17bfd); // LDP X29, X30, [SP], #16
+    last(code);
+}
+
+fn trap_frame(Code code) {
+    code.word(0xa8c17bfd);
+    code.word(0xd4200000);
+}
+
 fn frame_change(Code code, int size, bool enter) {
     if enter {
         if size >= 2048 {

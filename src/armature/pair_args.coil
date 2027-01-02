@@ -130,7 +130,9 @@ fn plan_signature(
         );
     }
     let separate = buffer_result(result) &&
-                   (abi == PlatformAbi::LinuxAapcs64 || abi == PlatformAbi::AppleArm64);
+                   (abi == PlatformAbi::WindowsArm64 ||
+                    abi == PlatformAbi::LinuxAapcs64 ||
+                    abi == PlatformAbi::AppleArm64);
     if separate {
         if params.len() == 0 || params[0] != Width::I64 {
             raise PlanError::InvalidScalar(0);
@@ -147,6 +149,7 @@ fn plan_signature(
     let plan = match abi {
         PlatformAbi::LinuxSystemV => word_plan(Native::SystemV64, args)?,
         PlatformAbi::MacX86_64 => word_plan(Native::SystemV64, args)?,
+        PlatformAbi::WindowsArm64 => word_plan(Native::Aapcs64, args)?,
         PlatformAbi::LinuxAapcs64 => word_plan(Native::Aapcs64, args)?,
         PlatformAbi::LinuxLp64d => word_plan(Native::Lp64d, args)?,
         PlatformAbi::AppleArm64 => apple_plan(args)?,

@@ -33,6 +33,8 @@ test("native models round trip and agree with writer capabilities") {
         "x86_64-macos",
         "aarch64-macos+lse",
         "x86_64-windows+bmi1",
+        "aarch64-windows",
+        "aarch64-windows+lse",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "aarch64-linux-android",
@@ -52,6 +54,8 @@ test("native models round trip and agree with writer capabilities") {
         assert!(spec.open_object(true).is_ok());
         if model.format == ObjectFormat::MachO {
             assert!(caps.unwind == UnwindFormat::Compact);
+        } else if model.convention == CallingConvention::WinArm64 {
+            assert!(caps.unwind == UnwindFormat::WinArm64);
         } else if model.format == ObjectFormat::Coff {
             assert!(caps.unwind == UnwindFormat::Win64);
         } else {

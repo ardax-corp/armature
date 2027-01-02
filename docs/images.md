@@ -1,7 +1,7 @@
 # Link a flat image
 
 Use `armature::image::Module` to place generated code and data at a known
-address. Targets include macOS on Intel and Apple Silicon, Windows x64,
+address. Targets include macOS on Intel and Apple Silicon, Windows x64 and ARM64,
 and Linux System V x86-64, AAPCS64 and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
@@ -20,16 +20,16 @@ The [Linux JIT](jit.md#select-risc-v-vectors-on-linux) checks the plan
 against the current thread. Cross-compilation and linking need no probe.
 
 For Windows x64, choose `Module::windows_x64()`. To select a backend by
-name, pass `TargetSpec::parse("x86_64-windows")?` and an unwind flag to
+name, pass a spec for `x86_64-windows` or `aarch64-windows` and an unwind flag to
 `Module::for_target(spec, unwind)?`. The flag controls Linux and macOS
 DWARF tables. For [macOS loading](jit.md#macos), choose `x86_64-macos` or
 `aarch64-macos` and use the destination page size.
 Windows always includes unwind data for typed functions, graphs and
 compiled bodies. Use `define_artifact` only for genuine Win64 leaves that
 leave the stack and nonvolatile registers unchanged. For an artifact
-using Armature's Win64 RBP frame, use `define_frame_artifact`. It checks
+using Armature's x64 RBP frame or ARM64 FP/LR frame, use `define_frame_artifact`. It checks
 the prologue. The caller guarantees the rest of the frame contract.
-See [Windows x64 loading](jit.md#windows-x64) for registration and retirement.
+See [Windows x64](jit.md#windows-x64) or [Windows ARM64](jit.md#windows-arm64) for registration and retirement.
 
 ## Compile and bind
 
@@ -119,8 +119,8 @@ The lookup rejects functions, imports and missing names. To access the
 contents of a live mapping, use [a scoped data borrow](jit.md#access-named-data).
 
 `plan.machine()` returns the Linux ELF machine number, the Mach CPU type
-(`0x01000007` for Intel or `0x0100000c` for Apple Silicon), or the Windows x64
-COFF value `0x8664`. The loader checks this before reserving memory.
+(`0x01000007` for Intel or `0x0100000c` for Apple Silicon), or a Windows COFF
+machine number (`0x8664` for x64 or `0xaa64` for ARM64). The loader checks this before reserving memory.
 `plan.page_size()` returns the alignment used for layout.
 Leave the published boundaries unchanged. `plan.validate()` rejects edits.
 

@@ -1,4 +1,4 @@
-// AMD64 COFF object with shared unwind info for typed definitions.
+// AMD64 and ARM64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
 use armature::compiled::Body;
 use armature::compiled::Desktop;
@@ -41,6 +41,14 @@ use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Width;
 
+use armature::win_arm64::windows_function;
+use armature::win_arm64::windows_graph;
+use armature::win_arm64::framed_arm;
+use armature::win_arm64::instruction;
+use armature::win_arm64_unwind::arm_tables;
+
+const ARM64 = 0xaa64;
+
 const AMD64 = 0x8664;
 
 const ADDR32NB = 3; // image-relative RVA
@@ -48,6 +56,14 @@ const ADDR32NB = 3; // image-relative RVA
 const READ_DATA = 0x40300040; // read-only initialized data, aligned to four
 
 fn patch_size(int cpu, Relocation r) -> int {
+    if cpu == ARM64 && r.addend == 0 {
+        if r.kind == RelocKind::ArmCall26 {
+            return 4;
+        }
+        if r.kind == RelocKind::ArmGotPair {
+            return 8;
+        }
+    }
     if cpu == AMD64 &&
        (r.kind == RelocKind::X86Call32 || r.kind == RelocKind::X86Address32) &&
        r.addend == -4 {
@@ -57,6 +73,16 @@ fn patch_size(int cpu, Relocation r) -> int {
 }
 
 // Object and in-memory Windows writers use the same ABI and relocation checks.
+fn windows_arm_unit(Features features) -> Unit {
+    return Unit::new(
+        4,
+        ARM64,
+        fn (Function f) use (features) => windows_function(features, f),
+        fn (Graph g) use (features) => windows_graph(features, g),
+        patch_size,
+    );
+}
+
 fn windows_unit(Features features) -> Unit {
     return Unit::new(
         1,
@@ -85,6 +111,26 @@ class Module {
 }
 
 impl Module {
+    pub fn is_arm64() -> bool {
+        return self.platform.baseline() == Platform::WindowsArm64;
+    }
+
+    pub static fn arm64() -> Module {
+        return Module::for_windows(true, Features::none());
+    }
+
+    pub static fn for_windows(bool arm, Features features) -> Module {
+        if arm {
+            return new Module(
+                desktop_platform(Desktop::WindowsArm64, features),
+                windows_arm_unit(features),
+                [],
+                [],
+            );
+        }
+        return Module::tuned(features);
+    }
+
     pub static fn x86_64() -> Module {
         return Module::tuned(Features::none());
     }
@@ -131,20 +177,29 @@ impl Module {
 
     /// Install a typed body compiled separately for this module's ABI.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        // Win64 always describes the RBP frame in .pdata and .xdata.
+        // Windows always describes typed frames in .pdata and .xdata.
         let id = body.install(self.unit, name, self.platform, true)?;
         return Ok(self.record(id));
     }
 
     pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
+        if self.is_arm64() && !framed_arm(body, 0, body.len()) {
+            raise Error::BadBody;
+        }
         let id = self.unit.define(name, body)?;
         return Ok(self.record(id));
     }
 
-    /// The caller guarantees the Win64 RBP frame contract throughout the
+    /// The caller guarantees the Windows frame contract throughout the
     /// body. Reject an incompatible prologue before publishing the function.
     pub fn define_frame_artifact(string name, Artifact output) -> Result<int, Error> {
-        check_frame(output)?;
+        if self.is_arm64() {
+            if !framed_arm(output.bytes, 0, output.bytes.len()) {
+                raise Error::BadBody;
+            }
+        } else {
+            check_frame(output)?;
+        }
         let id = self.unit.define_artifact(name, output)?;
         return Ok(self.record(id));
     }
@@ -159,6 +214,9 @@ impl Module {
 
     /// Supply only the named C parameters before the ellipsis.
     pub fn declare_variadic(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if self.is_arm64() {
+            raise Error::Unsupported("Windows ARM64 variadic calls");
+        }
         return self.unit.declare_variadic(name, params, result);
     }
 
@@ -208,7 +266,7 @@ impl Module {
             return self.graph(name, g);
         }
         let features = self.platform.features();
-        let guard = define_guarded(self.unit, features, name, g, actions, values)?;
+        let guard = define_guarded(self.unit, self.is_arm64(), features, name, g, actions, values)?;
         self.guards.push(guard);
         return Ok(self.record(guard.id));
     }
@@ -268,8 +326,12 @@ impl Module {
         Vec<Signature> signatures,
         Vec<Signature> inline_signatures,
     ) -> Result<Vec<byte>, string> {
+        if self.is_arm64() {
+            raise "ARM64 CodeView is unavailable";
+        }
         let debug = codeview(self.unit.functions, info, signatures, inline_signatures)?;
         return match emit_object(
+            false,
             self.unit.functions,
             self.framed,
             self.guards,
@@ -284,7 +346,14 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return emit_object(self.unit.functions, self.framed, self.guards, self.unit.segments, None);
+        return emit_object(
+            self.is_arm64(),
+            self.unit.functions,
+            self.framed,
+            self.guards,
+            self.unit.segments,
+            None,
+        );
     }
 }
 
@@ -363,14 +432,18 @@ fn overflow(Code out, int count) {
     }
 }
 
-fn rva(Code out, int offset, int index) {
+fn rva(bool arm, Code out, int offset, int index) {
     out.word(offset);
     out.word(index);
-    short(out, ADDR32NB);
+    short(out, if arm {
+        2
+    } else {
+        ADDR32NB
+    });
 }
 
 // The implicit addend is the offset from the symbol of the target.
-fn table(Code out, Code data, Vec<Field> fields, int handler, int info) {
+fn table(bool arm, Code out, Code data, Vec<Field> fields, int handler, int info) {
     for b in data.finish() {
         out.emit(b as int);
     }
@@ -381,7 +454,7 @@ fn table(Code out, Code data, Vec<Field> fields, int handler, int info) {
             Target::Handler => handler,
             Target::Info => info,
         };
-        rva(out, field.at, index);
+        rva(arm, out, field.at, index);
     }
 }
 
@@ -418,10 +491,11 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    return emit_object(functions, framed, [], segments, None);
+    return emit_object(false, functions, framed, [], segments, None);
 }
 
 fn emit_object(
+    bool arm,
     Vec<Definition> functions,
     Vec<int> framed,
     Vec<Guard> guards,
@@ -461,8 +535,21 @@ fn emit_object(
         }
     }
     let start = 20 + 40 * sections;
+    if arm {
+        for f in functions {
+            for r in f.relocations {
+                if r.kind == RelocKind::ArmGotPair {
+                    text.count += 1;
+                }
+            }
+        }
+    }
     let xdata = start + text.size + reloc_bytes(text.count);
-    let tables = windows_tables(functions, framed, guards);
+    let tables = if arm {
+        arm_tables(functions, framed, guards)?
+    } else {
+        windows_tables(functions, framed, guards)
+    };
     let (info, rows) = (tables.info.offset(), tables.rows.offset());
     let (info_count, row_count) = (tables.info_fields.len(), tables.row_fields.len());
     let pdata = xdata + info + reloc_bytes(info_count);
@@ -494,7 +581,11 @@ fn emit_object(
         raise Error::Unsupported("COFF object exceeds format limits");
     }
     let out = Code::reserve(end);
-    short(out, AMD64);
+    short(out, if arm {
+        ARM64
+    } else {
+        AMD64
+    });
     short(out, sections);
     out.word(0);
     out.word(symbols);
@@ -522,7 +613,11 @@ fn emit_object(
     let i = 0;
     for f in functions {
         while out.offset() < start + text.starts[i] {
-            out.emit(0x90);
+            if arm {
+                out.word(0xd503201f);
+            } else {
+                out.emit(0x90);
+            }
         }
         for b in f.body {
             out.emit(b as int);
@@ -534,6 +629,24 @@ fn emit_object(
     for f in functions {
         for r in f.relocations {
             let site = text.starts[i] + r.offset;
+            if arm {
+                let index = text.indices.get_or(r.symbol, 0);
+                out.word(site);
+                out.word(index);
+                if r.kind == RelocKind::ArmCall26 {
+                    short(out, 3); // BRANCH26
+                } else {
+                    // Materialize the address directly. The image writer
+                    // keeps the original ADRP/LDR pair for its import slots.
+                    let dst = instruction(f.body, r.offset) & 31;
+                    out.replace_word(start + site + 4, 0x91000000 | (dst << 5) | dst);
+                    short(out, 4); // PAGEBASE_REL21
+                    out.word(site + 4);
+                    out.word(index);
+                    short(out, 6); // PAGEOFFSET_12A
+                }
+                continue;
+            }
             // REL32 measures from the end of the field. Its implicit
             // addend is zero for the producer's explicit -4 addend.
             out.replace_word(start + site, 0);
@@ -547,8 +660,8 @@ fn emit_object(
     if n > 0 {
         let handler = text.indices.get_or(HANDLER, 0);
         let index = text.indices.len();
-        table(out, tables.info, tables.info_fields, handler, index);
-        table(out, tables.rows, tables.row_fields, handler, index);
+        table(arm, out, tables.info, tables.info_fields, handler, index);
+        table(arm, out, tables.rows, tables.row_fields, handler, index);
     }
     for segment in segments {
         if segment.kind != Storage::Zero {
@@ -566,7 +679,14 @@ fn emit_object(
             for fix in segment.pointers {
                 out.word(fix.offset);
                 out.word(text.indices.get_or(fix.symbol, 0));
-                short(out, 1); // IMAGE_REL_AMD64_ADDR64
+                short(
+                    out,
+                    if arm {
+                        14
+                    } else {
+                        1
+                    },
+                ); // ADDR64
             }
         }
     }

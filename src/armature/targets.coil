@@ -183,7 +183,11 @@ fn coff_code(Session<Coff> m) -> Emitter {
         fn (string name, Function f) use (m) => m.writer.function(name, f),
         fn (string name, Graph g) use (m) => m.writer.graph(name, g),
         fn () use (m) => m.writer.finish(),
-        Some(lines),
+        if m.writer.is_arm64() {
+            None
+        } else {
+            Some(lines)
+        },
     );
 }
 
@@ -226,6 +230,7 @@ enum PlatformAbi {
     MacX86_64,
     AppleArm64,
     WindowsX64,
+    WindowsArm64,
 }
 
 /// Every optional scalar instruction with an encoder for this machine.
@@ -277,6 +282,7 @@ enum CallingConvention {
     Lp64d,
     AppleArm64,
     Win64,
+    WinArm64,
 }
 
 enum ByteOrder {
@@ -294,6 +300,7 @@ enum UnwindFormat {
     Dwarf,
     Compact,
     Win64,
+    WinArm64,
 }
 
 /// Backend support for a valid native target, independent of the current host.
@@ -407,6 +414,9 @@ impl TargetSpec {
         if minimum != Minimum::Unspecified {
             raise "unexpected deployment minimum";
         }
+        if os == OperatingSystem::Windows && isa == Isa::Aarch64 {
+            return Ok(TargetSpec::baseline(PlatformAbi::WindowsArm64));
+        }
         if os == OperatingSystem::Windows && isa == Isa::X86_64 {
             return Ok(TargetSpec::baseline(PlatformAbi::WindowsX64));
         }
@@ -431,6 +441,7 @@ impl TargetSpec {
             PlatformAbi::LinuxAapcs64 => CallingConvention::Aapcs64,
             PlatformAbi::LinuxLp64d => CallingConvention::Lp64d,
             PlatformAbi::AppleArm64 => CallingConvention::AppleArm64,
+            PlatformAbi::WindowsArm64 => CallingConvention::WinArm64,
             PlatformAbi::WindowsX64 => CallingConvention::Win64,
         };
     }
@@ -473,7 +484,11 @@ impl TargetSpec {
         return match self.format() {
             ObjectFormat::Elf64 => UnwindFormat::Dwarf,
             ObjectFormat::MachO => UnwindFormat::Compact,
-            ObjectFormat::Coff => UnwindFormat::Win64,
+            ObjectFormat::Coff => if self.isa() == Isa::Aarch64 {
+                UnwindFormat::WinArm64
+            } else {
+                UnwindFormat::Win64
+            },
         };
     }
 
@@ -533,6 +548,7 @@ impl TargetSpec {
         return match self.abi {
             PlatformAbi::MacX86_64 => OperatingSystem::MacOS,
             PlatformAbi::AppleArm64 => OperatingSystem::MacOS,
+            PlatformAbi::WindowsArm64 => OperatingSystem::Windows,
             PlatformAbi::WindowsX64 => OperatingSystem::Windows,
             default => OperatingSystem::Linux,
         };
@@ -560,6 +576,7 @@ impl TargetSpec {
             ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
             ("x86_64-macos", Isa::X86_64, OperatingSystem::MacOS, native, mac),
             ("aarch64-macos", Isa::Aarch64, OperatingSystem::MacOS, native, mac),
+            ("aarch64-windows", Isa::Aarch64, OperatingSystem::Windows, native, none),
             ("x86_64-windows", Isa::X86_64, OperatingSystem::Windows, native, none),
             ("aarch64-linux-android", Isa::Aarch64, OperatingSystem::Android, native, android),
             ("x86_64-linux-android", Isa::X86_64, OperatingSystem::Android, native, android),
@@ -670,6 +687,7 @@ impl TargetSpec {
         let system = match self.abi {
             PlatformAbi::MacX86_64 => Desktop::MacX86_64,
             PlatformAbi::AppleArm64 => Desktop::AppleArm64,
+            PlatformAbi::WindowsArm64 => Desktop::WindowsArm64,
             default => Desktop::WindowsX64,
         };
         return desktop_platform(system, self.features);
@@ -681,6 +699,7 @@ impl TargetSpec {
             CallingConvention::Aapcs64 => Isa::Aarch64,
             CallingConvention::Lp64d => Isa::Riscv64,
             CallingConvention::AppleArm64 => Isa::Aarch64,
+            CallingConvention::WinArm64 => Isa::Aarch64,
             CallingConvention::Win64 => Isa::X86_64,
         };
     }
@@ -696,7 +715,7 @@ impl TargetSpec {
 
     /// Return three or four homogeneous doubles in FP registers.
     pub fn homogeneous_double_results() -> bool {
-        return self.abi == PlatformAbi::LinuxAapcs64 || self.abi == PlatformAbi::AppleArm64;
+        return self.isa() == Isa::Aarch64;
     }
 
     pub fn linux_abi() -> Option<Native> {
@@ -784,6 +803,9 @@ impl TargetSpec {
     }
 
     pub fn open_locals(bool tables) -> Result<LocalWriter, string> {
+        if self.abi == PlatformAbi::WindowsArm64 {
+            raise "ARM64 CodeView is unavailable";
+        }
         return match self.destination(tables)? {
             Destination::Elf(writer) => {
                 let m = new Session(writer);
@@ -868,7 +890,9 @@ impl TargetSpec {
     fn destination(bool tables) -> Result<Destination, string> {
         self.check()?;
         if self.format() == ObjectFormat::Coff {
-            return Ok(Destination::Windows(Coff::tuned(self.features)));
+            return Ok(
+                Destination::Windows(Coff::for_windows(self.isa() == Isa::Aarch64, self.features)),
+            );
         }
         if let Some(deployment) = self.ios() {
             let simulator = deployment.environment == Environment::Simulator;

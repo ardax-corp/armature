@@ -36,6 +36,8 @@ test("finished body round trips for every platform and frame mode") {
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
+        "aarch64-windows",
+        "aarch64-windows+lse",
     ] {
         for tables in [false, true] {
             let body = compile(TargetSpec::parse(arch)?, tables, graph)?;

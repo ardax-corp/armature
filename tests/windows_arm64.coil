@@ -1,0 +1,79 @@
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::cache_codec::encode;
+use armature::cache_codec::decode;
+use armature::coff::Module;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::image::Module as Image;
+use armature::targets::CallingConvention;
+use armature::targets::Isa;
+use armature::targets::ObjectFormat;
+use armature::targets::OperatingSystem;
+use armature::targets::TargetSpec;
+use armature::targets::UnwindFormat;
+use collections::map::HashMap;
+use tests::assert;
+
+test("ARM64 COFF separates Windows workers, caches, frames and imports") {
+    let spec = TargetSpec::parse("aarch64-windows")?;
+    let model = spec.model()?;
+    assert!(model.os == OperatingSystem::Windows && model.isa == Isa::Aarch64);
+    assert!(model.format == ObjectFormat::Coff && model.convention == CallingConvention::WinArm64);
+    assert!(spec.homogeneous_double_results() && spec.linux_abi().is_none());
+    assert!(spec.unwind_format() == UnwindFormat::WinArm64);
+    assert!(TargetSpec::parse("aarch64-windows+bmi1").is_err());
+    assert!(spec.open_locals(true).is_err());
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(b.push(Node::Direct("callback", [0], w)));
+    let g = new Graph([b], w);
+    let worker = compile(spec, false, g)?;
+    let bytes = encode(worker);
+    let decoded = decode(bytes);
+    assert!(decoded.is_some());
+    if let Some(body) = decoded {
+        let wrong = Module::x86_64();
+        assert!(wrong.define_compiled("caller", body).is_err());
+        let out = Module::arm64();
+        assert!(out.define_frame("bad", [0 as byte, 0 as byte, 0 as byte, 0 as byte]).is_err());
+        assert!(out.declare_variadic("bad", [w], w).is_err());
+        assert!(out.define_compiled("caller", body)? == 0);
+        let direct = Module::arm64();
+        let _ = direct.graph("caller", g)?;
+        assert!(out.finish()? == direct.finish()?);
+        let image = Image::for_target(spec, false)?;
+        let _ = image.define_compiled("caller", body)?;
+        let plan = image.plan(4096)?;
+        assert!(plan.machine() == 0xaa64 && plan.frame_offset() > 0);
+        let imports: HashMap<string, int> = HashMap::new();
+        let _ = imports.insert("callback", 0x20000001);
+        assert!(plan.link(0x10000000, imports).is_err());
+        let _ = imports.insert("callback", 0x20000000);
+        assert!(plan.link(0x10000000, imports)? == plan.link(0x40000000, imports)?);
+    }
+}
+
+test("ARM64 cleanup rejects invalid owners without publishing a definition") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let call = b.push(Node::Direct("work", [0, 1], w));
+    b.exit = Exit::Return(call);
+    let g = new Graph([b], w);
+    let m = Module::arm64();
+    let before = m.finish()?;
+    assert!(m.graph_cleanup_args("bad", g, [new ReleaseArg(0, call, 2, "drop")]).is_err());
+    assert!(m.finish()? == before);
+    let _ = m.graph_cleanup_args("args", g, [new ReleaseArg(0, call, 1, "drop")])?;
+    let _ = m.graph_cleanup_values("values", g, [new ReleaseValue(0, call, 1, "drop")])?;
+    let args = m.symbol_sites(0)?;
+    let values = m.symbol_sites(1)?;
+    assert!(args == values && args.len() == 2);
+    let (_, release) = args[1];
+    assert!(release == "drop");
+    let _ = m.finish()?;
+}

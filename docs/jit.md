@@ -1,4 +1,4 @@
-# Run generated functions on Linux, macOS and Windows x64
+# Run generated functions on Linux, macOS and Windows
 
 On Linux, start with [the Coil example](../examples/jit.coil) and its
 [typed C bridge](../examples/jit_host.c). From the repository root run
@@ -116,6 +116,24 @@ unwinder crashes when a landing pad belongs to a function from
 way, which is enough for stack walks. On Apple Silicon they return
 `-ENOTSUP` for an image with cleanup, so it never loads. Keep the whole mapping live through
 deregistration at the same address, and release it only afterwards.
+
+## Windows ARM64
+
+Build [windows_jit.c](../runtime/windows_jit.c) for Windows ARM64.
+`host_platform()?` returns `Platform::WindowsArm64`. Use
+`Module::for_target(TargetSpec::parse("aarch64-windows")?, true)?`
+with the native page size. Imported function addresses must be aligned
+to four bytes. A plan that requires LSE needs a host reporting that feature.
+
+Follow the [Windows publication and retirement steps](#windows-x64).
+On ARM64 the last eight bytes of the 16-byte header are reserved.
+Each subsequent runtime function entry holds two 32-bit RVAs, one for
+the start of the code and one for the unwind record. All unwind records
+follow the entries. Register the table before executing any code, keep
+it registered while a frame can be active, then deregister it before
+release. Protected calls need an import for `__C_specific_handler`.
+The [native test](../tests/windows_arm64.c) exercises both static and
+registered frames with `RaiseException`.
 
 ## Windows x64
 

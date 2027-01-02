@@ -56,6 +56,7 @@ fn host_target() -> Result<TargetSpec, LoadError> {
         183 => PlatformAbi::LinuxAapcs64,
         243 => PlatformAbi::LinuxLp64d,
         0x8664 => PlatformAbi::WindowsX64,
+        0xaa64 => PlatformAbi::WindowsArm64,
         CPU_X86_64 => PlatformAbi::MacX86_64,
         CPU_ARM64 => PlatformAbi::AppleArm64,
         default => {

@@ -65,6 +65,8 @@ test("cache revision, target, feature, table and pipeline contributions are stab
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
+        "aarch64-windows",
+        "aarch64-windows+lse",
     ] {
         let spec = TargetSpec::parse(arch)?;
         keys.push(key(spec, false, "", g));

@@ -1,0 +1,68 @@
+// One protected definition exercises both COFF and the JIT registration path.
+use armature::ir::Error;
+use armature::cleanup_writer::CleanupWriter;
+use armature::Code;
+use armature::targets::TargetSpec;
+use armature::cleanup_writer::open_cleanup;
+use armature::cleanup_plan::OnUnwind;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Binary;
+use armature::image::Module;
+use collections::map::HashMap;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let spec = TargetSpec::parse("aarch64-windows")?;
+    let writer = open_cleanup(spec)?;
+    let image = Module::for_target(spec, true)?;
+    if build(writer, image).is_err() {
+        raise "Windows ARM64 emission failed";
+    }
+}
+
+fn build(CleanupWriter writer, Module image) -> Result<(), Error> {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let value = b.push(Node::Direct("adjust", [0, 1], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, value)));
+    let g = new Graph([b], w);
+    let actions: Vec<OnUnwind> = [new OnUnwind(0, value, "release_owner")];
+    let _ = writer.graph("guarded", g, actions)?;
+    let d = Width::F64;
+    let f = Function::new([w, d, w, w, w, w, w, w, w, w, w, d], d);
+    f.output = f.push(Node::Direct("mix", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], d));
+    let _ = writer.object.code.function("relay", f)?;
+    let _ = writer.object.data("marker", [37 as byte], 1, false)?;
+    let addr = Function::new(Vec::new(), w);
+    addr.output = addr.push(Node::Address("marker"));
+    let _ = writer.object.code.function("get_marker", addr)?;
+    let obj = writer.object.code.finish()?;
+
+    let _ = image.graph_cleanup("guarded", g, actions)?;
+    let plan = image.plan(4096)?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("adjust", 0x30000000);
+    let _ = imports.insert("release_owner", 0x30000010);
+    let _ = imports.insert("__C_specific_handler", 0x30000020);
+    let bytes = plan.link(0x10000000, imports)?;
+    let header = Code::reserve(28);
+    header.word(obj.len());
+    header.word(plan.size);
+    header.word(plan.readonly);
+    header.word(plan.writable);
+    header.word(plan.frame_offset());
+    header.word(plan.entry("guarded")?);
+    header.word(plan.machine());
+    for part in [header.finish(), obj, bytes] {
+        if write_all(stdout(), part).is_err() {
+            raise Error::Unsupported("write failed");
+        }
+    }
+    return Ok(());
+}

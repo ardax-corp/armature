@@ -1,4 +1,4 @@
-// Release owners when an exception passes a Windows x64 function.
+// Release owners when an exception passes a Windows x64 or ARM64 function.
 //
 // The system unwinder has no landing pads that resume. It calls a
 // termination handler instead, a small function that receives the frame
@@ -32,6 +32,11 @@ use armature::vector_packed::Packing;
 use armature::vector_packed::win_inline;
 use armature::wide_args::PairRule;
 use armature::win64::scalar_target;
+use armature::win_arm64::windows_machine;
+use armature::win_arm64::windows_scalar;
+use armature::a64::setup_frame as arm_setup;
+use armature::a64::return_frame as arm_return;
+use armature::a64::full_range;
 use armature::win64::tuned_target;
 use armature::win64_record::LoweredPairs;
 use armature::win64_record::map_pairs;
@@ -142,6 +147,53 @@ fn second(Vec<ReleaseValue> actions, LoweredPairs lowered) -> Vec<ReleaseValue> 
     return moved;
 }
 
+// ARM64 termination funclets receive the interrupted frame pointer (X29) in X1.
+// Save it across callbacks. Slots are below the interrupted FP/LR pair.
+fn arm_handler(
+    Code code,
+    Machine m,
+    int distance,
+    Vec<string> releases,
+    fn(Code, readonly Machine, string) -> unit call,
+) {
+    arm_setup(code);
+    m.frame(code, 16, true);
+    m.stack(code, 1, 0, true);
+    for i in 0..releases.len() {
+        m.stack(code, 1, 0, false);
+        let offset = (distance - i) * 8;
+        code.word(0xd2800010 | ((offset & 0xffff) << 5)); // MOVZ X16
+        code.word(0xf2a00010 | ((offset >> 16) << 5)); // MOVK X16, LSL #16
+        code.word(0xcb100020); // SUB X0, X1, X16
+        code.word(0xf9400000); // LDR X0, [X0]
+        call(code, m, releases[i]);
+    }
+    m.frame(code, 16, false);
+    arm_return(code);
+}
+
+fn arm_begin(Sites sites, Code code) {
+    sites.begin();
+    arm_setup(code);
+}
+
+fn protected_arm(
+    Features features,
+    Graph g,
+    Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
+) -> Result<(Artifact, Vec<Cleanup>), Error> {
+    let types = verify_graph(g)?;
+    let m = windows_machine(features);
+    let t = windows_scalar(m);
+    let body = protect(g, types, t, PairRule::Even, Packing::Neon, actions, values)?;
+    let sites = body.sites;
+    t.abi.setup = Some(fn (Code code) use (sites) => arm_begin(sites, code));
+    t.hooks = Some(call_hooks(body, fn (Code code) => code.word(0xd503201f)));
+    let output = emit_scalar_graph(m, t, body.graph, body.types, None, Some(full_range))?;
+    return sites.append(output, m, t.direct, fn (int base, int depth) => depth - base, arm_handler);
+}
+
 fn protected_graph(
     Features features,
     Graph g,
@@ -178,6 +230,7 @@ fn protected_graph(
 /// stay private until the whole definition is accepted.
 fn define_guarded(
     Unit unit,
+    bool arm,
     Features features,
     string name,
     Graph g,
@@ -192,7 +245,11 @@ fn define_guarded(
     for value in values {
         unit.stage_call(pending, value.release, params, Width::Void)?;
     }
-    let (body, regions) = protected_graph(features, g, actions, values)?;
+    let (body, regions) = if arm {
+        protected_arm(features, g, actions, values)?
+    } else {
+        protected_graph(features, g, actions, values)?
+    };
     if !valid_cleanups(regions, body.bytes.len()) {
         raise Error::BadBody;
     }
@@ -278,6 +335,11 @@ impl Tables {
 
     pub fn scopes(Guard guard, Vec<byte> body) -> int {
         let at = self.append(frame_info(body, HAS_HANDLER));
+        self.scope_data(guard);
+        return at;
+    }
+
+    pub fn scope_data(Guard guard) {
         self.info_fields.push(new Field(self.info.offset(), Target::Handler, 0));
         self.info.word(0);
         self.info.word(guard.regions.len());
@@ -291,7 +353,6 @@ impl Tables {
             }
             self.info.word(0);
         }
-        return at;
     }
 
     // Calls share handlers, which appear in the order of their first use.

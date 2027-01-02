@@ -102,6 +102,10 @@ int main(void) {
 
     assert(armature_cache_write_failures_v1(cache) == 0);
     clear(cache);
+    // ARM64 COFF supports cached typed bodies without CodeView sidecars.
+    compare(cache, "aarch64-windows", 3, 3, NULL, 0, 3);
+    compare(cache, "aarch64-windows", 3, 0, NULL, 3, 0);
+    clear(cache);
     const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v",
                              "x86_64-macos", "aarch64-macos", "x86_64-windows",
                              "aarch64-linux-android", "x86_64-linux-android",

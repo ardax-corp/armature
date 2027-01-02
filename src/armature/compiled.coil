@@ -29,6 +29,7 @@ enum Platform {
     AppleArm64,
     IosArm64(bool, int), // simulator flag and packed deployment version
     WindowsX64,
+    WindowsArm64,
     TunedDesktop(Desktop, Features),
     Custom(string),
 }
@@ -37,6 +38,7 @@ enum Desktop {
     MacX86_64,
     AppleArm64,
     WindowsX64,
+    WindowsArm64,
 }
 
 impl Platform {
@@ -59,7 +61,8 @@ impl Platform {
     }
 
     pub fn is_windows() -> bool {
-        return self.baseline() == Platform::WindowsX64;
+        let base = self.baseline();
+        return base == Platform::WindowsX64 || base == Platform::WindowsArm64;
     }
 
     pub fn is_darwin() -> bool {
@@ -78,6 +81,7 @@ fn desktop_platform(Desktop system, Features features) -> Platform {
     return match system {
         Desktop::MacX86_64 => Platform::MacX86_64,
         Desktop::AppleArm64 => Platform::AppleArm64,
+        Desktop::WindowsArm64 => Platform::WindowsArm64,
         Desktop::WindowsX64 => Platform::WindowsX64,
     };
 }

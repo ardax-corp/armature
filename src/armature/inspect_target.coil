@@ -14,6 +14,8 @@ use armature::machine::Machine;
 use armature::fp::FloatTarget;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
+use armature::win_arm64::windows_machine;
+use armature::win_arm64::windows_scalar;
 use armature::x64::machine as x86_machine;
 use armature::x64::float_target as x86_scalar;
 use armature::win64::target as win_machine;
@@ -22,8 +24,8 @@ use armature::a64::machine as arm_machine;
 use armature::a64::float_target as arm_scalar;
 use armature::darwin::scalar_target as apple_scalar;
 use armature::darwin::framed_target;
-use armature::darwin::leave_frame;
-use armature::darwin::trap_frame;
+use armature::a64::leave_frame;
+use armature::a64::trap_frame;
 use armature::rv64::tuned_machine as rv_machine;
 use armature::rv64::float_target as rv_scalar;
 
@@ -47,6 +49,7 @@ fn pair_rule(TargetSpec spec) -> Option<PairRule> {
     return match spec.abi {
         PlatformAbi::LinuxSystemV => Some(PairRule::Consecutive),
         PlatformAbi::MacX86_64 => Some(PairRule::Consecutive),
+        PlatformAbi::WindowsArm64 => Some(PairRule::Even),
         PlatformAbi::LinuxAapcs64 => Some(PairRule::Even),
         PlatformAbi::AppleArm64 => Some(PairRule::Whole),
         PlatformAbi::LinuxLp64d => Some(PairRule::Split),
@@ -123,6 +126,10 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     if spec.abi == PlatformAbi::LinuxLp64d {
         let m = rv_machine(spec.features);
         return Ok(linux_profile(Native::Lp64d, m, rv_scalar(m)));
+    }
+    if spec.abi == PlatformAbi::WindowsArm64 {
+        let m = windows_machine(spec.features);
+        return Ok(new Profile(m, windows_scalar(m), identity, neon, 31, arm_marker));
     }
     if spec.abi == PlatformAbi::AppleArm64 || spec.abi == PlatformAbi::LinuxAapcs64 {
         let m = arm_machine();
