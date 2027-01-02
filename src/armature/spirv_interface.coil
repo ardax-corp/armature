@@ -1,0 +1,52 @@
+// What a compute shader asks of its client and of the device. Import these
+// names from armature::spirv.
+
+/// Where one parameter of the graph comes from.
+enum Input {
+    // The next field of a C struct passed as push constants: I32, I64 or F32.
+    Push,
+    // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
+    GlobalId(int),
+}
+
+/// What F32 arithmetic has to guarantee. Vulkan leaves the first three
+/// open, and a device supports each of them or not.
+class FloatRules {
+    // Round to nearest, ties to even. Otherwise the device may round to zero.
+    pub nearest: bool,
+    // Keep NaN, infinities and the sign of zero.
+    pub special: bool,
+    // Keep subnormal numbers. Otherwise the device may replace them by zero.
+    pub subnormal: bool,
+    // Accept division and square root with the errors that Vulkan allows.
+    pub approximate: bool,
+}
+
+impl FloatRules {
+    /// The results of the native targets. Rejects division and square root.
+    pub static fn strict() -> FloatRules {
+        return new FloatRules(true, true, true, false);
+    }
+}
+
+/// Something the client has to check or enable before it uses a module.
+enum Feature {
+    Int64,
+    BufferAddress,
+    NearestF32,
+    SpecialF32,
+    SubnormalF32,
+}
+
+impl Feature {
+    /// The member of a Vulkan feature or property structure.
+    pub fn vulkan() -> string {
+        return match self {
+            Feature::Int64 => "shaderInt64",
+            Feature::BufferAddress => "bufferDeviceAddress",
+            Feature::NearestF32 => "shaderRoundingModeRTEFloat32",
+            Feature::SpecialF32 => "shaderSignedZeroInfNanPreserveFloat32",
+            Feature::SubnormalF32 => "shaderDenormPreserveFloat32",
+        };
+    }
+}
