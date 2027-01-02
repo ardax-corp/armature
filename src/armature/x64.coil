@@ -47,6 +47,7 @@ use armature::immediates::select;
 use armature::flags::tests_wrap;
 use armature::flags::selects_flags;
 use armature::flags::next_limb;
+use armature::extensions::clears_upper;
 use armature::flags::zero_word;
 use armature::flags::internal_step;
 use armature::passes::live_until;
@@ -1105,7 +1106,11 @@ fn emit_body(
                             code.x86_rr(0x8b, dst, src, false);
                         }
                     },
-                    Conversion::ZeroExtend => code.x86_rr(0x8b, dst, src, false),
+                    Conversion::ZeroExtend => {
+                        if dst != src || !clears_upper(nodes, params, value) {
+                            code.x86_rr(0x8b, dst, src, false);
+                        }
+                    },
                     Conversion::SignExtend => code.x86_rr(0x63, dst, src, true),
                 }
             },

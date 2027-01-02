@@ -143,6 +143,10 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 32 no longer clears the upper half of a register
+that already has it clear. Upgrading from revision 31 repopulates both raw
+and scalar entries on every target.
+
 Code generation revision 31 shifts left by one, two or three with LEA on
 x86-64 when the operand is still needed. Upgrading from revision 30
 repopulates both raw and scalar entries on every target.

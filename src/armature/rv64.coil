@@ -63,6 +63,7 @@ use armature::ir::Width;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::is_flag_word;
+use armature::extensions::not_negative;
 use armature::ir::Binary;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
@@ -528,11 +529,43 @@ fn memory_kind(int bytes) -> int {
     };
 }
 
+// A word load whose register goes to the zero extension behind it can clear
+// the upper half itself. Nothing else reads the word then.
+fn extends_load(Vec<Node> nodes, int params, Vec<int> regs, int id) -> bool {
+    let next = id + 1 - params;
+    if id < params ||
+       next >= nodes.len() ||
+       regs[id] < 0 ||
+       regs[id] >= FIRST_SLOT ||
+       regs[id + 1] != regs[id] ||
+       (id > params && regs[id - 1] == FOLDED) {
+        return false;
+    }
+    if let Node::Convert(Conversion::ZeroExtend, value) = nodes[next] {
+        if value == id {
+            return match nodes[id - params] {
+                Node::Load(w, _) => w == Width::I32,
+                Node::LoadAt(w, _, _) => w == Width::I32,
+                default => false,
+            };
+        }
+    }
+    return false;
+}
+
+fn loaded_width(Vec<Node> nodes, int params, Vec<int> regs, int id, Width w) -> Width {
+    return if extends_load(nodes, params, regs, id) {
+        Width::I64
+    } else {
+        w
+    };
+}
+
 fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
     let reg = reload(code, t, loc, 5);
     let (base, low) = address_parts(code, reg, off);
     let op = 3 | (memory_kind(bytes) << 12);
-    if bytes < 4 && !signed {
+    if !signed && (bytes < 4 || (bytes == 4 && w == Width::I64)) {
         op = op | 0x4000;
     }
     i_type(code, op, dst, base, low);
@@ -842,7 +875,11 @@ fn emit_range(
                     },
                     Conversion::SignExtend => copy_reg(code, dst, src),
                     Conversion::Truncate => i_type(code, 0x1b, dst, src, 0),
-                    Conversion::ZeroExtend => if target.features.has(Feature::Zba) {
+                    Conversion::ZeroExtend => if not_negative(nodes, params, value) ||
+                                                 (value == id - 2 &&
+                                                  extends_load(nodes, params, regs, value)) {
+                        copy_reg(code, dst, src);
+                    } else if target.features.has(Feature::Zba) {
                         code.word(0x0800003b | (dst << 7) | (src << 15)); // ADD.UW with zero
                     } else {
                         i_type(code, 0x1013, dst, src, 32);
@@ -850,14 +887,23 @@ fn emit_range(
                     },
                 }
             },
-            Node::Load(w, p) => read_value(code, target, dst, regs[p], 0, w, width_bytes(w), false),
+            Node::Load(w, p) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                loaded_width(nodes, params, regs, id - 1, w),
+                width_bytes(w),
+                false,
+            ),
             Node::LoadAt(w, p, off) => read_value(
                 code,
                 target,
                 dst,
                 regs[p],
                 off,
-                w,
+                loaded_width(nodes, params, regs, id - 1, w),
                 width_bytes(w),
                 false,
             ),
