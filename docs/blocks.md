@@ -691,6 +691,66 @@ Each site duplicates the body. Prefer a shared definition for large or
 frequently repeated routines when code size matters. Keep the original
 caller available if you want to fall back to a normal call.
 
+### Choose small callees by size
+
+`armature::inline_small::inline_small(functions, size)?` takes the named
+graphs of a module and expands every call to a function of at most `size`
+operations. Callees come before their callers, so a chain of small
+functions ends up in one. A function that calls itself takes one level of
+those calls. Literals don't count as operations, and each block counts as
+one. Start with a size of 16.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::inline_small::inline_small;
+use armature::ir::{Binary, Node, Width};
+
+fn main() {
+    let w = Width::I64;
+    let square = Block::new([w]);
+    square.exit = Exit::Return(square.push(Node::Apply(Binary::Mul, 0, 0)));
+    let sum = Block::new([w, w]);
+    let x = sum.push(Node::Direct("square", [0], w));
+    let y = sum.push(Node::Direct("square", [1], w));
+    sum.exit = Exit::Return(sum.push(Node::Apply(Binary::Add, x, y)));
+    let module = match inline_small(
+        [("square", new Graph([square], w)), ("sum", new Graph([sum], w))],
+        16,
+    ) {
+        Ok(functions) => functions,
+        Err(_) => { raise "cannot inline"; },
+    };
+    let (_, g) = module[1];
+    for b in g.blocks {
+        for node in b.nodes {
+            if let Node::Direct(_, _, _) = node {
+                raise "expected no call";
+            }
+        }
+    }
+}
+```
+
+Only pass functions whose definition cannot be replaced at link or load
+time. All of them stay in the result, as other modules may call them.
+Calls to names outside the list don't change, and neither do calls to
+functions that `inline_calls` cannot expand. A caller grows by at most 256
+operations. Run an [optimization level](pipeline.md) afterwards, which
+merges the blocks.
+
+`plan_inlining(functions, size)` only returns the choices, as pairs of
+caller and callee in the order to expand them. Use it to expand with
+[source positions](#preserve-source-locations-through-inlining).
+
+Measured on three [cost workloads](costs.md) with `Level::Full` and a size
+of 16:
+
+| Workload | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 | Compile work |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tiny`, 64 functions called once each | −76% | −69% | −67% | −20% | +9% |
+| `calls`, one function called in a loop | −58% | −60% | −68% | −20% | +18% |
+| `recursion`, two calls to itself | −33% | −34% | −34% | +81% | +134% |
+
 ### Preserve source locations through inlining
 
 For graphs on Linux, macOS and Windows x64, use `armature::inline_debug`.

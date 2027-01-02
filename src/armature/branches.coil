@@ -1111,6 +1111,19 @@ fn fix(Code code, readonly Machine t, int site, int dest, bool short) -> bool {
     return t.patch(code, site, dest);
 }
 
+// A branch over the moves of the other edge reaches its destination in the
+// shortest form if there are few of them. A move takes at most 18 bytes on
+// x86-64, and a cycle needs one more.
+fn short_moves(Edge edge, Vec<int> regs, Vec<int> homes) -> bool {
+    let count = 0;
+    for i in 0..edge.args.len() {
+        if homes[i] >= 0 && regs[edge.args[i]] != homes[i] {
+            count += 1;
+        }
+    }
+    return count <= 4;
+}
+
 // On a mixed retry keep compact forward forms that reached their labels.
 // Recheck them after widening because another edge may span the same gap.
 fn forward_hint(bool far, Vec<bool> missed, int index) -> int {
@@ -1476,6 +1489,31 @@ fn emit_graph_body<T: GraphBody>(
     return emit_labeled_body(body, target, g, types, homes, frame, kept, None, far, labels, []);
 }
 
+// The block that a jump to this one leads to. A block that only jumps, and
+// whose values are in place for the next one, adds nothing on the way, unless
+// it saves registers.
+fn beyond(
+    readonly Graph g,
+    readonly Vec<Vec<int>> homes,
+    readonly Vec<Vec<int>> targets,
+    int saving,
+    int dest,
+) -> int {
+    for _ in 0..4 {
+        if g.blocks[dest].nodes.len() > 0 || dest == saving {
+            break;
+        }
+        if let Exit::Jump(e) = g.blocks[dest].exit {
+            if e.target > dest && unchanged(e, homes[dest], targets[e.target]) {
+                dest = e.target;
+                continue;
+            }
+        }
+        break;
+    }
+    return dest;
+}
+
 fn emit_labeled_body<T: GraphBody>(
     T body,
     readonly Machine target,
@@ -1497,11 +1535,17 @@ fn emit_labeled_body<T: GraphBody>(
     // Edges reach the saving block with its parameters still in registers
     // that need no save.
     let targets = homes;
+    let saving = -1;
     if let Some(next) = late {
+        saving = next.block;
         targets = with_row(homes, next.block, next.arrivals);
     }
     let fixes: Vec<(int, int, bool)> = Vec::new();
     let jumps: Vec<JumpSite> = Vec::new();
+    // Edges with moves that are emitted after the last block. Their labels
+    // follow those of the blocks.
+    let aside: Vec<(int, Edge, bool)> = Vec::new();
+    let count = g.blocks.len();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
@@ -1561,6 +1605,39 @@ fn emit_labeled_body<T: GraphBody>(
                 let next = index + 1;
                 let direct_yes = unchanged(yes, regs, targets[yes.target]);
                 let direct_no = unchanged(no, regs, targets[no.target]);
+                // Moves for a later block would stand in front of the next
+                // one, and the way there would jump over them.
+                let leaves = (yes.target == next && no.target > next && !direct_no) ||
+                             (no.target == next && yes.target > next && !direct_yes);
+                if leaves {
+                    let take_yes = no.target == next;
+                    let (away, on) = if take_yes {
+                        (yes, no)
+                    } else {
+                        (no, yes)
+                    };
+                    code.branch_destination = forward_hint(far, missed, fixes.len());
+                    let site = conditional(
+                        code,
+                        target,
+                        block,
+                        types[index],
+                        regs,
+                        cond,
+                        low,
+                        take_yes,
+                        far,
+                    );
+                    code.branch_destination = -1;
+                    let label = count + aside.len();
+                    fixes.push((site, label, !far));
+                    jumps.push(new JumpSite(code.offset(), site < 0, Goal::Forward(label)));
+                    aside.push((index, away, held));
+                    if !unchanged(on, regs, targets[next]) {
+                        body.moves(code, target, on, regs, targets[next]);
+                    }
+                    continue;
+                }
                 let direct = direct_yes || direct_no;
                 let take_yes = if direct {
                     direct_yes && (!direct_no || no.target == next)
@@ -1577,6 +1654,8 @@ fn emit_labeled_body<T: GraphBody>(
                     code.branch_destination = labels[taken.target];
                 } else if direct {
                     code.branch_destination = forward_hint(far, missed, fixes.len());
+                } else if short_moves(fall, regs, targets[fall.target]) {
+                    code.branch_destination = -2;
                 }
                 let site = conditional(
                     code,
@@ -1590,14 +1669,13 @@ fn emit_labeled_body<T: GraphBody>(
                     far,
                 );
                 let end = code.offset();
+                code.branch_destination = -1;
                 if bound {
                     jumps.push(new JumpSite(end, site < 0, Goal::Backward(taken.target)));
-                    code.branch_destination = -1;
                     if !fix(code, target, site, labels[taken.target], !far) {
                         raise Error::JumpRange(taken.target);
                     }
                 } else if direct {
-                    code.branch_destination = -1;
                     fixes.push((site, taken.target, !far));
                     jumps.push(new JumpSite(end, site < 0, Goal::Forward(taken.target)));
                 }
@@ -1625,15 +1703,32 @@ fn emit_labeled_body<T: GraphBody>(
             },
         }
     }
+    for item in aside {
+        let (from, edge, inside) = item;
+        labels.push(code.offset());
+        if inside != held {
+            body.resume(code, target, frame, inside);
+            held = inside;
+        }
+        body.moves(code, target, edge, homes[from], targets[edge.target]);
+        block_jump(code, target, labels, fixes, edge.target, far, missed, jumps)?;
+    }
     let failure = -1;
     for i in 0..fixes.len() {
         let (site, dest, short) = fixes[i];
+        let leads = dest;
+        if dest < count {
+            dest = beyond(g, homes, targets, saving, dest);
+        } else {
+            let (_, edge, _) = aside[dest - count];
+            leads = edge.target;
+        }
         if !fix(code, target, site, labels[dest], short) {
             if far {
-                raise Error::JumpRange(dest);
+                raise Error::JumpRange(leads);
             }
             if failure < 0 {
-                failure = dest;
+                failure = leads;
                 while missed.len() < fixes.len() {
                     missed.push(false);
                 }
@@ -1650,6 +1745,13 @@ fn emit_labeled_body<T: GraphBody>(
         }
         if replay {
             raise Error::JumpRange(failure);
+        }
+        for i in 0..jumps.len() {
+            if let Goal::Forward(dest) = jumps[i].goal {
+                if dest < count {
+                    jumps[i].goal = Goal::Forward(beyond(g, homes, targets, saving, dest));
+                }
+            }
         }
         // Lengthen the edges that missed, then all of them if others now
         // miss. This is the layout of the two retries.
@@ -1669,6 +1771,9 @@ fn emit_labeled_body<T: GraphBody>(
         } else {
             raise Error::JumpRange(failure);
         }
+    }
+    while labels.len() > count {
+        let _ = labels.pop();
     }
     for record in traps {
         let (log, key, end) = record;

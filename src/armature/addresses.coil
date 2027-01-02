@@ -1,0 +1,331 @@
+// Repeat address arithmetic in front of the loads and stores that use it.
+// An encoder combines base + index * size with an access only if nothing
+// else reads the sum or the product, so two accesses with one index would
+// otherwise compute it in registers.
+use armature::addressing::match_address;
+use armature::targets::Isa;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::flow::filled;
+use armature::graph_forward::known_width;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::fixed_inputs;
+use armature::ir::narrow_bytes;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::passes::remap_node;
+use armature::places::Places;
+use armature::places::rewrite_row;
+use armature::targets::TargetSpec;
+
+/// The sums that a load or store can contain at no cost.
+enum Form {
+    // A base and a displacement.
+    Plain,
+    // A base and an index times one or the accessed size.
+    Sized,
+    // Also an index times 2, 4 or 8 for any size, and a displacement.
+    Scaled,
+}
+
+fn address_form(TargetSpec spec) -> Form {
+    return match spec.isa() {
+        Isa::X86_64 => Form::Scaled,
+        Isa::Aarch64 => Form::Sized,
+        // Zba has an instruction for the sum, which accesses can share.
+        Isa::Riscv64 => Form::Plain,
+    };
+}
+
+// What is known about the uses of a value.
+const UNUSED = 0;
+
+const ADDRESS = 1;
+
+const OTHER = 2;
+
+class Access {
+    pub pointer: int,
+    pub offset: int,
+    pub bytes: int,
+    pub value: int,
+}
+
+fn access(Block b, Node node) -> Option<Access> {
+    let (pointer, offset, value) = match node {
+        Node::Load(_, p) => (p, 0, -1),
+        Node::LoadAt(_, p, off) => (p, off, -1),
+        Node::LoadNarrow(_, _, _, p) => (p, 0, -1),
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            off,
+        ) => (p, off, -1),
+        Node::Store(p, v) => (p, 0, v),
+        Node::StoreAt(p, off, v) => (p, off, v),
+        Node::StoreNarrow(_, p, v) => (p, 0, v),
+        Node::StoreNarrowAt(_, p, off, v) => (p, off, v),
+        default => {
+            return None;
+        },
+    };
+    let bytes = match node {
+        Node::Load(w, _) => width_bytes(w),
+        Node::LoadAt(w, _, _) => width_bytes(w),
+        Node::LoadNarrow(n, _, _, _) => narrow_bytes(n),
+        Node::LoadNarrowAt(
+            n,
+            _,
+            _,
+            _,
+            _,
+        ) => narrow_bytes(n),
+        Node::StoreNarrow(n, _, _) => narrow_bytes(n),
+        Node::StoreNarrowAt(n, _, _, _) => narrow_bytes(n),
+        default => match known_width(b, value) {
+            Some(w) => width_bytes(w),
+            None => 0,
+        },
+    };
+    return Some(new Access(pointer, offset, bytes, value));
+}
+
+// The base and index of a sum of two values that are not literals.
+fn terms(readonly Block b, int id) -> Option<(int, int)> {
+    let params = b.params.len();
+    if id >= params {
+        if let Node::Apply(Binary::Add, x, y) = b.nodes[id - params] {
+            for v in [x, y] {
+                if v >= params {
+                    if let Node::Const(_, _) = b.nodes[v - params] {
+                        return None;
+                    }
+                }
+            }
+            return Some((x, y));
+        }
+    }
+    return None;
+}
+
+// The shift of a value that an address can contain, or -1. A product counts
+// too, because it becomes a shift later.
+fn scale(readonly Block b, int id) -> int {
+    let params = b.params.len();
+    if id >= params {
+        if let Node::Apply(op, _, k) = b.nodes[id - params] {
+            if (op == Binary::Shl || op == Binary::Mul) && k >= params {
+                if let Node::Const(_, n) = b.nodes[k - params] {
+                    if op == Binary::Shl {
+                        return if n >= 1 && n <= 3 {
+                            n
+                        } else {
+                            -1
+                        };
+                    }
+                    return match n {
+                        2 => 1,
+                        4 => 2,
+                        8 => 3,
+                        default => -1,
+                    };
+                }
+            }
+        }
+    }
+    return -1;
+}
+
+shared class Uses {
+    pub kind: Vec<int>,
+    pub count: Vec<int>,
+    // The one size of all accesses through a sum, or -1.
+    pub bytes: Vec<int>,
+}
+
+impl Uses {
+    pub fn other(int id) {
+        if id >= 0 {
+            self.kind[id] = OTHER;
+            self.count[id] += 1;
+        }
+    }
+
+    pub fn address(int id) {
+        if self.kind[id] == UNUSED {
+            self.kind[id] = ADDRESS;
+        }
+        self.count[id] += 1;
+    }
+}
+
+fn uses_of(Block b, Form form) -> Option<Uses> {
+    let params = b.params.len();
+    let total = params + b.nodes.len();
+    let found = false;
+    for node in b.nodes {
+        if let Some(a) = access(b, node) {
+            found = found || terms(b, a.pointer).is_some();
+        }
+    }
+    if !found {
+        return None;
+    }
+    let uses = new Uses(filled(total, UNUSED), filled(total, 0), filled(total, 0));
+    for node in b.nodes {
+        if let Some(a) = access(b, node) {
+            uses.other(a.value);
+            let p = a.pointer;
+            if terms(b, p).is_some() && (form == Form::Scaled || a.offset == 0) {
+                uses.address(p);
+                uses.bytes[p] = if uses.bytes[p] == 0 || uses.bytes[p] == a.bytes {
+                    a.bytes
+                } else {
+                    -1
+                };
+            } else {
+                uses.other(p);
+            }
+        } else if let Some(call) = variable_inputs(node) {
+            let (target, args) = call;
+            uses.other(target);
+            for id in args {
+                uses.other(id);
+            }
+        } else if let Node::Apply(Binary::Add, _, _) = node {} else {
+            // Below, when all uses of the sum are known.
+
+            let (x, y, z) = fixed_inputs(node);
+            uses.other(x);
+            uses.other(y);
+            uses.other(z);
+        }
+    }
+    for id in exit_inputs(b.exit) {
+        uses.other(id);
+    }
+    for i in 0..b.nodes.len() {
+        if let Node::Apply(Binary::Add, x, y) = b.nodes[i] {
+            let id = params + i;
+            for v in [x, y] {
+                let shift = scale(b, v);
+                if uses.kind[id] == ADDRESS &&
+                   shift > 0 &&
+                   x != y &&
+                   (form == Form::Scaled || uses.bytes[id] == (1 << shift)) {
+                    uses.address(v);
+                } else {
+                    uses.other(v);
+                }
+            }
+        }
+    }
+    return Some(uses);
+}
+
+// The product that one address can contain, or -1.
+fn product(readonly Block b, Uses uses, int x, int y) -> int {
+    if scale(b, y) > 0 && uses.kind[y] == ADDRESS {
+        return y;
+    }
+    if scale(b, x) > 0 && uses.kind[x] == ADDRESS {
+        return x;
+    }
+    return -1;
+}
+
+// Whether an encoder can already combine the access in node i.
+fn ready(Block b, Uses uses, int i, int p, int scaled) -> bool {
+    if uses.count[p] != 1 || (scaled >= 0 && uses.count[scaled] != 1) {
+        return false;
+    }
+    let params = b.params.len();
+    if let Some(a) = match_address(b.nodes, params, params + i) {
+        return scaled < 0 || a.scaled == scaled;
+    }
+    return false;
+}
+
+fn rewrite(Block b, Uses uses, Option<Places> places, int index) -> Option<Block> {
+    let params = b.params.len();
+    let out = new Block(b.params, Vec::new(), Exit::Unset);
+    let ids: Vec<int> = Vec::new();
+    for i in 0..b.nodes.len() {
+        let node = b.nodes[i];
+        let sum = -1;
+        if let Some(a) = access(b, node) {
+            if uses.kind[a.pointer] == ADDRESS {
+                sum = a.pointer;
+            }
+        }
+        if let Some(pair) = terms(b, sum) {
+            let (x, y) = pair;
+            let scaled = product(b, uses, x, y);
+            if !ready(b, uses, i, sum, scaled) {
+                if ids.len() == 0 {
+                    // The first change. Everything before it stays.
+                    out.nodes.reserve(b.nodes.len() + 8);
+                    for id in 0..params {
+                        ids.push(id);
+                    }
+                    for j in 0..i {
+                        ids.push(out.push(b.nodes[j]));
+                    }
+                }
+                let parts = (ids[x], ids[y]);
+                if scaled >= 0 {
+                    let index = out.push(remap_node(b.nodes[scaled - params], ids));
+                    parts = (ids[x + y - scaled], index);
+                }
+                let (base, offset) = parts;
+                // Only this access uses the new sum.
+                let old = ids[sum];
+                ids[sum] = out.push(Node::Apply(Binary::Add, base, offset));
+                let id = out.push(remap_node(node, ids));
+                ids[sum] = old;
+                ids.push(id);
+                continue;
+            }
+        }
+        if ids.len() > 0 {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+    }
+    if ids.len() == 0 {
+        return None;
+    }
+    if let Some(map) = places {
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return Some(out);
+}
+
+/// Optional pass for transform_graph on verified graphs. Run it after every
+/// pass that merges equal values, and remove_dead_values after it.
+fn repeat_addresses(Graph g, Form form) -> Graph {
+    return repeat_addresses_tracked(g, form, None);
+}
+
+/// A repeated operation takes the position of its load or store.
+fn repeat_addresses_tracked(Graph g, Form form, Option<Places> places) -> Graph {
+    if form == Form::Plain {
+        return g;
+    }
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        if let Some(uses) = uses_of(b, form) {
+            if let Some(changed) = rewrite(b, uses, places, i) {
+                g.blocks[i] = changed;
+            }
+        }
+    }
+    return g;
+}

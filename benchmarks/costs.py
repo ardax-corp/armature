@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import platform
-from statistics import fmean, median, quantiles
+from statistics import fmean, geometric_mean, median, quantiles
 import struct
 import subprocess
 import sys
@@ -36,16 +36,22 @@ BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/r
 # checks the graph once, where the separate passes below check after each.
 LIBRARY = ("library",)
 STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
-# Loop vectorization first needs the loop's original shape. Offset folding
+# pipeline::level_graphs(Level::Fast) and Level::Full. The vector loop passes
+# need the loop's original shape, with each element read once. Offset folding
 # exposes private fields to slot promotion and dead-store elimination. Slot
 # promotion leaves empty blocks, and a rotated loop needs its blocks merged.
-FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "jumps:2",
-        "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions", "reuse",
-        "stores", "coalesce", "slp", "dead", "schedule")
+FAST = ("fold", "branches", "jumps", "merge", "separate", "offsets", "slots", "jumps:2", "rotate",
+        "merge:3", "divisions", "reciprocals", "reuse", "addresses", "dead", "updates", "schedule")
+FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "separate",
+        "offsets", "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4",
+        "indices", "merge:5", "masks", "divisions", "reciprocals", "reuse", "stores",
+        "coalesce", "slp", "addresses", "dead", "updates", "schedule")
+LIMITED = ("none", "standard", "fast", "full", "inlined")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.
 NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
-         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"}}
+         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"},
+         "indices": {"rotate", "merge:3", "merge:5"}}
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")
 # The runtime written in Coil also allocates, and the toolkit can move.
@@ -60,7 +66,9 @@ def configurations():
     for name in OPTIONAL:
         extra = {name} | NEEDS.get(name, set())
         result["+" + name] = tuple(p for p in FULL if p in STANDARD or p in extra)
+    result["fast"] = FAST
     result["full"] = FULL
+    result["inlined"] = ("inline:16", *FULL)
     return result
 
 
@@ -214,9 +222,10 @@ def inspect_all(targets, cases, configs, directory, counted):
             raise
     for arch in targets:
         for case in cases:
-            _, code, _ = compile_case(arch, case, ("library",), "build", 1, directory / "library.o")
-            if code != objects[arch, case, "standard"]:
-                raise SystemExit("STANDARD differs from pipeline::scalar_graphs(false) and reorder")
+            for name, label in (("library", "standard"), ("library fast", "fast"), ("library full", "full")):
+                _, code, _ = compile_case(arch, case, (name,), "build", 1, directory / "library.o")
+                if (arch, case, label) in objects and code != objects[arch, case, label]:
+                    raise SystemExit(f"the {label} passes differ from those in pipeline.coil")
     return rows, objects
 
 
@@ -285,6 +294,23 @@ def stage_instructions(pool, arch, cases, directory):
     return stages
 
 
+def leave_out(pool, cases, directory):
+    """Build and run every workload without one pass of the full level at a time."""
+    configs = {"full": FULL} | {name: tuple(p for p in FULL if p.split(":")[0] != name)
+                                for name in FULL if ":" not in name and name != "schedule"}
+    rows, _ = inspect_all(TARGETS, cases, configs, directory, ())
+    builds = build_instructions(pool, "x86_64", cases, configs, directory)
+
+    def ratio(name, value):
+        return f"{geometric_mean(value(case, name) / value(case, 'full') for case in cases):.3f}"
+
+    table("Without one pass of the full level", ["without", "compile work", *(f"executed, {t}" for t in TARGETS), "bytes, x86_64"],
+          [[name, ratio(name, lambda case, label: builds[case, label]),
+            *(ratio(name, lambda case, label, t=t: rows[t, case, label]["instructions"]) for t in TARGETS),
+            ratio(name, lambda case, label: rows["x86_64", case, label]["text"])]
+           for name in configs if name != "full"])
+
+
 def measure_times(arch, cases, configs, samples, directory, runtime):
     """Interleave configurations so drift on the host affects each alike."""
     times = {}
@@ -321,7 +347,7 @@ def measure_times(arch, cases, configs, samples, directory, runtime):
                 out["rss"].append(row["rss"])
                 if runtime:
                     out["run"].append(native_mean(case, images[label], loops[label], directory))
-                if label in ("none", "standard", "full"):
+                if label in LIMITED:
                     row, _, _ = compile_case(arch, case, configs[label], "stages", rounds[label], path)
                     for name, value in row.items():
                         out.setdefault("stage " + name, []).append(value)
@@ -385,7 +411,7 @@ def print_stages(cases, times, stages):
         table("Memory per process, KiB. Growth excludes startup and input construction.",
               ["passes", *cases],
               [[f"{label} {kind}", *(round(median(times[case, label][kind])) for case in cases)]
-               for label in ("none", "standard", "full") for kind in ("rss", "growth")])
+               for label in LIMITED for kind in ("rss", "growth")])
     if stages:
         table("Host instructions per stage and module with every pass enabled", ["stage", *cases],
               [[name, *(f"{stages[case, name]:,}" for case in cases)] for name in names])
@@ -468,6 +494,8 @@ def main():
     mode.add_argument("--check", action="store_true",
                       help="validate all targets and compare deterministic costs with costs.txt and ratios.txt")
     mode.add_argument("--record", action="store_true", help="replace costs.txt with the current costs")
+    mode.add_argument("--without", action="store_true",
+                      help="leave out one pass of the full level at a time, on all targets")
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("samples must be positive")
@@ -475,7 +503,7 @@ def main():
         parser.error("--check and --record always cover every target and workload, without timings")
     configs = configurations()
     cases = args.case or list(CASES)
-    limited = ("none", "standard", "full")
+    limited = LIMITED
     with tempfile.TemporaryDirectory(dir="target") as tmp, \
             ThreadPoolExecutor(os.cpu_count()) as pool:
         directory = Path(tmp)
@@ -502,6 +530,9 @@ def main():
                 checked = ", and so did the ratios against Cranelift and GCC"
             print(f"{len(rows)} programs returned the reference result on {len(TARGETS)} targets. "
                   f"{len(kept)} sets of size, stack and allocation limits passed{checked}.")
+            return
+        if args.without:
+            leave_out(pool, cases, directory)
             return
         host = platform.machine()
         arch = args.target or host

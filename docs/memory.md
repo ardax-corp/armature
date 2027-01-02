@@ -383,6 +383,83 @@ followed by a memory operation. On RV64, opt into [Zba](riscv64.md)
 only when the destination supports it. Baseline RV64 keeps ordinary
 arithmetic. Memory passes still see the original pointer IDs and offsets.
 
+### Share an index between accesses
+
+`a[i] + b[i]` needs the offset of element `i` twice. After [value
+reuse](typed.md#reusing-common-subexpressions) both additions read one
+shift, so neither access can contain it. `addresses::repeat_addresses`
+gives each access its own copy of the arithmetic again, which then costs no
+instruction.
+
+```coil
+use armature::addresses::{address_form, repeat_addresses};
+use armature::dead::remove_dead_values;
+use armature::graph::{Block, Exit, Graph, generate_graph, transform_graph_many};
+use armature::ir::{Binary, Node, Width};
+use armature::targets::{PlatformAbi, TargetSpec};
+use armature::x64::SystemV;
+
+fn main() {
+    let w = Width::I64;
+    let b = Block::new([w, w, w]);
+    let k = b.push(Node::Const(w, 3));
+    let offset = b.push(Node::Apply(Binary::Shl, 2, k));
+    let p = b.push(Node::Apply(Binary::Add, 0, offset));
+    let q = b.push(Node::Apply(Binary::Add, 1, offset));
+    let x = b.push(Node::Load(w, p));
+    let y = b.push(Node::Load(w, q));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, y)));
+    let form = address_form(TargetSpec::baseline(PlatformAbi::LinuxSystemV));
+    let g = transform_graph_many(
+        new Graph([b], w),
+        [fn (Graph g) use (form) => repeat_addresses(g, form), remove_dead_values],
+    )?;
+    // Both loads contain rdx*8.
+    let _ = generate_graph(new SystemV(), g)?;
+}
+```
+
+`address_form(spec)` describes what an access of the target can contain.
+
+| Target | Form | Contents |
+| --- | --- | --- |
+| x86-64 | `Form::Scaled` | An index times 1, 2, 4 or 8 and a displacement |
+| AArch64 | `Form::Sized` | An index times 1 or the size of the access, without a displacement |
+| RV64, also with Zba | `Form::Plain` | No index. The pass returns the graph unchanged |
+
+The pass repeats only what accesses of the same block read, so the copy in
+a register disappears. A sum or product that something else reads stays
+where it is. Run it after every pass that merges equal values, and
+`remove_dead_values` after it. Both [optimization
+levels](pipeline.md#start-from-an-optimization-level) do. Multiply by 2, 4
+or 8 if you prefer, since [division reduction](typed.md#reducing-scalar-division-by-constants)
+turns it into the shift.
+
+### Share a base between neighbouring elements
+
+`a[i - 1]`, `a[i]` and `a[i + 1]` have three indices, but only one if the
+constants leave the product:
+
+```text
+p + (i + 1) * 8     →     (p + i * 8) + 8
+```
+
+`index_offsets::separate_offsets` rewrites loads and stores this way, and the
+last part becomes the displacement of the access. It looks through sums,
+differences and products with a constant, as in `p + (i * 2 + 1) * 4` for the
+second field of a pair. All of this wraps at 64 bits, so the address is the
+same.
+
+Pass the form of the target. x86-64 contains index and displacement in one
+access, and RV64 has no index that a sum could lose. AArch64 has accesses with
+an index or with a displacement, so there the pass compares both versions of a
+block and only changes it if that takes fewer instructions.
+
+Run the pass before those that merge equal values, and `remove_dead_values`
+after it. Both levels do. On x86-64 a linked list of pairs in the
+[kernels](kernels.md) takes 20% fewer instructions and a hash table 13% fewer.
+`separate_offsets_tracked` gives a new operation the position of its access.
+
 ## Bytes and halfwords
 
 Use `Node::LoadNarrow(size, extension, width, address)` to read a

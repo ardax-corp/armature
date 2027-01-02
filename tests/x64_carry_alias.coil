@@ -59,7 +59,7 @@ test("x64 fused ADC and SBB preserve a live R10 when reusing the high right oper
         } else if mode == 1 {
             assert!(regs[15] == regs[6] && regs[6] == 0);
             // SUB R8,RSI / SBB RDX,RAX / MOV RAX,RDX / SETB DL
-            [0x4c, 0x2b, 0xc6, 0x48, 0x1b, 0xd0, 0x48, 0x8b, 0xc2, 0x40, 0x0f, 0x92, 0xc2]
+            [0x4c, 0x2b, 0xc6, 0x48, 0x1b, 0xd0, 0x48, 0x8b, 0xc2, 0x0f, 0x92, 0xc2]
         } else {
             assert!(regs[15] == regs[6] && regs[6] == 0);
             // SUB R8,RSI / CMC / NOT RAX / ADC RAX,RDX / CMC

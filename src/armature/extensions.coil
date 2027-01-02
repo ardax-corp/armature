@@ -1,0 +1,71 @@
+// Which I32 values already have the upper half that an extension wants.
+use armature::ir::Binary;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_flag_word;
+use armature::ir::is_shift;
+use armature::simplify::signed_value;
+
+fn literal(readonly Vec<Node> nodes, int params, int id) -> int {
+    if id >= params {
+        if let Node::Const(Width::I32, n) = nodes[id - params] {
+            return signed_value(Width::I32, n);
+        }
+    }
+    return -1;
+}
+
+// A shift by nothing can leave the register alone.
+fn moves_bits(readonly Vec<Node> nodes, int params, int count) -> bool {
+    return literal(nodes, params, count) > 0 && (literal(nodes, params, count) & 31) != 0;
+}
+
+/// The I32 value is at least zero, so both extensions are the same.
+fn not_negative(readonly Vec<Node> nodes, int params, int id) -> bool {
+    if id < params {
+        return false;
+    }
+    return match nodes[id - params] {
+        Node::LoadNarrow(_, ext, _, _) => ext == Extension::Unsigned,
+        Node::LoadNarrowAt(
+            _,
+            ext,
+            _,
+            _,
+            _,
+        ) => ext == Extension::Unsigned,
+        Node::Apply(Binary::And, a, b) => literal(nodes, params, a) >= 0 ||
+                                          literal(nodes, params, b) >= 0,
+        Node::Apply(Binary::ShrU, _, n) => moves_bits(nodes, params, n),
+        default => is_flag_word(nodes, params, id),
+    };
+}
+
+/// For targets whose 32-bit instructions clear the upper half of the
+/// register. Parameters, truncations and selections can be plain copies.
+fn clears_upper(readonly Vec<Node> nodes, int params, int id) -> bool {
+    if id < params {
+        return false;
+    }
+    return match nodes[id - params] {
+        Node::Load(_, _) => true,
+        Node::LoadAt(_, _, _) => true,
+        Node::LoadNarrow(_, _, _, _) => true,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        Node::Apply(op, _, b) => op == Binary::Add ||
+                                 op == Binary::Sub ||
+                                 op == Binary::Mul ||
+                                 op == Binary::And ||
+                                 op == Binary::Or ||
+                                 op == Binary::Xor ||
+                                 (is_shift(op) && moves_bits(nodes, params, b)),
+        default => false,
+    };
+}

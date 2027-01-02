@@ -1,0 +1,252 @@
+// Divide by a literal with a product and shifts. Powers of two belong to
+// division.coil, which runs first and leaves cheaper code.
+use arith::Wrapping;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_division;
+use armature::passes::remap_node;
+use armature::places::Places;
+use armature::places::rewrite_row;
+use armature::simplify::signed_value;
+
+const MOST = 9223372036854775807;
+
+/// For values x of N bits: x / d = x * factor >> (N + shift), rounded down.
+class Reciprocal {
+    // The low 64 bits.
+    pub factor: int,
+    pub shift: int,
+    // The factor has N + 1 bits.
+    pub long: bool,
+}
+
+/// The factor with the smallest shift that is exact for all x of at most
+/// bits - spare bits. The divisor is at least three and no power of two.
+fn reciprocal(int d, int bits, int spare) -> Reciprocal {
+    // The factor is 2^(bits + shift) / d, rounded up. Divide bit by bit.
+    let q = 0;
+    let r = 1;
+    let long = false;
+    let shift = -bits;
+    let room = 1 << spare;
+    // Rounding up adds d - r to factor * d. Times x, this has to stay
+    // below 2^(bits + shift), or it reaches the next quotient.
+    while shift < 0 || d - r > room {
+        if shift >= 0 {
+            room = if room > MOST / 2 {
+                MOST
+            } else {
+                room * 2
+            };
+        }
+        long = long || ((q >> (bits - 1)) & 1) == 1;
+        q = q.wrapping_add(q);
+        if r >= d - r {
+            r = r - (d - r);
+            q = q.wrapping_add(1);
+        } else {
+            r = r + r;
+        }
+        shift += 1;
+    }
+    return new Reciprocal(q.wrapping_add(1), shift, long);
+}
+
+// The width and the magnitude of a divisor that needs a reciprocal. Unsigned
+// 64-bit divisors with the top bit are rare, and their quotient is a test.
+fn divisor(Node node, Binary op) -> Option<(Width, int)> {
+    if let Node::Const(w, raw) = node {
+        if w != Width::I32 && w != Width::I64 {
+            return None;
+        }
+        let d = signed_value(w, raw);
+        if op == Binary::DivU || op == Binary::RemU {
+            if w == Width::I32 {
+                d = d & 4294967295;
+            }
+        } else {
+            d = if d < 0 {
+                d.wrapping_neg()
+            } else {
+                d
+            };
+        }
+        if d >= 3 && (d & (d - 1)) != 0 {
+            return Some((w, d));
+        }
+    }
+    return None;
+}
+
+fn shifted(Block out, Binary op, int x, int count) -> int {
+    if count == 0 {
+        return x;
+    }
+    return out.push(Node::Apply(op, x, out.push(Node::Const(Width::I64, count))));
+}
+
+// The quotient of 64-bit values. A word is extended first, and its product
+// with the factor fits in 64 bits.
+fn unsigned_quotient(Block out, int x, bool word, int d) -> int {
+    let bits = if word {
+        32
+    } else {
+        64
+    };
+    let by = reciprocal(d, bits, 0);
+    if by.long && (d & 1) == 0 {
+        // The shorter dividend leaves room for a shorter factor.
+        let zeros = 0;
+        while (d & 1) == 0 {
+            d = d >> 1;
+            zeros += 1;
+        }
+        x = shifted(out, Binary::ShrU, x, zeros);
+        by = reciprocal(d, bits, zeros);
+    }
+    let w = Width::I64;
+    if word {
+        let low = by.factor & 4294967295;
+        let product = out.push(Node::Apply(Binary::Mul, x, out.push(Node::Const(w, low))));
+        if !by.long {
+            return shifted(out, Binary::ShrU, product, 32 + by.shift);
+        }
+        // The sum has at most 33 bits.
+        let high = shifted(out, Binary::ShrU, product, 32);
+        return shifted(out, Binary::ShrU, out.push(Node::Apply(Binary::Add, high, x)), by.shift);
+    }
+    let high = out.push(Node::Apply(Binary::MulHighU, x, out.push(Node::Const(w, by.factor))));
+    if !by.long {
+        return shifted(out, Binary::ShrU, high, by.shift);
+    }
+    // Half the sum of the product and x, without the bit that it can lose.
+    let half = shifted(out, Binary::ShrU, out.push(Node::Apply(Binary::Sub, x, high)), 1);
+    let sum = out.push(Node::Apply(Binary::Add, half, high));
+    return shifted(out, Binary::ShrU, sum, by.shift - 1);
+}
+
+fn signed_quotient(Block out, int x, bool word, int d, bool negative) -> int {
+    let w = Width::I64;
+    let by = reciprocal(d, if word {
+        32
+    } else {
+        64
+    }, 1);
+    let k = out.push(Node::Const(w, by.factor));
+    let q = if word {
+        shifted(out, Binary::ShrS, out.push(Node::Apply(Binary::Mul, x, k)), 32 + by.shift)
+    } else {
+        let high = out.push(Node::Apply(Binary::MulHighS, x, k));
+        if by.factor < 0 {
+            // The factor was read as 2^64 less.
+            high = out.push(Node::Apply(Binary::Add, high, x));
+        }
+        shifted(out, Binary::ShrS, high, by.shift)
+    };
+    // Shifts round down. Add one for a negative dividend.
+    let sign = shifted(out, Binary::ShrS, x, 63);
+    return out.push(
+        if negative {
+            Node::Apply(Binary::Sub, sign, q)
+        } else {
+            Node::Apply(Binary::Sub, q, sign)
+        },
+    );
+}
+
+fn lower(Block out, Binary op, int x, Width w, int d, bool negative) -> int {
+    let signed = op == Binary::DivS || op == Binary::RemS;
+    let rem = op == Binary::RemU || op == Binary::RemS;
+    let word = w == Width::I32;
+    let wide = x;
+    if word {
+        let kind = if signed {
+            Conversion::SignExtend
+        } else {
+            Conversion::ZeroExtend
+        };
+        wide = out.push(Node::Convert(kind, x));
+    }
+    let q = if signed {
+        // The sign of the divisor does not change a remainder.
+        signed_quotient(out, wide, word, d, negative && !rem)
+    } else {
+        unsigned_quotient(out, wide, word, d)
+    };
+    if word {
+        q = out.push(Node::Convert(Conversion::Truncate, q));
+    }
+    if !rem {
+        return q;
+    }
+    let whole = out.push(Node::Apply(Binary::Mul, q, out.push(Node::Const(w, signed_value(w, d)))));
+    return out.push(Node::Apply(Binary::Sub, x, whole));
+}
+
+// A divisor must be defined earlier in the same block.
+fn found(Block b, int i) -> Option<(Width, int)> {
+    if let Node::Apply(op, _, d) = b.nodes[i] {
+        if d >= b.params.len() && is_division(op) {
+            return divisor(b.nodes[d - b.params.len()], op);
+        }
+    }
+    return None;
+}
+
+fn rewrite(Block b, int first, Option<Places> places, int index) -> Block {
+    let params = b.params.len();
+    let out = new Block(b.params, Vec::with_capacity(b.nodes.len() + 8), Exit::Unset);
+    let ids: Vec<int> = Vec::with_capacity(params + b.nodes.len());
+    for p in 0..params {
+        ids.push(p);
+    }
+    for i in 0..b.nodes.len() {
+        let node = b.nodes[i];
+        if i >= first {
+            if let Some(item) = found(b, i) {
+                if let Node::Apply(op, x, k) = node {
+                    let (w, d) = item;
+                    let negative = if let Node::Const(_, raw) = b.nodes[k - params] {
+                        signed_value(w, raw) < 0
+                    } else {
+                        false
+                    };
+                    ids.push(lower(out, op, ids[x], w, d, negative));
+                    continue;
+                }
+            }
+        }
+        ids.push(out.push(remap_node(node, ids)));
+    }
+    if let Some(map) = places {
+        map.rows[index] = rewrite_row(map.rows[index], ids, params, params, out.nodes.len());
+    }
+    out.exit = remap_exit(b.exit, ids);
+    return out;
+}
+
+/// Optional pass for transform_graph on verified graphs, for targets with a
+/// high product of 64-bit integers. Run reduce_graph_divisions before it,
+/// and value reuse after it.
+fn multiply_divisions(Graph g) -> Graph {
+    return multiply_divisions_tracked(g, None);
+}
+
+fn multiply_divisions_tracked(Graph g, Option<Places> places) -> Graph {
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        for j in 1..b.nodes.len() {
+            if found(b, j).is_some() {
+                g.blocks[i] = rewrite(b, j, places, i);
+                break;
+            }
+        }
+    }
+    return g;
+}

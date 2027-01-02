@@ -37,6 +37,61 @@ the legacy postfix compiler. Custom targets can stay in a separate package.
 See the [trace target test](../tests/machine.coil) for a custom convention
 with a nonzero result register.
 
+## Native target model
+
+Use `TargetModel::parse` to inspect or edit a built-in native profile. The
+model separates the instruction set, operating system, environment, calling
+convention, object format, pointer width in bits, byte order, deployment
+minimum, scalar CPU features and RISC-V vector switch. For example, Android
+and Linux on ARM64 both use AAPCS64 and ELF64. Android has a separate
+deployment minimum and does not provide Armature's Linux image loader.
+
+```coil
+use armature::targets::{Minimum, TargetModel};
+
+fn main() {
+    let model = TargetModel::parse("aarch64-linux-android")?;
+    model.minimum = Minimum::AndroidApi(35);
+    let spec = model.resolve()?;
+    let caps = spec.capabilities();
+    let writer = spec.open_object(true)?;
+}
+```
+
+`resolve()` checks the whole combination before returning a `TargetSpec`.
+All current native backends use 64-bit little-endian pointers. A 32-bit
+layout, big-endian byte order, incompatible file format or calling convention,
+or unavailable CPU extension fails validation. The simulator environment
+requires iOS. Use `spec.model()?` to recover an editable description from
+an existing spec. The original constructor and target names still work.
+`PlatformAbi` remains the compatibility selector for lower-level APIs.
+
+| Destination | Minimum | JIT images and exception cleanup | Object unwind |
+| --- | --- | --- | --- |
+| Linux | `Unspecified` | Yes | DWARF |
+| Windows x64 | `Unspecified` | Yes | Win64 |
+| macOS | `Apple(0x000b0000)` fixed at 11.0 | Yes | Compact |
+| iOS device and simulator | `Apple(0x000e0000)` or later | No | Compact |
+| Android | `AndroidApi(28)` or later | No | DWARF |
+
+Apple versions use 16 bits for the major version and 8 each for minor and
+patch. The Mach-O writer records the minimum. Android API levels identify
+the build and isolate cached bodies. The driver must still pass the same
+API level to the NDK linker. The default API 28 preserves the original
+Android cache keys and records.
+
+Call `spec.capabilities()` on a resolved spec. The `jit` field describes
+image support, independently of whether this host can execute the image.
+`cleanup` covers exception cleanup. `unwind` describes the object format's
+unwind records even when the caller can omit them. The `atomics` flag
+covers the selected profile's atomic helpers. RV64 atomics use the separate
+`riscv64+a` helper profile. `simd` indicates hardware vector support, so
+scalar RV64 needs `+v` for this flag. `pic` indicates position-independent
+code support. `tls` is false because the object writers lack thread-local
+address relocations.
+
+[WebAssembly](wasm.md) and [SPIR-V](spirv.md) use their own target APIs.
+
 ## Registering a target by name
 
 Use `armature::registry::TargetRegistry` when a driver needs to select
@@ -341,7 +396,8 @@ jump reserves a displacement byte at `site` and returns
 `armature::SHORT_JUMP - site`.
 Both patch callbacks decode that token and accept distances from 0
 through 127 bytes after the instruction. Outside that range they return
-false. A local branch over edge moves does not receive this hint.
+false. A local branch over at most four edge moves receives this hint too,
+and so does a branch to moves that stand after the last block.
 
 For conditional branches with `far` false, return a site for `resolve`.
 With `far` true, return a site for `patch`. A target can emit an inverted
@@ -385,6 +441,11 @@ mask of registers in use. Both emit one block without the exit. A readonly
 node cannot hand out its call log, so use `code.mark_key(key)` for a call
 with a key. The driver supplies the log. Use `immediates::select(target.fits,
 nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
+It returns the register operand and the ID of the literal. For `0 - b` it
+returns `b` and the zero if `target.fits(Binary::Sub, 0)`, and
+`immediates::negates(op, literal, b)` then tells the emitter to negate `b`.
+For an I32 mask it may return a literal that `fits` only accepts with its
+32 bits repeated in both halves, as the logical immediates of AArch64 need.
 A location of -1 has no code to emit. A location of -2 still requires
 the effect. Locations 32 and above are stack slots starting at 32.
 Use `stack::reload` and `stack::access` for those locations.

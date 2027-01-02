@@ -28,7 +28,7 @@ use armature::win64_cleanup::Target as Anchor;
 use armature::win64_cleanup::define_guarded;
 use armature::win64_cleanup::windows_tables;
 use armature::targets::TargetSpec;
-use armature::targets::PlatformAbi;
+use armature::targets::ObjectFormat;
 use armature::builtins::ElfTarget;
 use armature::cfi::Frames;
 use armature::cfi::Step;
@@ -426,14 +426,14 @@ impl Module {
     /// Select an image backend independently of the compilation host.
     pub static fn for_target(TargetSpec spec, bool unwind) -> Result<Module, string> {
         spec.check()?;
-        if spec.deployment.is_some() {
+        if !spec.capabilities().jit {
             raise "mobile targets support ahead-of-time objects only";
         }
-        if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
-            let arm = spec.abi == PlatformAbi::AppleArm64;
+        if spec.format() == ObjectFormat::MachO {
+            let arm = spec.isa() == Isa::Aarch64;
             return Ok(Module::macos(arm, unwind, spec.features));
         }
-        if spec.abi == PlatformAbi::WindowsX64 {
+        if spec.format() == ObjectFormat::Coff {
             return Ok(Module::windows(spec.features));
         }
         if let Some(cpu) = spec.linux_abi() {

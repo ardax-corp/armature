@@ -35,7 +35,7 @@ def check(arch):
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
         lhs, rhs, pc = x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RIP
-        limit, site = 1 << 31, 5  # three-byte CMP and two-byte Jcc prefix
+        limit, site = 1 << 31, 5  # three-byte CMP (two for I32) and two-byte Jcc prefix
         names = ("je", "jne", "jl", "jge", "jb", "jae", "jle", "jg", "jbe", "ja")
     if arch != "riscv64":
         indices = (0, 2, 4, 1, 6, 8, 7, 9, 3, 5)
@@ -74,7 +74,8 @@ def check(arch):
                 cpu.reg_write(lhs, a | (0x123400000000 if w == 32 else 0))
                 cpu.reg_write(rhs, b)
             take = compare(op, a, b, sign) ^ inv
-            end = start + (site + d if take else length)
+            field = site - (arch == "x86_64" and w == 32)
+            end = start + (field + d if take else length)
             cpu.emu_start(start, end, count=3)
             assert cpu.reg_read(pc) == end, (
                 arch, w, a, b, d, code.hex(), hex(cpu.reg_read(pc)), hex(start), hex(end))

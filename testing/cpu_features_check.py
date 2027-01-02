@@ -59,13 +59,8 @@ def x86_lines():
         r, s, bits = names[wide], "lq"[wide], (32, 64)[wide]
         for d in range(16):
             for a in range(16):
-                for op, prefix in (("popcnt", 0xb8), ("lzcnt", 0xbd), ("tzcnt", 0xbc)):
-                    # The library always writes a REX prefix, which LLVM omits
-                    # when it would be empty.
-                    if not wide and d < 8 and a < 8:
-                        yield f".byte 0xf3,0x40,0x0f,{prefix},{0xc0 | d << 3 | a}"
-                    else:
-                        yield f"{op}{s} {r[a]},{r[d]}"
+                for op in ("popcnt", "lzcnt", "tzcnt"):
+                    yield f"{op}{s} {r[a]},{r[d]}"
                 if d != a:
                     yield f"rorx{s} $7,{r[a]},{r[d]}"
                     yield f"rorx{s} ${bits - 7},{r[a]},{r[d]}"

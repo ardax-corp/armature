@@ -136,12 +136,57 @@ fn rename(Vec<int> row, int movable, readonly Vec<int> names) {
     }
 }
 
+// How many loops run each block, by position in the order. A loop counts
+// from its header to the last jump back.
+fn loop_depths(
+    readonly Vec<Block> blocks,
+    readonly Vec<int> order,
+    readonly Vec<int> rank,
+) -> Vec<int> {
+    let n = order.len();
+    let last = filled(n, -1);
+    for at in 0..n {
+        let (a, b) = successors(blocks[order[at]].exit);
+        if a >= 0 && rank[a] <= at {
+            last[rank[a]] = at;
+        }
+        if b >= 0 && rank[b] <= at {
+            last[rank[b]] = at;
+        }
+    }
+    // First the number of loops that start less those that ended.
+    let depth = filled(n, 0);
+    for at in 0..n {
+        if last[at] >= 0 {
+            depth[at] += 1;
+            if last[at] + 1 < n {
+                depth[last[at] + 1] -= 1;
+            }
+        }
+    }
+    for at in 1..n {
+        depth[at] += depth[at - 1];
+    }
+    return depth;
+}
+
+// Remember the block whose registers the next one takes over.
+fn lead(Vec<int> before, readonly Vec<int> depth, readonly Vec<int> rank, int id, int next) {
+    if next < 0 || rank[next] <= rank[id] {
+        return;
+    }
+    let old = before[next];
+    if old < 0 || depth[rank[id]] >= depth[rank[old]] {
+        before[next] = id;
+    }
+}
+
 /// Give each block the registers of the block before it, so that a value
-/// passed on unchanged stays where it is, around loops too. The last block
-/// in front decides, since it is the innermost one after a loop. Updated
-/// values still use parallel copies. A block with a call keeps its volatile
-/// registers, which follow the ABI, and only exchanges preserved ones.
-/// Blocks outside the region run before those are saved.
+/// passed on unchanged stays where it is, around loops too. Of several
+/// blocks in front, the one in the most loops decides, and among those the
+/// last. Updated values still use parallel copies. A block with a call keeps
+/// its volatile registers, which follow the ABI, and only exchanges preserved
+/// ones. Blocks outside the region run before those are saved.
 fn align_homes(
     readonly Machine m,
     readonly Graph g,
@@ -163,6 +208,7 @@ fn align_homes(
     let (order, rank) = forward_order(g.blocks);
     let fixed = lead_calls(g, regs, calls, volatile | stable, region, order, rank, names);
     let before = filled(n, -1);
+    let depth = loop_depths(g.blocks, order, rank);
     let none: Vec<int> = Vec::new();
     // Registers that a block should prefer to those of the block before it.
     let wanted: Vec<Vec<int>> = Vec::new();
@@ -215,12 +261,8 @@ fn align_homes(
             default => {},
         }
         let (a, b) = successors(g.blocks[id].exit);
-        if a >= 0 && rank[a] > rank[id] {
-            before[a] = id;
-        }
-        if b >= 0 && rank[b] > rank[id] {
-            before[b] = id;
-        }
+        lead(before, depth, rank, id, a);
+        lead(before, depth, rank, id, b);
     }
 }
 

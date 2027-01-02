@@ -19,6 +19,7 @@ use armature::Artifact;
 use armature::compiled::Body;
 use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::MACOS_MIN;
 use armature::compiled::desktop_platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
@@ -691,7 +692,7 @@ fn header(
         out.word(minimum);
     } else {
         out.word(1); // macOS
-        out.word(0x000b0000); // minimum 11.0
+        out.word(MACOS_MIN);
     }
     zeros(out, start);
 }

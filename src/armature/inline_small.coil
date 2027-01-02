@@ -1,0 +1,177 @@
+// Choose small direct callees of a module by size and expand them.
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inlining::inline_calls;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::buffer_result;
+use armature::ir::local_slot;
+use armature::ir::record_width;
+use collections::map::HashMap;
+
+/// A caller may grow by this many operations in total.
+const GROWTH = 256;
+
+// A literal is usually part of the instruction that uses it, and a block
+// ends in about one instruction.
+fn weight(Graph g) -> int {
+    let sum = 0;
+    for b in g.blocks {
+        sum += 1;
+        for node in b.nodes {
+            match node {
+                Node::Const(_, _) => {},
+                default => {
+                    sum += 1;
+                },
+            }
+        }
+    }
+    return sum;
+}
+
+// What inline_calls accepts.
+fn expandable(Graph g) -> bool {
+    if buffer_result(g.result) || record_width(g.result) {
+        return false;
+    }
+    let returns = false;
+    for b in g.blocks {
+        if let Exit::Return(_) = b.exit {
+            returns = true;
+        } else if let Exit::Tail(_) = b.exit {
+            returns = true;
+        }
+        for node in b.nodes {
+            if local_slot(node).is_some() {
+                return false;
+            }
+        }
+    }
+    return returns;
+}
+
+shared class Module {
+    pub weights: Vec<int>,
+    // The callees of each function with their number of calls.
+    pub calls: Vec<Vec<(int, int)>>,
+    pub fits: Vec<bool>,
+    pub size: int,
+    pub steps: Vec<(int, int)>,
+}
+
+impl Module {
+    pub fn count(int caller, int callee) -> int {
+        for (at, n) in self.calls[caller] {
+            if at == callee {
+                return n;
+            }
+        }
+        return 0;
+    }
+
+    pub fn add(int caller, int callee, int n) {
+        let row = self.calls[caller];
+        for i in 0..row.len() {
+            let (at, before) = row[i];
+            if at == callee {
+                self.calls[caller][i] = (at, before + n);
+                return;
+            }
+        }
+        self.calls[caller].push((callee, n));
+    }
+
+    pub fn expand(int caller, int callee, int room) {
+        let n = self.count(caller, callee);
+        if n == 0 || !self.fits[callee] || n * self.weights[callee] > room {
+            return;
+        }
+        self.steps.push((caller, callee));
+        let inner = self.calls[callee];
+        self.add(caller, callee, -n);
+        for (at, more) in inner {
+            self.add(caller, at, n * more);
+        }
+        self.weights[caller] += n * self.weights[callee];
+    }
+
+    // All callees outside a cycle come first and are final.
+    pub fn visit(int f, Vec<bool> done) {
+        let limit = self.weights[f] + GROWTH;
+        let before = self.calls[f];
+        for (callee, _) in before {
+            if callee != f && done[callee] {
+                self.expand(f, callee, limit - self.weights[f]);
+            }
+        }
+        // One level of recursion halves the number of calls or better.
+        self.expand(f, f, limit - self.weights[f]);
+        self.fits[f] = self.fits[f] && self.weights[f] <= self.size;
+    }
+}
+
+/// Which calls to expand, in order: in the first function, all calls to the
+/// second one, each given by its index. A step uses the callee as the steps
+/// before it left it. A body of more than `size` operations stays a call.
+fn plan_inlining(Vec<(string, Graph)> functions, int size) -> Vec<(int, int)> {
+    let names: HashMap<string, int> = HashMap::new();
+    for i in 0..functions.len() {
+        let (name, _) = functions[i];
+        names.insert(name, i);
+    }
+    let m = new Module(Vec::new(), Vec::new(), Vec::new(), size, Vec::new());
+    let done: Vec<bool> = Vec::new();
+    for i in 0..functions.len() {
+        let (_, g) = functions[i];
+        let w = weight(g);
+        m.weights.push(w);
+        m.fits.push(w <= size && expandable(g));
+        m.calls.push(Vec::new());
+        done.push(false);
+        for b in g.blocks {
+            for node in b.nodes {
+                if let Node::Direct(name, _, _) = node {
+                    if let Some(at) = names.get(name) {
+                        m.add(i, at, 1);
+                    }
+                }
+            }
+        }
+    }
+    let entered: Vec<bool> = done;
+    for root in 0..functions.len() {
+        // The second number counts the callees already looked at.
+        let stack: Vec<(int, int)> = [(root, 0)];
+        if entered[root] {
+            continue;
+        }
+        entered[root] = true;
+        while let Some(top) = stack.pop() {
+            let (f, next) = top;
+            if next == m.calls[f].len() {
+                m.visit(f, done);
+                done[f] = true;
+                continue;
+            }
+            stack.push((f, next + 1));
+            let (callee, _) = m.calls[f][next];
+            if !entered[callee] {
+                entered[callee] = true;
+                stack.push((callee, 0));
+            }
+        }
+    }
+    return m.steps;
+}
+
+/// Expand calls to small functions of the same module. Each definition must
+/// be the one that runs: a linker or loader cannot replace it.
+fn inline_small(Vec<(string, Graph)> functions, int size) -> Result<Vec<(string, Graph)>, Error> {
+    for (caller, callee) in plan_inlining(functions, size) {
+        let (name, g) = functions[caller];
+        let (symbol, body) = functions[callee];
+        functions[caller] = (name, inline_calls(g, symbol, body)?);
+    }
+    return Ok(functions);
+}

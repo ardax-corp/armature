@@ -78,7 +78,8 @@ the two switches to keep explicit stack storage and schedule blocks after
 the [standard scalar passes](pipeline.md). Set `slots` to true to promote
 eligible private fields. Use `schedule = false` to skip the final reorder.
 The batch uses the same thread budget, counters and error order as
-`define_all`.
+`define_all`. `cache.define_level(spec, tables, workers, jobs, level, writer.define_compiled)?`
+does the same for an [optimization level](pipeline.md#start-from-an-optimization-level).
 
 The cache hashes the input graph before running any passes. A hit skips
 optimization, scheduling and machine code generation. On a miss, one
@@ -109,16 +110,22 @@ upstream dependency tracking.
 The scalar path adds its own key prefix, scalar pass revision, slot
 promotion setting and scheduling setting. It can share a store and
 pipeline string with `define_all` without sharing entries. Include any
-frontend passes or external inputs in the pipeline string as usual.
+frontend passes or external inputs in the pipeline string as usual. An
+optimization level has a prefix and a revision of its own too.
 
 Backend maintainers should bump `CODEGEN_VERSION` in `cache_key.coil`
 when emitted code or canonical graph encoding changes. Bump
 `FORMAT_VERSION` in `cache_codec.coil` when the record layout changes.
 Bump `SCALAR_VERSION` in `cache_key.coil` when the built-in scalar
 sequence or scheduling can produce a different graph for the same input.
-This last revision affects only `define_scalar`. Update the corresponding
+This last revision affects only `define_scalar`. `LEVEL_VERSION` does the
+same for the optimization levels and `define_level`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
+
+Scalar revision 8 turns multiplications by a power of two into shifts.
+Upgrading from scalar revision 7 repopulates `define_scalar` entries and
+leaves raw graph keys unchanged.
 
 Scalar revision 7 merges equal values that had evicted each other from the
 lookup table of [value reuse](typed.md#reusing-common-subexpressions) before.
@@ -141,10 +148,31 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
-Code generation revision 33 saves registers in front of a loop
+Code generation revision 36 saves registers in front of a loop
 [that needs them](design.md#saves-after-an-early-return), also if the calls
-come behind it. Upgrading from revision 30 repopulates both raw and scalar
+come behind it. Upgrading from revision 35 repopulates both raw and scalar
 entries on every target.
+
+Code generation revision 35 writes masks, tests of zero, zero constants and
+comparisons in fewer bytes. Upgrading from revision 34 repopulates both raw
+and scalar entries on every target.
+
+Code generation revision 34 emits the moves of an edge to a later block after
+the last block, so that the way to the next block doesn't jump over them.
+Jumps to a block that only jumps on go to its target. Upgrading from revision
+33 repopulates both raw and scalar entries on every target.
+
+Code generation revision 33 gives the block after a loop the registers of the
+loop, also where another block leads to it. Upgrading from revision 32
+repopulates both raw and scalar entries on every target.
+
+Code generation revision 32 no longer clears the upper half of a register
+that already has it clear. Upgrading from revision 31 repopulates both raw
+and scalar entries on every target.
+
+Code generation revision 31 shifts left by one, two or three with LEA on
+x86-64 when the operand is still needed. Upgrading from revision 30
+repopulates both raw and scalar entries on every target.
 
 Code generation revision 30 keeps more values of a
 [loop of one block](design.md#split-live-ranges) where the next round

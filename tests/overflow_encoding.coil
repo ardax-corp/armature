@@ -41,15 +41,14 @@ test("x64 ADD, SUB and IMUL feed JO or JNO with patched rel32") {
                     };
                     let c = emit(m, op, wide, [0, 7, 6], invert, far, distance)?;
                     let want = Code::reserve(16);
-                    let rex = if wide {
-                        0x48
-                    } else {
-                        0x40
-                    };
-                    want.emit(rex);
+                    if wide {
+                        want.emit(0x48);
+                    }
                     want.emit(0x8b);
                     want.emit(0xc7); // MOV (E/R)AX, (E/R)DI
-                    want.emit(rex);
+                    if wide {
+                        want.emit(0x48);
+                    }
                     if op == Binary::Mul {
                         want.emit(0x0f);
                         want.emit(0xaf);

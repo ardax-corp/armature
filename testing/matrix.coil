@@ -5,7 +5,6 @@ use armature::builtins::Native;
 // a batch of several hundred graphs needs one compiler process per target.
 use armature::coalesce_params::coalesce_params;
 use armature::dead::remove_dead_values;
-use armature::dead_stores::remove_dead_graph_stores;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -28,19 +27,14 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::transform_many;
-use armature::loops::reorder;
-use armature::offsets::fold_graph_offsets;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
-use armature::merge::merge_blocks;
+use armature::pipeline::Level;
+use armature::pipeline::tracked_level;
 use armature::pipeline::scalar_graphs;
-use armature::global::hoist_loop_values;
-use armature::global::reuse_across_blocks;
-use armature::rotate::rotate_loops;
 use armature::records::compact_bits;
-use armature::slp::vectorize_graph;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::lower_many;
@@ -458,32 +452,31 @@ fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
     return new Graph(blocks, g.result);
 }
 
-fn variant(Graph g, int kind) -> Result<Graph, Error> {
+fn variant(Option<TargetSpec> target, Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
     }
     if kind == 2 {
-        g = transform_graph_many(g, [vectorize_graph])?;
+        // One at a time, so that the graph is checked after each pass.
+        let steps: Vec<Graph -> Graph> = Vec::new();
+        for pass in tracked_level(Level::Full, target) {
+            steps.push(fn (Graph g) use (pass) => pass(g, None));
+        }
+        return transform_graph_many(g, steps);
     }
-    let passes = scalar_graphs(kind == 2);
-    if kind == 2 {
-        passes.push(fold_graph_offsets);
-        passes.push(remove_dead_values);
-        passes.push(remove_dead_graph_stores);
-    }
+    let passes = scalar_graphs(false);
     passes.push(coalesce_params);
     passes.push(remove_dead_values);
-    if kind == 2 {
-        passes.push(reuse_across_blocks);
-        passes.push(rotate_loops);
-        passes.push(hoist_loop_values);
-        passes.push(merge_blocks);
-        passes.push(reorder);
-    }
     return transform_graph_many(g, passes);
 }
 
-fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
+fn emit(
+    Option<TargetSpec> target,
+    Emitter out,
+    string name,
+    Graph g,
+    int kind,
+) -> Result<int, Error> {
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
@@ -494,7 +487,7 @@ fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
             return out.function(name, f);
         }
     }
-    return out.graph(name, variant(g, kind)?);
+    return out.graph(name, variant(target, g, kind)?);
 }
 
 fn report(string message) {
@@ -553,7 +546,7 @@ fn main() {
         };
         for kind in 0..3 {
             let name = "c" + at.show() + "_" + kind.show();
-            match variant(g, kind) {
+            match variant(target, g, kind) {
                 Ok(optimized) => {
                     if let Some(target) = native {
                         if let Err(message) = check_case(target, optimized) {
@@ -567,7 +560,7 @@ fn main() {
                     continue;
                 },
             }
-            if let Err(e) = emit(out, name, g, kind) {
+            if let Err(e) = emit(target, out, name, g, kind) {
                 report(name + " emit " + e.show());
             }
         }

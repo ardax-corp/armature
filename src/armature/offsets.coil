@@ -4,6 +4,7 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::graph::Block;
 use armature::graph::Graph;
+use armature::immediates::negates;
 use armature::immediates::select;
 use armature::immediates::literal;
 
@@ -11,6 +12,27 @@ use armature::immediates::literal;
 // Bound it before subtraction to avoid negating the minimum I64.
 fn address_delta(Binary op, int n) -> bool {
     return (op == Binary::Add || op == Binary::Sub) && n >= -4294967295 && n <= 4294967295;
+}
+
+// The same access to base + off. A store writes the given value.
+fn at_offset(Node node, int base, int off, int value) -> Node {
+    return match node {
+        Node::Load(w, _) => Node::LoadAt(w, base, off),
+        Node::Store(_, _) => Node::StoreAt(base, off, value),
+        Node::LoadNarrow(s, e, w, _) => Node::LoadNarrowAt(s, e, w, base, off),
+        Node::StoreNarrow(s, _, _) => Node::StoreNarrowAt(s, base, off, value),
+        Node::LoadAt(w, _, _) => Node::LoadAt(w, base, off),
+        Node::StoreAt(_, _, _) => Node::StoreAt(base, off, value),
+        Node::LoadNarrowAt(
+            s,
+            e,
+            w,
+            _,
+            _,
+        ) => Node::LoadNarrowAt(s, e, w, base, off),
+        Node::StoreNarrowAt(s, _, _, _) => Node::StoreNarrowAt(s, base, off, value),
+        default => node,
+    };
 }
 
 fn fold_access(int params, Vec<Node> nodes, Node node) -> Option<Node> {
@@ -38,7 +60,7 @@ fn fold_access(int params, Vec<Node> nodes, Node node) -> Option<Node> {
     }
     if let Node::Apply(op, a, b) = nodes[ptr - params] {
         let (base, id) = select(address_delta, nodes, params, op, a, b);
-        if id < 0 {
+        if id < 0 || negates(op, id, b) {
             return None;
         }
         let delta = literal(nodes[id - params]);
@@ -50,25 +72,14 @@ fn fold_access(int params, Vec<Node> nodes, Node node) -> Option<Node> {
         if off < -2147483648 || off > 2147483647 {
             return None;
         }
-        return Some(
-            match node {
-                Node::Load(w, _) => Node::LoadAt(w, base, off),
-                Node::Store(_, v) => Node::StoreAt(base, off, v),
-                Node::LoadNarrow(s, e, w, _) => Node::LoadNarrowAt(s, e, w, base, off),
-                Node::StoreNarrow(s, _, v) => Node::StoreNarrowAt(s, base, off, v),
-                Node::LoadAt(w, _, _) => Node::LoadAt(w, base, off),
-                Node::StoreAt(_, _, v) => Node::StoreAt(base, off, v),
-                Node::LoadNarrowAt(
-                    s,
-                    e,
-                    w,
-                    _,
-                    _,
-                ) => Node::LoadNarrowAt(s, e, w, base, off),
-                Node::StoreNarrowAt(s, _, _, v) => Node::StoreNarrowAt(s, base, off, v),
-                default => node,
-            },
-        );
+        let value = match node {
+            Node::Store(_, v) => v,
+            Node::StoreAt(_, _, v) => v,
+            Node::StoreNarrow(_, _, v) => v,
+            Node::StoreNarrowAt(_, _, _, v) => v,
+            default => -1,
+        };
+        return Some(at_offset(node, base, off, value));
     }
     return None;
 }

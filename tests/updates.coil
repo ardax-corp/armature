@@ -1,0 +1,104 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::transform;
+use armature::updates::delay_updates;
+use armature::updates::delay_updates_tracked;
+use tests::assert;
+
+const W = Width::I64;
+
+fn position(Block b, Binary op) -> int {
+    for i in 0..b.nodes.len() {
+        if let Node::Apply(found, _, _) = b.nodes[i] {
+            if found == op {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+// A round of a loop over an array. The index goes down before its old value
+// is used for the last time.
+fn round(Vec<Node> nodes, int next, int sum) -> Graph {
+    let b = Block::new([W, W, W]);
+    for node in nodes {
+        let _ = b.push(node);
+    }
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Or, next, sum)));
+    return new Graph([b], W);
+}
+
+fn sum_up() -> Graph {
+    return round(
+        [
+            Node::Const(W, 1),
+            Node::Apply(Binary::Sub, 1, 3),
+            Node::Apply(Binary::Add, 0, 1),
+            Node::Load(W, 5),
+            Node::Apply(Binary::Xor, 2, 6),
+        ],
+        4,
+        7,
+    );
+}
+
+test("an update follows the last use of the old value, but splits no access") {
+    let out = transform_graph(sum_up(), delay_updates)?;
+    let b = out.blocks[0];
+    assert!(position(b, Binary::Add) == 1);
+    assert!(position(b, Binary::Xor) == 3 && position(b, Binary::Sub) == 4);
+    if let Node::Apply(Binary::Or, next, sum) = b.nodes[5] {
+        assert!(next == 7 && sum == 6);
+    } else {
+        raise "expected the last operation";
+    }
+}
+
+test("an update stays when both values are needed at once or a call takes the old one") {
+    let zero = Node::Const(W, 1);
+    let less = Node::Apply(Binary::Sub, 1, 3);
+    for g in [
+        // The address needs the new value, the test the old one.
+        round([zero, less, Node::Load(W, 4), Node::Apply(Binary::Xor, 1, 5)], 4, 6),
+        round([zero, less, Node::Call(0, [1], W), Node::Apply(Binary::Xor, 2, 5)], 4, 6),
+        // Nothing uses the old value afterwards.
+        round([zero, less, Node::Load(W, 0), Node::Apply(Binary::Xor, 2, 5)], 4, 6),
+    ] {
+        let before = g.blocks;
+        let out = transform_graph(g, delay_updates)?;
+        assert!(out.blocks == before);
+    }
+}
+
+test("a product keeps its halves together") {
+    let g = round(
+        [
+            Node::Const(W, 1),
+            Node::Apply(Binary::Sub, 1, 3),
+            Node::Apply(Binary::Mul, 0, 1),
+            Node::Apply(Binary::MulHighU, 0, 1),
+            Node::Apply(Binary::Xor, 5, 6),
+        ],
+        4,
+        7,
+    );
+    let out = transform_graph(g, delay_updates)?;
+    let b = out.blocks[0];
+    assert!(position(b, Binary::Mul) == 1 && position(b, Binary::MulHighU) == 2);
+    assert!(position(b, Binary::Sub) == 3);
+}
+
+test("source positions move along") {
+    let places: Vec<Vec<int>> = [[10, 11, 12, 13, 14, 15, 16]];
+    let (_, rows) = transform(sum_up(), places, [delay_updates_tracked])?;
+    assert!(rows[0].show() == "[10, 12, 13, 14, 11, 15, 16]");
+}

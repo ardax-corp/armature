@@ -56,7 +56,7 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<unit, string> {
-        if spec.deployment.is_some() {
+        if !spec.capabilities().cleanup {
             raise "handle cleanup is not available on mobile targets";
         }
         for name in names {
