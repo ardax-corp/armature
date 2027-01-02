@@ -64,8 +64,11 @@ def check(path):
         _, _, record = address(rows, row_fixes, at + 8)
         assert last <= start < end <= len(code)
         last = end
-        flags, _ = unpack_from("<2I", info, record)
-        if flags == 0x05020401:
+        # RBP is the frame pointer. Saved registers add to the unwind codes.
+        flags, _, count, frame = info[record:record + 4]
+        assert flags in (1, 0x11) and frame == 5
+        tail = record + 4 + 2 * (count + count % 2)
+        if flags == 1:
             if start not in functions:
                 # A handler: a frame, the releases in order, then a return.
                 assert start in pending, hex(start)
@@ -73,12 +76,12 @@ def check(path):
                 assert released(start, end) and code[end - 1] == 0xC3
                 handlers += 1
             continue
-        assert flags == 0x05020411 and start in functions and not pending
+        assert start in functions and not pending
         guards += 1
-        assert address(info, info_fixes, record + 8)[0] == HANDLER
+        assert address(info, info_fixes, tail)[0] == HANDLER
         before = start
-        for i in range(unpack_from("<I", info, record + 12)[0]):
-            fields = record + 16 + 16 * i
+        for i in range(unpack_from("<I", info, tail + 4)[0]):
+            fields = tail + 8 + 16 * i
             _, _, first = address(info, info_fixes, fields)
             _, _, limit = address(info, info_fixes, fields + 4)
             _, _, handler = address(info, info_fixes, fields + 8)

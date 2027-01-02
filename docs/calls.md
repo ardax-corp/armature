@@ -1299,15 +1299,15 @@ For example, a pointer can stay in a register through two calls taking
 and returning F32. In mixed graphs, two saves of the same register must
 occur on a common reachable path, or one save must occur in a loop.
 Two calls on mutually exclusive arms alone do not qualify.
-[Linux unwind tables](modules.md#linux-stack-walking) and
-[macOS compact unwind](modules.md#macos-compact-unwind) track the saves.
-Windows functions keep per-call saves for both banks.
+The unwind tables of [Linux](modules.md#linux-stack-walking),
+[macOS](modules.md#macos-compact-unwind) and
+[Windows](modules.md#windows-x64-stack-walking) describe the saves.
 
-F32 and F64 values can use the preserved floating registers of AArch64 and
-RV64 in the same way. System V x86-64 has none, so its floating values
-still go to the stack around a call. AArch64 preserves only the low 64 bits
-of these registers. A function that handles a vector in a register
-therefore leaves them alone.
+F32 and F64 values can use the preserved floating registers of AArch64,
+RV64 and Windows x64 in the same way. System V x86-64 has none, so its
+floating values still go to the stack around a call. A function that
+handles a vector in a register leaves these registers alone, because
+AArch64 preserves only their low 64 bits.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
@@ -1318,6 +1318,7 @@ keeps the usual caller saves.
 | Target | Integer registers | Floating registers | Left available for a frame pointer |
 | --- | --- | --- | --- |
 | System V x86-64 | RBX, R12–R15 | none | RBP |
+| Windows x64 | RBX, RSI, RDI, R12–R15 | XMM6–XMM15 | none, RBP is the frame pointer |
 | AArch64 | X19–X28 | D8–D15 | X29 |
 | RV64 | s1–s11 | fs0–fs11 | s0 |
 

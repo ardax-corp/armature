@@ -1,0 +1,92 @@
+// Loops that keep integers and doubles live across a call. They need most of
+// the registers that a function has to save on each target.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::targets::open_target;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+use string::format;
+
+const I = Width::I64;
+
+const F = Width::F64;
+
+// f(callback, n, words, doubles) updates both arrays in place. It returns
+// the address of the words, or what finish makes of it in a tail call.
+fn hold(int words, int doubles, bool tail) -> Graph {
+    let entry = Block::new([I, I, I, I]);
+    let values: Vec<int> = [0, 1, 2, 3];
+    let types: Vec<Width> = [I, I, I, I];
+    for i in 0..words {
+        values.push(entry.push(Node::LoadAt(I, 2, 8 * i)));
+        types.push(I);
+    }
+    for i in 0..doubles {
+        values.push(entry.push(Node::LoadAt(F, 3, 8 * i)));
+        types.push(F);
+    }
+    entry.exit = Exit::Jump(new Edge(1, values));
+
+    let body = Block::new(types);
+    let w = 4;
+    let d = 4 + words;
+    let got = body.push(Node::Indirect(0, [1, 2], new Prototype([I, I], I)));
+    let next: Vec<int> = [0, 0, 2, 3];
+    for i in 0..words {
+        let other = if i == 0 {
+            got
+        } else {
+            w + i - 1
+        };
+        next.push(body.push(Node::Apply(Binary::Add, w + i, other)));
+    }
+    for i in 0..doubles {
+        next.push(body.push(Node::Float(FloatOp::Add, d + i, d + (i + 1) % doubles)));
+    }
+    let one = body.push(Node::Const(I, 1));
+    next[1] = body.push(Node::Apply(Binary::Sub, 1, one));
+    let more = body.push(Node::Apply(Binary::GtS, next[1], body.push(Node::Const(I, 0))));
+    body.exit = Exit::Branch(more, new Edge(1, next), new Edge(2, next));
+
+    let done = Block::new(types);
+    for i in 0..words {
+        let _ = done.push(Node::StoreAt(2, 8 * i, w + i));
+    }
+    for i in 0..doubles {
+        let _ = done.push(Node::StoreAt(3, 8 * i, d + i));
+    }
+    done.exit = if tail {
+        Exit::Tail(done.push(Node::Direct("finish", [2], I)))
+    } else {
+        Exit::Return(2)
+    };
+    return new Graph([entry, body, done], I);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    // No saves, integers, doubles, and both in even and odd numbers.
+    for shape in [(0, 1), (3, 0), (0, 5), (2, 9), (3, 10), (4, 3)] {
+        let (words, doubles) = shape;
+        let _ = m.graph(format("hold_%i_%i", words, doubles), hold(words, doubles, false))?;
+        let _ = m.graph(format("tail_%i_%i", words, doubles), hold(words, doubles, true))?;
+    }
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

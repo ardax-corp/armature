@@ -1834,6 +1834,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         Variadic::SysV(vector_count),
         VectorRule::Registers,
+        None,
     );
     return new FloatTarget(
         abi,
