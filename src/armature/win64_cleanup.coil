@@ -96,7 +96,7 @@ fn emit_handler(
     Machine m,
     int distance,
     Vec<string> releases,
-    fn(Code, Machine, string) -> unit call,
+    fn(Code, readonly Machine, string) -> unit call,
 ) {
     setup_frame(code);
     // Home area of the release calls, the frame pointer and alignment.

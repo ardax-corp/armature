@@ -104,7 +104,7 @@ fn loaded(Narrow size, Extension kind) -> (int, int) {
 
 fn predecessor_counts(Graph g) -> Vec<int> {
     let counts: Vec<int> = Vec::with_capacity(g.blocks.len());
-    while counts.len() < g.blocks.len() {
+    for _ in 0..g.blocks.len() {
         counts.push(0);
     }
     for b in g.blocks {

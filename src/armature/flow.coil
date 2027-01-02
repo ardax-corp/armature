@@ -30,13 +30,13 @@ impl Flow {
 
 fn filled(int size, int value) -> Vec<int> {
     let v: Vec<int> = Vec::with_capacity(size);
-    while v.len() < size {
+    for _ in 0..size {
         v.push(value);
     }
     return v;
 }
 
-fn successors(Exit exit) -> (int, int) {
+fn successors(readonly Exit exit) -> (int, int) {
     return match exit {
         Exit::Jump(e) => (e.target, -1),
         Exit::Branch(_, yes, no) => (yes.target, no.target),
@@ -46,7 +46,7 @@ fn successors(Exit exit) -> (int, int) {
 
 // Iterative depth-first traversal. A negative item finishes the block
 // after its successors. Visit the false arm first to prefer true in RPO.
-fn traversal(Vec<Block> blocks, Vec<int> rank, Vec<int> starts) -> Vec<int> {
+fn traversal(readonly Vec<Block> blocks, Vec<int> rank, Vec<int> starts) -> Vec<int> {
     let pending: Vec<int> = Vec::with_capacity(blocks.len());
     pending.push(0);
     let post: Vec<int> = Vec::with_capacity(blocks.len());
@@ -155,7 +155,7 @@ fn dominators(Vec<int> order, Vec<int> rank, Vec<int> starts, Vec<int> preds) ->
 
 // Validate targets even in unreachable blocks. A layout-only caller
 // can sometimes use reverse postorder without computing dominators.
-fn reverse_order(Vec<Block> blocks) -> Result<(Vec<int>, Vec<int>, Vec<int>), Error> {
+fn reverse_order(readonly Vec<Block> blocks) -> Result<(Vec<int>, Vec<int>, Vec<int>), Error> {
     let n = blocks.len();
     if n == 0 {
         raise Error::EmptyGraph;

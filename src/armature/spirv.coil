@@ -13,6 +13,7 @@ use armature::spirv_body::write_body;
 use armature::spirv_module::Module;
 use armature::spirv_places::PLAIN;
 use armature::spirv_places::Place;
+use armature::spirv_places::element_bytes;
 use armature::spirv_places::trace;
 use collections::map::HashMap;
 pub use armature::spirv_interface::{Feature, FloatRules, Input, Operation};
@@ -112,14 +113,6 @@ fn memory(Vec<Input> inputs) -> (Vec<Place>, Vec<int>) {
         origins.push(from);
     }
     return (places, origins);
-}
-
-fn element_bytes(Width w) -> int {
-    return if w == Width::I64 {
-        8
-    } else {
-        4
-    };
 }
 
 // Stands for a callee that is no graph.
@@ -233,8 +226,9 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
                     Width::I32 => {},
                     Width::I64 => {},
                     Width::F32 => {},
+                    Width::F64 => {},
                     default => {
-                        raise Error::Unsupported("a push constant is I32, I64 or F32");
+                        raise Error::Unsupported("a push constant is I32, I64, F32 or F64");
                     },
                 }
             },
@@ -245,9 +239,9 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
                 if params[i] != Width::I64 ||
                    count < 1 ||
                    count > 0xffffffff / element_bytes(w) ||
-                   (w != Width::I32 && w != Width::I64 && w != Width::F32) {
+                   (w != Width::I32 && w != Width::I64 && w != Width::F32 && w != Width::F64) {
                     raise Error::Unsupported(
-                        "workgroup memory is I64, and holds I32, I64 or F32 in less than 4 GiB",
+                        "workgroup memory is I64, and holds I32, I64, F32 or F64 in less than 4 GiB",
                     );
                 }
             },

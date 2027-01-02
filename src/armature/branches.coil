@@ -1,3 +1,9 @@
+use armature::Goal;
+use armature::JumpSite;
+use armature::Moves;
+use armature::SHORT_JUMP;
+use armature::ir::claim_calls;
+use armature::machine::NodeEncoder;
 use armature::flow::Flow;
 use armature::flow::reverse_order;
 use armature::flow::complete_flow;
@@ -61,7 +67,7 @@ use armature::stack::FIRST_SLOT;
 
 // Only defer a comparison when the exit is its sole consumer. Check the
 // suffix, including variable-length calls and both outgoing arguments.
-fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
+fn single_compare(readonly Block b, int id, readonly Edge yes, readonly Edge no) -> bool {
     let i = id - b.params.len();
     if i < 0 {
         return false;
@@ -106,7 +112,7 @@ fn single_compare(Block b, int id, Edge yes, Edge no) -> bool {
     return true;
 }
 
-fn checked_exit(Machine target, Block block, bool fuse) -> int {
+fn checked_exit(readonly Machine target, readonly Block block, bool fuse) -> int {
     if fuse {
         if let Exit::Branch(cond, yes, no) = block.exit {
             return candidate(target, block, cond, yes, no);
@@ -115,11 +121,11 @@ fn checked_exit(Machine target, Block block, bool fuse) -> int {
     return -1;
 }
 
-fn roots(Machine target, Block block, bool fuse) -> Vec<int> {
+fn roots(readonly Machine target, Block block, bool fuse) -> Vec<int> {
     return selected_roots(target, block, fuse, checked_exit(target, block, fuse));
 }
 
-fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
+fn selected_roots(readonly Machine target, Block block, bool fuse, int low) -> Vec<int> {
     match block.exit {
         Exit::Return(id) => {
             return [id];
@@ -163,13 +169,13 @@ fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
 // Both scalar and integer allocation must keep the same physical
 // operands live when the comparison or checked operation is deferred.
 fn branch_roots(
-    Machine target,
-    Block block,
+    readonly Machine target,
+    readonly Block block,
     bool fuse,
     int low,
     int cond,
-    Edge yes,
-    Edge no,
+    readonly Edge yes,
+    readonly Edge no,
 ) -> (int, int, int) {
     let params = block.params.len();
     if low >= 0 {
@@ -199,7 +205,7 @@ fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
     return wanted_uses(target, block, fuse, low, []);
 }
 
-fn mark_wanted(Edge e, Vec<Vec<bool>> wanted, Vec<int> last, int end) {
+fn mark_wanted(readonly Edge e, Vec<Vec<bool>> wanted, Vec<int> last, int end) {
     if wanted.len() == 0 {
         for id in e.args {
             last[id] = end;
@@ -216,7 +222,13 @@ fn mark_wanted(Edge e, Vec<Vec<bool>> wanted, Vec<int> last, int end) {
 
 // Given a table of live block parameters, an argument for a dead one needs
 // no home. An empty table keeps every argument.
-fn wanted_uses(Machine target, Block block, bool fuse, int low, Vec<Vec<bool>> wanted) -> Vec<int> {
+fn wanted_uses(
+    readonly Machine target,
+    readonly Block block,
+    bool fuse,
+    int low,
+    Vec<Vec<bool>> wanted,
+) -> Vec<int> {
     let params = block.params.len();
     let end = params + block.nodes.len();
     let last: Vec<int> = Vec::with_capacity(end);
@@ -261,7 +273,7 @@ fn wanted_uses(Machine target, Block block, bool fuse, int low, Vec<Vec<bool>> w
 
 // Ordinary comparison fusion leaves at least one comparison operand
 // live. Overflow fusion eliminates both helper inputs to the test.
-fn deferred(Machine m, Block block, Vec<int> regs) -> int {
+fn deferred(readonly Machine m, readonly Block block, readonly Vec<int> regs) -> int {
     if let Exit::Branch(cond, yes, no) = block.exit {
         let p = block.params.len();
         if cond >= p && regs[cond] < 0 {
@@ -276,7 +288,7 @@ fn deferred(Machine m, Block block, Vec<int> regs) -> int {
 }
 
 // Fall back to regular nodes when a checked operation needs spill code.
-fn retry_overflow(Machine m, Block block, Vec<int> regs) -> bool {
+fn retry_overflow(readonly Machine m, readonly Block block, readonly Vec<int> regs) -> bool {
     let low = deferred(m, block, regs);
     if low >= 0 {
         if let Node::Apply(_, x, y) = block.nodes[low - block.params.len()] {
@@ -288,7 +300,7 @@ fn retry_overflow(Machine m, Block block, Vec<int> regs) -> bool {
     return false;
 }
 
-fn copy_reg(Code code, Machine target, int dst, int src) {
+fn copy_reg(Code code, readonly Machine target, int dst, int src) {
     if src >= FIRST_SLOT {
         access(code, target, dst, src, false);
         return;
@@ -301,11 +313,11 @@ fn copy_reg(Code code, Machine target, int dst, int src) {
 
 // A test sink can interpret the exact same sequence of moves symbolically.
 trait MoveSink<T> {
-    fn move_value(T sink, Machine target, int dst, int src, int scratch) -> unit {}
+    fn move_value(T sink, readonly Machine target, int dst, int src, int scratch) -> unit {}
 }
 
 impl MoveSink for Code {
-    pub fn move_value(Code sink, Machine target, int dst, int src, int scratch) {
+    pub fn move_value(Code sink, readonly Machine target, int dst, int src, int scratch) {
         if dst >= FIRST_SLOT {
             let reg = reload(sink, target, src, scratch);
             access(sink, target, reg, dst, true);
@@ -318,7 +330,13 @@ impl MoveSink for Code {
 // Copy directly into live successor homes. Registers alone use the small
 // mask scheduler. For stack destinations index the readers of each home
 // so even a long permutation takes linear time.
-fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<int> homes) {
+fn transfer<T: MoveSink>(
+    T sink,
+    readonly Machine target,
+    readonly Edge edge,
+    readonly Vec<int> regs,
+    readonly Vec<int> homes,
+) {
     if edge.args.len() == 1 {
         let dst = homes[0];
         let src = regs[edge.args[0]];
@@ -372,7 +390,7 @@ fn transfer<T: MoveSink>(T sink, Machine target, Edge edge, Vec<int> regs, Vec<i
 
 // Preserve the general scheduler's order, scratch choice and forwarding
 // of a repeated spill load when both destinations are registers.
-fn two_moves<T: MoveSink>(T sink, Machine target, int dst0, int src0, int dst1, int src1) {
+fn two_moves<T: MoveSink>(T sink, readonly Machine target, int dst0, int src0, int dst1, int src1) {
     let scratch = target.abi.pointer;
     let registers = dst0 < FIRST_SLOT && dst1 < FIRST_SLOT;
     let temp = if registers {
@@ -398,7 +416,12 @@ fn two_moves<T: MoveSink>(T sink, Machine target, int dst0, int src0, int dst1, 
 
 // Sources are disposable scratch. Homes may be shared by all predecessors.
 // Paired edges pass their expanded words directly, with no synthetic IDs.
-fn schedule<T: MoveSink>(T sink, Machine target, Vec<int> homes, Vec<int> sources) {
+fn schedule<T: MoveSink>(
+    T sink,
+    readonly Machine target,
+    readonly Vec<int> homes,
+    Vec<int> sources,
+) {
     let (bound, count, first, last) = prepare_moves(homes, sources);
     let scratch = target.abi.pointer;
     if bound == FIRST_SLOT {
@@ -470,14 +493,20 @@ fn schedule<T: MoveSink>(T sink, Machine target, Vec<int> homes, Vec<int> source
 // Destinations are distinct registers, sources are registers or stack slots.
 // Scratch cannot be a destination. If it is a source it is consumed before
 // any cycle break, since a stalled schedule has only destination sources.
-fn parallel<T: MoveSink>(T sink, Machine target, Vec<int> args, Vec<int> sources, int scratch) {
+fn parallel<T: MoveSink>(
+    T sink,
+    readonly Machine target,
+    readonly Vec<int> args,
+    Vec<int> sources,
+    int scratch,
+) {
     let (_, pending, _, _) = prepare_moves(args, sources);
     register_moves(sink, target, args, sources, scratch, pending);
 }
 
 // Discard identities, dead arguments and positional ABI holes in place.
 // Return the location table bound, move count and first/last live indices.
-fn prepare_moves(Vec<int> homes, Vec<int> sources) -> (int, int, int, int) {
+fn prepare_moves(readonly Vec<int> homes, Vec<int> sources) -> (int, int, int, int) {
     let bound = FIRST_SLOT;
     let first = -1;
     let last = -1;
@@ -504,8 +533,8 @@ fn prepare_moves(Vec<int> homes, Vec<int> sources) -> (int, int, int, int) {
 
 fn register_moves<T: MoveSink>(
     T sink,
-    Machine target,
-    Vec<int> args,
+    readonly Machine target,
+    readonly Vec<int> args,
     Vec<int> sources,
     int scratch,
     int pending,
@@ -721,7 +750,7 @@ impl Locations for LocalAllocator {
     }
 }
 
-fn unchanged(Edge edge, Vec<int> regs, Vec<int> homes) -> bool {
+fn unchanged(readonly Edge edge, readonly Vec<int> regs, readonly Vec<int> homes) -> bool {
     let i = 0;
     for id in edge.args {
         if homes[i] >= 0 && regs[id] != homes[i] {
@@ -795,7 +824,7 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
     return Ok(new Placements(rows, masks, sizes, largest, 0, None, live_calls));
 }
 
-fn calling(Placements plan) -> Vec<bool> {
+fn calling(readonly Placements plan) -> Vec<bool> {
     let calls: Vec<bool> = Vec::with_capacity(plan.saves.len());
     for masks in plan.saves {
         calls.push(masks.len() > 0);
@@ -1031,10 +1060,10 @@ fn preserve_calls(Placements plan, Machine target, Vec<int> scores) -> int {
 // comparison and its jump. The allocator keeps both operands live to here.
 fn conditional(
     Code code,
-    Machine t,
-    Block block,
-    Vec<Width> widths,
-    Vec<int> regs,
+    readonly Machine t,
+    readonly Block block,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
     int id,
     int low,
     bool when_true,
@@ -1075,7 +1104,7 @@ fn conditional(
     return t.branch(code, new Condition(Binary::Eq, false, reg, 0, true), when_true, far);
 }
 
-fn fix(Code code, Machine t, int site, int dest, bool short) -> bool {
+fn fix(Code code, readonly Machine t, int site, int dest, bool short) -> bool {
     if short {
         return t.resolve(code, site, dest);
     }
@@ -1095,24 +1124,28 @@ fn forward_hint(bool far, Vec<bool> missed, int index) -> int {
 // destination before it commits to an instruction size.
 fn block_jump(
     Code code,
-    Machine t,
+    readonly Machine t,
     Vec<int> labels,
     Vec<(int, int, bool)> fixes,
     int dest,
     bool far,
     Vec<bool> missed,
+    Vec<JumpSite> jumps,
 ) -> Result<unit, Error> {
     if dest < labels.len() {
         code.branch_destination = labels[dest];
         let site = t.jump(code, -1);
         code.branch_destination = -1;
+        jumps.push(new JumpSite(code.offset(), site < 0, Goal::Backward(dest)));
         if !t.patch(code, site, labels[dest]) {
             raise Error::JumpRange(dest);
         }
     } else {
         code.branch_destination = forward_hint(far, missed, fixes.len());
-        fixes.push((t.jump(code, -1), dest, false));
+        let site = t.jump(code, -1);
+        fixes.push((site, dest, false));
         code.branch_destination = -1;
+        jumps.push(new JumpSite(code.offset(), site < 0, Goal::Forward(dest)));
     }
     return Ok(());
 }
@@ -1122,7 +1155,7 @@ fn lower<T: Locations>(
     Machine target,
     Graph g,
     Vec<Vec<Width>> types,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
 ) -> Result<Artifact, Error> {
     return emit_plan(plan_for(source, target, g)?, target, g, types, emit_nodes);
 }
@@ -1132,7 +1165,7 @@ fn emit_plan(
     Machine target,
     Graph g,
     Vec<Vec<Width>> types,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
 ) -> Result<Artifact, Error> {
     if buffer_result(g.result) {
         raise Error::Unsupported("indirect result requires scalar ABI");
@@ -1164,15 +1197,26 @@ fn emit_plan(
 // Home IDs must be unique across files. Conditions and trap operands
 // always use the machine's integer locations.
 trait GraphBody<T> {
+    // Whether something outside the code buffer holds offsets into it.
+    fn fixed(readonly T body) -> bool {}
+    // Correct the offsets that the body reported to others.
+    fn moved(T body, readonly Moves moves) -> unit {}
     // Save the preserved registers only if they are held from the start.
-    fn prologue(T body, Code code, Machine m, Block entry, int frame, bool held) -> unit {}
+    fn prologue(
+        T body,
+        Code code,
+        readonly Machine m,
+        readonly Block entry,
+        int frame,
+        bool held,
+    ) -> unit {}
     // Save them now, or only tell the unwinder that the next instruction
     // runs with (or without) saved registers.
-    fn save(T body, Code code, Machine m, int frame) -> unit {}
-    fn resume(T body, Code code, Machine m, int frame, bool held) -> unit {}
+    fn save(T body, Code code, readonly Machine m, int frame) -> unit {}
+    fn resume(T body, Code code, readonly Machine m, int frame, bool held) -> unit {}
     // Whether a trap leaves the frame as it is, so that the rule for the
     // body still finds the saved registers.
-    fn traps_inside(T body) -> bool {
+    fn traps_inside(readonly T body) -> bool {
         return false;
     }
     // Restore what the shared epilogue does not know about. Return true
@@ -1184,62 +1228,80 @@ trait GraphBody<T> {
     fn tail(
         T body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int frame,
         bool held,
     ) -> Result<unit, Error> {}
     fn instructions(
         T body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {}
     fn result(
         T body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int id,
         Width w,
     ) -> unit {}
-    fn moves(T body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) -> unit {}
+    fn moves(
+        T body,
+        Code code,
+        readonly Machine m,
+        readonly Edge edge,
+        readonly Vec<int> regs,
+        readonly Vec<int> homes,
+    ) -> unit {}
 }
 
 class IntegerBody {
     pub plan: Placements,
-    pub emit: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+    pub emit: NodeEncoder,
 }
 
 impl GraphBody for IntegerBody {
-    pub fn prologue(IntegerBody body, Code code, Machine m, Block entry, int frame, bool held) {
+    pub fn fixed(readonly IntegerBody body) -> bool {
+        return false;
+    }
+    pub fn moved(IntegerBody body, readonly Moves moves) {}
+    pub fn prologue(
+        IntegerBody body,
+        Code code,
+        readonly Machine m,
+        readonly Block entry,
+        int frame,
+        bool held,
+    ) {
         let total = open_frame(code, m, frame, body.plan.kept);
         if held {
             save_kept(code, m, frame, body.plan.kept);
         }
         load_params(code, m, entry.params, body.plan.regs[0], total);
     }
-    pub fn save(IntegerBody body, Code code, Machine m, int frame) {
+    pub fn save(IntegerBody body, Code code, readonly Machine m, int frame) {
         save_kept(code, m, frame, body.plan.kept);
     }
-    pub fn resume(IntegerBody body, Code code, Machine m, int frame, bool held) {}
+    pub fn resume(IntegerBody body, Code code, readonly Machine m, int frame, bool held) {}
     pub fn restore(IntegerBody body, Code code) -> bool {
         return false;
     }
     pub fn tail(
         IntegerBody body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int frame,
         bool held,
     ) -> Result<unit, Error> {
@@ -1248,10 +1310,10 @@ impl GraphBody for IntegerBody {
     pub fn instructions(
         IntegerBody body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {
         let dst = -1;
@@ -1260,6 +1322,7 @@ impl GraphBody for IntegerBody {
             body.plan.regs[index][low] = -1;
         }
         body.emit(code, m, block.nodes, widths, body.plan.regs[index], body.plan.saves[index]);
+        claim_calls(code, block.nodes);
         if low >= 0 {
             body.plan.regs[index][low] = dst;
         }
@@ -1268,23 +1331,30 @@ impl GraphBody for IntegerBody {
     pub fn result(
         IntegerBody body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int id,
         Width w,
     ) {
         copy_reg(code, m, m.abi.result, body.plan.regs[index][id]);
     }
-    pub fn moves(IntegerBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
+    pub fn moves(
+        IntegerBody body,
+        Code code,
+        readonly Machine m,
+        readonly Edge edge,
+        readonly Vec<int> regs,
+        readonly Vec<int> homes,
+    ) {
         transfer(code, m, edge, regs, homes);
     }
 }
 
 fn emit_layout<T: GraphBody>(
     T body,
-    Machine target,
+    readonly Machine target,
     Graph g,
     Vec<Vec<Width>> types,
     Vec<Vec<int>> homes,
@@ -1300,7 +1370,7 @@ fn emit_layout<T: GraphBody>(
 // offsets in final layout order, after the incoming argument prologue.
 fn emit_layout_labels<T: GraphBody>(
     T body,
-    Machine target,
+    readonly Machine target,
     Graph g,
     Vec<Vec<Width>> types,
     Vec<Vec<int>> homes,
@@ -1342,7 +1412,7 @@ fn emit_layout_labels<T: GraphBody>(
     }
 }
 
-fn leave_held(Code code, Machine target, int frame, int kept, bool held) {
+fn leave_held(Code code, readonly Machine target, int frame, int kept, bool held) {
     if held {
         leave(code, target, frame, kept);
     } else {
@@ -1365,7 +1435,7 @@ fn with_row(Vec<Vec<int>> rows, int index, Vec<int> row) -> Vec<Vec<int>> {
 fn trap_exit<T: GraphBody>(
     T body,
     Code code,
-    Machine target,
+    readonly Machine target,
     Vec<int> regs,
     int reason,
     int site,
@@ -1408,7 +1478,7 @@ fn emit_graph_body<T: GraphBody>(
 
 fn emit_labeled_body<T: GraphBody>(
     T body,
-    Machine target,
+    readonly Machine target,
     Graph g,
     Vec<Vec<Width>> types,
     Vec<Vec<int>> homes,
@@ -1431,6 +1501,7 @@ fn emit_labeled_body<T: GraphBody>(
         targets = with_row(homes, next.block, next.arrivals);
     }
     let fixes: Vec<(int, int, bool)> = Vec::new();
+    let jumps: Vec<JumpSite> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
@@ -1481,7 +1552,7 @@ fn emit_labeled_body<T: GraphBody>(
                     body.moves(code, target, edge, regs, targets[edge.target]);
                 }
                 if edge.target != index + 1 {
-                    block_jump(code, target, labels, fixes, edge.target, far, missed)?;
+                    block_jump(code, target, labels, fixes, edge.target, far, missed, jumps)?;
                 }
             },
             Exit::Branch(cond, yes, no) => {
@@ -1518,7 +1589,9 @@ fn emit_labeled_body<T: GraphBody>(
                     take_yes,
                     far,
                 );
+                let end = code.offset();
                 if bound {
+                    jumps.push(new JumpSite(end, site < 0, Goal::Backward(taken.target)));
                     code.branch_destination = -1;
                     if !fix(code, target, site, labels[taken.target], !far) {
                         raise Error::JumpRange(taken.target);
@@ -1526,20 +1599,27 @@ fn emit_labeled_body<T: GraphBody>(
                 } else if direct {
                     code.branch_destination = -1;
                     fixes.push((site, taken.target, !far));
+                    jumps.push(new JumpSite(end, site < 0, Goal::Forward(taken.target)));
+                }
+                // Filled in once the code between is known.
+                let over = jumps.len();
+                if !direct {
+                    jumps.push(new JumpSite(end, site < 0, Goal::Local(end)));
                 }
                 if !direct_yes || !direct_no {
                     body.moves(code, target, fall, regs, targets[fall.target]);
                 }
                 if !direct || fall.target != next {
-                    block_jump(code, target, labels, fixes, fall.target, far, missed)?;
+                    block_jump(code, target, labels, fixes, fall.target, far, missed, jumps)?;
                 }
                 if !direct {
                     if !fix(code, target, site, code.offset(), !far) {
                         raise Error::JumpRange(index);
                     }
+                    jumps[over].goal = Goal::Local(code.offset());
                     body.moves(code, target, taken, regs, targets[taken.target]);
                     if taken.target != next {
-                        block_jump(code, target, labels, fixes, taken.target, far, missed)?;
+                        block_jump(code, target, labels, fixes, taken.target, far, missed, jumps)?;
                     }
                 }
             },
@@ -1562,7 +1642,33 @@ fn emit_labeled_body<T: GraphBody>(
         }
     }
     if failure >= 0 {
-        raise Error::JumpRange(failure);
+        let replay = body.fixed();
+        for site in fixes {
+            if site[0] > SHORT_JUMP {
+                replay = true;
+            }
+        }
+        if replay {
+            raise Error::JumpRange(failure);
+        }
+        // Lengthen the edges that missed, then all of them if others now
+        // miss. This is the layout of the two retries.
+        let moved = code.lengthen(jumps, labels, missed);
+        if moved.is_none() {
+            for i in 0..missed.len() {
+                missed[i] = true;
+            }
+            moved = code.lengthen(jumps, labels, missed);
+        }
+        if let Some(moves) = moved {
+            body.moved(moves);
+            for i in 0..traps.len() {
+                let (log, key, end) = traps[i];
+                traps[i] = (log, key, moves.of(end));
+            }
+        } else {
+            raise Error::JumpRange(failure);
+        }
     }
     for record in traps {
         let (log, key, end) = record;
@@ -1574,14 +1680,11 @@ fn emit_labeled_body<T: GraphBody>(
 /// Reuse one target and its allocation policy across verified graphs.
 class GraphCompiler {
     allocator: LocalAllocator,
-    emit: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit,
+    emit: NodeEncoder,
 }
 
 impl GraphCompiler {
-    pub static fn new(
-        Machine target,
-        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit,
-    ) -> GraphCompiler {
+    pub static fn new(Machine target, NodeEncoder emit) -> GraphCompiler {
         return new GraphCompiler(new LocalAllocator(target), emit);
     }
 }

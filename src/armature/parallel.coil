@@ -13,6 +13,13 @@ use armature::portable::freeze;
 use armature::targets::TargetSpec;
 use thread::{Thread, spawn, join};
 
+// Graphs to transform before their emission, when one thread does it all.
+const GROUP = 16;
+
+// The most functions in the share of one thread. It bounds the work lost
+// when a definition fails.
+const MOST = 128;
+
 // Send only the recipe. Pass closures are constructed on the executing
 // thread and never cross a thread boundary.
 enum Plan {
@@ -27,6 +34,51 @@ fn pipeline(Plan plan) -> Vec<Graph -> Graph> {
     return Vec::new();
 }
 
+// Apply the passes to the whole group before the first emission. Both are
+// large programs, and a core runs one of them for a while much faster than
+// both in turns. The results end with the first failure.
+fn group(
+    TargetSpec spec,
+    bool tables,
+    Plan plan,
+    Vec<Graph -> Graph> passes,
+    Vec<Isolated> inputs,
+) -> Vec<Result<Body, Error>> {
+    let failure: Option<Error> = None;
+    if let Plan::Scalar(_, schedule) = plan {
+        for i in 0..inputs.len() {
+            match transform_graph_many(inputs[i].graph, passes) {
+                Ok(g) => {
+                    inputs[i].graph = if schedule {
+                        reorder(g)
+                    } else {
+                        g
+                    };
+                },
+                Err(e) => {
+                    failure = Some(e);
+                    while inputs.len() > i {
+                        let _ = inputs.pop();
+                    }
+                    break;
+                },
+            }
+        }
+    }
+    let results: Vec<Result<Body, Error>> = Vec::with_capacity(inputs.len() + 1);
+    for input in inputs {
+        let result = compile_isolated(spec, tables, input);
+        results.push(result);
+        if result.is_err() {
+            return results;
+        }
+    }
+    if let Some(e) = failure {
+        results.push(Err(e));
+    }
+    return results;
+}
+
 fn emit(
     TargetSpec spec,
     bool tables,
@@ -34,13 +86,7 @@ fn emit(
     Vec<Graph -> Graph> passes,
     Isolated input,
 ) -> Result<Body, Error> {
-    if let Plan::Scalar(_, schedule) = plan {
-        input.graph = transform_graph_many(input.graph, passes)?;
-        if schedule {
-            input.graph = reorder(input.graph);
-        }
-    }
-    return compile_isolated(spec, tables, input);
+    return group(spec, tables, plan, passes, [input])[0];
 }
 
 class Batch {
@@ -51,16 +97,11 @@ class Batch {
 }
 
 fn lower(Batch batch) -> Vec<Result<Body, Error>> {
-    let results: Vec<Result<Body, Error>> = Vec::new();
-    let passes = pipeline(batch.plan);
+    let inputs: Vec<Isolated> = Vec::with_capacity(batch.inputs.len());
     for input in batch.inputs {
-        let result = emit(batch.spec, batch.tables, batch.plan, passes, input.isolated());
-        results.push(result);
-        if result.is_err() {
-            break;
-        }
+        inputs.push(input.isolated());
     }
-    return results;
+    return group(batch.spec, batch.tables, batch.plan, pipeline(batch.plan), inputs);
 }
 
 fn sequential(
@@ -73,9 +114,15 @@ fn sequential(
     int end,
     fn(string, Body) -> Result<int, Error> define,
 ) -> Result<int, Error> {
-    for i in start..end {
-        let (name, graph) = functions[i];
-        let _ = define(name, emit(spec, tables, plan, passes, isolate(graph))?)?;
+    while start < end {
+        let inputs: Vec<Isolated> = Vec::with_capacity(GROUP);
+        let i = start;
+        while i < end && inputs.len() < GROUP {
+            let (_, graph) = functions[i];
+            inputs.push(isolate(graph));
+            i += 1;
+        }
+        start = commit(functions, start, group(spec, tables, plan, passes, inputs), define)?;
     }
     return Ok(end);
 }
@@ -122,6 +169,28 @@ fn define_scalar(
     return run(Plan::Scalar(slots, schedule), spec, tables, workers, functions, define);
 }
 
+// How many functions the calling thread and each of the others take next,
+// in rounds of equal size. Handing a function over and defining its result
+// takes the caller about a twentieth of the time to compile it, so the
+// caller compiles fewer.
+fn shares(int left, int limit) -> (int, int) {
+    // Any number of threads is allowed, but each needs a function.
+    let workers = if limit > left {
+        left
+    } else {
+        limit
+    };
+    let parts = workers * 20 - (workers - 1);
+    let rounds = (left * 20 + parts * MOST - 1) / (parts * MOST);
+    let size = (left * 20 + parts * rounds - 1) / (parts * rounds);
+    let own = size * (21 - workers) / 20;
+    return (if own < 1 {
+        1
+    } else {
+        own
+    }, size);
+}
+
 fn run(
     Plan plan,
     TargetSpec spec,
@@ -142,12 +211,9 @@ fn run(
     while start < n {
         // Limit speculative work and amortize thread creation over a
         // contiguous range. No need to copy the caller's own graphs.
-        let size = 1 + (n - start - 1) / workers;
-        if size > 32 {
-            size = 32;
-        }
+        let (own, size) = shares(n - start, workers);
         let threads: Vec<Thread<Vec<Result<Body, Error>>>> = Vec::new();
-        let next = start + size;
+        let next = start + own;
         while next < n && threads.len() < workers - 1 {
             let inputs: Vec<Snapshot> = Vec::new();
             while inputs.len() < size && next < n {
@@ -171,7 +237,7 @@ fn run(
             tables,
             functions,
             start,
-            start + size,
+            start + own,
             define,
         );
         for t in threads {

@@ -1,0 +1,137 @@
+// Double precision kernels for testing/spirv_cases.coil.
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Unary;
+use armature::ir::Width;
+use spirv_floats::{close, row_of, settle};
+
+/// Replace any NaN by 1.0, because arithmetic may choose its payload.
+fn settle_double(Block b, int id) -> int {
+    let unordered = b.push(Node::CompareFloat(FloatCmp::Unordered, id, id));
+    return b.push(
+        Node::Select(unordered, b.push(Node::Const(Width::F64, 0x3ff0000000000000)), id),
+    );
+}
+
+// Replace a subnormal F32 by zero, since a device may treat the widths
+// differently.
+fn tame(Block b, int id) -> int {
+    let bits = b.push(Node::Convert(Conversion::Bitcast, id));
+    let size = b.push(Node::Apply(Binary::And, bits, b.push(Node::Const(Width::I32, 0x7f800000))));
+    return b.push(Node::Select(size, id, b.push(Node::Const(Width::F32, 0))));
+}
+
+/// Every operation on two F64 and two integers, in the first four words.
+fn doubles(Vec<Width> params) -> Graph {
+    let b = Block::new(params);
+    let row = row_of(b);
+    let x = b.push(Node::Load(Width::F64, row));
+    let y = b.push(Node::LoadAt(Width::F64, row, 8));
+    let wide = b.push(Node::LoadAt(Width::I64, row, 16));
+    let narrow = b.push(Node::LoadAt(Width::I32, row, 24));
+    let single = tame(b, b.push(Node::Convert(Conversion::Bitcast, narrow)));
+    let demoted = settle(b, b.push(Node::Convert(Conversion::Demote, x)));
+    let results: Vec<int> = [
+        b.push(Node::Unary(Unary::FloatNeg, x)),
+        b.push(Node::Unary(Unary::FloatAbs, x)),
+        b.push(Node::Select(narrow, x, y)),
+        b.push(Node::Convert(Conversion::Bitcast, wide)),
+        b.push(Node::Convert(Conversion::Bitcast, x)),
+        b.push(Node::Const(Width::F64, 0x7ff4000000000001)),
+        settle_double(b, b.push(Node::Convert(Conversion::Promote, single))),
+        tame(b, demoted),
+    ];
+    for op in [FloatOp::Add, FloatOp::Sub, FloatOp::Mul] {
+        results.push(settle_double(b, b.push(Node::Float(op, x, y))));
+    }
+    // Two roundings. A fused multiply-add would give another result.
+    let product = b.push(Node::Float(FloatOp::Mul, x, y));
+    results.push(settle_double(b, b.push(Node::Float(FloatOp::Sub, product, x))));
+    for op in [
+        FloatCmp::Eq,
+        FloatCmp::Ne,
+        FloatCmp::Lt,
+        FloatCmp::Le,
+        FloatCmp::Gt,
+        FloatCmp::Ge,
+        FloatCmp::Ordered,
+        FloatCmp::Unordered,
+    ] {
+        let flag = b.push(Node::CompareFloat(op, x, y));
+        results.push(b.push(Node::Convert(Conversion::BoolToI32, flag)));
+    }
+    for sign in [Extension::Signed, Extension::Unsigned] {
+        results.push(b.push(Node::Convert(Conversion::ToF64(sign), wide)));
+        results.push(b.push(Node::Convert(Conversion::ToF64(sign), narrow)));
+        results.push(b.push(Node::Convert(Conversion::SaturateI32(sign), x)));
+        results.push(b.push(Node::Convert(Conversion::SaturateI64(sign), x)));
+    }
+    let mixed = b.push(Node::Words(x, wide));
+    results.push(b.push(Node::Word(mixed, 0)));
+    results.push(b.push(Node::Word(mixed, 1)));
+    let pair = b.push(Node::Words(x, y));
+    results.push(b.push(Node::Word(pair, 1)));
+    for i in 0..results.len() {
+        let _ = b.push(Node::StoreAt(row, 32 + 8 * i, results[i]));
+    }
+    return close(b);
+}
+
+/// Division and square root, and vectors of two F64.
+fn double_ratios(Vec<Width> params) -> Graph {
+    let b = Block::new(params);
+    let row = row_of(b);
+    let x = b.push(Node::Load(Width::F64, row));
+    let y = b.push(Node::LoadAt(Width::F64, row, 8));
+    let size = b.push(Node::Unary(Unary::FloatAbs, x));
+    let results: Vec<int> = [
+        settle_double(b, b.push(Node::Float(FloatOp::Div, x, y))),
+        settle_double(b, b.push(Node::Unary(Unary::Sqrt, size))),
+    ];
+    let both = b.push(Node::Load(Width::F64x2, row));
+    for op in [FloatOp::Add, FloatOp::Sub, FloatOp::Mul, FloatOp::Div] {
+        let k = Kernel::new(Shape::F64x2, 1);
+        let swapped = k.push(Step::Permute(0, [1, 0]));
+        k.output = k.push(Step::Float(op, 0, swapped));
+        let out = b.push(Node::Map(k, [both]));
+        for index in [0, 1] {
+            let bits = b.push(Node::Word(out, index));
+            results.push(settle_double(b, b.push(Node::Convert(Conversion::Bitcast, bits))));
+        }
+    }
+    for i in 0..results.len() {
+        let _ = b.push(Node::StoreAt(row, 32 + 8 * i, results[i]));
+    }
+    for (i, op) in [(0, FloatCmp::Le), (1, FloatCmp::Ne), (2, FloatCmp::Unordered)] {
+        let k = Kernel::new(Shape::F64x2, 1);
+        let swapped = k.push(Step::Permute(0, [1, 0]));
+        let flags = k.push(Step::CompareFloat(op, 0, swapped));
+        k.output = k.push(Step::Mask(flags));
+        let _ = b.push(Node::StoreAt(row, 128 + 16 * i, b.push(Node::Map(k, [both]))));
+    }
+    return close(b);
+}
+
+/// Mix an F64 state with a word. Some steps come close to zero.
+fn mix_double(Block b, int state, int word, int salt) -> int {
+    let number = b.push(Node::Convert(Conversion::ToF64(Extension::Signed), word));
+    // 0.1, 2^-1026 and -3.0, so that results are inexact, subnormal and cancel.
+    let factors = [0x3fb999999999999a, 0x0001000000000000, 0xc008 << 48];
+    let factor = b.push(Node::Const(Width::F64, factors[salt % 3]));
+    let scaled = b.push(Node::Float(FloatOp::Mul, state, factor));
+    let op = if salt % 2 == 0 {
+        FloatOp::Add
+    } else {
+        FloatOp::Mul
+    };
+    return settle_double(b, b.push(Node::Float(op, scaled, number)));
+}

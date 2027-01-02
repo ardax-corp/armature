@@ -1,7 +1,7 @@
 # Compute shaders
 
 `armature::spirv` is an experiment. It compiles a [graph](blocks.md) of
-integers, F32 and vectors to a SPIR-V compute shader for Vulkan 1.2. It is a
+integers, floats and vectors to a SPIR-V compute shader for Vulkan 1.2. It is a
 separate backend and does not affect native code. It has run on Mesa's CPU
 driver (lavapipe) only, not on a GPU.
 
@@ -58,7 +58,7 @@ The second names the source of each graph parameter, in order.
 | `Input::GlobalId(axis)` | I32 | `gl_GlobalInvocationID` along axis 0, 1 or 2 |
 | `Input::LocalId(axis)` | I32 | `gl_LocalInvocationID`, the position in the workgroup |
 | `Input::GroupId(axis)` | I32 | `gl_WorkGroupID` |
-| `Input::Push` | I32, I64 or F32 | The next field of the push constants |
+| `Input::Push` | I32, I64, F32 or F64 | The next field of the push constants |
 | `Input::Buffer(set, binding)` | I64 | The start of a [storage buffer](#storage-buffers) |
 | `Input::Workgroup(width, count)` | I64 | The start of memory that a [workgroup](#workgroups) shares |
 
@@ -77,21 +77,22 @@ more than 16383 push constants, the limit of SPIR-V itself.
 
 ## What a shader can contain
 
-- I32, I64, F32 and Bool values, block parameters and constants.
+- I32, I64, F32, F64 and Bool values, block parameters and constants.
 - Every integer operation, including high products, bit counts, rotations
   and byte swaps, `Select` and integer conversions. Results match the native
   targets, including division by zero and shift counts beyond the width.
 - F32 addition, subtraction, multiplication, comparisons, sign changes
-  and conversions. See [floating point](#floating-point).
-- Loads and stores of I32, I64, F32, bytes and halves at naturally aligned
+  and conversions. Division, square roots and arithmetic on F64 need
+  consent. See [floating point](#floating-point).
+- Loads and stores of I32, I64, F32, F64, bytes and halves at naturally aligned
   addresses, which may lie in [storage buffers](#storage-buffers).
-- [Vectors](#vectors) of integers and F32, and I128 values without
+- [Vectors](#vectors) of integers and floats, and I128 values without
   arithmetic.
 - [Calls](#calls) of other graphs.
 - A `Void` result.
 
 Everything else returns `Error::Unsupported`. This includes traps,
-symbols, stack slots, F64 and I128 arithmetic.
+symbols, stack slots and I128 arithmetic.
 
 Bytes need the device feature `storageBuffer8BitAccess`, and halves
 `storageBuffer16BitAccess`. `compile` lists either in `features` only if the
@@ -223,7 +224,7 @@ native targets, and their contract is weaker:
   I64 needs the device feature `shaderBufferInt64Atomics` or
   `shaderSharedInt64Atomics`, which `features` lists.
 
-Workgroup memory holds I32, I64 or F32, and each access must have the size of
+Workgroup memory holds I32, I64, F32 or F64, and each access must have the size of
 an element. Vectors may cover several elements. Each such input is memory of
 its own. The rules for [addresses in storage buffers](#storage-buffers) apply
 here too. Devices guarantee only 16 KiB in total, so check
@@ -236,7 +237,7 @@ coroutine per invocation.
 ## Vectors
 
 [Vector kernels](vectors.md) work in shaders, both as `Node::Map` on values
-and as `Node::Vector` on memory. All shapes except `F64x2` compile. This
+and as `Node::Vector` on memory. This
 shader doubles four words and replaces those above a limit by all ones.
 
 ```coil
@@ -265,8 +266,8 @@ fn main() {
   lanes of one or two bytes.
 - Lanes of one byte need the device feature `shaderInt8`, and lanes of two
   bytes `shaderInt16`. They become SPIR-V vectors of four components each.
-- F32 lanes follow the same [rules](#floating-point) as single values.
-- I128 and I64 pairs can be loaded, stored, selected, split and passed
+- Float lanes follow the same [rules](#floating-point) as single values.
+- I128 and pairs of I64 or F64 can be loaded, stored, selected, split and passed
   around. Arithmetic on I128 returns `Error::Unsupported`.
 
 One invocation of a shader usually runs on one lane of the device. A vector
@@ -275,7 +276,7 @@ code, and prefer one element per invocation in graphs written for a shader.
 
 ## Floating point
 
-By default Vulkan lets a device round F32 results to nearest or toward
+By default Vulkan lets a device round results to nearest or toward
 zero, replace subnormal numbers by zero and ignore NaN, infinities and the
 sign of zero. Armature asks for the results of the native targets instead.
 A device that cannot guarantee them rejects the shader, so compile with
@@ -314,15 +315,22 @@ The first two are features to enable. The others are members of
 | --- | --- | --- |
 | `nearest` | on | The last bit may differ from native code, and between devices |
 | `special` | on | A shader that meets NaN or infinity has undefined results, and zeros may change sign |
-| `subnormal` | on | The device may treat numbers below 2⁻¹²⁶ as zero |
-| `approximate` | off | Division and square root return `Error::Unsupported` |
+| `subnormal` | on | The device may treat F32 below 2⁻¹²⁶ and F64 below 2⁻¹⁰²² as zero |
+| `approximate` | off | Division, square root and F64 arithmetic return `Error::Unsupported` |
 
 Vulkan does not round division and square root correctly. A quotient may be
 off by 2.5 units in the last place, and a square root by slightly more. Set
 `approximate` if the client can live with that. Some devices need the same
-controls for all float widths. Armature declares them for 32 bits only, so
-check that `denormBehaviorIndependence` and `roundingModeIndependence` are
+controls for all float widths. Armature declares them only for the widths that
+a shader uses, so check that `denormBehaviorIndependence` and `roundingModeIndependence` are
 not `VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE`.
+
+F64 needs the device feature `shaderFloat64` and has the same controls, with
+names that end in `Float64`. Vulkan promises only the precision of F32 for
+F64 arithmetic and conversions, although devices usually round F64 correctly.
+These operations therefore need `approximate` too. Moves, comparisons, sign
+changes and `Conversion::Promote` do not. Few consumer GPUs compute F64
+quickly, and many phones lack it.
 
 These hold with any of the options:
 
@@ -380,7 +388,7 @@ fn main() {
 The module contains each function that the shader reaches, usually once.
 [Storage buffers](#storage-buffers) can need more copies. Functions
 can call each other, but not themselves, because SPIR-V has no recursion.
-Parameters and results are I32, I64, F32, Bool, I128 or vectors, and a
+Parameters and results are I32, I64, F32, F64, Bool, I128 or vectors, and a
 result can be `Void`. Calls by address and calls of unknown names are rejected.
 
 ## Checks
@@ -393,10 +401,10 @@ This needs the packages `spirv-tools`, `libvulkan-dev` and
 `mesa-vulkan-drivers`, but no GPU. It validates each module, runs it from
 the [C host](../tests/spirv_run.c) and compares the whole buffer with a
 native x86-64 function compiled from the same graph. The fill kernel is also
-compared with plain C. The cases are every integer and F32 operation on
-boundary values, the same for each vector shape, 450 nested programs, 90 with
+compared with plain C. The cases are every integer and float operation on
+boundary values, the same for each vector shape, 500 nested programs, 90 with
 calls, and several hundred random graphs with any control flow that has
-single-entry loops. Part of them use bytes and halves, carry a vector, or use
+single-entry loops. Part of them use bytes and halves, carry a float or vector, or use
 storage buffers in place of addresses. Kernels with barriers and atomic
 operations run natively as coroutines, in two orders. A workgroup has 32
 invocations there, because the driver runs up to 16 in lockstep, which would

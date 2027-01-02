@@ -17,6 +17,7 @@ use armature::ir::is_high_product;
 use armature::ir::is_shift;
 use armature::ir::is_vector;
 use armature::ir::narrow_bytes;
+use armature::ir::two_fields;
 use armature::spirv_interface::Feature;
 use armature::spirv_interface::FloatRules;
 use armature::spirv_interface::Input;
@@ -24,6 +25,7 @@ use armature::spirv_interface::Operation;
 use armature::spirv_places::Body;
 use armature::spirv_places::PLAIN;
 use armature::spirv_places::Place;
+use armature::spirv_places::element_bytes;
 use armature::spirv_places::find;
 use armature::spirv_places::operation;
 use collections::map::HashMap;
@@ -113,6 +115,7 @@ enum Op {
     ConvertUToF = 112,
     UConvert = 113,
     SConvert = 114,
+    FConvert = 115,
     ConvertToPointer = 120,
     Bitcast = 124,
     IAdd = 128,
@@ -206,8 +209,24 @@ fn float_comparison(FloatCmp op) -> Option<Op> {
     };
 }
 
-// The bits of positive infinity. A larger magnitude is NaN.
-const INFINITY = 0x7f800000;
+// The bits of positive infinity, in an I32 for F32 or an I64 for F64. A
+// larger magnitude is NaN.
+fn infinity(int kind) -> int {
+    return if kind == ULONG {
+        0x7ff << 52
+    } else {
+        0x7f800000
+    };
+}
+
+// The largest signed number of an integer type: all bits but the sign.
+fn largest(int kind) -> int {
+    return if kind == ULONG {
+        0x7fffffffffffffff
+    } else {
+        0x7fffffff
+    };
+}
 
 // The module sections that depend on the graph. Everything else is fixed.
 shared class Module {
@@ -243,8 +262,10 @@ shared class Module {
     // The vector of four words, or 0 until something uses it.
     four: int,
     floats: FloatRules,
-    // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
+    // IDs of the F32 and F64 types and of GLSL.std.450, or 0 until something
+    // uses them.
     float: int,
+    double: int,
     library: int,
 }
 
@@ -295,6 +316,7 @@ impl Module {
             false,
             0,
             floats,
+            0,
             0,
             0,
         );
@@ -360,18 +382,29 @@ impl Module {
                 }
                 Ok(self.float)
             },
+            Width::F64 => {
+                if self.double == 0 {
+                    self.double = self.fresh();
+                    self.define(Op::TypeFloat, [self.double, 64]);
+                }
+                Ok(self.double)
+            },
             Width::I128 => Ok(self.quad()),
-            Width::I64Pair => Ok(self.quad()),
-            default => if is_vector(w) && w != Width::F64x2 {
+            default => if is_vector(w) || two_fields(w) {
                 Ok(self.quad())
             } else {
-                Err(Error::Unsupported("a compute shader has no F64 or struct values"))
+                Err(Error::Unsupported("a compute shader has no value of this width"))
             },
         };
     }
 
-    pub fn single() -> Result<int, Error> {
-        return self.kind(Width::F32);
+    // The integer type with the bits of an F32 or F64.
+    fn bits(int kind) -> int {
+        return if kind == self.double {
+            ULONG
+        } else {
+            UINT
+        };
     }
 
     /// Any 128-bit value: a vector, an I128 or a pair of I64.
@@ -516,6 +549,9 @@ impl Module {
 
     /// Constants are declared once, in order of first use.
     pub fn constant(int kind, int n) -> int {
+        if kind == self.double {
+            return self.unique(Op::Constant, [kind, n & 0xffffffff, (n >> 32) & 0xffffffff]);
+        }
         let known = if kind == ULONG {
             self.longs
         } else if kind == self.float {
@@ -605,7 +641,7 @@ impl Module {
             if inputs[i] == Input::Push {
                 fields
                     .push(
-                        if params[i] == Width::I64 {
+                        if element_bytes(params[i]) == 8 {
                             ULONG
                         } else {
                             UINT
@@ -932,17 +968,18 @@ impl Module {
         return self.value(Op::Select, kind, [by_zero, self.constant(kind, -1), quotient]);
     }
 
-    // Memory holds an F32 as I32, so that loads and stores keep every bit.
+    // Memory holds an F32 as I32 and an F64 as I64, so that loads and stores
+    // keep every bit.
     fn from_bits(int kind, int id) -> int {
-        return if kind == self.float {
+        return if kind == self.float || kind == self.double {
             self.value(Op::Bitcast, kind, [id])
         } else {
             id
         };
     }
 
-    fn to_bits(int id) -> int {
-        return self.value(Op::Bitcast, UINT, [id]);
+    fn to_bits(int kind, int id) -> int {
+        return self.value(Op::Bitcast, self.bits(kind), [id]);
     }
 
     // One rounding per operation, as on the native targets.
@@ -959,8 +996,18 @@ impl Module {
         return Ok(());
     }
 
-    /// Combine two F32 or two vectors of them, as kind says.
-    pub fn arithmetic(FloatOp op, int kind, int a, int b) -> Result<int, Error> {
+    // Vulkan promises no more than the precision of F32 for these, although
+    // devices with F64 usually round them correctly.
+    fn check_double(int kind) -> Result<unit, Error> {
+        if !self.floats.approximate && self.double != 0 && kind == self.double {
+            raise Error::Unsupported("Vulkan does not promise the precision of F64");
+        }
+        return Ok(());
+    }
+
+    /// Combine two F32 or F64, or two vectors of this kind with such lanes.
+    pub fn arithmetic(FloatOp op, int lane, int kind, int a, int b) -> Result<int, Error> {
+        self.check_double(lane)?;
         let opcode = match op {
             FloatOp::Add => Op::FAdd,
             FloatOp::Sub => Op::FSub,
@@ -974,20 +1021,21 @@ impl Module {
     }
 
     // Test for NaN on the bits. That works without any float control.
-    fn not_a_number(int id) -> int {
-        let size = self.value(
-            Op::BitwiseAnd,
-            UINT,
-            [self.to_bits(id), self.constant(UINT, 0x7fffffff)],
-        );
-        return self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+    fn not_a_number(int kind, int id) -> int {
+        let bits = self.bits(kind);
+        let size = self.with(Op::BitwiseAnd, bits, self.to_bits(kind, id), largest(bits));
+        return self.value(Op::UGreater, BOOL, [size, self.constant(bits, infinity(bits))]);
     }
 
-    fn relation(FloatCmp op, int a, int b) -> int {
+    fn relation(FloatCmp op, int kind, int a, int b) -> int {
         if let Some(opcode) = float_comparison(op) {
             return self.value(opcode, BOOL, [a, b]);
         }
-        let either = self.value(Op::LogicalOr, BOOL, [self.not_a_number(a), self.not_a_number(b)]);
+        let either = self.value(
+            Op::LogicalOr,
+            BOOL,
+            [self.not_a_number(kind, a), self.not_a_number(kind, b)],
+        );
         return if op == FloatCmp::Unordered {
             either
         } else {
@@ -996,9 +1044,9 @@ impl Module {
     }
 
     // Signs are bits, so that NaN and subnormal operands keep the others.
-    fn sign(int opcode, int mask, int a) -> int {
-        let bits = self.value(opcode, UINT, [self.to_bits(a), self.constant(UINT, mask)]);
-        return self.value(Op::Bitcast, self.float, [bits]);
+    fn sign(int opcode, int mask, int kind, int a) -> int {
+        let bits = self.with(opcode, self.bits(kind), self.to_bits(kind, a), mask);
+        return self.value(Op::Bitcast, kind, [bits]);
     }
 
     fn unary(Unary op, int kind, int a) -> Result<int, Error> {
@@ -1007,11 +1055,11 @@ impl Module {
         }
         return match op {
             Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
-            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
-            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, 0x7fffffff, a)),
+            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, largest(self.bits(kind)) ^ -1, kind, a)),
+            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, largest(self.bits(kind)), kind, a)),
             Unary::Sqrt => {
                 self.check_approximate()?;
-                Ok(self.value(Op::ExtInst, self.float, [self.glsl(), 31, a]))
+                Ok(self.value(Op::ExtInst, kind, [self.glsl(), 31, a]))
             },
             Unary::PopCount => Ok(self.ones(kind, a)),
             Unary::Clz => Ok(self.leading_zeros(kind, a)),
@@ -1028,21 +1076,27 @@ impl Module {
     // SPIR-V leaves a number outside the range of the result undefined.
     // Convert zero instead and choose the limit from the bits. The range
     // ends at a power of two, and an infinity is the largest number.
-    fn saturate(Extension e, int kind, int a) -> int {
+    fn saturate(Extension e, int kind, int from, int a) -> Result<int, Error> {
+        self.check_double(from)?;
         let signed = e == Extension::Signed;
         let wide = kind == ULONG;
-        let bits = self.to_bits(a);
-        let size = self.value(Op::BitwiseAnd, UINT, [bits, self.constant(UINT, 0x7fffffff)]);
+        let held = self.bits(from);
+        let bits = self.to_bits(from, a);
+        let size = self.with(Op::BitwiseAnd, held, bits, largest(held));
+        let range = if wide {
+            64
+        } else {
+            32
+        };
+        if signed {
+            range -= 1;
+        }
         let end = self.constant(
-            UINT,
-            if signed && wide {
-                0x5f000000
-            } else if signed {
-                0x4f000000
-            } else if wide {
-                0x5f800000
+            held,
+            if held == ULONG {
+                (1023 + range) << 52
             } else {
-                0x4f800000
+                (127 + range) << 23
             },
         );
         // A negative unsigned input has the top bit set and is never below.
@@ -1052,7 +1106,7 @@ impl Module {
             bits
         };
         let inside = self.value(Op::ULess, BOOL, [tested, end]);
-        let safe = self.value(Op::Select, self.float, [inside, a, self.constant(self.float, 0)]);
+        let safe = self.value(Op::Select, from, [inside, a, self.constant(from, 0)]);
         let opcode = if signed {
             Op::ConvertFToS
         } else {
@@ -1060,7 +1114,11 @@ impl Module {
         };
         let number = self.value(opcode, kind, [safe]);
         let zero = self.constant(kind, 0);
-        let negative = self.value(Op::UGreaterEqual, BOOL, [bits, self.constant(UINT, 0x80000000)]);
+        let negative = self.value(
+            Op::UGreaterEqual,
+            BOOL,
+            [bits, self.constant(held, largest(held) ^ -1)],
+        );
         let (low, high) = if !signed {
             (0, -1)
         } else if wide {
@@ -1073,9 +1131,9 @@ impl Module {
             kind,
             [negative, self.constant(kind, low), self.constant(kind, high)],
         );
-        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(held, infinity(held))]);
         let outside = self.value(Op::Select, kind, [invalid, zero, limit]);
-        return self.value(Op::Select, kind, [inside, number, outside]);
+        return Ok(self.value(Op::Select, kind, [inside, number, outside]));
     }
 
     fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
@@ -1090,14 +1148,32 @@ impl Module {
             Conversion::BoolToI32 => Ok(self.widen(a)),
             Conversion::Bitcast => {
                 let to = if kind == UINT {
-                    Width::F32
+                    self.kind(Width::F32)?
+                } else if kind == ULONG {
+                    self.kind(Width::F64)?
                 } else {
-                    Width::I32
+                    self.bits(kind)
                 };
-                Ok(self.value(Op::Bitcast, self.kind(to)?, [a]))
+                Ok(self.value(Op::Bitcast, to, [a]))
             },
-            Conversion::SaturateI32(e) => Ok(self.saturate(e, UINT, a)),
-            Conversion::SaturateI64(e) => Ok(self.saturate(e, ULONG, a)),
+            Conversion::SaturateI32(e) => self.saturate(e, UINT, kind, a),
+            Conversion::SaturateI64(e) => self.saturate(e, ULONG, kind, a),
+            // Exact, so that the precision of F32 is enough.
+            Conversion::Promote => Ok(self.value(Op::FConvert, self.kind(Width::F64)?, [a])),
+            Conversion::Demote => {
+                self.check_double(kind)?;
+                Ok(self.value(Op::FConvert, self.kind(Width::F32)?, [a]))
+            },
+            Conversion::ToF64(e) => {
+                let to = self.kind(Width::F64)?;
+                self.check_double(to)?;
+                let opcode = if e == Extension::Signed {
+                    Op::ConvertSToF
+                } else {
+                    Op::ConvertUToF
+                };
+                Ok(self.value(opcode, to, [a]))
+            },
             Conversion::ToF32(e) => {
                 let opcode = if e == Extension::Signed {
                     Op::ConvertSToF
@@ -1107,7 +1183,7 @@ impl Module {
                 Ok(self.value(opcode, self.kind(Width::F32)?, [a]))
             },
             default => Err(
-                Error::Unsupported("a compute shader converts between I32, I64, F32 and Bool only"),
+                Error::Unsupported("a compute shader converts between single values only"),
             ),
         };
     }
@@ -1197,16 +1273,18 @@ impl Module {
         return Ok((self.value(Op::AccessChain, pointer, [variable, zero, index]), Vec::new()));
     }
 
-    // An I32, I64 or F32 has the same size in memory.
+    // A single value has the same size in memory.
     fn size(int kind) -> Result<int, Error> {
         if kind == BOOL {
             raise Error::Unsupported("a compute shader has no Bool in memory");
         }
-        return Ok(if kind == ULONG {
-            8
-        } else {
-            4
-        });
+        return Ok(
+            if kind == ULONG || kind == self.double {
+                8
+            } else {
+                4
+            },
+        );
     }
 
     // Only the lanes are aligned, so other than through a device address this
@@ -1281,8 +1359,8 @@ impl Module {
             return Ok(id);
         }
         let (pointer, rules) = self.locate(self.size(kind)?, place, address, offset)?;
-        let held = if kind == self.float {
-            self.to_bits(id)
+        let held = if kind == self.float || kind == self.double {
+            self.to_bits(kind, id)
         } else {
             id
         };
@@ -1436,11 +1514,11 @@ impl Module {
             Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
             Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
             Node::Float(op, a, b) => {
-                self.arithmetic(op, self.kind(types[a])?, ids[a], ids[b])
+                let kind = self.kind(types[a])?;
+                self.arithmetic(op, kind, kind, ids[a], ids[b])
             },
             Node::CompareFloat(op, a, b) => {
-                let _ = self.kind(types[a])?;
-                Ok(self.relation(op, ids[a], ids[b]))
+                Ok(self.relation(op, self.kind(types[a])?, ids[a], ids[b]))
             },
             Node::Select(c, yes, no) => {
                 let flag = self.truth(self.kind(types[c])?, ids[c]);
@@ -1455,14 +1533,32 @@ impl Module {
             ),
             Node::Join(low, high) => Ok(self.paired(ids[low], ids[high])),
             Node::Words(low, high) => {
-                if types[low] != Width::I64 || types[high] != Width::I64 {
-                    raise Error::Unsupported("a compute shader has no F64 or struct values");
+                let parts: Vec<int> = Vec::with_capacity(2);
+                for id in [low, high] {
+                    parts
+                        .push(
+                            if types[id] == Width::F64 {
+                                self.to_bits(self.double, ids[id])
+                            } else {
+                                ids[id]
+                            },
+                        );
                 }
-                Ok(self.paired(ids[low], ids[high]))
+                Ok(self.paired(parts[0], parts[1]))
             },
             Node::Word(v, index) => {
-                let _ = self.kind(types[v])?;
-                Ok(self.word(ids[v], index))
+                let word = self.word(ids[v], index);
+                let w = types[v];
+                let single = w == Width::F64Pair ||
+                             (w == Width::F64I64 && index == 0) ||
+                             (w == Width::I64F64 && index == 1);
+                Ok(
+                    if single {
+                        self.from_bits(self.kind(Width::F64)?, word)
+                    } else {
+                        word
+                    },
+                )
             },
             Node::Reinterpret(w, v) => {
                 let _ = self.kind(types[v])?;
@@ -1509,21 +1605,31 @@ impl Module {
         };
     }
 
-    // The float controls of this module, each with its execution mode. A
-    // module without F32 does not ask for them.
-    fn controls() -> Vec<(Feature, int)> {
-        let list: Vec<(Feature, int)> = Vec::new();
-        if self.float == 0 {
-            return list;
+    // The float controls of this module, each with its execution mode and the
+    // width. A module without floats does not ask for them.
+    fn controls() -> Vec<(Feature, int, int)> {
+        let list: Vec<(Feature, int, int)> = Vec::new();
+        if self.float != 0 {
+            if self.floats.nearest {
+                list.push((Feature::NearestF32, ROUND_NEAREST, 32));
+            }
+            if self.floats.special {
+                list.push((Feature::SpecialF32, KEEP_SPECIAL, 32));
+            }
+            if self.floats.subnormal {
+                list.push((Feature::SubnormalF32, KEEP_SUBNORMAL, 32));
+            }
         }
-        if self.floats.nearest {
-            list.push((Feature::NearestF32, ROUND_NEAREST));
-        }
-        if self.floats.special {
-            list.push((Feature::SpecialF32, KEEP_SPECIAL));
-        }
-        if self.floats.subnormal {
-            list.push((Feature::SubnormalF32, KEEP_SUBNORMAL));
+        if self.double != 0 {
+            if self.floats.nearest {
+                list.push((Feature::NearestF64, ROUND_NEAREST, 64));
+            }
+            if self.floats.special {
+                list.push((Feature::SpecialF64, KEEP_SPECIAL, 64));
+            }
+            if self.floats.subnormal {
+                list.push((Feature::SubnormalF64, KEEP_SUBNORMAL, 64));
+            }
         }
         return list;
     }
@@ -1551,7 +1657,10 @@ impl Module {
         if self.workgroup_atomics {
             list.push(Feature::WorkgroupAtomics64);
         }
-        for (feature, _) in self.controls() {
+        if self.double != 0 {
+            list.push(Feature::Float64);
+        }
+        for (feature, _, _) in self.controls() {
             list.push(feature);
         }
         return list;
@@ -1578,12 +1687,18 @@ impl Module {
         if self.buffer_atomics || self.workgroup_atomics {
             capabilities.push(12); // Int64Atomics
         }
+        if self.double != 0 {
+            capabilities.push(10); // Float64
+        }
         for capability in capabilities {
             append(head, Op::Capability, [capability]);
         }
         let controls = self.controls();
-        for (_, mode) in controls {
-            append(head, Op::Capability, [mode + 5]);
+        for (_, mode, width) in controls {
+            // Both widths ask for the same ones and share a capability.
+            if width == 32 || self.float == 0 {
+                append(head, Op::Capability, [mode + 5]);
+            }
         }
         if self.library != 0 {
             // "GLSL.std.450" with its terminator.
@@ -1599,8 +1714,8 @@ impl Module {
         append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
         let (x, y, z) = size;
         append(head, Op::ExecutionMode, [MAIN, 17, x, y, z]); // LocalSize
-        for (_, mode) in controls {
-            append(head, Op::ExecutionMode, [MAIN, mode, 32]);
+        for (_, mode, width) in controls {
+            append(head, Op::ExecutionMode, [MAIN, mode, width]);
         }
         let words = head.len() + self.decorations.len() + self.globals.len() + self.code.len();
         let out = Code::reserve(words * 4);

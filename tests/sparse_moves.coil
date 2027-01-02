@@ -13,7 +13,7 @@ class Trace {
 }
 
 impl MoveSink for Trace {
-    pub fn move_value(Trace sink, Machine m, int dst, int src, int scratch) {
+    pub fn move_value(Trace sink, readonly Machine m, int dst, int src, int scratch) {
         sink.moves.push((dst, src, scratch));
     }
 }

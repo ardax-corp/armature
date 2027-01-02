@@ -1,0 +1,117 @@
+use armature::CallLog;
+use armature::Code;
+use armature::builtins::x86_graph;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::claim_calls;
+use tests::assert;
+
+fn logs(int n) -> Vec<CallLog> {
+    let all: Vec<CallLog> = Vec::new();
+    for _ in 0..n {
+        all.push(new CallLog(Vec::new()));
+    }
+    return all;
+}
+
+fn called(int key, CallLog log) -> Node {
+    return Node::IndirectAt(0, [1], new Prototype([Width::I64], Width::I64), key, log);
+}
+
+test("a block supplies the logs of its own calls and visits no others") {
+    for n in [500, 1000] {
+        let code = Code::reserve(4);
+        let first = new CallLog(Vec::new());
+        let visited = 0;
+        for i in 0..n {
+            code.mark_key(i);
+            let limit = code.marked();
+            visited += limit - code.claim(first, limit);
+        }
+        assert!(visited == n && !code.unclaimed());
+        let _ = code.artifact();
+        assert!(first.sites.len() == n && code.marked() == 0);
+    }
+}
+
+test("calls between other marks keep their order") {
+    let code = Code::reserve(4);
+    let all = logs(4);
+    code.mark_call(all[0], 10);
+    code.emit(0);
+    code.mark_key(11);
+    code.emit(0);
+    code.mark_call(all[2], 12);
+    code.emit(0);
+    code.mark_key(13);
+    claim_calls(code, [called(11, all[1]), Node::Const(Width::I64, 0), called(13, all[3])]);
+    let _ = code.artifact();
+    for i in 0..4 {
+        assert!(all[i].sites.len() == 1 && all[i].sites[0] == (10 + i, i));
+    }
+}
+
+// Two calls per block and a branch over the next block, so that some of the
+// jumps need four bytes of distance.
+fn chain(int blocks, int padding, Vec<CallLog> all) -> Graph {
+    let w = Width::I64;
+    let g = new Graph(Vec::new(), w);
+    for i in 0..blocks {
+        let b = Block::new([w, w]);
+        let x = b.push(called(2 * i, all[2 * i]));
+        for j in 0..padding {
+            x = b.push(
+                Node::Apply(
+                    if j % 2 == 0 {
+                        Binary::Xor
+                    } else {
+                        Binary::Add
+                    },
+                    x,
+                    1,
+                ),
+            );
+        }
+        let y = b.push(Node::IndirectAt(0, [x], new Prototype([w], w), 2 * i + 1, all[2 * i + 1]));
+        let far = if i + 2 < blocks {
+            i + 2
+        } else {
+            blocks
+        };
+        let taken = b.push(Node::Apply(Binary::LtS, x, y));
+        b.exit = Exit::Branch(taken, new Edge(far, [0, y]), new Edge(i + 1, [0, x]));
+        g.blocks.push(b);
+    }
+    let end = Block::new([w, w]);
+    end.exit = Exit::Return(1);
+    g.blocks.push(end);
+    return g;
+}
+
+test("every call reaches its own log at its own offset after jumps are lengthened") {
+    for padding in [0, 8, 60] {
+        let all = logs(80);
+        let body = x86_graph(chain(40, padding, all))?;
+        let bytes = body.bytes;
+        let last = -1;
+        for i in 0..all.len() {
+            assert!(all[i].sites.len() == 1);
+            let (key, offset) = all[i].sites[0];
+            assert!(key == i && offset > last && offset + 1 < bytes.len());
+            last = offset;
+            // CALL through a register, with a prefix for R8 to R15.
+            let at = if bytes[offset] == 0x41 as byte {
+                offset + 1
+            } else {
+                offset
+            };
+            assert!(bytes[at] == 0xff as byte && ((bytes[at + 1] as int) & 0xf8) == 0xd0);
+        }
+    }
+}

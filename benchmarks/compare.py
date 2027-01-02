@@ -16,7 +16,7 @@ import tempfile
 
 import costs
 from cost_reference import CASES, COUNTED, SCALE
-from costs import FULL, PLACEMENTS, STANDARD, TARGETS, table
+from costs import FULL, LIBRARY, PLACEMENTS, STANDARD, TARGETS, table
 from ratios import RATIOS, Reference, compare, load, means, save
 
 CRANELIFT = "target/cranelift/release/compare-cranelift"
@@ -216,7 +216,7 @@ def main():
         with ThreadPoolExecutor(os.cpu_count()) as pool:
             builds = compile_instructions(pool, cases, CONFIGS, directory)
             if scale:
-                builds |= compile_instructions(pool, COUNTED, {"standard": STANDARD}, directory)
+                builds |= compile_instructions(pool, COUNTED, {"standard": LIBRARY}, directory)
         builds = {(compiler, case): n for (case, compiler), n in builds.items()}
         times = runs = None
         if not args.no_times:

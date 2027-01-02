@@ -23,6 +23,15 @@ enum Place {
     Workgroup(int, int),
 }
 
+// Of an I32, I64, F32 or F64.
+fn element_bytes(Width w) -> int {
+    return if w == Width::I64 || w == Width::F64 {
+        8
+    } else {
+        4
+    };
+}
+
 // An ordinary number or a device address. Other values index the places.
 const PLAIN = -1;
 

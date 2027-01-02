@@ -145,7 +145,7 @@ fn group(Flow f, Cycles kind) -> Layout {
     let header = filled(n, -1);
     let outer = filled(n, -1);
     let irregular: Vec<bool> = Vec::with_capacity(n);
-    while irregular.len() < n {
+    for _ in 0..n {
         irregular.push(false);
     }
     if kind == Cycles::MultipleEntries {

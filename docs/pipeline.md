@@ -50,6 +50,10 @@ fn main() {
   can reuse values across incoming edges. This is the scalar
   pass order used by the Coil adapter with optimization enabled. The adapter
   separately places blocks after rewriting.
+- The list from `scalar_graphs` holds one pass, so the graph is checked once
+  after all of its rewrites. While you look for a rewrite that breaks a graph,
+  use `scalar_graph_steps(slots)`: the same rewrites as separate passes, each
+  followed by a check.
 - Pass `true` for `slots` when you want [stack field promotion](typed.md#promoting-stack-fields-to-ssa).
   The pipeline then also folds constant offsets into loads and stores, which
   makes fields behind computed addresses visible to it. With `false` it skips

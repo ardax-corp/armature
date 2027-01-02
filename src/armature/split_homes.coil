@@ -66,7 +66,7 @@ class SplitGraph {
 }
 
 // Values read by the last instruction sequence of a block.
-fn end_reads(Machine m, Block b, int low) -> Vec<int> {
+fn end_reads(readonly Machine m, Block b, int low) -> Vec<int> {
     return match b.exit {
         Exit::Return(id) => [id],
         Exit::Tail(id) => [id],
@@ -110,21 +110,24 @@ fn has(Vec<Vec<bool>> rows, bool value) -> bool {
     return false;
 }
 
-fn split_graph(
-    Machine m,
+/// What the search needs to know about a graph before it has a budget.
+/// Several budgets can share it.
+class Lifetimes {
+    pub marks: Vec<Vec<int>>,
+    pub uses: Vec<Uses>,
+    pub read: Vec<Vec<bool>>,
+    pub live: Vec<Vec<bool>>,
+    // Positions of uses after the end of each block.
+    pub exits: Vec<Vec<int>>,
+    pub lasting: Vec<Vec<bool>>,
+}
+
+fn lifetimes(
+    readonly Machine m,
     Graph g,
-    Vec<Vec<Width>> types,
-    Budget budget,
+    readonly Vec<Vec<Width>> types,
     Vec<int> depth,
-    Option<Region> region,
-) -> SplitGraph {
-    // Blocks that run before the saves cannot use the saved registers.
-    let plain = new Budget(
-        budget.integer - budget.stable,
-        0,
-        budget.float - budget.stable_float,
-        0,
-    );
+) -> Lifetimes {
     let n = g.blocks.len();
     // Treat every parameter as live first to find those that are not. Their
     // arguments need no home, so a second round leaves them out.
@@ -149,12 +152,31 @@ fn split_graph(
             break;
         }
     }
-    let cold = rows_of(g, false);
     let dues = param_uses(g, uses, live, depth);
     let exits: Vec<Vec<int>> = Vec::with_capacity(n);
     for i in 0..n {
         exits.push(beyond(g, i, types[i].len(), dues, live, depth));
     }
+    let lasting = lasting_params(g, marks);
+    return new Lifetimes(marks, uses, read, live, exits, lasting);
+}
+
+fn split_graph(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Lifetimes life,
+    Budget budget,
+    Option<Region> region,
+) -> SplitGraph {
+    // Blocks that run before the saves cannot use the saved registers.
+    let plain = new Budget(
+        budget.integer - budget.stable,
+        0,
+        budget.float - budget.stable_float,
+        0,
+    );
+    let n = g.blocks.len();
+    let cold = rows_of(g, false);
     let blocks: Vec<Block> = Vec::new();
     let widths: Vec<Vec<Width>> = Vec::new();
     let placed: Vec<Vec<int>> = Vec::new();
@@ -173,9 +195,9 @@ fn split_graph(
                 },
                 g.blocks[i],
                 types[i],
-                marks[i],
-                uses[i],
-                exits[i],
+                life.marks[i],
+                life.uses[i],
+                life.exits[i],
                 cold[i],
                 target_rows(g.blocks[i].exit, cold),
             );
@@ -188,16 +210,10 @@ fn split_graph(
             break;
         }
         if round == 0 {
-            spread_cold(g, cold, live, read);
+            spread_cold(g, cold, life.live, life.read);
         }
     }
-    return new SplitGraph(
-        new Graph(blocks, g.result),
-        widths,
-        placed,
-        live,
-        lasting_params(g, marks),
-    );
+    return new SplitGraph(new Graph(blocks, g.result), widths, placed, life.live, life.lasting);
 }
 
 // A parameter lasts if a call runs before its last use in this block or
@@ -314,7 +330,7 @@ fn returns(Exit exit) -> bool {
 }
 
 // Stack accesses of the instructions in a block, without its exit.
-fn block_cost(Machine m, Graph g, Homes homes, int i, Vec<int> ops) -> int {
+fn block_cost(readonly Machine m, Graph g, Homes homes, int i, Vec<int> ops) -> int {
     let b = g.blocks[i];
     let none: Vec<int> = Vec::new();
     let gp = homes.integers[i];
@@ -363,7 +379,7 @@ fn block_cost(Machine m, Graph g, Homes homes, int i, Vec<int> ops) -> int {
 }
 
 /// Weighted stack accesses and register copies of one plan.
-fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
+fn plan_cost(readonly Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
     let total = 0;
     let ops: Vec<int> = Vec::new();
     for i in 0..g.blocks.len() {
@@ -445,7 +461,7 @@ impl Regions {
     /// saves in front of that loop. If no plan is better than the first one,
     /// save on entry.
     pub fn retry(
-        Machine m,
+        readonly Machine m,
         Graph g,
         Option<Homes> homes,
         Flow flow,
@@ -474,7 +490,7 @@ impl Regions {
 // The blocks with calls, and those in loops outside the region that access
 // the stack. None if there are no such loops.
 fn waiting_loops(
-    Machine m,
+    readonly Machine m,
     Graph g,
     Homes homes,
     Vec<int> depth,
@@ -502,7 +518,7 @@ fn integer_homes(Placements plan) -> Homes {
     return new Homes(plan.regs, Vec::new(), plan.saves, Vec::new(), plan.kept, plan.late);
 }
 
-fn prefix_mask(Machine m, int count) -> int {
+fn prefix_mask(readonly Machine m, int count) -> int {
     let mask = 0;
     for i in 0..count {
         mask |= 1 << m.abi.preserved[i];
@@ -776,10 +792,11 @@ fn improve(
     let free = count_live(m.abi.available & ~m.abi.reserved());
     // Try again without the extra preserved registers if they were used.
     let kept = most;
+    let life = lifetimes(m, g, types, loops.depth);
     while kept >= 0 {
         let smaller = most > plan.kept;
         let region = regions.now;
-        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0, 0), loops.depth, region);
+        let s = split_graph(g, types, life, new Budget(free + kept, kept, 0, 0), region);
         let homes: Option<Homes> = None;
         if let Ok(next) = place_split(m, s, kept, flow, loops, region) {
             smaller = next.kept > plan.kept;

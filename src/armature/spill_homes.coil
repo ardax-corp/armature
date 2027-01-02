@@ -83,7 +83,7 @@ fn align_slots(Edge edge, Vec<int> src, Vec<int> dst, Vec<int> scratch) {
     let n = high - base + 1;
     // First half maps old slots to new ones. Second half marks available
     // names. A hole is never a candidate, even when a predecessor uses it.
-    while scratch.len() < 2 * n {
+    for _ in 0..2 * n {
         scratch.push(-1);
     }
     for i in 0..(2 * n) {

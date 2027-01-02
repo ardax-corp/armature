@@ -271,8 +271,8 @@ and [precision costs](precision.md).
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
-- Follow up on the [open observations](costs.md#where-to-look-next) in the
-  baseline. Choices inside the emitter, such as immediates and loop
+- Follow up on [where compile work goes](costs.md#where-compile-work-goes).
+  Choices inside the emitter, such as immediates and loop
   registers, still need switches before their cost can be isolated.
 - When output changes, follow the [cache revision rules](cache.md#what-invalidates-an-entry).
   Extend `tests/cache_stress.coil` when a new input reaches the cache key.
@@ -290,9 +290,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-integer, F32 and vector kernels and compares them with native code on a
-software Vulkan driver. Workgroups can share memory. F64 and a run on a real
-GPU are open.
+integer, float and vector kernels and compares them with native code on a
+software Vulkan driver. Workgroups can share memory. A run on a real GPU is
+open.
 
 ## Research issue index
 

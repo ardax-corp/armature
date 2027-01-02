@@ -1,7 +1,7 @@
 use armature::ir::{Node, Binary, Width};
 
 // Interpret the low word as signed for sign-extending immediate fields.
-fn literal(Node node) -> int {
+fn literal(readonly Node node) -> int {
     if let Node::Const(w, n) = node {
         if w == Width::I32 {
             return ((n & 0xffffffff) ^ 0x80000000) - 0x80000000;
@@ -11,7 +11,10 @@ fn literal(Node node) -> int {
     return 0;
 }
 
-fn fits(fn(Binary, int) -> bool accepts, Binary op, Node node) -> bool {
+// `T` is always Binary. Coil counts an enum without payloads that is passed
+// to a function value as written, even when the function takes it `readonly`,
+// and would copy the graph it came from. A type parameter avoids that.
+fn fits<T>(fn(readonly T, int) -> bool accepts, readonly T op, readonly Node node) -> bool {
     if let Node::Const(_, _) = node {
         return accepts(op, literal(node));
     }
@@ -35,8 +38,8 @@ fn commutes(Binary op) -> bool {
 // Return the register operand and the literal ID, or -1 for no immediate.
 // The same rule drives physical liveness, allocation and instruction emission.
 fn select(
-    fn(Binary, int) -> bool accepts,
-    Vec<Node> nodes,
+    fn(readonly Binary, int) -> bool accepts,
+    readonly Vec<Node> nodes,
     int params,
     Binary op,
     int a,

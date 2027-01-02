@@ -237,7 +237,7 @@ impl PairPlan {
         return ids;
     }
 
-    pub fn outgoing(Block b, Vec<int> values) -> Result<Vec<int>, PlanError> {
+    pub fn outgoing(Block b, readonly Vec<int> values) -> Result<Vec<int>, PlanError> {
         if values.len() != self.logical.len() {
             raise PlanError::ValueCount(self.logical.len(), values.len());
         }

@@ -24,6 +24,7 @@ use armature::rotate::rotate_loops;
 use armature::split_homes::improve;
 use armature::split_homes::integer_homes;
 use armature::split_homes::saves_once;
+use armature::split_homes::lifetimes;
 use armature::split_homes::split_graph;
 use armature::splitting::Budget;
 use armature::stack::FIRST_SLOT;
@@ -434,7 +435,14 @@ test("instructions that an encoder combines stay together") {
             let types = verify_graph(g)?;
             // Few registers, so that every step has to move a value.
             for size in 3..9 {
-                let split = split_graph(m, g, types, new Budget(size, 0, 0, 0), [0], None).graph;
+                let split = split_graph(
+                    g,
+                    types,
+                    lifetimes(m, g, types, [0]),
+                    new Budget(size, 0, 0, 0),
+                    None,
+                )
+                    .graph;
                 assert!(check_split(g, split).is_ok());
                 let nodes = split.blocks[0].nodes;
                 let found = 0;

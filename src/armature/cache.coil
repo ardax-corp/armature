@@ -173,8 +173,8 @@ impl Cache {
         }
         let start = 0;
         while start < n {
-            // Match parallel's maximum batch size, avoiding workers * 32
-            // overflow even when the supplied budget exceeds the job count.
+            // Bound the bodies held at once. The division keeps workers * 32
+            // from overflowing when the budget exceeds the job count.
             let end = n;
             if workers <= (n - start) / 32 {
                 end = start + workers * 32;
