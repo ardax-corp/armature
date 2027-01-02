@@ -30,7 +30,14 @@ fn edge(int index) -> Edge {
 }
 
 // Emit exactly the requested gap independently of instruction selection.
-fn pad(Code code, Machine t, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+fn pad(
+    Code code,
+    readonly Machine t,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     for node in nodes {
         if let Node::Const(_, count) = node {
             for _ in 0..count {

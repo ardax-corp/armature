@@ -14,7 +14,12 @@ use armature::ir::variable_inputs;
 /// For each node that returns two words, the values that read the first
 /// and the second one, or -1. A row of -2 keeps the pair together. The
 /// table is empty if no call in the block returns a pair.
-fn word_readers(int params, Vec<Node> nodes, Vec<Width> widths, Vec<int> last) -> Vec<int> {
+fn word_readers(
+    int params,
+    Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    Vec<int> last,
+) -> Vec<int> {
     let found = false;
     for i in 0..nodes.len() {
         if two_fields(widths[params + i]) && call_inputs(nodes[i]).is_some() {
@@ -76,7 +81,7 @@ fn keep(Vec<int> rows, int params, int id) {
 fn forward_pairs(
     int params,
     Vec<Node> nodes,
-    Vec<Width> widths,
+    readonly Vec<Width> widths,
     Vec<int> last,
     int output,
 ) -> Vec<int> {

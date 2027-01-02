@@ -12,6 +12,7 @@ use armature::elf_unwind::emit_cleanup;
 use armature::cleanup_plan::first_arguments;
 use armature::darwin_frames::function_body;
 use armature::darwin_frames::graph_body;
+use armature::elf_unwind::ready;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
@@ -125,11 +126,12 @@ impl Module {
             let (table, rules) = apple_profile(arm, features);
             frames = Some(table);
             profile = Some(rules);
+            let r = ready(rules);
             unit = Unit::new(
                 stride,
                 cpu,
-                fn (Function f) use (rules, features) => function_body(rules, features, f),
-                fn (Graph g) use (rules, features) => graph_body(rules, features, g),
+                fn (Function f) use (r, features) => function_body(r, features, f),
+                fn (Graph g) use (r, features) => graph_body(r, features, g),
                 patch_size,
             );
         }

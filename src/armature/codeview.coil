@@ -2,6 +2,7 @@
 // numbers are resolved by the linker when it builds the PDB.
 use armature::codeview_inline::Files;
 use armature::codeview_inline::Frames;
+use armature::codeview_inline::SiteLocals;
 use armature::Code;
 pub use armature::codeview_types::Signature;
 use armature::codeview_types::Types;
@@ -32,6 +33,34 @@ fn pad(Code out) {
     while (out.offset() & 3) != 0 {
         out.emit(0);
     }
+}
+
+enum Opened {
+    Block,
+    Joined,
+    Site,
+}
+
+// End the innermost range.
+fn close(
+    Code out,
+    Vec<(int, int)> sites,
+    Types types,
+    Vec<Opened> closing,
+    Vec<SiteLocals> open,
+) -> Result<(), string> {
+    match closing[closing.len() - 1] {
+        Opened::Block => {
+            out.word(0x00060002); // S_END
+        },
+        Opened::Joined => {},
+        Opened::Site => {
+            open[open.len() - 1].close(out, sites, types)?;
+            let _ = open.pop();
+        },
+    }
+    let _ = closing.pop();
+    return Ok(());
 }
 
 fn procedure(
@@ -94,7 +123,10 @@ fn procedure(
         }
         let ends: Vec<int> = Vec::new();
         let previous = -1;
-        let closing: Vec<int> = Vec::new();
+        // One entry for each open range. A block inside an inline site
+        // has no record of its own.
+        let closing: Vec<Opened> = [];
+        let open: Vec<SiteLocals> = [];
         let was_scope = false;
         while true {
             let local = index < scopes.len() && scopes[index].id == id;
@@ -129,8 +161,7 @@ fn procedure(
                 was_scope && !take_call,
             )?;
             for _ in 0..closed {
-                out.word(closing[closing.len() - 1]);
-                let _ = closing.pop();
+                close(out, sites, types, closing, open)?;
             }
             previous = lo;
             was_scope = !take_call;
@@ -144,12 +175,23 @@ fn procedure(
                         scopes.len() + 1 + cursor,
                         Some(types),
                     )?;
-                closing.push(0x114e0002); // S_INLINESITE_END
+                closing.push(Opened::Site);
+                open.push(SiteLocals::new(frames.calls[cursor]));
                 continue;
             }
-            closing.push(0x00060002); // S_END
             let scope = scopes[index];
             validate_variables(scope, names, index)?;
+            index += 1;
+            if open.len() > 0 {
+                closing.push(Opened::Joined);
+                for variable in scope.variables {
+                    let _ = types.storage_value(variable)?;
+                    let _ = types.resolve_value(variable)?;
+                    open[open.len() - 1].add(scope, variable)?;
+                }
+                continue;
+            }
+            closing.push(Opened::Block);
             half(out, 22);
             half(out, 0x1103); // S_BLOCK32
             out.word(0); // parent and end are assigned by the linker
@@ -171,11 +213,9 @@ fn procedure(
                     types.resolve_value(variable)?,
                 )?;
             }
-            index += 1;
         }
         while closing.len() > 0 {
-            out.word(closing[closing.len() - 1]);
-            let _ = closing.pop();
+            close(out, sites, types, closing, open)?;
         }
     }
     out.word(0x00060002); // S_END

@@ -17,12 +17,17 @@ use armature::ir::is_high_product;
 use armature::ir::is_shift;
 use armature::ir::is_vector;
 use armature::ir::narrow_bytes;
+use armature::ir::two_fields;
 use armature::spirv_interface::Feature;
 use armature::spirv_interface::FloatRules;
 use armature::spirv_interface::Input;
+use armature::spirv_interface::Operation;
 use armature::spirv_places::Body;
 use armature::spirv_places::PLAIN;
+use armature::spirv_places::Place;
+use armature::spirv_places::element_bytes;
 use armature::spirv_places::find;
+use armature::spirv_places::operation;
 use collections::map::HashMap;
 
 // Fixed IDs, declared by every module.
@@ -50,6 +55,8 @@ const FIRST_FREE = 11;
 
 // Storage classes.
 const INPUT = 1;
+
+const WORKGROUP = 4;
 
 const PUSH_CONSTANT = 9;
 
@@ -80,6 +87,7 @@ enum Op {
     TypeInt = 21,
     TypeFloat = 22,
     TypeVector = 23,
+    TypeArray = 28,
     TypeRuntimeArray = 29,
     TypeStruct = 30,
     TypePointer = 32,
@@ -107,6 +115,7 @@ enum Op {
     ConvertUToF = 112,
     UConvert = 113,
     SConvert = 114,
+    FConvert = 115,
     ConvertToPointer = 120,
     Bitcast = 124,
     IAdd = 128,
@@ -148,6 +157,19 @@ enum Op {
     BitwiseAnd = 199,
     Not = 200,
     BitCount = 205,
+    ControlBarrier = 224,
+    AtomicLoad = 227,
+    AtomicStore = 228,
+    AtomicExchange = 229,
+    AtomicCompareExchange = 230,
+    AtomicIAdd = 234,
+    AtomicSMin = 236,
+    AtomicUMin = 237,
+    AtomicSMax = 238,
+    AtomicUMax = 239,
+    AtomicAnd = 240,
+    AtomicOr = 241,
+    AtomicXor = 242,
     Phi = 245,
     LoopMerge = 246,
     SelectionMerge = 247,
@@ -187,8 +209,24 @@ fn float_comparison(FloatCmp op) -> Option<Op> {
     };
 }
 
-// The bits of positive infinity. A larger magnitude is NaN.
-const INFINITY = 0x7f800000;
+// The bits of positive infinity, in an I32 for F32 or an I64 for F64. A
+// larger magnitude is NaN.
+fn infinity(int kind) -> int {
+    return if kind == ULONG {
+        0x7ff << 52
+    } else {
+        0x7f800000
+    };
+}
+
+// The largest signed number of an integer type: all bits but the sign.
+fn largest(int kind) -> int {
+    return if kind == ULONG {
+        0x7fffffffffffffff
+    } else {
+        0x7fffffff
+    };
+}
 
 // The module sections that depend on the graph. Everything else is fixed.
 shared class Module {
@@ -203,13 +241,14 @@ shared class Module {
     // The functions of the module and the IDs of those after the first.
     bodies: Vec<Body>,
     functions: Vec<int>,
-    // Set and binding of each storage buffer.
-    places: Vec<(int, int)>,
+    operations: Vec<(string, Operation)>,
+    // Storage buffers and workgroup memory.
+    places: Vec<Place>,
     // Whether the module uses device addresses.
     addressed: bool,
     // Types besides the fixed ones, since SPIR-V wants each only once.
     types: Vec<(Vec<int>, int)>,
-    // Place, element size and variable of each view of a storage buffer.
+    // Place, element size and variable of each view of that memory.
     views: Vec<(int, int, int)>,
     // Whether the module accesses 8- and 16-bit memory.
     bytes: bool,
@@ -217,11 +256,16 @@ shared class Module {
     // Whether it has vectors of 8- and 16-bit lanes.
     byte_lanes: bool,
     half_lanes: bool,
+    // Whether it has atomic operations on I64, in a buffer or a workgroup.
+    buffer_atomics: bool,
+    workgroup_atomics: bool,
     // The vector of four words, or 0 until something uses it.
     four: int,
     floats: FloatRules,
-    // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
+    // IDs of the F32 and F64 types and of GLSL.std.450, or 0 until something
+    // uses them.
     float: int,
+    double: int,
     library: int,
 }
 
@@ -244,7 +288,8 @@ impl Module {
     pub static fn new(
         FloatRules floats,
         Vec<Body> bodies,
-        Vec<(int, int)> places,
+        Vec<(string, Operation)> operations,
+        Vec<Place> places,
         bool addressed,
     ) -> Module {
         return new Module(
@@ -258,6 +303,7 @@ impl Module {
             HashMap::new(),
             bodies,
             Vec::new(),
+            operations,
             places,
             addressed,
             Vec::new(),
@@ -266,8 +312,11 @@ impl Module {
             false,
             false,
             false,
+            false,
+            false,
             0,
             floats,
+            0,
             0,
             0,
         );
@@ -333,18 +382,29 @@ impl Module {
                 }
                 Ok(self.float)
             },
+            Width::F64 => {
+                if self.double == 0 {
+                    self.double = self.fresh();
+                    self.define(Op::TypeFloat, [self.double, 64]);
+                }
+                Ok(self.double)
+            },
             Width::I128 => Ok(self.quad()),
-            Width::I64Pair => Ok(self.quad()),
-            default => if is_vector(w) && w != Width::F64x2 {
+            default => if is_vector(w) || two_fields(w) {
                 Ok(self.quad())
             } else {
-                Err(Error::Unsupported("a compute shader has no F64 or struct values"))
+                Err(Error::Unsupported("a compute shader has no value of this width"))
             },
         };
     }
 
-    pub fn single() -> Result<int, Error> {
-        return self.kind(Width::F32);
+    // The integer type with the bits of an F32 or F64.
+    fn bits(int kind) -> int {
+        return if kind == self.double {
+            ULONG
+        } else {
+            UINT
+        };
     }
 
     /// Any 128-bit value: a vector, an I128 or a pair of I64.
@@ -455,6 +515,9 @@ impl Module {
         Vec<Width> types,
         Vec<int> places,
     ) -> Result<int, Error> {
+        if let Some(op) = operation(self.operations, name) {
+            return self.operate(op, name, args, result, ids, types, places);
+        }
         let passed: Vec<int> = Vec::new();
         for id in args {
             passed.push(places[id]);
@@ -486,6 +549,9 @@ impl Module {
 
     /// Constants are declared once, in order of first use.
     pub fn constant(int kind, int n) -> int {
+        if kind == self.double {
+            return self.unique(Op::Constant, [kind, n & 0xffffffff, (n >> 32) & 0xffffffff]);
+        }
         let known = if kind == ULONG {
             self.longs
         } else if kind == self.float {
@@ -529,9 +595,8 @@ impl Module {
     }
 
     fn variable(int storage, int pointee) -> int {
-        let pointer = self.fresh();
+        let pointer = self.unique(Op::TypePointer, [storage, pointee]);
         let id = self.fresh();
-        self.define(Op::TypePointer, [pointer, storage, pointee]);
         self.define(Op::Variable, [pointer, id, storage]);
         self.interface.push(id);
         return id;
@@ -558,33 +623,49 @@ impl Module {
 
     pub fn read_inputs(Vec<Input> inputs, Vec<Width> params) -> Result<Vec<int>, Error> {
         let fields: Vec<int> = Vec::new();
-        let indexed = false;
+        // GlobalInvocationId, LocalInvocationId and WorkgroupId.
+        let used = [false, false, false];
         for i in 0..inputs.len() {
+            match inputs[i] {
+                Input::GlobalId(_) => {
+                    used[0] = true;
+                },
+                Input::LocalId(_) => {
+                    used[1] = true;
+                },
+                Input::GroupId(_) => {
+                    used[2] = true;
+                },
+                default => {},
+            }
             if inputs[i] == Input::Push {
                 fields
                     .push(
-                        if params[i] == Width::I64 {
+                        if element_bytes(params[i]) == 8 {
                             ULONG
                         } else {
                             UINT
                         },
                     );
             }
-            if let Input::GlobalId(_) = inputs[i] {
-                indexed = true;
-            }
         }
         let record = 0;
         if fields.len() > 0 {
             record = self.push_block(fields);
         }
-        let position = 0;
-        if indexed {
-            let vector = self.fresh();
-            self.define(Op::TypeVector, [vector, UINT, 3]);
-            let id = self.variable(INPUT, vector);
-            self.decorate(Op::Decorate, [id, 11, 28]); // BuiltIn GlobalInvocationId
-            position = self.value(Op::Load, vector, [id]);
+        let vectors: Vec<int> = Vec::with_capacity(3);
+        for i in 0..3 {
+            vectors
+                .push(
+                    if used[i] {
+                        let vector = self.vector(UINT, 3);
+                        let id = self.variable(INPUT, vector);
+                        self.decorate(Op::Decorate, [id, 11, 28 - i]); // BuiltIn
+                        self.value(Op::Load, vector, [id])
+                    } else {
+                        0
+                    },
+                );
         }
         let args: Vec<int> = Vec::with_capacity(inputs.len());
         let next = 0;
@@ -594,10 +675,21 @@ impl Module {
                     Input::GlobalId(axis) => self.value(
                         Op::CompositeExtract,
                         UINT,
-                        [position, axis],
+                        [vectors[0], axis],
                     ),
-                    // The address is the offset in the buffer.
+                    Input::LocalId(axis) => self.value(
+                        Op::CompositeExtract,
+                        UINT,
+                        [vectors[1], axis],
+                    ),
+                    Input::GroupId(axis) => self.value(
+                        Op::CompositeExtract,
+                        UINT,
+                        [vectors[2], axis],
+                    ),
+                    // The address is the offset in this memory.
                     Input::Buffer(_, _) => self.constant(ULONG, 0),
+                    Input::Workgroup(_, _) => self.constant(ULONG, 0),
                     Input::Push => {
                         let kind = fields[next];
                         let pointer = if kind == ULONG {
@@ -876,17 +968,18 @@ impl Module {
         return self.value(Op::Select, kind, [by_zero, self.constant(kind, -1), quotient]);
     }
 
-    // Memory holds an F32 as I32, so that loads and stores keep every bit.
+    // Memory holds an F32 as I32 and an F64 as I64, so that loads and stores
+    // keep every bit.
     fn from_bits(int kind, int id) -> int {
-        return if kind == self.float {
+        return if kind == self.float || kind == self.double {
             self.value(Op::Bitcast, kind, [id])
         } else {
             id
         };
     }
 
-    fn to_bits(int id) -> int {
-        return self.value(Op::Bitcast, UINT, [id]);
+    fn to_bits(int kind, int id) -> int {
+        return self.value(Op::Bitcast, self.bits(kind), [id]);
     }
 
     // One rounding per operation, as on the native targets.
@@ -903,8 +996,18 @@ impl Module {
         return Ok(());
     }
 
-    /// Combine two F32 or two vectors of them, as kind says.
-    pub fn arithmetic(FloatOp op, int kind, int a, int b) -> Result<int, Error> {
+    // Vulkan promises no more than the precision of F32 for these, although
+    // devices with F64 usually round them correctly.
+    fn check_double(int kind) -> Result<unit, Error> {
+        if !self.floats.approximate && self.double != 0 && kind == self.double {
+            raise Error::Unsupported("Vulkan does not promise the precision of F64");
+        }
+        return Ok(());
+    }
+
+    /// Combine two F32 or F64, or two vectors of this kind with such lanes.
+    pub fn arithmetic(FloatOp op, int lane, int kind, int a, int b) -> Result<int, Error> {
+        self.check_double(lane)?;
         let opcode = match op {
             FloatOp::Add => Op::FAdd,
             FloatOp::Sub => Op::FSub,
@@ -918,20 +1021,21 @@ impl Module {
     }
 
     // Test for NaN on the bits. That works without any float control.
-    fn not_a_number(int id) -> int {
-        let size = self.value(
-            Op::BitwiseAnd,
-            UINT,
-            [self.to_bits(id), self.constant(UINT, 0x7fffffff)],
-        );
-        return self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+    fn not_a_number(int kind, int id) -> int {
+        let bits = self.bits(kind);
+        let size = self.with(Op::BitwiseAnd, bits, self.to_bits(kind, id), largest(bits));
+        return self.value(Op::UGreater, BOOL, [size, self.constant(bits, infinity(bits))]);
     }
 
-    fn relation(FloatCmp op, int a, int b) -> int {
+    fn relation(FloatCmp op, int kind, int a, int b) -> int {
         if let Some(opcode) = float_comparison(op) {
             return self.value(opcode, BOOL, [a, b]);
         }
-        let either = self.value(Op::LogicalOr, BOOL, [self.not_a_number(a), self.not_a_number(b)]);
+        let either = self.value(
+            Op::LogicalOr,
+            BOOL,
+            [self.not_a_number(kind, a), self.not_a_number(kind, b)],
+        );
         return if op == FloatCmp::Unordered {
             either
         } else {
@@ -940,9 +1044,9 @@ impl Module {
     }
 
     // Signs are bits, so that NaN and subnormal operands keep the others.
-    fn sign(int opcode, int mask, int a) -> int {
-        let bits = self.value(opcode, UINT, [self.to_bits(a), self.constant(UINT, mask)]);
-        return self.value(Op::Bitcast, self.float, [bits]);
+    fn sign(int opcode, int mask, int kind, int a) -> int {
+        let bits = self.with(opcode, self.bits(kind), self.to_bits(kind, a), mask);
+        return self.value(Op::Bitcast, kind, [bits]);
     }
 
     fn unary(Unary op, int kind, int a) -> Result<int, Error> {
@@ -951,11 +1055,11 @@ impl Module {
         }
         return match op {
             Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
-            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
-            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, 0x7fffffff, a)),
+            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, largest(self.bits(kind)) ^ -1, kind, a)),
+            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, largest(self.bits(kind)), kind, a)),
             Unary::Sqrt => {
                 self.check_approximate()?;
-                Ok(self.value(Op::ExtInst, self.float, [self.glsl(), 31, a]))
+                Ok(self.value(Op::ExtInst, kind, [self.glsl(), 31, a]))
             },
             Unary::PopCount => Ok(self.ones(kind, a)),
             Unary::Clz => Ok(self.leading_zeros(kind, a)),
@@ -972,21 +1076,27 @@ impl Module {
     // SPIR-V leaves a number outside the range of the result undefined.
     // Convert zero instead and choose the limit from the bits. The range
     // ends at a power of two, and an infinity is the largest number.
-    fn saturate(Extension e, int kind, int a) -> int {
+    fn saturate(Extension e, int kind, int from, int a) -> Result<int, Error> {
+        self.check_double(from)?;
         let signed = e == Extension::Signed;
         let wide = kind == ULONG;
-        let bits = self.to_bits(a);
-        let size = self.value(Op::BitwiseAnd, UINT, [bits, self.constant(UINT, 0x7fffffff)]);
+        let held = self.bits(from);
+        let bits = self.to_bits(from, a);
+        let size = self.with(Op::BitwiseAnd, held, bits, largest(held));
+        let range = if wide {
+            64
+        } else {
+            32
+        };
+        if signed {
+            range -= 1;
+        }
         let end = self.constant(
-            UINT,
-            if signed && wide {
-                0x5f000000
-            } else if signed {
-                0x4f000000
-            } else if wide {
-                0x5f800000
+            held,
+            if held == ULONG {
+                (1023 + range) << 52
             } else {
-                0x4f800000
+                (127 + range) << 23
             },
         );
         // A negative unsigned input has the top bit set and is never below.
@@ -996,7 +1106,7 @@ impl Module {
             bits
         };
         let inside = self.value(Op::ULess, BOOL, [tested, end]);
-        let safe = self.value(Op::Select, self.float, [inside, a, self.constant(self.float, 0)]);
+        let safe = self.value(Op::Select, from, [inside, a, self.constant(from, 0)]);
         let opcode = if signed {
             Op::ConvertFToS
         } else {
@@ -1004,7 +1114,11 @@ impl Module {
         };
         let number = self.value(opcode, kind, [safe]);
         let zero = self.constant(kind, 0);
-        let negative = self.value(Op::UGreaterEqual, BOOL, [bits, self.constant(UINT, 0x80000000)]);
+        let negative = self.value(
+            Op::UGreaterEqual,
+            BOOL,
+            [bits, self.constant(held, largest(held) ^ -1)],
+        );
         let (low, high) = if !signed {
             (0, -1)
         } else if wide {
@@ -1017,9 +1131,9 @@ impl Module {
             kind,
             [negative, self.constant(kind, low), self.constant(kind, high)],
         );
-        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(held, infinity(held))]);
         let outside = self.value(Op::Select, kind, [invalid, zero, limit]);
-        return self.value(Op::Select, kind, [inside, number, outside]);
+        return Ok(self.value(Op::Select, kind, [inside, number, outside]));
     }
 
     fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
@@ -1034,14 +1148,32 @@ impl Module {
             Conversion::BoolToI32 => Ok(self.widen(a)),
             Conversion::Bitcast => {
                 let to = if kind == UINT {
-                    Width::F32
+                    self.kind(Width::F32)?
+                } else if kind == ULONG {
+                    self.kind(Width::F64)?
                 } else {
-                    Width::I32
+                    self.bits(kind)
                 };
-                Ok(self.value(Op::Bitcast, self.kind(to)?, [a]))
+                Ok(self.value(Op::Bitcast, to, [a]))
             },
-            Conversion::SaturateI32(e) => Ok(self.saturate(e, UINT, a)),
-            Conversion::SaturateI64(e) => Ok(self.saturate(e, ULONG, a)),
+            Conversion::SaturateI32(e) => self.saturate(e, UINT, kind, a),
+            Conversion::SaturateI64(e) => self.saturate(e, ULONG, kind, a),
+            // Exact, so that the precision of F32 is enough.
+            Conversion::Promote => Ok(self.value(Op::FConvert, self.kind(Width::F64)?, [a])),
+            Conversion::Demote => {
+                self.check_double(kind)?;
+                Ok(self.value(Op::FConvert, self.kind(Width::F32)?, [a]))
+            },
+            Conversion::ToF64(e) => {
+                let to = self.kind(Width::F64)?;
+                self.check_double(to)?;
+                let opcode = if e == Extension::Signed {
+                    Op::ConvertSToF
+                } else {
+                    Op::ConvertUToF
+                };
+                Ok(self.value(opcode, to, [a]))
+            },
             Conversion::ToF32(e) => {
                 let opcode = if e == Extension::Signed {
                     Op::ConvertSToF
@@ -1051,7 +1183,7 @@ impl Module {
                 Ok(self.value(opcode, self.kind(Width::F32)?, [a]))
             },
             default => Err(
-                Error::Unsupported("a compute shader converts between I32, I64, F32 and Bool only"),
+                Error::Unsupported("a compute shader converts between single values only"),
             ),
         };
     }
@@ -1063,13 +1195,29 @@ impl Module {
         return self.integer(bytes);
     }
 
-    // A variable that shows a storage buffer as an array of such integers.
-    fn view(int place, int bytes) -> int {
+    // A variable that shows memory as an array of such integers.
+    fn view(int place, int bytes) -> Result<int, Error> {
         for (known, size, id) in self.views {
             if known == place && size == bytes {
-                return id;
+                return Ok(id);
             }
         }
+        let id = match self.places[place] {
+            Place::Buffer(set, binding) => self.buffer(set, binding, bytes),
+            Place::Workgroup(size, count) => {
+                // Two variables would be separate memory.
+                if size != bytes {
+                    raise Error::Unsupported("an access to workgroup memory has the element size");
+                }
+                let length = self.constant(UINT, count);
+                self.variable(WORKGROUP, self.unique(Op::TypeArray, [self.element(bytes), length]))
+            },
+        };
+        self.views.push((place, bytes, id));
+        return Ok(id);
+    }
+
+    fn buffer(int set, int binding, int bytes) -> int {
         let array = self.fresh();
         let record = self.fresh();
         self.define(Op::TypeRuntimeArray, [array, self.element(bytes)]);
@@ -1078,17 +1226,15 @@ impl Module {
         self.decorate(Op::Decorate, [record, 2]); // Block
         self.decorate(Op::MemberDecorate, [record, 0, 35, 0]); // Offset
         let id = self.variable(STORAGE_BUFFER, record);
-        let (set, binding) = self.places[place];
         self.decorate(Op::Decorate, [id, 34, set]); // DescriptorSet
         self.decorate(Op::Decorate, [id, 33, binding]); // Binding
         // Other views, buffers and device addresses may reach the same bytes.
         self.decorate(Op::Decorate, [id, 20]); // Aliased
-        self.views.push((place, bytes, id));
         return id;
     }
 
     // A pointer and the memory operands of its access.
-    fn locate(int bytes, int place, int address, int offset) -> (int, Vec<int>) {
+    fn locate(int bytes, int place, int address, int offset) -> Result<(int, Vec<int>), Error> {
         if offset != 0 {
             address = self.value(Op::IAdd, ULONG, [address, self.constant(ULONG, offset)]);
         }
@@ -1102,10 +1248,11 @@ impl Module {
                 self.unique(Op::TypePointer, [PHYSICAL, element])
             };
             // Aligned. Vulkan requires the natural alignment.
-            return (self.value(Op::ConvertToPointer, pointer, [address]), [2, bytes]);
+            let rules: Vec<int> = [2, bytes];
+            return Ok((self.value(Op::ConvertToPointer, pointer, [address]), rules));
         }
-        let record = self.view(place, bytes);
-        // No storage buffer is larger than 32 bits can count.
+        let variable = self.view(place, bytes)?;
+        // No such memory is larger than 32 bits can count.
         let index = self.value(Op::UConvert, UINT, [address]);
         if bytes > 1 {
             let shift = if bytes == 2 {
@@ -1117,46 +1264,74 @@ impl Module {
             };
             index = self.with(Op::ShiftRight, UINT, index, shift);
         }
+        if let Place::Workgroup(_, _) = self.places[place] {
+            let pointer = self.unique(Op::TypePointer, [WORKGROUP, element]);
+            return Ok((self.value(Op::AccessChain, pointer, [variable, index]), Vec::new()));
+        }
         let pointer = self.unique(Op::TypePointer, [STORAGE_BUFFER, element]);
         let zero = self.constant(UINT, 0);
-        return (self.value(Op::AccessChain, pointer, [record, zero, index]), Vec::new());
+        return Ok((self.value(Op::AccessChain, pointer, [variable, zero, index]), Vec::new()));
     }
 
-    // An I32, I64 or F32 has the same size in memory.
+    // A single value has the same size in memory.
     fn size(int kind) -> Result<int, Error> {
         if kind == BOOL {
             raise Error::Unsupported("a compute shader has no Bool in memory");
         }
-        return Ok(if kind == ULONG {
-            8
-        } else {
-            4
-        });
+        return Ok(
+            if kind == ULONG || kind == self.double {
+                8
+            } else {
+                4
+            },
+        );
     }
 
-    // Four words each, because only the lanes are aligned.
-    fn load_quad(int place, int address, int offset) -> int {
+    // Only the lanes are aligned, so other than through a device address this
+    // takes four words, or two elements of workgroup memory that holds I64.
+    fn load_quad(int place, int address, int offset) -> Result<int, Error> {
         let quad = self.quad();
         if place == PLAIN {
-            return self.value(Op::Load, quad, [self.quad_pointer(address, offset), 2, 4]);
+            return Ok(self.value(Op::Load, quad, [self.quad_pointer(address, offset), 2, 4]));
         }
-        let words: Vec<int> = Vec::with_capacity(4);
-        for i in 0..4 {
-            let (pointer, _) = self.locate(4, place, address, offset + 4 * i);
-            words.push(self.value(Op::Load, UINT, [pointer]));
+        let bytes = self.quad_step(place);
+        let parts: Vec<int> = Vec::with_capacity(4);
+        for i in 0..16 / bytes {
+            let (pointer, _) = self.locate(bytes, place, address, offset + bytes * i)?;
+            parts.push(self.value(Op::Load, self.element(bytes), [pointer]));
         }
-        return self.value(Op::CompositeConstruct, quad, words);
+        return Ok(
+            if bytes == 8 {
+                self.paired(parts[0], parts[1])
+            } else {
+                self.value(Op::CompositeConstruct, quad, parts)
+            },
+        );
     }
 
-    fn store_quad(int place, int address, int offset, int id) {
+    fn store_quad(int place, int address, int offset, int id) -> Result<unit, Error> {
         if place == PLAIN {
             self.emit(Op::Store, [self.quad_pointer(address, offset), id, 2, 4]);
-            return;
+            return Ok(());
         }
-        for i in 0..4 {
-            let (pointer, _) = self.locate(4, place, address, offset + 4 * i);
-            self.emit(Op::Store, [pointer, self.value(Op::CompositeExtract, UINT, [id, i])]);
+        let bytes = self.quad_step(place);
+        for i in 0..16 / bytes {
+            let (pointer, _) = self.locate(bytes, place, address, offset + bytes * i)?;
+            let part = if bytes == 8 {
+                self.word(id, i)
+            } else {
+                self.value(Op::CompositeExtract, UINT, [id, i])
+            };
+            self.emit(Op::Store, [pointer, part]);
         }
+        return Ok(());
+    }
+
+    fn quad_step(int place) -> int {
+        return match self.places[place] {
+            Place::Workgroup(size, _) => size,
+            default => 4,
+        };
     }
 
     fn quad_pointer(int address, int offset) -> int {
@@ -1169,10 +1344,10 @@ impl Module {
 
     pub fn load(int kind, int place, int address, int offset) -> Result<int, Error> {
         if kind == self.four {
-            return Ok(self.load_quad(place, address, offset));
+            return self.load_quad(place, address, offset);
         }
         let bytes = self.size(kind)?;
-        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let (pointer, rules) = self.locate(bytes, place, address, offset)?;
         let held = self.value(Op::Load, self.element(bytes), extend([pointer], rules));
         return Ok(self.from_bits(kind, held));
     }
@@ -1180,12 +1355,12 @@ impl Module {
     // The result of a store is the stored value.
     pub fn store(int kind, int place, int address, int offset, int id) -> Result<int, Error> {
         if kind == self.four {
-            self.store_quad(place, address, offset, id);
+            self.store_quad(place, address, offset, id)?;
             return Ok(id);
         }
-        let (pointer, rules) = self.locate(self.size(kind)?, place, address, offset);
-        let held = if kind == self.float {
-            self.to_bits(id)
+        let (pointer, rules) = self.locate(self.size(kind)?, place, address, offset)?;
+        let held = if kind == self.float || kind == self.double {
+            self.to_bits(kind, id)
         } else {
             id
         };
@@ -1193,24 +1368,132 @@ impl Module {
         return Ok(id);
     }
 
-    fn load_narrow(Narrow size, Extension e, int kind, int place, int address, int offset) -> int {
+    fn load_narrow(
+        Narrow size,
+        Extension e,
+        int kind,
+        int place,
+        int address,
+        int offset,
+    ) -> Result<int, Error> {
         let bytes = narrow_bytes(size);
-        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let (pointer, rules) = self.locate(bytes, place, address, offset)?;
         let held = self.value(Op::Load, self.element(bytes), extend([pointer], rules));
         let opcode = if e == Extension::Signed {
             Op::SConvert
         } else {
             Op::UConvert
         };
-        return self.value(opcode, kind, [held]);
+        return Ok(self.value(opcode, kind, [held]));
     }
 
-    fn store_narrow(Narrow size, int place, int address, int offset, int id) -> int {
+    fn store_narrow(Narrow size, int place, int address, int offset, int id) -> Result<int, Error> {
         let bytes = narrow_bytes(size);
-        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let (pointer, rules) = self.locate(bytes, place, address, offset)?;
         let held = self.value(Op::UConvert, self.element(bytes), [id]);
         self.emit(Op::Store, extend([pointer, held], rules));
-        return id;
+        return Ok(id);
+    }
+
+    // Call an operation that only shaders have.
+    fn operate(
+        Operation op,
+        string name,
+        Vec<int> args,
+        Width result,
+        Vec<int> ids,
+        Vec<Width> types,
+        Vec<int> places,
+    ) -> Result<int, Error> {
+        let arity = match op {
+            Operation::Barrier => 0,
+            Operation::AtomicLoad => 1,
+            Operation::AtomicCompareExchange => 3,
+            default => 2,
+        };
+        let w = if arity > 1 && args.len() > 1 {
+            types[args[1]]
+        } else {
+            result
+        };
+        let returned = if op == Operation::Barrier || op == Operation::AtomicStore {
+            Width::Void
+        } else {
+            w
+        };
+        let same = args.len() == arity && result == returned;
+        for i in 0..args.len() {
+            same = same &&
+                   types[args[i]] == if i == 0 {
+                Width::I64
+            } else {
+                w
+            };
+        }
+        if !same {
+            raise Error::SignatureMismatch(name);
+        }
+        let workgroup = self.constant(UINT, 2);
+        if op == Operation::Barrier {
+            // Acquire and release, for workgroup memory. Execution and memory
+            // have the same scope.
+            let order = self.constant(UINT, 0x108);
+            self.emit(Op::ControlBarrier, [workgroup, workgroup, order]);
+            return Ok(self.constant(ULONG, 0));
+        }
+        if w != Width::I32 && w != Width::I64 {
+            raise Error::Unsupported("an atomic operation of a compute shader is on I32 or I64");
+        }
+        let place = places[args[0]];
+        let shared = false;
+        if place != PLAIN {
+            if let Place::Workgroup(_, _) = self.places[place] {
+                shared = true;
+            }
+        }
+        let kind = self.kind(w)?;
+        if w == Width::I64 {
+            self.workgroup_atomics = self.workgroup_atomics || shared;
+            self.buffer_atomics = self.buffer_atomics || !shared;
+        }
+        let (pointer, _) = self.locate(self.size(kind)?, place, ids[args[0]], 0)?;
+        // The scope is the workgroup or the device. No other access is ordered.
+        let scope = if shared {
+            workgroup
+        } else {
+            self.constant(UINT, 1)
+        };
+        let relaxed = self.constant(UINT, 0);
+        let opcode = match op {
+            Operation::AtomicLoad => {
+                return Ok(self.value(Op::AtomicLoad, kind, [pointer, scope, relaxed]));
+            },
+            Operation::AtomicStore => {
+                self.emit(Op::AtomicStore, [pointer, scope, relaxed, ids[args[1]]]);
+                return Ok(self.constant(ULONG, 0));
+            },
+            Operation::AtomicCompareExchange => {
+                let operands: Vec<int> = [
+                    pointer,
+                    scope,
+                    relaxed,
+                    relaxed,
+                    ids[args[2]],
+                    ids[args[1]],
+                ];
+                return Ok(self.value(Op::AtomicCompareExchange, kind, operands));
+            },
+            Operation::AtomicExchange => Op::AtomicExchange,
+            Operation::AtomicAdd => Op::AtomicIAdd,
+            Operation::AtomicAnd => Op::AtomicAnd,
+            Operation::AtomicOr => Op::AtomicOr,
+            Operation::AtomicXor => Op::AtomicXor,
+            Operation::AtomicMinS => Op::AtomicSMin,
+            Operation::AtomicMinU => Op::AtomicUMin,
+            Operation::AtomicMaxS => Op::AtomicSMax,
+            default => Op::AtomicUMax,
+        };
+        return Ok(self.value(opcode, kind, [pointer, scope, relaxed, ids[args[1]]]));
     }
 
     // Two I64 as four words, low word first, and back.
@@ -1231,11 +1514,11 @@ impl Module {
             Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
             Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
             Node::Float(op, a, b) => {
-                self.arithmetic(op, self.kind(types[a])?, ids[a], ids[b])
+                let kind = self.kind(types[a])?;
+                self.arithmetic(op, kind, kind, ids[a], ids[b])
             },
             Node::CompareFloat(op, a, b) => {
-                let _ = self.kind(types[a])?;
-                Ok(self.relation(op, ids[a], ids[b]))
+                Ok(self.relation(op, self.kind(types[a])?, ids[a], ids[b]))
             },
             Node::Select(c, yes, no) => {
                 let flag = self.truth(self.kind(types[c])?, ids[c]);
@@ -1250,14 +1533,32 @@ impl Module {
             ),
             Node::Join(low, high) => Ok(self.paired(ids[low], ids[high])),
             Node::Words(low, high) => {
-                if types[low] != Width::I64 || types[high] != Width::I64 {
-                    raise Error::Unsupported("a compute shader has no F64 or struct values");
+                let parts: Vec<int> = Vec::with_capacity(2);
+                for id in [low, high] {
+                    parts
+                        .push(
+                            if types[id] == Width::F64 {
+                                self.to_bits(self.double, ids[id])
+                            } else {
+                                ids[id]
+                            },
+                        );
                 }
-                Ok(self.paired(ids[low], ids[high]))
+                Ok(self.paired(parts[0], parts[1]))
             },
             Node::Word(v, index) => {
-                let _ = self.kind(types[v])?;
-                Ok(self.word(ids[v], index))
+                let word = self.word(ids[v], index);
+                let w = types[v];
+                let single = w == Width::F64Pair ||
+                             (w == Width::F64I64 && index == 0) ||
+                             (w == Width::I64F64 && index == 1);
+                Ok(
+                    if single {
+                        self.from_bits(self.kind(Width::F64)?, word)
+                    } else {
+                        word
+                    },
+                )
             },
             Node::Reinterpret(w, v) => {
                 let _ = self.kind(types[v])?;
@@ -1275,8 +1576,13 @@ impl Module {
                 at,
                 ids[a],
             ),
-            Node::LoadNarrow(size, e, w, p) => Ok(
-                self.load_narrow(size, e, self.kind(w)?, places[p], ids[p], 0),
+            Node::LoadNarrow(size, e, w, p) => self.load_narrow(
+                size,
+                e,
+                self.kind(w)?,
+                places[p],
+                ids[p],
+                0,
             ),
             Node::LoadNarrowAt(
                 size,
@@ -1284,12 +1590,14 @@ impl Module {
                 w,
                 p,
                 at,
-            ) => Ok(self.load_narrow(size, e, self.kind(w)?, places[p], ids[p], at)),
-            Node::StoreNarrow(size, p, a) => Ok(
-                self.store_narrow(size, places[p], ids[p], 0, ids[a]),
-            ),
-            Node::StoreNarrowAt(size, p, at, a) => Ok(
-                self.store_narrow(size, places[p], ids[p], at, ids[a]),
+            ) => self.load_narrow(size, e, self.kind(w)?, places[p], ids[p], at),
+            Node::StoreNarrow(size, p, a) => self.store_narrow(size, places[p], ids[p], 0, ids[a]),
+            Node::StoreNarrowAt(size, p, at, a) => self.store_narrow(
+                size,
+                places[p],
+                ids[p],
+                at,
+                ids[a],
             ),
             default => Err(
                 Error::Unsupported("a compute shader has only arithmetic, memory access and calls"),
@@ -1297,21 +1605,31 @@ impl Module {
         };
     }
 
-    // The float controls of this module, each with its execution mode. A
-    // module without F32 does not ask for them.
-    fn controls() -> Vec<(Feature, int)> {
-        let list: Vec<(Feature, int)> = Vec::new();
-        if self.float == 0 {
-            return list;
+    // The float controls of this module, each with its execution mode and the
+    // width. A module without floats does not ask for them.
+    fn controls() -> Vec<(Feature, int, int)> {
+        let list: Vec<(Feature, int, int)> = Vec::new();
+        if self.float != 0 {
+            if self.floats.nearest {
+                list.push((Feature::NearestF32, ROUND_NEAREST, 32));
+            }
+            if self.floats.special {
+                list.push((Feature::SpecialF32, KEEP_SPECIAL, 32));
+            }
+            if self.floats.subnormal {
+                list.push((Feature::SubnormalF32, KEEP_SUBNORMAL, 32));
+            }
         }
-        if self.floats.nearest {
-            list.push((Feature::NearestF32, ROUND_NEAREST));
-        }
-        if self.floats.special {
-            list.push((Feature::SpecialF32, KEEP_SPECIAL));
-        }
-        if self.floats.subnormal {
-            list.push((Feature::SubnormalF32, KEEP_SUBNORMAL));
+        if self.double != 0 {
+            if self.floats.nearest {
+                list.push((Feature::NearestF64, ROUND_NEAREST, 64));
+            }
+            if self.floats.special {
+                list.push((Feature::SpecialF64, KEEP_SPECIAL, 64));
+            }
+            if self.floats.subnormal {
+                list.push((Feature::SubnormalF64, KEEP_SUBNORMAL, 64));
+            }
         }
         return list;
     }
@@ -1333,7 +1651,16 @@ impl Module {
         if self.half_lanes {
             list.push(Feature::Int16);
         }
-        for (feature, _) in self.controls() {
+        if self.buffer_atomics {
+            list.push(Feature::BufferAtomics64);
+        }
+        if self.workgroup_atomics {
+            list.push(Feature::WorkgroupAtomics64);
+        }
+        if self.double != 0 {
+            list.push(Feature::Float64);
+        }
+        for (feature, _, _) in self.controls() {
             list.push(feature);
         }
         return list;
@@ -1357,12 +1684,21 @@ impl Module {
         if self.half_lanes {
             capabilities.push(22); // Int16
         }
+        if self.buffer_atomics || self.workgroup_atomics {
+            capabilities.push(12); // Int64Atomics
+        }
+        if self.double != 0 {
+            capabilities.push(10); // Float64
+        }
         for capability in capabilities {
             append(head, Op::Capability, [capability]);
         }
         let controls = self.controls();
-        for (_, mode) in controls {
-            append(head, Op::Capability, [mode + 5]);
+        for (_, mode, width) in controls {
+            // Both widths ask for the same ones and share a capability.
+            if width == 32 || self.float == 0 {
+                append(head, Op::Capability, [mode + 5]);
+            }
         }
         if self.library != 0 {
             // "GLSL.std.450" with its terminator.
@@ -1378,8 +1714,8 @@ impl Module {
         append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
         let (x, y, z) = size;
         append(head, Op::ExecutionMode, [MAIN, 17, x, y, z]); // LocalSize
-        for (_, mode) in controls {
-            append(head, Op::ExecutionMode, [MAIN, mode, 32]);
+        for (_, mode, width) in controls {
+            append(head, Op::ExecutionMode, [MAIN, mode, width]);
         }
         let words = head.len() + self.decorations.len() + self.globals.len() + self.code.len();
         let out = Code::reserve(words * 4);

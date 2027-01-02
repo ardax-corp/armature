@@ -411,7 +411,7 @@ test("vector calls keep the ordinary argument slots while their owners are remap
             let g = new Graph([b], result);
             let types = verify_graph(g)?;
             let ordinary = expand_graph_for(g, types, Some(policy))?;
-            let args: Vec<Vec<int>> = [];
+            let args: Vec<readonly Vec<int>> = [];
             for node in ordinary.blocks[0].nodes {
                 if let Some(pair) = call_inputs(node) {
                     let (_, ids) = pair;
@@ -431,7 +431,7 @@ test("vector calls keep the ordinary argument slots while their owners are remap
             let (restored, mapped) = restore_calls(g, types, alloc, lowered, sites, Some(policy))?;
             let after = verify_graph(restored)?;
             assert!(after == verify_graph(ordinary)?);
-            let found: Vec<Vec<int>> = [];
+            let found: Vec<readonly Vec<int>> = [];
             for node in restored.blocks[0].nodes {
                 if let Some(pair) = call_inputs(node) {
                     let (_, ids) = pair;

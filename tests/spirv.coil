@@ -22,6 +22,7 @@ use armature::ir::Width;
 use armature::spirv::ComputeShader;
 use armature::spirv::Feature;
 use armature::spirv::Input;
+use armature::spirv::Operation;
 use armature::spirv::Options;
 use armature::spirv::Shader;
 use armature::spirv_flow::structured;
@@ -272,7 +273,7 @@ test("a conversion to an integer never sees a number out of range") {
 
 test("reject values and operations outside the scalar subset") {
     let other = "a compute shader has only arithmetic, memory access and calls";
-    let values = "a compute shader has no F64 or struct values";
+    let values = "a compute shader has no value of this width";
     let memory = "a compute shader has no Bool in memory";
     let proto = new Prototype([Width::I64], Width::I64);
     assert!(
@@ -294,11 +295,7 @@ test("reject values and operations outside the scalar subset") {
     ] {
         assert!(rejected(block([wide, node]), "a compute shader has no I128 arithmetic"));
     }
-    let halves = Kernel::new(Shape::F64x2, 1);
-    halves.output = halves.push(Step::Float(FloatOp::Add, 0, 0));
-    assert!(rejected(block([Node::Load(Width::F64x2, 1)]), values));
-    assert!(rejected(block([Node::Vector(halves, [1, 2])]), values));
-    assert!(rejected(block([Node::Const(Width::F64, 0)]), values));
+    assert!(rejected(block([Node::Load(Width::F32Pair, 1)]), values));
     assert!(rejected(block([Node::Load(Width::Bool, 1)]), memory));
     let b = open();
     b.exit = Exit::Trap(1, 2);
@@ -508,7 +505,7 @@ test("an address without a use needs no device feature") {
 
 test("a storage buffer address stays within its buffer") {
     let options = Options::new();
-    let only = "the address of a storage buffer only takes an offset";
+    let only = "an address in a storage buffer or workgroup memory only takes an offset";
     for node in [
         Node::Apply(Binary::Add, 1, 2),
         Node::Apply(Binary::Sub, 1, 2),
@@ -541,7 +538,11 @@ test("a storage buffer address stays within its buffer") {
     finish(access);
     let either = new Graph([b, access], Width::Void);
     assert!(
-        buffers_reject(either, options, "an address points into one storage buffer or another"),
+        buffers_reject(
+            either,
+            options,
+            "an address points into different storage buffers or workgroup memory",
+        ),
     );
     assert!(generate_graph(shader(), either).is_ok());
 }
@@ -563,7 +564,7 @@ test("a function is written once for each buffer it gets") {
     let same = Block::new([Width::I64]);
     same.exit = Exit::Return(0);
     options.functions = [("read", new Graph([same], Width::I64))];
-    let reason = "a function returns the address of a storage buffer";
+    let reason = "a function returns an address in a storage buffer or workgroup memory";
     assert!(buffers_reject(block(calls), options, reason));
 }
 
@@ -615,6 +616,184 @@ test("float lanes follow the rules of F32") {
     // A test for NaN works on the bits and needs no float control.
     let g = on_lanes(Shape::F32x4, Step::CompareFloat(FloatCmp::Unordered, 0, 1));
     assert!(requires(shader().compile(g, options)?, [Feature::Int64, Feature::BufferAddress]));
+}
+
+// Two F64 and one operation on them.
+fn double(Node node) -> Graph {
+    let b = open();
+    let _ = b.push(Node::Load(Width::F64, 1));
+    let _ = b.push(Node::Load(Width::F64, 2));
+    let _ = b.push(node);
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+test("F64 arithmetic needs consent, and the rest does not") {
+    let reason = "Vulkan does not promise the precision of F64";
+    let options = Options::new();
+    let loose = Options::new();
+    loose.floats.approximate = true;
+    for node in [
+        Node::Float(FloatOp::Add, 3, 4),
+        Node::Float(FloatOp::Mul, 3, 4),
+        Node::Convert(Conversion::Demote, 3),
+        Node::Convert(Conversion::ToF64(Extension::Signed), 1),
+        Node::Convert(Conversion::SaturateI32(Extension::Signed), 3),
+    ] {
+        assert!(rejected(double(node), reason));
+        assert!(shader().compile(double(node), loose).is_ok());
+    }
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::Float(FloatOp::Add, 0, 1));
+    assert!(rejected(block([Node::Vector(k, [1, 1, 2])]), reason));
+    for node in [
+        Node::CompareFloat(FloatCmp::Lt, 3, 4),
+        Node::CompareFloat(FloatCmp::Ordered, 3, 4),
+        Node::Unary(Unary::FloatNeg, 3),
+        Node::Convert(Conversion::Bitcast, 3),
+        Node::Store(1, 4),
+    ] {
+        let out = shader().compile(double(node), options)?;
+        assert!(
+            requires(
+                out,
+                [
+                    Feature::Int64,
+                    Feature::BufferAddress,
+                    Feature::Float64,
+                    Feature::NearestF64,
+                    Feature::SpecialF64,
+                    Feature::SubnormalF64,
+                ],
+            ),
+        );
+        assert!(count(out.bytes, 17, [10]) == 1);
+        assert!(count(out.bytes, 16, [10, 4462, 64]) == 1);
+    }
+    // Two widths share each capability but not the execution mode.
+    let both = shader().compile(double(Node::Convert(Conversion::Demote, 3)), loose)?;
+    assert!(both.features.len() == 9);
+    assert!(count(both.bytes, 17, [4467]) == 1);
+    for width in [32, 64] {
+        assert!(count(both.bytes, 16, [10, 4462, width]) == 1);
+    }
+}
+
+// The workgroup position, then memory of four I64 and of four I32.
+fn group() -> ComputeShader {
+    return new ComputeShader(
+        (4, 1, 1),
+        [Input::LocalId(0), Input::Workgroup(Width::I64, 4), Input::Workgroup(Width::I32, 4)],
+    );
+}
+
+fn cooperating() -> Options {
+    let options = Options::new();
+    options.provide("wait", Operation::Barrier);
+    options.provide("add", Operation::AtomicAdd);
+    options.provide("store", Operation::AtomicStore);
+    options.provide("replace", Operation::AtomicCompareExchange);
+    return options;
+}
+
+fn group_rejects(Graph g, string reason) -> bool {
+    return match group().compile(g, cooperating()) {
+        Err(Error::Unsupported(message)) => message == reason,
+        default => false,
+    };
+}
+
+// Whether some instruction has these constants in front of its value.
+fn uses(Vec<byte> bytes, int opcode, int skip, Vec<int> values) -> bool {
+    let at = 5;
+    while at < bytes.len() / 4 {
+        if (word(bytes, at) & 0xffff) == opcode {
+            let same = true;
+            for i in 0..values.len() {
+                let id = word(bytes, at + skip + i);
+                same = same && count(bytes, 43, [3, id, values[i]]) == 1;
+            }
+            return same;
+        }
+        at += word(bytes, at) >> 16;
+    }
+    return false;
+}
+
+test("barriers and atomics have the scope of their memory") {
+    // A driver that runs one invocation after another needs neither.
+    let options = cooperating();
+    let wait = Node::Direct("wait", Vec::new(), Width::Void);
+    let barrier = group().compile(block([wait]), options)?;
+    // Workgroup, workgroup, acquire and release of workgroup memory.
+    assert!(uses(barrier.bytes, 224, 1, [2, 2, 0x108]));
+    assert!(requires(barrier, [Feature::Int64]));
+    let narrow = Node::Direct("add", [2, 0], Width::I32);
+    let inside = group().compile(block([narrow]), options)?;
+    assert!(uses(inside.bytes, 234, 4, [2, 0]));
+    assert!(requires(inside, [Feature::Int64]));
+    let outside = shader().compile(block([narrow]), options)?;
+    assert!(uses(outside.bytes, 234, 4, [1, 0]));
+    assert!(requires(outside, [Feature::Int64, Feature::BufferAddress]));
+    let n = Node::Const(Width::I64, 5);
+    let long = Node::Direct("add", [1, 3], Width::I64);
+    let shared = group().compile(block([n, long]), options)?;
+    assert!(requires(shared, [Feature::Int64, Feature::WorkgroupAtomics64]));
+    assert!(count(shared.bytes, 17, [12]) == 1);
+    let buffer = buffers().compile(block([n, long]), options)?;
+    assert!(requires(buffer, [Feature::Int64, Feature::BufferAtomics64]));
+}
+
+test("an operation of shaders needs its own signature") {
+    for node in [
+        Node::Direct("wait", [0], Width::Void),
+        Node::Direct("wait", Vec::new(), Width::I32),
+        Node::Direct("add", [2], Width::I32),
+        Node::Direct("add", [0, 0], Width::I32),
+        Node::Direct("add", [2, 0], Width::I64),
+        Node::Direct("store", [2, 0], Width::I32),
+        Node::Direct("replace", [2, 0], Width::I32),
+    ] {
+        assert!(
+            matches!(
+                Err(Error::SignatureMismatch(_)),
+                group().compile(block([node]), cooperating()),
+            ),
+        );
+    }
+    let flag = Node::Convert(Conversion::ToBool, 0);
+    let on_flag = Node::Direct("add", [2, 3], Width::Bool);
+    let only = "an atomic operation of a compute shader is on I32 or I64";
+    assert!(group_rejects(block([flag, on_flag]), only));
+    let escapes = "an address in a storage buffer or workgroup memory only takes an offset";
+    assert!(group_rejects(block([Node::Direct("add", [1, 2], Width::I64)]), escapes));
+    let twice = cooperating();
+    twice.define("add", helper(""));
+    assert!(matches!(Err(Error::DuplicateSymbol), group().compile(block([flag]), twice)));
+}
+
+test("workgroup memory keeps its element size") {
+    let options = Options::new();
+    let size = "an access to workgroup memory has the element size";
+    assert!(group_rejects(block([Node::Store(1, 0)]), size));
+    assert!(group_rejects(block([Node::Load(Width::I64, 2)]), size));
+    assert!(group_rejects(block([Node::StoreNarrow(Narrow::Byte, 2, 0)]), size));
+    for address in [1, 2] {
+        let whole = block([Node::Load(Width::I32x4, address), Node::Store(address, 3)]);
+        assert!(group().compile(whole, options).is_ok());
+    }
+    let g = block([Node::Load(Width::F32, 2)]);
+    for (w, n) in [
+        (Width::I32, 0),
+        (Width::I32, 0x40000000),
+        (Width::I64, 0x20000000),
+        (Width::Bool, 4),
+        (Width::I128, 4),
+    ] {
+        let inputs: Vec<Input> = [Input::LocalId(0), Input::Workgroup(w, n), Input::Push];
+        let wrong = new ComputeShader((1, 1, 1), inputs);
+        assert!(matches!(Err(Error::Unsupported(_)), wrong.compile(g, options)));
+    }
 }
 
 test("nested control flow is limited, a long sequence is not") {

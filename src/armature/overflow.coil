@@ -7,14 +7,14 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::machine::Machine;
 
-fn operation(Node node, Binary kind, int lhs, int rhs) -> bool {
+fn operation(readonly Node node, Binary kind, int lhs, int rhs) -> bool {
     if let Node::Apply(op, x, y) = node {
         return op == kind && x == lhs && y == rhs;
     }
     return false;
 }
 
-fn product(Vec<Node> nodes, int params, int low) -> bool {
+fn product(readonly Vec<Node> nodes, int params, int low) -> bool {
     let i = low - params;
     if let Node::Apply(Binary::Mul, x, y) = nodes[i] {
         if let Node::Const(w, n) = nodes[i + 2] {
@@ -26,7 +26,7 @@ fn product(Vec<Node> nodes, int params, int low) -> bool {
     return false;
 }
 
-fn sum(Vec<Node> nodes, int params, int low, int signs, int zero) -> bool {
+fn sum(readonly Vec<Node> nodes, int params, int low, int signs, int zero) -> bool {
     // The zero can precede the two XORs or immediately precede LtS.
     if !((zero == low + 1 && signs == low + 4) || (zero == low + 4 && signs == low + 3)) {
         return false;
@@ -52,7 +52,13 @@ fn sum(Vec<Node> nodes, int params, int low, int signs, int zero) -> bool {
 
 // Only the wrapped result may escape from the checked sequence.
 // The branch consumes the flag directly, with no materialized predicate.
-fn candidate(Machine m, Block block, int cond, Edge yes, Edge no) -> int {
+fn candidate(
+    readonly Machine m,
+    readonly Block block,
+    int cond,
+    readonly Edge yes,
+    readonly Edge no,
+) -> int {
     let params = block.params.len();
     let count = cond - params + 1;
     if m.overflow.is_none() || count < 5 || count > block.nodes.len() {

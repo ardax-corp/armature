@@ -68,7 +68,7 @@ fn protect(
     let log = Sites::new(entries);
     let uses = new CallUses(
         allocation,
-        fn (Code code, Machine target, Vec<int> gp, int words, int base) use (log) => log.capture(
+        fn (Code code, readonly Machine target, readonly Vec<int> gp, int words, int base) use (log) => log.capture(
             code,
             target,
             gp,
@@ -86,7 +86,7 @@ fn call_hooks(Protected body, fn(Code) -> unit close) -> CallHooks {
     return new CallHooks(
         fn (int bytes) use (sites) => sites.open(bytes),
         fn (string name) use (sites) => sites.reserve(name),
-        fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
+        fn (Code code, readonly Machine target, readonly Signature sig, int base) use (sites) => sites
             .prepare(code, target, sig, base),
         fn (Code code, int start, int words) use (sites, close) => end_site(
             code,

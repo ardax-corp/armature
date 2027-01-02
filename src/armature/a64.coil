@@ -33,6 +33,7 @@ use armature::ir::is_comparison;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::calls::integer_call;
+use armature::ir::claim_calls;
 use armature::RelocKind;
 use armature::Artifact;
 use armature::ir::is_shift;
@@ -158,6 +159,7 @@ fn emit_function_for(Machine target, Function f, Vec<Width> widths) -> Result<Ar
         f.output,
         false,
     );
+    claim_calls(code, f.nodes);
     if f.result != Width::Void {
         let src = reload(code, target, regs[f.output], 0);
         if src != 0 {
@@ -175,7 +177,7 @@ fn emit_function_for(Machine target, Function f, Vec<Width> widths) -> Result<Ar
 
 // The selector has already checked the magnitude and shift. Comparing
 // against a negative literal uses CMN, which sets the same NZCV flags.
-fn immediate(Code code, Binary op, int size, int dst, int src, int n, bool compare) {
+fn immediate(Code code, readonly Binary op, int size, int dst, int src, int n, bool compare) {
     let magnitude = n;
     let subtract = op == Binary::Sub || compare;
     if n < 0 {
@@ -224,13 +226,13 @@ fn memory_word(Code code, int op, int base, int off, int bytes) -> int {
 // Test only the low word, which also covers a normalized Bool. Once
 // NZCV holds the condition, both scratch registers are free to reload
 // the alternatives. Stack addressing uses non-flag-setting ADD and LDR.
-fn choose_integer(Code code, Machine m, bool wide, int dst, int cond, int yes, int no) {
+fn choose_integer(Code code, readonly Machine m, bool wide, int dst, int cond, int yes, int no) {
     let test = reload(code, m, cond, 16);
     code.word(0x7100001f | (test << 5)); // CMP Wn, #0
     choose_flags(code, m, wide, dst, 1, yes, no); // NE
 }
 
-fn choose_flags(Code code, Machine m, bool wide, int dst, int cc, int yes, int no) {
+fn choose_flags(Code code, readonly Machine m, bool wide, int dst, int cc, int yes, int no) {
     let lhs = reload(code, m, yes, 16);
     let rhs = reload(code, m, no, 17);
     let op = if wide {
@@ -277,7 +279,16 @@ fn store_op(int bytes) -> int {
     };
 }
 
-fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int bytes, bool signed) {
+fn read_value(
+    Code code,
+    readonly Machine t,
+    int dst,
+    int loc,
+    int off,
+    readonly Width w,
+    int bytes,
+    bool signed,
+) {
     let base = reload(code, t, loc, 16);
     let op = load_op(bytes, w, signed);
     code.word(memory_word(code, op, base, off, bytes) | dst);
@@ -286,7 +297,16 @@ fn read_value(Code code, Machine t, int dst, int loc, int off, Width w, int byte
     }
 }
 
-fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width w, int bytes) {
+fn write_value(
+    Code code,
+    readonly Machine t,
+    int dst,
+    int loc,
+    int off,
+    int value,
+    readonly Width w,
+    int bytes,
+) {
     let base = reload(code, t, loc, 17);
     let op = store_op(bytes);
     let word = memory_word(code, op, base, off, bytes);
@@ -302,8 +322,8 @@ fn write_value(Code code, Machine t, int dst, int loc, int off, int value, Width
 // with displacements, which cannot accompany a register offset.
 fn indexed_memory(
     Code code,
-    Machine m,
-    Width w,
+    readonly Machine m,
+    readonly Width w,
     int bytes,
     bool signed,
     int dst,
@@ -364,7 +384,7 @@ fn indexed_memory(
 }
 
 // UBFM/SBFM implement shifts. EXTR uses the same source twice for ROR.
-fn shift_literal(Code code, Binary op, int size, int dst, int lhs, int count) {
+fn shift_literal(Code code, readonly Binary op, int size, int dst, int lhs, int count) {
     let mask = if size == 0 {
         31
     } else {
@@ -400,15 +420,15 @@ fn shift_literal(Code code, Binary op, int size, int dst, int lhs, int count) {
 // arguments and the result spilled, multiply first and reload the dividend.
 fn divide(
     Code code,
-    Machine t,
-    Binary op,
+    readonly Machine t,
+    readonly Binary op,
     int size,
     int opcode,
     int dst,
     int lhs,
     int rhs,
     int original,
-    Vec<Node> nodes,
+    readonly Vec<Node> nodes,
     int params,
     int dividend,
 ) {
@@ -438,7 +458,7 @@ fn divide(
     }
 }
 
-fn direct_call(Code code, Machine target, string symbol) {
+fn direct_call(Code code, readonly Machine target, string symbol) {
     code.relocate(RelocKind::ArmCall26, symbol, 0);
     code.word(0x94000000);
 }
@@ -448,7 +468,7 @@ fn direct_jump(Code code, string symbol) {
     code.word(0x14000000); // B
 }
 
-fn emit_constant(Code code, int dst, Node node) {
+fn emit_constant(Code code, int dst, readonly Node node) {
     if let Node::Const(w, n) = node {
         let value = n;
         if w == Width::I32 {
@@ -460,11 +480,11 @@ fn emit_constant(Code code, int dst, Node node) {
 
 fn emit_nodes(
     Code code,
-    Machine target,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
-    Vec<int> saved,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
 ) {
     emit_body(
         code,
@@ -483,11 +503,11 @@ fn emit_nodes(
 
 fn emit_range(
     Code code,
-    Machine target,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
-    Vec<int> saved,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
     int start,
     int end,
     int occupied_mask,
@@ -497,11 +517,11 @@ fn emit_range(
 
 fn full_range(
     Code code,
-    Machine target,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
-    Vec<int> saved,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
     int start,
     int end,
     int occupied_mask,
@@ -511,11 +531,11 @@ fn full_range(
 
 fn emit_body(
     Code code,
-    Machine target,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
-    Vec<int> saved,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
     int start,
     int end,
     int occupied_mask,
@@ -1142,7 +1162,7 @@ fn jump_reg(Code code, int reg) {
     code.word(0xd61f0000 | (reg << 5)); // BR
 }
 
-fn fits(Binary op, int n) -> bool {
+fn fits(readonly Binary op, int n) -> bool {
     if is_shift(op) {
         return true;
     }
@@ -1192,7 +1212,7 @@ fn operation_code(Binary op) -> int {
 
 fn overflow_branch(
     Code code,
-    Binary op,
+    readonly Binary op,
     bool wide,
     int dst,
     int lhs,
@@ -1228,7 +1248,7 @@ fn overflow_branch(
     return conditional_jump(code, 0x54000000 | cc, far);
 }
 
-fn branch(Code code, Condition c, bool invert, bool far) -> int {
+fn branch(Code code, readonly Condition c, bool invert, bool far) -> int {
     let size = if c.wide {
         0x80000000
     } else {
@@ -1275,7 +1295,7 @@ fn resolve(Code code, int site, int dest) -> bool {
     return true;
 }
 
-fn unary(Code code, Unary op, bool wide, int dst, int src) {
+fn unary(Code code, readonly Unary op, bool wide, int dst, int src) {
     if op == Unary::Not {
         code.word(0x52000000 | (src << 5) | dst); // EOR wd, wn, #1
         return;
@@ -1371,7 +1391,7 @@ fn float_target(Machine m) -> FloatTarget {
     );
 }
 
-fn record_result(Code code, Width w, bool incoming) {
+fn record_result(Code code, readonly Width w, bool incoming) {
     if w != Width::F32Pair {
         if incoming {
             fp_bits(code, true, 0, 0);
@@ -1417,7 +1437,7 @@ fn fp_to_bits(Code code, bool wide, int dst, int src) {
     code.word(mov | (src << 5) | dst);
 }
 
-fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+fn fp_saturate(Code code, bool wide, bool long, readonly Extension ext, int dst, int src) {
     // FCVTZS and FCVTZU already clamp overflow and map NaN to zero.
     let op = 0x1e380000;
     if long {
@@ -1432,7 +1452,7 @@ fn fp_saturate(Code code, bool wide, bool long, Extension ext, int dst, int src)
     code.word(op | (src << 5) | dst);
 }
 
-fn fp_from_int(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+fn fp_from_int(Code code, bool wide, bool long, readonly Extension ext, int dst, int src) {
     let op = 0x1e220000; // SCVTF S, W
     if wide {
         op = op | (1 << 22);
@@ -1464,7 +1484,7 @@ fn fp_convert(Code code, bool wide, int dst, int src) {
     code.word(op | (src << 5) | dst);
 }
 
-fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
+fn fp_unary(Code code, readonly Unary op, bool wide, int dst, int src) {
     let ins = match op {
         Unary::FloatNeg => 0x1e214000,
         Unary::FloatAbs => 0x1e20c000,
@@ -1476,7 +1496,7 @@ fn fp_unary(Code code, Unary op, bool wide, int dst, int src) {
     code.word(ins | (src << 5) | dst);
 }
 
-fn fp_binary(Code code, FloatOp op, bool wide, int dst, int a, int b) {
+fn fp_binary(Code code, readonly FloatOp op, bool wide, int dst, int a, int b) {
     let opcode = match op {
         FloatOp::Add => 0x1e202800,
         FloatOp::Sub => 0x1e203800,
@@ -1513,7 +1533,7 @@ fn fp_memory(Code code, bool wide, int reg, int base, int off, bool store) {
     }
 }
 
-fn fp_compare(Code code, FloatCmp op, bool wide, int dst, int a, int b) {
+fn fp_compare(Code code, readonly FloatCmp op, bool wide, int dst, int a, int b) {
     // FCMP reports unordered as NZCV=0011. MI and LS exclude that case.
     let cmp = if wide {
         0x1e602000

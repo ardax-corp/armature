@@ -1,3 +1,6 @@
+use armature::Moves;
+use armature::machine::RangeEncoder;
+use armature::ir::has_float;
 use armature::ir::two_fields;
 use armature::ir::width_bytes;
 use armature::addressing::FOLDED;
@@ -74,7 +77,7 @@ use armature::convention::Signature;
 /// Capture reads their homes before the outgoing argument shuffle.
 class CallUses {
     pub allocation: Graph,
-    pub capture: fn(Code, Machine, Vec<int>, int, int) -> unit,
+    pub capture: fn(Code, readonly Machine, readonly Vec<int>, int, int) -> unit,
 }
 
 /// Optional per-call storage. Packed calls participate only with explicit
@@ -87,7 +90,7 @@ class CallUses {
 class CallHooks {
     pub open: fn(int) -> unit,
     pub reserve: fn(string) -> int,
-    pub prepare: fn(Code, Machine, Signature, int) -> unit,
+    pub prepare: fn(Code, readonly Machine, readonly Signature, int) -> unit,
     pub record: fn(Code, int, int) -> unit,
     pub uses: Option<CallUses>,
 }
@@ -103,21 +106,21 @@ class FloatTarget {
     pub copy: fn(Code, bool, int, int) -> unit,
     pub bits: fn(Code, bool, int, int) -> unit,
     pub to_bits: fn(Code, bool, int, int) -> unit,
-    pub saturate: fn(Code, bool, bool, Extension, int, int) -> unit,
-    pub from_int: fn(Code, bool, bool, Extension, int, int) -> unit,
+    pub saturate: fn(Code, bool, bool, readonly Extension, int, int) -> unit,
+    pub from_int: fn(Code, bool, bool, readonly Extension, int, int) -> unit,
     pub constant: fn(Code, bool, int, int) -> unit,
     pub convert: fn(Code, bool, int, int) -> unit,
-    pub unary: fn(Code, Unary, bool, int, int) -> unit,
-    pub binary: fn(Code, FloatOp, bool, int, int, int) -> unit,
+    pub unary: fn(Code, readonly Unary, bool, int, int) -> unit,
+    pub binary: fn(Code, readonly FloatOp, bool, int, int, int) -> unit,
     pub memory: fn(Code, bool, int, int, int, bool) -> unit,
-    pub compare: fn(Code, FloatCmp, bool, int, int, int) -> unit,
-    pub direct: fn(Code, Machine, string) -> unit,
+    pub compare: fn(Code, readonly FloatCmp, bool, int, int, int) -> unit,
+    pub direct: fn(Code, readonly Machine, string) -> unit,
     // Join an incoming ABI result into float_result, or split it on return.
-    pub record_result: fn(Code, Width, bool) -> unit,
+    pub record_result: fn(Code, readonly Width, bool) -> unit,
     pub local_address: fn(Code, int, int) -> unit,
     // Insert src.low into dst.high or extract src.high into dst.low.
     pub vector_high: Option<fn(Code, int, int, bool) -> unit>,
-    pub integer: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
+    pub integer: RangeEncoder,
     pub hooks: Option<CallHooks>,
     // Preserve the selected FP bit pattern, including signed zero and NaN payloads.
     pub choose: fn(Code, bool, int, int, int, int) -> unit,
@@ -140,7 +143,7 @@ class FramedSaves {
     pub move_all: fn(Code, int, int, bool) -> unit,
 }
 
-fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
+fn read(Code code, readonly FloatTarget t, bool wide, int loc, int scratch) -> int {
     if loc < FIRST_SLOT {
         return loc;
     }
@@ -148,7 +151,7 @@ fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
     return scratch;
 }
 
-fn write(Code code, FloatTarget t, bool wide, int loc, int reg) {
+fn write(Code code, readonly FloatTarget t, bool wide, int loc, int reg) {
     if loc >= FIRST_SLOT {
         // Preserve the full register, including the LP64D NaN box, so
         // graph transfers can move slots as opaque 64-bit words.
@@ -162,10 +165,10 @@ fn write(Code code, FloatTarget t, bool wide, int loc, int reg) {
 // Keep opposite-bank instructions as effect-only consumers so they
 // release their inputs at the right ID without allocating a destination.
 fn bank(
-    FloatTarget t,
+    readonly FloatTarget t,
     Function f,
-    Vec<Width> widths,
-    Vec<Location> args,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
     Vec<int> last,
     bool fp,
     Option<Guide> guide,
@@ -253,7 +256,7 @@ fn bank(
     return Ok((regs, frame, saves));
 }
 
-fn base(Code code, Machine m, Vec<int> gp, int id) -> int {
+fn base(Code code, readonly Machine m, Vec<int> gp, int id) -> int {
     return reload(code, m, gp[id], m.abi.pointer);
 }
 
@@ -285,7 +288,13 @@ fn place_local(int base, int aligned, int size, int alignment) -> (int, int, int
 
 // Spills may reuse space between blocks. Addressable objects must stay
 // distinct even when the pointer survives only in memory or a callee.
-fn frame_size(Machine m, int spills, int locals, int wide, int id) -> Result<(int, int), Error> {
+fn frame_size(
+    readonly Machine m,
+    int spills,
+    int locals,
+    int wide,
+    int id,
+) -> Result<(int, int), Error> {
     // Group by alignment across all blocks so padding is paid just once.
     // The entry return address can shift SP by eight even after frame setup.
     let start = spills + locals;
@@ -303,12 +312,12 @@ fn frame_size(Machine m, int spills, int locals, int wide, int id) -> Result<(in
 }
 
 fn scalar_plan(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
-    Vec<Width> widths,
-    Vec<Location> args,
-    Vec<int> roots,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
+    readonly Vec<int> roots,
     bool forward,
 ) -> Result<ScalarPlan, Error> {
     let last = live_selected(m, f.params.len(), f.nodes, roots, m.indexed.is_some());
@@ -316,11 +325,11 @@ fn scalar_plan(
 }
 
 fn plan_live(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
-    Vec<Width> widths,
-    Vec<Location> args,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
     Vec<int> last,
     bool forward,
 ) -> Result<ScalarPlan, Error> {
@@ -346,6 +355,9 @@ class Hints {
 
 // Integer slots follow those of the floating-point file.
 fn shifted(Vec<int> homes, int slots) -> Vec<int> {
+    if slots == 0 {
+        return homes;
+    }
     let result: Vec<int> = Vec::with_capacity(homes.len());
     for loc in homes {
         result
@@ -363,11 +375,11 @@ fn shifted(Vec<int> homes, int slots) -> Vec<int> {
 }
 
 fn plan_near(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
-    Vec<Width> widths,
-    Vec<Location> args,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
     Vec<int> last,
     Option<Hints> near,
     bool forward,
@@ -419,11 +431,15 @@ fn plan_near(
             ),
         );
     }
+    let row: Vec<Width> = Vec::with_capacity(widths.len());
+    for w in widths {
+        row.push(w);
+    }
     let plan = plan_rows(
         m,
         t,
         new Function(f.params, f.result, nodes, output),
-        permuted(widths, params, order),
+        permuted(row, params, order),
         args,
         uses,
         hinted,
@@ -434,11 +450,11 @@ fn plan_near(
 }
 
 fn plan_rows(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
-    Vec<Width> widths,
-    Vec<Location> args,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
     Vec<int> last,
     Option<Hints> near,
 ) -> Result<ScalarPlan, Error> {
@@ -447,6 +463,9 @@ fn plan_rows(
     // stack cleanup without copying the result into temporary homes.
     if returns_record_call(f.nodes, f.params.len(), f.output, f.result) {
         last[f.output] = f.output;
+    }
+    if !has_float(widths) {
+        return integer_rows(m, t, f, widths, args, last, near);
     }
     let local_bytes = 0;
     let aligned_bytes = 0;
@@ -502,21 +521,7 @@ fn plan_rows(
     let gp_live: Vec<int> = Vec::new();
     let frame = fp_frame;
     if integer_last.len() > 0 {
-        let near_integers: Option<Guide> = None;
-        if let Some(hints) = near {
-            near_integers = Some(
-                guide(
-                    f.params.len(),
-                    f.nodes,
-                    integer_last,
-                    hints.stable,
-                    hints.integers,
-                    shifted(hints.wanted, fp_frame / 8),
-                    hints.lasting,
-                    true,
-                ),
-            );
-        }
+        let near_integers = integer_guide(f, integer_last, near, fp_frame / 8);
         let (homes, bytes, masks) = bank(t, f, widths, args, integer_last, false, near_integers)?;
         gp_live = masks;
         gp = homes;
@@ -537,9 +542,81 @@ fn plan_rows(
     return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes, aligned_bytes));
 }
 
+fn integer_guide(Function f, Vec<int> last, Option<Hints> near, int slots) -> Option<Guide> {
+    if let Some(hints) = near {
+        return Some(
+            guide(
+                f.params.len(),
+                f.nodes,
+                last,
+                hints.stable,
+                hints.integers,
+                shifted(hints.wanted, slots),
+                hints.lasting,
+                true,
+            ),
+        );
+    }
+    return None;
+}
+
+// The plan of plan_rows for a block without floating values. Every live
+// node is an effect in the floating bank, which then needs no allocation.
+fn integer_rows(
+    readonly Machine m,
+    readonly FloatTarget t,
+    Function f,
+    readonly Vec<Width> widths,
+    readonly Vec<Location> args,
+    Vec<int> last,
+    Option<Hints> near,
+) -> Result<ScalarPlan, Error> {
+    let params = f.params.len();
+    let local_bytes = 0;
+    let aligned_bytes = 0;
+    let regs: Vec<int> = Vec::with_capacity(last.len());
+    for _ in 0..params {
+        regs.push(-1);
+    }
+    for node in f.nodes {
+        let index = regs.len();
+        if last[index] < 0 {
+            regs.push(
+                if last[index] == FOLDED {
+                    FOLDED
+                } else {
+                    -1
+                },
+            );
+            continue;
+        }
+        regs.push(EFFECT_ONLY);
+        if let Some(slot) = local_slot(node) {
+            let (size, alignment) = slot;
+            if size > m.abi.frame_limit - local_bytes - aligned_bytes {
+                raise Error::FrameLimit(index);
+            }
+            let (_, next, wide) = place_local(local_bytes, aligned_bytes, size, alignment);
+            local_bytes = next;
+            aligned_bytes = wide;
+        }
+    }
+    let (gp, frame, gp_live) = bank(
+        t,
+        f,
+        widths,
+        args,
+        last,
+        false,
+        integer_guide(f, last, near, 0),
+    )?;
+    let fp_live = filled(gp_live.len(), 0);
+    return Ok(new ScalarPlan(regs, gp, fp_live, gp_live, frame, local_bytes, aligned_bytes));
+}
+
 // Reserve a private result object above all spills and addressable locals.
 // The dedicated register is an internal home, never an incoming pointer.
-fn result_bytes(Signature sig) -> int {
+fn result_bytes(readonly Signature sig) -> int {
     if let Location::Singles(n) = sig.result {
         return 16; // Round up private storage only. A caller may provide exactly 12 bytes.
     }
@@ -615,11 +692,11 @@ fn field_stores(Function f, Vec<Width> widths, Vec<int> last, int count) -> Opti
 // arguments remain read-only above the call area. arrange_mixed already
 // rebases stack sources by the complete outgoing frame, including saves.
 fn stack_relay(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
     Vec<Width> widths,
-    Signature sig,
+    readonly Signature sig,
 ) -> Result<Option<Artifact>, Error> {
     let n = f.params.len();
     if f.nodes.len() != 1 ||
@@ -723,11 +800,11 @@ fn stack_relay(
 
 // Also return whether any value spends part of its life on the stack.
 fn emit_classified(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Function f,
     Vec<Width> widths,
-    Signature sig,
+    readonly Signature sig,
 ) -> Result<(Artifact, bool), Error> {
     if f.nodes.len() == 1 && sig.stack_bytes > 0 {
         if let Some(body) = stack_relay(m, t, f, widths, sig)? {
@@ -806,7 +883,15 @@ fn emit_classified(
     return Ok((code.artifact(), plan.spills()));
 }
 
-fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int offset, bool store) {
+fn argument_access(
+    Code code,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Width w,
+    int reg,
+    int offset,
+    bool store,
+) {
     match t.abi.stack {
         ArgumentStack::Words => m.stack(code, reg, offset / 8, store),
         ArgumentStack::Positional => m.stack(code, reg, offset / 8, store),
@@ -816,7 +901,15 @@ fn argument_access(Code code, Machine m, FloatTarget t, Width w, int reg, int of
 
 // Split an incoming vector between the two banks. The high word may stay
 // in the argument register because the low word leaves it first.
-fn import_vector(Code code, Machine m, FloatTarget t, Location arg, int low, int high, int base) {
+fn import_vector(
+    Code code,
+    readonly Machine m,
+    readonly FloatTarget t,
+    Location arg,
+    int low,
+    int high,
+    int base,
+) {
     if let Location::Float(reg) = arg {
         bits_to_integer(code, m, t, low, reg);
         high_word(code, t, high, reg);
@@ -839,7 +932,7 @@ fn import_vector(Code code, Machine m, FloatTarget t, Location arg, int low, int
 }
 
 // Conventions without this operation pass vectors as integer words.
-fn high_word(Code code, FloatTarget t, int loc, int vector) {
+fn high_word(Code code, readonly FloatTarget t, int loc, int vector) {
     if let Some(high) = t.vector_high {
         let dst = if loc >= FIRST_SLOT {
             t.left
@@ -853,7 +946,7 @@ fn high_word(Code code, FloatTarget t, int loc, int vector) {
 
 // The register already holds the high word in its low half. Read the low
 // word through the reserved pointer register if it was spilled.
-fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
+fn join_vector(Code code, readonly Machine m, readonly FloatTarget t, int reg, int low) {
     if let Some(high) = t.vector_high {
         t.copy(code, true, t.left, reg);
         bits_to_float(code, m, t, reg, low);
@@ -869,10 +962,14 @@ fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
 // The second callback says that the registers hold the caller's values
 // again from this instruction on.
 class SaveMap {
-    pub record: fn(int, Vec<int>, int, int) -> unit,
-    pub record_floats: fn(int, Vec<int>, int, int) -> unit,
+    pub record: fn(int, readonly Vec<int>, int, int) -> unit,
+    pub record_floats: fn(int, readonly Vec<int>, int, int) -> unit,
     pub forget: fn(int) -> unit,
+    // Whether one rule must describe the saves of the whole body.
     pub fixed: bool,
+    /// Correct every offset reported so far after the driver lengthened
+    /// jumps. With None the driver emits the function again instead.
+    pub moved: Option<fn(readonly Moves) -> unit>,
 }
 
 /// Floating registers that a function saves, starting at an offset from
@@ -882,14 +979,14 @@ class FloatArea {
     pub offset: int,
 }
 
-fn rounded(FloatTarget t, int count) -> int {
+fn rounded(readonly FloatTarget t, int count) -> int {
     return match t.framed {
         Some(saves) => (count + saves.multiple - 1) / saves.multiple * saves.multiple,
         None => count,
     };
 }
 
-fn move_area(Code code, FloatTarget t, FloatArea area, bool store) {
+fn move_area(Code code, readonly FloatTarget t, FloatArea area, bool store) {
     for i in 0..area.count {
         t.memory(code, true, t.preserved[i], t.sp, area.offset + i * 8, store);
     }
@@ -897,8 +994,8 @@ fn move_area(Code code, FloatTarget t, FloatArea area, bool store) {
 
 fn record_saves(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     int frame,
     int kept,
     FloatArea area,
@@ -932,8 +1029,8 @@ fn record_saves(
 /// Save every preserved register that the function uses.
 fn save_all(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     int frame,
     int kept,
     FloatArea area,
@@ -950,10 +1047,10 @@ fn save_all(
 
 fn scalar_entry(
     Code code,
-    Machine m,
-    FloatTarget t,
-    Signature sig,
-    Vec<Width> widths,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Signature sig,
+    readonly Vec<Width> widths,
     ScalarPlan plan,
     int frame,
     int kept,
@@ -1087,8 +1184,8 @@ fn scalar_entry(
 
 fn scalar_nodes(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Vec<Node> nodes,
     Vec<Width> widths,
     ScalarPlan plan,
@@ -1173,10 +1270,10 @@ impl Markers {
 
 fn marked_nodes(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Vec<Node> nodes,
-    Vec<Width> widths,
+    readonly Vec<Width> widths,
     ScalarPlan plan,
     int local_base,
     int aligned_base,
@@ -1609,7 +1706,7 @@ fn bank_order(Width w, int first, int second) -> (int, int) {
 }
 
 // Cross banks without rounding or interpreting the bits.
-fn bits_to_float(Code code, Machine m, FloatTarget t, int loc, int from) {
+fn bits_to_float(Code code, readonly Machine m, readonly FloatTarget t, int loc, int from) {
     let src = reload(code, m, from, m.abi.pointer);
     let dst = if loc >= FIRST_SLOT {
         t.left
@@ -1620,7 +1717,7 @@ fn bits_to_float(Code code, Machine m, FloatTarget t, int loc, int from) {
     write(code, t, true, loc, dst);
 }
 
-fn bits_to_integer(Code code, Machine m, FloatTarget t, int loc, int src) {
+fn bits_to_integer(Code code, readonly Machine m, readonly FloatTarget t, int loc, int src) {
     let dst = if loc >= FIRST_SLOT {
         m.abi.pointer
     } else {
@@ -1630,7 +1727,7 @@ fn bits_to_integer(Code code, Machine m, FloatTarget t, int loc, int src) {
     move_integer(code, m, loc, dst);
 }
 
-fn move_integer(Code code, Machine m, int dst, int src) {
+fn move_integer(Code code, readonly Machine m, int dst, int src) {
     if dst >= FIRST_SLOT {
         let reg = reload(code, m, src, m.abi.pointer);
         access(code, m, reg, dst, true);
@@ -1641,13 +1738,13 @@ fn move_integer(Code code, Machine m, int dst, int src) {
 
 fn scalar_result(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     ScalarPlan plan,
     Vec<Node> nodes,
-    Vec<Width> widths,
+    readonly Vec<Width> widths,
     int output,
-    Width w,
+    readonly Width w,
     Location result_loc,
 ) {
     let regs = plan.regs;
@@ -1716,7 +1813,7 @@ fn scalar_result(
 }
 
 // The result register of each word. Floating ones follow the integer file.
-fn field_registers(FloatTarget t, Width w, Location result) -> (int, int) {
+fn field_registers(readonly FloatTarget t, Width w, Location result) -> (int, int) {
     return match result {
         Location::IntegerPair(first, second) => (first, second),
         Location::FloatPair(first, second) => (FIRST_SLOT + first, FIRST_SLOT + second),
@@ -1730,7 +1827,14 @@ fn field_registers(FloatTarget t, Width w, Location result) -> (int, int) {
 }
 
 // Move a word between a home and an ABI register of either file.
-fn return_word(Code code, Machine m, FloatTarget t, int to, int home, bool float) {
+fn return_word(
+    Code code,
+    readonly Machine m,
+    readonly FloatTarget t,
+    int to,
+    int home,
+    bool float,
+) {
     if to >= FIRST_SLOT {
         let dst = to - FIRST_SLOT;
         if float {
@@ -1745,7 +1849,14 @@ fn return_word(Code code, Machine m, FloatTarget t, int to, int home, bool float
     }
 }
 
-fn accept_word(Code code, Machine m, FloatTarget t, int from, int home, bool float) {
+fn accept_word(
+    Code code,
+    readonly Machine m,
+    readonly FloatTarget t,
+    int from,
+    int home,
+    bool float,
+) {
     if home < 0 {
         return;
     }
@@ -1763,7 +1874,7 @@ fn accept_word(Code code, Machine m, FloatTarget t, int from, int home, bool flo
 }
 
 // Copy a word out of the way of the other one.
-fn park(Code code, Machine m, FloatTarget t, int reg, bool float) -> int {
+fn park(Code code, readonly Machine m, readonly FloatTarget t, int reg, bool float) -> int {
     if float {
         t.copy(code, true, t.right, reg);
         return t.right;
@@ -1774,11 +1885,11 @@ fn park(Code code, Machine m, FloatTarget t, int reg, bool float) -> int {
 
 fn return_words(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     (int, int) to,
     ScalarPlan plan,
-    Vec<Width> widths,
+    readonly Vec<Width> widths,
     int a,
     int b,
 ) {
@@ -1821,8 +1932,8 @@ fn takes(int reg, int home, bool float) -> bool {
 // Write the words of a call result to the values that read them.
 fn accept_words(
     Code code,
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     (int, int) from,
     (int, int) homes,
     (bool, bool) floats,
@@ -1847,7 +1958,7 @@ fn accept_words(
     accept_word(code, m, t, second, y, float_y);
 }
 
-fn needs_integer(Vec<Width> widths) -> bool {
+fn needs_integer(readonly Vec<Width> widths) -> bool {
     for w in widths {
         if split_words(w) || !floating(w) {
             return true;
@@ -1863,13 +1974,13 @@ class FloatMoves {
 }
 
 impl MoveSink for FloatMoves {
-    pub fn move_value(FloatMoves sink, Machine target, int dst, int src, int scratch) {
+    pub fn move_value(FloatMoves sink, readonly Machine target, int dst, int src, int scratch) {
         // Floating destinations are always registers below FIRST_SLOT.
         sink.steps.push(src * FIRST_SLOT + dst);
     }
 }
 
-fn float_saves(Code code, FloatTarget t, int off, int mask, bool store) {
+fn float_saves(Code code, readonly FloatTarget t, int off, int mask, bool store) {
     let reg = 0;
     while mask != 0 {
         if (mask & 1) != 0 {
@@ -1884,14 +1995,14 @@ fn float_saves(Code code, FloatTarget t, int off, int mask, bool store) {
 // Stack arguments go above the given byte offset from the stack pointer.
 fn arrange_mixed(
     Code code,
-    Machine m,
-    FloatTarget t,
-    Vec<Width> widths,
-    Vec<int> gp,
-    Vec<int> regs,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Vec<Width> widths,
+    readonly Vec<int> gp,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
-    Signature sig,
+    readonly Vec<int> inputs,
+    readonly Signature sig,
     int words,
     int base,
     bool variadic,
@@ -2013,7 +2124,13 @@ fn arrange_mixed(
 
 // Floating arguments and homogeneous double results both use the
 // leading FP registers. Schedule cycles and repeated sources together.
-fn move_floats(Code code, Machine m, FloatTarget t, Vec<int> floats, int doubles) {
+fn move_floats(
+    Code code,
+    readonly Machine m,
+    readonly FloatTarget t,
+    Vec<int> floats,
+    int doubles,
+) {
     if floats.len() == 0 {
         return;
     }
@@ -2032,7 +2149,7 @@ fn move_floats(Code code, Machine m, FloatTarget t, Vec<int> floats, int doubles
     }
 }
 
-fn float_move(Code code, FloatTarget t, int dst, int src, int doubles) {
+fn float_move(Code code, readonly FloatTarget t, int dst, int src, int doubles) {
     if src >= FIRST_SLOT {
         // Reload at source precision to restore the LP64D NaN box.
         let wide = (doubles & (1 << dst)) != 0;
@@ -2042,7 +2159,7 @@ fn float_move(Code code, FloatTarget t, int dst, int src, int doubles) {
     }
 }
 
-fn transfer_fields(Code code, FloatTarget t, int addr, int n, bool wide, bool store) {
+fn transfer_fields(Code code, readonly FloatTarget t, int addr, int n, bool wide, bool store) {
     let stride = if wide {
         8
     } else {
@@ -2059,7 +2176,7 @@ fn transfer_fields(Code code, FloatTarget t, int addr, int n, bool wide, bool st
 // call result without a home of its own.
 fn word_homes(
     Vec<int> readers,
-    Vec<Width> widths,
+    readonly Vec<Width> widths,
     Vec<int> gp,
     Vec<int> regs,
     int at,
@@ -2080,13 +2197,13 @@ fn word_homes(
 
 fn mixed_call(
     Code code,
-    Machine m,
-    FloatTarget t,
-    Vec<Width> widths,
-    Vec<int> gp,
-    Vec<int> regs,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Vec<Width> widths,
+    readonly Vec<int> gp,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     string name,
     Node node,
     int id,
@@ -2331,7 +2448,7 @@ fn mixed_call(
 
 // A vector consumes two word IDs, but occupies one aligned stack slot.
 // Other arguments use the platform scalar rules, including Darwin F32.
-fn packed_end(Convention abi, int offset, Width w) -> int {
+fn packed_end(readonly Convention abi, int offset, Width w) -> int {
     if w == Width::I64 {
         return ((offset + 15) & -16) + 16;
     }
@@ -2343,12 +2460,12 @@ fn packed_end(Convention abi, int offset, Width w) -> int {
 // to the same registers. Stack arguments follow the home words.
 fn positional_copies(
     Code code,
-    Machine m,
-    FloatTarget t,
-    Vec<Width> widths,
-    Vec<int> gp,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Vec<Width> widths,
+    readonly Vec<int> gp,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     int words,
     int base,
 ) {
@@ -2385,13 +2502,13 @@ fn positional_copies(
 // with a vector. GP inputs stay in place until the indirect call.
 fn packed_call(
     Code code,
-    Machine m,
-    FloatTarget t,
-    Vec<Width> widths,
-    Vec<int> gp,
-    Vec<int> regs,
+    readonly Machine m,
+    readonly FloatTarget t,
+    readonly Vec<Width> widths,
+    readonly Vec<int> gp,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     string name,
     Node node,
     int id,

@@ -6,15 +6,18 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ucontext.h>
 #include <vulkan/vulkan.h>
 #include <xmmintrin.h>
 
-enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
+enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50, MEMBERS = 32 };
 #define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
 
 typedef void (*Kernel)(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed);
 typedef void (*Pair)(uint32_t id, uint64_t *left, uint64_t *right);
 typedef void (*Grid)(uint32_t x, uint32_t y, uint32_t z, uint32_t *data);
+
+typedef void (*Member)(uint32_t local, uint32_t group, uint64_t *data, uint64_t *shared, uint32_t *words);
 
 /* The pushed parameters, in the layout a C compiler gives them. */
 struct Push {
@@ -72,9 +75,9 @@ static void open_device(void) {
                                                .pNext = &have16};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess ||
-        !have.features.shaderInt16 || !have12.shaderInt8 ||
-        !have16.storageBuffer16BitAccess) {
+    if (!have.features.shaderInt64 || !have.features.shaderInt16 || !have.features.shaderFloat64 ||
+        !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess || !have12.shaderInt8 ||
+        !have16.storageBuffer16BitAccess || !have12.shaderBufferInt64Atomics || !have12.shaderSharedInt64Atomics) {
         fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
         exit(1);
     }
@@ -90,8 +93,9 @@ static void open_device(void) {
                                                    .storageBuffer16BitAccess = VK_TRUE};
     VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
-                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE};
-    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE};
+                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE,
+                                               .shaderBufferInt64Atomics = VK_TRUE, .shaderSharedInt64Atomics = VK_TRUE};
+    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE, .shaderFloat64 = VK_TRUE};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
     check(vkCreateDevice(physical, &d, NULL, &device), "vkCreateDevice");
@@ -214,8 +218,14 @@ static const uint32_t singles[16] = {
     0x00000000, 0x80000000, 0x3f800000, 0x4f000000, 0x7f800000, 0xff800000, 0x7fc01234, 0xffa00001,
     0x00000001, 0x807fffff, 0x7f7fffff, 0x4effffff, 0xcf000001, 0x4f800000, 0x5f000000, 0x5f800000};
 
-/* Round 0 gives each row one pair of boundary values. Kernels on F32 have
- * four such rounds, and two with numbers of similar size. */
+/* The same for F64. */
+static const uint64_t doubles[16] = {
+    0, 1ull << 63, 0x3ff0000000000000, 0x41e0000000000000, 0x7ff0000000000000, 0xfff0000000000000,
+    0x7ff8000000001234, 0xfff4000000000001, 1, 0x800fffffffffffff, 0x7fefffffffffffff, 0x41dfffffffffffff,
+    0xc1e0000000200000, 0x41f0000000000000, 0x43e0000000000000, 0x43f0000000000000};
+
+/* Round 0 gives each row one pair of boundary values. Kernels on floats of
+ * 32 or 64 bits have four such rounds, and two with numbers of similar size. */
 static void prepare(int round, int floats) {
     static const uint64_t edges[8] = {0, 1, UINT64_MAX, INT64_MIN, INT64_MAX, 0x80000000, 37, 0xffffffff80000001};
     for (size_t i = 0; i < BYTES / 8; i++) initial[i] = random_word();
@@ -229,8 +239,10 @@ static void prepare(int round, int floats) {
         word[3] = edges[row / 8];
         for (int i = 0; i < 2; i++) {
             int place = i ? row / 8 + round / 2 * 8 : row % 8 + round % 2 * 8;
-            if (round < 4) word[i] = singles[place];
-            if (round == 5) word[i] = (word[i] & 0x80ffffff) | (0x3c000000 + (row % 7 << 24));
+            if (round < 4) word[i] = floats == 64 ? doubles[place] : singles[place];
+            if (round == 5 && floats == 64)
+                word[i] = (word[i] & 0x800fffffffffffff) | (1020 + (uint64_t)(row % 7)) << 52;
+            if (round == 5 && floats == 32) word[i] = (word[i] & 0x80ffffff) | (0x3c000000 + (row % 7 << 24));
         }
     }
     memcpy(expected, initial, BYTES);
@@ -249,16 +261,17 @@ static void compare(const char *name, int round) {
 
 /* Vulkan lets a device keep subnormal numbers or treat them as zero, unless
  * it promises one. Versions of Mesa's driver differ. The first result that
- * tells decides what every later one has to match. */
-static void choose_subnormals(void) {
-    static int known, zero;
+ * tells decides what every later one of the same width has to match. */
+static void choose_subnormals(int bits) {
+    static int known[2], zero[2];
+    int i = bits == 64;
     if (!memcmp(expected, flushed, BYTES)) return;
-    if (!known) {
-        zero = !memcmp(mapped, flushed, BYTES);
-        known = 1;
-        printf("the driver %s subnormal numbers\n", zero ? "flushes" : "keeps");
+    if (!known[i]) {
+        zero[i] = !memcmp(mapped, flushed, BYTES);
+        known[i] = 1;
+        printf("the driver %s subnormal numbers of %d bits\n", zero[i] ? "flushes" : "keeps", bits);
     }
-    if (zero) memcpy(expected, flushed, BYTES);
+    if (zero[i]) memcpy(expected, flushed, BYTES);
 }
 
 /* The fill kernel in C, so that one case does not rely on Armature at all. */
@@ -291,6 +304,77 @@ static void run_pair(VkPipeline pipeline, Pair native) {
     compare("pair", 1);
 }
 
+/* The invocations of one workgroup, as coroutines of this thread. */
+static struct {
+    ucontext_t host, member[MEMBERS];
+    int current, done[MEMBERS];
+    Member body;
+    uint32_t group;
+    uint64_t *data, shared[64 * MEMBERS];
+    uint32_t words[64];
+} team;
+
+static void member_start(void) {
+    team.body(team.current, team.group, team.data, team.shared, team.words);
+    team.done[team.current] = 1;
+}
+
+static void member_wait(void) { swapcontext(&team.member[team.current], &team.host); }
+
+/* Run up to the next barrier in turn, forward or backward. */
+static void run_team(Member body, uint64_t *data, int backward) {
+    static char stacks[MEMBERS][1 << 16];
+    team.body = body;
+    team.data = data;
+    for (team.group = 0; team.group < ROWS / MEMBERS; team.group++) {
+        for (int i = 0; i < 64 * MEMBERS; i++) team.shared[i] = random_word();
+        for (int i = 0; i < 64; i++) team.words[i] = random_word();
+        for (int i = 0; i < MEMBERS; i++) {
+            team.done[i] = 0;
+            getcontext(&team.member[i]);
+            team.member[i].uc_stack.ss_sp = stacks[i];
+            team.member[i].uc_stack.ss_size = sizeof stacks[i];
+            team.member[i].uc_link = &team.host;
+            makecontext(&team.member[i], member_start, 0);
+        }
+        while (!team.done[0]) {
+            for (int i = 0; i < MEMBERS; i++) {
+                team.current = backward ? MEMBERS - 1 - i : i;
+                swapcontext(&team.host, &team.member[team.current]);
+            }
+            for (int i = 1; i < MEMBERS; i++)
+                if (team.done[i] != team.done[0]) {
+                    fprintf(stderr, "a barrier without the whole workgroup\n");
+                    exit(1);
+                }
+        }
+    }
+}
+
+static void run_group(const char *name, VkPipeline pipeline, Member native) {
+    for (int round = 0; round < 3; round++) {
+        prepare(round, 0);
+        run_team(native, expected + GUARD, 0);
+        run_team(native, flushed + GUARD, 1);
+        if (memcmp(expected, flushed, BYTES)) {
+            fprintf(stderr, "%s depends on the order of its invocations\n", name);
+            exit(1);
+        }
+        uint64_t sum = 0;
+        for (int row = 0; row < ROWS && !strcmp(name, "group_scan"); row++) {
+            uint64_t *word = expected + GUARD + row * WORDS;
+            sum = word[0] + (row % MEMBERS ? sum : 0);
+            if (word[1] != sum) {
+                fprintf(stderr, "wrong native prefix sum\n");
+                exit(1);
+            }
+        }
+        uint64_t data = address + GUARD * 8;
+        dispatch(pipeline, &data, sizeof data, ROWS / MEMBERS, 1, 1);
+        compare(name, round);
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     char path[4096], name[128];
@@ -300,6 +384,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "%s\n", dlerror());
         return 1;
     }
+    *(void (**)(void))dlsym(reference, "next_invocation") = member_wait;
     open_device();
     open_buffer();
     int line = 0, first = atoi(argv[2]), step = atoi(argv[3]), ran = 0, changed = 0;
@@ -319,8 +404,11 @@ int main(int argc, char **argv) {
         } else if (!strcmp(name, "pair")) {
             run_pair(pipeline, (Pair)symbol);
             changed++;
+        } else if (!strncmp(name, "group_", 6)) {
+            run_group(name, pipeline, (Member)symbol);
+            changed++;
         } else {
-            int floats = !strncmp(name, "float_", 6);
+            int floats = !strncmp(name, "float_", 6) ? 32 : !strncmp(name, "double_", 7) ? 64 : 0;
             for (int round = 0; round < (floats ? 6 : 3); round++) {
                 prepare(round, floats);
                 struct Push push = {address + GUARD * 8, COUNT, random_word()};
@@ -334,7 +422,7 @@ int main(int argc, char **argv) {
                 struct BufferPush rest = {push.count, push.seed};
                 int buffer = !strncmp(name, "buffer_", 7);
                 dispatch(pipeline, buffer ? (void *)&rest : &push, buffer ? sizeof rest : sizeof push, ROWS / 8, 1, 1);
-                choose_subnormals();
+                choose_subnormals(floats == 64 ? 64 : 32);
                 compare(name, round);
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
             }

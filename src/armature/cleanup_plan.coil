@@ -63,7 +63,7 @@ fn scalar(Width w) -> bool {
            w == Width::Bool;
 }
 
-fn scalar_inputs(Node node) -> Option<(int, Vec<int>)> {
+fn scalar_inputs(readonly Node node) -> Option<(int, readonly Vec<int>)> {
     if is_packed_call(node) {
         return None;
     }
@@ -87,7 +87,7 @@ fn scalar_name(Node node) -> string {
     };
 }
 
-fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error> {
+fn check_call(Node node, readonly Vec<int> args, Vec<Width> widths) -> Result<unit, Error> {
     if args.len() > MAX_ARGUMENTS {
         raise Error::TooManyArguments(args.len());
     }
@@ -121,7 +121,7 @@ fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error
 
 // Match local IDs, not positions. Repeating the same pointer as an ordinary
 // argument must not permit either API to release the caller's storage.
-fn check_owner(Node node, Vec<int> args, int owner) {
+fn check_owner(Node node, readonly Vec<int> args, int owner) {
     if buffer_result(call_result(node)) && args[0] == owner {
         raise Error::Unsupported("cannot release the result buffer on unwind");
     }
@@ -129,7 +129,7 @@ fn check_owner(Node node, Vec<int> args, int owner) {
 
 fn checked(
     Node node,
-    Vec<int> args,
+    readonly Vec<int> args,
     Vec<Width> widths,
     Vec<ReleaseArg> sites,
     int start,

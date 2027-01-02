@@ -99,7 +99,14 @@ test("branch inputs survive intervening calls and shared comparisons keep their 
 }
 
 // Exercise actual branch ranges without allocating a quarter-million IR nodes.
-fn pad(Code code, Machine t, Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, Vec<int> saved) {
+fn pad(
+    Code code,
+    readonly Machine t,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     for node in nodes {
         if let Node::Const(_, bytes) = node {
             let i = 0;

@@ -2,6 +2,7 @@
 // with different stack packing and placement of 128-bit parameters.
 use armature::Artifact;
 use armature::Code;
+use armature::Moves;
 use armature::a64::Aapcs;
 use armature::a64::machine;
 use armature::a64::stack_memory;
@@ -120,7 +121,7 @@ fn large_argument(Layout layout) -> Result<LargeArgument, LayoutError> {
     return LargeArgument::new(layout, Passing::PrivateCopy);
 }
 
-fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
+fn stack_argument(Code code, readonly Width w, int reg, int offset, bool store) {
     let bytes = width_bytes(w);
     let op = match bytes {
         1 => 0x39000000,
@@ -237,10 +238,11 @@ fn lower_with_trap(
 // Without unwind tables, nothing has to know where the registers are.
 fn untracked() -> SaveMap {
     return new SaveMap(
-        fn (int pc, Vec<int> regs, int count, int distance) => (),
-        fn (int pc, Vec<int> regs, int count, int distance) => (),
+        fn (int pc, readonly Vec<int> regs, int count, int distance) => (),
+        fn (int pc, readonly Vec<int> regs, int count, int distance) => (),
         fn (int pc) => (),
         false,
+        Some(fn (readonly Moves _) => ()),
     );
 }
 

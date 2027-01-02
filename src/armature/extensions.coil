@@ -7,7 +7,7 @@ use armature::ir::is_flag_word;
 use armature::ir::is_shift;
 use armature::simplify::signed_value;
 
-fn literal(Vec<Node> nodes, int params, int id) -> int {
+fn literal(readonly Vec<Node> nodes, int params, int id) -> int {
     if id >= params {
         if let Node::Const(Width::I32, n) = nodes[id - params] {
             return signed_value(Width::I32, n);
@@ -17,12 +17,12 @@ fn literal(Vec<Node> nodes, int params, int id) -> int {
 }
 
 // A shift by nothing can leave the register alone.
-fn moves_bits(Vec<Node> nodes, int params, int count) -> bool {
+fn moves_bits(readonly Vec<Node> nodes, int params, int count) -> bool {
     return literal(nodes, params, count) > 0 && (literal(nodes, params, count) & 31) != 0;
 }
 
 /// The I32 value is at least zero, so both extensions are the same.
-fn not_negative(Vec<Node> nodes, int params, int id) -> bool {
+fn not_negative(readonly Vec<Node> nodes, int params, int id) -> bool {
     if id < params {
         return false;
     }
@@ -44,7 +44,7 @@ fn not_negative(Vec<Node> nodes, int params, int id) -> bool {
 
 /// For targets whose 32-bit instructions clear the upper half of the
 /// register. Parameters, truncations and selections can be plain copies.
-fn clears_upper(Vec<Node> nodes, int params, int id) -> bool {
+fn clears_upper(readonly Vec<Node> nodes, int params, int id) -> bool {
     if id < params {
         return false;
     }

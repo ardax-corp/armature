@@ -100,7 +100,7 @@ class Moves {
 }
 
 impl MoveSink for Moves {
-    pub fn move_value(Moves sink, Machine target, int dst, int src, int scratch) {
+    pub fn move_value(Moves sink, readonly Machine target, int dst, int src, int scratch) {
         if dst >= FIRST_SLOT && dst < sink.base && src >= FIRST_SLOT && src < sink.base {
             sink.cells[sink.temporary] = sink.cells[src];
         }
@@ -212,14 +212,15 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
     let trace = new GraphMarkers(blocks, Vec::new());
     let kept = new Kept(0, 0);
     let saves = new SaveMap(
-        fn (int pc, Vec<int> regs, int count, int distance) use (kept) {
+        fn (int pc, readonly Vec<int> regs, int count, int distance) use (kept) {
             kept.count = count;
         },
-        fn (int pc, Vec<int> regs, int count, int distance) use (kept) {
+        fn (int pc, readonly Vec<int> regs, int count, int distance) use (kept) {
             kept.floats = count;
         },
         fn (int pc) => (),
         false,
+        None,
     );
     let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;
     return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count, kept.floats, None))));
@@ -232,7 +233,7 @@ fn plan_splits(Native t, Mixed from) -> Result<Vec<Mixed>, Error> {
     let target = scalar(t, m);
     let g = from.graph;
     let sig = target.abi.classify(g.blocks[0].params, g.result)?;
-    let plan = plan_graph(m, target, g, from.types, sig, false, true, true)?;
+    let plan = plan_graph(m, target, None, g, from.types, sig, false, true, true)?;
     let found: Vec<Mixed> = [
         new Mixed(g, from.types, plan.blocks, plan.kept, plan.floats, plan.late),
     ];

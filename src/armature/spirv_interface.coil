@@ -1,18 +1,50 @@
 // What a compute shader asks of its client and of the device. Import these
 // names from armature::spirv.
+use armature::ir::Width;
 
 /// Where one parameter of the graph comes from.
 enum Input {
-    // The next field of a C struct passed as push constants: I32, I64 or F32.
+    // The next field of a C struct passed as push constants: I32, I64,
+    // F32 or F64.
     Push,
     // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
     GlobalId(int),
+    // The same for gl_LocalInvocationID, the position in the workgroup.
+    LocalId(int),
+    // The same for gl_WorkGroupID.
+    GroupId(int),
     // The start of the storage buffer at this descriptor set and binding, as
     // I64. Only loads and stores from addresses based on it may use it.
     Buffer(int, int),
+    // The start of memory that the invocations of a workgroup share, as I64:
+    // an array of this many I32, I64, F32 or F64. It starts with any contents.
+    Workgroup(Width, int),
 }
 
-/// What F32 arithmetic has to guarantee. Vulkan leaves the first three
+/// A function that only a shader has. Options.provide gives it a name for
+/// Node::Direct. The atomic ones take the address of an I32 or I64 first and
+/// return what it held before. They order no other memory access.
+enum Operation {
+    // () -> Void. Wait for every invocation of the workgroup. Each one then
+    // sees what the others wrote to workgroup memory.
+    Barrier,
+    AtomicLoad,
+    // (address, value) -> Void.
+    AtomicStore,
+    AtomicExchange,
+    // (address, expected, desired). Stores if the old value is as expected.
+    AtomicCompareExchange,
+    AtomicAdd,
+    AtomicAnd,
+    AtomicOr,
+    AtomicXor,
+    AtomicMinS,
+    AtomicMinU,
+    AtomicMaxS,
+    AtomicMaxU,
+}
+
+/// What F32 and F64 arithmetic has to guarantee. Vulkan leaves the first three
 /// open, and a device supports each of them or not.
 class FloatRules {
     // Round to nearest, ties to even. Otherwise the device may round to zero.
@@ -21,12 +53,13 @@ class FloatRules {
     pub special: bool,
     // Keep subnormal numbers. Otherwise the device may replace them by zero.
     pub subnormal: bool,
-    // Accept division and square root with the errors that Vulkan allows.
+    // Accept the errors that Vulkan allows in division, square root and all
+    // arithmetic on F64.
     pub approximate: bool,
 }
 
 impl FloatRules {
-    /// The results of the native targets. Rejects division and square root.
+    /// The results of the native targets. Rejects what cannot promise them.
     pub static fn strict() -> FloatRules {
         return new FloatRules(true, true, true, false);
     }
@@ -40,9 +73,15 @@ enum Feature {
     Storage16,
     Int8,
     Int16,
+    BufferAtomics64,
+    WorkgroupAtomics64,
     NearestF32,
     SpecialF32,
     SubnormalF32,
+    Float64,
+    NearestF64,
+    SpecialF64,
+    SubnormalF64,
 }
 
 impl Feature {
@@ -55,9 +94,15 @@ impl Feature {
             Feature::Storage16 => "storageBuffer16BitAccess",
             Feature::Int8 => "shaderInt8",
             Feature::Int16 => "shaderInt16",
+            Feature::BufferAtomics64 => "shaderBufferInt64Atomics",
+            Feature::WorkgroupAtomics64 => "shaderSharedInt64Atomics",
             Feature::NearestF32 => "shaderRoundingModeRTEFloat32",
             Feature::SpecialF32 => "shaderSignedZeroInfNanPreserveFloat32",
             Feature::SubnormalF32 => "shaderDenormPreserveFloat32",
+            Feature::Float64 => "shaderFloat64",
+            Feature::NearestF64 => "shaderRoundingModeRTEFloat64",
+            Feature::SpecialF64 => "shaderSignedZeroInfNanPreserveFloat64",
+            Feature::SubnormalF64 => "shaderDenormPreserveFloat64",
         };
     }
 }

@@ -2,6 +2,7 @@
 // numbers and instruction boundaries. Each record uses a PC-relative
 // signed four-byte initial location and an unsigned byte range.
 use armature::Code;
+use armature::Moves;
 use armature::ir::Error;
 use armature::dwarf::uleb;
 
@@ -78,7 +79,7 @@ impl Compact {
 
     /// Integer registers in consecutive words. The first one is stored
     /// 'distance' bytes below the caller's stack pointer.
-    pub fn integers(Vec<int> regs, int count, int distance) {
+    pub fn integers(readonly Vec<int> regs, int count, int distance) {
         if self.arm {
             for i in 0..count {
                 // UNWIND_ARM64_FRAME_X19_X20_PAIR and the next four bits
@@ -99,7 +100,7 @@ impl Compact {
         }
     }
 
-    pub fn floats(Vec<int> regs, int count) {
+    pub fn floats(readonly Vec<int> regs, int count) {
         for i in 0..count {
             // UNWIND_ARM64_FRAME_D8_D9_PAIR and the next three bits
             self.saved |= 0x100 << ((regs[i] - 8) / 2);
@@ -110,6 +111,23 @@ impl Compact {
 shared class Trace {
     pub rules: Code,
     pc: int,
+    // Start of each advance in `rules`, and the offset it advances to.
+    steps: Vec<(int, int)>,
+}
+
+// Bytes that Trace::advance writes for a distance.
+fn advance_size(int delta) -> int {
+    return if delta == 0 {
+        0
+    } else if delta < 64 {
+        1
+    } else if delta < 256 {
+        2
+    } else if delta < 65536 {
+        3
+    } else {
+        5
+    };
 }
 
 fn pad(Code out, int start) {
@@ -128,7 +146,7 @@ impl Frames {
             out,
             Vec::new(),
             relocation,
-            new Trace(Code::reserve(16), 0),
+            Trace::new(16),
             0,
             Vec::new(),
             Code::reserve(0),
@@ -140,10 +158,34 @@ impl Frames {
 }
 
 impl Trace {
+    pub static fn new(int capacity) -> Trace {
+        return new Trace(Code::reserve(capacity), 0, Vec::new());
+    }
+
     /// Start a new emission attempt, including long-branch retries.
     pub fn begin() {
         self.pc = 0;
         self.rules = Code::reserve(16);
+        // A new vector, since moved() still reads the old one.
+        self.steps = Vec::new();
+    }
+
+    /// Write the same rules for code whose instructions have moved.
+    pub fn moved(readonly Moves moves) {
+        let old = self.rules;
+        let steps = self.steps;
+        self.begin();
+        let size = old.offset();
+        let copied = 0;
+        let last = 0;
+        for step in steps {
+            let (start, pc) = step;
+            self.rules.append_range(old, copied, start);
+            self.advance(moves.of(pc));
+            copied = start + advance_size(pc - last);
+            last = pc;
+        }
+        self.rules.append_range(old, copied, size);
     }
 
     pub fn advance(int pc) {
@@ -153,6 +195,7 @@ impl Trace {
         if delta == 0 {
             return;
         }
+        self.steps.push((rules.offset(), pc));
         if delta < 64 {
             rules.emit(0x40 | delta);
         } else if delta < 256 {
@@ -242,7 +285,7 @@ fn encode_steps(Vec<Step> steps, int size, int stride) -> Result<Vec<byte>, Erro
     if steps.len() == 0 {
         return Ok(Vec::new());
     }
-    let trace = new Trace(Code::reserve(16), 0);
+    let trace = Trace::new(16);
     let last = 0;
     for step in steps {
         if step.pc < last || step.pc >= size || step.pc % stride != 0 {

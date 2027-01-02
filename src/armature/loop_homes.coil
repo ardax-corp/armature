@@ -20,7 +20,7 @@ fn register(int loc) -> bool {
     return loc >= 0 && loc < FIRST_SLOT;
 }
 
-fn mismatch(Edge e, Vec<int> src, Vec<int> dst) -> bool {
+fn mismatch(readonly Edge e, readonly Vec<int> src, readonly Vec<int> dst) -> bool {
     if src.len() == 0 || dst.len() == 0 {
         return false;
     }
@@ -42,19 +42,20 @@ fn mismatch(Edge e, Vec<int> src, Vec<int> dst) -> bool {
 // register-only block happened to borrow it from the spill path. If such a
 // block needs every register, the borrowed one stays as it is. Only the
 // movable registers of the block take part. This renames the block that the
-// edge enters, or the one that it leaves.
+// edge enters, or the one that it leaves. Return the registers to rename
+// to `names`, or 0 to leave the block as it is.
 fn align_edge(
-    Edge edge,
-    Vec<int> src,
-    Vec<int> dst,
+    readonly Edge edge,
+    readonly Vec<int> src,
+    readonly Vec<int> dst,
     bool leaving,
     int available,
     int movable,
     Vec<int> names,
-    Vec<int> wanted,
-) {
+    readonly Vec<int> wanted,
+) -> int {
     if wanted.len() == 0 && !mismatch(edge, src, dst) {
-        return;
+        return 0;
     }
     let left = movable & if leaving {
         occupied(src)
@@ -85,13 +86,15 @@ fn align_edge(
 
     // Keep every unclaimed home that is still available. Fill the
     // remaining holes from the same register bank, never a new save.
+    let same = left & free;
+    free &= ~same;
+    left &= ~same;
     let r = 0;
-    while r < FIRST_SLOT {
-        if (left & free & (1 << r)) != 0 {
+    while same != 0 {
+        if (same & 1) != 0 {
             names[r] = r;
-            free &= ~(1 << r);
-            left &= ~(1 << r);
         }
+        same >>= 1;
         r += 1;
     }
     r = 0;
@@ -107,14 +110,13 @@ fn align_edge(
         }
         r += 1;
     }
-    if leaving {
-        rename(src, movable, names);
-    } else {
-        rename(dst, movable, names);
-    }
+    return movable;
 }
 
 fn fits(int used, int free) -> bool {
+    if (used & ~free) == 0 {
+        return true;
+    }
     while used != 0 && free != 0 {
         used &= used - 1;
         free &= free - 1;
@@ -122,7 +124,10 @@ fn fits(int used, int free) -> bool {
     return used == 0;
 }
 
-fn rename(Vec<int> row, int movable, Vec<int> names) {
+fn rename(Vec<int> row, int movable, readonly Vec<int> names) {
+    if movable == 0 {
+        return;
+    }
     for i in 0..row.len() {
         let old = row[i];
         if register(old) && (movable & (1 << old)) != 0 {
@@ -133,7 +138,11 @@ fn rename(Vec<int> row, int movable, Vec<int> names) {
 
 // How many loops run each block, by position in the order. A loop counts
 // from its header to the last jump back.
-fn loop_depths(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> Vec<int> {
+fn loop_depths(
+    readonly Vec<Block> blocks,
+    readonly Vec<int> order,
+    readonly Vec<int> rank,
+) -> Vec<int> {
     let n = order.len();
     let last = filled(n, -1);
     for at in 0..n {
@@ -162,7 +171,7 @@ fn loop_depths(Vec<Block> blocks, Vec<int> order, Vec<int> rank) -> Vec<int> {
 }
 
 // Remember the block whose registers the next one takes over.
-fn lead(Vec<int> before, Vec<int> depth, Vec<int> rank, int id, int next) {
+fn lead(Vec<int> before, readonly Vec<int> depth, readonly Vec<int> rank, int id, int next) {
     if next < 0 || rank[next] <= rank[id] {
         return;
     }
@@ -179,11 +188,11 @@ fn lead(Vec<int> before, Vec<int> depth, Vec<int> rank, int id, int next) {
 /// its volatile registers, which follow the ABI, and only exchanges preserved
 /// ones. Blocks outside the region run before those are saved.
 fn align_homes(
-    Machine m,
-    Graph g,
+    readonly Machine m,
+    readonly Graph g,
     Vec<Vec<int>> regs,
     int kept,
-    Vec<bool> calls,
+    readonly Vec<bool> calls,
     Option<Region> region,
 ) {
     let n = g.blocks.len();
@@ -218,9 +227,29 @@ fn align_homes(
             };
             if !calls[id] {
                 let free = volatile | saved;
-                align_edge(edge, regs[before[id]], regs[id], false, free, ALL, names, wants);
+                let moved = align_edge(
+                    edge,
+                    regs[before[id]],
+                    regs[id],
+                    false,
+                    free,
+                    ALL,
+                    names,
+                    wants,
+                );
+                rename(regs[id], moved, names);
             } else if saved != 0 {
-                align_edge(edge, regs[before[id]], regs[id], false, saved, saved, names, wants);
+                let moved = align_edge(
+                    edge,
+                    regs[before[id]],
+                    regs[id],
+                    false,
+                    saved,
+                    saved,
+                    names,
+                    wants,
+                );
+                rename(regs[id], moved, names);
             }
         }
         match g.blocks[id].exit {
@@ -237,15 +266,16 @@ fn align_homes(
     }
 }
 
-// The edge of a block that leads back to an earlier one, if there is one.
-fn loop_edge(Exit exit, Vec<int> rank, int id) -> Edge {
+// The block before this one that an exit leads back to, or -1.
+fn loop_target(readonly Exit exit, readonly Vec<int> rank, int id) -> int {
     let (a, b) = successors(exit);
-    for to in [a, b] {
-        if to >= 0 && rank[to] < rank[id] {
-            return edge_to(exit, to);
-        }
+    if a >= 0 && rank[a] < rank[id] {
+        return a;
     }
-    return new Edge(id, []);
+    if b >= 0 && rank[b] < rank[id] {
+        return b;
+    }
+    return -1;
 }
 
 // At the end of a round, a parameter of a block goes to the header. Of the
@@ -253,11 +283,11 @@ fn loop_edge(Exit exit, Vec<int> rank, int id) -> Edge {
 // the header. In a search for the largest element, that is the largest so
 // far and not the new element. Note these registers for the block ahead.
 fn look_ahead(
-    Graph g,
-    Vec<Vec<int>> regs,
-    Vec<int> rank,
+    readonly Graph g,
+    readonly Vec<Vec<int>> regs,
+    readonly Vec<int> rank,
     int from,
-    Edge edge,
+    readonly Edge edge,
     Vec<Vec<int>> wanted,
 ) {
     let id = edge.target;
@@ -265,14 +295,15 @@ fn look_ahead(
     if rank[id] <= rank[from] || src.len() == 0 {
         return;
     }
-    let back = loop_edge(g.blocks[id].exit, rank, id);
-    if back.target == id || regs[back.target].len() == 0 {
+    let to = loop_target(g.blocks[id].exit, rank, id);
+    if to < 0 || regs[to].len() == 0 {
         return;
     }
+    let back = edge_to(g.blocks[id].exit, to);
     let k = 0;
     for i in back.args {
         if i < edge.args.len() {
-            let home = regs[back.target][k];
+            let home = regs[to][k];
             if register(home) && src[edge.args[i]] == home {
                 while wanted.len() < regs.len() {
                     wanted.push(Vec::new());
@@ -289,7 +320,7 @@ fn look_ahead(
 
 // The passes number the blocks so that each one follows a block that leads
 // to it. Only other numberings need a traversal.
-fn forward_order(Vec<Block> blocks) -> (Vec<int>, Vec<int>) {
+fn forward_order(readonly Vec<Block> blocks) -> (Vec<int>, Vec<int>) {
     let n = blocks.len();
     let ids: Vec<int> = Vec::with_capacity(n);
     let missing = n - 1;
@@ -319,19 +350,24 @@ fn forward_order(Vec<Block> blocks) -> (Vec<int>, Vec<int>) {
 // registers there. Let the blocks between the header and the call use the
 // same ones, so that the values don't move twice in every iteration.
 fn lead_calls(
-    Graph g,
+    readonly Graph g,
     Vec<Vec<int>> regs,
-    Vec<bool> calls,
+    readonly Vec<bool> calls,
     int available,
     Option<Region> region,
-    Vec<int> order,
-    Vec<int> rank,
+    readonly Vec<int> order,
+    readonly Vec<int> rank,
     Vec<int> names,
 ) -> Vec<bool> {
     let n = order.len();
     let fixed: Vec<bool> = Vec::with_capacity(g.blocks.len());
+    let called = false;
     for id in 0..g.blocks.len() {
         fixed.push(false);
+        called = called || calls[id];
+    }
+    if !called {
+        return fixed;
     }
     // The blocks from a header to the last jump back to it.
     let first = n;
@@ -340,7 +376,12 @@ fn lead_calls(
         let id = order[at];
         let (a, b) = successors(g.blocks[id].exit);
         let to = -1;
-        for next in [b, a] {
+        for k in 0..2 {
+            let next = if k == 0 {
+                b
+            } else {
+                a
+            };
             if next < 0 {
                 continue;
             }
@@ -354,7 +395,8 @@ fn lead_calls(
         }
         if to >= 0 && first <= at && !calls[id] && reaches(region, id) {
             let edge = edge_to(g.blocks[id].exit, to);
-            align_edge(edge, regs[id], regs[to], true, available, ALL, names, []);
+            let moved = align_edge(edge, regs[id], regs[to], true, available, ALL, names, []);
+            rename(regs[id], moved, names);
             fixed[id] = true;
         }
         if first == at {
@@ -366,7 +408,7 @@ fn lead_calls(
 }
 
 // The edge between two blocks, without arguments if there is none.
-fn edge_to(Exit exit, int id) -> Edge {
+fn edge_to(readonly Exit exit, int id) -> readonly Edge {
     match exit {
         Exit::Jump(e) => {
             if e.target == id {
@@ -486,7 +528,7 @@ fn reclaim_block(
     if !adjacent || previous.len() == 0 {
         return extent;
     }
-    align_edge(
+    let moved = align_edge(
         edge_to(g.blocks[id - 1].exit, id),
         previous,
         row,
@@ -496,5 +538,6 @@ fn reclaim_block(
         scratch,
         [],
     );
+    rename(row, moved, scratch);
     return extent;
 }

@@ -18,7 +18,7 @@ fn remove_unreachable(Graph g) -> Graph {
 // Source-aware passes apply this same permutation to their side tables.
 fn reachable_ids(Graph g) -> (Vec<int>, int) {
     let ids: Vec<int> = Vec::with_capacity(g.blocks.len());
-    while ids.len() < g.blocks.len() {
+    for _ in 0..g.blocks.len() {
         ids.push(-1);
     }
     let pending: Vec<int> = [0];

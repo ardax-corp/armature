@@ -18,7 +18,7 @@ use armature::vector_packed::size;
 // registers are independent of scalar floating-point registers.
 const AVAILABLE = 0x3ffffffe;
 
-fn supports(Kernel k, bool shared_fp) -> bool {
+fn supports(readonly Kernel k, bool shared_fp) -> bool {
     for step in k.steps {
         if let Step::Apply(op, _, _) = step {
             if integer_op(op) == 0 {
@@ -64,7 +64,7 @@ fn integer_op(Binary op) -> int {
     };
 }
 
-fn float_predicate(Code code, FloatCmp op, int a, int b) {
+fn float_predicate(Code code, readonly FloatCmp op, int a, int b) {
     match op {
         FloatCmp::Eq => vv(code, 0x62001057, 0, a, b), // vmfeq.vv
         FloatCmp::Ne => vv(code, 0x72001057, 0, a, b), // vmfne.vv
@@ -132,7 +132,7 @@ fn shift(Code code, Binary op, int dst, int src, int count) {
 
 // Gather cannot overwrite its source. Use v31 in that case, and
 // construct nonuniform index vectors entirely in the vector file.
-fn permute(Code code, int dst, int src, Vec<int> order) {
+fn permute(Code code, int dst, int src, readonly Vec<int> order) {
     let reverse = true;
     let broadcast = true;
     let i = 0;
@@ -176,7 +176,14 @@ fn permute(Code code, int dst, int src, Vec<int> order) {
     } // vmv.v.v
 }
 
-fn emit_region(Code code, Machine m, Kernel k, Vec<int> args, Vec<int> homes, int result) {
+fn emit_region(
+    Code code,
+    readonly Machine m,
+    readonly Kernel k,
+    readonly Vec<int> args,
+    readonly Vec<int> homes,
+    int result,
+) {
     let last = verify_kernel(k).unwrap_or(Vec::new());
     let regs = schedule_mask(k, last, AVAILABLE, false) ?? Vec::new();
     let sew = size(k.shape);

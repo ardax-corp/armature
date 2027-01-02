@@ -13,6 +13,7 @@ use armature::ir::FloatOp;
 use armature::ir::Narrow;
 use armature::ir::transform;
 use armature::offsets::fold_graph_offsets;
+use armature::pipeline::scalar_graph_steps;
 use armature::pipeline::scalar_graphs;
 use armature::scalarize::promote_slots;
 use armature::scalarize::promote_graph_slots;
@@ -315,6 +316,16 @@ test("an address that nothing reads after folding does not keep its slot in memo
     // The built-in list folds offsets itself when slots are requested.
     assert!(!touches_memory(transform_graph_many(record_loop(), scalar_graphs(true))?));
     assert!(touches_memory(transform_graph_many(record_loop(), scalar_graphs(false))?));
+    // The single pass does what the separate ones do.
+    for slots in [false, true] {
+        let one = transform_graph_many(record_loop(), scalar_graphs(slots))?;
+        let steps = transform_graph_many(record_loop(), scalar_graph_steps(slots))?;
+        assert!(one.blocks.len() == steps.blocks.len());
+        for i in 0..one.blocks.len() {
+            assert!(one.blocks[i].params == steps.blocks[i].params);
+            assert!(one.blocks[i].nodes == steps.blocks[i].nodes);
+        }
+    }
 }
 
 test("a use behind unused arithmetic is no escape, and one that an effect reads is") {
