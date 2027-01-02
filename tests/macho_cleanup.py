@@ -100,9 +100,12 @@ def check(path):
                 else:
                     assert code[-2] == 0xFF and code[-1] & 0xF8 == 0xD0, name  # CALL reg
         assert at == end <= offset + size and pads
-        # Each landing pad ends in a call that resumes unwinding.
+        # Each landing pad ends in a call that resumes unwinding. A pad without
+        # calls only moves its owners and continues in the last one.
         for pad, limit in zip(sorted(pads), sorted(pads)[1:] + [length]):
             inside = [calls[at] for at in sorted(calls) if start + pad < at <= start + limit]
+            if not inside and limit < length:
+                continue
             assert len(inside) > 1 and inside[-1] == RESUME and RESUME not in inside[:-1], (name, inside)
     assert seen == len(tables) > 0
     print(f"{path}: {seen} functions with landing pads")

@@ -105,6 +105,11 @@ impl Plan {
         }
     }
 
+    /// Whether the guard finds a number of iterations.
+    pub fn limited() -> bool {
+        return self.bounds.len() + self.widened.len() > 0;
+    }
+
     pub static fn empty() -> Plan {
         return new Plan(
             Vec::new(),

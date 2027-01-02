@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 arch=$(uname -m)
 # Optimized callers without frame pointers use other compact encodings.
 flags=(-std=c++17 -O2 -Wall -Wextra -Werror -fomit-frame-pointer)
-for name in graph buffer pair; do
+for name in graph buffer pair vector packed; do
     extra=()
     if [[ $name == pair ]]; then extra=(-DPAIR_INDIRECT); fi
     clang++ "${flags[@]}" ${extra[@]+"${extra[@]}"} "tests/${name}_cleanup.cpp" \

@@ -1,0 +1,18 @@
+use armature::Code;
+use armature::dwarf::uleb;
+
+fn append(Code out, Vec<byte> bytes) {
+    for b in bytes {
+        out.emit(b as int);
+    }
+}
+
+fn blob(Code out, Vec<byte> bytes) {
+    uleb(out, bytes.len());
+    append(out, bytes);
+}
+
+fn section(Code out, int id, Code payload) {
+    out.emit(id);
+    blob(out, payload.finish());
+}

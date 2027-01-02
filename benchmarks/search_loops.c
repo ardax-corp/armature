@@ -1,5 +1,6 @@
 // Time selected loops from testing/search_shapes.coil against their scalar
 // form, with the match at the last element or only after it.
+#define _POSIX_C_SOURCE 199309L
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>

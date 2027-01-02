@@ -341,7 +341,12 @@ fn has_vector(Vec<Width> widths) -> bool {
 }
 
 // Plan one signature, either of the function itself or of a call.
-fn slots_for(Option<Policy> policy, Vec<Width> params, Width result) -> Result<Slots, Error> {
+fn slots_for(
+    Option<Policy> policy,
+    Vec<Width> params,
+    Width result,
+    bool flat,
+) -> Result<Slots, Error> {
     let vectors = match policy {
         Some(target) => target.abi.vectors,
         None => VectorRule::Unsupported,
@@ -353,6 +358,22 @@ fn slots_for(Option<Policy> policy, Vec<Width> params, Width result) -> Result<S
         if target.pairs != PairRule::Unsupported || !has_pair(params) {
             return Ok(plan(target, params, buffer_result(result)));
         }
+    }
+    if flat {
+        // A stack machine takes consecutive low/high words without padding.
+        let widths: Vec<Width> = Vec::new();
+        let positions: Vec<int> = Vec::new();
+        for w in params {
+            positions.push(widths.len());
+            if w == Width::I128 {
+                widths.push(Width::I64);
+                positions.push(widths.len());
+                widths.push(Width::I64);
+            } else {
+                widths.push(w);
+            }
+        }
+        return Ok(new Slots(widths, positions, []));
     }
     if has_wide(params) {
         raise Error::Unsupported("I128 arguments need a target pair rule");
@@ -447,7 +468,7 @@ fn expand_block(
     Slots entry,
     bool first,
 ) -> Result<Block, Error> {
-    return expand_block_tracked(source, widths, policy, entry, first, None);
+    return expand_block_tracked(source, widths, policy, entry, first, None, false);
 }
 
 fn expand_block_tracked(
@@ -457,6 +478,7 @@ fn expand_block_tracked(
     Slots entry,
     bool first,
     Option<Origins> origins,
+    bool flat,
 ) -> Result<Block, Error> {
     let lo: Vec<int> = Vec::with_capacity(widths.len());
     let hi: Vec<int> = Vec::with_capacity(widths.len());
@@ -581,7 +603,7 @@ fn expand_block_tracked(
                 source_types.push(widths[id]);
             }
             let result = widths[lo.len()];
-            let layout = slots_for(policy, source_types, call_result(node))?;
+            let layout = slots_for(policy, source_types, call_result(node), flat)?;
             let args = layout.arguments(out, inputs, lo, hi, slots);
             let ptr = if pointer < 0 {
                 -1
@@ -669,6 +691,21 @@ fn expand_graph_watched(
     Option<Places> places,
     Option<WatchRows> watches,
 ) -> Result<Graph, Error> {
+    return expand_with_layout(g, types, policy, places, watches, false);
+}
+
+fn expand_flat(Graph g, Vec<Vec<Width>> types) -> Result<Graph, Error> {
+    return expand_with_layout(g, types, None, None, None, true);
+}
+
+fn expand_with_layout(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<Policy> policy,
+    Option<Places> places,
+    Option<WatchRows> watches,
+    bool flat,
+) -> Result<Graph, Error> {
     if let Some(trace) = watches {
         if places.is_none() || trace.rows.len() != g.blocks.len() {
             raise Error::Unsupported("wide watches require matching source rows");
@@ -686,7 +723,7 @@ fn expand_graph_watched(
         }
         i = i + 1;
     }
-    let entry = slots_for(policy, g.blocks[0].params, g.result)?;
+    let entry = slots_for(policy, g.blocks[0].params, g.result, flat)?;
     let blocks: Vec<Block> = Vec::with_capacity(g.blocks.len());
     for block in g.blocks {
         let widths = types[blocks.len()];
@@ -704,7 +741,15 @@ fn expand_graph_watched(
                 let keys = new Origins(row, Vec::with_capacity(row.len()), queries);
                 blocks
                     .push(
-                        expand_block_tracked(block, widths, policy, entry, index == 0, Some(keys))?,
+                        expand_block_tracked(
+                            block,
+                            widths,
+                            policy,
+                            entry,
+                            index == 0,
+                            Some(keys),
+                            flat,
+                        )?,
                     );
                 if let Some(trace) = watches {
                     if let Some(cursor) = queries {
@@ -713,7 +758,10 @@ fn expand_graph_watched(
                 }
                 map.rows[index] = keys.row;
             } else {
-                blocks.push(expand_block(block, widths, policy, entry, index == 0)?);
+                blocks
+                    .push(
+                        expand_block_tracked(block, widths, policy, entry, index == 0, None, flat)?,
+                    );
             }
         } else {
             blocks.push(block);
@@ -731,7 +779,7 @@ fn expand_function_for(
     Vec<Width> widths,
     Option<Policy> policy,
 ) -> Result<Function, Error> {
-    let entry = slots_for(policy, f.params, f.result)?;
+    let entry = slots_for(policy, f.params, f.result, false)?;
     let block = expand_block(
         new Block(f.params, f.nodes, Exit::Return(f.output)),
         widths,

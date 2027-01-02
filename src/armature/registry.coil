@@ -1,3 +1,5 @@
+use armature::wasm_target::is_wasm;
+
 // Per-driver target factories. No global mutable state or host probing.
 use armature::object::symbol_bytes;
 use armature::targets::Emitter;
@@ -40,7 +42,7 @@ impl TargetRegistry {
         if symbol_bytes(name).is_err() {
             raise "invalid target name";
         }
-        if TargetSpec::parse(name).is_ok() || self.custom.contains(name) {
+        if is_wasm(name) || TargetSpec::parse(name).is_ok() || self.custom.contains(name) {
             raise "duplicate target name";
         }
         let _ = self.custom.insert(name, new Factory(create));

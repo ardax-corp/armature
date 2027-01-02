@@ -1,0 +1,19 @@
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::wasm::Module;
+use io::stdout;
+use io::sync::write_all;
+
+fn main() {
+    let w = Width::I64;
+    let f = Function::new([w, w], w);
+    f.output = f.push(Node::Apply(Binary::DivS, 0, 1));
+    let module = Module::new();
+    let _ = module.function("divide", f)?;
+    let bytes = module.finish()?;
+    if write_all(stdout(), bytes).is_err() {
+        raise armature::ir::Error::BadBody;
+    }
+}

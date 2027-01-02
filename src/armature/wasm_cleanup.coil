@@ -1,0 +1,108 @@
+// Keep exceptional owner uses synchronized with the same SSA maps that
+// lower the protected calls. Never add owners to the Wasm call ABI.
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::sites_for;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::places::Places;
+use armature::vector_lower::ExpansionMap;
+use armature::vector_lower::expand_tracked;
+use armature::vector_packed::Packing;
+use armature::wasm_choices::Choices;
+use armature::wasm_simd::packed;
+use armature::wide::expand_with_layout;
+use armature::wide::has_wide;
+use armature::wide_watches::WatchRows;
+use armature::wasm_body::Body;
+use armature::wasm_body::encode;
+
+fn wide_sites(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<ReleaseValue> actions,
+) -> Result<(Graph, Vec<ReleaseValue>), Error> {
+    let places = new Places(Vec::new());
+    let watches = new WatchRows(Vec::new());
+    let site = 0;
+    for i in 0..g.blocks.len() {
+        let block = g.blocks[i];
+        let keys: Vec<int> = Vec::new();
+        let queries: Vec<(int, int)> = Vec::new();
+        for j in 0..block.nodes.len() {
+            let value = block.params.len() + j;
+            keys.push(site);
+            while site < actions.len() && actions[site].block == i && actions[site].value == value {
+                queries.push((value, actions[site].owner));
+                site += 1;
+            }
+        }
+        keys.push(-1);
+        places.rows.push(keys);
+        watches.rows.push(queries);
+    }
+    let lowered = expand_with_layout(g, types, None, Some(places), Some(watches), true)?;
+    let mapped: Vec<ReleaseValue> = Vec::new();
+    for i in 0..lowered.blocks.len() {
+        let block = lowered.blocks[i];
+        let previous = -1;
+        let index = 0;
+        for (position, owner) in watches.rows[i] {
+            let j = position - block.params.len();
+            // The call can be preceded by argument materialization.
+            while j < block.nodes.len() && call_inputs(block.nodes[j]).is_none() {
+                j += 1;
+            }
+            if j >= block.nodes.len() {
+                raise Error::Unsupported("lost protected wide call");
+            }
+            if previous != j {
+                index = places.rows[i][j];
+                previous = j;
+            }
+            if index < 0 || index >= actions.len() {
+                raise Error::Unsupported("lost release action");
+            }
+            mapped.push(new ReleaseValue(i, block.params.len() + j, owner, actions[index].release));
+            index += 1;
+        }
+    }
+    if mapped.len() != actions.len() {
+        raise Error::Unsupported("lost exceptional owner");
+    }
+    return Ok((lowered, mapped));
+}
+
+fn protected_body(
+    Graph g,
+    Vec<Vec<Width>> types,
+    bool debug,
+    Vec<ReleaseValue> actions,
+    Choices choices,
+) -> Result<Body, Error> {
+    for row in types {
+        if has_wide(row) {
+            let (lowered, mapped) = wide_sites(g, types, actions)?;
+            g = lowered;
+            actions = mapped;
+            break;
+        }
+    }
+    let site = 0;
+    for i in 0..g.blocks.len() {
+        let map = new ExpansionMap(Vec::new(), Vec::new());
+        g.blocks[i] = expand_tracked(g.blocks[i], Packing::Custom(packed), true, Some(map))?;
+        while site < actions.len() && actions[site].block == i {
+            let a = actions[site];
+            if map.ids.len() > 0 {
+                actions[site] = new ReleaseValue(i, map.ids[a.value], map.ids[a.owner], a.release);
+            }
+            site += 1;
+        }
+    }
+    let verified = verify_graph(g)?;
+    let sites = sites_for(g, verified, actions)?;
+    return encode(g, verified, debug, Some(sites), choices);
+}

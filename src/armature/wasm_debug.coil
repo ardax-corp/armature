@@ -1,0 +1,139 @@
+// Wasm source maps use one generated line. Columns are absolute module
+// byte offsets, including the header and the code section's length prefix.
+use armature::Code;
+use armature::dwarf::Line;
+use armature::dwarf::uleb;
+use collections::map::HashMap;
+use encoding::{encode, b64_char};
+use string::to_bytes;
+
+shared class Layout {
+    pub code: int,
+    pub starts: Vec<int>,
+    pub symbols: Vec<Vec<(int, string)>>,
+    pub extra: Vec<Vec<(int, int)>>,
+}
+
+impl Layout {
+    pub static fn new() -> Layout {
+        return new Layout(0, Vec::new(), Vec::new(), Vec::new());
+    }
+}
+
+fn delta(Code out, int value) {
+    let n = if value < 0 {
+        1 - 2 * value
+    } else {
+        2 * value
+    };
+    while n >= 32 {
+        out.emit(b64_char((n & 31) | 32) as int);
+        n = n >> 5;
+    }
+    out.emit(b64_char(n) as int);
+}
+
+fn text(Code out, string s) {
+    for b in to_bytes(s) {
+        out.emit(b as int);
+    }
+}
+
+fn quoted(Code out, string path) {
+    out.emit(34);
+    for b in to_bytes(path) {
+        let v = b as int;
+        if v < 32 {
+            let digits = to_bytes("0123456789abcdef");
+            text(out, "\\u00");
+            out.emit(digits[v >> 4] as int);
+            out.emit(digits[v & 15] as int);
+        } else {
+            if v == 34 || v == 92 {
+                out.emit(92);
+            }
+            out.emit(v);
+        }
+    }
+    out.emit(34);
+}
+
+fn url(Layout layout, Vec<Line> rows) -> Result<string, string> {
+    let sources: HashMap<string, int> = HashMap::new();
+    let json = Code::reserve(128);
+    let mappings = Code::reserve(64);
+    text(json, "{\"version\":3,\"sources\":[");
+    let last = -1;
+    let file = 0;
+    let line = 0;
+    let column = 0;
+    for row in rows {
+        if row.id < 0 ||
+           row.id >= layout.starts.len() ||
+           row.path == "" ||
+           row.line < 1 ||
+           row.line > 0x7fffffff ||
+           row.column < 0 ||
+           row.column > 0x7fffffff {
+            raise "invalid wasm source location";
+        }
+        let pc = layout.code + layout.starts[row.id] + row.offset;
+        if pc <= last || pc > 0x7fffffff {
+            raise "invalid wasm source position";
+        }
+        let index = sources.len();
+        if let Some(known) = sources.get(row.path) {
+            index = known;
+        } else {
+            if index != 0 {
+                json.emit(44);
+            }
+            quoted(json, row.path);
+            let _ = sources.insert(row.path, index);
+        }
+        if last >= 0 {
+            mappings.emit(44);
+        } else {
+            last = 0;
+        }
+        let col = if row.column == 0 {
+            0
+        } else {
+            row.column - 1
+        };
+        delta(mappings, pc - last);
+        delta(mappings, index - file);
+        delta(mappings, row.line - 1 - line);
+        delta(mappings, col - column);
+        last = pc;
+        file = index;
+        line = row.line - 1;
+        column = col;
+    }
+    text(json, "],\"names\":[],\"mappings\":\"");
+    for b in mappings.finish() {
+        json.emit(b as int);
+    }
+    text(json, "\"}");
+    return Ok("data:application/json;base64," + encode(json.finish()));
+}
+
+fn attach(Vec<byte> bytes, Layout layout, Vec<Line> rows) -> Result<Vec<byte>, string> {
+    let payload = Code::reserve(128);
+    let name = "sourceMappingURL";
+    let data = url(layout, rows)?;
+    uleb(payload, to_bytes(name).len());
+    text(payload, name);
+    uleb(payload, to_bytes(data).len());
+    text(payload, data);
+    let suffix = Code::reserve(8);
+    suffix.emit(0);
+    uleb(suffix, payload.offset());
+    for b in suffix.finish() {
+        bytes.push(b);
+    }
+    for b in payload.finish() {
+        bytes.push(b);
+    }
+    return Ok(bytes);
+}
