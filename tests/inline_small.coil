@@ -102,3 +102,13 @@ test("private memory and unknown functions stay calls") {
     ];
     assert!(plan_inlining(module, 16).len() == 0);
 }
+
+test("a callee that ends with a call is taken like any other") {
+    let b = chain(["elsewhere"]).blocks[0];
+    b.exit = Exit::Tail(b.params.len() + b.nodes.len() - 1);
+    let module: Vec<(string, Graph)> = [("top", chain(["last"])), ("last", new Graph([b], W))];
+    let steps: Vec<(int, int)> = [(0, 1)];
+    assert!(plan_inlining(module, 16) == steps);
+    let (_, top) = inline_small(module, 16)?[0];
+    assert!(calls(top) == 1);
+}

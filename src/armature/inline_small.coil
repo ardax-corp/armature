@@ -39,6 +39,8 @@ fn expandable(Graph g) -> bool {
     for b in g.blocks {
         if let Exit::Return(_) = b.exit {
             returns = true;
+        } else if let Exit::Tail(_) = b.exit {
+            returns = true;
         }
         for node in b.nodes {
             if local_slot(node).is_some() {
