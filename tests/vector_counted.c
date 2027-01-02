@@ -164,6 +164,62 @@ static uint64_t twice_c(ARGS) {
         if (SIGNED(get_32(d, i)) < t) t = SIGNED(get_32(d, i));
     return (uint32_t)t;
 }
+MAP(blend, 8, (uint8_t)((get_8(a, i) * (uint32_t)k + get_8(b, i) * (256 - (uint32_t)k)) >> 8))
+MAP(blend_literal, 8, (uint8_t)((get_8(a, i) * 77 + get_8(b, i) * 179) >> 8))
+MAP(masked7, 8, (uint8_t)(((get_8(a, i) * get_8(b, i) & 8191) * 16 + 5) >> 7))
+MAP(masked9, 8, (uint8_t)(((get_8(a, i) * get_8(b, i) & 8191) * 16 + 5) >> 9))
+MAP(blur, 8, (uint8_t)((get_8(a, i - 1) + 2 * get_8(a, i) + get_8(a, i + 1) + 2) >> 2))
+
+static uint16_t saturated(int32_t x) {
+    return (uint16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
+}
+MAP(saturate, 16, saturated((int16_t)get_16(a, i) + (int16_t)get_16(b, i)))
+
+// Totals that are wider than the elements.
+#define TOTAL(name, type, value)                                                  \
+    static uint64_t name##_c(ARGS) {                                              \
+        UNUSED;                                                                   \
+        type t = (type)s;                                                         \
+        for (uint64_t i = 0; i < n; ++i) t += (type)(value);                      \
+        return t;                                                                 \
+    }
+TOTAL(sum_u8_64, uint64_t, get_8(a, i))
+TOTAL(sum_s8_64, uint64_t, (int8_t)get_8(a, i))
+TOTAL(sum_u8_32, uint32_t, get_8(a, i))
+TOTAL(sum_s8_32, uint32_t, (int8_t)get_8(a, i))
+TOTAL(sum_u16_64, uint64_t, get_16(a, i))
+TOTAL(sum_s16_64, uint64_t, (int16_t)get_16(a, i))
+TOTAL(sum_u16_32, uint32_t, get_16(a, i))
+TOTAL(sum_s16_32, uint32_t, (int16_t)get_16(a, i))
+TOTAL(sum_u32_64, uint64_t, -(uint64_t)get_32(a, i))
+TOTAL(sum_s32_64, uint64_t, -(int64_t)SIGNED(get_32(a, i)))
+TOTAL(gap_sum, uint64_t, SIGNED(get_32(a, i) - get_32(b, i)))
+TOTAL(matches, uint64_t, get_8(a, i) == (uint8_t)k)
+TOTAL(keyed_sum, uint64_t, (get_32(a, i) & 255) == (uint32_t)k ? get_32(a, i) & 0xfffff : 0)
+TOTAL(larger_bytes, uint64_t, get_8(a, i) > get_8(b, i) ? get_8(a, i) : 0)
+TOTAL(distance, uint64_t, get_8(a, i) > get_8(b, i) ? get_8(a, i) - get_8(b, i) : get_8(b, i) - get_8(a, i))
+TOTAL(dot_s8_32, uint32_t, (int8_t)get_8(a, i) * (int8_t)get_8(b, i))
+TOTAL(dot_s8_64, uint64_t, (int8_t)get_8(a, i) * (int8_t)get_8(b, i))
+TOTAL(dot_s16_32, uint32_t, (int16_t)get_16(a, i) * (int16_t)get_16(b, i))
+TOTAL(dot_s16_64, uint64_t, (int16_t)get_16(a, i) * (int16_t)get_16(b, i))
+TOTAL(dot_s32_64, uint64_t, (int64_t)SIGNED(get_32(a, i)) * SIGNED(get_32(b, i)))
+
+static uint64_t top_byte_c(ARGS) {
+    UNUSED;
+    int32_t t = (int32_t)s;
+    for (uint64_t i = 0; i < n; ++i)
+        if (get_8(a, i) > t) t = get_8(a, i);
+    return (uint32_t)t;
+}
+static uint64_t copy_sum_c(ARGS) {
+    UNUSED;
+    for (uint64_t i = 0; i < n; ++i) {
+        uint8_t x = get_8(a, i);
+        put_8(d, i, x);
+        s += (uint64_t)(int8_t)x;
+    }
+    return s;
+}
 
 // Name, element size and whether the elements are floating-point values.
 #define SHAPES(X)                                                                 \
@@ -174,10 +230,17 @@ static uint64_t twice_c(ARGS) {
     X(min_unsigned, 4, 0) X(max_unsigned, 4, 0) X(count, 4, 0)                    \
     X(conditional_sum, 8, 0) X(bottom, 8, 0) X(several, 4, 0) X(fill, 2, 0)       \
     X(stencil, 4, 0) X(rows, 4, 0) X(split, 4, 0) X(wrapping, 4, 0)            \
-    X(twice, 4, 0) X(folded32, 4, 0) X(folded64, 8, 0) X(varied32, 4, 0) X(varied64, 8, 0)
-#define DECLARE(name, size, fp) extern loop name, name##_scalar;
+    X(twice, 4, 0) X(folded32, 4, 0) X(folded64, 8, 0) X(varied32, 4, 0) X(varied64, 8, 0) \
+    X(sum_u8_64, 1, 0) X(sum_s8_64, 1, 0) X(sum_u8_32, 1, 0) X(sum_s8_32, 1, 0)   \
+    X(sum_u16_64, 2, 0) X(sum_s16_64, 2, 0) X(sum_u16_32, 2, 0) X(sum_s16_32, 2, 0) \
+    X(sum_u32_64, 4, 0) X(sum_s32_64, 4, 0) X(gap_sum, 4, 0) X(matches, 1, 0)     \
+    X(larger_bytes, 1, 0) X(distance, 1, 0) X(dot_s8_32, 1, 0) X(dot_s8_64, 1, 0) \
+    X(dot_s16_32, 2, 0) X(dot_s16_64, 2, 0) X(dot_s32_64, 4, 0) X(top_byte, 1, 0) \
+    X(copy_sum, 1, 0) X(blend, 1, 0) X(blend_literal, 1, 0) X(blur, 1, 2) X(saturate, 2, 0) \
+    X(masked7, 1, 0) X(masked9, 1, 0) X(keyed_sum, 4, 0)
+#define DECLARE(name, size, fp) extern loop name, name##_scalar, name##_marked;
 SHAPES(DECLARE)
-#define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, size, fp},
+#define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, name##_marked, size, fp},
 #define EIGHT(X, n) X(n##0) X(n##1) X(n##2) X(n##3) X(n##4) X(n##5) X(n##6) X(n##7)
 #define TENS(X)                                                                   \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) EIGHT(X, 1) X(18) X(19)     \
@@ -185,11 +248,11 @@ SHAPES(DECLARE)
     EIGHT(X, 5) X(58) X(59) X(60) X(61) X(62) X(63)
 #define DECLARE_RANDOM(n) extern loop random##n, random##n##_scalar;
 TENS(DECLARE_RANDOM)
-#define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 8, 2},
+#define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 0, 8, 2},
 
 static const struct {
     const char *name;
-    loop *packed, *scalar, *reference;
+    loop *packed, *scalar, *reference, *marked;
     unsigned size, kind;
 } cases[] = {SHAPES(ROW) TENS(RANDOM_ROW)};
 
@@ -199,6 +262,9 @@ static const struct {
 #else
 #define STEP 4
 #endif
+
+// What a marked loop returns from its packed block.
+#define MARK 0x5ca1ab1eu
 
 enum { bytes = 4096, longest = STEP == 1 ? 70 : 40 };
 static unsigned char input[bytes];
@@ -229,7 +295,9 @@ static unsigned char *page(void) {
 
 // Small values make equal elements, letters and failed tests common.
 static void fill_input(unsigned kind, unsigned size) {
-    unsigned mode = next() % 3;
+    unsigned mode = next() % 4;
+    // Bytes, halves and words at the ends of their range.
+    const uint32_t ends[] = {0xffffffff, 0x80808080, 0x80008000, 0x7fffffff, 0x80000000, 0x7f7f7f7f};
     for (unsigned i = 0; i < bytes / 4; ++i) {
         uint64_t x = next();
         if (kind == 1 && size == 4) {
@@ -239,7 +307,7 @@ static void fill_input(unsigned kind, unsigned size) {
             double f = (double)((int)(x % 2001) - 1000) / 8;
             if (i % 2) memcpy(input + 4 * (i - 1), &f, 8);
         } else {
-            uint32_t v = mode == 0 ? (uint32_t)x : mode == 1 ? x % 5 : x & 0x7f7f7f7f;
+            uint32_t v = mode == 0 ? (uint32_t)x : mode == 1 ? x % 5 : mode == 2 ? x & 0x7f7f7f7f : ends[x % 8 ? i / 512 * 2 % 6 : x / 8 % 6];
             memcpy(input + 4 * i, &v, 4);
         }
     }
@@ -295,6 +363,15 @@ int main(void) {
                     bad |= compare(c, 2000 + distance, 1000, 2000, n, k);
                     bad |= compare(c, 2000, 2000 + shift, 2000 + distance, n, k);
                 }
+            }
+        }
+        // A long loop with harmless arguments must pass the guards.
+        uint64_t k = cases[c].packed == signed_index || cases[c].packed == unsigned_index ? 7 : 107;
+        if (cases[c].marked && !bad) {
+            unsigned char *p = images[0];
+            if (cases[c].marked(p + 64, p + 1408, p + 2752, 120, k, 1) != MARK) {
+                printf("%s never runs packed\n", cases[c].name);
+                bad = 1;
             }
         }
         failed += bad;

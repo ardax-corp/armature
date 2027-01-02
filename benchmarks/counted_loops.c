@@ -9,7 +9,11 @@ typedef uint64_t loop(void *, const void *, const void *, uint64_t, uint64_t, ui
 #define LOOPS(X)                                                                  \
     X(scale32) X(scale64) X(saxpy) X(pointers) X(checked)                           \
     X(cipher) X(upper) X(halves) X(dot32) X(dot64) X(min_signed) X(count)         \
-    X(conditional_sum) X(bottom) X(fill) X(stencil)
+    X(conditional_sum) X(bottom) X(fill) X(stencil)                                          \
+    X(folded32) X(folded64) X(varied32) X(varied64) X(sum_u8_64) X(sum_s8_32) X(sum_s16_64)   \
+    X(sum_u32_64) X(sum_s32_64) X(gap_sum) X(matches) X(larger_bytes) X(distance) \
+    X(dot_s8_32) X(dot_s8_64) X(dot_s16_32) X(dot_s16_64) X(dot_s32_64) X(top_byte) X(copy_sum) \
+    X(blend) X(blend_literal) X(blur) X(saturate)
 #define DECLARE(name) extern loop name, name##_scalar;
 LOOPS(DECLARE)
 #define ROW(name) {#name, {name##_scalar, name}},

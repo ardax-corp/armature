@@ -327,23 +327,27 @@ of the run time.
 | `hex_decode` | 15.6 | 15.0 | 31.1 | Packed `Select`, every second element, narrow results |
 | `relu_f32` | 13.8 | 14.8 | 13.7 | As `clip_f32` |
 | `fir_f32` | 11.2 | 14.0 | 15.3 | Inner loops of a fixed short length are neither unrolled nor packed |
-| `blur_u8` | 9.1 | 8.4 | 17.5 | Bytes widened, added and narrowed in a packed loop |
-| `blend_u8` | 7.8 | 8.8 | 14.3 | As `blur_u8`, with products |
 | `power_f32` | 6.6 | 5.7 | 9.6 | Loads of interleaved pairs |
 
 The times and the table of families are from before kernels could
-[shift all lanes by one count](vectors.md#shift-all-lanes-by-one-count).
-Since then `full` executes 15% to 60% of the earlier instructions on seven of
-the bit kernels on x86-64. `rotate_shifts`, `absolute_shifts` and
-`parity_folds` left the table: they went from 7.9, 7.1 and 3.4 times the
-better compiler to 1.7, 1.7 and 1.3.
+[shift all lanes by one count](vectors.md#shift-all-lanes-by-one-count) and
+before the loop pass packed [totals and stores that need more bits than their
+elements](counted-loops.md). Kernels that left the table since then, by
+executed instructions against the better compiler:
+
+| Kernel | x86-64 before | x86-64 now | AArch64 before | AArch64 now |
+| --- | ---: | ---: | ---: | ---: |
+| `rotate_shifts` | 7.9 | 1.7 | 3.6 | 2.6 |
+| `absolute_shifts` | 7.1 | 1.7 | 4.2 | 3.2 |
+| `parity_folds` | 3.4 | 1.3 | 3.0 | 1.6 |
+| `blur_u8` | 8.4 | 1.3 | 17.5 | 2.5 |
+| `blend_u8` | 8.8 | 4.4 | 14.3 | 3.5 |
 
 Some gaps show on one target or under one rule only:
 
-- On AArch64 `gray_u8` is 26.9 times behind, `popcount_loop` 16.7, `sad_u8`
-  12.7, `saturating_add_u8` 12.6 and `dot_i8` 11.3. One instruction of the
-  target does the work there: a load of three streams, a bit count, or a
-  widening or saturating operation.
+- On AArch64 `gray_u8` is 26.9 times behind, `popcount_loop` 16.7 and
+  `dot_i8` 3.4. One instruction of the target does the work there: a load of
+  three streams, a bit count, or a widening operation.
 - With relaxed floats `dot_f32` is 8.0 times behind, `matvec_f32` 7.6 and
   `matmul_f32` 3.5, against 1.0, 1.6 and 1.7 with strict ones. A float total needs the
   client's permission to change the order of additions.

@@ -2611,12 +2611,38 @@ figures, so treat small differences as noise.
 | `dot32`, I32 sum of products | 5.3 → 6.2 | 19 → 14 | 71 → 27 | 1093 → 315 |
 | `dot64`, I64 sum of products | 6.2 → 7.2 | 20 → 17 | 74 → 47 | 1113 → 691 |
 | `conditional_sum`, ordered I64 | 6.3 → 7.1 | 21 → 39 | 89 → 124 | 1522 → 1814 |
+| `sum_u8_64`, I64 sum of bytes | 6.6 → 7.7 | 28 → 23 | 58 → 17 | 651 → 105 |
+| `matches`, I64 count of equal bytes | 9.0 → 8.0 | 36 → 21 | 86 → 21 | 1174 → 134 |
+| `distance`, I64 sum of byte differences | 8.1 → 9.3 | 39 → 20 | 114 → 32 | 1615 → 354 |
+| `dot_s8_32`, I32 sum of byte products | 7.0 → 8.6 | 28 → 16 | 86 → 27 | 1077 → 235 |
+| `sum_s32_64`, I64 sum of I32 | 8.2 → 7.6 | 33 → 16 | 75 → 29 | 912 → 329 |
+| `dot_s32_64`, I64 sum of I32 products | 8.2 → 8.2 | 36 → 29 | 95 → 79 | 1291 → 1103 |
 
 A call too short for the packed loop paid up to 3.4 ns for the guard.
 Requiring eight iterations keeps most other calls at or below their scalar
 time. The last row shows why the default policy rejects ordered
 comparisons of I64 elements. Totals take up to eight elements per
 iteration, because each iteration waits for the previous total to reload.
+
+**Wide totals.** A kernel has one lane size, so a total of small elements
+needs another way to widen them than unpacking. An I64 lane holds eight
+bytes. Masking every other byte, shifting the rest down and adding both
+gives four 16-bit sums, and two more rounds give one 64-bit sum. Since the
+order of a sum does not matter, no lane has to move. Signed elements get
+their sign bit flipped first, and the sum of the flipped bits is subtracted
+at the end, because SSE2 has no right shift of I64 lanes with sign fill.
+Terms that need arithmetic take a kernel of their own, which writes to a
+slot on the stack. A term that occupies more bits than its elements repeats
+the calculation for each element inside a lane.
+
+A stored byte or halfword whose calculation needs more bits works the same
+way. The results of the elements inside a lane are shifted back to their
+places and joined with OR, so SSE2's saturating packs are not needed.
+
+The ranges come from [one pass over the loop](../src/armature/loop_trace.coil)
+that runs only when a kernel asks for one. They also let the pass accept
+more right shifts and comparisons of narrow elements than the loads alone
+would.
 
 Code grows by a guard, a setup block and the packed loop. These sizes in
 bytes exclude padding:
