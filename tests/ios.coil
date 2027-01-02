@@ -1,0 +1,88 @@
+use armature::cleanup_writer::open_cleanup;
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::dwarf::Line;
+use armature::features::Feature;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Width;
+use armature::registry::TargetRegistry;
+use armature::targets::Environment;
+use armature::targets::OperatingSystem;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn word(Vec<byte> bytes, int offset) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value = value | ((bytes[offset + i] as int) << (8 * i));
+    }
+    return value;
+}
+
+fn version(Vec<byte> bytes) -> (int, int) {
+    let offset = 32;
+    for i in 0..word(bytes, 16) {
+        if word(bytes, offset) == 0x32 {
+            return (word(bytes, offset + 8), word(bytes, offset + 12));
+        }
+        offset += word(bytes, offset + 4);
+    }
+    return (0, 0);
+}
+
+test("Apple ARM64 deployment identity survives worker compilation, cache keys and debug output") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], Width::I64);
+    let mac = TargetSpec::parse("aarch64-macos")?;
+    let device = TargetSpec::parse("aarch64-apple-ios")?;
+    let sim = TargetSpec::parse("aarch64-apple-ios-sim")?;
+    let newer = TargetSpec::ios_arm64(Environment::Native, 0x000f0201)?;
+    let specs = [mac, device, sim, newer];
+    let versions = [(1, 0x000b0000), (2, 0x000e0000), (7, 0x000e0000), (2, 0x000f0201)];
+    for i in 0..specs.len() {
+        let spec = specs[i];
+        let body = compile(spec, true, g)?;
+        let writer = spec.open_compiled(true)?;
+        for j in 0..specs.len() {
+            if i != j {
+                assert!(key(spec, true, "", g) != key(specs[j], true, "", g));
+                assert!(writer.define_compiled("id", compile(specs[j], true, g)?).is_err());
+            }
+        }
+        assert!(writer.define_compiled("id", body)? == 0);
+        let code = writer.object.code;
+        assert!(version(code.finish()?) == versions[i]);
+        assert!(code.lines.is_some());
+        if let Some(lines) = code.lines {
+            let debug = lines.finish_debug([new Line(0, 0, "id.coil", 1, 1)])?;
+            assert!(version(debug) == versions[i]);
+        }
+    }
+}
+
+test("iOS registry names select baseline AOT targets only") {
+    let registry = TargetRegistry::new();
+    for (name, env) in [
+        ("aarch64-apple-ios", Environment::Native),
+        ("aarch64-apple-ios-sim", Environment::Simulator),
+    ] {
+        let spec = TargetSpec::parse(name)?;
+        assert!(spec.abi == PlatformAbi::AppleArm64);
+        assert!(spec.os() == OperatingSystem::Ios && spec.environment() == env);
+        assert!(spec.features.is_empty() && !spec.riscv_v);
+        assert!(registry.open(name, false).is_ok());
+        assert!(registry.open_object(name, true).is_ok());
+        assert!(spec.with(Feature::Lse).open(false).is_err());
+        assert!(TargetSpec::parse(name + "+lse").is_err());
+        assert!(open_cleanup(spec).is_err());
+        assert!(Image::for_target(spec, false).is_err());
+        assert!(Image::for_target(spec, true).is_err());
+    }
+    assert!(TargetSpec::ios_arm64(Environment::Native, 0x000d0000).is_err());
+    assert!(TargetSpec::ios_arm64(Environment::Simulator, 0x100000000).is_err());
+}

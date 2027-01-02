@@ -139,6 +139,19 @@ impl Module {
         return new Module(platform, cpu, unit, tables, Vec::new(), frames, profile, Vec::new());
     }
 
+    pub static fn ios(bool simulator, int minimum, bool tables) -> Result<Module, string> {
+        if minimum < 0x000e0000 || minimum > 0xffffffff {
+            raise "invalid iOS deployment version";
+        }
+        let m = if tables {
+            Module::unwind_arm64()
+        } else {
+            Module::arm64()
+        };
+        m.platform = Platform::IosArm64(simulator, minimum);
+        return Ok(m);
+    }
+
     /// Define initialized storage, returning its section-relative byte offset.
     pub fn data(string name, Vec<byte> bytes, int alignment, bool writable) -> Result<int, Error> {
         let kind = if writable {
@@ -349,6 +362,7 @@ impl Module {
         }
         return match emit_object(
             self.cpu,
+            self.platform,
             self.unit.functions,
             self.framed,
             self.cleanup_tables(),
@@ -365,6 +379,7 @@ impl Module {
     pub fn finish() -> Result<Vec<byte>, Error> {
         return emit_object(
             self.cpu,
+            self.platform,
             self.unit.functions,
             self.framed,
             self.cleanup_tables(),
@@ -524,6 +539,7 @@ fn debug_header(Code out, DebugPart part, int address, int start, int fixes) {
 
 fn header(
     Code out,
+    Platform platform,
     int cpu,
     int size,
     int reloc,
@@ -655,8 +671,17 @@ fn header(
 
     out.word(0x32); // LC_BUILD_VERSION
     out.word(24);
-    out.word(1); // macOS
-    out.word(0x000b0000); // minimum 11.0
+    if let Platform::IosArm64(simulator, minimum) = platform {
+        out.word(if simulator {
+            7
+        } else {
+            2
+        }); // PLATFORM_IOSSIMULATOR or PLATFORM_IOS
+        out.word(minimum);
+    } else {
+        out.word(1); // macOS
+        out.word(0x000b0000); // minimum 11.0
+    }
     zeros(out, start);
 }
 
@@ -678,12 +703,18 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
+    let platform = if cpu == CPU_ARM64 {
+        Platform::AppleArm64
+    } else {
+        Platform::MacX86_64
+    };
     let handlers = new Handlers(Vec::new(), Vec::new());
-    return emit_object(cpu, functions, framed, handlers, segments, Vec::new());
+    return emit_object(cpu, platform, functions, framed, handlers, segments, Vec::new());
 }
 
 fn emit_object(
     int cpu,
+    Platform platform,
     Vec<Definition> functions,
     Vec<int> framed,
     Handlers handlers,
@@ -778,6 +809,7 @@ fn emit_object(
     let out = Code::reserve(end);
     header(
         out,
+        platform,
         cpu,
         size,
         reloc,

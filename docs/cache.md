@@ -125,6 +125,15 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 26 reads a vector argument from the stack once
+instead of twice. Upgrading from revision 25 repopulates both raw and
+scalar entries on every target. The record format stays at 1.
+
+Code generation revision 25 no longer pushes RSI or RDI for a division on
+Windows x64, which no unwind table could describe. Upgrading from revision
+24 repopulates both raw and scalar entries on every target. The record
+format stays at 1.
+
 Code generation revision 24 keeps floating values in
 [preserved registers](calls.md#preserved-registers) on AArch64 and RV64,
 passes two-word results [straight to their uses](design.md#two-word-results)

@@ -46,8 +46,9 @@ KINDS = ("const wide apply float compare unary convert select load store loadn s
          "call join word slot inline words pack unpack map cast").split()
 
 # Shared data, private slots and callbacks live at fixed interpreter addresses.
-# Only the shared and callback addresses reach the compiled code.
-DATA, CALLBACK, SLOTS = 0x30000, 0x40000, 0x7000_0000
+# Only the shared and callback addresses reach the compiled code. The first
+# page of a WebAssembly memory is free for the client, so the data is there.
+DATA, CALLBACK, SLOTS = 0x8000, 0x40000, 0x7000_0000
 SHARED = 256
 # Booleans own the last bytes so every load of one sees zero or one.
 WORDS = SHARED - 32
@@ -1351,6 +1352,12 @@ def fixed():
         for first in (0, 2, 4):
             yield f"scratch {op} of {first}", scratch("apply", op, first)
     yield "scratch popcount", scratch("unary", "popcount")
+    # The unnamed arguments of both calls may share the same words of the frame.
+    b = Block([I64, I64, I32, I32])
+    inner = b.push("call", 1, (2, 3), (I32, I32), I64, 1)
+    outer = b.push("call", 1, (inner, 2, 3), (I64, I32, I32), I64, 1)
+    b.exit = ("return", outer)
+    yield "variadic argument", Case([b], I64, [([DATA, CALLBACK, 5, 7], bytes(SHARED), "nearest")])
     # RV64 conditional branches reach 4 KiB. A store takes one 4-byte instruction.
     for count in range(1000, 1032):
         for taken in (True, False):

@@ -103,7 +103,8 @@ int main(void) {
     assert(armature_cache_write_failures_v1(cache) == 0);
     clear(cache);
     const char *targets[] = {"x86_64", "aarch64", "riscv64", "riscv64+v",
-                             "x86_64-macos", "aarch64-macos", "x86_64-windows"};
+                             "x86_64-macos", "aarch64-macos", "x86_64-windows",
+                             "aarch64-apple-ios", "aarch64-apple-ios-sim"};
     for (int i = 0; i < COUNT(targets); ++i) {
         compare(cache, targets[i], 3, 3, first, 0, 3);
         int64_t size = armature_cache_size_v1(cache);

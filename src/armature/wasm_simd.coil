@@ -1,0 +1,206 @@
+// Fixed-width SIMD kernels. Variable per-lane shifts cannot use Wasm's
+// uniform shifts. The existing scalar legalizer handles those kernels.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Step;
+use armature::ir::lanes;
+use armature::ir::verify_kernel;
+use armature::wasm_ops::Stack;
+
+fn opcode(Binary op, int n) -> int {
+    let group = match n {
+        16 => 0,
+        8 => 1,
+        4 => 2,
+        default => 3,
+    };
+    let base = 0x6e + group * 32;
+    match op {
+        Binary::Add => {
+            return base;
+        },
+        Binary::Sub => {
+            return base + 3;
+        },
+        Binary::Mul => {
+            return if n == 16 {
+                -1
+            } else {
+                base + 7
+            };
+        },
+        Binary::And => {
+            return 0x4e;
+        },
+        Binary::Or => {
+            return 0x50;
+        },
+        Binary::Xor => {
+            return 0x51;
+        },
+        default => {},
+    }
+    if n == 2 {
+        return match op {
+            Binary::Eq => 0xd6,
+            Binary::Ne => 0xd7,
+            Binary::LtS => 0xd8,
+            Binary::GtS => 0xd9,
+            Binary::LeS => 0xda,
+            Binary::GeS => 0xdb,
+            default => -1,
+        };
+    }
+    let cmp = 0x23 + group * 10;
+    return match op {
+        Binary::Eq => cmp,
+        Binary::Ne => cmp + 1,
+        Binary::LtS => cmp + 2,
+        Binary::LtU => cmp + 3,
+        Binary::GtS => cmp + 4,
+        Binary::GtU => cmp + 5,
+        Binary::LeS => cmp + 6,
+        Binary::LeU => cmp + 7,
+        Binary::GeS => cmp + 8,
+        Binary::GeU => cmp + 9,
+        default => -1,
+    };
+}
+
+fn packed(Kernel k, bool shared_fp) -> bool {
+    for step in k.steps {
+        if let Step::Apply(op, _, _) = step {
+            if opcode(op, lanes(k.shape)) < 0 {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn simd<T: Stack>(T s, int op) {
+    s.emit(0xfd);
+    s.immediate(op);
+}
+
+fn compare<T: Stack>(T s, int n, FloatCmp op, int x, int y) {
+    let eq = if n == 4 {
+        0x41
+    } else {
+        0x47
+    };
+    if op == FloatCmp::Ordered || op == FloatCmp::Unordered {
+        s.local(0x20, x);
+        s.local(0x20, x);
+        simd(s, eq);
+        s.local(0x20, y);
+        s.local(0x20, y);
+        simd(s, eq);
+        simd(s, 0x4e);
+        if op == FloatCmp::Unordered {
+            simd(s, 0x4d);
+        }
+        return;
+    }
+    s.local(0x20, x);
+    s.local(0x20, y);
+    simd(
+        s,
+        eq + match op {
+            FloatCmp::Eq => 0,
+            FloatCmp::Ne => 1,
+            FloatCmp::Lt => 2,
+            FloatCmp::Gt => 3,
+            FloatCmp::Le => 4,
+            default => 5,
+        },
+    );
+}
+
+/// The vectors are in the locals from `scratch` on.
+fn kernel<T: Stack>(T s, Kernel k, Vec<int> args, int scratch) -> Result<unit, Error> {
+    let last = verify_kernel(k)?;
+    let n = lanes(k.shape);
+    // Load only live inputs, all before the store, even on overlapping buffers.
+    for i in 0..k.inputs {
+        if last[i] >= 0 {
+            s.address(args[i + 1])?;
+            simd(s, 0);
+            s.emit(0);
+            s.emit(0);
+            s.local(0x21, scratch + i);
+        }
+    }
+    for i in 0..k.steps.len() {
+        let id = k.inputs + i;
+        if last[id] < 0 {
+            continue;
+        }
+        match k.steps[i] {
+            Step::Apply(op, a, b) => {
+                s.local(0x20, scratch + a);
+                s.local(0x20, scratch + b);
+                simd(s, opcode(op, n));
+            },
+            Step::Float(op, a, b) => {
+                s.local(0x20, scratch + a);
+                s.local(0x20, scratch + b);
+                let add = if n == 4 {
+                    0xe4
+                } else {
+                    0xf0
+                };
+                simd(
+                    s,
+                    add + match op {
+                        FloatOp::Add => 0,
+                        FloatOp::Sub => 1,
+                        FloatOp::Mul => 2,
+                        FloatOp::Div => 3,
+                    },
+                );
+            },
+            Step::CompareFloat(op, a, b) => compare(s, n, op, scratch + a, scratch + b),
+            Step::Permute(a, order) => {
+                s.local(0x20, scratch + a);
+                s.local(0x20, scratch + a);
+                simd(s, 0x0d);
+                let size = 16 / n;
+                for lane in order {
+                    for byte_index in 0..size {
+                        s.emit(lane * size + byte_index);
+                    }
+                }
+            },
+            Step::Mask(a) => {
+                // Place the sign mask in the low word and clear the other bits.
+                simd(s, 0x0c);
+                for j in 0..16 {
+                    s.emit(0);
+                }
+                s.local(0x20, scratch + a);
+                simd(
+                    s,
+                    match n {
+                        16 => 0x64,
+                        8 => 0x84,
+                        4 => 0xa4,
+                        default => 0xc4,
+                    },
+                );
+                simd(s, 0x1c);
+                s.emit(0);
+            },
+        }
+        s.local(0x21, scratch + id);
+    }
+    s.address(args[0])?;
+    s.local(0x20, scratch + k.output);
+    simd(s, 11);
+    s.emit(0);
+    s.emit(0);
+    return Ok(());
+}

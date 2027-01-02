@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
-if grep -rnE '\bcoil::|adapters/' src interface || grep -nE '\bcoil::' tests/*.coil benchmarks/*.coil; then
+if grep -rnE '\bcoil::|adapters/|coil_wasm::|coil_(wasm|wasi)_' src interface || grep -nE '\bcoil::' tests/*.coil benchmarks/*.coil; then
     echo "src/, interface/ and their tests must not use an adapter" >&2
     exit 1
 fi

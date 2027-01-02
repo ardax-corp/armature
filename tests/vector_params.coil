@@ -59,7 +59,9 @@ fn linux() -> Vec<string> {
 // The targets whose ordinary signatures accept vectors.
 fn targets() -> Vec<string> {
     let all = linux();
-    all.push("x86_64-windows");
+    for other in ["x86_64-windows", "x86_64-macos", "aarch64-macos"] {
+        all.push(other);
+    }
     return all;
 }
 
@@ -268,35 +270,75 @@ test("an arm64 result buffer leaves every argument register to the pairs") {
     }
 }
 
+test("Apple arm64 packs small scalars around an aligned stacked vector") {
+    let v = Width::I16x8;
+    let s = Width::F32;
+    let i = Width::I32;
+    let rule = new Policy(apple(native_machine(Native::Aapcs64)).abi, PairRule::Whole);
+    assert!(rule.abi.vectors == VectorRule::Registers);
+    let params: Vec<Width> = [];
+    for _ in 0..8 {
+        params.push(v);
+    }
+    for w in [s, v, s, s, v, Width::F64] {
+        params.push(w);
+    }
+    let layout = plan(rule, params, false);
+    assert!(layout.widths == params && layout.addressed.len() == 0);
+    let sig = rule.abi.classify(layout.widths, v)?;
+    let offsets: Vec<int> = [0, 16, 32, 36, 48, 64];
+    for k in 0..8 {
+        assert!(sig.args[k] == Location::Float(k));
+    }
+    for k in 0..offsets.len() {
+        assert!(sig.args[8 + k] == Location::Stack(offsets[k]));
+    }
+    assert!(sig.stack_bytes == 72 && sig.result == Location::Float(0));
+    // The vector and the F32 end at 20, so the pair starts at 32.
+    let full: Vec<Width> = [];
+    for _ in 0..7 {
+        full.push(Width::I64);
+    }
+    for _ in 0..9 {
+        full.push(v);
+    }
+    for w in [s, Width::I128] {
+        full.push(w);
+    }
+    let mixed = plan(rule, full, false);
+    let placed = rule.abi.classify(mixed.widths, i)?;
+    let high = mixed.positions[mixed.positions.len() - 1];
+    assert!(placed.args[high - 1] == Location::Stack(32));
+    assert!(placed.args[high] == Location::Stack(40));
+}
+
 test("conventions without a vector rule reject arguments, results and calls") {
     let v = Width::F64x2;
     let w = Width::I64;
-    assert!(apple(native_machine(Native::Aapcs64)).abi.vectors == VectorRule::Unsupported);
-    for arch in ["aarch64-macos"] {
-        let spec = TargetSpec::parse(arch)?;
-        for tables in [false, true] {
-            let parameter = Block::new([v, w]);
-            parameter.exit = Exit::Return(1);
-            let result = Block::new([w]);
-            result.exit = Exit::Return(result.push(Node::Load(v, 0)));
-            let argument = Block::new([w]);
-            let value = argument.push(Node::Load(v, 0));
-            argument.exit = Exit::Return(argument.push(Node::Direct("consume", [value], w)));
-            let returned = Block::new([w]);
-            let made = returned.push(Node::Call(0, [], v));
-            returned.exit = Exit::Return(returned.push(Node::Word(made, 1)));
-            for (block, output) in [(parameter, w), (result, v), (argument, w), (returned, w)] {
-                let g = new Graph([block], output);
-                let _ = verify_graph(g)?;
-                assert!(matches!(Err(Error::Unsupported(_)), compile(spec, tables, g)));
-            }
-            // The same body without a vector at a boundary still compiles.
-            let local = Block::new([w]);
-            let bits = local.push(Node::Load(v, 0));
-            local.exit = Exit::Return(local.push(Node::Word(bits, 1)));
-            assert!(compile(spec, tables, new Graph([local], w)).is_ok());
-        }
+    let abi = apple(native_machine(Native::Aapcs64)).abi;
+    abi.vectors = VectorRule::Unsupported;
+    let rule = new Policy(abi, PairRule::Whole);
+    let parameter = Block::new([v, w]);
+    parameter.exit = Exit::Return(1);
+    let result = Block::new([w]);
+    result.exit = Exit::Return(result.push(Node::Load(v, 0)));
+    let argument = Block::new([w]);
+    let value = argument.push(Node::Load(v, 0));
+    argument.exit = Exit::Return(argument.push(Node::Direct("consume", [value], w)));
+    let returned = Block::new([w]);
+    let made = returned.push(Node::Call(0, [], v));
+    returned.exit = Exit::Return(returned.push(Node::Word(made, 1)));
+    for (block, output) in [(parameter, w), (result, v), (argument, w), (returned, w)] {
+        let g = new Graph([block], output);
+        let types = verify_graph(g)?;
+        assert!(matches!(Err(Error::Unsupported(_)), expand_graph_for(g, types, Some(rule))));
     }
+    // The same body without a vector at a boundary still expands.
+    let local = Block::new([w]);
+    let bits = local.push(Node::Load(v, 0));
+    local.exit = Exit::Return(local.push(Node::Word(bits, 1)));
+    let g = new Graph([local], w);
+    assert!(expand_graph_for(g, verify_graph(g)?, Some(rule)).is_ok());
 }
 
 test("variadic calls and aggregates containing a vector stay unsupported") {

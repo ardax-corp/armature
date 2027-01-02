@@ -9,7 +9,9 @@ use armature::layout::LayoutError;
 use armature::word_args::Argument;
 use armature::word_args::PlanError;
 use armature::large_args::LargeArgument;
-use armature::macho::Module;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use env::args;
 use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Width;
@@ -90,8 +92,7 @@ fn relay_packet(LargeArgument packet) -> Result<Function, PlanError> {
     return Ok(f);
 }
 
-fn build() -> Result<Vec<byte>, Error> {
-    let m = Module::arm64();
+fn build(Emitter m) -> Result<Vec<byte>, Error> {
     let w = Width::I64;
     let b = Width::Bool;
     let i = Width::I32;
@@ -171,7 +172,19 @@ fn build() -> Result<Vec<byte>, Error> {
 }
 
 fn main() {
-    let bytes = build()?;
+    let argv = args().unwrap_or(Vec::new());
+    let name = if argv.len() == 2 {
+        argv[1]
+    } else {
+        "aarch64-macos"
+    };
+    let m = match open_target(name, false) {
+        Ok(writer) => writer,
+        Err(_) => {
+            raise Error::Unsupported("unknown Darwin target");
+        },
+    };
+    let bytes = build(m)?;
     if write_all(stdout(), bytes).is_err() {
         raise Error::Unsupported("write failed");
     }

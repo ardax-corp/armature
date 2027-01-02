@@ -134,7 +134,7 @@ fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
 fn scalar_target(Machine m) -> FloatTarget {
     let target = float_target(m);
     target.abi.variadic = Variadic::Apple;
-    target.abi.vectors = VectorRule::Unsupported;
+    target.abi.vectors = VectorRule::Registers;
     target.abi.stack = ArgumentStack::Natural(stack_argument);
     // Compact unwind entries do not describe these registers.
     target.preserved = [];

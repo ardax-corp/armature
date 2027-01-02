@@ -1,4 +1,9 @@
-# Coil adapter, suspended
+# Adapters
+
+The [Coil Wasm runtime adapter](coil_wasm/README.md) is an opt-in client
+of the typed interface and is tested separately in CI.
+
+## Coil MIR and archive importer, suspended
 
 **This code is no longer maintained.** It reads the output of Coil's own
 compiler (text MIR, binary MIR format 35 and `.ccoil` archives) and lowers

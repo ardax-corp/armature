@@ -31,6 +31,8 @@ test("finished body round trips for every platform and frame mode") {
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         for tables in [false, true] {

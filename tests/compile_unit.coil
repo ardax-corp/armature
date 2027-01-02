@@ -37,6 +37,8 @@ test("compiled functions reuse the target writer's symbol table and survive repe
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
         "x86_64-windows",
     ] {
         let spec = TargetSpec::parse(arch)?;
@@ -81,7 +83,7 @@ test("custom targets use caller-owned compatibility keys and preserve signatures
 }
 
 test("compiler rejects invalid feature sets and conflicting external signatures") {
-    let bad = new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none());
+    let bad = new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none(), None);
     assert!(compile(bad, false, example()).is_err());
     let spec = TargetSpec::parse("x86_64")?;
     let b = Block::new([Width::I64]);

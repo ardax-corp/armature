@@ -170,6 +170,11 @@ offset folding, dead store removal and instruction reordering.
   conversions, private slots with partial reads, critical edges, bounded
   loops, switches, unreachable blocks and values that stay live throughout.
   A third of them also inline a second random graph.
+- The same graphs also become WebAssembly modules, which
+  [Node](../testing/matrix_wasm.mjs) runs. `wasm32+pointers` repeats them in a
+  module that [trusts its pointers](wasm.md#control-flow-and-locals). Cases with
+  structs or vectors are left out there, rounding is always to nearest, and a
+  trap is compared without its site.
 - Every run selects one of four rounding modes. The runner sets it in the
   control register before entry and requires the same mode afterwards.
 - The comparison covers callback arguments in order, 256 bytes of shared
@@ -196,12 +201,13 @@ scalar [after an I128](calls.md#128-bit-integer-arguments).
 - **Windows stack.** There is no red zone, and only the page below the last
   committed one may be touched. XMM6 to XMM15, RDI and RSI are preserved.
 - **macOS arm64.** Stack arguments use their own size and alignment. Unnamed
-  arguments are always on the stack. X18 must not change.
+  arguments are always on the stack. Vectors use V0 to V7, then 16-byte stack
+  slots. X18 must not change.
 - **Rejected signatures.** Armature has no rule for I128 in signatures on
-  Windows x64 or for vectors on macOS arm64. Such a program must fail with
-  `Error::Unsupported`. The runner then checks the same seed without these
-  types in signatures. They still occur inside functions. When an ABI gains
-  a rule, remove the type from `Machine.banned`.
+  Windows x64. Such a program must fail with `Error::Unsupported`. The runner
+  then checks the same seed without I128 in signatures. It still occurs
+  inside functions. When an ABI gains a rule, remove the type from
+  `Machine.banned`.
 - **Unwinding.** [The readers](../testing/matrix_desktop.py) follow `.pdata`
   and `.xdata` on Windows, including epilogues, and `__compact_unwind` on
   macOS. Every function needs an entry. A compact entry describes only the

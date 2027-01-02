@@ -119,6 +119,7 @@ jobs:
       - name: Check encodings, limits, optimizations and random programs
         run: |
           scripts/run-checks.py <<'CHECKS'
+          scripts/check-wasm.sh
           scripts/check-matrix.sh --seed 0 --count 200
           scripts/check-vector-abi.sh --cross
           scripts/check-encodings.sh
@@ -206,6 +207,12 @@ jobs:
       - uses: ./.github/actions/setup
       - run: scripts/check-interface.sh
       - run: scripts/build-library.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: scripts/check-typed-wasm.sh
+      - run: scripts/build-coil-wasm.sh && scripts/check-coil-wasm.sh
+      - run: scripts/check-wasm-object.sh
       - run: scripts/check-client.sh --cross
       - run: scripts/check-typed.sh --cross
       - run: scripts/check-closed-text.sh

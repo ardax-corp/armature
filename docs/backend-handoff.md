@@ -124,10 +124,8 @@ Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
 **Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux ABIs, Windows x64 and Intel macOS. Apple Arm64 rejects
-them. Select `VectorRule::Registers` there with natural stack packing, add
-both macOS targets to `scripts/export-vector-signatures.sh`, and run the
-same C fixture natively.
+on all six ABIs. Structs that contain a vector and vectors in variadic
+calls are still rejected.
 
 **Covered.** [Tail calls](blocks.md#tail-calls) replace the frame of their
 function on every target. `check-graph-runtime.sh tail_calls --cross` runs

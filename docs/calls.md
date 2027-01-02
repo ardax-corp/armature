@@ -310,9 +310,9 @@ For a C struct pointer, pass an I64 address and use the
 
 ## Vector arguments and results
 
-On Linux, Windows x64 and Intel macOS, the six 16-byte vector widths work
-in the same signatures as the scalar types above, including stack
-arguments, callbacks and result buffers. See [Vectors in ordinary signatures](vectors.md#vectors-in-ordinary-signatures)
+On every target, the six 16-byte vector widths work in the same signatures
+as the scalar types above, including stack arguments, callbacks and result
+buffers. See [Vectors in ordinary signatures](vectors.md#vectors-in-ordinary-signatures)
 for an example, the register rules of each ABI and the unsupported cases.
 
 ## 128-bit integer arguments
