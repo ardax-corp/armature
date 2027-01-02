@@ -452,6 +452,8 @@ fn web(bool trusted) -> Emitter {
     let m = new Session(Module::new());
     if trusted {
         m.writer.trust_pointers();
+        m.writer.count_calls();
+        m.writer.tail_calls();
     }
     return new Emitter(
         fn (string name, Vec<Width> params, Width result) use (m) => m

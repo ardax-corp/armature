@@ -1,3 +1,4 @@
+use armature::ir::Error;
 use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -105,4 +106,51 @@ test("WASI thread imports are checked on use and local definitions take preceden
     f.nodes.clear();
     assert!(m.function("wasi.thread-spawn", f)? == 1);
     assert!(m.finish().is_ok());
+}
+
+fn bytes_of(bool slot, bool counted) -> Result<Vec<byte>, Error> {
+    let m = Module::new();
+    if counted {
+        m.count_calls();
+    }
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let other = if slot {
+        f.push(Node::StackSlot(8))
+    } else {
+        0
+    };
+    f.output = f.push(Node::Direct("again", [other], w));
+    let _ = m.function("again", f)?;
+    return m.finish();
+}
+
+test("only functions with a slot have a larger frame where calls are counted") {
+    assert!(bytes_of(false, true)? == bytes_of(false, false)?);
+    assert!(bytes_of(true, true)? != bytes_of(true, false)?);
+}
+
+test("a module that exports less is smaller, and only what is there can be named") {
+    let sizes: Vec<int> = [];
+    for count in 0..4 {
+        let names: Vec<string> = [];
+        for k in 0..count {
+            names.push(["first", "second", "words"][k]);
+        }
+        let m = Module::new();
+        let w = Width::I64;
+        let f = Function::new([w], w);
+        f.output = 0;
+        let _ = m.function("first", f)?;
+        let _ = m.function("second", f)?;
+        let _ = m.zeroed("words", 8, 8)?;
+        let all = m.finish()?;
+        m.export_only(names);
+        let some = m.finish()?;
+        assert!((some == all) == (count == 3));
+        sizes.push(some.len());
+        m.export_only(["third"]);
+        assert!(m.finish().is_err());
+    }
+    assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2] && sizes[2] < sizes[3]);
 }

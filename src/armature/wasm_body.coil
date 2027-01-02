@@ -1,6 +1,7 @@
 use armature::cleanup_values::ReleaseValue;
 use armature::ir::call_inputs;
 use armature::Code;
+use armature::wasm_choices::Choices;
 use armature::wasm_simd::kernel;
 use armature::dwarf::uleb;
 use armature::graph::Graph;
@@ -141,6 +142,11 @@ fn tail_size(Prototype proto, int fixed) -> int {
 // zero remains available to the caller. Global zero points at the frame.
 const STACK_PAGES: int = 16;
 
+// What a call takes of an engine's stack besides eight bytes for each local.
+// Engines do not tell. With this, recursions of functions with a few locals and
+// with many take at most a quarter more in V8 than what is counted.
+const CALL: int = 80;
+
 fn slot_size(Node node) -> Result<int, Error> {
     let size = match node {
         Node::StackSlot(n) => n,
@@ -163,6 +169,8 @@ shared class Encoder {
     numbers: Vec<int>,
     debug: bool,
     trusted: bool,
+    // Whether it can end in a call.
+    tails: bool,
     protected: bool,
     // The locals of the frame's address, of the block to run next where
     // those have no structure, and the first one of the vectors.
@@ -771,6 +779,9 @@ impl Encoder {
                 releases.push(actions[site]);
                 site += 1;
             }
+            if self.ending(v).is_some() {
+                break;
+            }
             let mode = self.plan.mode[self.base + v];
             let acts = kind(node) == Kind::Effect;
             let known = same_as(node) >= 0;
@@ -807,6 +818,22 @@ impl Encoder {
         return Ok(site);
     }
 
+    // The name and the arguments of call `v`, if the function ends with it.
+    fn ending(int v) -> Option<(string, Vec<int>)> {
+        let block = self.graph.blocks[self.block];
+        if !self.tails || v + 1 != block.params.len() + block.nodes.len() {
+            return None;
+        }
+        if let Exit::Return(r) = block.exit {
+            if let Some(Node::Direct(name, args, w)) = self.node(v) {
+                if r == v && w == self.graph.result && w != Width::Bool {
+                    return Some((name, args));
+                }
+            }
+        }
+        return None;
+    }
+
     // Drops the result of a call that nobody asked for.
     fn forget(Node node) {
         let result = match node {
@@ -840,6 +867,16 @@ impl Encoder {
     fn finish(Exit exit, int at) -> Result<unit, Error> {
         match exit {
             Exit::Return(v) => {
+                if let Some(call) = self.ending(v) {
+                    let (name, args) = call;
+                    for arg in args {
+                        self.push(arg)?;
+                    }
+                    self.adjust_stack(false);
+                    self.code.emit(0x12); // return_call
+                    self.fixup(Fixup::Direct(name));
+                    return Ok(());
+                }
                 if self.graph.result != Width::Void {
                     self.push(v)?;
                     let other = self.plan.high[self.base + v];
@@ -1008,14 +1045,20 @@ fn encode(
     Vec<Vec<Width>> types,
     bool debug,
     Option<Vec<ReleaseValue>> cleanup,
-    bool trusted,
+    Choices choices,
 ) -> Result<Body, Error> {
     let shape = structure(g.blocks)?;
-    let plan = Plan::of(g, types, shape.order, cleanup, trusted)?;
+    let plan = Plan::of(g, types, shape.order, cleanup, choices.trusted)?;
     let (frame, slots, vectors) = frame_of(g, plan, shape.order)?;
     let widths = g.blocks[0].params;
     let (numbers, ranges) = plan.numbers(widths.len());
     let count = numbers.len();
+    if choices.counted && frame > 0 {
+        let least = (CALL + 8 * count + 16 * vectors) & -16;
+        if frame < least {
+            frame = least;
+        }
+    }
     // More locals of this function's own: two numbers, then the vectors.
     let base = -1;
     let next = -1;
@@ -1047,7 +1090,8 @@ fn encode(
         plan,
         numbers,
         debug,
-        trusted,
+        choices.trusted,
+        choices.tails && cleanup.is_none() && !debug,
         cleanup.is_some(),
         base,
         next,

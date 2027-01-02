@@ -130,7 +130,8 @@ a trap offset from a Node stack trace.
 
 ## Host contract
 
-- Every definition is exported by name. Direct calls can resolve forward
+- Every definition is exported by name, as are data and the table, unless
+  `Module.export_only(names)` says which. The memory is always exported. Direct calls can resolve forward
   or recursively. A called but undefined name imports a function from
   `env` with that name, except for the WASI bindings above.
   Declarations alone create no imports. Inspect
@@ -265,8 +266,22 @@ A pointer is an I64, and an access through it traps unless the address fits
 pointers always come from the module's own memory can leave it out with
 `Module.trust_pointers()`. It applies to the functions defined afterwards and
 covers each pointer and its sum with a displacement. Accesses outside
-the memory still trap. Pass the same choice to `wasm_key` when bodies
-are cached.
+the memory still trap.
+
+An engine keeps calls on a stack of its own. Its size differs between engines,
+and a program cannot ask how much is left or catch the end of it. With
+`Module.count_calls()` the frame of each function that has stack slots is at
+least as large as an estimate of what the function takes of that stack.
+A producer that compares the address of a slot with a limit can then end
+a deep recursion in its own way, well before the engine does. Functions
+without slots get no frame for that.
+
+`Module.tail_calls()` turns each direct call whose result the function returns
+at once into a tail call, so a recursion of such calls takes no stack. The
+frame of the function is gone by then, so the callee may not use an address
+of one of its slots. Functions with release actions or source maps keep their calls.
+
+Pass the same `Choices` to `wasm_key` when bodies are cached.
 
 ## Left out
 
