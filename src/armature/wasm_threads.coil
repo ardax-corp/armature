@@ -1,0 +1,95 @@
+// Function bodies for modules with shared memory, which a graph cannot say: atomic operations
+// on words, sleeping and waking, and the stack of a thread. All take and give I64, and an
+// address past 4 GiB traps. An adapter puts them in under the names a producer has for them.
+use armature::Code;
+use armature::ir::Width;
+use armature::wasm_body::Body;
+use armature::wasm_body::Fixup;
+use armature::wasm_ops::constant;
+use armature::wasm_ops::get;
+use armature::wasm_ops::index32;
+
+const WRAP = 0xa7;
+
+const SIGNED = 0xac;
+
+const SET = 0x24;
+
+const END = 0x0b;
+
+fn started() -> Code {
+    let c = Code::reserve(32);
+    c.emit(0); // no locals
+    return c;
+}
+
+fn ended(Code c, Vec<(int, Fixup)> fixes) -> Body {
+    c.emit(END);
+    return new Body(c, fixes, true, 0, 1);
+}
+
+// `op` on memory with this alignment, as a power of two.
+fn atomic(Code c, int op, int align) {
+    for b in [0xfe, op, align, 0] {
+        c.emit(b);
+    }
+}
+
+/// `(address, expected, desired)`: stores `desired` where `expected` is, and gives what was there.
+fn compare_exchange() -> Body {
+    let c = started();
+    index32(c, 0, 0);
+    get(c, 1);
+    get(c, 2);
+    atomic(c, 0x49, 3);
+    return ended(c, Vec::new());
+}
+
+/// `(address, addend)`: adds to the word and gives what was there.
+fn fetch_add() -> Body {
+    let c = started();
+    index32(c, 0, 0);
+    get(c, 1);
+    atomic(c, 0x1f, 3);
+    return ended(c, Vec::new());
+}
+
+/// `(address, expected, nanoseconds)`: sleeps while the low 32 bits of `expected` are at the
+/// address, without an end if the time is negative. Gives 0 when woken, 1 when something else
+/// was there and 2 when the time was up. Traps where the host does not let its thread sleep.
+fn wait() -> Body {
+    let c = started();
+    index32(c, 0, 0);
+    get(c, 1);
+    c.emit(WRAP);
+    get(c, 2);
+    atomic(c, 0x01, 2);
+    c.emit(SIGNED);
+    return ended(c, Vec::new());
+}
+
+/// `(address, count)`: wakes as many that sleep on the address at most, and gives how many.
+fn notify() -> Body {
+    let c = started();
+    index32(c, 0, 0);
+    get(c, 1);
+    c.emit(WRAP);
+    atomic(c, 0x00, 2);
+    c.emit(SIGNED);
+    return ended(c, Vec::new());
+}
+
+/// `(floor, top)`: the calling instance has its stack between these from now on, for
+/// `Module.given_stacks`. The caller must have no frame itself. Gives 0.
+fn use_stack() -> Body {
+    let c = started();
+    let fixes: Vec<(int, Fixup)> = Vec::new();
+    for global in [1, 0] {
+        index32(c, 1 - global, 0);
+        c.emit(SET);
+        fixes.push((c.offset(), Fixup::Global(global)));
+        c.emit(global);
+    }
+    constant(c, Width::I64, 0);
+    return ended(c, fixes);
+}
