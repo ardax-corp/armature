@@ -35,11 +35,11 @@ BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/r
 # The list a client gets from pipeline::scalar_graphs(false), then reorder. It
 # checks the graph once, where the separate passes below check after each.
 LIBRARY = ("library",)
-STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "loads", "reuse", "dead", "schedule")
+STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
 # Loop vectorization first needs the loop's original shape. Offset folding
 # exposes private fields to slot promotion and dead-store elimination.
 FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "divisions",
-        "loads", "reuse", "stores", "coalesce", "slp", "dead", "schedule")
+        "reuse", "stores", "coalesce", "slp", "dead", "schedule")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD)
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")
