@@ -1,5 +1,5 @@
 // The module of testing/wasm_threads.coil: each instance has the stack it was given, and
-// words are shared. The module comes on standard input.
+// words are shared. The module comes on standard input, after `--linked` one of a linker.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { once } from 'node:events';
@@ -7,6 +7,7 @@ import { Worker, isMainThread, workerData } from 'node:worker_threads';
 
 const module = workerData?.module ?? new WebAssembly.Module(readFileSync(0));
 const memory = workerData?.memory ?? new WebAssembly.Memory({ initial: 18, maximum: 64, shared: true });
+const linked = workerData?.linked ?? process.argv.includes('--linked');
 const { exports: api } = new WebAssembly.Instance(module, { env: { memory } });
 if (isMainThread) {
   const words = new BigInt64Array(memory.buffer);
@@ -20,7 +21,7 @@ if (isMainThread) {
   // No instance takes memory for a stack.
   const size = memory.buffer.byteLength;
   const floor = BigInt(memory.grow(1)) * 65536n;
-  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, floor } });
+  const worker = new Worker(new URL(import.meta.url), { workerData: { module, memory, linked, floor } });
   const exit = once(worker, 'exit');
   if (at(place) === 0n) {
     api.wait(place, 0n, 10_000_000_000n);
@@ -45,5 +46,9 @@ if (isMainThread) {
   api.stack(floor, floor + 48n);
   assert.throws(() => api.work(0n), WebAssembly.RuntimeError);
 } else {
+  // No stack until it is given one, which a linked module cannot check.
+  if (!linked) {
+    assert.throws(() => api.work(1000n), WebAssembly.RuntimeError);
+  }
   api.wasi_thread_start(1, Number(workerData.floor));
 }

@@ -158,9 +158,13 @@ impl Module {
 
     /// Leaves the stacks of threads to the producer. The first instance has the static one of
     /// a module without threads. Any other one has none until `wasi_thread_start` has called
-    /// `armature::wasm_threads::use_stack`, before anything that needs a frame. A thread then
-    /// takes no memory that stays when it ends. In an object the first instance has no check
-    /// for the end of its stack until it has called `use_stack` too.
+    /// `armature::wasm_threads::use_stack`, and a function with a frame traps before that. A
+    /// thread then takes no memory that stays when it ends.
+    ///
+    /// In an object nothing checks this: until an instance has called `use_stack`, its frames
+    /// are on the one stack that the linker made, which all instances share, without a check
+    /// for its end. So each thread must call it before any function with a frame, and the
+    /// first instance calls it to have that check.
     pub fn given_stacks() {
         self.gives_stacks = true;
     }
@@ -598,7 +602,9 @@ impl Module {
             1
         };
         let base = pages * 65536;
-        let guard = if threads && initialized > 0 {
+        // The first instance has to be known where only it has a stack.
+        let given = stack && threads && self.gives_stacks;
+        let guard = if threads && initialized > 0 || given {
             (base + self.storage.size + 3) & -4
         } else {
             0
@@ -849,7 +855,7 @@ impl Module {
             }
         }
         if start {
-            blob(code, start_body(self.storage, base, guard, stack && grows));
+            blob(code, start_body(self.storage, base, guard, stack && grows, given));
         }
         section(out, 10, code);
         if let Some(layout) = self.trace {

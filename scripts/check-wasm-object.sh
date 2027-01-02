@@ -23,4 +23,4 @@ node tests/wasm_link.mjs target/linked-names.wasm
     testing/wasm_threads.coil -- object >target/threads.wasm.o
 "${WASM_LD:-wasm-ld}" --no-entry --stack-first --import-memory --shared-memory --max-memory=4194304 \
     target/threads.wasm.o -o target/linked-threads.wasm
-node tests/wasm_threads.mjs <target/linked-threads.wasm
+node tests/wasm_threads.mjs --linked <target/linked-threads.wasm
