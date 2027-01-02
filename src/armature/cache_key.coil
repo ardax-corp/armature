@@ -35,7 +35,7 @@ const CODEGEN_VERSION = 36;
 const SCALAR_VERSION = 8;
 
 // The same for the passes of an optimization level.
-const LEVEL_VERSION = 1;
+const LEVEL_VERSION = 2;
 
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.
@@ -630,10 +630,13 @@ fn level_key(TargetSpec spec, bool tables, string pipeline, Graph g, Level level
     let out = Code::reserve(40 + g.blocks.len() * 16);
     text(out, "armature.level");
     number(out, LEVEL_VERSION);
-    out.emit(match level {
-        Level::Fast => 0,
-        Level::Full => 1,
-    });
+    out.emit(
+        match level {
+            Level::Fast => 0,
+            Level::Full => 1,
+            Level::FullPageReads => 2,
+        },
+    );
     return finish_key(out, spec, tables, pipeline, g);
 }
 

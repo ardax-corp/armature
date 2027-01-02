@@ -1,6 +1,6 @@
 use pair_shapes::shapes as pairs;
 use loop_shapes::{A, B, DST, K, N, SEED, at, block, branch, c, element, jump, low, op, open, small, up, zext};
-use search_shapes::{finish, letter, shapes, until};
+use search_shapes::{finish, letter, letters, shapes, until};
 use armature::counted_loops::vectorize_counted_loops;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -17,6 +17,8 @@ use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Width;
 use armature::places::transform;
+use armature::pipeline::Level;
+use armature::pipeline::level_graphs;
 use armature::search_loops::vectorize_search_loops;
 use armature::search_loops::vectorize_search_loops_if;
 use armature::search_loops::vectorize_search_loops_tracked;
@@ -256,4 +258,12 @@ fn b_loads(int p) -> Vec<Node> {
         Node::Load(Width::I32, p + 2),
         Node::StoreAt(p, 4096, p + 3),
     ];
+}
+
+test("only explicit page reads permit a packed search") {
+    let g = letters()?;
+    for level in [Level::Fast, Level::Full, Level::FullPageReads] {
+        let out = transform_graph_many(g, level_graphs(level, None))?;
+        assert!((masks(out).len() > 0) == (level == Level::FullPageReads));
+    }
 }

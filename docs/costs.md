@@ -126,7 +126,7 @@ stack and allocation counts for all three targets.
 ### What each pass of the full level is worth
 
 `scripts/bench-costs.sh --without` builds every workload with one pass of
-[`Level::Full`](pipeline.md#start-from-an-optimization-level) left out. Below
+[`Level::FullPageReads`](pipeline.md#start-from-an-optimization-level) left out. Below
 1, the build or the program takes less without the pass. Compile work counts
 the host instructions of whole builds for x86-64, and all numbers are
 geometric means over the fifteen workloads.

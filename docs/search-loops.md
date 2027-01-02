@@ -94,9 +94,17 @@ overlapping arrays give the result of the original loop.
 
 ## Memory behind the match
 
+Fast and Full omit this pass. Selecting `Level::FullPageReads` or calling
+the pass directly permits the extra reads described below. Keep Full for
+tagged allocations, device memory or any frontend that requires exact
+access bounds. For Coil vectors, only the initialized length tells you
+which elements hold values. Spare capacity gives no guarantee that bytes
+after those elements are initialized, or that bytes before a slice belong
+to it.
+
 The original loop stops at the match, so the elements behind it may be on a
-page that is not mapped. The packed loop never causes a fault that the
-original loop would not have caused, because it reads a block only if the
+page that is not mapped. With ordinary page protection, the packed loop
+keeps reads within mapped pages because it reads a block only if the
 original loop reads an element in the same page.
 
 - **One array** is read in aligned blocks, which never cross a page. They

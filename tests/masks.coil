@@ -76,6 +76,8 @@ test("values of any size keep their mask") {
         (Node::Apply(Binary::ShrS, 1, 3), 24),
         (Node::Apply(Binary::DivU, 2, 1), 0),
         (Node::Apply(Binary::DivU, 2, 3), 0),
+        (Node::Apply(Binary::DivU, 2, 3), 4294967296),
+        (Node::Apply(Binary::RemU, 1, 3), -4294967296),
         (Node::Apply(Binary::RemU, 1, 3), 0),
         (Node::Apply(Binary::Or, 2, 3), -1),
         (Node::LoadNarrow(Narrow::Byte, Extension::Signed, Width::I32, 0), 0),

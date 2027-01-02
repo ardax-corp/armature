@@ -109,7 +109,7 @@ test("workers run every pass of an optimization level") {
         ("leaf", leaf()),
         ("another", caller()),
     ];
-    for level in [Level::Fast, Level::Full] {
+    for level in [Level::Fast, Level::Full, Level::FullPageReads] {
         let passes = level_graphs(level, Some(TargetSpec::parse("x86_64")?));
         let simple = transform_graph_many(leaf(), passes)?;
         assert!(simple.blocks[0].nodes[0] != Node::StackSlot(8));

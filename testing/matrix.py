@@ -33,7 +33,7 @@ MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243, "x86_64-windows": desk
 WASM = "wasm32"
 FIELD, VECTOR, COPY = "field", "vector", "copy"
 REJECTED = re.compile(r"(optimize|emit) Error::Unsupported")
-VARIANTS = ("as written", "scalar passes", "all passes")
+VARIANTS = ("as written", "scalar passes", "Fast", "Full", "FullPageReads")
 
 
 class Machine:

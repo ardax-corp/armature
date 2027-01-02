@@ -138,7 +138,7 @@ test("an optimization level makes the same graph with and without source positio
             rows.push(row);
         }
         let spec = TargetSpec::parse("x86_64")?;
-        for level in [Level::Fast, Level::Full] {
+        for level in [Level::Fast, Level::Full, Level::FullPageReads] {
             let plain = transform_graph_many(graph, level_graphs(level, Some(spec)))?;
             let (out, ids) = transform(graph, rows, tracked_level(level, Some(spec)))?;
             // A cache key covers the whole graph.

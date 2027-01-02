@@ -79,6 +79,7 @@ test("cache revision, target, feature, table and pipeline contributions are stab
         keys.push(key(spec, false, "fold:1\0dce", g));
         keys.push(level_key(spec, false, "", g, Level::Fast));
         keys.push(level_key(spec, false, "", g, Level::Full));
+        keys.push(level_key(spec, false, "", g, Level::FullPageReads));
         keys.push(scalar_key(spec, false, "", g, false, false));
         keys.push(scalar_key(spec, false, "", g, false, true));
     }

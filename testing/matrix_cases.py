@@ -536,7 +536,8 @@ def run_graph(case, args, shared, events, mode, allocated):
 
 # --- generator ---
 
-SPECIAL = (0, 1, -1, 2, 7, 255, 0x7fffffff, -0x80000000, 0x80000000, (1 << 63) - 1, -(1 << 63))
+SPECIAL = (0, 1, -1, 2, 7, 255, 1 << 32, -(1 << 32), (1 << 32) + 1,
+           0x7fffffff, -0x80000000, 0x80000000, (1 << 63) - 1, -(1 << 63))
 DOUBLES = (0., -0., 1., -1.5, 0.1, 1e-310, 1e300, -3e38, 2147483648., 9.3e18, -1e19,
            3.5e38, math.inf, -math.inf, math.nan)
 
@@ -1518,6 +1519,16 @@ def literal_counts(w, op):
 
 def fixed():
     """Named deterministic cases. Every listed input runs on each target."""
+    # High payload bits must not turn a zero divisor into a nonzero one.
+    for op in ("divu", "remu"):
+        for raw in (1 << 32, -(1 << 32), (1 << 32) + 3):
+            b = Block([I32])
+            mask = b.push("const", I32, 255)
+            x = b.push("apply", "and", 0, mask) if op == "divu" else 0
+            value = b.push("apply", op, x, b.push("const", I32, raw))
+            b.exit = ("return", b.push("apply", "and", value, mask))
+            vectors = [([n], bytes(SHARED), "nearest") for n in (0, 0x1234, 0xffffffff)]
+            yield f"{op} masked I32 divisor {raw}", Case([b], I32, vectors)
     for w in INTEGERS:
         for sign in "su":
             for op in ("add", "sub", "mul"):

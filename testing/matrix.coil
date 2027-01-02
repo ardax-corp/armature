@@ -26,11 +26,9 @@ use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
-use armature::ir::transform_many;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
-use armature::pipeline::scalar_functions;
 use armature::pipeline::Level;
 use armature::pipeline::tracked_level;
 use armature::pipeline::scalar_graphs;
@@ -456,10 +454,15 @@ fn variant(Option<TargetSpec> target, Graph g, int kind) -> Result<Graph, Error>
     if kind == 0 {
         return Ok(g);
     }
-    if kind == 2 {
+    if kind >= 2 {
+        let level = match kind {
+            2 => Level::Fast,
+            3 => Level::Full,
+            default => Level::FullPageReads,
+        };
         // One at a time, so that the graph is checked after each pass.
         let steps: Vec<Graph -> Graph> = Vec::new();
-        for pass in tracked_level(Level::Full, target) {
+        for pass in tracked_level(level, target) {
             steps.push(fn (Graph g) use (pass) => pass(g, None));
         }
         return transform_graph_many(g, steps);
@@ -470,24 +473,15 @@ fn variant(Option<TargetSpec> target, Graph g, int kind) -> Result<Graph, Error>
     return transform_graph_many(g, passes);
 }
 
-fn emit(
-    Option<TargetSpec> target,
-    Emitter out,
-    string name,
-    Graph g,
-    int kind,
-) -> Result<int, Error> {
-    if g.blocks.len() == 1 {
+fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
+    // Exercise the Function writer too, but always emit the graph we checked.
+    if kind < 2 && g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
-            let f = new Function(b.params, g.result, b.nodes, id);
-            if kind != 0 {
-                f = transform_many(f, scalar_functions(kind == 2))?;
-            }
-            return out.function(name, f);
+            return out.function(name, new Function(b.params, g.result, b.nodes, id));
         }
     }
-    return out.graph(name, variant(target, g, kind)?);
+    return out.graph(name, g);
 }
 
 fn report(string message) {
@@ -544,7 +538,7 @@ fn main() {
                 raise "case " + at.show() + " " + e.show();
             },
         };
-        for kind in 0..3 {
+        for kind in 0..5 {
             let name = "c" + at.show() + "_" + kind.show();
             match variant(target, g, kind) {
                 Ok(optimized) => {
@@ -554,14 +548,14 @@ fn main() {
                             continue;
                         }
                     }
+                    if let Err(e) = emit(out, name, optimized, kind) {
+                        report(name + " emit " + e.show());
+                    }
                 },
                 Err(e) => {
                     report(name + " optimize " + e.show());
                     continue;
                 },
-            }
-            if let Err(e) = emit(target, out, name, g, kind) {
-                report(name + " emit " + e.show());
             }
         }
         at += 1;

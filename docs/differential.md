@@ -112,9 +112,10 @@ scripts/check-matrix.sh --random-only --seed 200 --count 2000 --keep-going
 The [generator and interpreter](../testing/matrix_cases.py) define every
 operation with exact Python integers and fractions. The [Coil driver](../testing/matrix.coil)
 only rebuilds the graph, so it shares no semantics with the interpreter.
-Each graph is compiled three times per target. The first is as written,
-the second runs the scalar passes, and the third adds vectorization,
-offset folding, dead store removal and instruction reordering.
+Each target runs five versions of each graph against the interpreter.
+These cover the original graph, scalar passes, Fast, Full and FullPageReads.
+Even single-block returns go through the complete graph pipeline for each
+level. Native allocation checks and emission use the same transformed graph.
 
 - Parameters, block arguments, calls and results mix I32, I64, I128, Bool,
   F32 and F64. The [runner](../testing/matrix.py) assigns registers and stack
