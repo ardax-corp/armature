@@ -67,13 +67,13 @@ def sizes(data):
     return {"bytes": code, "unwind": unwind}
 
 
-def link(driver, source, placement, path):
+def link(driver, source, placement, path, symbol="run"):
     subprocess.run([driver, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-z,noexecstack",
                     f"-Wl,--defsym=placement={placement * 16}", "-Wl,-T,benchmarks/image.ld",
-                    source, "-o", path], check=True)
+                    f"-Wl,--gc-sections,-e,{symbol}", source, "-o", path], check=True)
     found, symbols = parse(path.read_bytes())
     (address, body), = ((address, body) for name, _, address, body in found if name == ".image")
-    return bytes(address - costs.BASE) + body, symbols["run"] - costs.BASE
+    return bytes(address - costs.BASE) + body, symbols[symbol] - costs.BASE
 
 
 def compile_other(arch, compiler, case, path):
