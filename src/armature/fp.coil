@@ -492,6 +492,7 @@ fn plan_rows(
                 hints.floats,
                 hints.wanted_floats,
                 hints.lasting,
+                true,
             ),
         ),
         None => None,
@@ -512,6 +513,7 @@ fn plan_rows(
                     hints.integers,
                     shifted(hints.wanted, fp_frame / 8),
                     hints.lasting,
+                    true,
                 ),
             );
         }

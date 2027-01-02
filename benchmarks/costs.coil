@@ -35,13 +35,14 @@ use armature::loops::reorder;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::scalar_graphs;
-use armature::search_loops::vectorize_search_loops;
+use armature::rotate::rotate_loops;
 use armature::rv64::float_target as rv_floats;
 use armature::scalar_graph::legalize_ranges;
 use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::plan_blocks;
 use armature::scalarize::promote_graph_slots;
 use armature::simplify::propagate_branches;
+use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
 use armature::targets::TargetSpec;
 use armature::vector_loops::vectorize_loops;
@@ -79,6 +80,7 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("counted", vectorize_counted_loops),
         ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
+        ("rotate", rotate_loops),
     ];
 }
 
@@ -109,7 +111,8 @@ fn select_passes(string names) -> Result<Selection, string> {
     } else if names != "none" {
         for name in names.split(",") {
             labels.push(name);
-            passes.push(find_pass(name)?);
+            // A second run of a pass has a label of its own, like merge:2.
+            passes.push(find_pass(name.split(":")[0])?);
         }
     }
     return Ok(new Selection(labels, passes));

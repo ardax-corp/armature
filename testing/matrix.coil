@@ -34,7 +34,9 @@ use armature::pair_args::PairPlan;
 use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
+use armature::merge::merge_blocks;
 use armature::pipeline::scalar_graphs;
+use armature::rotate::rotate_loops;
 use armature::records::compact_bits;
 use armature::slp::vectorize_graph;
 use armature::switches::Case;
@@ -470,6 +472,8 @@ fn variant(Graph g, int kind) -> Result<Graph, Error> {
     passes.push(coalesce_params);
     passes.push(remove_dead_values);
     if kind == 2 {
+        passes.push(rotate_loops);
+        passes.push(merge_blocks);
         passes.push(reorder);
     }
     return transform_graph_many(g, passes);

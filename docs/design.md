@@ -1929,7 +1929,10 @@ The second plan also treats the callee-saved registers as ordinary
 registers that survive calls. Values that cross a call get them first, and
 what does not fit goes to a slot once instead of being saved around every
 call. Around a loop, values try to return to the register or slot where the
-loop header expects them.
+loop header expects them. A loop of one block is its own header: once its
+parameters have homes, the values for the next round try to reuse them. A
+parameter that is stored before the first call needs no preserved register
+either.
 
 Armature then [estimates both plans](../src/armature/split_homes.coil). A
 memory access costs four times as much as a register copy, and each loop

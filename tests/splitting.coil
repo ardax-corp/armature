@@ -7,6 +7,7 @@ use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
+use armature::graph::transform_graph;
 use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::Conversion;
@@ -16,7 +17,9 @@ use armature::ir::Function;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::infer;
+use armature::merge::merge_blocks;
 use armature::registers::saves_registers;
+use armature::rotate::rotate_loops;
 use armature::split_homes::improve;
 use armature::split_homes::integer_homes;
 use armature::split_homes::saves_once;
@@ -177,6 +180,36 @@ test("a loop loads and stores each value that does not fit at most once") {
     }
 }
 
+// The values of a loop of one block that the jump back moves between slots.
+fn shuffled(Native t, Graph g, int block) -> Result<int, Error> {
+    let m = native_machine(t);
+    let plan = plan_for(new LocalAllocator(m), m, g)?;
+    let count = -1;
+    if let Some(better) = improve(m, g, verify_graph(g)?, plan)? {
+        let (next, split, _) = better;
+        count = 0;
+        if let Exit::Branch(_, yes, _) = split.blocks[block].exit {
+            let row = next.regs[block];
+            for i in 0..yes.args.len() {
+                let from = row[yes.args[i]];
+                if from >= FIRST_SLOT && row[i] >= FIRST_SLOT && from != row[i] {
+                    count += 1;
+                }
+            }
+        }
+    }
+    return Ok(count);
+}
+
+test("a loop of one block stores each new value where the next round expects it") {
+    let g = transform_graph(transform_graph(carried(26), rotate_loops)?, merge_blocks)?;
+    assert!(g.blocks.len() == 3);
+    for t in targets() {
+        assert!(shuffled(t, g, 1)? == 0);
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
 // Values that cross many calls, more than the preserved registers hold.
 fn across_calls(int live, int calls) -> Graph {
     let w = Width::I64;
@@ -208,6 +241,51 @@ test("values stay in one home across calls instead of being saved around each") 
             held = !saves_registers(next.saves[0]);
         }
         assert!(held);
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
+// A loop of one block with more values across its calls than registers.
+fn calling_loop(int live) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let params: Vec<Width> = [w, w];
+    let initial: Vec<int> = [1, 1];
+    for i in 0..live {
+        params.push(w);
+        initial.push(entry.push(Node::LoadAt(w, 0, i * 8)));
+    }
+    entry.exit = Exit::Jump(new Edge(1, initial));
+    let body = Block::new(params); // count, total, values
+    let total = 1;
+    let next: Vec<int> = Vec::new();
+    for i in 0..live {
+        total = body.push(Node::Call(0, [total, 2 + i, 0], w));
+        next.push(2 + i);
+    }
+    let left = body.push(Node::Apply(Binary::Sub, 0, body.push(Node::Const(w, 1))));
+    let more = body.push(Node::Apply(Binary::GtS, left, body.push(Node::Const(w, 0))));
+    let args: Vec<int> = [left, total];
+    for id in next {
+        args.push(id);
+    }
+    body.exit = Exit::Branch(more, new Edge(1, args), new Edge(2, [total]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, body, done], w);
+}
+
+test("a value stored before the first call leaves the preserved registers to others") {
+    let g = calling_loop(12);
+    for t in targets() {
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        let saves = plan.saves[1];
+        if let Some(found) = improve(m, g, verify_graph(g)?, plan)? {
+            let (next, _, _) = found;
+            saves = next.saves[1];
+        }
+        assert!(!saves_registers(saves), t.show());
         assert!(check_case(t, g).is_ok());
     }
 }
