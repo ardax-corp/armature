@@ -1,0 +1,156 @@
+// Operations on bits, spelled without the instructions that do them. The C
+// form of each kernel is in benchmarks/kernels/bits.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+const H = Width::I32;
+
+fn shr(Code b, int x, int n) -> int {
+    return b.op(Binary::ShrU, x, b.c(n));
+}
+
+fn shr32(Code b, int x, int n) -> int {
+    return b.op(Binary::ShrU, x, b.k(n));
+}
+
+fn shl32(Code b, int x, int n) -> int {
+    return b.op(Binary::Shl, x, b.k(n));
+}
+
+// for (i = 0; i < n; i++) total += f(p[i]), up to the addition
+fn total(Code b) -> (int, int) {
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 1);
+    return (i, b.load(W, 0, i));
+}
+
+fn added(Code b, int i, int x) -> Result<Vec<(string, Graph)>, Error> {
+    b.again([b.next(i), b.add(i + 1, x)]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+// for (i = 0; i < n; i++) out[i] = f(p[i]), up to the store
+fn each(Code b) -> (int, int) {
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    return (i, b.load(H, 1, i));
+}
+
+fn stored(Code b, int i, int x) -> Result<Vec<(string, Graph)>, Error> {
+    b.store(0, i, x);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn popcount_loop() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let (i, word) = total(b);
+    let x = b.repeat([word, i + 1]);
+    b.need(b.op(Binary::Ne, x, b.c(0)));
+    b.again([b.and(x, b.sub(x, b.c(1))), b.next(x + 1)]);
+    b.again([b.next(i), x + 1]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn popcount_masks() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let (i, x) = total(b);
+    x = b.sub(x, b.and(shr(b, x, 1), b.c(0x5555555555555555)));
+    let low = b.and(x, b.c(0x3333333333333333));
+    x = b.add(low, b.and(shr(b, x, 2), b.c(0x3333333333333333)));
+    x = b.and(b.add(x, shr(b, x, 4)), b.c(0x0f0f0f0f0f0f0f0f));
+    return added(b, i, shr(b, b.mul(x, b.c(0x0101010101010101)), 56));
+}
+
+fn leading_zeros_loop() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let (i, word) = total(b);
+    let x = b.repeat([word, b.c(64)]);
+    b.need(b.op(Binary::Ne, x, b.c(0)));
+    b.again([shr(b, x, 1), b.sub(x + 1, b.c(1))]);
+    return added(b, i, x + 1);
+}
+
+fn lowest_bit() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let (i, x) = total(b);
+    return added(b, i, b.and(x, b.sub(b.c(0), b.load(W, 0, i))));
+}
+
+fn byte_swap_shifts() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let (i, x) = each(b);
+    let high = b.or(shl32(b, x, 24), shl32(b, b.and(x, b.k(0xff00)), 8));
+    let low = b.or(high, b.and(shr32(b, x, 8), b.k(0xff00)));
+    return stored(b, i, b.or(low, shr32(b, x, 24)));
+}
+
+fn rotate_shifts() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let (i, x) = each(b);
+    return stored(b, i, b.or(shl32(b, x, 7), shr32(b, b.load(H, 1, i), 25)));
+}
+
+fn parity_folds() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let (i, x) = total(b);
+    for n in [32, 16, 8, 4, 2, 1] {
+        x = b.xor(x, shr(b, x, n));
+    }
+    return added(b, i, b.and(x, b.c(1)));
+}
+
+fn bit_reverse_masks() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let (i, x) = each(b);
+    for (n, mask) in [(1, 0x55555555), (2, 0x33333333), (4, 0x0f0f0f0f), (8, 0x00ff00ff)] {
+        let high = b.and(shr32(b, x, n), b.k(mask));
+        x = b.or(high, shl32(b, b.and(x, b.k(mask)), n));
+    }
+    return stored(b, i, b.or(shr32(b, x, 16), shl32(b, x, 16)));
+}
+
+fn absolute_shifts() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let (i, x) = each(b);
+    let sign = b.op(Binary::ShrS, x, b.k(31));
+    return stored(b, i, b.sub(b.xor(b.load(H, 1, i), sign), sign));
+}
+
+fn spread(Code b, int x) -> int {
+    x = b.and(x, b.k(0xffff));
+    for (n, mask) in [(8, 0x00ff00ff), (4, 0x0f0f0f0f), (2, 0x33333333), (1, 0x55555555)] {
+        x = b.and(b.or(x, shl32(b, x, n)), b.k(mask));
+    }
+    return x;
+}
+
+fn morton_codes() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, x, y, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let even = spread(b, b.load(H, 1, i));
+    b.store(0, i, b.or(even, shl32(b, spread(b, b.load(H, 2, i)), 1)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("popcount_loop", popcount_loop),
+        ("popcount_masks", popcount_masks),
+        ("leading_zeros_loop", leading_zeros_loop),
+        ("lowest_bit", lowest_bit),
+        ("byte_swap_shifts", byte_swap_shifts),
+        ("rotate_shifts", rotate_shifts),
+        ("parity_folds", parity_folds),
+        ("bit_reverse_masks", bit_reverse_masks),
+        ("absolute_shifts", absolute_shifts),
+        ("morton_codes", morton_codes),
+    ];
+}
