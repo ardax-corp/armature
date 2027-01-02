@@ -1,0 +1,415 @@
+// Functions that end with calls. tests/tail_calls.c runs the long chains,
+// which would overflow the stack if any link kept its frame.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::tail_calls::tail_fits;
+use armature::targets::Emitter;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// The counter comes first. At zero, return a value made by the callback.
+class Chain {
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
+// Call the other function with one less, and with its arguments changed.
+fn link(Chain c, fn(Block) -> int finish, fn(Block) -> Node next) -> Graph {
+    let entry = Block::new(c.params);
+    let zero = entry.push(Node::Const(Width::I64, 0));
+    let done = entry.push(Node::Apply(Binary::Eq, 0, zero));
+    let all: Vec<int> = [];
+    for i in 0..c.params.len() {
+        all.push(i);
+    }
+    entry.exit = Exit::Branch(done, new Edge(1, all), new Edge(2, all));
+    let end = Block::new(c.params);
+    end.exit = Exit::Return(finish(end));
+    let more = Block::new(c.params);
+    let call = next(more);
+    more.exit = Exit::Tail(more.push(call));
+    return new Graph([entry, end, more], c.result);
+}
+
+fn less(Block b) -> int {
+    let one = b.push(Node::Const(Width::I64, 1));
+    return b.push(Node::Apply(Binary::Sub, 0, one));
+}
+
+fn plus(Block b, int id, int n) -> int {
+    return b.push(Node::Apply(Binary::Add, id, b.push(Node::Const(Width::I64, n))));
+}
+
+fn constant(Block b, int n) -> int {
+    return b.push(Node::Const(Width::I64, n));
+}
+
+fn words(int count) -> Vec<Width> {
+    let out: Vec<Width> = [];
+    for _ in 0..count {
+        out.push(Width::I64);
+    }
+    return out;
+}
+
+// Weigh the arguments so that no two can change places.
+fn digest(Block b, int count) -> int {
+    let sum = constant(b, 0);
+    for i in 1..count {
+        let weight = constant(b, 2 * i + 1);
+        sum = b.push(Node::Apply(Binary::Add, sum, b.push(Node::Apply(Binary::Mul, i, weight))));
+    }
+    return sum;
+}
+
+fn parity(Emitter m) {
+    let c = new Chain(words(1), Width::I64);
+    for step in [("even", "odd", 1), ("odd", "even", 0)] {
+        let (name, other, answer) = step;
+        let _ = m.graph(
+            name,
+            link(
+                c,
+                fn (Block b) use (answer) => constant(b, answer),
+                fn (Block b) use (other) => Node::Direct(other, [less(b)], Width::I64),
+            ),
+        )?;
+    }
+}
+
+// Every register argument and several on the stack change places. One of
+// the two has a frame that hides the stack arguments from short offsets.
+fn rotated(Emitter m) {
+    let c = new Chain(words(13), Width::I64);
+    for step in [("turn_left", "turn_right", 1), ("turn_right", "turn_left", 5)] {
+        let (name, other, by) = step;
+        let _ = m.graph(
+            name,
+            link(
+                c,
+                fn (Block b) => digest(b, 13),
+                fn (Block b) use (other, by) {
+                    let left = less(b);
+                    if by == 5 {
+                        let far = b.push(Node::StackSlot(40000));
+                        let _ = b.push(Node::StoreAt(far, 39992, left));
+                        left = b.push(Node::LoadAt(Width::I64, far, 39992));
+                    }
+                    let ids: Vec<int> = [left];
+                    for i in 0..12 {
+                        ids.push((i + by) % 12 + 1);
+                    }
+                    return Node::Direct(other, ids, Width::I64);
+                },
+            ),
+        )?;
+    }
+}
+
+// A callee with fewer arguments, and one with more that still fit.
+fn uneven(Emitter m, TargetSpec spec) {
+    let w = Width::I64;
+    let wide = words(13);
+    let small = words(2);
+    assert_fits(spec, new Prototype(wide, w), new Prototype(small, w))?;
+    let c = new Chain(wide, w);
+    let _ = m.graph(
+        "shrink",
+        link(
+            c,
+            fn (Block b) => digest(b, 13),
+            fn (Block b) => Node::Direct("grow", [less(b), digest(b, 13)], Width::I64),
+        ),
+    )?;
+    // The stack arguments do not fit, so this link is an ordinary call.
+    let b = Block::new(small);
+    let ids: Vec<int> = [0];
+    for i in 1..13 {
+        ids.push(plus(b, 1, i));
+    }
+    b.exit = Exit::Return(b.push(Node::Direct("shrink", ids, w)));
+    let _ = m.graph("grow", new Graph([b], w))?;
+}
+
+fn assert_fits(TargetSpec spec, Prototype from, Prototype to) -> Result<unit, Error> {
+    if !tail_fits(spec, from, to) || tail_fits(spec, to, from) {
+        raise Error::Unsupported("unexpected answer from tail_fits");
+    }
+    return Ok(());
+}
+
+fn pairs(Emitter m) {
+    for shape in [
+        ("words", Width::I64Pair, Width::I64, Width::I64),
+        ("doubles", Width::F64Pair, Width::F64, Width::F64),
+        ("mixed", Width::I64F64, Width::I64, Width::F64),
+        ("floats", Width::F32Pair, Width::F32, Width::F32),
+    ] {
+        let (name, result, x, y) = shape;
+        let c = new Chain([Width::I64, x, y], result);
+        for step in [("_a", "_b"), ("_b", "_a")] {
+            let (own, other) = step;
+            let target = name + other;
+            let _ = m.graph(
+                name + own,
+                link(
+                    c,
+                    fn (Block b) use (result) => if result == Width::F32Pair {
+                        b.push(Node::Direct("make_floats", [1, 2], result))
+                    } else {
+                        b.push(Node::Words(1, 2))
+                    },
+                    fn (Block b) use (target, result, x, y) {
+                        let args: Vec<int> = if x == y {
+                            [less(b), 2, 1]
+                        } else {
+                            [less(b), plus(b, 1, 3), 2]
+                        };
+                        return Node::Direct(target, args, result);
+                    },
+                ),
+            )?;
+        }
+    }
+}
+
+// Both register files, with floats beyond the last register.
+fn floats(Emitter m) {
+    let params: Vec<Width> = [Width::I64];
+    for i in 0..10 {
+        params.push(Width::F64);
+        params.push(Width::F32);
+        params.push(Width::I64);
+    }
+    let c = new Chain(params, Width::F64);
+    for step in [("blend_a", "blend_b"), ("blend_b", "blend_a")] {
+        let (name, other) = step;
+        let _ = m.graph(
+            name,
+            link(
+                c,
+                fn (Block b) {
+                    let sum = b.push(Node::Const(Width::F64, 0));
+                    for i in 1..31 {
+                        let x = i;
+                        if i % 3 == 2 {
+                            x = b.push(Node::Convert(Conversion::Promote, i));
+                        } else if i % 3 == 0 {
+                            x = b.push(Node::Convert(Conversion::ToF64(Extension::Signed), i));
+                        }
+                        let n = constant(b, 2 * i + 1);
+                        let k = b.push(Node::Convert(Conversion::ToF64(Extension::Signed), n));
+                        let part = b.push(Node::Float(FloatOp::Mul, x, k));
+                        sum = b.push(Node::Float(FloatOp::Add, sum, part));
+                    }
+                    return sum;
+                },
+                fn (Block b) use (other) {
+                    let ids: Vec<int> = [less(b)];
+                    for i in 0..30 {
+                        ids.push((i + 3) % 30 + 1);
+                    }
+                    return Node::Direct(other, ids, Width::F64);
+                },
+            ),
+        )?;
+    }
+}
+
+// Values that live across two calls, a large frame, and a tail call on a
+// path that needs neither.
+fn busy(Emitter m, int size) {
+    let w = Width::I64;
+    let f = Width::F64;
+    let params: Vec<Width> = [w, w, w, w, w, f, f];
+    for step in [("busy_a", "busy_b"), ("busy_b", "busy_a")] {
+        let (own, other) = step;
+        let name = own + size.show();
+        let target = other + size.show();
+        let entry = Block::new(params);
+        let all: Vec<int> = [0, 1, 2, 3, 4, 5, 6];
+        let done = entry.push(Node::Apply(Binary::Eq, 0, constant(entry, 0)));
+        entry.exit = Exit::Branch(done, new Edge(1, all), new Edge(2, all));
+        let end = Block::new(params);
+        let parts = end.push(Node::Float(FloatOp::Sub, 5, 6));
+        let sum = digest(end, 5);
+        let whole = end.push(Node::Convert(Conversion::SaturateI64(Extension::Signed), parts));
+        end.exit = Exit::Return(end.push(Node::Apply(Binary::Add, sum, whole)));
+        let test = Block::new(params);
+        let bit = test.push(Node::Apply(Binary::And, 0, constant(test, 3)));
+        let odd = test.push(Node::Apply(Binary::Ne, bit, constant(test, 0)));
+        test.exit = Exit::Branch(odd, new Edge(3, all), new Edge(4, all));
+        let quick = Block::new(params);
+        let args: Vec<int> = [less(quick), 2, 1, 4, 3, 6, 5];
+        quick.exit = Exit::Tail(quick.push(Node::Direct(target, args, w)));
+        let slow = Block::new(params);
+        let place = slow.push(Node::StackSlot(size));
+        let _ = slow.push(Node::StoreAt(place, size - 8, 1));
+        let one = slow.push(Node::Direct("clobber", [place, constant(slow, size)], w));
+        let two = slow.push(Node::Direct("clobber", [place, constant(slow, size)], w));
+        let both = slow.push(Node::Apply(Binary::Add, one, two));
+        let saved = slow.push(Node::LoadAt(w, place, size - 8));
+        let next = slow.push(Node::Apply(Binary::Add, saved, both));
+        let rest: Vec<int> = [less(slow), next, 3, 4, 2, 6, 5];
+        slow.exit = Exit::Tail(slow.push(Node::Direct(target, rest, w)));
+        let _ = m.graph(name, new Graph([entry, end, test, quick, slow], w))?;
+    }
+}
+
+// f(n, f, x): through a pointer, with and without stack arguments.
+fn pointers(Emitter m) {
+    for count in [3, 13] {
+        let c = new Chain(words(count), Width::I64);
+        let sig = new Prototype(c.params, c.result);
+        let _ = m.graph(
+            "through" + count.show(),
+            link(
+                c,
+                fn (Block b) use (count) => digest(b, count),
+                fn (Block b) use (sig, count) {
+                    let ids: Vec<int> = [less(b), 1];
+                    for i in 2..count {
+                        ids.push(
+                            if i + 1 < count {
+                                i + 1
+                            } else {
+                                2
+                            },
+                        );
+                    }
+                    return Node::Indirect(1, ids, sig);
+                },
+            ),
+        )?;
+    }
+    // Hand over to C. The caller of this function sees its result.
+    let b = Block::new(words(3));
+    let sig = new Prototype(words(2), Width::I64);
+    b.exit = Exit::Tail(b.push(Node::Indirect(0, [2, 1], sig)));
+    let _ = m.graph("hand_over", new Graph([b], Width::I64))?;
+    let c = Block::new(words(2));
+    c.exit = Exit::Tail(c.push(Node::Direct("clobber", [0, 1], Width::I64)));
+    let _ = m.graph("hand_out", new Graph([c], Width::I64))?;
+}
+
+fn effects(Emitter m) {
+    let c = new Chain(words(2), Width::Void);
+    for step in [("mark_a", "mark_b"), ("mark_b", "mark_a")] {
+        let (name, other) = step;
+        let _ = m.graph(
+            name,
+            link(
+                c,
+                fn (Block b) => constant(b, 0),
+                fn (Block b) use (other) {
+                    let old = b.push(Node::Load(Width::I64, 1));
+                    let _ = b.push(Node::Store(1, plus(b, old, 2)));
+                    return Node::Direct(other, [less(b), 1], Width::Void);
+                },
+            ),
+        )?;
+    }
+    // The buffer of the caller passes through the whole chain.
+    let params: Vec<Width> = [Width::I64, Width::I64, Width::I64];
+    for step in [("build_a", "build_b"), ("build_b", "build_a")] {
+        let (name, other) = step;
+        let entry = Block::new(params);
+        let done = entry.push(Node::Apply(Binary::Eq, 1, constant(entry, 0)));
+        entry.exit = Exit::Branch(done, new Edge(1, [0, 2]), new Edge(2, [0, 1, 2]));
+        let end = Block::new([Width::I64, Width::I64]);
+        for i in 0..4 {
+            let _ = end.push(Node::StoreAt(0, 8 * i, plus(end, 1, i)));
+        }
+        end.exit = Exit::Return(0);
+        let more = Block::new(params);
+        let args: Vec<int> = [0, plus(more, 1, -1), plus(more, 2, 3)];
+        more.exit = Exit::Tail(more.push(Node::Direct(other, args, Width::IndirectResult)));
+        let _ = m.graph(name, new Graph([entry, end, more], Width::IndirectResult))?;
+    }
+}
+
+// Sixteen-byte values. Windows has no such arguments in registers.
+fn wide(Emitter m, TargetSpec spec) {
+    let w = Width::I128;
+    let c = new Chain([Width::I64, w, Width::I64, w, w, w, w], w);
+    for step in [("giant_a", "giant_b"), ("giant_b", "giant_a")] {
+        let (name, other) = step;
+        let _ = m.graph(
+            name,
+            link(
+                c,
+                fn (Block b) use (w) {
+                    let sum = b.push(Node::Convert(Conversion::Extend128(Extension::Signed), 2));
+                    for i in [1, 3, 4, 5, 6] {
+                        let k = b.push(Node::Const(w, 2 * i + 1));
+                        let part = b.push(Node::Apply(Binary::Mul, i, k));
+                        sum = b.push(Node::Apply(Binary::Add, sum, part));
+                    }
+                    return sum;
+                },
+                fn (Block b) use (other, w) => Node::Direct(other, [less(b), 3, 2, 4, 5, 6, 1], w),
+            ),
+        )?;
+    }
+    let v = Width::F32x4;
+    let n = new Chain([Width::I64, v, v, Width::F64, v], v);
+    for step in [("lanes_a", "lanes_b"), ("lanes_b", "lanes_a")] {
+        let (name, other) = step;
+        let _ = m.graph(
+            name,
+            link(
+                n,
+                fn (Block b) => 1,
+                fn (Block b) use (other, v) => Node::Direct(other, [less(b), 2, 4, 3, 1], v),
+            ),
+        )?;
+    }
+}
+
+fn main() -> Result<unit, Error> {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() < 2 {
+        raise Error::Unsupported("expected a target");
+    }
+    let spec = match TargetSpec::parse(argv[1]) {
+        Ok(found) => found,
+        Err(reason) => {
+            raise Error::Unsupported(reason);
+        },
+    };
+    let m = match spec.open(true) {
+        Ok(found) => found,
+        Err(reason) => {
+            raise Error::Unsupported(reason);
+        },
+    };
+    parity(m)?;
+    rotated(m)?;
+    uneven(m, spec)?;
+    pairs(m)?;
+    floats(m)?;
+    for size in [16, 3000, 20000, 70000] {
+        busy(m, size)?;
+    }
+    pointers(m)?;
+    effects(m)?;
+    if spec.linux_abi().is_some() {
+        wide(m, spec)?;
+    }
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+    return Ok(());
+}

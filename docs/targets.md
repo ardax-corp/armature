@@ -270,8 +270,9 @@ bytes. Register and offset arguments are Coil integers.
 | `indexed` | Optional scalar load and store callback for scaled addresses |
 | `overflow` | Optional signed arithmetic and conditional branch callback |
 | `features` | [Optional scalar instructions](cpu-features.md) that built-in encoders may use. Pass `Features::none()` from a custom target |
+| `tail` | How to end with a [tail call](blocks.md#tail-calls), or `None` to reject them. See [below](#ending-with-a-call) |
 
-Append `indexed`, `overflow` and `features` after `address` when constructing a machine.
+Append `indexed`, `overflow`, `features` and `tail` after `address` when constructing a machine.
 Pass `None` for either of the two callbacks to use the portable expansion.
 
 With `Some(overflow_branch)`, the graph emitter can defer a signed check
@@ -524,6 +525,30 @@ The shared graph emitter already handles these steps. See [x64.coil](../src/arma
 [a64.coil](../src/armature/a64.coil) for complete implementations.
 Package the output with [custom ELF flags](typed.md#custom-elf-flags)
 or [a custom module](modules.md#custom-targets).
+
+### Ending with a call
+
+`Machine.tail` holds an optional `armature::machine::TailJump`. Graphs
+with a [tail call](blocks.md#tail-calls) use the scalar path, so they need
+the floating-point encoders below as well.
+
+| Field | Contract |
+| --- | --- |
+| `leave(code, last)` | Do everything that `ret` does before its final instruction, such as popping a frame record, then call `last(code)` once. Use `leave_bare` if `ret` is a single instruction |
+| `address(code, reg)` | Jump to the address in `abi.pointer`. The shared code never leaves it in a preserved register |
+| `symbol(code, name)` | Jump to a named function and record the fixup |
+
+If you wrap `ret` to undo what your entry sequence did, call
+`m.leave_with(leave)` instead of assigning it. This updates the return and
+the tail call together. Describe the same unwind states on both paths, and
+restore the state of the function body after the jump, since other blocks
+can follow. Windows recognizes an epilogue by its instructions. Put
+nothing between the last `pop` or `add rsp` and the jump, and encode an
+indirect jump with a REX.W prefix.
+
+A named jump uses the same relocation as a named call. The image linker
+and the object writers accept `JMP` and `B` in place of `CALL` and `BL`. On
+RV64 the pair goes through T1 in place of RA.
 
 ## Floating-point encoders
 

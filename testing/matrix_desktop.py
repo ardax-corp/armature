@@ -76,7 +76,12 @@ class WindowsFrame:
                 break
             steps.append((GENERAL[byte & 7 | high << 3], None, 0))
             at += 1 + high
-        return steps if code[at:at + 1] == b"\xc3" or code[at:at + 2] == b"\xf3\xc3" else None
+        last = code[at:at + 3]
+        if last[:1] == b"\xc3" or last[:2] == b"\xf3\xc3":
+            return steps
+        # A tail call through a register needs the REX.W prefix.
+        tail = len(last) == 3 and last[0] & 0xfe == 0x48 and last[1] == 0xff and last[2] & 0xf8 == 0xe0
+        return steps if tail else None
 
     def caller(self, cpu, code, at):
         regs = {}
@@ -122,7 +127,7 @@ class CompactFrame:
     """A macOS compact unwind encoding for a function with a frame record.
 
     It describes the body only. While the record is being made, and at the
-    final return, the system has no answer and neither has this class.
+    final return or tail call, the system has no answer and neither has this class.
     """
 
     def __init__(self, encoding, arm64, code):
@@ -132,7 +137,7 @@ class CompactFrame:
             raise ValueError(f"compact unwind encoding {encoding:#x}")
         if not code.startswith(made):
             raise ValueError("no frame record at the start of the function")
-        self.ready, self.ret = len(made), b"\xc0\x03\x5f\xd6" if arm64 else b"\xc3"
+        self.ready = len(made)
 
     def damaged(self):
         """Claim a register that nothing saved."""
@@ -153,8 +158,15 @@ class CompactFrame:
         return [(getattr(arm, "UC_ARM64_REG_" + name), -8 - 8 * i)
                 for i, name in enumerate(name for pair in pairs for name in pair)]
 
+    def leaves(self, code, at):
+        """Whether a return or a jump through a register starts here."""
+        if self.arm:
+            return int.from_bytes(code[at:at + 4], "little") & 0xfffffc1f in (0xd61f0000, 0xd65f0000)
+        jump = code[at + (code[at] & 0xf0 == 0x40):][:2]
+        return jump[:1] == b"\xc3" or jump[:1] == b"\xff" and jump[1] & 0xf8 == 0xe0
+
     def caller(self, cpu, code, at):
-        if at < self.ready or code[at:at + len(self.ret)] == self.ret:
+        if at < self.ready or self.leaves(code, at):
             return None
         pointer = arm.UC_ARM64_REG_X29 if self.arm else RBP
         frame = cpu.reg_read(pointer)

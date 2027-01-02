@@ -1833,6 +1833,7 @@ fn float_saves(Code code, FloatTarget t, int off, int mask, bool store) {
     }
 }
 
+// Stack arguments go above the given byte offset from the stack pointer.
 fn arrange_mixed(
     Code code,
     Machine m,
@@ -1844,6 +1845,7 @@ fn arrange_mixed(
     Vec<int> inputs,
     Signature sig,
     int words,
+    int base,
     bool variadic,
 ) {
     let dsts: Vec<int> = Vec::new();
@@ -1863,7 +1865,8 @@ fn arrange_mixed(
             Location::FloatPair(_, _) => {},
             Location::Void => {},
             Location::IntegerPair(_, _) => {}, // Results only.
-            Location::Stack(off) => {
+            Location::Stack(at) => {
+                let off = base + at;
                 if is_vector(w) {
                     let low = reload(code, m, source(gp[v], words), m.abi.temporary);
                     argument_access(code, m, t, Width::I64, low, off, true);
@@ -2118,7 +2121,7 @@ fn mixed_call(
             }
         }
     }
-    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words, fixed >= 0);
+    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words, 0, fixed >= 0);
     if saved_buffer >= 0 {
         if let Location::Integer(r) = sig.args[0] {
             m.stack(code, r, saved_buffer, true);
