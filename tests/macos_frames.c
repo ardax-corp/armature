@@ -3,17 +3,27 @@
 // a personality routine must fail, because landing in its code would crash.
 #include "../runtime/macos_jit.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
-// The loader finds this definition before the one of the system.
+// The loader finds these definitions before those of the system.
+#ifdef NO_LOOKUP
+// The system lacks the functions.
+void *dlsym(void *handle, const char *name) {
+    (void)handle, (void)name;
+    return 0;
+}
+#else
+// The system refuses the callback.
 int __unw_add_find_dynamic_unwind_sections(void *find);
 int __unw_add_find_dynamic_unwind_sections(void *find) {
     (void)find;
     return -1;
 }
+#endif
 
 static _Alignas(8) uint8_t plain[72], guarded[80];
 

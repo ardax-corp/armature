@@ -333,8 +333,10 @@ jobs:
       - run: target/check-macos-jit
       - name: Register frames without the lookup of macOS 14
         run: |
-          clang -O2 -Wall -Wextra -Werror tests/macos_frames.c runtime/macos_jit.c -o target/check-macos-frames
-          target/check-macos-frames
+          for reason in NO_LOOKUP NO_CALLBACK; do
+            clang -O2 -Wall -Wextra -Werror "-D$reason" tests/macos_frames.c runtime/macos_jit.c -o target/check-macos-frames
+            target/check-macos-frames
+          done
       - name: Run the loader under the hardened runtime
         run: |
           codesign --force --sign - --options runtime target/check-macos-jit
