@@ -4,6 +4,8 @@ use armature::wasm_binary::append;
 use armature::wasm_binary::blob;
 use armature::wasm_binary::section;
 use armature::wasm_choices::Choices;
+use armature::wasm_object::EXPORTED;
+use armature::wasm_object::LOCAL;
 use armature::wasm_object::relocatable;
 use collections::set::HashSet;
 use armature::wasm_runtime::start_body;
@@ -152,7 +154,9 @@ impl Module {
     }
 
     /// Exports only the definitions, data and table with these names, and the memory
-    /// of a module that has one. `finish` fails where a name is not there.
+    /// of a module that has one. `finish` fails where a name is not there. Of an object
+    /// these definitions and data are exports of the module it is linked into, and no
+    /// other object sees the rest.
     pub fn export_only(Vec<string> names) {
         let all: HashMap<string, bool> = HashMap::new();
         for name in names {
@@ -376,12 +380,20 @@ impl Module {
         return linked.link(visible, aliases, Some(adapter));
     }
 
+    // A function that another object has.
+    fn undefined(string name) -> bool {
+        return self.signatures.contains(name) &&
+               !self.bodies.contains(name) &&
+               !self.offsets.contains(name);
+    }
+
     fn link(
         int visible,
         HashMap<string, string> aliases,
         Option<Adapter> adapter,
     ) -> Result<Vec<byte>, Error> {
         let web = self.arch == "wasm32-unknown-emscripten";
+        let object = web || self.arch == "wasm32-object";
         let threads = self.arch == "wasm32-wasip1-threads";
         let wasi = threads || self.arch == "wasm32-wasip1";
         let out = Code::reserve(128);
@@ -395,6 +407,10 @@ impl Module {
         let callbacks = false;
         for fix in self.storage.pointers {
             if self.bodies.contains(fix.symbol) {
+                table = true;
+            } else if object && self.undefined(fix.symbol) && !indices.contains(fix.symbol) {
+                let _ = indices.insert(fix.symbol, imports.len());
+                imports.push(fix.symbol);
                 table = true;
             }
         }
@@ -427,7 +443,13 @@ impl Module {
                             continue;
                         }
                         if !self.bodies.contains(target) {
-                            raise Error::UnresolvedRelocations;
+                            if !object || !self.undefined(target) {
+                                raise Error::UnresolvedRelocations;
+                            }
+                            if !indices.contains(target) {
+                                let _ = indices.insert(target, imports.len());
+                                imports.push(target);
+                            }
                         }
                         table = true;
                     },
@@ -449,7 +471,10 @@ impl Module {
                 params.push(Width::I32);
             }
             if indices.contains(name) {
-                let binding = if let Some(runtime) = adapter {
+                let binding = if web {
+                    // All that is not here is emcc's to find.
+                    ("env", aliases.get(name) ?? name)
+                } else if let Some(runtime) = adapter {
                     runtime
                         .bind(
                             self.arch,
@@ -483,15 +508,50 @@ impl Module {
         if self.storage.size > 0xffffffff {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
-        if web || self.arch == "wasm32-object" {
+        if object {
+            // What other objects and a host see of each definition.
+            let flags: HashMap<string, int> = HashMap::new();
+            let found = 0;
+            let shared = 0;
+            if self.exported.is_some() {
+                shared = EXPORTED;
+            }
+            let all: Vec<string> = [];
+            for i in 0..visible {
+                all.push(self.names[i]);
+            }
+            for item in self.storage.items {
+                all.push(item.symbol);
+            }
+            for name in all {
+                let shown = self.exports(name);
+                if shown {
+                    found += 1;
+                }
+                let _ = flags
+                    .insert(
+                        name,
+                        if shown {
+                            shared
+                        } else {
+                            LOCAL
+                        },
+                    );
+            }
+            if let Some(names) = self.exported {
+                if found != names.len() {
+                    raise Error::BadSymbol;
+                }
+            }
             if self.trace.is_some() {
                 raise Error::Unsupported("source maps require a linked Wasm module");
             }
             return relocatable(
                 imports,
-                aliases,
+                bindings,
                 self.names,
                 visible,
+                flags,
                 types,
                 self.bodies,
                 self.storage,

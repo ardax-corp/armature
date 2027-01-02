@@ -29,6 +29,15 @@ const TYPE_INDEX = 6;
 
 const GLOBAL_INDEX = 7;
 
+// Flags of a symbol.
+const LOCAL = 2;
+
+const UNDEFINED = 16;
+
+const EXPORTED = 32;
+
+const NAMED = 64;
+
 class Patch {
     pub kind: int,
     pub offset: int,
@@ -76,9 +85,10 @@ fn required<T>(Option<T> item) -> Result<T, Error> {
 
 fn relocatable(
     Vec<string> imports,
-    HashMap<string, string> aliases,
+    HashMap<string, (string, string)> bindings,
     Vec<string> definitions,
     int visible,
+    HashMap<string, int> flags,
     HashMap<string, Vec<byte>> types,
     HashMap<string, Body> bodies,
     Segment storage,
@@ -122,23 +132,31 @@ fn relocatable(
         let _ = ids.insert(symbol, index);
         append(signatures, required(types.get(symbol))?);
         symbols.emit(0);
-        symbols
-            .emit(
-                if imported {
-                    16
-                } else if index >= imports.len() + visible {
-                    2 // Private runtime adapter, local to this object.
-                } else {
-                    0
-                },
-            );
-        uleb(symbols, index);
         if imported {
-            name(hosts, "env");
-            name(hosts, aliases.get(symbol) ?? symbol);
+            let (from, field) = required(bindings.get(symbol))?;
+            name(hosts, from);
+            name(hosts, field);
             hosts.emit(0);
             uleb(hosts, index);
+            // The linker looks for a definition of a name in env. One elsewhere is the host's.
+            if from == "env" {
+                symbols.emit(UNDEFINED);
+                uleb(symbols, index);
+            } else {
+                uleb(symbols, UNDEFINED | NAMED);
+                uleb(symbols, index);
+                name(symbols, symbol);
+            }
         } else {
+            symbols
+                .emit(
+                    if index >= imports.len() + visible {
+                        LOCAL // Private runtime adapter.
+                    } else {
+                        required(flags.get(symbol))?
+                    },
+                );
+            uleb(symbols, index);
             name(
                 symbols,
                 if index >= imports.len() + visible {
@@ -193,7 +211,7 @@ fn relocatable(
         let item = storage.items[i];
         let _ = ids.insert(item.symbol, functions + i);
         symbols.emit(1);
-        symbols.emit(0);
+        symbols.emit(required(flags.get(item.symbol))?);
         blob(symbols, item.name);
         uleb(symbols, i);
         symbols.emit(0);
