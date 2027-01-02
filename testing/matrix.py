@@ -384,6 +384,9 @@ def frame_step(code, top, saved):
         if not found:
             return True
         sp, back, regs = found
+        settled = getattr(code.frame, "settled", None)
+        if settled and not settled(code, pc):
+            regs = {reg: value for reg, value in regs.items() if value == saved.get(reg)}
         if (sp, back) != (top, STOP) or any(saved.get(reg, value) != value for reg, value in regs.items()):
             return False
         key = tuple(regs)

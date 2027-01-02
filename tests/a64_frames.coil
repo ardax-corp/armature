@@ -5,7 +5,9 @@ use armature::a64::stack_word;
 use armature::a64::fp_memory;
 use armature::builtins::Native;
 use armature::darwin::stack_argument;
-use armature::darwin_unwind::arm_function;
+use armature::darwin_frames::apple_profile;
+use armature::darwin_frames::function_body;
+use armature::features::Features;
 use armature::elf_unwind::target;
 use armature::ir::Function;
 use armature::ir::Node;
@@ -85,7 +87,8 @@ test("Linux and Apple unwind keep a frame record around the entire probe loop") 
     f.output = f.push(Node::Direct("use_buffer", [slot], w));
     let (format, frames) = target(Native::Aapcs64);
     let elf = format.function(f)?;
-    let apple = arm_function(f)?;
+    let (_, profile) = apple_profile(true, Features::none());
+    let apple = function_body(profile, Features::none(), f)?;
     let prefix = words(
         [
             0xa9bf7bfd, 0x910003fd, 0xd12003ff, 0xf90003ff, 0xd28001f1, 0xd14007ff, 0xf90003ff,

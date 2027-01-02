@@ -126,7 +126,7 @@ test("Darwin unwind rules bracket each return and restore the frame for later bl
     for arch in ["x86_64-macos", "aarch64-macos"] {
         let body = compile(TargetSpec::parse(arch)?, true, graph)?;
         let rules = match body.unwind() {
-            Unwind::CompactCfi(bytes) => bytes,
+            Unwind::CompactCfi(_, bytes) => bytes,
             default => {
                 panic "missing Darwin JIT unwind rules";
             },

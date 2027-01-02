@@ -11,6 +11,8 @@ for name in graph buffer pair vector packed; do
     coil package "${roots[@]}" "examples/${name}_cleanup.coil" -o "target/emit-macho-$name" &
     builds+=($!)
 done
+coil package "${roots[@]}" testing/saved_registers.coil -o target/emit-macho-saves &
+builds+=($!)
 for build in "${builds[@]}"; do wait "$build"; done
 # Compile each driver once for every Darwin destination.
 coil package "${roots[@]}" examples/macho.coil -o target/emit-macho
@@ -65,7 +67,7 @@ for profile in "${profiles[@]}"; do
     python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch" "$platform"
     if [[ $platform != macos ]]; then continue; fi
     # scripts/run-macos-cleanup.sh throws through these objects on a Mac.
-    for name in graph buffer pair vector packed; do
+    for name in graph buffer pair vector packed saves; do
         "target/emit-macho-$name" "$target" >"$prefix-$name-cleanup.o"
         python3 tests/macho_cleanup.py "$prefix-$name-cleanup.o"
         "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -dylib -undefined dynamic_lookup \

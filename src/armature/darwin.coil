@@ -20,13 +20,15 @@ use armature::graph::GraphBackend;
 use armature::graph::generate_graph_artifact;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
+use armature::fp::FramedSaves;
 use armature::convention::Variadic;
 use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
 use armature::wide::has_wide;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::scalar_graph::lower_classified;
+use armature::fp::SaveMap;
+use armature::scalar_graph::lower_classified_with_saves;
 use armature::vector_packed::Packing;
 
 use armature::word_args::Argument;
@@ -136,9 +138,26 @@ fn scalar_target(Machine m) -> FloatTarget {
     target.abi.variadic = Variadic::Apple;
     target.abi.vectors = VectorRule::Registers;
     target.abi.stack = ArgumentStack::Natural(stack_argument);
-    // Compact unwind entries do not describe these registers.
-    target.preserved = [];
     return target;
+}
+
+// X19 is the first word below the frame record. Each later register is one
+// word lower, and D8 follows the last integer register. A compact unwind
+// record describes exactly this order. Both counts are even.
+fn saved_pairs(Code code, int kept, int floats, bool store) {
+    let words = 0;
+    for (count, first, op) in [(kept, 19, 0xa9000000), (floats, 8, 0x6d000000)] {
+        if !store {
+            op |= 1 << 22;
+        }
+        let i = 0;
+        while i < count {
+            words += 2;
+            let low = first + i + 1; // at the lower address
+            code.word(op | ((-words & 127) << 15) | ((low - 1) << 10) | (29 << 5) | low);
+            i += 2;
+        }
+    }
 }
 
 // Keep a frame record throughout every non-leaf body. The incoming
@@ -165,6 +184,7 @@ fn trap_frame(Code code) {
 fn framed_target(Machine m) -> FloatTarget {
     let target = scalar_target(m);
     target.abi.setup = Some(setup_frame);
+    target.framed = Some(new FramedSaves(2, saved_pairs));
     return target;
 }
 
@@ -194,7 +214,7 @@ fn lower_with_trap(
         m.leave_with(leave_frame);
         m.trap = fault;
     }
-    return lower_classified(
+    return lower_classified_with_saves(
         m,
         g,
         types,
@@ -206,6 +226,21 @@ fn lower_with_trap(
         full_range,
         Some(PairRule::Whole),
         Packing::Neon,
+        if calls {
+            Some(untracked())
+        } else {
+            None
+        },
+    );
+}
+
+// Without unwind tables, nothing has to know where the registers are.
+fn untracked() -> SaveMap {
+    return new SaveMap(
+        fn (int pc, Vec<int> regs, int count, int distance) => (),
+        fn (int pc, Vec<int> regs, int count, int distance) => (),
+        fn (int pc) => (),
+        false,
     );
 }
 

@@ -5,7 +5,7 @@ use armature::elf_unwind::Framed;
 use armature::elf_unwind::with_profile;
 use armature::elf_unwind::Profile as FrameProfile;
 use armature::cfi::Frames;
-use armature::darwin_cleanup::apple_profile;
+use armature::darwin_frames::apple_profile;
 use armature::elf_unwind::prepare_frame;
 use armature::elf_unwind::scalar;
 use armature::features::Features;
