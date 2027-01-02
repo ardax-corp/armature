@@ -440,9 +440,9 @@ fn object(string name, bool frames, int seed) -> Result<Vec<byte>, string> {
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    // TARGET|c|c-windows frames|plain SEED
+    // TARGET|c|c-macos|c-windows frames|plain SEED
     let seed = parse_int(argv[3])?;
-    let bytes = if argv[1] == "c" {
+    let bytes = if argv[1] == "c" || argv[1] == "c-macos" {
         to_bytes(header(seed, true))
     } else if argv[1] == "c-windows" {
         to_bytes(header(seed, false))

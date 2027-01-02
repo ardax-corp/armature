@@ -873,10 +873,10 @@ Armature follows the C ABI of each target.
 
 | ABI | Argument | Result |
 | --- | --- | --- |
-| x86-64 System V | The next of XMM0–7, in one sequence with F32 and F64 arguments. Then a stack slot aligned to 16 bytes. | XMM0 |
+| x86-64 System V, Intel macOS | The next of XMM0–7, in one sequence with F32 and F64 arguments. Then a stack slot aligned to 16 bytes. | XMM0 |
 | AArch64 Linux (AAPCS64) | The next of V0–7, in one sequence with F32 and F64 arguments. Then a stack slot aligned to 16 bytes. | V0 |
 | RV64 Linux (LP64D) | The same as `__int128`: the next two of a0–a7, even for floating lanes and without skipping a register. With one register left, the high half goes to the stack. Then a stack slot aligned to 16 bytes. | a0 and a1 |
-| Apple Arm64 | The same as AAPCS64, but stacked scalars keep their natural size. `Error::Unsupported` in an ordinary signature. | V0 |
+| Apple Arm64 | The same as AAPCS64, but stacked scalars keep their natural size: an F32 after a stacked vector takes four bytes. | V0 |
 | Windows x64 | A pointer to a private copy aligned to 16 bytes, made by the caller. The pointer takes the integer register or stack slot of the argument's position. | XMM0 |
 
 - A stacked vector can leave a gap after an eight-byte argument. Later
@@ -886,12 +886,9 @@ Armature follows the C ABI of each target.
   arguments are the same value. A callee can write to its copy, so the next
   call stores the value again. A generated function reads its vectors at
   entry and never writes to them.
-- Intel macOS shares the System V rules and emitter. The C checks for
-  this form run on Linux only.
-- On Apple Arm64, use a
-  [call plan](#calling-a-c-function-pointer-with-vectors) or a
-  [platform kernel](#selecting-the-platform-vector-abi). Both accept a
-  narrower set of scalar types.
+- [Call plans](#calling-a-c-function-pointer-with-vectors) and
+  [platform kernels](#selecting-the-platform-vector-abi) also work on every
+  target, with a narrower set of scalar types.
 - To add struct arguments, use the vector width as a scalar entry in a
   [record plan](calls.md#planning-fixed-pairs-as-single-values) or in
   `Argument::Scalar`. A struct that contains a vector returns
@@ -912,9 +909,10 @@ Run `scripts/check-vector-abi.sh --cross` for the C round trips. They mix
 vectors with every scalar type, I128, small structs and result buffers in
 [57 signatures](../testing/vector_signature.coil), with and without unwind
 tables. `scripts/export-vector-signatures.sh` writes the same signatures for
-Windows, with I64 in place of I128, which that ABI does not pass by value.
-`scripts/run-graph-fixtures.sh` links and runs them with MinGW under Wine or
-with Clang on Windows.
+macOS and Windows, with I64 in place of I128 on Windows, which does not pass
+it by value. It links the macOS objects to a Clang caller and runs them in an
+emulator. `scripts/run-graph-fixtures.sh` links and runs all of them with
+Clang on a Mac or Windows, or with MinGW under Wine.
 
 ## Inline operations in functions and graphs
 

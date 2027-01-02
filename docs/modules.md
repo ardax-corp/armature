@@ -1876,11 +1876,12 @@ with `ReleaseValue`. I128 arguments and results are still rejected.
 The [vector example](../examples/vector_cleanup.coil) fills both register
 banks, puts one owner on the stack after a vector and keeps another out of
 the argument list. Run `scripts/check-vector-cleanup.sh --cross` to throw
-through its direct and indirect calls.
+through its direct and indirect calls on Linux, and
+`scripts/run-macos-cleanup.sh` on a Mac.
 
 ### Protect a packed SIMD call
 
-On Linux x86-64 and AArch64, use `graph_cleanup_values` with
+On x86-64 and AArch64, both Linux and macOS, use `graph_cleanup_values` with
 `Node::PackedDirect`, `Node::PackedCall` or `Node::PackedCallAt`.
 Use the last form to [record the callback location](calls.md#record-callback-locations)
 even when the owner is used only during unwinding. Keep each resource handle
@@ -2270,7 +2271,8 @@ target/check-macos
 The test calls the generated code from C++ and throws from a callback
 to check propagation and cleanup in the surrounding C++ frames.
 `scripts/run-macos-cleanup.sh` throws through protected direct and indirect
-calls with stack arguments, several owners, pairs and result buffers.
+calls with stack arguments, several owners, pairs, vectors and result
+buffers.
 Its objects come from the same script.
 
 ## Windows x64

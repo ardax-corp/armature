@@ -47,7 +47,7 @@ class Machine:
         # Apple Arm64 packs stack arguments by their size.
         self.packs = self.apple and arch == "aarch64"
         # Types that the compiler rejects in signatures of this target.
-        self.banned = {I128} if self.windows else set(m.VECTORS) if self.packs else set()
+        self.banned = {I128} if self.windows else set()
         # Bytes below the stack pointer that no signal handler overwrites.
         self.red_zone = 128 if arch == "x86_64" and not self.windows or self.packs else 0
         if arch == "x86_64":

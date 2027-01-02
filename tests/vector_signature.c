@@ -1,13 +1,27 @@
 // Ordinary C signatures that mix vectors with scalars and records. Each
 // generated function is called from C and calls C back twice.
 #include <stdint.h>
+#ifdef FREESTANDING
+// scripts/check-macho.sh runs this file in an emulator without a C library.
+#include <stddef.h>
+#define exit(status) __builtin_trap()
+#define fprintf(...) __builtin_trap()
+#define printf(format, ...) (void)(int[]){__VA_ARGS__}
+void *memset(void *, int, size_t);
+void *memcpy(void *, const void *, size_t);
+int memcmp(const void *, const void *, size_t);
+#else
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
 #ifdef _WIN32
 #include <windows.h>
-#else
+#elif !defined PLAIN
 #include <unwind.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 #endif
 
 typedef struct { float a, b; } singles;
@@ -116,9 +130,20 @@ struct walk {
     int stage;
 };
 
+static uintptr_t function_start(struct _Unwind_Context *ctx) {
+#ifdef __APPLE__
+    // The linker joins neighbors with equal compact unwind records, so the
+    // region can start at an earlier function.
+    Dl_info info;
+    return dladdr((void *)(_Unwind_GetIP(ctx) - 1), &info) ? (uintptr_t)info.dli_saddr : 0;
+#else
+    return _Unwind_GetRegionStart(ctx);
+#endif
+}
+
 static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *arg) {
     struct walk *walk = arg;
-    uintptr_t start = _Unwind_GetRegionStart(ctx);
+    uintptr_t start = function_start(ctx);
     if (walk->stage == 1) {
         // C called the generated function, so the next frame is invoke_N.
         walk->stage = start && start != walk->generated ? 2 : 3;
@@ -162,6 +187,25 @@ void (*target(int index))(void) {
     clobber();
     return targets[index];
 }
+
+#ifdef FREESTANDING
+void *memset(void *out, int value, size_t size) {
+    for (size_t i = 0; i < size; ++i) ((unsigned char *)out)[i] = (unsigned char)value;
+    return out;
+}
+
+void *memcpy(void *out, const void *in, size_t size) {
+    for (size_t i = 0; i < size; ++i) ((unsigned char *)out)[i] = ((const unsigned char *)in)[i];
+    return out;
+}
+
+int memcmp(const void *a, const void *b, size_t size) {
+    const unsigned char *x = a, *y = b;
+    for (size_t i = 0; i < size; ++i)
+        if (x[i] != y[i]) return x[i] < y[i] ? -1 : 1;
+    return 0;
+}
+#endif
 
 int main(void) {
     for (int i = 0; i < CASES; ++i) {

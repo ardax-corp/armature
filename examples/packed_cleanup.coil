@@ -1,10 +1,10 @@
 // Two owners are live only for cleanup. The ninth vector and a double
 // are passed on the stack on both System V x86-64 and Linux AArch64.
 use armature::CallLog;
-use armature::builtins::Native;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
+use armature::cleanup_writer::open_cleanup;
 use armature::dwarf::Line;
-use armature::elf::Module;
-use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -12,23 +12,30 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
+use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
+
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
+    };
+}
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
         raise Error::BadBody;
     }
-    let cpu = if argv[1] == "x86_64" {
-        Native::SystemV64
-    } else if argv[1] == "aarch64" {
-        Native::Aapcs64
-    } else {
-        raise Error::Unsupported("expected x86_64 or aarch64");
-    };
-    let m = Module::unwind(cpu);
+    let m = open(argv[1])?;
     let w = Width::I64;
     let v = Width::I64x2;
     let b = Block::new([w, w, w, Width::F64]);
@@ -51,7 +58,7 @@ fn main() {
     let low = b.push(Node::Word(second, 0));
     let high = b.push(Node::Word(second, 1));
     b.exit = Exit::Return(b.push(Node::Words(low, high)));
-    let id = m.graph_cleanup_values(
+    let id = (m.graph_values)(
         "packed_guard",
         new Graph([b], Width::I64Pair),
         [
@@ -66,7 +73,13 @@ fn main() {
         raise Error::BadBody;
     }
     let (line, offset) = log.sites[0];
-    let bytes = match m.finish_debug([new Line(id, offset, "packed.coil", line, 1)]) {
+    let lines = match m.object.code.lines {
+        Some(writer) => writer,
+        None => {
+            raise Error::Unsupported("line tables");
+        },
+    };
+    let bytes = match (lines.finish_debug)([new Line(id, offset, "packed.coil", line, 1)]) {
         Ok(object) => object,
         Err(reason) => {
             raise Error::Unsupported(reason);
