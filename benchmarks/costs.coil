@@ -38,6 +38,7 @@ use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::Level;
 use armature::pipeline::level_graphs;
+use armature::pipeline::masks_lanes;
 use armature::pipeline::scalar_graphs;
 use armature::global::hoist_loop_values;
 use armature::global::reuse_across_blocks;
@@ -82,7 +83,15 @@ fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
         ("stores", remove_dead_graph_stores),
         ("coalesce", coalesce_params),
         ("counted", vectorize_counted_loops),
-        ("searches", vectorize_search_loops),
+        // The level leaves it out on the same targets.
+        (
+            "searches",
+            if masks_lanes(Some(spec)) {
+                vectorize_search_loops
+            } else {
+                fn (Graph g) => g
+            },
+        ),
         ("slp", vectorize_graph),
         ("updates", delay_updates),
         ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),

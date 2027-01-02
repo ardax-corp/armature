@@ -20,6 +20,7 @@ use armature::targets::Emitter;
 use armature::updates::delay_updates_tracked;
 use armature::addresses::Form;
 use armature::addresses::address_form;
+use armature::targets::Isa;
 use armature::targets::TargetSpec;
 use armature::addresses::repeat_addresses_tracked;
 use armature::fold::fold_constants;
@@ -102,6 +103,15 @@ enum Level {
     Full,
 }
 
+// Without vectors, RV64 tests each byte of a mask by itself. A counted loop
+// still gains from whole words.
+fn masks_lanes(Option<TargetSpec> target) -> bool {
+    return match target {
+        Some(spec) => spec.isa() != Isa::Riscv64 || spec.riscv_v,
+        None => true,
+    };
+}
+
 /// Every pass of a level in order, with source tracking. The list ends with
 /// the placement of the blocks, so nothing has to follow it. The target
 /// decides how addresses are computed. WebAssembly has no spec: pass None.
@@ -121,7 +131,9 @@ fn tracked_level(
         // They find more once each element is read only once.
         passes.push(reuse_graph_loads_tracked);
         passes.push(vectorize_counted_loops_tracked);
-        passes.push(vectorize_search_loops_tracked);
+        if masks_lanes(target) {
+            passes.push(vectorize_search_loops_tracked);
+        }
     }
     passes.push(fold_graph_offsets_tracked);
     passes.push(promote_graph_slots_tracked);

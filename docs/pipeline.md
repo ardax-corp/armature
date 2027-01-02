@@ -85,7 +85,7 @@ Compile work counts the host instructions of a whole build for x86-64.
   passes. Use it while developing, and for code that runs once.
 - `Level::Full` adds every other pass of this library that needs no
   decision from you: vector versions of [counted loops](counted-loops.md)
-  and [searches](search-loops.md), [values across blocks and out of
+  and [searches](search-loops.md) (not on RV64 without the V extension), [values across blocks and out of
   loops](values-across-blocks.md), [overwritten stores](dead-stores.md),
   [repeated parameters](coalesce-params.md) and [neighbouring
   operations](vectors.md#automatic-straight-line-vectorization). On the
