@@ -2,6 +2,7 @@
 # Run after build-library.sh on Linux.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+export PATH="$PWD/.tools:$PATH"
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_wasm.c \
     -Ltarget -larmature -Wl,-rpath,'$ORIGIN' -o target/typed-wasm
 cc -std=c11 -O2 -Wall -Wextra -Werror -Itarget -Iinterface tests/typed_host.c \
@@ -50,3 +51,7 @@ for flags in 2 3; do
     target/wasm-vararg_unwind wasm32 "$flags" | node tests/typed_unwind_wasm.mjs vararg_unwind
     target/wasm-guard_cleanup wasm32 "$flags" debug | node tests/typed_unwind_wasm.mjs guard_cleanup
 done
+# What frames hold while an exception, a limit or a tail call ends them.
+"${COIL:-coil}" --allow-write --allow-env --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+    testing/wasm_frames.coil -- target/wasm_frames.wasm
+node tests/wasm_frames.mjs target/wasm_frames.wasm

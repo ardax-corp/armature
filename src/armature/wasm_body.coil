@@ -755,12 +755,13 @@ impl Encoder {
         self.code.emit(0x0c);
         self.code.emit(1); // skip the handler
         self.code.emit(0x0b);
-        self.adjust_stack(false);
         for a in actions {
             self.push(a.owner)?;
             self.code.emit(0x10);
             self.fixup(Fixup::Cleanup(a.release));
         }
+        // A release may read the frame, so it stays until the last one is done.
+        self.adjust_stack(false);
         self.code.emit(0x0a); // throw_ref
         self.code.emit(0x0b);
         return Ok(());
