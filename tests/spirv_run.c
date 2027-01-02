@@ -13,11 +13,18 @@ enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
 #define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
 
 typedef void (*Kernel)(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed);
+typedef void (*Pair)(uint32_t id, uint64_t *left, uint64_t *right);
 typedef void (*Grid)(uint32_t x, uint32_t y, uint32_t z, uint32_t *data);
 
 /* The pushed parameters, in the layout a C compiler gives them. */
 struct Push {
     uint64_t data;
+    uint32_t count;
+    uint64_t seed;
+};
+
+/* The same without the address, for kernels that use a storage buffer. */
+struct BufferPush {
     uint32_t count;
     uint64_t seed;
 };
@@ -29,6 +36,8 @@ static VkQueue queue;
 static VkCommandPool pool;
 static VkCommandBuffer commands;
 static VkPipelineLayout layout;
+static VkDescriptorSetLayout set_layout;
+static VkDescriptorSet set;
 static uint64_t *mapped, address;
 static uint64_t initial[BYTES / 8], expected[BYTES / 8], flushed[BYTES / 8];
 
@@ -58,11 +67,14 @@ static void open_device(void) {
         fprintf(stderr, "no software Vulkan 1.2 driver, install mesa-vulkan-drivers\n");
         exit(1);
     }
-    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+    VkPhysicalDevice16BitStorageFeatures have16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                               .pNext = &have16};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress) {
-        fprintf(stderr, "%s lacks shaderInt64 or bufferDeviceAddress\n", props.deviceName);
+    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess ||
+        !have16.storageBuffer16BitAccess) {
+        fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
         exit(1);
     }
     float priority = 1;
@@ -73,8 +85,11 @@ static void open_device(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &n, families);
     while (q.queueFamilyIndex < n && !(families[q.queueFamilyIndex].queueFlags & VK_QUEUE_COMPUTE_BIT))
         q.queueFamilyIndex++;
+    VkPhysicalDevice16BitStorageFeatures want16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
+                                                   .storageBuffer16BitAccess = VK_TRUE};
     VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                                               .bufferDeviceAddress = VK_TRUE};
+                                               .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
+                                               .storageBuffer8BitAccess = VK_TRUE};
     VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
@@ -88,8 +103,16 @@ static void open_device(void) {
                                      .commandPool = pool, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
                                      .commandBufferCount = 1};
     check(vkAllocateCommandBuffers(device, &c, &commands), "vkAllocateCommandBuffers");
+    VkDescriptorSetLayoutBinding slots[2];
+    for (uint32_t i = 0; i < 2; i++)
+        slots[i] = (VkDescriptorSetLayoutBinding){.binding = i, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                                  .descriptorCount = 1, .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
+    VkDescriptorSetLayoutCreateInfo s = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                         .bindingCount = 2, .pBindings = slots};
+    check(vkCreateDescriptorSetLayout(device, &s, NULL, &set_layout), "vkCreateDescriptorSetLayout");
     VkPushConstantRange range = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(struct Push)};
     VkPipelineLayoutCreateInfo l = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                                    .setLayoutCount = 1, .pSetLayouts = &set_layout,
                                     .pushConstantRangeCount = 1, .pPushConstantRanges = &range};
     check(vkCreatePipelineLayout(device, &l, NULL, &layout), "vkCreatePipelineLayout");
 }
@@ -118,6 +141,22 @@ static void open_buffer(void) {
     check(vkMapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, (void **)&mapped), "vkMapMemory");
     VkBufferDeviceAddressInfo i = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = buffer};
     address = vkGetBufferDeviceAddress(device, &i);
+    /* Binding 0 is the whole table, and binding 1 its second half. */
+    VkDescriptorPoolSize size = {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2};
+    VkDescriptorPoolCreateInfo p = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, .maxSets = 1,
+                                    .poolSizeCount = 1, .pPoolSizes = &size};
+    VkDescriptorPool sets;
+    check(vkCreateDescriptorPool(device, &p, NULL, &sets), "vkCreateDescriptorPool");
+    VkDescriptorSetAllocateInfo d = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = sets,
+                                     .descriptorSetCount = 1, .pSetLayouts = &set_layout};
+    check(vkAllocateDescriptorSets(device, &d, &set), "vkAllocateDescriptorSets");
+    for (uint32_t n = 0; n < 2; n++) {
+        VkDescriptorBufferInfo part = {buffer, (GUARD + n * ROWS / 2 * WORDS) * 8, (ROWS - n * ROWS / 2) * WORDS * 8};
+        VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = n,
+                                  .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                  .pBufferInfo = &part};
+        vkUpdateDescriptorSets(device, 1, &w, 0, NULL);
+    }
 }
 
 static VkPipeline open_pipeline(const char *path) {
@@ -147,7 +186,8 @@ static void dispatch(VkPipeline pipeline, const void *push, uint32_t size, uint3
     VkCommandBufferBeginInfo b = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     check(vkBeginCommandBuffer(commands, &b), "vkBeginCommandBuffer");
     vkCmdBindPipeline(commands, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-    vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, push);
+    vkCmdBindDescriptorSets(commands, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, NULL);
+    if (size) vkCmdPushConstants(commands, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, size, push);
     vkCmdDispatch(commands, x, y, z);
     VkMemoryBarrier barrier = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
                                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT};
@@ -242,6 +282,14 @@ static void run_grid(VkPipeline pipeline, Grid native) {
     compare("grid", 1);
 }
 
+static void run_pair(VkPipeline pipeline, Pair native) {
+    prepare(1, 0);
+    uint64_t *left = expected + GUARD, *right = left + ROWS / 2 * WORDS;
+    for (uint32_t id = 0; id < ROWS / 2; id++) native(id, left, right);
+    dispatch(pipeline, NULL, 0, ROWS / 16, 1, 1);
+    compare("pair", 1);
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) return 2;
     char path[4096], name[128];
@@ -267,6 +315,9 @@ int main(int argc, char **argv) {
         if (!strcmp(name, "grid")) {
             run_grid(pipeline, (Grid)symbol);
             changed++;
+        } else if (!strcmp(name, "pair")) {
+            run_pair(pipeline, (Pair)symbol);
+            changed++;
         } else {
             int floats = !strncmp(name, "float_", 6);
             for (int round = 0; round < (floats ? 6 : 3); round++) {
@@ -279,7 +330,9 @@ int main(int argc, char **argv) {
                 _mm_setcsr(mode | 0x8040);
                 for (uint32_t id = 0; id < ROWS; id++) native(id, flushed + GUARD, push.count, push.seed);
                 _mm_setcsr(mode);
-                dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+                struct BufferPush rest = {push.count, push.seed};
+                int buffer = !strncmp(name, "buffer_", 7);
+                dispatch(pipeline, buffer ? (void *)&rest : &push, buffer ? sizeof rest : sizeof push, ROWS / 8, 1, 1);
                 choose_subnormals();
                 compare(name, round);
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
