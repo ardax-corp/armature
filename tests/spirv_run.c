@@ -279,6 +279,57 @@ static void plain_fill(uint32_t id, uint64_t *data, uint32_t count, uint64_t see
     if (id < count) ((uint32_t *)data)[id] = id * 3 + (uint32_t)seed;
 }
 
+/* The kernels of testing/spirv_work.coil in C. */
+static void plain_product(float *data) {
+    const float *a = data, *b = data + 2048;
+    for (int i = 0; i < 64; i++)
+        for (int j = 0; j < 64; j++) {
+            float sum = 0;
+            for (int k = 0; k < 32; k++) sum += a[32 * i + k] * b[64 * k + j];
+            data[4096 + 64 * i + j] = sum;
+        }
+}
+
+static void blur_row(const float *in, float *out) {
+    for (int x = 0; x < 64; x++) {
+        float sum = 0, weight = 0.5f;
+        for (int far = 0; far < 8 && x + far < 64; far++) {
+            float pixel = in[x + far];
+            if (pixel < 0) return;
+            sum += pixel * weight;
+            weight *= 0.5f;
+            if (pixel >= 0.875f) break;
+        }
+        out[x] = sum + in[x] * (weight + weight);
+    }
+}
+
+static void plain_blur(float *data) {
+    for (int y = 0; y < 64; y++) blur_row(data + 64 * y, data + 4096 + 64 * y);
+}
+
+/* Numbers from 0 to 1, and a few negative ones. */
+static void run_work(const char *name, VkPipeline pipeline, Kernel native) {
+    prepare(1, 0);
+    float *in = (float *)(initial + GUARD), *want = (float *)(flushed + GUARD);
+    for (int i = 0; i < ROWS * WORDS * 2; i++) {
+        uint64_t w = random_word();
+        in[i] = (float)(w & 0xffffff) * (w >> 56 ? 0x1p-24f : -0x1p-24f);
+    }
+    memcpy(expected, initial, BYTES);
+    memcpy(flushed, initial, BYTES);
+    memcpy(mapped, initial, BYTES);
+    for (uint32_t id = 0; id < ROWS; id++) native(id, expected + GUARD, COUNT, 0);
+    (strcmp(name, "work_blur") ? plain_product : plain_blur)(want);
+    if (memcmp(expected, flushed, BYTES)) {
+        fprintf(stderr, "wrong native %s\n", name);
+        exit(1);
+    }
+    struct Push push = {address + GUARD * 8, COUNT, 0};
+    dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+    compare(name, 1);
+}
+
 static void run_grid(VkPipeline pipeline, Grid native) {
     prepare(1, 0);
     uint32_t *out = (uint32_t *)(expected + GUARD);
@@ -403,6 +454,9 @@ int main(int argc, char **argv) {
             changed++;
         } else if (!strcmp(name, "pair")) {
             run_pair(pipeline, (Pair)symbol);
+            changed++;
+        } else if (!strncmp(name, "work_", 5)) {
+            run_work(name, pipeline, (Kernel)symbol);
             changed++;
         } else if (!strncmp(name, "group_", 6)) {
             run_group(name, pipeline, (Member)symbol);
