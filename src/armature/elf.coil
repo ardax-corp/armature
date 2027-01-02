@@ -206,7 +206,6 @@ impl Writer {
         let anchors: Vec<int> = Vec::new();
         let indices: HashMap<string, int> = HashMap::new();
         let imports: Vec<Vec<byte>> = Vec::new();
-        let called: Vec<bool> = Vec::new();
         let rela_name = names.len();
         for f in functions {
             count += f.relocations.len();
@@ -245,17 +244,11 @@ impl Writer {
             let layout = module_layout(functions, segments);
             indices = layout.indices;
             imports = layout.imports;
-            called = layout.called;
             if personality != 0 {
                 let symbol = "__gcc_personality_v0";
-                let existing = indices.get_or(symbol, -1);
-                let defined = indices.len() - imports.len();
-                if existing < 0 {
+                if indices.get_or(symbol, -1) < 0 {
                     let _ = indices.insert(symbol, indices.len());
                     imports.push(to_bytes(symbol));
-                    called.push(true);
-                } else if existing >= defined {
-                    called[existing - defined] = true;
                 }
             }
             // Each pair becomes two ELF records. RISC-V low relocations
@@ -526,14 +519,9 @@ impl Writer {
         }
         for j in 0..imports.len() {
             out.put(name, 4);
-            out.put(
-                if called[j] {
-                    0x12
-                } else {
-                    0x10
-                },
-                1,
-            );
+            // STB_GLOBAL | STT_NOTYPE, also for functions. GNU ld keeps STT_FUNC over
+            // the STT_GNU_IFUNC of the definition and then calls the resolver itself.
+            out.put(0x10, 1);
             out.put(0, 3); // SHN_UNDEF
             out.put(0, 8);
             out.put(0, 8);
