@@ -1338,6 +1338,68 @@ def scratch(kind, op, first=4):
     return Case([b], I64, vectors)
 
 
+def strided(seed):
+    """A loop of one block that loads at sums and products of its counter."""
+    rng = random.Random(seed)
+    # Values that fit the shared data, and one of any size that no address uses.
+    stride, offset, rounds = rng.randrange(1, 5), rng.randrange(4), rng.randrange(1, 5)
+    wild = rng.getrandbits(64)
+    step, first = rng.choice(((1, 0), (2, 1), (-1, 4), (stride, 0)))
+    entry = Block([I64] * 5, roles={"base": 0})
+    start = entry.push("const", I64, first)
+    entry.exit = ("branch", entry.push("apply", "gts", 3, entry.push("const", I64, 0)),
+                  (1, [0, 1, 2, 3, 4, start, 1]), (2, [1]))
+    # Base, stride, offset, rounds left, wild, counter and total.
+    body = Block([I64] * 7)
+    values = [DATA, stride, offset, rounds, wild, first, 0]
+
+    def literal(n):
+        return body.push("const", I64, n), lambda k: n
+
+    def value(at):
+        return at, lambda k: k if at == 5 else values[at]
+
+    def both(op, x, y):
+        act = {"add": lambda a, b: a + b, "sub": lambda a, b: a - b, "mul": lambda a, b: a * b,
+               "shl": lambda a, b: a << b}[op]
+        return body.push("apply", op, x[0], y[0]), lambda k: act(x[1](k), y[1](k))
+
+    def index(any_size):
+        x = value(5)
+        for _ in range(rng.randrange(1, 4)):
+            sizes = (value(1), literal(3), *([value(4)] if any_size else []))
+            other = rng.choice((value(1), value(2), literal(rng.randrange(3))))
+            x = rng.choice((lambda: both("mul", x, rng.choice(sizes)), lambda: both("add", x, other),
+                            lambda: both("add", other, x), lambda: both("sub", x, other)))()
+        return x
+
+    counters = [first + step * i for i in range(rounds)]
+    total = 6
+    shared = None
+    for _ in range(4):
+        x = shared if shared and rng.randrange(3) == 0 else index(False)
+        scaled = both("mul", x, literal(8)) if rng.randrange(2) else both("shl", x, literal(3))
+        at = both("add", *rng.sample((value(0), scaled), 2))
+        if all(0 <= scaled[1](k) <= WORDS - 16 for k in counters):
+            shared = x
+            got = body.push("load", I64, at[0], rng.choice((0, 8)))
+            total = body.push("apply", "xor", body.push("apply", "mul", total, literal(31)[0]), got)
+    if rng.randrange(2):
+        total = body.push("apply", "sub", total, index(True)[0])
+    after = body.push("apply", "sub" if step < 0 else "add", 5,
+                      1 if step == stride and step > 2 else literal(abs(step))[0])
+    left = body.push("apply", "sub", 3, body.push("const", I64, 1))
+    if rng.randrange(2):
+        total = body.push("apply", "add", total, 5)
+    again = body.push("apply", "ne", left, body.push("const", I64, 0))
+    body.exit = ("branch", again, (1, [0, 1, 2, left, 4, after, total]), (2, [total]))
+    done = Block([I64])
+    done.exit = ("return", 0)
+    memory = bytes(rng.randbytes(WORDS)) + bytes(SHARED - WORDS)
+    return Case([entry, body, done], I64,
+                [([DATA, stride, offset, n, wild], memory, "nearest") for n in (rounds, 0)])
+
+
 def distant(count, taken):
     """A loop whose branches cross a block of stores that never runs."""
     entry = Block([I64, I64, I32], roles={"base": 0})
@@ -1505,6 +1567,8 @@ def fixed():
     b = Block([I64, I64])
     b.exit = ("return", b.push("call", 1, (b.push("call", 1, (0,), (I64,), I64, -1), 0), (I64, I64), I64, -1))
     yield "call with the result of a call", Case([b], I64, [([DATA, CALLBACK], bytes(SHARED), "nearest")])
+    for seed in range(40):
+        yield f"strides {seed}", strided(seed)
     # The unnamed arguments of both calls may share the same words of the frame.
     b = Block([I64, I64, I32, I32])
     inner = b.push("call", 1, (2, 3), (I32, I32), I64, 1)

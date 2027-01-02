@@ -21,6 +21,7 @@ use armature::targets::Emitter;
 use armature::updates::delay_updates_tracked;
 use armature::addresses::Form;
 use armature::addresses::address_form;
+use armature::strides::simplify_indices_tracked;
 use armature::targets::Isa;
 use armature::targets::TargetSpec;
 use armature::addresses::repeat_addresses_tracked;
@@ -122,6 +123,10 @@ fn tracked_level(
     Option<TargetSpec> target,
 ) -> Vec<fn(Graph, Option<Places>) -> Graph> {
     let full = level == Level::Full;
+    let form = match target {
+        Some(spec) => address_form(spec),
+        None => Form::Plain,
+    };
     let passes: Vec<fn(Graph, Option<Places>) -> Graph> = [
         fold_graph_constants_tracked,
         propagate_branches_tracked,
@@ -151,6 +156,15 @@ fn tracked_level(
         // A test at the bottom makes the whole round run if the loop does.
         passes.push(hoist_loop_values_tracked);
         passes.push(merge_blocks_tracked);
+        passes
+            .push(
+                fn (Graph g, Option<Places> places) use (form) => simplify_indices_tracked(
+                    g,
+                    form,
+                    places,
+                ),
+            );
+        passes.push(merge_blocks_tracked);
         passes.push(remove_masks_tracked);
     }
     passes.push(reduce_graph_divisions_tracked);
@@ -164,10 +178,6 @@ fn tracked_level(
         passes.push(coalesce_params_tracked);
         passes.push(vectorize_graph_tracked);
     }
-    let form = match target {
-        Some(spec) => address_form(spec),
-        None => Form::Plain,
-    };
     // No pass may merge equal addresses after this one.
     passes
         .push(

@@ -1,0 +1,750 @@
+// Replace index arithmetic in a loop of one block. A value that grows by the
+// same amount in every round needs one addition, and the parts of an address
+// that stay the same are added once in front of the loop.
+use arith::Wrapping;
+use armature::addresses::Form;
+use armature::addresses::access;
+use armature::division::paired;
+use armature::flags::fused;
+use armature::flow::filled;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::fixed_inputs;
+use armature::ir::variable_inputs;
+use armature::passes::remap_node;
+use armature::places::Places;
+
+/// Integers that a loop may carry. More would not stay in registers.
+const MOST_CARRIED = 12;
+
+/// Operations of one expression that move in front of the loop.
+const MOST_MOVED = 12;
+
+// How a value changes from round to round.
+const ANY = 0;
+
+const FIXED = 1;
+
+// By the same amount in every round.
+const STEADY = 2;
+
+// A value in front of the loop.
+enum Term {
+    Lit(int),
+    Id(int),
+}
+
+fn apply(Block out, Binary op, Term x, Term y) -> Term {
+    match x {
+        Term::Lit(a) => match y {
+            Term::Lit(b) => {
+                return Term::Lit(
+                    match op {
+                        Binary::Add => a.wrapping_add(b),
+                        Binary::Sub => a.wrapping_sub(b),
+                        Binary::Mul => a.wrapping_mul(b),
+                        default => a << (b & 63),
+                    },
+                );
+            },
+            default => {
+                if a == 0 && op == Binary::Add {
+                    return y;
+                }
+                if a == 0 && op != Binary::Sub {
+                    return x;
+                }
+                if a == 1 && op == Binary::Mul {
+                    return y;
+                }
+            },
+        },
+        default => {
+            if let Term::Lit(b) = y {
+                if b == 0 {
+                    return if op == Binary::Mul {
+                        y
+                    } else {
+                        x
+                    };
+                }
+                if b == 1 && op == Binary::Mul {
+                    return x;
+                }
+            }
+        },
+    }
+    return Term::Id(out.push(Node::Apply(op, settle(out, x), settle(out, y))));
+}
+
+fn settle(Block out, Term x) -> int {
+    return match x {
+        Term::Lit(n) => out.push(Node::Const(Width::I64, n)),
+        Term::Id(id) => id,
+    };
+}
+
+shared class Loop {
+    pub block: Block,
+    // The arguments of the edge that leads back.
+    pub back: Vec<int>,
+    pub kind: Vec<int>,
+    pub count: Vec<int>,
+    // The only or last node that uses a value, or -1.
+    pub user: Vec<int>,
+    // A value that counts as zero, or -1.
+    pub zero: int,
+}
+
+impl Loop {
+    pub fn node(int id) -> Option<Node> {
+        let params = self.block.params.len();
+        return if id < params {
+            None
+        } else {
+            Some(self.block.nodes[id - params])
+        };
+    }
+
+    // The fixed amount and its sign, if the parameter is a counter.
+    pub fn update(int p) -> Option<(int, bool)> {
+        if let Some(node) = self.node(self.back[p]) {
+            if let Node::Apply(op, x, y) = node {
+                if x == p && self.kind[y] == FIXED {
+                    if op == Binary::Add {
+                        return Some((y, false));
+                    }
+                    if op == Binary::Sub {
+                        return Some((y, true));
+                    }
+                }
+                if op == Binary::Add && y == p && self.kind[x] == FIXED {
+                    return Some((x, false));
+                }
+            }
+        }
+        return None;
+    }
+
+    pub fn classify() {
+        let params = self.block.params.len();
+        for p in 0..params {
+            if self.block.params[p] == Width::I64 && self.back[p] == p {
+                self.kind[p] = FIXED;
+            }
+        }
+        // Literals come after the counters that use them, so look at fixed
+        // values first.
+        self.sweep();
+        for p in 0..params {
+            if self.block.params[p] == Width::I64 && self.kind[p] == ANY && self.update(p).is_some() {
+                self.kind[p] = STEADY;
+            }
+        }
+        self.sweep();
+    }
+
+    pub fn sweep() {
+        let params = self.block.params.len();
+        for i in 0..self.block.nodes.len() {
+            self.kind[params + i] = match self.block.nodes[i] {
+                Node::Const(Width::I64, _) => FIXED,
+                Node::Apply(op, x, y) => self.combined(op, x, y, i),
+                default => ANY,
+            };
+        }
+    }
+
+    pub fn combined(Binary op, int x, int y, int i) -> int {
+        let a = self.kind[x];
+        let b = self.kind[y];
+        if a == ANY || b == ANY {
+            return ANY;
+        }
+        return match op {
+            Binary::Add => if a > b {
+                a
+            } else {
+                b
+            },
+            Binary::Sub => if a > b {
+                a
+            } else {
+                b
+            },
+            Binary::Mul => if (a == STEADY && b == STEADY) || paired(self.block.nodes, i) {
+                ANY
+            } else if a > b {
+                a
+            } else {
+                b
+            },
+            Binary::Shl => if self.literal(y).is_some() {
+                a
+            } else {
+                ANY
+            },
+            default => ANY,
+        };
+    }
+
+    pub fn literal(int id) -> Option<int> {
+        if let Some(node) = self.node(id) {
+            if let Node::Const(_, n) = node {
+                return Some(n);
+            }
+        }
+        return None;
+    }
+
+    pub fn note(int id, int user) {
+        if id >= 0 {
+            self.count[id] += 1;
+            self.user[id] = user;
+        }
+    }
+
+    pub fn count_uses() {
+        for i in 0..self.block.nodes.len() {
+            let node = self.block.nodes[i];
+            if let Some(call) = variable_inputs(node) {
+                let (target, args) = call;
+                self.note(target, i);
+                for id in args {
+                    self.note(id, i);
+                }
+            } else {
+                let (x, y, z) = fixed_inputs(node);
+                self.note(x, i);
+                self.note(y, i);
+                self.note(z, i);
+            }
+        }
+        for id in exit_inputs(self.block.exit) {
+            self.note(id, -1);
+        }
+    }
+
+    // The largest steady value that contains this one and nothing else uses.
+    pub fn whole(int id) -> int {
+        while self.count[id] == 1 && self.user[id] >= 0 {
+            let next = self.block.params.len() + self.user[id];
+            if self.kind[next] != STEADY {
+                break;
+            }
+            id = next;
+        }
+        return id;
+    }
+
+    pub fn size(int id) -> int {
+        if let Some(node) = self.node(id) {
+            if let Node::Apply(_, x, y) = node {
+                return 1 + self.size(x) + self.size(y);
+            }
+        }
+        return 0;
+    }
+
+    // The value of an expression for given parameters.
+    pub fn compute(Block out, int id, Vec<Term> params) -> Term {
+        if id == self.zero {
+            return Term::Lit(0);
+        }
+        if let Some(node) = self.node(id) {
+            return match node {
+                Node::Const(_, n) => Term::Lit(n),
+                Node::Apply(op, x, y) => apply(
+                    out,
+                    op,
+                    self.compute(out, x, params),
+                    self.compute(out, y, params),
+                ),
+                default => Term::Id(-1),
+            };
+        }
+        return params[id];
+    }
+
+    // How much an expression grows in each round.
+    pub fn growth(Block out, int id, Vec<Term> params) -> Term {
+        if self.kind[id] == FIXED {
+            return Term::Lit(0);
+        }
+        if let Some(node) = self.node(id) {
+            if let Node::Apply(op, x, y) = node {
+                if op == Binary::Add || op == Binary::Sub {
+                    return apply(out, op, self.growth(out, x, params), self.growth(out, y, params));
+                }
+                if self.kind[x] == STEADY {
+                    return apply(
+                        out,
+                        op,
+                        self.growth(out, x, params),
+                        self.compute(out, y, params),
+                    );
+                }
+                return apply(out, op, self.compute(out, x, params), self.growth(out, y, params));
+            }
+        }
+        if let Some(by) = self.update(id) {
+            let (k, less) = by;
+            let amount = self.compute(out, k, params);
+            return if less {
+                apply(out, Binary::Sub, Term::Lit(0), amount)
+            } else {
+                amount
+            };
+        }
+        return Term::Id(-1);
+    }
+
+    // The products of a counter with a size that no address contains, each
+    // with the arithmetic around it.
+    pub fn products() -> Vec<int> {
+        let found: Vec<int> = Vec::new();
+        let params = self.block.params.len();
+        for i in 0..self.block.nodes.len() {
+            if let Node::Apply(Binary::Mul, x, y) = self.block.nodes[i] {
+                if self.kind[params + i] == STEADY &&
+                   self.count[params + i] > 0 &&
+                   self.scale(Binary::Mul, y) < 0 {
+                    let id = self.whole(params + i);
+                    if !contains(found, id) &&
+                       !contains(self.back, id) &&
+                       self.size(id) <= MOST_MOVED {
+                        found.push(id);
+                    }
+                }
+            }
+        }
+        return found;
+    }
+
+    // The shift of an operation that scales by one, two, four or eight, or -1.
+    pub fn scale(Binary op, int id) -> int {
+        let n = self.literal(id).unwrap_or(-1);
+        if op == Binary::Shl {
+            return if n <= 3 {
+                n
+            } else {
+                -1
+            };
+        }
+        if op == Binary::Mul {
+            return match n {
+                1 => 0,
+                2 => 1,
+                4 => 2,
+                8 => 3,
+                default => -1,
+            };
+        }
+        return -1;
+    }
+
+    // Split the address of a load or store into a changing part, shifted to
+    // the left, and two or more fixed ones.
+    pub fn split(int id) -> Option<(int, int)> {
+        let fixed = 0;
+        let shift = 0;
+        while true {
+            if let Some(node) = self.node(id) {
+                if let Node::Apply(op, x, y) = node {
+                    if op == Binary::Add && self.kind[x] != self.kind[y] {
+                        fixed += 1;
+                        id = if self.kind[x] == FIXED {
+                            y
+                        } else {
+                            x
+                        };
+                    } else if op == Binary::Sub && self.kind[y] == FIXED {
+                        fixed += 1;
+                        id = x;
+                    } else if self.scale(op, y) >= 0 {
+                        shift += self.scale(op, y);
+                        id = x;
+                    } else {
+                        break;
+                    }
+                    if self.count[id] != 1 || id < self.block.params.len() {
+                        break;
+                    }
+                    continue;
+                }
+            }
+            break;
+        }
+        return if fixed > 1 && shift <= 3 {
+            Some((id, shift))
+        } else {
+            None
+        };
+    }
+}
+
+fn contains(Vec<int> ids, int wanted) -> bool {
+    for id in ids {
+        if id == wanted {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn back_edge(Block b, int id) -> Option<Edge> {
+    return match b.exit {
+        Exit::Jump(e) => if e.target == id {
+            Some(e)
+        } else {
+            None
+        },
+        Exit::Branch(_, yes, no) => if yes.target == id && no.target != id {
+            Some(yes)
+        } else if no.target == id && yes.target != id {
+            Some(no)
+        } else {
+            None
+        },
+        default => None,
+    };
+}
+
+// Most loops have no such arithmetic.
+fn promising(Block b) -> bool {
+    let sums = 0;
+    for node in b.nodes {
+        if let Node::Apply(op, _, _) = node {
+            if op == Binary::Mul {
+                return true;
+            }
+            if op == Binary::Add || op == Binary::Sub {
+                sums += 1;
+            }
+        }
+    }
+    return sums > 2;
+}
+
+fn examine(Block b, Vec<int> back) -> Loop {
+    let total = b.params.len() + b.nodes.len();
+    let found = new Loop(b, back, filled(total, ANY), filled(total, 0), filled(total, -1), -1);
+    found.classify();
+    found.count_uses();
+    return found;
+}
+
+fn widen(Edge e, int from, int to, Vec<int> more) -> Edge {
+    if e.target != from {
+        return e;
+    }
+    let args: Vec<int> = Vec::with_capacity(e.args.len() + more.len());
+    for id in e.args {
+        args.push(id);
+    }
+    for id in more {
+        args.push(id);
+    }
+    return new Edge(to, args);
+}
+
+fn redirect(Exit exit, int from, int to, Vec<int> more) -> Exit {
+    return match exit {
+        Exit::Jump(e) => Exit::Jump(widen(e, from, to, more)),
+        Exit::Branch(c, yes, no) => Exit::Branch(
+            c,
+            widen(yes, from, to, more),
+            widen(no, from, to, more),
+        ),
+        default => exit,
+    };
+}
+
+shared class Change {
+    pub loop: Loop,
+    pub front: Block,
+    pub start: Vec<Term>,
+    // The values that the front passes in addition. The last list tells
+    // which of them stay the same.
+    pub passed: Vec<int>,
+    pub stays: Vec<bool>,
+    // The new parameter for each replaced value, or -1.
+    pub instead: Vec<int>,
+    // Each new counter and what it grows by.
+    pub steps: Vec<(int, Term)>,
+    // The address, its fixed part, its changing part and the shift of that.
+    pub splits: Vec<(int, int, int, int)>,
+}
+
+impl Change {
+    pub fn full() -> bool {
+        let carried = self.passed.len() + 2;
+        for w in self.loop.block.params {
+            if w == Width::I64 || w == Width::I32 || w == Width::Bool {
+                carried += 1;
+            }
+        }
+        return carried > MOST_CARRIED;
+    }
+
+    // A parameter of the body that keeps this value.
+    pub fn pass(int id) -> int {
+        let old = self.loop.block.params.len();
+        if id < old && self.loop.kind[id] == FIXED {
+            return id;
+        }
+        for i in 0..self.passed.len() {
+            if self.passed[i] == id && self.stays[i] {
+                return old + i;
+            }
+        }
+        self.passed.push(id);
+        self.stays.push(true);
+        return old + self.passed.len() - 1;
+    }
+
+    pub fn count_up(int id) {
+        let first = settle(self.front, self.loop.compute(self.front, id, self.start));
+        let counter = self.loop.block.params.len() + self.passed.len();
+        self.passed.push(first);
+        self.stays.push(false);
+        self.instead[id] = counter;
+        let by = self.loop.growth(self.front, id, self.start);
+        if let Term::Id(value) = by {
+            by = Term::Id(self.pass(value));
+        }
+        self.steps.push((counter, by));
+    }
+
+    pub fn split_address(int id, int part, int shift) {
+        self.loop.zero = part;
+        let fixed = settle(self.front, self.loop.compute(self.front, id, self.start));
+        self.loop.zero = -1;
+        self.splits.push((id, self.pass(fixed), part, shift));
+    }
+
+    pub fn body(int id, Option<Places> places) -> Block {
+        let b = self.loop.block;
+        let old = b.params.len();
+        let out = Block::new(b.params);
+        for _ in self.passed {
+            out.params.push(Width::I64);
+        }
+        let ids: Vec<int> = Vec::with_capacity(old + b.nodes.len());
+        for p in 0..old {
+            ids.push(p);
+        }
+        // Keep the comparison next to the branch that it decides.
+        let end = b.nodes.len();
+        let i = 0;
+        while i < b.nodes.len() {
+            end = i;
+            i += fused(b.nodes, old, i);
+        }
+        let row: Vec<int> = Vec::new();
+        let more: Vec<int> = Vec::new();
+        for i in 0..b.nodes.len() {
+            if i == end {
+                more = self.advance(out);
+            }
+            let value = old + i;
+            if self.instead[value] >= 0 {
+                ids.push(self.instead[value]);
+            } else {
+                ids.push(self.replace(out, value, remap_node(b.nodes[i], ids), ids));
+            }
+            if let Some(map) = places {
+                while row.len() < out.nodes.len() {
+                    row.push(map.rows[id][i]);
+                }
+            }
+        }
+        out.exit = remap_exit(b.exit, ids);
+        out.exit = redirect(out.exit, id, id, more);
+        if let Some(map) = places {
+            row.push(map.rows[id][b.nodes.len()]);
+            map.rows[id] = row;
+        }
+        return out;
+    }
+
+    // The values of the new parameters for the next round.
+    pub fn advance(Block out) -> Vec<int> {
+        let old = self.loop.block.params.len();
+        let more: Vec<int> = Vec::new();
+        for i in 0..self.passed.len() {
+            more.push(old + i);
+        }
+        for (counter, by) in self.steps {
+            let amount = settle(out, by);
+            more[counter - old] = out.push(Node::Apply(Binary::Add, counter, amount));
+        }
+        return more;
+    }
+
+    pub fn replace(Block out, int value, Node node, Vec<int> ids) -> int {
+        for (id, fixed, part, shift) in self.splits {
+            if id == value {
+                let index = ids[part];
+                if shift > 0 {
+                    let count = out.push(Node::Const(Width::I64, shift));
+                    index = out.push(Node::Apply(Binary::Shl, index, count));
+                }
+                return out.push(Node::Apply(Binary::Add, fixed, index));
+            }
+        }
+        return out.push(node);
+    }
+}
+
+// The literals that all edges from outside pass to a loop.
+fn entry_values(Graph g, int id) -> Vec<Term> {
+    let values: Vec<Term> = Vec::new();
+    let first = true;
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let (x, y) = successors(b.exit);
+        if i == id || (x != id && y != id) {
+            continue;
+        }
+        for e in edges(b.exit) {
+            if e.target != id {
+                continue;
+            }
+            for p in 0..e.args.len() {
+                let value = Term::Id(p);
+                let at = e.args[p] - b.params.len();
+                if at >= 0 {
+                    if let Node::Const(Width::I64, n) = b.nodes[at] {
+                        value = Term::Lit(n);
+                    }
+                }
+                if first {
+                    values.push(value);
+                } else if values[p] != value {
+                    values[p] = Term::Id(p);
+                }
+            }
+            first = false;
+        }
+    }
+    return values;
+}
+
+fn edges(Exit exit) -> Vec<Edge> {
+    return match exit {
+        Exit::Jump(e) => [e],
+        Exit::Branch(_, yes, no) => [yes, no],
+        default => [],
+    };
+}
+
+fn plan(Graph g, int id, Vec<int> back, Form form) -> Option<Change> {
+    let b = g.blocks[id];
+    let loop = examine(b, back);
+    let start = entry_values(g, id);
+    if start.len() != b.params.len() {
+        return None;
+    }
+    let change = new Change(
+        loop,
+        Block::new(b.params),
+        start,
+        Vec::new(),
+        Vec::new(),
+        filled(loop.kind.len(), -1),
+        Vec::new(),
+        Vec::new(),
+    );
+    for id in loop.products() {
+        if !change.full() {
+            change.count_up(id);
+        }
+    }
+    let seen: Vec<int> = Vec::new();
+    for node in b.nodes {
+        if let Some(a) = access(b, node) {
+            let p = a.pointer;
+            if loop.kind[p] == STEADY &&
+               change.instead[p] < 0 &&
+               !contains(seen, p) &&
+               !change.full() {
+                seen.push(p);
+                if form == Form::Plain {
+                    // A pointer needs one addition, an index also a shift.
+                    if loop.size(p) > 1 && loop.size(p) <= MOST_MOVED && !contains(loop.back, p) {
+                        change.count_up(p);
+                    }
+                    continue;
+                }
+                if let Some(parts) = loop.split(p) {
+                    let (part, shift) = parts;
+                    if loop.size(p) <= MOST_MOVED {
+                        change.split_address(p, part, shift);
+                    }
+                }
+            }
+        }
+    }
+    return if change.steps.len() + change.splits.len() == 0 {
+        None
+    } else {
+        Some(change)
+    };
+}
+
+/// Optional pass for transform_graph on verified graphs. Run it after the
+/// loops test at the bottom, and merge blocks afterwards.
+fn simplify_indices(Graph g, Form form) -> Graph {
+    return simplify_indices_tracked(g, form, None);
+}
+
+/// Operations in front of the loop take the position of its first one.
+fn simplify_indices_tracked(Graph g, Form form, Option<Places> places) -> Graph {
+    let count = g.blocks.len();
+    let moved: Vec<(int, int)> = Vec::new();
+    for id in 1..count {
+        let b = g.blocks[id];
+        if let Some(edge) = back_edge(b, id) {
+            if promising(b) {
+                if let Some(change) = plan(g, id, edge.args, form) {
+                    let front = g.blocks.len();
+                    let args: Vec<int> = Vec::new();
+                    for p in 0..b.params.len() {
+                        args.push(p);
+                    }
+                    for value in change.passed {
+                        args.push(value);
+                    }
+                    change.front.exit = Exit::Jump(new Edge(id, args));
+                    if let Some(map) = places {
+                        map.rows.push(filled(change.front.nodes.len() + 1, map.rows[id][0]));
+                    }
+                    g.blocks[id] = change.body(id, places);
+                    g.blocks.push(change.front);
+                    moved.push((id, front));
+                }
+            }
+        }
+    }
+    for (id, front) in moved {
+        for i in 0..g.blocks.len() {
+            if i != id && i != front {
+                let b = g.blocks[i];
+                let (x, y) = successors(b.exit);
+                if x == id || y == id {
+                    g.blocks[i] = new Block(b.params, b.nodes, redirect(b.exit, id, front, []));
+                }
+            }
+        }
+    }
+    return g;
+}

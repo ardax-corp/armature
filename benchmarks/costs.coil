@@ -54,6 +54,7 @@ use armature::simplify::propagate_branches;
 use armature::reciprocal::multiply_divisions;
 use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
+use armature::strides::simplify_indices;
 use armature::targets::TargetSpec;
 use armature::updates::delay_updates;
 use armature::vector_packed::Packing;
@@ -98,6 +99,7 @@ fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
         ("slp", vectorize_graph),
         ("updates", delay_updates),
         ("masks", remove_masks),
+        ("indices", fn (Graph g) use (form) => simplify_indices(g, form)),
         ("reciprocals", multiply_divisions),
         ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),

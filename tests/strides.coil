@@ -1,0 +1,211 @@
+use armature::addresses::Form;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::transform;
+use armature::strides::simplify_indices;
+use armature::strides::simplify_indices_tracked;
+use tests::assert;
+
+const W = Width::I64;
+
+fn literal(Block b, int n) -> int {
+    return b.push(Node::Const(W, n));
+}
+
+fn apply(Block b, Binary op, int x, int y) -> int {
+    return b.push(Node::Apply(op, x, y));
+}
+
+// A loop from k = 0 to n that adds the word at an address to a total. The
+// function gets p, n and j, and the loop also k and the total.
+fn walk(fn(Block) -> int address) -> Graph {
+    let entry = Block::new([W, W, W]);
+    let zero = literal(entry, 0);
+    let some = apply(entry, Binary::LtS, zero, 1);
+    entry.exit = Exit::Branch(some, new Edge(1, [0, 1, 2, zero, zero]), new Edge(2, [zero]));
+    let body = Block::new([W, W, W, W, W]);
+    let got = body.push(Node::Load(W, address(body)));
+    let total = apply(body, Binary::Add, 4, got);
+    let next = apply(body, Binary::Add, 3, literal(body, 1));
+    let more = apply(body, Binary::LtS, next, 1);
+    body.exit = Exit::Branch(more, new Edge(1, [0, 1, 2, next, total]), new Edge(2, [total]));
+    let done = Block::new([W]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, body, done], W);
+}
+
+// p + (k * n + j) * 8
+fn column(Block b) -> int {
+    let cell = apply(b, Binary::Add, apply(b, Binary::Mul, 3, 1), 2);
+    return apply(b, Binary::Add, 0, apply(b, Binary::Shl, cell, literal(b, 3)));
+}
+
+// p + (j + k) * 8
+fn row(Block b) -> int {
+    let cell = apply(b, Binary::Add, 2, 3);
+    return apply(b, Binary::Add, 0, apply(b, Binary::Shl, cell, literal(b, 3)));
+}
+
+// p + k * 8
+fn plain(Block b) -> int {
+    return apply(b, Binary::Add, 0, apply(b, Binary::Shl, 3, literal(b, 3)));
+}
+
+// The operations that a value of the body still needs, without literals.
+fn needed(Block b, int id) -> int {
+    if id >= b.params.len() {
+        if let Node::Apply(_, x, y) = b.nodes[id - b.params.len()] {
+            return 1 + needed(b, x) + needed(b, y);
+        }
+    }
+    return 0;
+}
+
+fn address(Graph g) -> int {
+    let b = g.blocks[1];
+    for node in b.nodes {
+        if let Node::Load(_, p) = node {
+            return needed(b, p);
+        }
+    }
+    return -1;
+}
+
+fn simplified(Graph g, Form form) -> Graph {
+    return match transform_graph(g, fn (Graph g) use (form) => simplify_indices(g, form)) {
+        Ok(out) => out,
+        // No block fails every assertion below.
+        Err(_) => new Graph([], W),
+    };
+}
+
+test("a product of the counter becomes a pointer") {
+    for form in [Form::Scaled, Form::Sized, Form::Plain] {
+        let g = walk(column);
+        assert!(address(g) == 4);
+        let out = simplified(g, form);
+        assert!(address(out) == 0);
+        // The pointer and its step are new. The step is computed once.
+        assert!(out.blocks.len() == 4 && out.blocks[1].params.len() == 7);
+        if let Exit::Jump(e) = out.blocks[3].exit {
+            assert!(e.target == 1 && e.args.len() == 7);
+        }
+        if let Exit::Branch(_, yes, _) = out.blocks[1].exit {
+            // The step stays the same and the pointer does not.
+            assert!(yes.target == 1 && yes.args[6] == 6 && yes.args[5] > 6);
+        }
+    }
+}
+
+test("the fixed parts of an address are added in front of the loop") {
+    let out = simplified(walk(row), Form::Scaled);
+    // The sum with the shifted counter is part of the access.
+    assert!(address(out) == 2 && out.blocks[1].params.len() == 6);
+    assert!(address(simplified(walk(row), Form::Plain)) == 0);
+}
+
+test("an index that an access contains stays") {
+    let g = walk(plain);
+    assert!(simplified(g, Form::Scaled).blocks.len() == g.blocks.len());
+    assert!(simplified(g, Form::Sized).blocks.len() == g.blocks.len());
+    let out = simplified(g, Form::Plain);
+    // The pointer starts at p and grows by a literal.
+    assert!(address(out) == 0 && out.blocks[1].params.len() == 6);
+    if let Exit::Jump(e) = out.blocks[3].exit {
+        assert!(e.args[5] == 0);
+    }
+}
+
+test("a product that is checked for overflow stays") {
+    let g = walk(fn (Block b) {
+        let low = apply(b, Binary::Mul, 3, 1);
+        let high = apply(b, Binary::MulHighS, 3, 1);
+        return apply(b, Binary::Add, apply(b, Binary::Add, 0, low), high);
+    });
+    assert!(simplified(g, Form::Scaled).blocks.len() == g.blocks.len());
+}
+
+test("a factor that changes in the loop is not moved") {
+    // The total is no counter.
+    let g = walk(fn (Block b) => apply(b, Binary::Add, 0, apply(b, Binary::Mul, 3, 4)));
+    assert!(simplified(g, Form::Plain).blocks.len() == g.blocks.len());
+}
+
+test("a loop with many values gets no more") {
+    let g = walk(column);
+    let b = g.blocks[1];
+    for _ in 0..8 {
+        b = more(b);
+    }
+    g.blocks[1] = b;
+    let entry = g.blocks[0];
+    if let Exit::Branch(c, yes, no) = entry.exit {
+        entry.exit = Exit::Branch(c, new Edge(1, wide(yes.args)), no);
+    }
+    g.blocks[0] = entry;
+    assert!(simplified(g, Form::Scaled).blocks.len() == g.blocks.len());
+}
+
+// Pass the pointer a second time.
+fn more(Block b) -> Block {
+    let old = b.params.len();
+    let out = Block::new(b.params);
+    out.params.push(W);
+    let ids: Vec<int> = Vec::new();
+    for p in 0..old {
+        ids.push(p);
+    }
+    for node in b.nodes {
+        ids.push(out.push(armature::passes::remap_node(node, ids)));
+    }
+    if let Exit::Branch(c, yes, no) = armature::graph::remap_exit(b.exit, ids) {
+        let args = yes.args;
+        args.push(old);
+        out.exit = Exit::Branch(c, new Edge(1, args), no);
+    }
+    return out;
+}
+
+fn wide(Vec<int> args) -> Vec<int> {
+    for _ in 0..8 {
+        args.push(0);
+    }
+    return args;
+}
+
+test("operations keep their source positions") {
+    let g = walk(column);
+    let rows: Vec<Vec<int>> = [];
+    for i in 0..g.blocks.len() {
+        let places: Vec<int> = [];
+        for j in 0..g.blocks[i].nodes.len() + 1 {
+            places.push(i * 100 + j);
+        }
+        rows.push(places);
+    }
+    let (out, ids) = transform(
+        g,
+        rows,
+        [
+            fn (Graph g, Option<armature::places::Places> p) => simplify_indices_tracked(
+                g,
+                Form::Scaled,
+                p,
+            ),
+        ],
+    )?;
+    let b = out.blocks[1];
+    for i in 0..b.nodes.len() {
+        if let Node::Load(_, _) = b.nodes[i] {
+            assert!(ids[1][i] == 105);
+        }
+    }
+    assert!(ids[1][b.nodes.len()] == 100 + g.blocks[1].nodes.len());
+    assert!(ids[3][0] == 100);
+}

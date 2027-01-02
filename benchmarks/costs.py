@@ -40,13 +40,15 @@ STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", 
 FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "rotate", "merge:3",
         "divisions", "reciprocals", "reuse", "addresses", "updates", "dead", "schedule")
 FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
-        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "masks",
-        "divisions", "reciprocals", "reuse", "stores", "coalesce", "slp", "addresses", "updates", "dead", "schedule")
+        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4",
+        "indices", "merge:5", "masks", "divisions", "reciprocals", "reuse", "stores",
+        "coalesce", "slp", "addresses", "updates", "dead", "schedule")
 LIMITED = ("none", "standard", "fast", "full", "inlined")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.
 NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
-         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"}}
+         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"},
+         "indices": {"rotate", "merge:3", "merge:5"}}
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")
 # The runtime written in Coil also allocates, and the toolkit can move.
