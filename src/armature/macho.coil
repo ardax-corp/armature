@@ -9,7 +9,7 @@ use armature::elf_unwind::Profile;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
 use armature::elf_unwind::emit_cleanup;
-use armature::elf_unwind::first_arguments;
+use armature::cleanup_plan::first_arguments;
 use armature::darwin_unwind::tuned_function as framed_function;
 use armature::darwin_unwind::tuned_graph as framed_graph;
 use armature::darwin::arm_function;

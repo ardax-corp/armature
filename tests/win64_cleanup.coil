@@ -1,0 +1,208 @@
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::coff::Module;
+use armature::cfi::Cleanup;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::object::Definition;
+use armature::win64_cleanup::Guard;
+use armature::win64_cleanup::HANDLER;
+use armature::win64_cleanup::windows_tables;
+use collections::map::HashMap;
+use tests::{assert, matches};
+
+fn word(Vec<byte> bytes, int offset) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn identity() -> Function {
+    let f = Function::new([Width::I64], Width::I64);
+    f.output = 0;
+    return f;
+}
+
+// Two calls with the same owner. Their handlers are equal.
+fn twice() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let first = b.push(Node::Direct("probe", [0, 1], w));
+    let second = b.push(Node::Direct("probe", [0, first], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, first, second)));
+    return new Graph([b], w);
+}
+
+fn owner() -> Vec<ReleaseArg> {
+    return [new ReleaseArg(0, 2, 0, "release"), new ReleaseArg(0, 3, 0, "release")];
+}
+
+test("calls with equal owners share one handler and keep their ranges") {
+    let body: Vec<byte> = Vec::new();
+    for _ in 0..100 {
+        body.push(0x90 as byte);
+    }
+    let plain = new Definition("plain", [], [0x6e as byte], body);
+    let guarded = new Definition("guarded", [], [0x67 as byte], body);
+    // Body 0..60. The handler at 60 serves two calls, 80 the last one.
+    let guard = new Guard(
+        1,
+        [new Cleanup(10, 16, 60), new Cleanup(20, 26, 80), new Cleanup(30, 36, 60)],
+    );
+    assert!(guard.size() == 60);
+    let tables = windows_tables([plain, guarded, plain], [0, 1, 2], [guard]);
+    let rows = tables.rows.finish();
+    assert!(rows.len() == 5 * 12);
+    let expected = [(0, 100, 0), (0, 60, 8), (60, 80, 0), (80, 100, 0), (0, 100, 0)];
+    for i in 0..expected.len() {
+        let (start, end, info) = expected[i];
+        assert!(word(rows, 12 * i) == start && word(rows, 12 * i + 4) == end);
+        assert!(word(rows, 12 * i + 8) == info);
+    }
+    let info = tables.info.finish();
+    assert!(info.len() == 8 + 16 + 3 * 16);
+    // The flag in the upper bits of the first byte asks for termination.
+    assert!(info[0] == 1 && info[8] == 0x11);
+    assert!(word(info, 20) == 3);
+    for (i, start, end, target) in [(0, 10, 16, 60), (1, 20, 26, 80), (2, 30, 36, 60)] {
+        let at = 24 + 16 * i;
+        assert!(word(info, at) == start && word(info, at + 4) == end);
+        assert!(word(info, at + 8) == target && word(info, at + 12) == 0);
+    }
+    assert!(tables.info_fields.len() == 10 && tables.row_fields.len() == 15);
+}
+
+test("a rejected Windows cleanup leaves the module unchanged") {
+    let m = Module::x86_64();
+    let _ = m.function("first", identity())?;
+    let before = m.finish()?;
+    let none: Vec<ReleaseValue> = [];
+    for action in [
+        new ReleaseArg(0, 9, 0, "release"),
+        new ReleaseArg(0, 2, 2, "release"),
+        new ReleaseArg(0, 4, 0, "release"),
+        new ReleaseArg(1, 2, 0, "release"),
+    ] {
+        assert!(m.graph_cleanup_args("outer", twice(), [action]).is_err());
+    }
+    // An owner must be an integer that exists before the call.
+    for value in [new ReleaseValue(0, 2, 2, "release"), new ReleaseValue(0, 2, 3, "release")] {
+        assert!(m.graph_cleanup_values("outer", twice(), [value]).is_err());
+    }
+    assert!(m.finish()? == before);
+    // Without actions the definition is an ordinary graph.
+    let other = Module::x86_64();
+    let _ = other.graph("outer", twice())?;
+    let same = Module::x86_64();
+    let _ = same.graph_cleanup_values("outer", twice(), none)?;
+    assert!(other.finish()? == same.finish()?);
+    let _ = m.graph_cleanup_args("outer", twice(), owner())?;
+    assert!(m.finish()? != before);
+}
+
+test("the release signature and the handler symbol are checked") {
+    let m = Module::x86_64();
+    let _ = m.declare("release", [Width::F64], Width::Void)?;
+    assert!(m.graph_cleanup_args("outer", twice(), owner()).is_err());
+    let data = Module::x86_64();
+    let _ = data.data(HANDLER, [0 as byte], 1, false)?;
+    assert!(
+        matches!(Err(Error::BadRelocation), data.graph_cleanup_args("outer", twice(), owner())),
+    );
+}
+
+test("protected calls may return records through a buffer") {
+    let w = Width::I64;
+    for wide in [false, true] {
+        let b = Block::new([w, w]);
+        let result = if wide {
+            Width::I64Pair
+        } else {
+            w
+        };
+        let call = b.push(Node::Direct("make", [0, 1], result));
+        b.exit = Exit::Return(
+            if wide {
+                b.push(Node::Word(call, 1))
+            } else {
+                call
+            },
+        );
+        let g = new Graph([b], w);
+        let m = Module::x86_64();
+        // Positions count the arguments of the graph, without the buffer.
+        let _ = m.graph_cleanup("first", g, [new OnUnwind(0, call, "release")])?;
+        let _ = m.graph_cleanup_args("second", g, [new ReleaseArg(0, call, 1, "release")])?;
+        let _ = m.graph_cleanup_values("third", g, [new ReleaseValue(0, call, 1, "release")])?;
+        // The last two describe the same owner.
+        let one = m.symbol_sites(1)?;
+        let other = m.symbol_sites(2)?;
+        let (_, last) = one[one.len() - 1];
+        assert!(one == other && last == "release");
+        assert!(m.graph_cleanup_args("bad", g, [new ReleaseArg(0, call, 2, "release")]).is_err());
+    }
+}
+
+test("images keep shared records in place and import the handler once") {
+    let m = Image::windows_x64();
+    let _ = m.function("first", identity())?;
+    let plain = m.plan(4096)?;
+    assert!(plain.imports().len() == 0);
+    assert!(m.graph_cleanup_args("outer", twice(), [new ReleaseArg(0, 9, 0, "release")]).is_err());
+    let _ = m.graph_cleanup_args("outer", twice(), owner())?;
+    let _ = m.function("middle", identity())?;
+    let _ = m.graph_cleanup_args("second", twice(), owner())?;
+    let plan = m.plan(4096)?;
+    let names = plan.imports();
+    assert!(names.len() == 3);
+    let imports: HashMap<string, int> = HashMap::new();
+    for name in names {
+        assert!(name == "probe" || name == "release" || name == HANDLER);
+        let _ = imports.insert(name, 0x200000000);
+    }
+    let image = plan.link(0x10000000, imports)?;
+    let at = plan.frame_offset();
+    assert!(at >= plan.readonly && word(image, at + 4) == at);
+    // One row per plain function. A guarded one has a body and one handler.
+    let count = word(image, at);
+    assert!(count == 6);
+    assert!(word(image, at + 8) == 0x05020401 && word(image, at + 12) == 0x50010304);
+    let end = 0;
+    let guards = 0;
+    for i in 0..count {
+        let row = at + 16 + 12 * i;
+        let start = word(image, row);
+        assert!(start >= end);
+        end = word(image, row + 4);
+        assert!(start < end && end <= plan.readonly);
+        let info = word(image, row + 8);
+        if info == at + 8 {
+            continue;
+        }
+        guards += 1;
+        assert!(info >= at + 16 + 12 * count && word(image, info) == 0x05020411);
+        // The stub is a tail jump inside this image.
+        let stub = word(image, info + 8);
+        assert!(stub >= end && stub < plan.readonly && image[stub] == 0xff);
+        assert!(word(image, info + 12) == 2);
+        for j in 0..2 {
+            let scope = info + 16 + 16 * j;
+            assert!(word(image, scope) >= start && word(image, scope + 4) <= end);
+            assert!(word(image, scope + 8) == end);
+            // The NOP keeps the return address inside the range.
+            assert!(image[word(image, scope + 4) - 1] == 0x90);
+        }
+    }
+    assert!(guards == 2);
+    assert!(plan.link(0x20000000, imports)? == image);
+}

@@ -34,3 +34,5 @@ check atomics $CXX -std=c++17 -O2 tests/platform_atomics.cpp \
 scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
 scripts/run-typed-records.sh x86_64-windows target/typed-fixtures
 echo "typed fixtures passed under Wine"
+scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
+echo "exception cleanup passed under Wine"

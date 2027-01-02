@@ -1,3 +1,4 @@
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -36,7 +37,7 @@ extern "C" Word observe_refs(Word first, Word view, Word second, Word child, Wor
 extern "C" void release_ref(Word owner) noexcept {
     // The guard path must release before the reporter starts unwinding.
     // An ordinary observer exception must release during unwinding.
-    assert(std::uncaught_exceptions() == static_cast<int>(throw_observer));
+    assert(releasing(throw_observer));
     assert(owner == a || owner == b || owner == c);
     event(owner == a ? 'a' : owner == b ? 'b' : 'c');
 }

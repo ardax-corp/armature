@@ -1,3 +1,4 @@
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -35,7 +36,7 @@ static Vector callback(Vector a, Vector b, Vector c, Vector d, Vector e,
 }
 
 extern "C" void drop_owner(Word owner) noexcept {
-    assert(std::uncaught_exceptions() == 1 && calls == fail_at && drops < 2);
+    assert(releasing(true) && calls == fail_at && drops < 2);
     // Each protected call declares its own cleanup order.
     const Word order[][2] = {{right, left}, {left, right}};
     assert(owner == order[fail_at - 1][drops]);

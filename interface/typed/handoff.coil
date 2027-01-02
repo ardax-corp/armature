@@ -26,6 +26,7 @@ use typed::handles::BORROW;
 use typed::handles::OWNER;
 use typed::handles::PAIR_BASE;
 use typed::handle_cleanup::CleanupCalls;
+use typed::handle_cleanup::reserved;
 use armature::ir::call_inputs;
 use armature::elf::ReleaseValue;
 use typed::guards::{GuardKind, GuardSite, guarded_checks};
@@ -758,8 +759,7 @@ impl Input {
                 if name == "" || seen.contains(name) {
                     raise "empty or duplicate table name " + name;
                 }
-                if (features & 2097152) != 0 &&
-                   (name == "_Unwind_Resume" || name == "__gcc_personality_v0") {
+                if (features & 2097152) != 0 && reserved(name) {
                     raise "reserved handle cleanup symbol " + name;
                 }
                 let _ = seen.insert(name);
