@@ -59,13 +59,15 @@ use armature::fp::scalar_entry;
 use armature::fp::marked_nodes;
 use armature::fp::Markers;
 use armature::fp::scalar_result;
+use armature::convention::EntrySaves;
 use armature::convention::Signature;
 use armature::machine::Machine;
+use armature::machine::TailJump;
 use armature::flow::analyze_flow;
 use armature::flow::successors;
 use armature::flow::filled;
 use armature::loops::layout;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::spill_homes::align_incoming;
 use armature::split_homes::improve;
 use armature::split_homes::Homes;
@@ -312,7 +314,7 @@ fn lower_classified_with_saves(
 
 // A caller can keep the banks for many functions.
 fn lower_ready(
-    readonly Machine target,
+    Machine target,
     Graph g,
     Vec<Vec<Width>> types,
     Banks banks,
@@ -530,7 +532,7 @@ fn unshared_target(FloatTarget t, Option<RangeEncoder> unshared) -> Option<Float
 /// blocks without, whose kernels may use every volatile vector register.
 /// Shared, so that the functions of a module can use one copy.
 shared class Banks {
-    pub target: readonly FloatTarget,
+    pub target: FloatTarget,
     pub alone: readonly Option<FloatTarget>,
 }
 
@@ -1012,7 +1014,7 @@ fn has_gp_spill(Vec<ScalarPlan> plans) -> bool {
 
 // A permutation cannot remove a self-edge move or a transfer between
 // registers and slots. Avoid building a separate GP table in those cases.
-fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
+fn has_gp_moves(readonly Graph g, readonly Vec<ScalarPlan> plans) -> bool {
     for i in 0..plans.len() {
         let src = plans[i].gp;
         if src.len() == 0 {
@@ -1038,6 +1040,11 @@ fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
     return false;
 }
 
+// Whether the unwinder of the target can restore preserved registers.
+fn describes_saves(readonly FloatTarget t, bool tracked) -> bool {
+    return t.abi.setup.is_none() || t.abi.saves.is_some() || tracked;
+}
+
 // A target-specific prologue must describe any new callee saves, but
 // leaf register permutations need no change to the frame or unwind data.
 fn preserve_loop_inputs(
@@ -1049,11 +1056,10 @@ fn preserve_loop_inputs(
     bool tracked,
     bool movable,
 ) -> Result<(int, Option<Region>), Error> {
-    let can_save = (t.abi.setup.is_none() || tracked) &&
+    let can_save = describes_saves(t, tracked) &&
                    m.abi.preserved.len() != 0 &&
                    frame < m.abi.frame_limit;
     let backward = false;
-    let across = false;
     let seen = 0;
     let repeated = false;
     let leaf = true;
@@ -1063,10 +1069,9 @@ fn preserve_loop_inputs(
         if plans[i].gp_live.len() != 0 || plans[i].fp_live.len() != 0 {
             leaf = false;
         }
-        if !across {
+        if !backward {
             let (a, b) = successors(g.blocks[i].exit);
-            across = (a >= 0 && a < i) || (b >= 0 && b < i);
-            backward = backward || across || a == i || b == i;
+            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
         }
         if !leaf && !can_save {
             return Ok((0, None));
@@ -1093,42 +1098,27 @@ fn preserve_loop_inputs(
     if !leaf && seen == 0 {
         return Ok((0, None));
     }
-    let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
-    if leaf && !promote && (!across || !has_gp_moves(g, plans)) {
+    if leaf && !(can_save && frame > 0 && has_gp_spill(plans)) {
         return Ok((0, None));
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
     if leaf {
         let kept = 0;
-        if promote {
-            for id in flow.order {
-                if loops.depth[id] == 0 || plans[id].frame == 0 {
-                    continue;
-                }
-                kept = promote_loop(m.abi, plans[id].gp, frame, kept);
-                if kept > 0 {
-                    // The GP slots follow the FP slots in one namespace.
-                    // Preserve FP offsets and trim the unused end of the GP bank.
-                    let bytes = spill_bytes(plans[id].gp);
-                    let fp_bytes = spill_bytes(plans[id].regs);
-                    if fp_bytes > bytes {
-                        bytes = fp_bytes;
-                    }
-                    plans[id].frame = m.abi.aligned(bytes);
-                }
+        for id in flow.order {
+            if loops.depth[id] == 0 || plans[id].frame == 0 {
+                continue;
             }
-        }
-        // Promotion can create or eliminate moves. Run the check once,
-        // on the final GP homes, before debug plans and pair encoding.
-        if across && (!promote || has_gp_moves(g, plans)) {
-            let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
-            for plan in plans {
-                rows.push(plan.gp);
-            }
-            align_loop_homes(m, g, rows, kept, flow, loops);
-            for i in 0..plans.len() {
-                plans[i].gp = rows[i];
+            kept = promote_loop(m.abi, plans[id].gp, frame, kept);
+            if kept > 0 {
+                // The GP slots follow the FP slots in one namespace.
+                // Preserve FP offsets and trim the unused end of the GP bank.
+                let bytes = spill_bytes(plans[id].gp);
+                let fp_bytes = spill_bytes(plans[id].regs);
+                if fp_bytes > bytes {
+                    bytes = fp_bytes;
+                }
+                plans[id].frame = m.abi.aligned(bytes);
             }
         }
         return Ok((kept, None));
@@ -1465,7 +1455,16 @@ fn plan_graph(
         },
         Ok(plan) => plan,
     };
-    let (kept, region) = preserve_loop_inputs(m, t, g, plans, frame, tracked, movable)?;
+    let (kept, region) = preserve_loop_inputs(
+        m,
+        t,
+        g,
+        plans,
+        frame,
+        tracked,
+        movable && t.abi.saves.is_none(),
+    )?;
+    align_registers(m, g, plans, kept, region);
     if kept > 0 && cursor > 0 {
         let spills = 0;
         for plan in plans {
@@ -1502,6 +1501,29 @@ fn late_saves(
         return save_later(m, g, part, rows, kept);
     }
     return None;
+}
+
+// Run this on the final registers, before debug plans and pair encoding.
+fn align_registers(
+    readonly Machine m,
+    readonly Graph g,
+    Vec<ScalarPlan> plans,
+    int kept,
+    Option<Region> region,
+) {
+    if !has_gp_moves(g, plans) {
+        return;
+    }
+    let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
+    let calls: Vec<bool> = Vec::with_capacity(plans.len());
+    for plan in plans {
+        rows.push(plan.gp);
+        calls.push(plan.gp_live.len() > 0 || plan.fp_live.len() > 0);
+    }
+    align_homes(m, g, rows, kept, calls, region);
+    for i in 0..plans.len() {
+        plans[i].gp = rows[i];
+    }
 }
 
 fn align_spills(Graph g, Vec<ScalarPlan> plans, int cursor) {
@@ -1565,12 +1587,13 @@ fn improve_mixed(
     let loops = layout(flow);
     let best = plan_cost(m, g, first, loops.depth);
     let result: Option<(GraphPlan, SplitGraph)> = None;
-    let most = if t.abi.setup.is_none() || tracked {
+    let most = if describes_saves(t, tracked) {
         capacity(m.abi, 0)
     } else {
         0
     };
-    let region = if most > 0 {
+    // A fixed prologue cannot save registers on only some of the paths.
+    let region = if most > 0 && t.abi.saves.is_none() {
         call_region(g, flow)
     } else {
         None
@@ -1782,7 +1805,12 @@ fn place_mixed(
     }
     kept = rounded(t, kept);
     floats = rounded(t, floats);
-    let bytes = floats * 8;
+    let bytes = if t.abi.saves.is_some() {
+        // The entry sequence saves them outside the frame.
+        0
+    } else {
+        floats * 8
+    };
     let (frame, aligned) = if t.framed.is_some() {
         // The floating registers end the frame, next to the integers.
         let (size, start) = frame_size(m, spills, locals, wide + result_bytes(sig), n - 1)?;
@@ -1793,12 +1821,7 @@ fn place_mixed(
     if kept > capacity(m.abi, frame) {
         raise Error::FrameLimit(0);
     }
-    if leaf && n > 1 {
-        align_loop_homes(m, g, integer_rows, kept, flow, loops);
-        for i in 0..n {
-            plans[i].gp = integer_rows[i];
-        }
-    }
+    align_registers(m, g, plans, kept, region);
     align_spills(g, plans, spills);
     let late = if kept + floats > 0 {
         late_saves(m, g, region, plans, kept)
@@ -1893,8 +1916,34 @@ fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
     return new GraphMarkers(blocks, Vec::new());
 }
 
+// Move the registers of one function into its entry and return sequences.
+fn save_on_entry(
+    Machine m,
+    FloatTarget t,
+    EntrySaves saves,
+    int kept,
+    int floats,
+) -> (Machine, FloatTarget) {
+    let (enter, leave, ret) = (saves.enter, saves.leave, m.ret);
+    t.abi.setup = Some(fn (Code code) use (enter, kept, floats) => enter(code, kept, floats));
+    m.ret = fn (Code code) use (leave, ret, kept, floats) {
+        leave(code, kept, floats);
+        ret(code);
+    };
+    if let Some(jump) = m.tail {
+        let rest = jump.leave;
+        let restored = fn (Code code, Code -> unit last) use (leave, rest, kept, floats) {
+            leave(code, kept, floats);
+            rest(code, last);
+        };
+        m.tail = Some(new TailJump(restored, jump.address, jump.symbol));
+    }
+    m.abi.entry_bytes += (saves.bytes)(kept, floats);
+    return (m, t);
+}
+
 fn emit_with_layout(
-    readonly Machine m,
+    Machine m,
     Banks banks,
     Option<Graph> planned,
     Graph original,
@@ -1908,6 +1957,8 @@ fn emit_with_layout(
 ) -> Result<Artifact, Error> {
     // Most functions change none of these. Assigning to a parameter would
     // make the caller copy its value first.
+    let machine = m;
+    let bank = banks;
     let t = banks.target;
     let g = original;
     let types = rows;
@@ -1962,12 +2013,23 @@ fn emit_with_layout(
         }
     }
     let plans = plan.blocks;
+    let (kept, floats) = (plan.kept, plan.floats);
+    if let Some(saves) = t.abi.saves {
+        // The entry sequence has them, so the frame holds no other saves.
+        if kept + floats > 0 {
+            let (framed, entered) = save_on_entry(m, t, saves, kept, floats);
+            machine = framed;
+            bank = new Banks(entered, banks.alone);
+        }
+        kept = 0;
+        floats = 0;
+    }
     let (area, cursor) = if t.framed.is_some() {
-        (plan.frame - plan.floats * 8, plan.spills)
+        (plan.frame - floats * 8, plan.spills)
     } else {
-        (plan.spills, plan.spills + plan.floats * 8)
+        (plan.spills, plan.spills + floats * 8)
     };
-    let (aligned, frame, kept) = (plan.aligned, plan.frame, plan.kept);
+    let (aligned, frame) = (plan.aligned, plan.frame);
     let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
@@ -2010,19 +2072,29 @@ fn emit_with_layout(
         late = Some(new LateSaves(next.block, next.inside, row, []));
     }
     let body = new ScalarBody(
-        banks,
+        bank,
         sig,
         plans,
         base,
         local_bases,
         kept,
-        new FloatArea(plan.floats, area),
-        needs_no_setup(t, g, plans),
+        new FloatArea(floats, area),
+        needs_no_setup(bank.target, g, plans),
         saves,
         active,
     );
     if mapped {
-        let artifact = emit_layout_labels(body, m, g, types, homes, frame, kept, late, offsets)?;
+        let artifact = emit_layout_labels(
+            body,
+            machine,
+            g,
+            types,
+            homes,
+            frame,
+            kept,
+            late,
+            offsets,
+        )?;
         // Wait for the final branch layout. Retries reuse the same frame,
         // including any spill compaction and preserved register prefix.
         if let Some(map) = layout {
@@ -2034,7 +2106,7 @@ fn emit_with_layout(
         copy_ranges(active, markers);
         return Ok(artifact);
     }
-    let artifact = emit_layout(body, m, g, types, homes, frame, kept, late)?;
+    let artifact = emit_layout(body, machine, g, types, homes, frame, kept, late)?;
     copy_ranges(active, markers);
     return Ok(artifact);
 }

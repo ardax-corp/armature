@@ -26,7 +26,7 @@ use armature::late_saves::Region;
 use armature::late_saves::save_later;
 use armature::late_saves::call_region;
 use armature::late_saves::reaches;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::loops::Layout;
 use armature::loops::layout;
 use armature::machine::Machine;
@@ -599,13 +599,11 @@ fn place_split(
     if kept > capacity(abi, frame) {
         raise Error::FrameLimit(0);
     }
-    let leaf = true;
-    for row in saves {
-        leaf = leaf && row.len() == 0;
+    let calls: Vec<bool> = Vec::with_capacity(n);
+    for masks in saves {
+        calls.push(masks.len() > 0);
     }
-    if leaf && n > 1 {
-        align_loop_homes(m, g, rows, kept, flow, loops);
-    }
+    align_homes(m, g, rows, kept, calls, region);
     if frame > 0 && n > 1 {
         let incoming = incoming_spills(g);
         let scratch: Vec<int> = Vec::new();

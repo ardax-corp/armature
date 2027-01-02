@@ -8,7 +8,7 @@ cc=(${CC:-clang})
 run() {
     if [[ -n ${RUNNER:-} ]]; then "$RUNNER" "$@"; else "$@"; fi
 }
-for group in switch reduction exchange bits variadic large_frames indexed_access vector_compare vector_shift vector_search vector_counted vector_find vector_pairs select overflow leaf_pressure tail_calls; do
+for group in switch reduction exchange bits variadic large_frames indexed_access vector_compare vector_shift vector_search vector_counted vector_find vector_pairs select overflow leaf_pressure preserved tail_calls; do
     case $group in
         switch) src=tests/switch_run.c ;;
         reduction) src=tests/vector_reductions.c ;;

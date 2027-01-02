@@ -91,6 +91,19 @@ class Bare {
     pub steady: fn(readonly Node) -> bool,
 }
 
+/// Registers that the entry sequence saves. The callbacks receive how many
+/// of Abi.preserved and FloatTarget.preserved the function uses, in order.
+class EntrySaves {
+    // Stack space that enter uses in addition to Abi.entry_bytes. Keep the
+    // stack aligned.
+    pub bytes: fn(int, int) -> int,
+    // Replaces the setup of a function that saves registers.
+    pub enter: fn(Code, int, int) -> unit,
+    // Runs before the return and tail call callbacks, after the frame is
+    // released.
+    pub leave: fn(Code, int, int) -> unit,
+}
+
 /// Scalar convention with separate integer and FP banks.
 class Convention {
     pub integer: Abi,
@@ -110,6 +123,10 @@ class Convention {
     pub bare: Option<Bare>,
     pub variadic: Variadic,
     pub vectors: VectorRule,
+    // Set this if the unwinder describes saved registers only in a fixed
+    // prologue. Otherwise they are stored in the frame, where SaveMap
+    // can follow them.
+    pub saves: Option<EntrySaves>,
 }
 
 impl Convention {
