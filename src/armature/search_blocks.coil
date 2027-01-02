@@ -9,6 +9,8 @@ use armature::counted_loops::retarget;
 use armature::counted_loops::shared_lanes;
 use armature::counted_loops::spread;
 use armature::counted_loops::store_bits;
+use armature::graph::Edge;
+use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::ir::Binary;
 use armature::ir::Conversion;
@@ -22,7 +24,7 @@ use armature::loop_trace::Trace;
 use armature::places::Places;
 
 // Many searches end early. The first iterations stay scalar, since the
-// setup of the packed loop takes longer than they do.
+// guard and setup of the packed loop take longer than they do.
 const WARMUP = 8;
 
 // A limit beyond every address space keeps the byte counts positive. The
@@ -311,17 +313,49 @@ fn later(Copy c, int count) -> Vec<int> {
     return results;
 }
 
-/// Put the guard in place of the header. The original header follows all
-/// other blocks, then a copy of the loop that leaves after some iterations,
-/// then the new blocks. The copy continues at the first of those.
+/// A block that decides about the packed loop after some iterations. It
+/// takes the header parameters.
+fn open_guard(Trace t, Vec<int> keys, int place) -> Copy {
+    let c = Copy::open(t, keys, place, t.body.params);
+    for i in 0..t.arity() {
+        c.ids[i] = i;
+    }
+    return c;
+}
+
+/// Leave the guard for `inside` with the header parameters and the number
+/// of iterations, or for the original loop if `ok` is zero. Either is -1 if
+/// nothing limits the loop.
+fn close_guard(Copy c, int count, int ok, int inside, int tail) {
+    let args: Vec<int> = Vec::with_capacity(c.trace.arity() + 1);
+    for i in 0..c.trace.arity() {
+        args.push(i);
+    }
+    let enter = if count < 0 {
+        args
+    } else {
+        with(args, count)
+    };
+    c.finish(
+        if ok < 0 {
+            Exit::Jump(new Edge(inside, enter))
+        } else {
+            Exit::Branch(ok, new Edge(inside, enter), new Edge(tail, args))
+        },
+    );
+}
+
+/// Put the first iterations in place of the header, in a copy of the loop
+/// that leaves after them. The original header follows all other blocks,
+/// then that copy, then the new blocks. The first of those is the guard.
 fn assemble(
     Graph g,
-    Copy guard,
-    Vec<Width> extras,
+    Trace t,
+    Vec<int> keys,
+    int place,
     Vec<Copy> blocks,
     Option<Places> places,
 ) -> Graph {
-    let t = guard.trace;
     let head = t.blocks[0];
     let tail = g.blocks.len();
     let original = g.blocks[head];
@@ -330,8 +364,10 @@ fn assemble(
         map.rows.push(map.rows[head]);
     }
     let after = tail + 1 + steps(t);
-    push_steps(g, t, extras, after, guard.keys, guard.place, places);
-    g.blocks[head] = guard.block;
+    push_steps(g, t, after, keys, place, places);
+    let enter = open_guard(t, keys, place);
+    close_guard(enter, enter.number(WARMUP), -1, tail + 1, tail);
+    g.blocks[head] = enter.block;
     for c in blocks {
         g.blocks.push(c.block);
     }
@@ -342,7 +378,7 @@ fn assemble(
     };
     g.blocks[latch].exit = retarget(g.blocks[latch].exit, head, tail);
     if let Some(map) = places {
-        map.rows[head] = guard.row;
+        map.rows[head] = enter.row;
         for c in blocks {
             map.rows.push(c.row);
         }
