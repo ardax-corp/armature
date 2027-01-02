@@ -199,12 +199,16 @@ fn build(int shape, int op, Width w, int bytes) -> Graph {
     }
     if shape == 3 {
         // The header exits forward over the body, which jumps backward.
+        // Its second operation makes the way back the longer one, so that
+        // this jump reaches its limit too.
         let zero = entry.push(Node::Const(w, 0));
         let three = entry.push(Node::Const(w, 3));
         entry.exit = jump(1, [0, entry.push(Node::Apply(Binary::And, 1, three)), zero]);
         let head = Block::new([w, w, w]);
         let none = head.push(Node::Const(w, 0));
-        let more = head.push(Node::Apply(Binary::Ne, 1, none));
+        let mask = head.push(Node::Const(w, 3));
+        let count = head.push(Node::Apply(Binary::And, 1, mask));
+        let more = head.push(Node::Apply(Binary::Ne, count, none));
         head.exit = Exit::Branch(more, new Edge(2, [0, 1, 2]), new Edge(3, [2]));
         let body = Block::new([w, w, w]);
         let _ = body.push(space);

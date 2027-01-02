@@ -620,9 +620,9 @@ the same argument several times or permute arguments in a cycle.
 For single-word arguments, edges with at most two actual copies
 [skip the temporary source list](design.md#sparse-block-transfers).
 The number of unchanged parameters does not affect this shortcut.
-In leaf functions, pass loop-invariant values directly as edge arguments.
-The allocator can [keep integer registers consistent across loop blocks](design.md#register-assignments-across-loop-edges)
-even when their parameter positions differ. If the values spill, the
+Pass loop-invariant values directly as edge arguments.
+The allocator [keeps them in one register across blocks](design.md#register-assignments-across-blocks)
+where it can, even when their parameter positions differ. If the values spill, the
 allocator also tries to [match integer spill slots across forward edges](design.md#matching-spill-slots-across-blocks).
 Pass values in the order your destination block needs them. Both
 optimizations run during allocation, including without graph passes.

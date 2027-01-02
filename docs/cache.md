@@ -136,6 +136,10 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 29 [keeps values in one register](design.md#register-assignments-across-blocks)
+from block to block. Upgrading from revision 28 repopulates both raw and
+scalar entries on every target.
+
 Code generation revision 28 keeps values in
 [preserved registers](calls.md#preserved-registers) on Windows x64.
 Upgrading from revision 27 repopulates both raw and scalar entries on every

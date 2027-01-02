@@ -64,7 +64,7 @@ use armature::flow::analyze_flow;
 use armature::flow::successors;
 use armature::flow::filled;
 use armature::loops::layout;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::spill_homes::align_incoming;
 use armature::split_homes::improve;
 use armature::split_homes::Homes;
@@ -944,7 +944,6 @@ fn preserve_loop_inputs(
                    m.abi.preserved.len() != 0 &&
                    frame < m.abi.frame_limit;
     let backward = false;
-    let across = false;
     let seen = 0;
     let repeated = false;
     let leaf = true;
@@ -954,10 +953,9 @@ fn preserve_loop_inputs(
         if plans[i].gp_live.len() != 0 || plans[i].fp_live.len() != 0 {
             leaf = false;
         }
-        if !across {
+        if !backward {
             let (a, b) = successors(g.blocks[i].exit);
-            across = (a >= 0 && a < i) || (b >= 0 && b < i);
-            backward = backward || across || a == i || b == i;
+            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
         }
         if !leaf && !can_save {
             return Ok((0, None));
@@ -984,42 +982,27 @@ fn preserve_loop_inputs(
     if !leaf && seen == 0 {
         return Ok((0, None));
     }
-    let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
-    if leaf && !promote && (!across || !has_gp_moves(g, plans)) {
+    if leaf && !(can_save && frame > 0 && has_gp_spill(plans)) {
         return Ok((0, None));
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
     if leaf {
         let kept = 0;
-        if promote {
-            for id in flow.order {
-                if loops.depth[id] == 0 || plans[id].frame == 0 {
-                    continue;
-                }
-                kept = promote_loop(m.abi, plans[id].gp, frame, kept);
-                if kept > 0 {
-                    // The GP slots follow the FP slots in one namespace.
-                    // Preserve FP offsets and trim the unused end of the GP bank.
-                    let bytes = spill_bytes(plans[id].gp);
-                    let fp_bytes = spill_bytes(plans[id].regs);
-                    if fp_bytes > bytes {
-                        bytes = fp_bytes;
-                    }
-                    plans[id].frame = m.abi.aligned(bytes);
-                }
+        for id in flow.order {
+            if loops.depth[id] == 0 || plans[id].frame == 0 {
+                continue;
             }
-        }
-        // Promotion can create or eliminate moves. Run the check once,
-        // on the final GP homes, before debug plans and pair encoding.
-        if across && (!promote || has_gp_moves(g, plans)) {
-            let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
-            for plan in plans {
-                rows.push(plan.gp);
-            }
-            align_loop_homes(m, g, rows, kept, flow, loops);
-            for i in 0..plans.len() {
-                plans[i].gp = rows[i];
+            kept = promote_loop(m.abi, plans[id].gp, frame, kept);
+            if kept > 0 {
+                // The GP slots follow the FP slots in one namespace.
+                // Preserve FP offsets and trim the unused end of the GP bank.
+                let bytes = spill_bytes(plans[id].gp);
+                let fp_bytes = spill_bytes(plans[id].regs);
+                if fp_bytes > bytes {
+                    bytes = fp_bytes;
+                }
+                plans[id].frame = m.abi.aligned(bytes);
             }
         }
         return Ok((kept, None));
@@ -1349,6 +1332,7 @@ fn plan_graph(
         tracked,
         movable && t.abi.saves.is_none(),
     )?;
+    align_registers(m, g, plans, kept, region);
     if kept > 0 && cursor > 0 {
         let spills = 0;
         for plan in plans {
@@ -1385,6 +1369,23 @@ fn late_saves(
         return save_later(m, g, part, rows, kept);
     }
     return None;
+}
+
+// Run this on the final registers, before debug plans and pair encoding.
+fn align_registers(Machine m, Graph g, Vec<ScalarPlan> plans, int kept, Option<Region> region) {
+    if !has_gp_moves(g, plans) {
+        return;
+    }
+    let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
+    let calls: Vec<bool> = Vec::with_capacity(plans.len());
+    for plan in plans {
+        rows.push(plan.gp);
+        calls.push(plan.gp_live.len() > 0 || plan.fp_live.len() > 0);
+    }
+    align_homes(m, g, rows, kept, calls, region);
+    for i in 0..plans.len() {
+        plans[i].gp = rows[i];
+    }
 }
 
 fn align_spills(Graph g, Vec<ScalarPlan> plans, int cursor) {
@@ -1683,12 +1684,7 @@ fn place_mixed(
     if kept > capacity(m.abi, frame) {
         raise Error::FrameLimit(0);
     }
-    if leaf && n > 1 {
-        align_loop_homes(m, g, integer_rows, kept, flow, loops);
-        for i in 0..n {
-            plans[i].gp = integer_rows[i];
-        }
-    }
+    align_registers(m, g, plans, kept, region);
     align_spills(g, plans, spills);
     let late = if kept + floats > 0 {
         late_saves(m, g, region, plans, kept)
