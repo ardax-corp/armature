@@ -60,11 +60,11 @@ def check_sections(path, machine, storage=False):
             "workspace_bytes": (by_name[".bss"], 0, 65536),
             "status_word": (by_name[".bss"], 65536, 4),
         }
-        # Undefined data has no implied function type. When a function's
-        # address is also taken, it retains its call signature's ELF type.
+        # No undefined symbol has a type, also one that is called: its definition
+        # says whether it is data, a function or a resolver (STT_GNU_IFUNC).
         imports = {s: record[1] for (s, index, _, _), record in zip(symbols, records)
                    if s and not index}
-        assert imports == {"increment": 0x10, "update_counter": 0x12, "external_word": 0x10}
+        assert imports == {"increment": 0x10, "update_counter": 0x10, "external_word": 0x10}
         pointers = by_name[".rela.data"]
         assert sections[pointers][6:] == (symtab, by_name[".data"], 8, 24)
         absolute = {62: 1, 183: 257, 243: 2}[machine]
