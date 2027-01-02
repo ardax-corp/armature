@@ -1,0 +1,351 @@
+// Remove a mask or an extension that changes nothing, because the bits it
+// clears are never set. Follow values through block parameters.
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Narrow;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::passes::remap_node;
+use armature::places::Places;
+
+const FULL = 64;
+
+/// Nodes to look through for one answer.
+const DEPTH = 6;
+
+fn full(Width w) -> int {
+    return match w {
+        Width::Bool => 1,
+        Width::I32 => 32,
+        default => FULL,
+    };
+}
+
+// The number of low bits that can be set in a literal.
+fn length(Width w, int n) -> int {
+    let bits = full(w);
+    if bits == 32 {
+        n = n & 4294967295;
+    }
+    if n < 0 {
+        return FULL;
+    }
+    let count = 0;
+    while n > 0 {
+        n = n >> 1;
+        count += 1;
+    }
+    return count;
+}
+
+fn narrow_length(Narrow n, Extension ext, Width w) -> int {
+    if ext == Extension::Signed {
+        return full(w);
+    }
+    return match n {
+        Narrow::Byte => 8,
+        Narrow::Half => 16,
+    };
+}
+
+fn least(int a, int b) -> int {
+    return if a < b {
+        a
+    } else {
+        b
+    };
+}
+
+fn most(int a, int b) -> int {
+    return if a < b {
+        b
+    } else {
+        a
+    };
+}
+
+fn literal(Block b, int id) -> Option<(Width, int)> {
+    if id >= b.params.len() {
+        if let Node::Const(w, n) = b.nodes[id - b.params.len()] {
+            return Some((w, n));
+        }
+    }
+    return None;
+}
+
+// A mask, or a word that is cut and extended again: the value below it and
+// the number of low bits it keeps.
+fn kept(Block b, Node node) -> Option<(int, int)> {
+    match node {
+        Node::Apply(Binary::And, x, k) => {
+            if let Some(mask) = literal(b, k) {
+                let (w, n) = mask;
+                // Count the ones from the bottom.
+                let count = 0;
+                while count < full(w) && ((n >> count) & 1) == 1 {
+                    count += 1;
+                }
+                if count > 0 {
+                    return Some((x, count));
+                }
+            }
+        },
+        Node::Convert(Conversion::ZeroExtend, t) => {
+            if t >= b.params.len() {
+                if let Node::Convert(Conversion::Truncate, x) = b.nodes[t - b.params.len()] {
+                    return Some((x, 32));
+                }
+            }
+        },
+        default => {},
+    }
+    return None;
+}
+
+shared class Lengths {
+    pub g: Graph,
+    pub base: Vec<int>,
+    // The source block of each edge into a block, once per edge.
+    pub sources: Vec<Vec<int>>,
+    // What each parameter is assumed to hold, or -1.
+    pub assumed: Vec<int>,
+    // Parameters that the current question depends on.
+    pub open: Vec<(int, int)>,
+}
+
+impl Lengths {
+    pub fn of(int b, int id, int depth) -> int {
+        let block = self.g.blocks[b];
+        if id < block.params.len() {
+            let w = block.params[id];
+            if b == 0 || (w != Width::I32 && w != Width::I64 && w != Width::Bool) {
+                return full(w);
+            }
+            let at = self.base[b] + id;
+            if self.assumed[at] < 0 {
+                // Assume nothing is set until an edge says otherwise.
+                self.assumed[at] = 0;
+                self.open.push((b, id));
+            }
+            return self.assumed[at];
+        }
+        let node = block.nodes[id - block.params.len()];
+        if depth == 0 {
+            return if let Node::Const(w, n) = node {
+                length(w, n)
+            } else {
+                FULL
+            };
+        }
+        return match node {
+            Node::Const(w, n) => length(w, n),
+            Node::LoadNarrow(n, ext, w, _) => narrow_length(n, ext, w),
+            Node::LoadNarrowAt(
+                n,
+                ext,
+                w,
+                _,
+                _,
+            ) => narrow_length(n, ext, w),
+            Node::Load(w, _) => full(w),
+            Node::LoadAt(w, _, _) => full(w),
+            Node::Convert(Conversion::ZeroExtend, x) => least(32, self.of(b, x, depth - 1)),
+            Node::Convert(Conversion::Truncate, x) => least(32, self.of(b, x, depth - 1)),
+            Node::Convert(Conversion::ToBool, _) => 1,
+            Node::Convert(Conversion::BoolToI32, _) => 1,
+            Node::Select(_, x, y) => most(self.of(b, x, depth - 1), self.of(b, y, depth - 1)),
+            Node::Apply(op, x, y) => self.result(b, op, x, y, depth - 1),
+            default => FULL,
+        };
+    }
+
+    pub fn result(int b, Binary op, int x, int y, int depth) -> int {
+        if is_comparison(op) {
+            return 1;
+        }
+        let block = self.g.blocks[b];
+        return match op {
+            Binary::And => least(self.of(b, x, depth), self.of(b, y, depth)),
+            Binary::Or => most(self.of(b, x, depth), self.of(b, y, depth)),
+            Binary::Xor => most(self.of(b, x, depth), self.of(b, y, depth)),
+            Binary::ShrU => {
+                let n = self.of(b, x, depth);
+                if let Some(count) = literal(block, y) {
+                    let (w, k) = count;
+                    n = most(least(n, full(w)) - (k & (full(w) - 1)), 0);
+                }
+                n
+            },
+            Binary::DivU => if self.nonzero(block, y) {
+                self.of(b, x, depth)
+            } else {
+                FULL
+            },
+            Binary::RemU => if self.nonzero(block, y) {
+                least(self.of(b, x, depth), self.of(b, y, depth))
+            } else {
+                self.of(b, x, depth)
+            },
+            default => FULL,
+        };
+    }
+
+    // Division by zero gives all ones.
+    pub fn nonzero(Block b, int id) -> bool {
+        return if let Some(value) = literal(b, id) {
+            let (_, n) = value;
+            n != 0
+        } else {
+            false
+        };
+    }
+
+    // The widest value that an edge passes.
+    pub fn passed(int b, int p) -> int {
+        let found = 0;
+        for source in self.sources[b] {
+            let arg = match self.g.blocks[source].exit {
+                Exit::Jump(e) => self.of(source, e.args[p], DEPTH),
+                Exit::Branch(_, y, n) => {
+                    let size = 0;
+                    for e in [y, n] {
+                        if e.target == b {
+                            size = most(size, self.of(source, e.args[p], DEPTH));
+                        }
+                    }
+                    size
+                },
+                default => FULL,
+            };
+            found = most(found, arg);
+        }
+        return found;
+    }
+
+    // Whether only the low bits can be set. Assumptions grow until all
+    // edges agree with them, and nothing here can grow more than a few times.
+    pub fn fits(int b, int id, int bits) -> bool {
+        self.open = Vec::new();
+        for _ in 0..8 {
+            let size = self.of(b, id, DEPTH);
+            if size > bits {
+                break;
+            }
+            let steady = true;
+            let i = 0;
+            while i < self.open.len() {
+                let (block, p) = self.open[i];
+                i += 1;
+                let at = self.base[block] + p;
+                let now = self.passed(block, p);
+                if now > self.assumed[at] {
+                    self.assumed[at] = now;
+                    steady = false;
+                }
+            }
+            if steady {
+                return true;
+            }
+        }
+        // Later questions start over.
+        for (block, p) in self.open {
+            self.assumed[self.base[block] + p] = -1;
+        }
+        return false;
+    }
+}
+
+fn prepare(Graph g) -> Lengths {
+    let base: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let sources: Vec<Vec<int>> = Vec::with_capacity(g.blocks.len());
+    let total = 0;
+    for b in g.blocks {
+        base.push(total);
+        total += b.params.len();
+        sources.push(Vec::new());
+    }
+    for i in 0..g.blocks.len() {
+        match g.blocks[i].exit {
+            Exit::Jump(e) => sources[e.target].push(i),
+            Exit::Branch(_, y, n) => {
+                sources[y.target].push(i);
+                if n.target != y.target {
+                    sources[n.target].push(i);
+                }
+            },
+            default => {},
+        }
+    }
+    return new Lengths(g, base, sources, filled(total, -1), Vec::new());
+}
+
+fn rewrite(Block b, Vec<int> instead, Option<Places> places, int index) -> Block {
+    let out = new Block(b.params, Vec::with_capacity(b.nodes.len()), Exit::Unset);
+    let ids: Vec<int> = Vec::with_capacity(instead.len());
+    let row: Vec<int> = Vec::new();
+    for id in 0..instead.len() {
+        if instead[id] >= 0 {
+            ids.push(ids[instead[id]]);
+        } else if id < b.params.len() {
+            ids.push(id);
+        } else {
+            ids.push(out.push(remap_node(b.nodes[id - b.params.len()], ids)));
+            if let Some(map) = places {
+                row.push(map.rows[index][id - b.params.len()]);
+            }
+        }
+    }
+    out.exit = remap_exit(b.exit, ids);
+    if let Some(map) = places {
+        row.push(map.rows[index][b.nodes.len()]);
+        map.rows[index] = row;
+    }
+    return out;
+}
+
+/// Optional pass for transform_graph on verified graphs. Remove unused
+/// values afterwards.
+fn remove_masks(Graph g) -> Graph {
+    return remove_masks_tracked(g, None);
+}
+
+/// A removed mask loses its source position.
+fn remove_masks_tracked(Graph g, Option<Places> places) -> Graph {
+    let lengths: Option<Lengths> = None;
+    let found: Vec<(int, Vec<int>)> = Vec::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let instead: Vec<int> = Vec::new();
+        for j in 0..b.nodes.len() {
+            if let Some(mask) = kept(b, b.nodes[j]) {
+                let (x, bits) = mask;
+                let facts = match lengths {
+                    Some(known) => known,
+                    None => prepare(g),
+                };
+                lengths = Some(facts);
+                if facts.fits(i, x, bits) {
+                    if instead.len() == 0 {
+                        instead = filled(b.params.len() + b.nodes.len(), -1);
+                    }
+                    instead[b.params.len() + j] = x;
+                }
+            }
+        }
+        if instead.len() > 0 {
+            found.push((i, instead));
+        }
+    }
+    for (i, instead) in found {
+        g.blocks[i] = rewrite(g.blocks[i], instead, places, i);
+    }
+    return g;
+}

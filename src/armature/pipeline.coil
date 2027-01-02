@@ -5,6 +5,7 @@ use armature::places::Places;
 use armature::fold::fold_graph_constants_tracked;
 use armature::simplify::propagate_branches_tracked;
 use armature::jumps::bypass_jumps_tracked;
+use armature::masks::remove_masks_tracked;
 use armature::merge::merge_blocks_tracked;
 use armature::scalarize::promote_graph_slots_tracked;
 use armature::division::reduce_graph_divisions_tracked;
@@ -149,6 +150,7 @@ fn tracked_level(
         // A test at the bottom makes the whole round run if the loop does.
         passes.push(hoist_loop_values_tracked);
         passes.push(merge_blocks_tracked);
+        passes.push(remove_masks_tracked);
     }
     passes.push(reduce_graph_divisions_tracked);
     passes.push(reuse_graph_loads_tracked);

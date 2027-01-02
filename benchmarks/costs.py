@@ -40,8 +40,8 @@ STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", 
 FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "rotate", "merge:3",
         "divisions", "reuse", "addresses", "updates", "dead", "schedule")
 FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
-        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions",
-        "reuse", "stores", "coalesce", "slp", "addresses", "updates", "dead", "schedule")
+        "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "masks",
+        "divisions", "reuse", "stores", "coalesce", "slp", "addresses", "updates", "dead", "schedule")
 LIMITED = ("none", "standard", "fast", "full", "inlined")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.

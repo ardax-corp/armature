@@ -201,6 +201,7 @@ you pass to `optimize` or `places::transform`.
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
+| [`masks::remove_masks_tracked`](values-across-blocks.md#remove-masks-that-change-nothing) | A removed mask loses its position. |
 | [`updates::delay_updates_tracked`](rotate-loops.md#update-a-counter-after-its-last-use) | Each operation keeps its position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 

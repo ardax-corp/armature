@@ -35,6 +35,7 @@ use armature::ir::Error;
 use armature::ir::Width;
 use armature::jumps::bypass_jumps;
 use armature::loops::reorder;
+use armature::masks::remove_masks;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::Level;
@@ -95,6 +96,7 @@ fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
         ),
         ("slp", vectorize_graph),
         ("updates", delay_updates),
+        ("masks", remove_masks),
         ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),
         ("across", reuse_across_blocks),
