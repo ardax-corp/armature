@@ -148,6 +148,11 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 36 saves registers in front of a loop
+[that needs them](design.md#saves-after-an-early-return), also if the calls
+come behind it. Upgrading from revision 35 repopulates both raw and scalar
+entries on every target.
+
 Code generation revision 35 writes masks, tests of zero, zero constants and
 comparisons in fewer bytes. Upgrading from revision 34 repopulates both raw
 and scalar entries on every target.

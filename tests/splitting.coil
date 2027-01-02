@@ -18,6 +18,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::infer;
 use armature::merge::merge_blocks;
+use armature::registers::count_live;
 use armature::registers::saves_registers;
 use armature::rotate::rotate_loops;
 use armature::split_homes::improve;
@@ -503,5 +504,90 @@ test("issue 72: one save outside loops needs no second plan") {
 test("issue 72: a save in a loop is planned again") {
     for t in targets() {
         assert!(!planned_once(t, reads_after(1, true))?);
+    }
+}
+
+// Issue #106: a loop that needs a few more registers than a call leaves
+// free, and a call on a path behind it that is rarely taken. With `early`,
+// another path returns before the loop.
+fn before_call(Native t, bool early) -> Graph {
+    let w = Width::I64;
+    let abi = native_machine(t).abi;
+    let count = count_live(abi.available & ~abi.reserved()) + 2;
+    let first = Block::new([w, w]);
+    let zero = first.push(Node::Const(w, 0));
+    let start: Vec<int> = [0, 1];
+    for i in 2..count {
+        let add = first.push(Node::Const(w, 1000 + i));
+        start.push(first.push(Node::Apply(Binary::Mul, 0, add)));
+    }
+    let none = first.push(Node::Apply(Binary::Eq, 1, zero));
+    first.exit = if early {
+        Exit::Branch(none, new Edge(5, [0]), new Edge(1, start))
+    } else {
+        Exit::Jump(new Edge(1, start))
+    };
+    let params: Vec<Width> = Vec::new();
+    for _ in 0..count {
+        params.push(w);
+    }
+    let body = Block::new(params);
+    let next: Vec<int> = Vec::new();
+    for i in 2..count {
+        next.push(
+            body.push(
+                Node::Apply(
+                    Binary::Xor,
+                    i,
+                    if i + 1 < count {
+                        i + 1
+                    } else {
+                        0
+                    },
+                ),
+            ),
+        );
+    }
+    let one = body.push(Node::Const(w, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 1, one));
+    let again = body.push(Node::Apply(Binary::GtS, left, one));
+    let back: Vec<int> = [0, left];
+    for v in next {
+        back.push(v);
+    }
+    let sum = next[0];
+    body.exit = Exit::Branch(again, new Edge(1, back), new Edge(2, [0, sum]));
+    let done = Block::new([w, w]);
+    let low = done.push(Node::Apply(Binary::LtS, 1, done.push(Node::Const(w, 0))));
+    done.exit = Exit::Branch(low, new Edge(3, [0, 1]), new Edge(4, [1]));
+    let rare = Block::new([w, w]);
+    let got = rare.push(Node::Direct("help", [1], w));
+    let _ = rare.push(Node::Store(0, got));
+    rare.exit = Exit::Return(1);
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    let blocks: Vec<Block> = [first, body, done, rare, end];
+    if early {
+        blocks.push(end);
+    }
+    return new Graph(blocks, w);
+}
+
+test("issue 106: a loop before a rare call keeps its values in registers") {
+    for t in targets() {
+        for early in [false, true] {
+            let g = before_call(t, early);
+            let m = native_machine(t);
+            let plan = plan_for(new LocalAllocator(m), m, g)?;
+            let better = improve(m, g, verify_graph(g)?, plan)?;
+            assert!(better.is_some());
+            let (next, _, _) = better?;
+            assert!(next.sizes[1] == 0);
+            assert!(next.kept > 0 && next.late.is_none());
+            // No more registers than the loop needs.
+            assert!(next.kept < m.abi.preserved.len());
+            assert!(check_case(t, g).is_ok());
+            assert!(check_mixed(t, g).is_ok());
+        }
     }
 }

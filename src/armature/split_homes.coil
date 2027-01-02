@@ -25,12 +25,15 @@ use armature::late_saves::LateSaves;
 use armature::late_saves::Region;
 use armature::late_saves::save_later;
 use armature::late_saves::call_region;
+use armature::late_saves::calling;
+use armature::late_saves::saving_region;
 use armature::late_saves::reaches;
 use armature::loop_homes::align_homes;
 use armature::loops::Layout;
 use armature::loops::layout;
 use armature::machine::Machine;
 use armature::preserve::capacity;
+use armature::preserve::spill_bytes;
 use armature::registers::SpillPolicy;
 use armature::registers::place;
 use armature::registers::saves_registers;
@@ -326,59 +329,67 @@ fn returns(Exit exit) -> bool {
     };
 }
 
+// Stack accesses of the instructions in a block, without its exit.
+fn block_cost(readonly Machine m, Graph g, Homes homes, int i, Vec<int> ops) -> int {
+    let b = g.blocks[i];
+    let none: Vec<int> = Vec::new();
+    let gp = homes.integers[i];
+    let fp = if homes.floats.len() == 0 {
+        none
+    } else {
+        homes.floats[i]
+    };
+    let params = b.params.len();
+    let marks = if gp.len() == 0 {
+        fp
+    } else {
+        gp
+    };
+    let cost = 0;
+    let call = 0;
+    for k in 0..b.nodes.len() {
+        let id = params + k;
+        if at(gp, id) == FOLDED || (at(gp, id) == -1 && at(fp, id) == -1) {
+            continue;
+        }
+        if call_inputs(b.nodes[k]).is_some() {
+            cost += saved_cost(homes.integer_saves, i, call);
+            cost += saved_cost(homes.float_saves, i, call);
+            call += 1;
+        }
+        if let Node::Convert(kind, v) = b.nodes[k] {
+            // Both sides can share a slot that no instruction touches.
+            let (row, other) = if at(gp, id) >= 0 {
+                (gp, fp)
+            } else {
+                (fp, gp)
+            };
+            if moves_home(kind) && at(row, v) == at(row, id) && at(other, id) < 0 {
+                continue;
+            }
+        }
+        ops.clear();
+        physical(m, b.nodes, params, id, marks, ops);
+        for v in ops {
+            cost += in_memory(gp, v) + in_memory(fp, v);
+        }
+        cost += in_memory(gp, id) + in_memory(fp, id);
+    }
+    return cost;
+}
+
 /// Weighted stack accesses and register copies of one plan.
 fn plan_cost(readonly Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
     let total = 0;
     let ops: Vec<int> = Vec::new();
-    let none: Vec<int> = Vec::new();
     for i in 0..g.blocks.len() {
         let b = g.blocks[i];
         let gp = homes.integers[i];
-        let fp = if homes.floats.len() == 0 {
-            none
-        } else {
-            homes.floats[i]
-        };
-        let params = b.params.len();
-        let marks = if gp.len() == 0 {
-            fp
-        } else {
-            gp
-        };
-        let cost = 0;
-        let call = 0;
-        for k in 0..b.nodes.len() {
-            let id = params + k;
-            if at(gp, id) == FOLDED || (at(gp, id) == -1 && at(fp, id) == -1) {
-                continue;
-            }
-            if call_inputs(b.nodes[k]).is_some() {
-                cost += saved_cost(homes.integer_saves, i, call);
-                cost += saved_cost(homes.float_saves, i, call);
-                call += 1;
-            }
-            if let Node::Convert(kind, v) = b.nodes[k] {
-                // Both sides can share a slot that no instruction touches.
-                let (row, other) = if at(gp, id) >= 0 {
-                    (gp, fp)
-                } else {
-                    (fp, gp)
-                };
-                if moves_home(kind) && at(row, v) == at(row, id) && at(other, id) < 0 {
-                    continue;
-                }
-            }
-            ops.clear();
-            physical(m, b.nodes, params, id, marks, ops);
-            for v in ops {
-                cost += in_memory(gp, v) + in_memory(fp, v);
-            }
-            cost += in_memory(gp, id) + in_memory(fp, id);
-        }
+        let cost = block_cost(m, g, homes, i, ops);
         for e in edges(b.exit) {
             let moves = edge_cost(e, gp, homes.integers[e.target]);
             if homes.floats.len() > 0 {
-                moves += edge_cost(e, fp, homes.floats[e.target]);
+                moves += edge_cost(e, homes.floats[i], homes.floats[e.target]);
             }
             // An edge out of a loop runs as often as the block after it.
             total += moves * block_weight(
@@ -408,6 +419,99 @@ fn plan_cost(readonly Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
         total += cost * block_weight(depth[i]);
     }
     return total + homes.kept * MEMORY_COST;
+}
+
+/// The most slots that a block in a loop uses. That many more registers
+/// would hold the values of every loop.
+fn slots_in_loops(Homes homes, Vec<int> depth) -> int {
+    let most = 0;
+    for i in 0..depth.len() {
+        if depth[i] > 0 {
+            let count = spill_bytes(homes.integers[i]) / 8;
+            if count > most {
+                most = count;
+            }
+        }
+    }
+    return most;
+}
+
+/// How many preserved registers to try after a plan that could use all.
+fn fewer(int kept, int slots, int most) -> int {
+    if kept + slots < most {
+        return kept + slots;
+    }
+    return kept;
+}
+
+/// The regions to try for the saves, one after the other.
+class Regions {
+    // The region of the next plan, or none to save on entry.
+    pub now: Option<Region>,
+    widened: bool,
+}
+
+impl Regions {
+    pub static fn new(Option<Region> first) -> Regions {
+        return new Regions(first, false);
+    }
+
+    /// Whether to plan again with another region. If a plan keeps values of
+    /// a loop on the stack because the loop runs before the saves, move the
+    /// saves in front of that loop. If no plan is better than the first one,
+    /// save on entry.
+    pub fn retry(
+        readonly Machine m,
+        Graph g,
+        Option<Homes> homes,
+        Flow flow,
+        Vec<int> depth,
+        bool found,
+    ) -> bool {
+        if let Some(region) = self.now {
+            if let Some(plan) = homes {
+                if !self.widened {
+                    if let Some(busy) = waiting_loops(m, g, plan, depth, region) {
+                        self.widened = true;
+                        self.now = saving_region(g, flow, busy);
+                        return true;
+                    }
+                }
+            }
+            if !found {
+                self.now = None;
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+// The blocks with calls, and those in loops outside the region that access
+// the stack. None if there are no such loops.
+fn waiting_loops(
+    readonly Machine m,
+    Graph g,
+    Homes homes,
+    Vec<int> depth,
+    Region region,
+) -> Option<Vec<bool>> {
+    let busy: Vec<bool> = Vec::new();
+    let ops: Vec<int> = Vec::new();
+    for i in 0..g.blocks.len() {
+        if region.inside[i] || depth[i] == 0 || block_cost(m, g, homes, i, ops) == 0 {
+            continue;
+        }
+        if busy.len() == 0 {
+            busy = calling(g);
+        }
+        busy[i] = true;
+    }
+    return if busy.len() > 0 {
+        Some(busy)
+    } else {
+        None
+    };
 }
 
 fn integer_homes(Placements plan) -> Homes {
@@ -684,28 +788,31 @@ fn improve(
     let best = plan_cost(m, g, first, loops.depth);
     let result: Option<(Placements, Graph, Vec<Vec<Width>>)> = None;
     let most = capacity(m.abi, 0);
-    let region = call_region(g, flow);
+    let regions = Regions::new(call_region(g, flow));
     let free = count_live(m.abi.available & ~m.abi.reserved());
     // Try again without the extra preserved registers if they were used.
     let kept = most;
     let life = lifetimes(m, g, types, loops.depth);
     while kept >= 0 {
         let smaller = most > plan.kept;
+        let region = regions.now;
         let s = split_graph(g, types, life, new Budget(free + kept, kept, 0, 0), region);
+        let homes: Option<Homes> = None;
         if let Ok(next) = place_split(m, s, kept, flow, loops, region) {
             smaller = next.kept > plan.kept;
-            let cost = plan_cost(m, s.graph, integer_homes(next), loops.depth);
+            let found = integer_homes(next);
+            let cost = plan_cost(m, s.graph, found, loops.depth);
+            homes = Some(found);
             if cost < best {
                 best = cost;
                 result = Some((next, s.graph, s.types));
             }
         }
-        if region.is_some() && result.is_none() {
-            region = None;
+        if regions.retry(m, s.graph, homes, flow, loops.depth, result.is_some()) {
             continue;
         }
         kept = if kept == most && smaller {
-            plan.kept
+            fewer(plan.kept, slots_in_loops(first, loops.depth), most)
         } else {
             -1
         };

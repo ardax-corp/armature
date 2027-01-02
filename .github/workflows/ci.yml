@@ -258,9 +258,7 @@ jobs:
           name: graph-fixtures
           path: target/graph-fixtures
       - name: Install Wine and MinGW
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends wine64 g++-mingw-w64-x86-64-posix
+        run: scripts/install-packages.sh wine64 g++-mingw-w64-x86-64-posix
       - run: scripts/check-wine.sh
   # The one result to look at before a merge. Native runners can be missing
   # for hours, so the Windows and macOS jobs are not part of it.

@@ -41,8 +41,7 @@ jobs:
           python-version: '3.12'
       - name: Install Callgrind and the cross compilers
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends valgrind \
+          scripts/install-packages.sh valgrind \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
           python3 -m pip install unicorn==2.1.4 capstone==5.0.6
       - name: Compare and check the recorded ratios
