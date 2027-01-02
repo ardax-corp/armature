@@ -44,7 +44,7 @@ fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
 /// Open a Linux or macOS object module with unwind tables.
 fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     spec.check()?;
-    if spec.ios.is_some() {
+    if spec.deployment.is_some() {
         raise "cleanup requires a Linux or macOS target";
     }
     let arm = spec.abi == PlatformAbi::AppleArm64;

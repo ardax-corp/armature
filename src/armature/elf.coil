@@ -890,6 +890,20 @@ impl Module {
         return new Module(target, unit, None, None, None, compiled);
     }
 
+    /// Android shares the ELF instruction and relocation encoders with Linux.
+    pub static fn android(Native cpu, bool tables) -> Result<Module, string> {
+        if cpu == Native::Lp64d {
+            raise "unsupported Android architecture";
+        }
+        let m = if tables {
+            Module::unwind(cpu)
+        } else {
+            Module::tuned(cpu, false, Features::none())
+        };
+        m.compiled = Some(Platform::Android(cpu));
+        return Ok(m);
+    }
+
     /// Linux ELF64 with a frame pointer and DWARF unwind information.
     pub static fn unwind(Native cpu) -> Module {
         return Module::tuned_unwind(cpu, false, Features::none());

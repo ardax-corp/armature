@@ -45,6 +45,8 @@ for typed definitions.
 | `riscv64`, `riscv64+v` | Linux LP64D, [optional vector extension](riscv64.md#opting-into-the-vector-extension) | ELF64 |
 | `x86_64-macos` | macOS x86-64 | Mach-O |
 | `aarch64-macos` | Apple arm64 | Mach-O |
+| [`aarch64-linux-android`](#android) | Android arm64-v8a | ELF64 |
+| [`x86_64-linux-android`](#android) | Android x86_64 | ELF64 |
 | [`aarch64-apple-ios`](#ios-device-and-simulator) | Apple arm64 device | Mach-O |
 | [`aarch64-apple-ios-sim`](#ios-device-and-simulator) | Apple arm64 simulator | Mach-O |
 | `x86_64-windows` | Windows x64 | COFF |
@@ -100,13 +102,16 @@ The `abi` field fixes the instruction set and object format. Choose
 `LinuxSystemV`, `LinuxAapcs64`, `LinuxLp64d`, `MacX86_64`, `AppleArm64` or
 `WindowsX64` from `PlatformAbi`. The second constructor argument sets
 `riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
-The third selects [optional scalar instructions](cpu-features.md) on Linux.
-The fourth is an optional iOS deployment. Existing direct constructor calls
-need a final `None` to retain their previous destination. Prefer
+The third selects [optional scalar instructions](cpu-features.md) on Linux, macOS or Windows.
+The fourth is an optional `Deployment`. Use `Some(Deployment::Android)` for Android.
+For iOS, wrap the previous `IosDeployment` in `Deployment::Ios` or use
+`TargetSpec::ios_arm64`. The old `spec.ios` field is now `spec.ios()`.
+Pass `None` for Linux, Windows and macOS. Prefer
 `TargetSpec::baseline(abi)` for the default platform without extensions.
 Use `os()` and `environment()` to distinguish deployments that share an ABI.
 `linux_abi()` returns the optional `Native` value for Linux record layout
-helpers. Use `unaligned_integers()` to decide whether ordinary memory can
+helpers. Use `elf_abi()` for shared Linux and Android calling conventions.
+Use `unaligned_integers()` to decide whether ordinary memory can
 use unaligned 8-, 16-, 32- and 64-bit integer accesses. It gives no
 atomicity guarantee and excludes device memory.
 
@@ -2078,6 +2083,33 @@ freestanding C caller and callee and execute the linked code in Unicorn.
 The script uses Clang and `ld64.lld` on PATH, falling back to the linker
 in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
 Object generation itself needs only Coil and the standard library.
+
+## Android
+
+Use `aarch64-linux-android` for arm64-v8a devices or `x86_64-linux-android`
+for x86_64 emulators. Both emit position-independent ELF64 objects for
+linking into shared libraries. They use the baseline instruction encoders
+without optional CPU extensions. ARM64 reserves X18. Select unwind tables
+with `open_object(name, true)` and use the ordinary DWARF line writer for
+source maps. Android and Linux have separate cache and compiled-body identities.
+
+Armature emits the object without an SDK. The driver selects the API level
+and provides bionic and other dependencies at link time. For example, with
+the Android NDK toolchain on PATH and a self-contained object,
+link for API 28 and 16 KB pages with
+
+```sh
+aarch64-linux-android28-clang -shared -Wl,-z,defs,-z,text,-z,max-page-size=16384 \
+    game.o -o libgame.so
+```
+
+These targets support ahead-of-time objects only. Image loading, closed
+text and exception cleanup are unavailable. To check the freestanding
+fixture on Linux, run `scripts/test.sh objects` followed by
+`scripts/check-android.sh` with Clang, LLD, Unicorn and pyelftools installed.
+The test links a C caller and Armature code, resolves the shared library's
+dynamic relocations, then executes it at two addresses. It does not exercise
+bionic, JNI, packaging or the Android system loader.
 
 ## iOS device and simulator
 

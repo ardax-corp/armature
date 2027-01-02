@@ -46,7 +46,7 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<unit, string> {
-        if spec.ios.is_some() || spec.abi == PlatformAbi::WindowsX64 {
+        if spec.deployment.is_some() || spec.abi == PlatformAbi::WindowsX64 {
             raise "handle cleanup requires a Linux or macOS target";
         }
         for name in names {

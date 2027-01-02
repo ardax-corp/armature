@@ -28,6 +28,8 @@ work, research issues and verification steps for contributors.
 | [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
 | [Windows x64](docs/modules.md#windows-x64) (experimental typed APIs) | RCX, RDX | RAX | COFF AMD64 |
 | [macOS arm64](docs/modules.md#apple-silicon) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
+| [Android arm64-v8a](docs/modules.md#android) (typed APIs) | X0, X1 | X0 | ELF64 LE |
+| [Android x86_64](docs/modules.md#android) (typed APIs) | RDI, RSI | RAX | ELF64 LE |
 | [iOS arm64 device](docs/modules.md#ios-device-and-simulator) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
 | [iOS arm64 simulator](docs/modules.md#ios-device-and-simulator) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
 | [macOS x86-64](docs/modules.md#macos-x86-64) (typed APIs) | RDI, RSI | RAX | Mach-O 64 LE |

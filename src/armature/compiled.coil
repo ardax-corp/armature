@@ -16,6 +16,7 @@ use armature::signatures::Signatures;
 
 enum Platform {
     Linux(Native, bool),
+    Android(Native),
     // The same with at least one optional scalar instruction. A body only
     // installs where the destination selected exactly the same features.
     Tuned(Native, bool, Features),

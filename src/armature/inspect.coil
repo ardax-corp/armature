@@ -899,7 +899,7 @@ fn frame_target(TargetSpec spec) -> Result<(Native, Frames, FrameProfile), strin
             ),
         );
     }
-    if let Some(cpu) = spec.linux_abi() {
+    if let Some(cpu) = spec.elf_abi() {
         let (_, frames, p) = with_profile(cpu);
         return Ok((cpu, frames, p));
     }

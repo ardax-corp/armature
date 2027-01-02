@@ -569,7 +569,10 @@ fn scalar_key(
 fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
-    if let Some(ios) = spec.ios {
+    if spec.android() {
+        out.emit(8);
+        out.emit(abi_tag(spec.abi));
+    } else if let Some(ios) = spec.ios() {
         out.emit(
             if ios.environment == Environment::Simulator {
                 7

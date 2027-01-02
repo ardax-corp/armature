@@ -237,7 +237,7 @@ fn available(Native cpu) -> Features {
 }
 
 enum Destination {
-    Linux(Elf),
+    Elf(Elf),
     Apple(Mach),
     Windows(Coff),
 }
@@ -254,6 +254,7 @@ fn names() -> Vec<(string, PlatformAbi)> {
 }
 
 enum OperatingSystem {
+    Android,
     Linux,
     MacOS,
     Ios,
@@ -271,12 +272,17 @@ class IosDeployment {
     pub minimum: int,
 }
 
+enum Deployment {
+    Ios(IosDeployment),
+    Android,
+}
+
 class TargetSpec {
     pub abi: PlatformAbi,
     pub riscv_v: bool,
     // Optional scalar instructions, never inferred from the build host.
     pub features: Features,
-    pub ios: Option<IosDeployment>,
+    pub deployment: Option<Deployment>,
 }
 
 impl TargetSpec {
@@ -291,14 +297,31 @@ impl TargetSpec {
             PlatformAbi::AppleArm64,
             false,
             Features::none(),
-            Some(deployment),
+            Some(Deployment::Ios(deployment)),
         );
         spec.check()?;
         return Ok(spec);
     }
 
+    pub fn ios() -> Option<IosDeployment> {
+        return match self.deployment {
+            Some(Deployment::Ios(ios)) => Some(ios),
+            default => None,
+        };
+    }
+
+    pub fn android() -> bool {
+        if let Some(Deployment::Android) = self.deployment {
+            return true;
+        }
+        return false;
+    }
+
     pub fn os() -> OperatingSystem {
-        if self.ios.is_some() {
+        if self.android() {
+            return OperatingSystem::Android;
+        }
+        if self.ios().is_some() {
             return OperatingSystem::Ios;
         }
         return match self.format() {
@@ -309,7 +332,7 @@ impl TargetSpec {
     }
 
     pub fn environment() -> Environment {
-        if let Some(deployment) = self.ios {
+        if let Some(deployment) = self.ios() {
             return deployment.environment;
         }
         return Environment::Native;
@@ -318,6 +341,14 @@ impl TargetSpec {
     /// A target name, optionally followed by CPU features in any order,
     /// such as "riscv64+v+zba+zbb" or "x86_64-windows+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
+        if name == "aarch64-linux-android" || name == "x86_64-linux-android" {
+            let abi = if name == "aarch64-linux-android" {
+                PlatformAbi::LinuxAapcs64
+            } else {
+                PlatformAbi::LinuxSystemV
+            };
+            return Ok(new TargetSpec(abi, false, Features::none(), Some(Deployment::Android)));
+        }
         if name == "aarch64-apple-ios" {
             return TargetSpec::ios_arm64(Environment::Native, 0x000e0000);
         }
@@ -343,13 +374,18 @@ impl TargetSpec {
     }
 
     pub fn with(Feature item) -> TargetSpec {
-        return new TargetSpec(self.abi, self.riscv_v, self.features.with(item), self.ios);
+        return new TargetSpec(self.abi, self.riscv_v, self.features.with(item), self.deployment);
     }
 
     /// Reject instructions which the selected target cannot have. Every
     /// writer, image, worker and inspection entry point applies this rule.
     pub fn check() -> Result<unit, string> {
-        if let Some(deployment) = self.ios {
+        if self.android() &&
+           (!self.features.is_empty() ||
+            (self.abi != PlatformAbi::LinuxAapcs64 && self.abi != PlatformAbi::LinuxSystemV)) {
+            raise "Android requires baseline ARM64 or x86-64";
+        }
+        if let Some(deployment) = self.ios() {
             if !self.features.is_empty() {
                 raise "iOS requires baseline ARMv8.0";
             }
@@ -403,13 +439,16 @@ impl TargetSpec {
 
     /// Compare with Body::platform() before installing or reusing a body.
     pub fn platform() -> Platform {
-        if let Some(deployment) = self.ios {
+        if let Some(deployment) = self.ios() {
             return Platform::IosArm64(
                 deployment.environment == Environment::Simulator,
                 deployment.minimum,
             );
         }
-        if let Some(cpu) = self.linux_abi() {
+        if let Some(cpu) = self.elf_abi() {
+            if self.android() {
+                return Platform::Android(cpu);
+            }
             return linux_platform(cpu, self.riscv_v, self.features);
         }
         let system = match self.abi {
@@ -446,6 +485,14 @@ impl TargetSpec {
     }
 
     pub fn linux_abi() -> Option<Native> {
+        if self.android() {
+            return None;
+        }
+        return self.elf_abi();
+    }
+
+    /// Shared ELF calling conventions, independent of OS and runtime.
+    pub fn elf_abi() -> Option<Native> {
         return match self.abi {
             PlatformAbi::LinuxSystemV => Some(Native::SystemV64),
             PlatformAbi::LinuxAapcs64 => Some(Native::Aapcs64),
@@ -474,7 +521,7 @@ impl TargetSpec {
 
     pub fn open(bool tables) -> Result<Emitter, string> {
         return match self.destination(tables)? {
-            Destination::Linux(m) => Ok(from_elf(m)),
+            Destination::Elf(m) => Ok(from_elf(m)),
             Destination::Apple(m) => Ok(from_macho(m)),
             Destination::Windows(m) => Ok(from_coff(m)),
         };
@@ -482,7 +529,7 @@ impl TargetSpec {
 
     pub fn open_object(bool tables) -> Result<ObjectWriter, string> {
         return match self.destination(tables)? {
-            Destination::Linux(m) => Ok(object_from_elf(m)),
+            Destination::Elf(m) => Ok(object_from_elf(m)),
             Destination::Apple(m) => Ok(object_from_macho(m)),
             Destination::Windows(m) => Ok(object_from_coff(m)),
         };
@@ -490,7 +537,7 @@ impl TargetSpec {
 
     pub fn open_compiled(bool tables) -> Result<CompiledWriter, string> {
         return match self.destination(tables)? {
-            Destination::Linux(writer) => {
+            Destination::Elf(writer) => {
                 let m = new Session(writer);
                 Ok(
                     new CompiledWriter(
@@ -522,7 +569,7 @@ impl TargetSpec {
 
     pub fn open_locals(bool tables) -> Result<LocalWriter, string> {
         return match self.destination(tables)? {
-            Destination::Linux(writer) => {
+            Destination::Elf(writer) => {
                 let m = new Session(writer);
                 Ok(
                     new LocalWriter(
@@ -560,7 +607,7 @@ impl TargetSpec {
 
     pub fn open_framed(bool tables) -> Result<FramedWriter, string> {
         match self.destination(tables)? {
-            Destination::Linux(writer) => {
+            Destination::Elf(writer) => {
                 let m = new Session(writer);
                 return Ok(
                     new FramedWriter(
@@ -607,7 +654,7 @@ impl TargetSpec {
         if self.abi == PlatformAbi::WindowsX64 {
             return Ok(Destination::Windows(Coff::tuned(self.features)));
         }
-        if let Some(deployment) = self.ios {
+        if let Some(deployment) = self.ios() {
             let simulator = deployment.environment == Environment::Simulator;
             return Ok(Destination::Apple(Mach::ios(simulator, deployment.minimum, tables)?));
         }
@@ -615,16 +662,19 @@ impl TargetSpec {
             let arm = self.abi == PlatformAbi::AppleArm64;
             return Ok(Destination::Apple(Mach::tuned(arm, tables, self.features)));
         }
-        let native = match self.linux_abi() {
+        let native = match self.elf_abi() {
             Some(cpu) => cpu,
             None => {
                 raise "unsupported target";
             },
         };
-        if tables {
-            return Ok(Destination::Linux(Elf::tuned_unwind(native, self.riscv_v, self.features)));
+        if self.android() {
+            return Ok(Destination::Elf(Elf::android(native, tables)?));
         }
-        return Ok(Destination::Linux(Elf::tuned(native, self.riscv_v, self.features)));
+        if tables {
+            return Ok(Destination::Elf(Elf::tuned_unwind(native, self.riscv_v, self.features)));
+        }
+        return Ok(Destination::Elf(Elf::tuned(native, self.riscv_v, self.features)));
     }
 }
 

@@ -30,6 +30,7 @@ jobs:
           scripts/check-graph-runtime.sh vector_find --cross
           scripts/check-graph-runtime.sh vector_pairs --cross
           scripts/check-macho.sh
+          scripts/check-android.sh
           scripts/check-coff.sh
           scripts/check-windows-debug.sh
           scripts/check-macos-jit.sh
