@@ -60,7 +60,8 @@ test("catalog entries agree across workers, objects, images and loaders") {
                 if let Some(loader) = id {
                     let image = Image::for_target(spec, tables)?;
                     assert!(image.define_compiled("identity", copy)? == 0);
-                    assert!(image.debug_plan(4096)?.machine() == loader.machine);
+                    let plan = image.debug_plan(4096)?;
+                    assert!(plan.machine() == loader.machine);
                 }
             }
         }
