@@ -22,7 +22,9 @@ scripts/differential.sh --seed 48 --count 2000
 The [generator and interpreter](../testing/cases.py) use Python integers
 with explicit wrapping and signed comparisons. The [Coil test driver](../testing/compile.coil)
 constructs the same IR and calls `generate` or `generate_graph`. It compiles
-each case separately for x86-64 System V, AArch64 AAPCS64 and RV64 lp64d. Each case runs as supplied and again after
+each case separately for the three Linux targets, Windows x64 and both macOS
+targets. No Windows or macOS system is needed, because the emulator only runs
+the generated instructions. Each case runs as supplied and again after
 [folding constants](typed.md#integer-constant-folding),
 [propagating branch conditions, merging blocks and removing dead values](blocks.md#propagating-branch-conditions-across-blocks). Both runs
 use the original interpreter result. The driver only reads fixtures created by this harness. Its integer records are
@@ -52,12 +54,14 @@ private test data and have no compatibility guarantee.
   The callback checks stack alignment and overwrites volatile registers.
   The runner seeds all callee-saved registers with distinct 64-bit words
   and checks that every word and the stack pointer survive the function.
+  On Windows these include RDI and RSI. On macOS arm64 X18 must not change.
 - A chain of twelve subtractions passes each constant over a block edge.
   Merging the chain lets targets use immediate operands.
 - A callback loop runs once and eight times. The difference in stack
   accesses isolates the work per additional call. It may include
   outgoing stack arguments and return-address traffic. Saving loop inputs
-  on every iteration fails the test.
+  on every iteration fails the test. Windows and macOS arm64 have a higher
+  limit, because code with a frame stores live values around each call there.
 - Constant-pressure cases force both operands into scratch registers
   with a spilled result. They cover I32 and I64 arithmetic, conversions,
   AArch64 remainder and a constant kept across a callback. Ordered stores
@@ -72,7 +76,7 @@ private test data and have no compatibility guarantee.
   and two iterations. The interpreter checks the ordered stores of all
   32 words, catching permutations even when the sum is unchanged.
 - Before running the seeds, the harness replaces a register move in a
-  swap with a no-op on each architecture. All three corrupted programs must
+  swap with a no-op on each target. All six corrupted programs must
   disagree with the interpreter. This probe exercises the reducer too.
   If instruction selection changes the swap sequence, update the probe
   to remove a move in the new sequence.
@@ -90,9 +94,13 @@ harness covers the operations and signatures it leaves out.
 scripts/check-matrix.sh --seed 0 --count 200
 ```
 
-Every program is compiled with unwind tables. In the emulator, the row for
-each executed instruction must recover the caller's stack pointer, return
-address and preserved registers. This needs `llvm-dwarfdump`.
+It runs the same seeds on `x86_64`, `aarch64`, `riscv64`, `x86_64-windows`,
+`x86_64-macos` and `aarch64-macos`. Use `--arch` to select one of them.
+
+Every program is compiled with unwind tables. In the emulator, the table entry
+for each executed instruction must recover the caller's stack pointer, return
+address and preserved registers. On Linux this needs `llvm-dwarfdump`.
+[The desktop formats](#windows-and-macos) have their own readers.
 
 CI runs this command. It first corrupts one program per kind of observable and
 requires a report. Fixed cases and random seeds follow. For a longer local
@@ -111,7 +119,7 @@ offset folding, dead store removal and instruction reordering.
 
 - Parameters, block arguments, calls and results mix I32, I64, I128, Bool,
   F32 and F64. The [runner](../testing/matrix.py) assigns registers and stack
-  words from the three platform ABIs. It fills the unused upper bits of
+  words from the six platform ABIs. It fills the unused upper bits of
   narrow arguments with noise wherever the ABI leaves them undefined.
 - On RV64 an F32 in a floating register must be NaN-boxed, with ones in the
   upper half. The runner checks this for callback arguments, results and every
@@ -164,6 +172,47 @@ offset folding, dead store removal and instruction reordering.
 - The comparison covers callback arguments in order, 256 bytes of shared
   memory, the result or trap site, saved registers and the stack pointer.
 
+### Windows and macOS
+
+The runner applies these platform rules in addition to the checks above. They
+come from the [Microsoft](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention)
+and [Apple](https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms)
+documents and agreed with the output of Clang 18 and MinGW GCC on 800 random
+signatures per target. The one exception is an old Clang rule on x86-64 for a
+scalar [after an I128](calls.md#128-bit-integer-arguments).
+
+- **Windows arguments.** The position of an argument selects its register, so
+  an F64 in second place uses XMM1 and leaves RDX unused. A caller must leave
+  room for four registers above the return address. Callbacks overwrite that
+  area and all stack arguments.
+- **Windows structs and vectors.** A 16-byte struct or vector is passed as
+  the address of a private copy. The copy must be aligned to 16 bytes, and
+  callbacks overwrite it. Each struct result of 16 bytes or more uses a
+  buffer, whose address is returned in RAX. A vector result is in XMM0.
+  Unnamed floats must be in both registers of their position.
+- **Windows stack.** There is no red zone, and only the page below the last
+  committed one may be touched. XMM6 to XMM15, RDI and RSI are preserved.
+- **macOS arm64.** Stack arguments use their own size and alignment. Unnamed
+  arguments are always on the stack. Vectors use V0 to V7, then 16-byte stack
+  slots. X18 must not change.
+- **Rejected signatures.** Armature has no rule for I128 in signatures on
+  Windows x64. Such a program must fail with `Error::Unsupported`. The runner
+  then checks the same seed without I128 in signatures. It still occurs
+  inside functions. When an ABI gains a rule, remove the type from
+  `Machine.banned`.
+- **Unwinding.** [The readers](../testing/matrix_desktop.py) follow `.pdata`
+  and `.xdata` on Windows, including epilogues, and `__compact_unwind` on
+  macOS. Every function needs an entry. A compact entry describes only the
+  body, so the runner skips the instructions that set up and remove the frame.
+
+On all targets the runner overwrites the memory below the red zone before each
+new instruction, as a signal handler may. A trap ends the program inside the
+function, and on Windows and macOS the frame must still unwind there.
+
+Before the seeds, the runner damages the unwind data in several ways. On
+Windows it also runs small functions that use a red zone, skip the guard page,
+change XMM6 or leave no room for the register arguments. It must report each.
+
 Arithmetic may produce any NaN encoding. The interpreter accepts each of them
 in a result or argument and never stores one to compared memory.
 Both harnesses execute in Unicorn. Opt-in instruction sets, the other four
@@ -179,7 +228,8 @@ tests of the component that caused it.
 ## Symbolic allocation checks
 
 Every case of both harnesses also runs through an allocation checker
-before native execution. [One checker](../testing/symbolic.coil) covers functions
+before native execution on the Linux targets. The checker models their register
+sets, so Windows and macOS depend on execution alone. [One checker](../testing/symbolic.coil) covers functions
 that use integer registers only. [Another](../testing/banked.coil) covers
 functions with floating-point, I128 or vector values. Both use each
 target's actual allocation routine and track which local ID occupies each
@@ -249,7 +299,7 @@ when possible, with no guarantee of minimality. A compiler timeout saves
 the original case directly.
 
 For example, if seed 52 failed on AArch64, use the first command for the
-original and the second for the saved case. Both commands check all three
+original and the second for the saved case. Both commands check all six
 targets. Keep the original seed because it supplies the arguments and
 initial memory even during replay.
 

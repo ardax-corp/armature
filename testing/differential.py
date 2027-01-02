@@ -14,10 +14,12 @@ from cases import (Block, CALLBACK, COMPARISONS, DATA, DIVISIONS, HIGH_PRODUCTS,
                    combine, decode, encode, generate, inputs, interpret)
 
 BASE, STOP, TOP = 0x10000, 0x20000, 0x60000
-TARGETS = ("x86_64", "aarch64", "riscv64")
+TARGETS = ("x86_64", "aarch64", "riscv64", "x86_64-windows", "x86_64-macos", "aarch64-macos")
 
 
-def execute(arch, code, params, memory, traffic=None, reads=None):
+def execute(target, code, params, memory, traffic=None, reads=None):
+    arch, _, system = target.partition("-")
+    home = 0  # Room for the register arguments below the stacked ones.
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         regs = [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI, x86.UC_X86_REG_RDX,
@@ -26,6 +28,10 @@ def execute(arch, code, params, memory, traffic=None, reads=None):
         preserved = [getattr(x86, "UC_X86_REG_" + r)
                      for r in ("RBX", "RBP", "R12", "R13", "R14", "R15")]
         clobbers = regs + [result, x86.UC_X86_REG_R10, x86.UC_X86_REG_R11]
+        if system == "windows":
+            preserved += regs[:2]
+            regs = [regs[i] for i in (3, 2, 4, 5)]
+            clobbers, home = clobbers[2:], 32
         sp, pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
         ret, pushed = b"\xc3", 8
     elif arch == "riscv64":
@@ -38,7 +44,8 @@ def execute(arch, code, params, memory, traffic=None, reads=None):
         ret, pushed = struct.pack("<I", 0x8067), 0
     else:
         cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
-        preserved = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(19, 30)]
+        # X18 belongs to the system on macOS.
+        preserved = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18 if system else 19, 30)]
         clobbers = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(18)]
         regs = clobbers[:8]
         result = regs[0]
@@ -48,12 +55,14 @@ def execute(arch, code, params, memory, traffic=None, reads=None):
     cpu.mem_map(BASE, STOP - BASE + 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
     cpu.mem_map(CALLBACK, 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
     cpu.mem_map(DATA, 4096, u.UC_PROT_READ | u.UC_PROT_WRITE)
-    cpu.mem_map(TOP - 16384, 16384, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_map(TOP - 16384, 16384 + 4096, u.UC_PROT_READ | u.UC_PROT_WRITE)
     cpu.mem_write(BASE, code)
     cpu.mem_write(CALLBACK, ret)
     cpu.mem_write(DATA, struct.pack("<Q", memory))
     for reg, value in zip(regs, params):
         cpu.reg_write(reg, value)
+    for i, value in enumerate(params[len(regs):]):
+        cpu.mem_write(TOP + home + 8 * i, struct.pack("<Q", value))
     for reg in preserved:
         cpu.reg_write(reg, 0x1234000000000000 + reg)
     if traffic is not None:
@@ -85,8 +94,9 @@ def execute(arch, code, params, memory, traffic=None, reads=None):
             raise ValueError("misaligned call")
         values = [uc.reg_read(reg) for reg in regs]
         for i in range(10 - len(regs)):
-            values.append(int.from_bytes(uc.mem_read(stack + i * 8, 8), "little"))
+            values.append(int.from_bytes(uc.mem_read(stack + home + i * 8, 8), "little"))
         events.append(("call", values))
+        uc.mem_write(stack, b"\xa5" * home)
         for reg in clobbers:
             uc.reg_write(reg, 0xdeadbeefdeadbeef)
         uc.reg_write(result, combine(values))
@@ -101,8 +111,10 @@ def execute(arch, code, params, memory, traffic=None, reads=None):
     return cpu.reg_read(result), int.from_bytes(cpu.mem_read(DATA, 8), "little"), events
 
 
-def break_swap(arch, code):
-    # The false edge swaps the two arguments through scratch.
+def break_swap(target, code):
+    arch = target.partition("-")[0]
+    # The false edge swaps the two arguments through scratch. On Windows
+    # it moves one of them straight into the result register.
     # Delete one register move, leaving all branch displacements intact.
     if arch == "x86_64":
         decoder = cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
@@ -113,7 +125,7 @@ def break_swap(arch, code):
     else:
         decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
         nop = struct.pack("<I", 0xd503201f)
-    scratch = {"x86_64": "r11", "aarch64": "x16", "riscv64": "t0"}[arch]
+    scratch = "rax" if target == "x86_64-windows" else {"x86_64": "r11", "aarch64": "x16", "riscv64": "t0"}[arch]
     first = next((ins for ins in decoder.disasm(code, 0)
                   if ins.mnemonic in ("mov", "mv") and ins.op_str.startswith(scratch + ",")), None)
     if first is None:
@@ -221,7 +233,12 @@ def call_loop(arch, path):
         counts.append(len(traffic))
     # Per call, four stack arguments and a pushed/popped return address
     # on x86, or two stack arguments and a saved/restored link register.
-    limit = 6 if arch == "x86_64" else 4
+    # Windows passes six arguments on the stack. Framed code there and on
+    # Apple arm64 has no preserved registers to use, so the four values that
+    # stay live are stored and reloaded around every call.
+    kept = 8 if arch in ("x86_64-windows", "aarch64-macos") else 0
+    stacked = 6 if arch == "x86_64-windows" else 4 if arch.startswith("x86_64") else 2
+    limit = stacked + 2 + kept
     if counts[1] - counts[0] > 7 * limit:
         raise RuntimeError(f"{arch} per-iteration stack traffic increased: {counts}")
     print(f"{arch} callback loop stack accesses for 1 and 8 iterations: {counts}")
@@ -366,7 +383,7 @@ def literal_divisions(arch, path):
         "x86_64": cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64),
         "aarch64": cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM),
         "riscv64": cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64),
-    }[arch]
+    }[arch.partition("-")[0]]
     for width in (32, 64):
         sign = 1 << (width - 1)
         for start in range(0, width, 8):
