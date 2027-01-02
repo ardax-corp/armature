@@ -398,7 +398,9 @@ fn main() {
 - **Never pass the address of a local slot.** The frame is gone when the
   callee starts. Armature does not check this. On Windows x64, vectors,
   I128 and two-word records are themselves passed as the address of a copy
-  in the frame, so `tail_fits` returns false for them.
+  in the frame, so `tail_fits` returns false for them. Ask with the original
+  types: after `PairPlan.lower_call` such a struct is only an I64, the address
+  of a slot.
 - For an [indirect result](calls.md#indirect-struct-results), pass the
   result address that this function received as the first argument.
 - A call with a [cleanup action](modules.md#protect-a-direct-graph-call)

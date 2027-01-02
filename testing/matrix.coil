@@ -412,6 +412,24 @@ impl Reader {
     }
 }
 
+// Whether an argument is in the frame, as lower_calls leaves structs for Windows.
+fn needs_frame(Block b, Vec<int> args) -> bool {
+    for v in args {
+        if v >= b.params.len() {
+            match b.nodes[v - b.params.len()] {
+                Node::StackSlot(_) => {
+                    return true;
+                },
+                Node::AlignedSlot(_, _) => {
+                    return true;
+                },
+                default => {},
+            }
+        }
+    }
+    return false;
+}
+
 // End with a call instead of returning its result, where the ABI allows it.
 fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
     let own = new Prototype(g.blocks[0].params, g.result);
@@ -420,12 +438,12 @@ fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
         let n = b.nodes.len() - 1;
         if let Exit::Return(id) = b.exit {
             if n >= 0 && id == b.params.len() + n {
-                if let Node::Indirect(_, _, sig) = b.nodes[n] {
+                if let Node::Indirect(_, args, sig) = b.nodes[n] {
                     let fits = match native {
                         Some(spec) => tail_fits(spec, own, sig),
                         None => own.result == sig.result, // WebAssembly needs no room
                     };
-                    if fits {
+                    if fits && !needs_frame(b, args) {
                         b = new Block(b.params, b.nodes, Exit::Tail(id));
                     }
                 }
