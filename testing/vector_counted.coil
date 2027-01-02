@@ -3,11 +3,14 @@
 use loop_shapes::shapes;
 use random_loops::{random_loop, random_total};
 use armature::counted_loops::vectorize_counted_loops_if;
+use armature::graph::Block;
+use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
 use armature::graph::transform_graph_many;
 use armature::ir::Error;
 use armature::ir::Kernel;
+use armature::ir::Node;
 use armature::loops::reorder;
 use armature::targets::Emitter;
 use armature::targets::open_target;
@@ -20,6 +23,8 @@ use string::to_bytes;
 
 const RANDOM = 64;
 
+const MARK = 0x5ca1ab1e;
+
 // Cover the kernels that the default policy finds too slow as well.
 fn always(Kernel k) -> bool {
     return true;
@@ -27,6 +32,22 @@ fn always(Kernel k) -> bool {
 
 fn vectorize(Graph g) -> Graph {
     return vectorize_counted_loops_if(g, always);
+}
+
+// Replace the first packed block by a return of MARK. A test can then tell
+// whether the guards let a call reach it.
+fn marked(Graph g) -> Graph {
+    for i in 0..g.blocks.len() {
+        for node in g.blocks[i].nodes {
+            if let Node::Vector(_, _) = node {
+                let b = Block::new(g.blocks[i].params);
+                b.exit = Exit::Return(b.push(Node::Const(g.result, MARK)));
+                g.blocks[i] = b;
+                return g;
+            }
+        }
+    }
+    return g;
 }
 
 fn emit(Emitter m, string name, Graph g) -> Result<bool, Error> {
@@ -48,6 +69,7 @@ fn main() {
         if !emit(m, name, g)? {
             raise Error::Unsupported("loop was not recognized: " + name);
         }
+        let _ = m.graph(name + "_marked", marked(transform_graph(g, vectorize)?))?;
     }
     let seed = if argv.len() > 2 {
         parse_int(argv[2]).unwrap_or(0)

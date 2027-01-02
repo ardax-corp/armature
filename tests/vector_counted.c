@@ -195,6 +195,7 @@ TOTAL(sum_u32_64, uint64_t, -(uint64_t)get_32(a, i))
 TOTAL(sum_s32_64, uint64_t, -(int64_t)SIGNED(get_32(a, i)))
 TOTAL(gap_sum, uint64_t, SIGNED(get_32(a, i) - get_32(b, i)))
 TOTAL(matches, uint64_t, get_8(a, i) == (uint8_t)k)
+TOTAL(keyed_sum, uint64_t, (get_32(a, i) & 255) == (uint32_t)k ? get_32(a, i) & 0xfffff : 0)
 TOTAL(larger_bytes, uint64_t, get_8(a, i) > get_8(b, i) ? get_8(a, i) : 0)
 TOTAL(distance, uint64_t, get_8(a, i) > get_8(b, i) ? get_8(a, i) - get_8(b, i) : get_8(b, i) - get_8(a, i))
 TOTAL(dot_s8_32, uint32_t, (int8_t)get_8(a, i) * (int8_t)get_8(b, i))
@@ -236,10 +237,10 @@ static uint64_t copy_sum_c(ARGS) {
     X(larger_bytes, 1, 0) X(distance, 1, 0) X(dot_s8_32, 1, 0) X(dot_s8_64, 1, 0) \
     X(dot_s16_32, 2, 0) X(dot_s16_64, 2, 0) X(dot_s32_64, 4, 0) X(top_byte, 1, 0) \
     X(copy_sum, 1, 0) X(blend, 1, 0) X(blend_literal, 1, 0) X(blur, 1, 2) X(saturate, 2, 0) \
-    X(masked7, 1, 0) X(masked9, 1, 0)
-#define DECLARE(name, size, fp) extern loop name, name##_scalar;
+    X(masked7, 1, 0) X(masked9, 1, 0) X(keyed_sum, 4, 0)
+#define DECLARE(name, size, fp) extern loop name, name##_scalar, name##_marked;
 SHAPES(DECLARE)
-#define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, size, fp},
+#define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, name##_marked, size, fp},
 #define EIGHT(X, n) X(n##0) X(n##1) X(n##2) X(n##3) X(n##4) X(n##5) X(n##6) X(n##7)
 #define TENS(X)                                                                   \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) EIGHT(X, 1) X(18) X(19)     \
@@ -247,11 +248,11 @@ SHAPES(DECLARE)
     EIGHT(X, 5) X(58) X(59) X(60) X(61) X(62) X(63)
 #define DECLARE_RANDOM(n) extern loop random##n, random##n##_scalar;
 TENS(DECLARE_RANDOM)
-#define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 8, 2},
+#define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 0, 8, 2},
 
 static const struct {
     const char *name;
-    loop *packed, *scalar, *reference;
+    loop *packed, *scalar, *reference, *marked;
     unsigned size, kind;
 } cases[] = {SHAPES(ROW) TENS(RANDOM_ROW)};
 
@@ -261,6 +262,9 @@ static const struct {
 #else
 #define STEP 4
 #endif
+
+// What a marked loop returns from its packed block.
+#define MARK 0x5ca1ab1eu
 
 enum { bytes = 4096, longest = STEP == 1 ? 70 : 40 };
 static unsigned char input[bytes];
@@ -359,6 +363,15 @@ int main(void) {
                     bad |= compare(c, 2000 + distance, 1000, 2000, n, k);
                     bad |= compare(c, 2000, 2000 + shift, 2000 + distance, n, k);
                 }
+            }
+        }
+        // A long loop with harmless arguments must pass the guards.
+        uint64_t k = cases[c].packed == signed_index || cases[c].packed == unsigned_index ? 7 : 107;
+        if (cases[c].marked && !bad) {
+            unsigned char *p = images[0];
+            if (cases[c].marked(p + 64, p + 1408, p + 2752, 120, k, 1) != MARK) {
+                printf("%s never runs packed\n", cases[c].name);
+                bad = 1;
             }
         }
         failed += bad;

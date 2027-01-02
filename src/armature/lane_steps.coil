@@ -12,6 +12,7 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::width_bytes;
 use armature::loop_trace::Trace;
 
 const NONE = 0x10000000;
@@ -786,7 +787,7 @@ impl Lanes {
         // bits that can be set.
         if self.floating() ||
            !self.fits(id) ||
-           (self.narrow() && !self.extends(id, false) && !self.extends(id, true)) {
+           (!self.whole(id) && !self.extends(id, false) && !self.extends(id, true)) {
             return NONE;
         }
         let op = if wanted {
@@ -829,7 +830,7 @@ impl Lanes {
         if self.floating() || !self.fits(a) {
             return NONE;
         }
-        if self.narrow() {
+        if !self.whole(a) {
             if self.holds(a, false) && self.holds(b, false) {
                 op = unsigned_order(op);
                 self.assume(a, false);
@@ -842,6 +843,11 @@ impl Lanes {
             }
         }
         return self.apply(op, self.value(a), self.value(b));
+    }
+
+    // Whether a lane holds every bit of the value, as it is.
+    fn whole(int id) -> bool {
+        return !self.narrow() || width_bytes(self.trace.widths[id]) <= self.bytes;
     }
 
     // Like `extends`, but an unchanging value can also be tested later.

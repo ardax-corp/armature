@@ -579,6 +579,19 @@ fn matches() -> Result<Graph, Error> {
     return done(b, i + 1);
 }
 
+// 64-bit sum of the low 20 bits of the words whose low byte is k. The sum
+// fits lanes of four bytes, and so does any k.
+fn keyed_sum() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, [Width::I64], [SEED]);
+    let x = element(b, Width::I32, A, i);
+    let hit = op(b, Binary::Eq, op(b, Binary::And, x, small(b, 255)), k);
+    let term = op(b, Binary::And, zext(b, x), c(b, 0xfffff));
+    step(b, i, [b.push(Node::Select(hit, op(b, Binary::Add, i + 1, term), i + 1))]);
+    return done(b, i + 1);
+}
+
 // 64-bit sum of the bytes of a above those of b, as a conditional update
 fn larger_bytes() -> Result<Graph, Error> {
     let b = open();
@@ -772,6 +785,7 @@ fn shapes() -> Result<Vec<(string, Graph)>, Error> {
         ("sum_s32_64", word_sum(true)?),
         ("gap_sum", gap_sum()?),
         ("matches", matches()?),
+        ("keyed_sum", keyed_sum()?),
         ("larger_bytes", larger_bytes()?),
         ("distance", distance()?),
         ("dot_s8_32", small_dot(Narrow::Byte, Width::I32)?),

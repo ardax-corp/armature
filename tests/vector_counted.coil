@@ -57,6 +57,7 @@ test("every loop shape gets one packed loop, and a second pass adds nothing") {
                   name == "rows" ||
                   name == "twice" ||
                   name == "matches" ||
+                  name == "keyed_sum" ||
                   name == "distance" ||
                   name == "copy_sum" {
             2
