@@ -7,7 +7,7 @@ export PATH="$PWD/.tools:$PATH" LC_ALL=C
 mkdir -p target
 work=$(mktemp -d target/spirv.XXXXXXXX)
 trap 'rm -rf -- "$work"' EXIT
-"${COIL:-coil}" package --release --fold-calls off --allow-read --allow-write --root src \
+"${COIL:-coil}" package --release --fold-calls off --allow-read --allow-write --root testing --root src \
     --root "${COIL_STDLIB:-../coil-stdlib/src}" testing/spirv_cases.coil -o "$work/emit"
 mkdir "$work/shaders"
 "$work/emit" "$work/shaders" >"$work/names"

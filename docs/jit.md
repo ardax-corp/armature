@@ -230,7 +230,8 @@ to 101 while a second mapping still holds 1. The example also reads
 
 `host_target()?` never selects [optional CPU features](cpu-features.md).
 `host_features()` lists the ones this process can execute, from CPUID
-on x86-64, hardware capabilities on AArch64 and `riscv_hwprobe` on RV64.
+on x86-64, hardware capabilities on AArch64 Linux, `sysctl` on Apple
+Silicon and `riscv_hwprobe` on RV64.
 Add each one you want before you submit definitions.
 
 ```coil excerpt
@@ -242,7 +243,7 @@ let module = Module::for_target(spec, true)?;
 ```
 
 `load` checks the plan again and returns `LoadError::RequiresFeatures` with
-the missing set. On macOS and Windows the list is empty. A client that
+the missing set. A client that
 ships its own build of the native shim must include
 `armature_jit_features()`, which returns zero if it does no detection.
 

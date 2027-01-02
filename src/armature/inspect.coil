@@ -8,6 +8,7 @@ use armature::cfi::Frames;
 use armature::darwin_cleanup::apple_profile;
 use armature::elf_unwind::prepare_frame;
 use armature::elf_unwind::scalar;
+use armature::features::Features;
 use armature::fp::SaveMap;
 use armature::signatures::Signatures;
 use armature::inspect_target::linux_profile;
@@ -880,9 +881,12 @@ fn compile(TargetSpec spec, Function f, Vec<Point> points) -> Result<Inspection,
 /// numbers its registers in the same way.
 fn frame_target(TargetSpec spec) -> Result<(Native, Frames, FrameProfile), string> {
     spec.check()?;
+    if !spec.features.is_empty() || spec.riscv_v {
+        raise "framed bodies use baseline instructions";
+    }
     if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
         let arm = spec.abi == PlatformAbi::AppleArm64;
-        let (frames, p) = apple_profile(arm);
+        let (frames, p) = apple_profile(arm, Features::none());
         return Ok(
             (
                 if arm {
@@ -894,9 +898,6 @@ fn frame_target(TargetSpec spec) -> Result<(Native, Frames, FrameProfile), strin
                 p,
             ),
         );
-    }
-    if !spec.features.is_empty() || spec.riscv_v {
-        raise "framed bodies use baseline instructions";
     }
     if let Some(cpu) = spec.linux_abi() {
         let (_, frames, p) = with_profile(cpu);

@@ -25,6 +25,7 @@ use armature::rv64::Rv64;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::wide_div::as_graph;
+use collections::map::HashMap;
 use tests::assert;
 
 const I64 = Width::I64;
@@ -43,6 +44,22 @@ fn octets(Vec<int> values) -> Vec<byte> {
         c.emit(v);
     }
     return c.finish();
+}
+
+fn contains(Vec<byte> text, Vec<byte> part) -> bool {
+    for start in 0..text.len() - part.len() + 1 {
+        let same = true;
+        for i in 0..part.len() {
+            if text[start + i] != part[i] {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn two(Width w, Binary op) -> Graph {
@@ -126,9 +143,10 @@ test("target names select features explicitly and in any order") {
         "riscv64+v+v",
         "riscv64+lse",
         "riscv64+Zbb",
-        "aarch64-macos+lse",
-        "x86_64-windows+popcnt",
-        "x86_64-macos+bmi1",
+        "aarch64-macos+popcnt",
+        "x86_64-windows+lse",
+        "x86_64-windows+v",
+        "x86_64-macos+zbb",
         "+zbb",
         "zbb",
     ] {
@@ -142,9 +160,9 @@ test("every entry point rejects a feature of another architecture") {
         (PlatformAbi::LinuxSystemV, Feature::Zbb),
         (PlatformAbi::LinuxAapcs64, Feature::Popcnt),
         (PlatformAbi::LinuxLp64d, Feature::Lse),
-        (PlatformAbi::AppleArm64, Feature::Lse),
-        (PlatformAbi::MacX86_64, Feature::Popcnt),
-        (PlatformAbi::WindowsX64, Feature::Bmi1),
+        (PlatformAbi::AppleArm64, Feature::Popcnt),
+        (PlatformAbi::MacX86_64, Feature::Lse),
+        (PlatformAbi::WindowsX64, Feature::Zbb),
     ] {
         let spec = TargetSpec::baseline(abi).with(item);
         assert!(spec.check().is_err() && spec.require_native(g).is_err());
@@ -193,6 +211,38 @@ test("x86-64 features replace their baseline sequences") {
     // SHLX rax, rdi, rsi
     let shlx = octets([0xc4, 0xe2, 0xc9, 0xf7, 0xc7, 0xc3]);
     assert!(code("x86_64+bmi2", two(I64, Binary::Shl))? == shlx);
+}
+
+test("desktop ABIs use the same instructions in their own frames") {
+    let imports: HashMap<string, int> = HashMap::new();
+    for system in ["windows", "macos"] {
+        for (names, g, want) in [
+            ("popcnt", one(I64, Unary::PopCount), octets([0xf3, 0x48, 0x0f, 0xb8])),
+            ("lzcnt", one(I64, Unary::Clz), octets([0xf3, 0x48, 0x0f, 0xbd])),
+            ("bmi1", masked(false), octets([0xc4, 0xe2])),
+            ("bmi1", masked(true), octets([0xc4, 0xe2])),
+            ("bmi2", two(I64, Binary::Shl), octets([0xc4, 0xe2])),
+        ] {
+            let plain = TargetSpec::parse("x86_64-" + system)?;
+            let spec = TargetSpec::parse("x86_64-" + system + "+" + names)?;
+            for tables in [false, true] {
+                let body = compile(spec, tables, g)?;
+                let bytes = body.artifact().bytes;
+                let baseline = compile(plain, tables, g)?;
+                assert!(contains(bytes, want));
+                assert!(!contains(baseline.artifact().bytes, want));
+                // Every writer and the image select the same code.
+                let image = Image::for_target(spec, tables)?;
+                let _ = image.graph("f", g)?;
+                let plan = image.plan(4096)?;
+                let text = plan.link(0x10000000, imports)?;
+                assert!(contains(text, bytes));
+                let writer = spec.open(tables)?;
+                let _ = writer.graph("f", g)?;
+                assert!(contains(writer.finish()?, bytes));
+            }
+        }
+    }
 }
 
 test("Zbb recognizes complements and comparisons that choose an operand") {
@@ -295,6 +345,13 @@ test("each feature set has its own cache key and compiled platform") {
         "riscv64+v+zba",
         "riscv64+v+zbb",
         "riscv64+v+zba+zbb",
+        "x86_64-windows",
+        "x86_64-windows+popcnt",
+        "x86_64-windows+popcnt+bmi1",
+        "x86_64-macos",
+        "x86_64-macos+popcnt",
+        "aarch64-macos",
+        "aarch64-macos+lse",
     ] {
         let spec = TargetSpec::parse(name)?;
         let id = key(spec, true, "", g);
@@ -309,7 +366,17 @@ test("each feature set has its own cache key and compiled platform") {
             let copy = decode(bytes).unwrap_or(body);
             assert!(decode(bytes).is_some() && copy.platform() == spec.platform());
             assert!(encode(copy) == bytes);
-            for target in ["x86_64", "x86_64+popcnt", "riscv64+zbb", "riscv64+v", name] {
+            for target in [
+                "x86_64",
+                "x86_64+popcnt",
+                "riscv64+zbb",
+                "riscv64+v",
+                "x86_64-windows",
+                "x86_64-windows+popcnt",
+                "x86_64-macos+popcnt",
+                "aarch64-macos+lse",
+                name,
+            ] {
                 let destination = TargetSpec::parse(target)?;
                 let writer = destination.open_compiled(tables)?;
                 let accepted = writer.define_compiled("f", body).is_ok();
@@ -326,7 +393,7 @@ test("a cached body with an impossible feature mask is a miss") {
     // Magic and version, the tuned tag, the machine, then the mask.
     assert!(bytes[8] as int == 8 && bytes[9] as int == 0 && bytes[10] as int == 4);
     assert!(decode(bytes).is_some());
-    for (at, value) in [(10, 0), (10, 2), (10, 64), (10, 128), (13, 1), (9, 1), (9, 4)] {
+    for (at, value) in [(10, 0), (10, 2), (10, 64), (10, 128), (13, 1), (9, 1), (9, 5), (9, 7)] {
         let bad = bytes;
         bad[at] = value as byte;
         assert!(decode(bad).is_none());
@@ -334,7 +401,16 @@ test("a cached body with an impossible feature mask is a miss") {
 }
 
 test("images record the features their code needs") {
-    for name in ["x86_64", "x86_64+popcnt+bmi1", "riscv64+v+zbb", "aarch64+lse"] {
+    for name in [
+        "x86_64",
+        "x86_64+popcnt+bmi1",
+        "riscv64+v+zbb",
+        "aarch64+lse",
+        "x86_64-windows",
+        "x86_64-windows+popcnt+bmi2",
+        "x86_64-macos+lzcnt",
+        "aarch64-macos+lse",
+    ] {
         let spec = TargetSpec::parse(name)?;
         for unwind in [false, true] {
             let m = Image::for_target(spec, unwind)?;
@@ -374,5 +450,6 @@ test("LSE helpers need an explicit destination") {
     let plain = atomic_helpers("aarch64", helpers)?;
     assert!(atomic_helpers("aarch64+lse", helpers)? != plain);
     assert!(atomic_helpers("riscv64+zbb", helpers).is_err());
-    assert!(atomic_helpers("aarch64-macos+lse", helpers).is_err());
+    let apple = atomic_helpers("aarch64-macos", helpers)?;
+    assert!(atomic_helpers("aarch64-macos+lse", helpers)? != apple);
 }

@@ -3,17 +3,30 @@
 // builtins so that no compiler flag changes what they mean. The helpers below
 // need only the syscall function, because a guest C library can itself use
 // instructions which the emulated CPU lacks.
+#if defined(_WIN32)
+#include "windows_jit.h"
+#elif defined(__APPLE__)
+#include "macos_jit.h"
+#else
 #include "linux_jit.h"
-#include <pthread.h>
-#include <stdint.h>
-#include <stdlib.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#endif
+#ifdef ATOMICS
+#include <pthread.h>
+#endif
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 static void put(const char *text) {
+#ifdef __linux__
     size_t n = 0;
     while (text[n]) n++;
     syscall(SYS_write, 1L, text, n);
+#else
+    fputs(text, stdout);
+#endif
 }
 
 static void hex(uint64_t x) {

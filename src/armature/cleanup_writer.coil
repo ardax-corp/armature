@@ -44,11 +44,9 @@ fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
 /// Open a Linux or macOS object module with unwind tables.
 fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     spec.check()?;
-    if spec.abi == PlatformAbi::AppleArm64 {
-        return Ok(apple(Mach::unwind_arm64(), spec.abi));
-    }
-    if spec.abi == PlatformAbi::MacX86_64 {
-        return Ok(apple(Mach::unwind_x86_64(), spec.abi));
+    let arm = spec.abi == PlatformAbi::AppleArm64;
+    if arm || spec.abi == PlatformAbi::MacX86_64 {
+        return Ok(apple(Mach::tuned(arm, true, spec.features), spec.abi));
     }
     let cpu = match spec.linux_abi() {
         Some(native) => native,

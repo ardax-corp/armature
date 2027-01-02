@@ -1,7 +1,7 @@
 # Compute shaders
 
-`armature::spirv` is an experiment. It compiles an integer
-[graph](blocks.md) to a SPIR-V compute shader for Vulkan 1.2. It is a
+`armature::spirv` is an experiment. It compiles a [graph](blocks.md) of
+integers and F32 to a SPIR-V compute shader for Vulkan 1.2. It is a
 separate backend and does not affect native code. It has run on Mesa's CPU
 driver (lavapipe) only, not on a GPU.
 
@@ -56,7 +56,7 @@ The second names the source of each graph parameter, in order.
 | Input | Width | Value |
 | --- | --- | --- |
 | `Input::GlobalId(axis)` | I32 | `gl_GlobalInvocationID` along axis 0, 1 or 2 |
-| `Input::Push` | I32 or I64 | The next field of the push constants |
+| `Input::Push` | I32, I64 or F32 | The next field of the push constants |
 
 Push constants have the layout of a C struct with the same fields. For the
 example this is
@@ -73,19 +73,82 @@ more than 16383 push constants, the limit of SPIR-V itself.
 
 ## What a shader can contain
 
-- I32, I64 and Bool values, block parameters and constants.
+- I32, I64, F32 and Bool values, block parameters and constants.
 - Integer arithmetic, comparisons, shifts, rotations, division, `Select`
   and integer conversions. Results match the native targets, including
   division by zero and shift counts beyond the width.
-- Loads and stores of I32 and I64 at naturally aligned addresses.
+- F32 addition, subtraction, multiplication, comparisons, sign changes
+  and conversions. See [floating point](#floating-point).
+- Loads and stores of I32, I64 and F32 at naturally aligned addresses.
 - A `Void` result.
 
 Everything else returns `Error::Unsupported`. This includes calls, traps,
-symbols, stack slots, floats, vectors, I128, 8- and 16-bit memory, high
+symbols, stack slots, F64, vectors, I128, 8- and 16-bit memory, high
 products and bit counts.
 
 Accesses are neither atomic nor ordered between invocations. Let each
 invocation write its own elements.
+
+## Floating point
+
+By default Vulkan lets a device round F32 results to nearest or toward
+zero, replace subnormal numbers by zero and ignore NaN, infinities and the
+sign of zero. Armature asks for the results of the native targets instead.
+A device that cannot guarantee them rejects the shader, so compile with
+`compile` and turn off what yours does not support.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{FloatOp, Node, Width};
+use armature::spirv::{ComputeShader, Input, Options};
+
+fn main() {
+    let b = Block::new([Width::I64, Width::F32]);
+    let x = b.push(Node::Load(Width::F32, 0));
+    let ratio = b.push(Node::Float(FloatOp::Div, x, 1));
+    let _ = b.push(Node::Store(0, ratio));
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+
+    let options = Options::new();
+    options.floats.subnormal = false;
+    options.floats.approximate = true;
+    let shader = new ComputeShader((1, 1, 1), [Input::Push, Input::Push]);
+    let module = shader.compile(new Graph([b], Width::Void), options)?;
+    for feature in module.features {
+        let name = feature.vulkan();
+    }
+}
+```
+
+`module.bytes` is the SPIR-V module. `module.features` lists what the
+device must support, here `shaderInt64`, `bufferDeviceAddress`,
+`shaderRoundingModeRTEFloat32` and `shaderSignedZeroInfNanPreserveFloat32`.
+The first two are features to enable. The others are members of
+`VkPhysicalDeviceFloatControlsProperties` to check.
+
+| Field of `options.floats` | Default | Without it |
+| --- | --- | --- |
+| `nearest` | on | The last bit may differ from native code, and between devices |
+| `special` | on | A shader that meets NaN or infinity has undefined results, and zeros may change sign |
+| `subnormal` | on | The device may treat numbers below 2⁻¹²⁶ as zero |
+| `approximate` | off | Division and square root return `Error::Unsupported` |
+
+Vulkan does not round division and square root correctly. A quotient may be
+off by 2.5 units in the last place, and a square root by slightly more. Set
+`approximate` if the client can live with that. Some devices need the same
+controls for all float widths. Armature declares them for 32 bits only, so
+check that `denormBehaviorIndependence` and `roundingModeIndependence` are
+not `VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE`.
+
+These hold with any of the options:
+
+- No multiplication and addition are fused.
+- Loads, stores, `FloatNeg` and `FloatAbs` work on the bits.
+- `Ordered` and `Unordered` recognize every NaN.
+- Conversions to I32 and I64 saturate, and NaN becomes zero.
+
+A NaN produced by arithmetic may have any payload. An integer shader has no
+float controls and needs only the first two features.
 
 ## Control flow
 
@@ -112,5 +175,9 @@ This needs the packages `spirv-tools`, `libvulkan-dev` and
 `mesa-vulkan-drivers`, but no GPU. It validates each module, runs it from
 the [C host](../tests/spirv_run.c) and compares the whole buffer with a
 native x86-64 function compiled from the same graph. The fill kernel is also
-compared with plain C. The cases are every integer operation on boundary
-values, 150 nested programs and several hundred random graphs.
+compared with plain C. The cases are every integer and F32 operation on
+boundary values, 250 nested programs and several hundred random graphs.
+Arithmetic NaNs are replaced before the comparison. The driver does not
+promise to keep subnormals, so modules that ask for it are only validated.
+The others must match native code that either keeps all subnormals or
+treats them all as zero.

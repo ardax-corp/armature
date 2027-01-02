@@ -13,7 +13,10 @@ extern "C" {
  * each reservation and serializes its publication, use and retirement. */
 int64_t armature_jit_machine(void); /* Mach CPU type, or zero if unsupported */
 int64_t armature_jit_has_rvv(void); /* zero */
-int64_t armature_jit_features(void); /* zero, baseline code only */
+/* Optional scalar instructions this process can execute, as the bits of
+ * armature::features::Features: 4 POPCNT, 8 LZCNT, 16 BMI1,
+ * 32 BMI2, 64 LSE atomics. Zero when unknown. */
+int64_t armature_jit_features(void);
 int64_t armature_jit_page(void);
 
 /* Return a positive address for private zero-filled RW pages of a MAP_JIT

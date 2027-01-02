@@ -12,6 +12,7 @@ use armature::elf_unwind::Profile;
 use armature::elf_unwind::always_steady;
 use armature::elf_unwind::arm_leave;
 use armature::elf_unwind::arm_setup;
+use armature::features::Features;
 use armature::machine::Machine;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
@@ -21,18 +22,19 @@ use armature::x64::machine as x_machine;
 use armature::x64_unwind::finish_frame;
 use armature::x64_unwind::setup;
 
-fn without_preserved(Machine m) -> Machine {
+fn compact_machine(Machine m, Features features) -> Machine {
+    m.features = features;
     m.abi.preserved = [];
     return m;
 }
 
 /// The caller installs each body in the returned table, and the profile
 /// records into its trace.
-fn apple_profile(bool arm) -> (Frames, Profile) {
+fn apple_profile(bool arm, Features features) -> (Frames, Profile) {
     let frames = new_frames(arm);
     let p = if arm {
         new Profile(
-            fn () => without_preserved(arm_machine()),
+            fn () use (features) => compact_machine(arm_machine(), features),
             frames.trace,
             arm_setup,
             arm_leave,
@@ -49,7 +51,7 @@ fn apple_profile(bool arm) -> (Frames, Profile) {
         )
     } else {
         new Profile(
-            fn () => without_preserved(x_machine()),
+            fn () use (features) => compact_machine(x_machine(), features),
             frames.trace,
             setup,
             finish_frame,
