@@ -1,0 +1,23 @@
+name: Mac probe
+on:
+  push:
+    branches: [claude/project-thread-p7rx1o]
+concurrency:
+  group: probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sw_vers; clang -O1 probe/jit.c -o plain
+          cp plain hard; codesign -f -s - -o runtime hard
+          cp plain jit; codesign -f -s - -o runtime --entitlements probe/allow-jit.plist jit
+          cp plain unsigned; codesign -f -s - -o runtime --entitlements probe/allow-unsigned-executable-memory.plist unsigned
+          for p in plain hard jit unsigned; do echo "=== $p"; codesign -d -v $p 2>&1 | grep flags; ./$p || true; done
+      - run: lldb --version; lldb -b -o 'settings show plugin.jit-loader.gdb.enable' -o 'help settings'
