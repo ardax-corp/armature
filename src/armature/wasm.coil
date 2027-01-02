@@ -102,6 +102,8 @@ class Module {
     choices: Choices,
     // The names it exports, nothing for all.
     exported: Option<HashMap<string, bool>>,
+    // Whether the producer gives each thread its stack.
+    gives_stacks: bool,
 }
 
 impl Module {
@@ -127,6 +129,7 @@ impl Module {
             arch,
             Choices::new(),
             None,
+            false,
         );
     }
 
@@ -151,6 +154,19 @@ impl Module {
     /// vouches that it gets no address of one. Needs an engine with tail calls.
     pub fn tail_calls() {
         self.choices.tails = true;
+    }
+
+    /// Leaves the stacks of threads to the producer. The first instance has the static one of
+    /// a module without threads. Any other one has none until `wasi_thread_start` has called
+    /// `armature::wasm_threads::use_stack`, and a function with a frame traps before that. A
+    /// thread then takes no memory that stays when it ends.
+    ///
+    /// In an object nothing checks this: until an instance has called `use_stack`, its frames
+    /// are on the one stack that the linker made, which all instances share, without a check
+    /// for its end. So each thread must call it before any function with a frame, and the
+    /// first instance calls it to have that check.
+    pub fn given_stacks() {
+        self.gives_stacks = true;
     }
 
     /// Exports only the definitions, data and table with these names, and the memory
@@ -546,6 +562,15 @@ impl Module {
             if self.trace.is_some() {
                 raise Error::Unsupported("source maps require a linked Wasm module");
             }
+            // What a linker, and a tool behind it, lets a module have only if an object says so.
+            let features: Vec<string> = [];
+            if self.choices.tails {
+                features.push("tail-call");
+            }
+            if self.gives_stacks {
+                features.push("atomics");
+                features.push("bulk-memory");
+            }
             return relocatable(
                 imports,
                 bindings,
@@ -559,6 +584,8 @@ impl Module {
                 sites,
                 table,
                 stack,
+                self.gives_stacks,
+                features,
             );
         }
         // Zeroed storage consumes address space but no bytes in the file.
@@ -568,13 +595,16 @@ impl Module {
                 initialized += 1;
             }
         }
-        let pages = if stack && !threads {
+        let grows = threads && !self.gives_stacks;
+        let pages = if stack && !grows {
             1 + STACK_PAGES
         } else {
             1
         };
         let base = pages * 65536;
-        let guard = if threads && initialized > 0 {
+        // The first instance has to be known where only it has a stack.
+        let given = stack && threads && self.gives_stacks;
+        let guard = if threads && initialized > 0 || given {
             (base + self.storage.size + 3) & -4
         } else {
             0
@@ -588,7 +618,7 @@ impl Module {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
         let minimum = (end + 65535) >> 16;
-        let start = threads && (stack || guard > 0);
+        let start = threads && (stack && grows || guard > 0);
         let count = self.names.len();
         let definitions = if start {
             count + 1
@@ -825,7 +855,7 @@ impl Module {
             }
         }
         if start {
-            blob(code, start_body(self.storage, base, guard, stack));
+            blob(code, start_body(self.storage, base, guard, stack && grows, given));
         }
         section(out, 10, code);
         if let Some(layout) = self.trace {
