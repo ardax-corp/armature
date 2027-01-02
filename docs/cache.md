@@ -120,6 +120,11 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 7 merges equal values that had evicted each other from the
+lookup table of [value reuse](typed.md#reusing-common-subexpressions) before.
+Upgrading from scalar revision 6 repopulates `define_scalar` entries and
+leaves raw graph keys unchanged.
+
 Scalar revision 6 folds constant offsets into accesses before promoting
 slots, and [ignores unused addresses](typed.md#promoting-stack-fields-to-ssa)
 while promoting. Upgrading from scalar revision 4 repopulates
