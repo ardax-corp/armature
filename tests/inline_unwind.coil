@@ -82,6 +82,7 @@ fn check_frame(Vec<byte> elf, Native cpu, int pc, int end) {
     let (kind, ra, prologue) = match cpu {
         Native::SystemV64 => (2, 16, 4),
         Native::Aapcs64 => (261, 30, 8),
+        Native::LoongArch64 => (99, 1, 16),
         Native::Lp64d => (57, 1, 16),
     };
     assert!(read(elf, reloc + 8, 4) == kind && read(elf, table + 14, 1) == ra);
@@ -89,6 +90,7 @@ fn check_frame(Vec<byte> elf, Native cpu, int pc, int end) {
     let rules: Vec<byte> = match cpu {
         Native::SystemV64 => [0x41, 14, 16, 0x86, 2, 0x43, 13, 6],
         Native::Aapcs64 => [0x44, 14, 16, 0x9d, 2, 0x9e, 1, 0x44, 13, 29],
+        Native::LoongArch64 => [0x44, 14, 16, 0x44, 0x81, 1, 0x44, 0x96, 2, 0x44, 12, 22, 0],
         Native::Lp64d => [0x44, 14, 16, 0x44, 0x81, 1, 0x44, 0x88, 2, 0x44, 12, 8, 0],
     };
     for j in 0..rules.len() {

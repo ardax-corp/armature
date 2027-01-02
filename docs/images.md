@@ -3,7 +3,7 @@
 Use `armature::image::Module` to place generated code and data at a known
 address. Targets include FreeBSD on x86-64 and ARM64,
 macOS on Intel and Apple Silicon, Windows x64 and ARM64,
-and Linux System V x86-64, AAPCS64 and RV64 LP64D with or without V.
+and Linux System V x86-64, AAPCS64, LoongArch64 LP64D and RV64 LP64D with or without V.
 The compilation host can differ from the target. The result is a byte vector
 for an embedding application or a static linker script. For an executable
 with a system loader, use the

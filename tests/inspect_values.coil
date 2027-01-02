@@ -37,12 +37,14 @@ fn register_ok(Isa isa, int reg, bool fp) -> bool {
         return match isa {
             Isa::X86_64 => reg >= 17 && reg <= 32,
             Isa::Aarch64 => reg >= 64 && reg <= 95,
+            Isa::LoongArch64 => reg >= 32 && reg <= 63,
             Isa::Riscv64 => reg >= 32 && reg <= 63,
         };
     }
     return match isa {
         Isa::X86_64 => reg >= 0 && reg < 16 && reg != 7,
         Isa::Aarch64 => reg >= 0 && reg < 31,
+        Isa::LoongArch64 => reg > 0 && reg < 32 && reg != 3,
         Isa::Riscv64 => reg > 0 && reg < 32 && reg != 2,
     };
 }
@@ -65,6 +67,7 @@ test("inspection emits exactly one target NOP for each source and variable range
         let nop: Vec<byte> = match spec.isa() {
             Isa::X86_64 => [0x90],
             Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::LoongArch64 => [0, 0, 0x40, 3],
             Isa::Riscv64 => [0x13, 0, 0, 0],
         };
         let rows = plan.rows(42);
@@ -225,6 +228,7 @@ test("simultaneously live computed values have distinct registers and spill slot
         let sp = match spec.isa() {
             Isa::X86_64 => 7,
             Isa::Aarch64 => 31,
+            Isa::LoongArch64 => 3,
             Isa::Riscv64 => 2,
         };
         let plan = compile(spec, f, [point(before, watches)])?;

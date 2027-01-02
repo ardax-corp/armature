@@ -179,3 +179,19 @@ test("invalid placeholders, opcode pairs, alignment and addends leave both words
     reject(pair(0x297, 0x2b283), r, 0, RelocKind::RvGotPair, 0, 4)?;
     reject(Code::reserve(0), r, 0, RelocKind::RvCallPair, 0, 8)?;
 }
+
+test("LoongArch B26 and page-rounded GOT pairs validate range and opcode") {
+    let cpu = Native::LoongArch64;
+    let branch = pair(0x54000000, 0x50000000);
+    reject(branch, cpu, 0, RelocKind::LaCall26, 0, 134217728)?;
+    reject(branch, cpu, 0, RelocKind::LaCall26, 0, 2)?;
+    patch(branch, cpu, 0, RelocKind::LaCall26, 0, 8)?;
+    patch(branch, cpu, 4, RelocKind::LaCall26, 0, 0)?;
+    assert!(branch.read_word(0) == 0x54000800 && branch.read_word(4) == 0x53ffffff);
+    let load = pair(0x1a000004, 0x28c00084);
+    reject(load, cpu, 0, RelocKind::LaGotPair, 0, 7)?;
+    reject(load, cpu, 0, RelocKind::LaGotPair, 0, 0x80000000)?;
+    reject(pair(0x1a000004, 0x28c00085), cpu, 0, RelocKind::LaGotPair, 0, 16)?;
+    patch(load, cpu, 0, RelocKind::LaGotPair, 0, 4088)?;
+    assert!(load.read_word(0) == 0x1a000024 && load.read_word(4) == 0x28ffe084);
+}

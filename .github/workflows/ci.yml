@@ -276,6 +276,23 @@ jobs:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: jq -e 'map_values(.result) | ., all(. == "success")' <<< "$RESULTS"
+  loongarch64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          cross: 'false'
+      - run: scripts/check-loongarch64.sh
+      - name: Link with GCC and run Linux LP64D fixtures under QEMU
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src debian:trixie-slim bash -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends g++-loongarch64-linux-gnu libc6-dev-loong64-cross qemu-user
+            scripts/run-loongarch64.sh'
   freebsd-cross:
     runs-on: ubuntu-latest
     timeout-minutes: 15

@@ -1,3 +1,8 @@
+use armature::loongarch64::machine as la_machine;
+use armature::loongarch64::direct_call as la_call;
+use armature::elf_unwind::la_setup;
+use armature::elf_unwind::la_leave;
+
 // All three Linux ELF ABIs pass the exception pointer in the integer
 // result register (RAX, X0 or a0). The landing pad saves it before calling
 // the release function and passes it as the first argument to resume.
@@ -38,6 +43,16 @@ fn borrowed_call(Module module, string name, string callee, string release) -> R
             arm_setup,
             arm_leave,
             arm_call,
+        ),
+        258 => emit_borrowed(
+            module,
+            name,
+            callee,
+            release,
+            la_machine(),
+            la_setup,
+            la_leave,
+            la_call,
         ),
         243 => emit_borrowed(
             module,

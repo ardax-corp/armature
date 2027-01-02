@@ -1,3 +1,4 @@
+use armature::loongarch64::{emit_nodes as la_nodes, LoongArch64};
 use leaf_cases::{mixed, optimize};
 use armature::checked::Arithmetic;
 use armature::checked::checked_arithmetic;
@@ -299,6 +300,7 @@ fn emit(
     let output = match t {
         Native::SystemV64 => emit_plan(plan, alloc.target, g, types, x64_nodes)?,
         Native::Aapcs64 => emit_plan(plan, alloc.target, g, types, a64_nodes)?,
+        Native::LoongArch64 => emit_plan(plan, alloc.target, g, types, la_nodes)?,
         Native::Lp64d => emit_plan(plan, alloc.target, g, types, rv_nodes)?,
     };
     return Ok(output.bytes);
@@ -308,6 +310,7 @@ fn compile(Native t, Graph g) -> Result<Vec<byte>, Error> {
     return match t {
         Native::SystemV64 => generate_graph(new SystemV(), g),
         Native::Aapcs64 => generate_graph(new Aapcs(), g),
+        Native::LoongArch64 => generate_graph(new LoongArch64(), g),
         Native::Lp64d => generate_graph(new Lp64d(), g),
     };
 }
@@ -337,6 +340,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     let compiler = match t {
         Native::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
         Native::Aapcs64 => GraphCompiler::new(alloc.target, a64_nodes),
+        Native::LoongArch64 => GraphCompiler::new(alloc.target, la_nodes),
         Native::Lp64d => GraphCompiler::new(alloc.target, rv_nodes),
     };
     // This helper does not split live ranges.

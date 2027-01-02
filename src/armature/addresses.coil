@@ -38,6 +38,7 @@ fn address_form(TargetSpec spec) -> Form {
         Isa::X86_64 => Form::Scaled,
         Isa::Aarch64 => Form::Sized,
         // Zba has an instruction for the sum, which accesses can share.
+        Isa::LoongArch64 => Form::Plain,
         Isa::Riscv64 => Form::Plain,
     };
 }

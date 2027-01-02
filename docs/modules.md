@@ -42,6 +42,7 @@ for typed definitions.
 | --- | --- | --- |
 | `x86_64` | Linux System V | ELF64 |
 | `aarch64` | Linux AAPCS64 | ELF64 |
+| [`loongarch64`](#loongarch64-linux) | Linux LoongArch LP64D | ELF64 |
 | `riscv64`, `riscv64+v` | Linux LP64D, [optional vector extension](riscv64.md#opting-into-the-vector-extension) | ELF64 |
 | `x86_64-macos` | macOS x86-64 | Mach-O |
 | `aarch64-macos` | Apple arm64 | Mach-O |
@@ -104,7 +105,7 @@ fn main() {
 ```
 
 The `abi` field fixes the instruction set and object format. Choose
-`LinuxSystemV`, `LinuxAapcs64`, `LinuxLp64d`, `MacX86_64`, `AppleArm64` or
+`LinuxSystemV`, `LinuxAapcs64`, `LinuxLp64d`, `LinuxLoongArch64`, `MacX86_64`, `AppleArm64` or
 `WindowsX64` from `PlatformAbi`. The second constructor argument sets
 `riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
 The third selects [optional scalar instructions](cpu-features.md) on Linux, macOS or Windows.
@@ -2171,6 +2172,26 @@ freestanding C caller and callee and execute the linked code in Unicorn.
 The script uses Clang and `ld64.lld` on PATH, falling back to the linker
 in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
 Object generation itself needs only Coil and the standard library.
+
+## LoongArch64 Linux
+
+Use `loongarch64` for the little-endian LP64D ABI. The first eight integer
+arguments use r4 through r11. Floating arguments use f0 through f7. The
+stack is 16-byte aligned. The scalar backend supports I128, floating point,
+variadic calls, aggregate returns and scalarized vector operations. It
+does not advertise LSX, LASX or atomic helpers.
+
+Objects use ELF machine 258 and flags 0x43 for object ABI v1 with double
+precision. Direct calls and tail branches use `R_LARCH_B26`. GOT loads
+use `R_LARCH_GOT_PC_HI20` and `R_LARCH_GOT_PC_LO12`. For JIT images
+pass the destination page size and keep direct branches within ±128 MiB.
+The loader registers DWARF frames with the Linux runtime.
+
+Run `scripts/check-loongarch64.sh` to emit the fixtures. Then run
+`scripts/run-loongarch64.sh` with QEMU user mode and the LoongArch GNU
+C and C++ cross compilers. Set `LOONGARCH_SYSROOT` if the guest libraries
+are outside `/usr/loongarch64-linux-gnu`. CI uses Debian trixie to exercise
+C interoperability, arithmetic, frame unwinding and JIT cleanup.
 
 ## FreeBSD
 

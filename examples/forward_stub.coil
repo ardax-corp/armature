@@ -34,6 +34,19 @@ fn forward_stub(Native cpu, string symbol) -> (Artifact, Vec<Step>) {
             steps.push(new Step(code.offset(), Rule::Restore(30)));
             code.word(0xd65f03c0);
         },
+        Native::LoongArch64 => {
+            code.word(0x02ffc063); // addi sp, sp, -16
+            steps.push(new Step(code.offset(), Rule::Cfa(3, 16)));
+            code.word(0x29c02061); // sd ra, 8(sp)
+            steps.push(new Step(code.offset(), Rule::Saved(1, -8)));
+            code.relocate(RelocKind::LaCall26, symbol, 0);
+            code.word(0x54000000);
+            code.word(0x28c02061); // ld ra, 8(sp)
+            steps.push(new Step(code.offset(), Rule::Restore(1)));
+            code.word(0x02c04063); // addi sp, sp, 16
+            steps.push(new Step(code.offset(), Rule::Cfa(3, 0)));
+            code.word(0x4c000020);
+        },
         Native::Lp64d => {
             code.word(0xff010113); // addi sp, sp, -16
             steps.push(new Step(code.offset(), Rule::Cfa(2, 16)));

@@ -50,6 +50,8 @@ int64_t armature_jit_machine(void) {
     return 62;
 #  elif defined(__aarch64__)
     return 183;
+#  elif defined(__loongarch64) && defined(__loongarch_double_float)
+    return 258;
 #  elif defined(__riscv) && __riscv_xlen == 64 && defined(__riscv_float_abi_double)
     return 243;
 #  endif
@@ -161,7 +163,7 @@ int64_t armature_jit_publish(int64_t base, int64_t ro, int64_t rw, int64_t size)
     /* fence.i alone cannot synchronize other harts after thread migration.
      * Linux flags=0 requests synchronization for the entire address space. */
     if (syscall(SYS_riscv_flush_icache, mem, mem + ro, 0UL) != 0) return -errno;
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__loongarch64)
     __builtin___clear_cache(mem, mem + ro);
 #endif
     if (mprotect(mem, (size_t)ro, PROT_READ | PROT_EXEC) != 0) return -errno;

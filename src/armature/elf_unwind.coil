@@ -1,3 +1,7 @@
+use armature::loongarch64::machine as la_machine;
+use armature::loongarch64::float_target as la_float;
+use armature::loongarch64::emit_range as la_range;
+use armature::builtins::loongarch_elf;
 use armature::Moves;
 use armature::machine::RangeEncoder;
 
@@ -560,6 +564,27 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
+    if cpu == Native::LoongArch64 {
+        let initial: Vec<byte> = [0x0c, 3, 0, 0x08, 22, 0x08, 1];
+        let frames = Frames::new(99, 1, initial);
+        let p = new Profile(
+            la_machine,
+            frames.trace,
+            la_setup,
+            la_leave,
+            la_float,
+            la_range,
+            PairRule::Split,
+            Packing::Scalar,
+            always_steady,
+            true,
+            0,
+            0,
+            32,
+            None,
+        );
+        return configure(loongarch_elf(), frames, p);
+    }
     return rv_profile(Rv64::baseline());
 }
 
@@ -589,4 +614,40 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         None,
     );
     return configure(riscv64_elf(cpu), frames, p);
+}
+
+fn la_setup(Trace trace, Code code) {
+    code.word(0x02ffc063); // addi.d sp, sp, -16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0e);
+    trace.rules.emit(16);
+    code.word(0x29c02061); // st.d ra, 8(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x81);
+    trace.rules.emit(1);
+    code.word(0x29c00076); // st.d fp, 0(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x96);
+    trace.rules.emit(2);
+    code.word(0x02c04076); // addi.d fp, sp, 16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0c); // fp is the entry SP
+    trace.rules.emit(22);
+    trace.rules.emit(0);
+}
+
+fn la_leave(Trace trace, Code code) {
+    code.word(0x28c02061); // ld.d ra, 8(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0xc1);
+    code.word(0x28c00076); // ld.d fp, 0(sp)
+    trace.advance(code.offset());
+    trace.rules.emit(0x0c);
+    trace.rules.emit(3);
+    trace.rules.emit(16);
+    trace.rules.emit(0xd6);
+    code.word(0x02c04063); // addi.d sp, sp, 16
+    trace.advance(code.offset());
+    trace.rules.emit(0x0e);
+    trace.rules.emit(0);
 }

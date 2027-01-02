@@ -124,6 +124,7 @@ test("object callbacks share names, raw function IDs and storage across snapshot
         let body: Vec<byte> = match spec.isa() {
             Isa::X86_64 => [0xc3 as byte],
             Isa::Aarch64 => [0xc0 as byte, 0x03 as byte, 0x5f as byte, 0xd6 as byte],
+            Isa::LoongArch64 => [0x20 as byte, 0 as byte, 0 as byte, 0x4c as byte],
             Isa::Riscv64 => [0x67 as byte, 0x80 as byte, 0 as byte, 0 as byte],
         };
         assert!(writer.define("leaf", body)? == 0);
@@ -378,6 +379,7 @@ test("local snapshots share target definitions and preserve ordinary output afte
         let body: Vec<byte> = match spec.isa() {
             Isa::X86_64 => [0xc3],
             Isa::Aarch64 => [0xc0, 0x03, 0x5f, 0xd6],
+            Isa::LoongArch64 => [0x20, 0, 0, 0x4c],
             Isa::Riscv64 => [0x67, 0x80, 0, 0],
         };
         let id = writer.object.define("leaf", body)?;

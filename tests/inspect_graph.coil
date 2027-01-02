@@ -85,6 +85,7 @@ test("graph inspection preserves both outgoing argument sets, Bool and local num
         let nop: Vec<byte> = match spec.isa() {
             Isa::X86_64 => [0x90],
             Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::LoongArch64 => [0, 0, 0x40, 3],
             Isa::Riscv64 => [0x13, 0, 0, 0],
         };
         assert!(rows.len() == 6 && scopes.len() == 6);

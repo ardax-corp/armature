@@ -1,3 +1,4 @@
+use armature::builtins::loongarch_elf;
 use armature::backend::image_identity;
 
 // Link ordinary target artifacts without a host loader or an object parser.
@@ -317,6 +318,7 @@ impl Plan {
             if self.calls.contains(fix.symbol) {
                 if ((self.machine_id == 0xaa64 ||
                      self.machine_id == FREEBSD_ARM64 ||
+                     self.machine_id == 258 ||
                      self.machine_id == 183 ||
                      self.machine_id == CPU_ARM64) &&
                     (address & 3) != 0) ||
@@ -385,6 +387,7 @@ impl Module {
         let target = match cpu {
             Native::SystemV64 => elf_target(Target::SystemV64),
             Native::Aapcs64 => elf_target(Target::Aapcs64),
+            Native::LoongArch64 => loongarch_elf(),
             Native::Lp64d => riscv64_elf(Rv64::baseline()),
         };
         return Module::create(Platform::Linux(cpu, false), target, None);
@@ -776,6 +779,7 @@ impl Module {
                     continue;
                 } else if kind != RelocKind::X86Got32 &&
                           kind != RelocKind::ArmGotPair &&
+                          kind != RelocKind::LaGotPair &&
                           kind != RelocKind::RvGotPair {
                     raise Error::BadRelocation;
                 }

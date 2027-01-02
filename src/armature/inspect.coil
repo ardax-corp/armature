@@ -163,10 +163,11 @@ fn describe_slots(
         reg = match cpu {
             Native::SystemV64 => 6,
             Native::Aapcs64 => 29,
+            Native::LoongArch64 => 22,
             Native::Lp64d => 8,
         };
         base = -layout.frame;
-        if cpu == Native::Lp64d {
+        if cpu == Native::Lp64d || cpu == Native::LoongArch64 {
             base -= 16;
         }
     }

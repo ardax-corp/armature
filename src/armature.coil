@@ -58,6 +58,8 @@ enum Frame {
 enum RelocKind {
     X86Call32,
     ArmCall26,
+    LaCall26,
+    LaGotPair,
     RvCallPair,
     X86Got32,
     X86Address32,
@@ -75,6 +77,7 @@ fn call_relocation(RelocKind kind) -> bool {
     }
     return kind == RelocKind::X86Call32 ||
            kind == RelocKind::ArmCall26 ||
+           kind == RelocKind::LaCall26 ||
            kind == RelocKind::RvCallPair;
 }
 

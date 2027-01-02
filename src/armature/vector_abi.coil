@@ -1,3 +1,5 @@
+use armature::loongarch64::LoongArch64;
+
 // Fixed 128-bit vector calls with the platform's default C convention.
 use armature::Code;
 use armature::builtins::Native;
@@ -46,6 +48,7 @@ impl VectorBackend for PlatformValue {
             PlatformAbi::WindowsArm64 => Native::Aapcs64,
             PlatformAbi::LinuxAapcs64 => Native::Aapcs64,
             PlatformAbi::AppleArm64 => Native::Aapcs64,
+            PlatformAbi::LinuxLoongArch64 => Native::LoongArch64,
             PlatformAbi::LinuxLp64d => Native::Lp64d,
             PlatformAbi::WindowsX64 => {
                 return win64_value(k, last);
@@ -120,6 +123,9 @@ impl VectorBackend for BroadcastValue {
         if k.shape != Shape::F32x4 && k.shape != Shape::F64x2 {
             let plain = new PlatformValue(backend.abi);
             return plain.emit_vector(k, last);
+        }
+        if backend.abi == PlatformAbi::LinuxLoongArch64 {
+            return scalar(new LoongArch64(), broadcast_words(k, last, params));
         }
         if backend.abi == PlatformAbi::LinuxLp64d {
             return scalar(new Lp64d(), broadcast_words(k, last, params));

@@ -1,3 +1,4 @@
+use armature::image_fixups::la_parts;
 use armature::Code;
 use armature::builtins::Native;
 use armature::image_fixups::arm_pages;
@@ -40,6 +41,13 @@ fn stub_isa(Code out, Isa isa, int slot) -> Result<unit, Error> {
             out.word(0xf9400210 | (((slot & 4095) >> 3) << 10));
             out.word(0xd61f0200); // BR x16
             out.word(0xd503201f); // NOP
+        },
+        Isa::LoongArch64 => {
+            let (hi, lo) = la_parts(site, slot)?;
+            out.word(0x1a000014 | hi);
+            out.word(0x28c00294 | lo);
+            out.word(0x4c000280);
+            out.word(0x03400000);
         },
         Isa::Riscv64 => {
             // Use t1 (x6). Using the alternate link register x5 as JALR's

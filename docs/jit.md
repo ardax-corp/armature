@@ -226,7 +226,7 @@ way from inside its callback.
    with `--link-static name=path`.
 2. Use `host()?` and `page_size()?` from `armature::jit` as the target for
    `Module::new` and page size for `module.plan`. The loader supports
-   little-endian Linux x86-64 System V, AArch64 AAPCS64 and RV64 LP64D.
+   little-endian Linux x86-64 System V, AArch64 AAPCS64, LoongArch64 LP64D and RV64 LP64D.
    You can [build images](images.md) for another machine and load them
    in a matching process there.
 3. Call `load(plan, imports, exports)?`. Supply a `HashMap<string, int>`

@@ -144,6 +144,7 @@ fn write_target(Code out, Platform platform) {
                 match cpu {
                     Native::SystemV64 => 13,
                     Native::Aapcs64 => 14,
+                    Native::LoongArch64 => 255,
                     Native::Lp64d => 255,
                 },
             );
@@ -153,6 +154,7 @@ fn write_target(Code out, Platform platform) {
             match cpu {
                 Native::SystemV64 => 11,
                 Native::Aapcs64 => 12,
+                Native::LoongArch64 => 255,
                 Native::Lp64d => 255,
             },
         ),
@@ -161,6 +163,7 @@ fn write_target(Code out, Platform platform) {
                 match cpu {
                     Native::SystemV64 => 16,
                     Native::Aapcs64 => 17,
+                    Native::LoongArch64 => 255,
                     Native::Lp64d => 255,
                 },
             );
@@ -170,6 +173,7 @@ fn write_target(Code out, Platform platform) {
             let tag = match cpu {
                 Native::SystemV64 => 0,
                 Native::Aapcs64 => 1,
+                Native::LoongArch64 => 18,
                 Native::Lp64d => 2,
             };
             if v {
@@ -187,6 +191,7 @@ fn write_target(Code out, Platform platform) {
                 match cpu {
                     Native::SystemV64 => 0,
                     Native::Aapcs64 => 1,
+                    Native::LoongArch64 => 255,
                     Native::Lp64d => if v {
                         3
                     } else {
@@ -233,6 +238,8 @@ fn write_kind(Code out, RelocKind kind) {
     match kind {
         RelocKind::X86Call32 => out.emit(0),
         RelocKind::ArmCall26 => out.emit(1),
+        RelocKind::LaCall26 => out.emit(9),
+        RelocKind::LaGotPair => out.emit(10),
         RelocKind::RvCallPair => out.emit(2),
         RelocKind::X86Got32 => out.emit(3),
         RelocKind::X86Address32 => out.emit(4),
@@ -465,6 +472,7 @@ fn read_target(Reader r) -> Option<Platform> {
     return match tag {
         0 => Some(Platform::Linux(Native::SystemV64, false)),
         1 => Some(Platform::Linux(Native::Aapcs64, false)),
+        18 => Some(Platform::Linux(Native::LoongArch64, false)),
         2 => Some(Platform::Linux(Native::Lp64d, false)),
         3 => Some(Platform::Linux(Native::Lp64d, true)),
         4 => Some(Platform::MacX86_64),
@@ -520,7 +528,7 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
 
 fn read_kind(Reader r, int machine, int addend) -> Option<(RelocKind, int)> {
     let tag = r.number(1)?;
-    if tag >= 7 {
+    if tag >= 7 && tag != 9 && tag != 10 {
         if tag > 8 || machine != 0 {
             return None;
         }
@@ -539,6 +547,8 @@ fn read_kind(Reader r, int machine, int addend) -> Option<(RelocKind, int)> {
     let (kind, cpu, width) = match tag {
         0 => (RelocKind::X86Call32, 62, 4),
         1 => (RelocKind::ArmCall26, 183, 4),
+        9 => (RelocKind::LaCall26, 258, 4),
+        10 => (RelocKind::LaGotPair, 258, 8),
         2 => (RelocKind::RvCallPair, 243, 8),
         3 => (RelocKind::X86Got32, 62, 4),
         4 => (RelocKind::X86Address32, 62, 4),

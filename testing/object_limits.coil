@@ -79,11 +79,13 @@ fn sites(ObjectWriter m, Isa isa, int count) -> Result<unit, Error> {
         let (kind, addend) = match isa {
             Isa::X86_64 => (RelocKind::X86Call32, -4),
             Isa::Aarch64 => (RelocKind::ArmCall26, 0),
+            Isa::LoongArch64 => (RelocKind::LaCall26, 0),
             Isa::Riscv64 => (RelocKind::RvCallPair, 0),
         };
         let code: Vec<byte> = match isa {
             Isa::X86_64 => [0xe8, 0, 0, 0, 0],
             Isa::Aarch64 => [0, 0, 0, 0x94],
+            Isa::LoongArch64 => [0, 0, 0, 0x54],
             Isa::Riscv64 => [0x97, 0, 0, 0, 0xe7, 0x80, 0, 0],
         };
         let prefix = if isa == Isa::X86_64 {

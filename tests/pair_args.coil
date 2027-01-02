@@ -77,6 +77,7 @@ test("eight-byte records use native slots and LP64D requires both banks") {
         PlatformAbi::LinuxLp64d,
     ] {
         let expected: Vec<Width> = match abi {
+            PlatformAbi::LinuxLoongArch64 => [i, f, f, f, i, f],
             PlatformAbi::LinuxLp64d => [i, f, f, f, i, f],
             PlatformAbi::WindowsX64 => [i, i, i],
             PlatformAbi::LinuxAapcs64 => [i, f, f, i],

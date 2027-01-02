@@ -47,6 +47,7 @@ fn elf_machine(int machine) -> Result<int, Error> {
     return match machine {
         62 => Ok(62),
         183 => Ok(183),
+        258 => Ok(258),
         243 => Ok(243),
         FREEBSD_AMD64 => Ok(62),
         FREEBSD_ARM64 => Ok(183),
@@ -300,11 +301,15 @@ fn encode_image(
     quad(out, 0); // no process entry
     quad(out, 0); // no program headers
     quad(out, 64);
-    out.word(if isa == 243 {
-        4
-    } else {
-        0
-    }); // EF_RISCV_FLOAT_ABI_DOUBLE
+    out.word(
+        if isa == 258 {
+            0x43 // LoongArch object ABI v1, double float
+        } else if isa == 243 {
+            4
+        } else {
+            0
+        },
+    ); // EF_RISCV_FLOAT_ABI_DOUBLE
     out.word(64);
     out.word(64 << 16); // no program headers, 64-byte section headers
     out.word((3 << 16) | headers); // share section and symbol strings

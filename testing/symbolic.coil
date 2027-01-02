@@ -247,6 +247,7 @@ fn check_with(
     let preserved: Vec<int> = match t {
         Native::SystemV64 => [3, 12, 13, 14, 15],
         Native::Aapcs64 => [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        Native::LoongArch64 => [23, 24, 25, 26, 27, 28, 29, 30, 31],
         Native::Lp64d => [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
     };
     if kept < 0 || kept > preserved.len() || frame + kept * 8 > BUILTIN_FRAME_LIMIT {

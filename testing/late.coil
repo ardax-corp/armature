@@ -9,6 +9,7 @@ fn unsaved_floats(Native t) -> int {
     return match t {
         Native::SystemV64 => 0x3fff,
         Native::Aapcs64 => 0x3fff00ff,
+        Native::LoongArch64 => 0x7ffff,
         Native::Lp64d => 0x3003fcff,
     };
 }
@@ -18,6 +19,7 @@ fn unsaved(Native t) -> int {
     return match t {
         Native::SystemV64 => 0x3c7,
         Native::Aapcs64 => 0xffff,
+        Native::LoongArch64 => 0x3cff0,
         Native::Lp64d => 0x7003fc80,
     };
 }

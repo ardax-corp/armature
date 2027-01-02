@@ -28,6 +28,7 @@ test("native models round trip and agree with writer capabilities") {
         "x86_64+popcnt",
         "aarch64",
         "aarch64+lse",
+        "loongarch64",
         "riscv64",
         "riscv64+v+zba",
         "x86_64-macos",
@@ -53,8 +54,8 @@ test("native models round trip and agree with writer capabilities") {
         assert!(caps.jit == Image::for_target(spec, true).is_ok());
         assert!(caps.cleanup == open_cleanup(spec).is_ok());
         assert!(caps.pic && !caps.tls);
-        assert!(caps.simd == (name != "riscv64"));
-        assert!(caps.atomics == (model.isa != Isa::Riscv64));
+        assert!(caps.simd == (name != "riscv64" && name != "loongarch64"));
+        assert!(caps.atomics == (model.isa == Isa::X86_64 || model.isa == Isa::Aarch64));
         assert!(spec.open_object(true).is_ok());
         if model.format == ObjectFormat::MachO {
             assert!(caps.unwind == UnwindFormat::Compact);

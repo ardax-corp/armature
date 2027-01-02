@@ -68,7 +68,9 @@ static void run(const char *path, const Layout &l, bool indirect) {
 }
 
 int main(int argc, char **argv) {
-#if defined(__FreeBSD__) && defined(__aarch64__)
+#if defined(__loongarch64)
+    assert(armature_jit_machine() == 258);
+#elif defined(__FreeBSD__) && defined(__aarch64__)
     assert(armature_jit_machine() == 0x900b7);
 #elif defined(__FreeBSD__) && defined(__x86_64__)
     assert(armature_jit_machine() == 0x9003e);

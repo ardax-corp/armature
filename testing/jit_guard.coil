@@ -19,6 +19,7 @@ fn main() {
     let target = match host()? {
         Native::SystemV64 => "x86_64",
         Native::Aapcs64 => "aarch64",
+        Native::LoongArch64 => "loongarch64",
         Native::Lp64d => "riscv64",
     };
     let names = "outer,inner,acquire,attempt,drop,report";

@@ -1,3 +1,4 @@
+use armature::loongarch64::LoongArch64;
 use armature::Code;
 use armature::builtins::native_machine;
 use armature::vector_packed::schedule;
@@ -68,6 +69,7 @@ impl VectorBackend for Linux {
         return match target {
             Native::SystemV64 => scalar(new SystemV(), f),
             Native::Aapcs64 => scalar(new Aapcs(), f),
+            Native::LoongArch64 => scalar(new LoongArch64(), f),
             Native::Lp64d => scalar(new Lp64d(), f),
         };
     }
@@ -80,7 +82,7 @@ fn packed(Native target, Kernel k, Vec<int> last) -> Option<Vec<byte>> {
     } else {
         7
     };
-    if target == Native::Lp64d || k.inputs > limit {
+    if target == Native::LoongArch64 || target == Native::Lp64d || k.inputs > limit {
         return None;
     }
     let code = Code::reserve(32 + k.steps.len() * 5);
@@ -104,6 +106,9 @@ impl VectorBackend for ByValue {
         let x86 = match backend.target {
             Native::SystemV64 => true,
             Native::Aapcs64 => false,
+            Native::LoongArch64 => {
+                return scalar(new LoongArch64(), integer_body(k, last));
+            },
             Native::Lp64d => {
                 return scalar(new Lp64d(), integer_body(k, last));
             },

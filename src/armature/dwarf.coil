@@ -226,6 +226,7 @@ fn relocation(int machine) -> Result<(int, int), string> {
     return match machine {
         62 => Ok((1, 10)), // X86_64_64, X86_64_32
         183 => Ok((257, 258)), // AARCH64_ABS64, ABS32
+        258 => Ok((2, 1)),
         243 => Ok((2, 1)), // RISCV_64, RISCV_32
         default => {
             raise "unsupported ELF debug relocation";

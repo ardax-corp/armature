@@ -137,6 +137,7 @@ fn bind(
     let ra = match frames.relocation {
         2 => 16, // R_X86_64_PC32
         261 => 30, // R_AARCH64_PREL32
+        99 => 1, // R_LARCH_32_PCREL
         57 => 1, // R_RISCV_32_PCREL
         default => {
             raise Error::BadRelocation;

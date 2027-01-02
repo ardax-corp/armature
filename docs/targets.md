@@ -210,7 +210,7 @@ small external encoder for one I64 add-immediate pattern. It emits two
 objects. The first calls the second through `R_LARCH_B26` and reads data
 through an `R_LARCH_64` literal with an eight-byte addend. The example
 rejects other functions, graphs and unwind requests. It demonstrates
-the extension API and does not provide a complete LoongArch backend.
+the extension API independently of the [built-in LoongArch64 backend](modules.md#loongarch64-linux).
 
 Run `scripts/check-custom-rela.sh` with Coil, `readelf` and
 `qemu-loongarch64` on PATH. The script looks for `ld.lld` on PATH and

@@ -227,7 +227,10 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
     };
     let spec = TargetSpec::parse(name)?;
     if !spec.capabilities().atomics && !atomic_rv {
-        raise "atomic operations require riscv64+a";
+        if spec.convention() == CallingConvention::Lp64d {
+            raise "atomic operations require riscv64+a";
+        }
+        raise "atomic helpers unavailable for this target profile";
     }
     let emit = match spec.convention() {
         CallingConvention::SystemV => system_v,
@@ -248,6 +251,9 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
             aapcs
         },
         CallingConvention::Lp64d => lp64d_a,
+        CallingConvention::LoongArchLp64d => {
+            raise "LoongArch64 atomic helpers are unavailable";
+        },
     };
     // These are stackless leaves. Use raw definitions without frame records.
     let writer = if atomic_rv {

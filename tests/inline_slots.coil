@@ -106,6 +106,7 @@ fn check_layout(Vec<StackSlot> slots, Native cpu, bool framed) {
     let (sp, fp) = match cpu {
         Native::SystemV64 => (7, 6),
         Native::Aapcs64 => (31, 29),
+        Native::LoongArch64 => (3, 22),
         Native::Lp64d => (2, 8),
     };
     // All framed paths allocate 80 bytes. RV64's s0 also spans the

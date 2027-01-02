@@ -41,6 +41,7 @@ fn stack(Isa isa) -> int {
     return match isa {
         Isa::X86_64 => 7,
         Isa::Aarch64 => 31,
+        Isa::LoongArch64 => 3,
         Isa::Riscv64 => 2,
     };
 }
@@ -87,6 +88,7 @@ fn check_saves(TargetSpec spec, Scope original, Scope saved, int stack_bytes) {
                         12
                     }),
                     Isa::Aarch64 => reg == 19 || reg == 20,
+                    Isa::LoongArch64 => reg == 23 || reg == 24,
                     Isa::Riscv64 => reg == 9 || reg == 18,
                 };
                 assert!(preserved && saved.variables[i].location == original.variables[i].location);

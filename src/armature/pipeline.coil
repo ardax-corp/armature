@@ -135,7 +135,7 @@ enum Level {
 // still gains from whole words.
 fn masks_lanes(Option<TargetSpec> target) -> bool {
     return match target {
-        Some(spec) => spec.isa() != Isa::Riscv64 || spec.riscv_v,
+        Some(spec) => spec.capabilities().simd,
         None => true,
     };
 }
