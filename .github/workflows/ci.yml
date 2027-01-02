@@ -126,6 +126,7 @@ jobs:
           scripts/check-narrow-fields.sh --cross
           scripts/check-dead-cover.sh --cross
           scripts/check-rvv.sh
+          python3 -B testing/kernel_rounding.py
           scripts/check-frame-limits.sh --cross
           CHECKS
       - run: scripts/test.sh guide:1/2

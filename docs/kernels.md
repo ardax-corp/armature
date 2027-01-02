@@ -86,7 +86,8 @@ relaxed shows what a client could gain by letting float operations change
 order.
 
 - Every program must return the C version's result and leave the same memory.
-  Under relaxed rules a float may differ slightly.
+  Under relaxed rules the F32 results that `kernel_inputs.py` names may differ
+  by rounding. Integers and all other bytes may not.
 - No compiler may call a library. Otherwise a loop that clears memory would
   measure `memset`.
 - Instructions are counted in an emulator. They are the same on each run, so

@@ -37,6 +37,12 @@ COUNTS = {"matvec_f32": 64, "matmul_f32": 48, "table_rows_f32": 16, "hex_decode"
           "crc32_bits": 256, "sha256_blocks": 4, "chacha20_blocks": 4, "fir_f32": 1016, "hash_probe": 512,
           "binary_search": 128, "heap_replace": 512, "intersect_u64": 512, "merge_i32": 512}
 
+# Where a compiler may round differently when it may reorder float operations:
+# the offset and number of F32 results in memory, or None for a returned F32.
+ROUNDED = {"dot_f32": None, "axpy_f32": (8192, 1024), "matvec_f32": (20480, 64), "matmul_f32": (18432, 48 * 48),
+           "rmsnorm_f32": (4096, 1024), "softmax_f32": (4096, 1024), "stencil_f32": (4096, 1024),
+           "fir_f32": (8192, 1016), "power_f32": (8192, 1024)}
+
 
 class Input(NamedTuple):
     data: bytes

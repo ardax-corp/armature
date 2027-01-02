@@ -21,7 +21,7 @@ import tempfile
 from compare import GCC, link, parse
 import costs
 from costs import FULL, PLACEMENTS, STANDARD, TARGETS, table
-from kernel_inputs import FAMILIES, FAMILY, HELD_BACK, KERNELS, MASK, kernel_input, output
+from kernel_inputs import FAMILIES, FAMILY, HELD_BACK, KERNELS, MASK, ROUNDED, kernel_input, output
 
 RESULTS = Path("benchmarks/kernels/results.txt")
 RUNNER = "target/run-kernels"
@@ -60,19 +60,28 @@ def compile_family(arch, compiler, family, directory):
     return path
 
 
-def same_floats(got, expected):
-    """Whether every word is equal or, read as an F32, close."""
-    words = len(got) // 4
-    pairs = zip(struct.unpack(f"<{words}f", got), struct.unpack(f"<{words}f", expected),
-                struct.iter_unpack("4s", got), struct.iter_unpack("4s", expected))
-    return all(a == b or abs(x - y) <= 1e-3 * (1 + abs(y)) for x, y, a, b in pairs)
+def close(got, expected):
+    """Whether F32s differ by no more than rounding, next to the largest of them."""
+    got, expected = (struct.unpack(f"<{len(x) // 4}f", x) for x in (got, expected))
+    limit = 1e-5 * max(map(abs, expected))
+    return all(x == y or abs(x - y) <= limit for x, y in zip(got, expected, strict=True))
+
+
+def rounded(name, found, expected):
+    """Whether only the F32 results of a kernel differ, and only by rounding."""
+    (got, memory), (want, final) = found, expected
+    if name not in ROUNDED:
+        return False
+    if ROUNDED[name] is None:
+        return memory == final and got < 1 << 32 and close(struct.pack("<I", got), struct.pack("<I", want))
+    at, count = ROUNDED[name]
+    end = at + count * 4
+    return (got == want and memory[:at] == final[:at] and memory[end:] == final[end:]
+            and close(memory[at:end], final[at:end]))
 
 
 def check(arch, compiler, name, found, expected):
-    if found == expected:
-        return
-    if compiler.endswith("fast") and "f32" in name and all(
-            map(same_floats, (struct.pack("<Q", found[0]), found[1]), (struct.pack("<Q", expected[0]), expected[1]))):
+    if found == expected or compiler.endswith("fast") and rounded(name, found, expected):
         return
     raise SystemExit(f"{arch} {compiler} {name}: wrong result {found[0]:#x}, expected {expected[0]:#x}, "
                      f"memory {'matches' if found[1] == expected[1] else 'differs'}")
