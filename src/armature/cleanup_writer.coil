@@ -1,0 +1,70 @@
+// One object module with unwind tables whose protected calls release
+// owners when an exception passes. The same plan serves every format with
+// cleanup support, so a frontend needs no writer of its own per platform.
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::coff::Module as Coff;
+use armature::elf::Module as Elf;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::targets::ObjectWriter;
+use armature::targets::PlatformAbi;
+use armature::targets::Session;
+use armature::targets::TargetSpec;
+use armature::targets::coff_object;
+use armature::targets::elf_object;
+
+class CleanupWriter {
+    pub object: ObjectWriter,
+    pub abi: PlatformAbi,
+    /// Release the first argument of a call. See Module.graph_cleanup.
+    pub graph: fn(string, Graph, Vec<OnUnwind>) -> Result<int, Error>,
+    /// Release selected arguments. See Module.graph_cleanup_args.
+    pub graph_args: fn(string, Graph, Vec<ReleaseArg>) -> Result<int, Error>,
+    /// Release earlier values. See Module.graph_cleanup_values.
+    pub graph_values: fn(string, Graph, Vec<ReleaseValue>) -> Result<int, Error>,
+}
+
+fn windows(Coff writer) -> CleanupWriter {
+    let m = new Session(writer);
+    return new CleanupWriter(
+        coff_object(m),
+        PlatformAbi::WindowsX64,
+        fn (string name, Graph g, Vec<OnUnwind> a) use (m) => m.writer.graph_cleanup(name, g, a),
+        fn (string name, Graph g, Vec<ReleaseArg> a) use (m) => m
+            .writer
+            .graph_cleanup_args(name, g, a),
+        fn (string name, Graph g, Vec<ReleaseValue> a) use (m) => m
+            .writer
+            .graph_cleanup_values(name, g, a),
+    );
+}
+
+/// Open a Linux or Windows object module with unwind tables.
+fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
+    spec.check()?;
+    if spec.abi == PlatformAbi::WindowsX64 {
+        return Ok(windows(Coff::tuned(spec.features)));
+    }
+    let cpu = match spec.linux_abi() {
+        Some(native) => native,
+        None => {
+            raise "cleanup requires a Linux or Windows target";
+        },
+    };
+    let m = new Session(Elf::tuned_unwind(cpu, spec.riscv_v, spec.features));
+    return Ok(
+        new CleanupWriter(
+            elf_object(m),
+            spec.abi,
+            fn (string name, Graph g, Vec<OnUnwind> a) use (m) => m.writer.graph_cleanup(name, g, a),
+            fn (string name, Graph g, Vec<ReleaseArg> a) use (m) => m
+                .writer
+                .graph_cleanup_args(name, g, a),
+            fn (string name, Graph g, Vec<ReleaseValue> a) use (m) => m
+                .writer
+                .graph_cleanup_values(name, g, a),
+        ),
+    );
+}

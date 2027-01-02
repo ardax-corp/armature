@@ -34,6 +34,14 @@ class ReleaseArg {
     pub release: string,
 }
 
+fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
+    let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
+    for action in actions {
+        owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
+    }
+    return owners;
+}
+
 fn ordered(Vec<ReleaseArg> actions) -> Vec<ReleaseArg> {
     for i in 1..actions.len() {
         let a = actions[i - 1];

@@ -170,9 +170,9 @@ through folding, inlining, a spill, a call and a join on all three targets.
 breakpoints, parameters, moving locals, unavailable values, inline frames
 and line stepping. Check prologues, epilogues and multiple exits.
 
-**Gap.** [Linux cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
-already handle explicit owners. Extend protected calls to other ABIs one
-platform at a time. First prove a native stack walk through the frame.
+**Gap.** [Linux landing pads](modules.md#release-a-resource-during-linux-unwinding)
+and [Windows termination handlers](modules.md#release-owners-on-windows)
+release explicit owners. Extend protected calls to macOS. First prove a native stack walk through the frame.
 Then throw through direct and indirect calls with stack arguments, local
 owners and buffered results. Verify cleanup order, exactly-once release
 and propagation to the original catcher. A normal return must skip the
@@ -328,7 +328,7 @@ host and toolchain prerequisites.
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |
+| Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

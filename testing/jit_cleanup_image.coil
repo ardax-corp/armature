@@ -1,8 +1,8 @@
 // Emit import markers for the C++ guest harness. No runtime addresses
 // are known on the machine compiling this image.
 use cleanup_image::build;
-use armature::builtins::linux_target;
 use armature::ir::Error;
+use armature::targets::TargetSpec;
 use collections::map::HashMap;
 use env::args;
 use io::stdout;
@@ -14,13 +14,13 @@ fn main() {
     if argv.len() != 2 && argv.len() != 3 {
         raise Error::BadBody;
     }
-    let cpu = match linux_target(argv[1]) {
+    let spec = match TargetSpec::parse(argv[1]) {
         Ok(value) => value,
         Err(message) => {
             raise Error::Unsupported(message);
         },
     };
-    let plan = build(cpu, 4096)?;
+    let plan = build(spec, 4096)?;
     let entry = plan.entry("outer")?;
     if argv.len() == 3 {
         let info = plan.readonly.show() + " " + plan.writable.show() + " " + plan.size.show() + " " +

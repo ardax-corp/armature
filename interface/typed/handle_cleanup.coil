@@ -2,7 +2,7 @@
 // are ordinary SSA uses until the final layout, never ABI arguments.
 use armature::elf::Module;
 use armature::image::Module as Image;
-use armature::builtins::Native;
+use armature::coff::Module as Coff;
 use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Graph;
@@ -14,6 +14,8 @@ use armature::ir::call_result;
 use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectWriter;
+use armature::targets::PlatformAbi;
+use armature::targets::coff_object;
 use armature::targets::elf_object;
 use typed::handles::{Handles, OWNER};
 use collections::map::HashMap;
@@ -23,6 +25,7 @@ const PREFIX = ",unwind:";
 
 enum Destination {
     Elf(Session<Module>),
+    Windows(Session<Coff>),
     Image(Session<Image>),
 }
 
@@ -33,6 +36,13 @@ shared class CleanupCalls {
     tags: HashMap<string, (Node, int)>,
 }
 
+/// Symbols that protected calls refer to on some platform.
+fn reserved(string name) -> bool {
+    return name == "_Unwind_Resume" ||
+           name == "__gcc_personality_v0" ||
+           name == "__C_specific_handler";
+}
+
 impl CleanupCalls {
     static fn validate(
         TargetSpec spec,
@@ -41,15 +51,13 @@ impl CleanupCalls {
         Vec<Prototype> signatures,
         Handles h,
         int definitions,
-    ) -> Result<Native, string> {
-        let cpu = match spec.linux_abi() {
-            Some(value) => value,
-            None => {
-                raise "handle cleanup requires a Linux ELF target";
-            },
-        };
+    ) -> Result<unit, string> {
+        let windows = spec.abi == PlatformAbi::WindowsX64;
+        if !windows && spec.linux_abi().is_none() {
+            raise "handle cleanup requires a Linux or Windows target";
+        }
         for name in names {
-            if name == "_Unwind_Resume" || name == "__gcc_personality_v0" {
+            if reserved(name) {
                 raise "reserved handle cleanup symbol " + name;
             }
         }
@@ -69,7 +77,7 @@ impl CleanupCalls {
            sig.result != Width::Void {
             raise "release signature must be ARM_VOID(ARM_OWNER)";
         }
-        return Ok(cpu);
+        return Ok(());
     }
 
     pub static fn open(
@@ -80,13 +88,17 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<CleanupCalls, string> {
-        let cpu = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
-        let module = if spec.riscv_v {
-            Module::rvv_unwind()
+        let _ = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
+        let writer = if let Some(cpu) = spec.linux_abi() {
+            let module = if spec.riscv_v {
+                Module::rvv_unwind()
+            } else {
+                Module::unwind(cpu)
+            };
+            Destination::Elf(new Session(module))
         } else {
-            Module::unwind(cpu)
+            Destination::Windows(new Session(Coff::tuned(spec.features)))
         };
-        let writer = Destination::Elf(new Session(module));
         return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
     }
 
@@ -107,13 +119,16 @@ impl CleanupCalls {
         );
     }
 
-    /// Only the ELF path needs to create an emitter here. Image callers
+    /// Only the object paths need to create an emitter here. Image callers
     /// already own their emitter and its layout and import bindings.
     pub fn object_writer() -> Result<ObjectWriter, string> {
         if let Destination::Elf(session) = self.destination {
             return Ok(elf_object(session));
         }
-        raise "image cleanup has no ELF emitter";
+        if let Destination::Windows(session) = self.destination {
+            return Ok(coff_object(session));
+        }
+        raise "image cleanup has no object emitter";
     }
 
     // Use a unique symbol so block merging, edge splitting and dead-block
@@ -223,6 +238,7 @@ impl CleanupCalls {
     pub fn emit(string name, Graph g, Vec<ReleaseValue> actions) -> Result<int, string> {
         let result = match self.destination {
             Destination::Elf(session) => session.writer.graph_cleanup_values(name, g, actions),
+            Destination::Windows(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Image(session) => session.writer.graph_cleanup_values(name, g, actions),
         };
         return match result {
@@ -233,10 +249,11 @@ impl CleanupCalls {
         };
     }
 
-    // Landing pads follow the body and have no producer source position.
+    // Landing pads and termination handlers follow the body and have no producer source position.
     pub fn debug_order(int id, Vec<(string, int)> order) -> Result<Vec<(string, int)>, string> {
         let sites = match self.destination {
             Destination::Elf(session) => session.writer.symbol_sites(id)?,
+            Destination::Windows(session) => session.writer.symbol_sites(id)?,
             Destination::Image(session) => session.writer.symbol_sites(id)?,
         };
         for i in order.len()..sites.len() {

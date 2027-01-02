@@ -20,7 +20,12 @@ use armature::compiled::Platform;
 use armature::compiled::desktop_platform;
 use armature::coff::windows_unit;
 use armature::coff::check_frame;
-use armature::coff::unwind_info;
+use armature::win64_cleanup::Field;
+use armature::win64_cleanup::Guard;
+use armature::win64_cleanup::HANDLER;
+use armature::win64_cleanup::Target as Anchor;
+use armature::win64_cleanup::define_guarded;
+use armature::win64_cleanup::windows_tables;
 use armature::targets::TargetSpec;
 use armature::targets::PlatformAbi;
 use armature::builtins::ElfTarget;
@@ -35,7 +40,7 @@ use armature::features::Features;
 use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::emit_cleanup;
-use armature::elf_unwind::first_arguments;
+use armature::cleanup_plan::first_arguments;
 pub use armature::cleanup_plan::OnUnwind;
 pub use armature::cleanup_plan::ReleaseArg;
 pub use armature::cleanup_values::ReleaseValue;
@@ -361,6 +366,7 @@ class Module {
     platform: Platform,
     unit: Unit,
     win_frames: Vec<int>,
+    win_guards: Vec<Guard>,
     frames: Option<Frames>,
     profile: Option<Profile>,
 }
@@ -383,7 +389,7 @@ impl Module {
 
     static fn windows(Features features) -> Module {
         let platform = desktop_platform(Desktop::WindowsX64, features);
-        return new Module(platform, windows_unit(features), [], None, None);
+        return new Module(platform, windows_unit(features), [], [], None, None);
     }
 
     static fn macos(bool arm, bool unwind, Features features) -> Module {
@@ -394,7 +400,7 @@ impl Module {
         };
         let platform = desktop_platform(system, features);
         if !unwind {
-            return new Module(platform, plain_unit(arm, features), [], None, None);
+            return new Module(platform, plain_unit(arm, features), [], [], None, None);
         }
         let frames = new_frames(arm);
         let trace = frames.trace;
@@ -413,7 +419,7 @@ impl Module {
             fn (Graph g) use (trace, arm, features) => graph_body(trace, arm, features, g),
             mac_patch_size,
         );
-        return new Module(platform, unit, [], Some(frames), None);
+        return new Module(platform, unit, [], [], Some(frames), None);
     }
 
     /// Select an image backend independently of the compilation host.
@@ -473,7 +479,7 @@ impl Module {
             target.graph,
             patch_size,
         );
-        return new Module(platform, unit, [], frames, None);
+        return new Module(platform, unit, [], [], frames, None);
     }
 
     fn record(int id) -> int {
@@ -532,6 +538,12 @@ impl Module {
     ) -> Result<int, Error> {
         if actions.len() == 0 && values.len() == 0 {
             return self.graph(name, g);
+        }
+        if self.platform.is_windows() {
+            let features = self.platform.features();
+            let guard = define_guarded(self.unit, features, name, g, actions, values)?;
+            self.win_guards.push(guard);
+            return Ok(self.record(guard.id));
         }
         // Keep the frame table unique while growing it. Restore it on
         // both paths so a rejected definition leaves the module usable.
@@ -735,6 +747,20 @@ impl Module {
                 }
             }
         }
+        // Windows finds the handler at an offset in this image, so it needs
+        // a stub even when no code calls it.
+        let handler = 0;
+        if self.win_guards.len() > 0 {
+            handler = calls.get_or(HANDLER, cursor);
+            if handler == cursor {
+                let slot = slots.get_or(HANDLER, names.len());
+                stubs.push(slot);
+                if slot == names.len() {
+                    names.push(HANDLER);
+                }
+                cursor = advance(cursor, 16, 16)?;
+            }
+        }
         // A zPLR CIE reaches the personality indirectly through a single
         // read-only pointer, even when the host function is far from text.
         let personality = "__gcc_personality_v0";
@@ -759,12 +785,15 @@ impl Module {
         let unwind_at = 0;
         let unwind_size = 0;
         let table: Vec<byte> = Vec::new();
-        if self.win_frames.len() > 0 {
+        let windows = windows_tables(self.unit.functions, self.win_frames, self.win_guards);
+        let rows = windows.rows.offset();
+        if rows > 0 {
             // The runtime receives one address. Store the count and the
             // header RVA before shared UNWIND_INFO and sorted .pdata entries.
+            // The records of functions with termination handlers come last.
             // Windows accepts image-relative offsets, so rebasing costs nothing.
             unwind_at = cursor;
-            cursor = advance(cursor, 16 + 12 * self.win_frames.len(), 1)?;
+            cursor = advance(cursor, 8 + windows.info.offset() + rows, 1)?;
             initialized = cursor;
         }
         let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
@@ -877,16 +906,32 @@ impl Module {
         }
         if unwind_at != 0 {
             pad(out, unwind_at);
-            if self.win_frames.len() > 0 {
-                out.word(self.win_frames.len());
+            if rows > 0 {
+                let info_at = unwind_at + 8;
+                let functions = self.unit.functions;
+                windows
+                    .resolve(
+                        fn (Field field) use (functions, symbols, handler, info_at, rows) => match field
+                            .target {
+                            Anchor::Function(id) => symbols.get_or(functions[id].symbol, 0) +
+                                                    field.offset,
+                            Anchor::Handler => handler,
+                            Anchor::Info => if field.offset < 8 {
+                                info_at + field.offset
+                            } else {
+                                info_at + rows + field.offset
+                            },
+                        },
+                    );
+                out.word(rows / 12);
                 out.word(unwind_at);
-                unwind_info(out);
-                for id in self.win_frames {
-                    let f = self.unit.functions[id];
-                    let start = symbols.get_or(f.symbol, -1);
-                    out.word(start);
-                    out.word(start + f.body.len());
-                    out.word(unwind_at + 8);
+                let info = windows.info.finish();
+                for i in 0..8 {
+                    out.emit(info[i] as int);
+                }
+                append(out, windows.rows.finish());
+                for i in 8..info.len() {
+                    out.emit(info[i] as int);
                 }
             } else {
                 append(out, table);

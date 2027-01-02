@@ -129,8 +129,10 @@ and stack walk, deregister with the same header address before releasing
 the mapping. Keep the mapping alive if deregistration fails.
 The Coil loader manages this lifetime through `close()?`.
 
-Windows supports native stack walking. The cleanup landing pads and
-GDB registration described below are Linux features.
+The shared unwind information serves ordinary functions. Functions that
+[release owners](#release-owners-during-native-unwinding) have records of
+their own behind the table. The GDB registration described below is a
+Linux feature.
 
 ## Embed the loader
 
@@ -377,6 +379,12 @@ calls and a second call in the outer function. The
 [Coil host](../examples/jit_cleanup.coil) loads two copies with different
 imports. The [C++ bridge](../examples/jit_cleanup_host.cpp) catches the
 original exception and checks the owner values and release order.
+
+On Windows, start with `Module::windows_x64()` and follow the same steps.
+Bind `__C_specific_handler` from the C runtime of the process in place of
+the two Linux symbols in step 2. See [the differences](modules.md#release-owners-on-windows)
+and the [C++ host](../tests/windows_jit_cleanup.cpp), which also passes one
+exception through the frames of two images.
 
 1. Build the final graph before recording block and value IDs. Follow the
    [graph cleanup rules](modules.md#protect-a-direct-graph-call), importing

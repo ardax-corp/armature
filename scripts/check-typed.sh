@@ -23,6 +23,8 @@ scripts/check-pair-guard.sh "$@"
 scripts/check-range-guards.sh "$@"
 scripts/check-power-guards.sh "$@"
 
+if [[ -n ${ARMATURE_TYPED_FIXTURES:-} ]]; then scripts/export-windows-unwind.sh; fi
+
 compare_workers() {
     local arch=$1 flags=$2 mode=$3 jobs=$4 serial=$5
     "$work/host" "$arch" "$flags" "$mode" "$jobs" >"$work/workers.o"
