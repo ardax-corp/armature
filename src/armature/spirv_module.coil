@@ -15,6 +15,7 @@ use armature::ir::is_comparison;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::ir::is_shift;
+use armature::ir::is_vector;
 use armature::ir::narrow_bytes;
 use armature::spirv_interface::Feature;
 use armature::spirv_interface::FloatRules;
@@ -86,6 +87,7 @@ enum Op {
     ConstantTrue = 41,
     ConstantFalse = 42,
     Constant = 43,
+    ConstantComposite = 44,
     Function = 54,
     FunctionParameter = 55,
     FunctionEnd = 56,
@@ -96,6 +98,8 @@ enum Op {
     AccessChain = 65,
     Decorate = 71,
     MemberDecorate = 72,
+    VectorShuffle = 79,
+    CompositeConstruct = 80,
     CompositeExtract = 81,
     ConvertFToU = 109,
     ConvertFToS = 110,
@@ -170,6 +174,19 @@ fn comparison(Binary op) -> Op {
     };
 }
 
+// None for Ordered and Unordered, which test the bits for NaN.
+fn float_comparison(FloatCmp op) -> Option<Op> {
+    return match op {
+        FloatCmp::Eq => Some(Op::FEqual),
+        FloatCmp::Ne => Some(Op::FNotEqual),
+        FloatCmp::Lt => Some(Op::FLess),
+        FloatCmp::Le => Some(Op::FLessEqual),
+        FloatCmp::Gt => Some(Op::FGreater),
+        FloatCmp::Ge => Some(Op::FGreaterEqual),
+        default => None,
+    };
+}
+
 // The bits of positive infinity. A larger magnitude is NaN.
 const INFINITY = 0x7f800000;
 
@@ -197,6 +214,11 @@ shared class Module {
     // Whether the module accesses 8- and 16-bit memory.
     bytes: bool,
     halves: bool,
+    // Whether it has vectors of 8- and 16-bit lanes.
+    byte_lanes: bool,
+    half_lanes: bool,
+    // The vector of four words, or 0 until something uses it.
+    four: int,
     floats: FloatRules,
     // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
     float: int,
@@ -242,6 +264,9 @@ impl Module {
             Vec::new(),
             false,
             false,
+            false,
+            false,
+            0,
             floats,
             0,
             0,
@@ -308,10 +333,65 @@ impl Module {
                 }
                 Ok(self.float)
             },
-            default => Err(
-                Error::Unsupported("a compute shader has I32, I64, F32 and Bool values only"),
-            ),
+            Width::I128 => Ok(self.quad()),
+            Width::I64Pair => Ok(self.quad()),
+            default => if is_vector(w) && w != Width::F64x2 {
+                Ok(self.quad())
+            } else {
+                Err(Error::Unsupported("a compute shader has no F64 or struct values"))
+            },
         };
+    }
+
+    pub fn single() -> Result<int, Error> {
+        return self.kind(Width::F32);
+    }
+
+    /// Any 128-bit value: a vector, an I128 or a pair of I64.
+    pub fn quad() -> int {
+        if self.four == 0 {
+            self.four = self.vector(UINT, 4);
+        }
+        return self.four;
+    }
+
+    pub fn vector(int element, int count) -> int {
+        return self.unique(Op::TypeVector, [element, count]);
+    }
+
+    pub fn flags(int count) -> int {
+        return self.vector(BOOL, count);
+    }
+
+    fn integer(int bytes) -> int {
+        return match bytes {
+            4 => UINT,
+            8 => ULONG,
+            default => self.unique(Op::TypeInt, [bytes * 8, 0]),
+        };
+    }
+
+    /// The unsigned integer type of a vector lane.
+    pub fn lane(int bytes) -> int {
+        self.byte_lanes = self.byte_lanes || bytes == 1;
+        self.half_lanes = self.half_lanes || bytes == 2;
+        return self.integer(bytes);
+    }
+
+    /// A constant vector of integers, given their values.
+    pub fn composite(int kind, int element, int bytes, Vec<int> list) -> int {
+        let parts: Vec<int> = [kind];
+        for n in list {
+            parts
+                .push(
+                    if bytes >= 4 {
+                        self.constant(element, n)
+                    } else {
+                        self.unique(Op::Constant, [element, n & ((1 << (bytes * 8)) - 1)])
+                    },
+                );
+        }
+        return self.unique(Op::ConstantComposite, parts);
     }
 
     // The result of a Void call is never read, so any type does.
@@ -323,7 +403,8 @@ impl Module {
         };
     }
 
-    /// A type of its own ID, declared on first use.
+    /// A type or constant, declared on first use. A constant starts with its
+    /// type, and its ID comes after that.
     fn unique(int opcode, Vec<int> operands) -> int {
         let key: Vec<int> = extend([opcode], operands);
         for (known, id) in self.types {
@@ -332,7 +413,15 @@ impl Module {
             }
         }
         let id = self.fresh();
-        self.define(opcode, extend([id], operands));
+        let words: Vec<int> = if opcode == Op::Constant || opcode == Op::ConstantComposite {
+            [operands[0], id]
+        } else {
+            [id, operands[0]]
+        };
+        for i in 1..operands.len() {
+            words.push(operands[i]);
+        }
+        self.define(opcode, words);
         self.types.push((key, id));
         return id;
     }
@@ -528,6 +617,9 @@ impl Module {
     }
 
     fn binary(Binary op, int kind, int a, int b) -> Result<int, Error> {
+        if kind == self.four {
+            raise Error::Unsupported("a compute shader has no I128 arithmetic");
+        }
         if is_comparison(op) {
             let opcode = comparison(op);
             if kind == BOOL {
@@ -798,8 +890,8 @@ impl Module {
     }
 
     // One rounding per operation, as on the native targets.
-    fn rounded(int opcode, int a, int b) -> int {
-        let id = self.value(opcode, self.float, [a, b]);
+    fn rounded(int opcode, int kind, int a, int b) -> int {
+        let id = self.value(opcode, kind, [a, b]);
         self.decorate(Op::Decorate, [id, NO_CONTRACTION]);
         return id;
     }
@@ -811,7 +903,8 @@ impl Module {
         return Ok(());
     }
 
-    fn arithmetic(FloatOp op, int a, int b) -> Result<int, Error> {
+    /// Combine two F32 or two vectors of them, as kind says.
+    pub fn arithmetic(FloatOp op, int kind, int a, int b) -> Result<int, Error> {
         let opcode = match op {
             FloatOp::Add => Op::FAdd,
             FloatOp::Sub => Op::FSub,
@@ -821,7 +914,7 @@ impl Module {
                 Op::FDiv
             },
         };
-        return Ok(self.rounded(opcode, a, b));
+        return Ok(self.rounded(opcode, kind, a, b));
     }
 
     // Test for NaN on the bits. That works without any float control.
@@ -835,27 +928,15 @@ impl Module {
     }
 
     fn relation(FloatCmp op, int a, int b) -> int {
-        let opcode = match op {
-            FloatCmp::Eq => Op::FEqual,
-            FloatCmp::Ne => Op::FNotEqual,
-            FloatCmp::Lt => Op::FLess,
-            FloatCmp::Le => Op::FLessEqual,
-            FloatCmp::Gt => Op::FGreater,
-            FloatCmp::Ge => Op::FGreaterEqual,
-            default => {
-                let either = self.value(
-                    Op::LogicalOr,
-                    BOOL,
-                    [self.not_a_number(a), self.not_a_number(b)],
-                );
-                return if op == FloatCmp::Unordered {
-                    either
-                } else {
-                    self.value(Op::LogicalNot, BOOL, [either])
-                };
-            },
+        if let Some(opcode) = float_comparison(op) {
+            return self.value(opcode, BOOL, [a, b]);
+        }
+        let either = self.value(Op::LogicalOr, BOOL, [self.not_a_number(a), self.not_a_number(b)]);
+        return if op == FloatCmp::Unordered {
+            either
+        } else {
+            self.value(Op::LogicalNot, BOOL, [either])
         };
-        return self.value(opcode, BOOL, [a, b]);
     }
 
     // Signs are bits, so that NaN and subnormal operands keep the others.
@@ -865,6 +946,9 @@ impl Module {
     }
 
     fn unary(Unary op, int kind, int a) -> Result<int, Error> {
+        if kind == self.four {
+            raise Error::Unsupported("a compute shader has no I128 arithmetic");
+        }
         return match op {
             Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
             Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
@@ -939,6 +1023,9 @@ impl Module {
     }
 
     fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
+        if kind == self.four {
+            raise Error::Unsupported("a compute shader has no I128 arithmetic");
+        }
         return match op {
             Conversion::Truncate => Ok(self.value(Op::UConvert, UINT, [a])),
             Conversion::ZeroExtend => Ok(self.value(Op::UConvert, ULONG, [a])),
@@ -971,15 +1058,9 @@ impl Module {
 
     // The unsigned integer of 1, 2, 4 or 8 bytes.
     fn element(int bytes) -> int {
-        if bytes == 4 {
-            return UINT;
-        }
-        if bytes == 8 {
-            return ULONG;
-        }
         self.bytes = self.bytes || bytes == 1;
         self.halves = self.halves || bytes == 2;
-        return self.unique(Op::TypeInt, [bytes * 8, 0]);
+        return self.integer(bytes);
     }
 
     // A variable that shows a storage buffer as an array of such integers.
@@ -1053,7 +1134,43 @@ impl Module {
         });
     }
 
-    fn load(int kind, int place, int address, int offset) -> Result<int, Error> {
+    // Four words each, because only the lanes are aligned.
+    fn load_quad(int place, int address, int offset) -> int {
+        let quad = self.quad();
+        if place == PLAIN {
+            return self.value(Op::Load, quad, [self.quad_pointer(address, offset), 2, 4]);
+        }
+        let words: Vec<int> = Vec::with_capacity(4);
+        for i in 0..4 {
+            let (pointer, _) = self.locate(4, place, address, offset + 4 * i);
+            words.push(self.value(Op::Load, UINT, [pointer]));
+        }
+        return self.value(Op::CompositeConstruct, quad, words);
+    }
+
+    fn store_quad(int place, int address, int offset, int id) {
+        if place == PLAIN {
+            self.emit(Op::Store, [self.quad_pointer(address, offset), id, 2, 4]);
+            return;
+        }
+        for i in 0..4 {
+            let (pointer, _) = self.locate(4, place, address, offset + 4 * i);
+            self.emit(Op::Store, [pointer, self.value(Op::CompositeExtract, UINT, [id, i])]);
+        }
+    }
+
+    fn quad_pointer(int address, int offset) -> int {
+        if offset != 0 {
+            address = self.with(Op::IAdd, ULONG, address, offset);
+        }
+        let pointer = self.unique(Op::TypePointer, [PHYSICAL, self.quad()]);
+        return self.value(Op::ConvertToPointer, pointer, [address]);
+    }
+
+    pub fn load(int kind, int place, int address, int offset) -> Result<int, Error> {
+        if kind == self.four {
+            return Ok(self.load_quad(place, address, offset));
+        }
         let bytes = self.size(kind)?;
         let (pointer, rules) = self.locate(bytes, place, address, offset);
         let held = self.value(Op::Load, self.element(bytes), extend([pointer], rules));
@@ -1061,7 +1178,11 @@ impl Module {
     }
 
     // The result of a store is the stored value.
-    fn store(int kind, int place, int address, int offset, int id) -> Result<int, Error> {
+    pub fn store(int kind, int place, int address, int offset, int id) -> Result<int, Error> {
+        if kind == self.four {
+            self.store_quad(place, address, offset, id);
+            return Ok(id);
+        }
         let (pointer, rules) = self.locate(self.size(kind)?, place, address, offset);
         let held = if kind == self.float {
             self.to_bits(id)
@@ -1092,6 +1213,17 @@ impl Module {
         return id;
     }
 
+    // Two I64 as four words, low word first, and back.
+    fn paired(int low, int high) -> int {
+        let pair = self.value(Op::CompositeConstruct, self.vector(ULONG, 2), [low, high]);
+        return self.value(Op::Bitcast, self.quad(), [pair]);
+    }
+
+    fn word(int id, int index) -> int {
+        let pair = self.value(Op::Bitcast, self.vector(ULONG, 2), [id]);
+        return self.value(Op::CompositeExtract, ULONG, [pair, index]);
+    }
+
     /// Return the SPIR-V ID of a verified node. ids and types cover the
     /// values before it, and places the memory that each of them points to.
     pub fn node(Node node, Vec<int> ids, Vec<Width> types, Vec<int> places) -> Result<int, Error> {
@@ -1099,8 +1231,7 @@ impl Module {
             Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
             Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
             Node::Float(op, a, b) => {
-                let _ = self.kind(types[a])?;
-                self.arithmetic(op, ids[a], ids[b])
+                self.arithmetic(op, self.kind(types[a])?, ids[a], ids[b])
             },
             Node::CompareFloat(op, a, b) => {
                 let _ = self.kind(types[a])?;
@@ -1113,6 +1244,25 @@ impl Module {
             Node::Convert(op, a) => self.convert(op, self.kind(types[a])?, ids[a]),
             Node::Unary(op, a) => {
                 self.unary(op, self.kind(types[a])?, ids[a])
+            },
+            Node::WideConst(low, high) => Ok(
+                self.composite(self.quad(), UINT, 4, [low, low >> 32, high, high >> 32]),
+            ),
+            Node::Join(low, high) => Ok(self.paired(ids[low], ids[high])),
+            Node::Words(low, high) => {
+                if types[low] != Width::I64 || types[high] != Width::I64 {
+                    raise Error::Unsupported("a compute shader has no F64 or struct values");
+                }
+                Ok(self.paired(ids[low], ids[high]))
+            },
+            Node::Word(v, index) => {
+                let _ = self.kind(types[v])?;
+                Ok(self.word(ids[v], index))
+            },
+            Node::Reinterpret(w, v) => {
+                let _ = self.kind(types[v])?;
+                let _ = self.kind(w)?;
+                Ok(ids[v])
             },
             Node::Direct(name, args, w) => self.call(name, args, w, ids, types, places),
             Node::Load(w, p) => self.load(self.kind(w)?, places[p], ids[p], 0),
@@ -1142,7 +1292,7 @@ impl Module {
                 self.store_narrow(size, places[p], ids[p], at, ids[a]),
             ),
             default => Err(
-                Error::Unsupported("a compute shader has scalar arithmetic and memory access only"),
+                Error::Unsupported("a compute shader has only arithmetic, memory access and calls"),
             ),
         };
     }
@@ -1177,6 +1327,12 @@ impl Module {
         if self.halves {
             list.push(Feature::Storage16);
         }
+        if self.byte_lanes {
+            list.push(Feature::Int8);
+        }
+        if self.half_lanes {
+            list.push(Feature::Int16);
+        }
         for (feature, _) in self.controls() {
             list.push(feature);
         }
@@ -1194,6 +1350,12 @@ impl Module {
         }
         if self.halves {
             capabilities.push(4433); // StorageBuffer16BitAccess
+        }
+        if self.byte_lanes {
+            capabilities.push(39); // Int8
+        }
+        if self.half_lanes {
+            capabilities.push(22); // Int16
         }
         for capability in capabilities {
             append(head, Op::Capability, [capability]);

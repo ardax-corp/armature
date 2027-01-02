@@ -73,6 +73,7 @@ static void open_device(void) {
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
     vkGetPhysicalDeviceFeatures2(physical, &have);
     if (!have.features.shaderInt64 || !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess ||
+        !have.features.shaderInt16 || !have12.shaderInt8 ||
         !have16.storageBuffer16BitAccess) {
         fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
         exit(1);
@@ -89,8 +90,8 @@ static void open_device(void) {
                                                    .storageBuffer16BitAccess = VK_TRUE};
     VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
-                                               .storageBuffer8BitAccess = VK_TRUE};
-    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE};
+                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE};
+    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
     check(vkCreateDevice(physical, &d, NULL, &device), "vkCreateDevice");

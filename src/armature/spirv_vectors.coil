@@ -1,0 +1,292 @@
+// Vector kernels of the compute shader backend. Outside a kernel a vector
+// is four 32-bit words. A kernel splits it into SPIR-V vectors of its lanes,
+// because those have at most four components.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::is_comparison;
+use armature::ir::is_shift;
+use armature::ir::lanes;
+use armature::ir::vector_operands;
+use armature::ir::verify_kernel;
+use armature::spirv_module::INFINITY;
+use armature::spirv_module::Module;
+use armature::spirv_module::Op;
+use armature::spirv_module::UINT;
+use armature::spirv_module::comparison;
+use armature::spirv_module::float_comparison;
+
+/// How a kernel holds its values: a number of vectors with some lanes each.
+class Form {
+    // The unsigned integer type of a lane, and its bytes.
+    pub element: int,
+    pub bytes: int,
+    pub parts: int,
+    pub lanes: int,
+    pub kind: int,
+    // Vectors of Bool and of I32 with as many lanes.
+    pub flags: int,
+    pub words: int,
+}
+
+// F32 lanes stay words except inside an operation. That keeps every bit.
+fn form(Module m, Shape shape) -> Result<Form, Error> {
+    if shape == Shape::F64x2 {
+        raise Error::Unsupported("a compute shader has no F64 or struct values");
+    }
+    let count = lanes(shape);
+    let bytes = 16 / count;
+    let wide = if count < 4 {
+        count
+    } else {
+        4
+    };
+    let element = m.lane(bytes);
+    return Ok(
+        new Form(
+            element,
+            bytes,
+            count / wide,
+            wide,
+            m.vector(element, wide),
+            m.flags(wide),
+            m.vector(UINT, wide),
+        ),
+    );
+}
+
+/// Apply a verified kernel to values of four words each.
+fn apply_kernel(Module m, Kernel k, Vec<int> inputs) -> Result<int, Error> {
+    let last = verify_kernel(k)?;
+    let f = form(m, k.shape)?;
+    let values: Vec<Vec<int>> = Vec::with_capacity(last.len());
+    for i in 0..inputs.len() {
+        values
+            .push(
+                if last[i] < 0 {
+                    Vec::new()
+                } else {
+                    split(m, f, inputs[i])
+                },
+            );
+    }
+    for step in k.steps {
+        if last[values.len()] < 0 {
+            values.push(Vec::new());
+            continue;
+        }
+        let (a, b) = vector_operands(step);
+        let left = values[a];
+        if let Step::Mask(_) = step {
+            return Ok(mask(m, f, left));
+        }
+        if let Step::Permute(_, order) = step {
+            values.push(permute(m, f, left, order));
+            continue;
+        }
+        let right = values[b];
+        let out: Vec<int> = Vec::with_capacity(f.parts);
+        for i in 0..f.parts {
+            out.push(
+                match step {
+                    Step::Apply(op, _, _) => integer(m, f, op, left[i], right[i]),
+                    Step::Float(op, _, _) => single(m, f, op, left[i], right[i])?,
+                    Step::CompareFloat(op, _, _) => relation(m, f, op, left[i], right[i])?,
+                    default => -1,
+                },
+            );
+        }
+        values.push(out);
+    }
+    return Ok(unite(m, f, values[k.output]));
+}
+
+fn cast(Module m, int from, int to, int id) -> int {
+    return if from == to {
+        id
+    } else {
+        m.value(Op::Bitcast, to, [id])
+    };
+}
+
+// Lane zero is the lowest bits of the first word, as in memory.
+fn split(Module m, Form f, int v) -> Vec<int> {
+    if f.parts == 1 {
+        return [cast(m, m.quad(), f.kind, v)];
+    }
+    let out: Vec<int> = Vec::with_capacity(f.parts);
+    let words = 4 / f.parts;
+    for i in 0..f.parts {
+        let part = if words == 1 {
+            m.value(Op::CompositeExtract, UINT, [v, i])
+        } else {
+            m.value(Op::VectorShuffle, m.vector(UINT, 2), [v, v, 2 * i, 2 * i + 1])
+        };
+        out.push(m.value(Op::Bitcast, f.kind, [part]));
+    }
+    return out;
+}
+
+fn unite(Module m, Form f, Vec<int> parts) -> int {
+    if f.parts == 1 {
+        return cast(m, f.kind, m.quad(), parts[0]);
+    }
+    let kind = if f.parts == 4 {
+        UINT
+    } else {
+        m.vector(UINT, 2)
+    };
+    let words: Vec<int> = Vec::with_capacity(f.parts);
+    for part in parts {
+        words.push(m.value(Op::Bitcast, kind, [part]));
+    }
+    return m.value(Op::CompositeConstruct, m.quad(), words);
+}
+
+fn permute(Module m, Form f, Vec<int> parts, Vec<int> order) -> Vec<int> {
+    if f.parts == 1 {
+        let operands: Vec<int> = [parts[0], parts[0]];
+        for from in order {
+            operands.push(from);
+        }
+        return [m.value(Op::VectorShuffle, f.kind, operands)];
+    }
+    let out: Vec<int> = Vec::with_capacity(f.parts);
+    for i in 0..f.parts {
+        let chosen: Vec<int> = Vec::with_capacity(f.lanes);
+        for lane in 0..f.lanes {
+            let from = order[i * f.lanes + lane];
+            chosen
+                .push(
+                    m.value(
+                        Op::CompositeExtract,
+                        f.element,
+                        [parts[from / f.lanes], from % f.lanes],
+                    ),
+                );
+        }
+        out.push(m.value(Op::CompositeConstruct, f.kind, chosen));
+    }
+    return out;
+}
+
+fn splat(Module m, Form f, int n) -> int {
+    let list: Vec<int> = Vec::with_capacity(f.lanes);
+    for _ in 0..f.lanes {
+        list.push(n);
+    }
+    return m.composite(f.kind, f.element, f.bytes, list);
+}
+
+// All bits of a lane, or none.
+fn lane_mask(Module m, Form f, int flags) -> int {
+    return m.value(Op::Select, f.kind, [flags, splat(m, f, -1), splat(m, f, 0)]);
+}
+
+fn integer(Module m, Form f, Binary op, int a, int b) -> int {
+    if is_comparison(op) {
+        return lane_mask(m, f, m.value(comparison(op), f.flags, [a, b]));
+    }
+    if is_shift(op) {
+        // SPIR-V leaves a count of the lane width or more undefined.
+        b = m.value(Op::BitwiseAnd, f.kind, [b, splat(m, f, f.bytes * 8 - 1)]);
+    }
+    let opcode = match op {
+        Binary::Add => Op::IAdd,
+        Binary::Sub => Op::ISub,
+        Binary::Mul => Op::IMul,
+        Binary::And => Op::BitwiseAnd,
+        Binary::Or => Op::BitwiseOr,
+        Binary::Xor => Op::BitwiseXor,
+        Binary::Shl => Op::ShiftLeft,
+        Binary::ShrU => Op::ShiftRight,
+        default => Op::ShiftRightSigned,
+    };
+    return m.value(opcode, f.kind, [a, b]);
+}
+
+fn single(Module m, Form f, FloatOp op, int a, int b) -> Result<int, Error> {
+    let kind = m.vector(m.single()?, f.lanes);
+    let x = m.value(Op::Bitcast, kind, [a]);
+    let y = m.value(Op::Bitcast, kind, [b]);
+    return Ok(m.value(Op::Bitcast, f.kind, [m.arithmetic(op, kind, x, y)?]));
+}
+
+fn relation(Module m, Form f, FloatCmp op, int a, int b) -> Result<int, Error> {
+    if let Some(opcode) = float_comparison(op) {
+        let kind = m.vector(m.single()?, f.lanes);
+        let x = m.value(Op::Bitcast, kind, [a]);
+        let y = m.value(Op::Bitcast, kind, [b]);
+        return Ok(lane_mask(m, f, m.value(opcode, f.flags, [x, y])));
+    }
+    let found: Vec<int> = Vec::with_capacity(2);
+    for v in [a, b] {
+        let size = m.value(Op::BitwiseAnd, f.kind, [v, splat(m, f, 0x7fffffff)]);
+        found.push(m.value(Op::UGreater, f.flags, [size, splat(m, f, INFINITY)]));
+    }
+    let flags = m.value(Op::LogicalOr, f.flags, found);
+    if op == FloatCmp::Ordered {
+        flags = m.value(Op::LogicalNot, f.flags, [flags]);
+    }
+    return Ok(lane_mask(m, f, flags));
+}
+
+// The sign of lane i as bit i of the first word. The others are zero.
+fn mask(Module m, Form f, Vec<int> parts) -> int {
+    let bits = -1;
+    for i in 0..f.parts {
+        let weights: Vec<int> = Vec::with_capacity(f.lanes);
+        let none: Vec<int> = Vec::with_capacity(f.lanes);
+        for lane in 0..f.lanes {
+            weights.push(1 << (i * f.lanes + lane));
+            none.push(0);
+        }
+        let negative = m.value(Op::SLess, f.flags, [parts[i], splat(m, f, 0)]);
+        let chosen = m.value(
+            Op::Select,
+            f.words,
+            [negative, m.composite(f.words, UINT, 4, weights), m.composite(f.words, UINT, 4, none)],
+        );
+        for lane in 0..f.lanes {
+            let bit = m.value(Op::CompositeExtract, UINT, [chosen, lane]);
+            bits = if bits < 0 {
+                bit
+            } else {
+                m.value(Op::BitwiseOr, UINT, [bits, bit])
+            };
+        }
+    }
+    let zero = m.constant(UINT, 0);
+    return m.value(Op::CompositeConstruct, m.quad(), [bits, zero, zero, zero]);
+}
+
+/// The same through addresses: the destination, then one per input.
+fn apply_in_memory(
+    Module m,
+    Kernel k,
+    Vec<int> args,
+    Vec<int> ids,
+    Vec<int> places,
+) -> Result<int, Error> {
+    let last = verify_kernel(k)?;
+    let inputs: Vec<int> = Vec::with_capacity(k.inputs);
+    for i in 0..k.inputs {
+        let p = args[i + 1];
+        // The client may pass any address for an input without a use.
+        inputs
+            .push(
+                if last[i] < 0 {
+                    -1
+                } else {
+                    m.load(m.quad(), places[p], ids[p], 0)?
+                },
+            );
+    }
+    let to = args[0];
+    let _ = m.store(m.quad(), places[to], ids[to], 0, apply_kernel(m, k, inputs)?)?;
+    return Ok(ids[to]);
+}
