@@ -4,6 +4,7 @@
 use armature::Code;
 use armature::atomics::Operation;
 use armature::atomics::atomic_helpers;
+use armature::compile_unit::compile;
 use armature::features::Feature;
 use armature::features::Features;
 use armature::graph::Block;
@@ -21,6 +22,7 @@ use armature::rv64_features::combine;
 use armature::rv64_features::rotate;
 use armature::rv64_features::unary as rv_unary;
 use armature::targets::Emitter;
+use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::wide_div::as_graph;
 use armature::x64_features::and_not;
@@ -98,8 +100,7 @@ fn choose(Width w, Binary op, bool swapped) -> Function {
     return f;
 }
 
-fn functions(string target, string prefix) -> Result<Vec<byte>, Error> {
-    let out = open(target)?;
+fn functions(Emitter out, string prefix) -> Result<Vec<byte>, Error> {
     for (w, bits) in [(Width::I32, "32"), (I64, "64")] {
         for (name, op) in counts() {
             let f = Function::new([w], w);
@@ -148,6 +149,33 @@ fn open(string target) -> Result<Emitter, Error> {
         Ok(out) => Ok(out),
         Err(message) => Err(Error::Unsupported(message)),
     };
+}
+
+// Put macOS bodies in a Linux object of the same architecture. Their
+// scalar convention agrees, so Linux can execute what a Mac would.
+fn carried(string target) -> Result<Emitter, string> {
+    let spec = TargetSpec::parse(target)?;
+    let host = match spec.abi {
+        PlatformAbi::MacX86_64 => PlatformAbi::LinuxSystemV,
+        PlatformAbi::AppleArm64 => PlatformAbi::LinuxAapcs64,
+        default => {
+            raise "expected a macOS target";
+        },
+    };
+    let object = TargetSpec::baseline(host).open_object(false)?;
+    let add = fn (string name, Graph g) use (object, spec) => match compile(spec, true, g) {
+        Ok(body) => object.define_artifact(name, body.artifact()),
+        Err(e) => Err(e),
+    };
+    return Ok(
+        new Emitter(
+            object.code.declare,
+            fn (string name, Function f) use (add) => add(name, as_graph(f)),
+            add,
+            object.code.finish,
+            None,
+        ),
+    );
 }
 
 fn step(Block b, string kind, int acc, int x) -> int {
@@ -290,7 +318,13 @@ fn produce(string target, string mode, string prefix) -> Result<Vec<byte>, strin
     let result = if mode == "loops" {
         loops(target, prefix)
     } else {
-        functions(target, prefix)
+        let out = if mode == "carried" {
+            carried(target)?
+        } else {
+            let spec = TargetSpec::parse(target)?;
+            spec.open(true)?
+        };
+        functions(out, prefix)
     };
     return match result {
         Ok(bytes) => Ok(bytes),
@@ -301,7 +335,7 @@ fn produce(string target, string mode, string prefix) -> Result<Vec<byte>, strin
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 4 {
-        raise "usage: cpu_features TARGET functions|loops|atomics|encodings PREFIX";
+        raise "usage: cpu_features TARGET functions|carried|loops|atomics|encodings PREFIX";
     }
     if write_all(stdout(), produce(argv[1], argv[2], argv[3])?).is_err() {
         raise "write failed";

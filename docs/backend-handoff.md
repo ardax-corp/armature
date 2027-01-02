@@ -226,8 +226,8 @@ order when required by scalar semantics. The suspended Coil adapter has
 [loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
 against plain graphs, such as stopping before a failing element.
 
-[Optional scalar instructions](cpu-features.md) are available on the three
-Linux targets. macOS and Windows do not accept them yet. Give any further
+[Optional scalar instructions](cpu-features.md) are available on all six
+targets. Give any further
 feature the same flag, fallback, forced-mode error, cache identity and load
 check, and add it to `scripts/check-cpu-features.sh`.
 

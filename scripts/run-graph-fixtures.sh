@@ -6,7 +6,7 @@ arch=$1
 fixtures=$2
 cc=(${CC:-clang})
 run() {
-    if [[ -n ${RUNNER:-} ]]; then "$RUNNER" "$1"; else "$1"; fi
+    if [[ -n ${RUNNER:-} ]]; then "$RUNNER" "$@"; else "$@"; fi
 }
 for group in switch reduction exchange bits variadic large_frames indexed_access vector_compare vector_search vector_counted select overflow leaf_pressure; do
     case $group in
@@ -20,3 +20,18 @@ for group in switch reduction exchange bits variadic large_frames indexed_access
     run "$output"
     echo "$arch $group passed"
 done
+# Optional CPU instructions. Every machine that runs these fixtures has all of
+# them, so the loader must report exactly that set before the code runs.
+objects=("$fixtures/$arch-cpu-base.o" "$fixtures/$arch-cpu-tuned.o")
+case $arch in
+    *-windows) runtime=runtime/windows_jit.c features=60 ;;
+    x86_64-macos) runtime=runtime/macos_jit.c features=60 ;;
+    aarch64-macos)
+        runtime=runtime/macos_jit.c features=64
+        objects+=("$fixtures/$arch-cpu-atomics.o" -DATOMICS) ;;
+esac
+output="$fixtures/$arch-cpu.exe"
+"${cc[@]}" -std=gnu11 -O2 -Wall -Wextra -Werror -Iruntime tests/cpu_features.c "$runtime" \
+    "${objects[@]}" -o "$output"
+run "$output" "$features" "$features"
+echo "$arch optional CPU instructions passed"
