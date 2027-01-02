@@ -135,34 +135,36 @@ geometric means over the fifteen workloads.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | fold | 0.995 | 1.035 | 1.020 | 1.033 | 1.035 |
 | branches | 0.995 | 1.008 | 1.007 | 1.013 | 1.007 |
-| jumps | 0.999 | 1.000 | 1.000 | 1.000 | 1.000 |
-| merge | 1.001 | 1.009 | 1.009 | 1.004 | 1.010 |
-| counted | 0.940 | 1.032 | 1.028 | 1.008 | 0.944 |
-| searches | 0.864 | 0.958 | 0.984 | 1.000 | 0.872 |
-| separate | 0.994 | 1.000 | 1.000 | 1.000 | 1.000 |
-| offsets | 1.048 | 1.066 | 1.067 | 1.064 | 1.077 |
+| jumps | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
+| merge | 1.001 | 1.004 | 1.002 | 1.004 | 1.009 |
+| counted | 0.939 | 1.032 | 1.028 | 1.008 | 0.944 |
+| searches | 0.871 | 0.965 | 0.990 | 1.000 | 0.881 |
+| separate | 0.993 | 1.000 | 1.000 | 1.000 | 1.000 |
+| offsets | 1.047 | 1.066 | 1.067 | 1.064 | 1.077 |
 | slots | 1.007 | 1.043 | 1.043 | 1.044 | 1.027 |
-| across | 0.934 | 1.003 | 1.004 | 1.004 | 0.999 |
-| rotate | 0.960 | 1.052 | 1.045 | 1.066 | 0.949 |
-| hoist | 0.918 | 1.004 | 1.006 | 1.006 | 0.987 |
-| indices | 0.981 | 1.010 | 1.005 | 1.025 | 0.986 |
-| masks | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
+| across | 0.934 | 1.003 | 1.004 | 1.004 | 1.000 |
+| rotate | 0.962 | 1.050 | 1.042 | 1.066 | 0.950 |
+| hoist | 0.924 | 0.985 | 1.007 | 1.006 | 0.983 |
+| indices | 0.982 | 1.010 | 1.005 | 1.025 | 0.986 |
+| masks | 0.995 | 1.000 | 1.000 | 1.000 | 1.000 |
 | divisions | 0.981 | 1.030 | 1.076 | 1.031 | 1.018 |
 | reciprocals | 0.994 | 1.001 | 0.997 | 0.992 | 0.995 |
-| reuse | 0.994 | 1.021 | 1.031 | 1.029 | 1.036 |
+| reuse | 0.995 | 1.016 | 1.024 | 1.029 | 1.035 |
 | stores | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
-| coalesce | 0.992 | 1.000 | 1.000 | 1.000 | 1.002 |
-| slp | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| coalesce | 0.993 | 1.000 | 1.000 | 1.000 | 1.002 |
+| slp | 0.997 | 1.000 | 1.000 | 1.000 | 1.000 |
 | addresses | 0.984 | 1.021 | 1.021 | 1.000 | 1.013 |
 | dead | 0.992 | 1.011 | 1.003 | 1.002 | 1.004 |
-| updates | 0.982 | 1.009 | 1.003 | 1.002 | 1.001 |
+| updates | 0.981 | 1.009 | 1.003 | 1.002 | 1.001 |
 
 The names are those of the [pass list](../benchmarks/costs.py). Most passes
 help a few programs a lot: without `offsets` the `locals` workload executes
 twice as many instructions. A pass at 1.000 finds nothing in these workloads,
 but does in the [kernels](kernels.md) or in
 [programs of clients](https://github.com/ardax-corp/armature/issues/104).
-`searches` loses here because its guard runs for every short search.
+`searches` loses here because of the `search` workload, which starts a short
+search thousands of times. The packed part is not used, but it takes registers
+away from the rest on x86-64.
 
 ### Analysis cost budgets
 
@@ -349,15 +351,15 @@ Clang at `-O3`, and *relaxed* the same with `-ffast-math`.
 
 | Family | x86-64 time, `standard` / scalar | x86-64 time, `full` / strict | x86-64 time, `full` / relaxed | AArch64 executed, `standard` / scalar | AArch64 executed, `full` / strict |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Models | 1.56 | 2.69 | 4.08 | 1.45 | 2.92 |
-| Bytes and text | 1.33 | 1.11 | 1.07 | 1.46 | 1.33 |
-| Hashes and ciphers | 1.22 | 1.33 | 1.34 | 1.91 | 2.01 |
-| Images and signals | 2.01 | 2.83 | 2.85 | 1.56 | 4.51 |
-| Data structures | 1.32 | 1.57 | 1.57 | 1.29 | 1.32 |
-| Bits | 1.83 | 1.94 | 1.94 | 3.01 | 3.86 |
-| Held back | 2.39 | 2.47 | 2.77 | 1.89 | 2.47 |
-| Not held back | 1.38 | 1.72 | 1.84 | 1.63 | 2.39 |
-| All | 1.53 | 1.84 | 1.99 | 1.68 | 2.41 |
+| Models | 1.58 | 2.61 | 3.90 | 1.45 | 2.92 |
+| Bytes and text | 1.39 | 1.07 | 1.11 | 1.46 | 1.33 |
+| Hashes and ciphers | 1.27 | 1.41 | 1.43 | 1.91 | 2.01 |
+| Images and signals | 1.99 | 2.91 | 2.92 | 1.56 | 4.51 |
+| Data structures | 1.35 | 1.58 | 1.57 | 1.29 | 1.32 |
+| Bits | 1.91 | 1.91 | 1.91 | 3.01 | 3.86 |
+| Held back | 2.34 | 2.61 | 2.90 | 1.89 | 2.47 |
+| Not held back | 1.43 | 1.70 | 1.83 | 1.63 | 2.39 |
+| All | 1.57 | 1.84 | 2.00 | 1.68 | 2.41 |
 
 ### Largest gaps
 
@@ -367,15 +369,15 @@ of the run time.
 
 | Kernel | x86-64 time | x86-64 executed | AArch64 executed | What is missing |
 | --- | ---: | ---: | ---: | --- |
-| `clip_f32` | 45.7 | 11.0 | 7.3 | Float minimum and maximum. A float `Select` goes through integer registers |
-| `relu_f32` | 20.6 | 13.1 | 10.8 | As `clip_f32` |
-| `hex_decode` | 15.2 | 14.6 | 29.0 | Packed `Select`, every second element, narrow results |
-| `fir_f32` | 7.8 | 9.5 | 9.5 | Inner loops of a fixed short length are neither unrolled nor packed |
-| `intersect_u64` | 5.6 | 2.8 | 3.0 | A packed total in a register. It is in memory here, so every iteration waits for the one before |
-| `blend_u8` | 5.2 | 4.4 | 3.5 | Products in 16-bit lanes. SSE2 has no product of 32-bit lanes, so each takes two instructions and shuffles |
-| `table_rows_f32` | 4.2 | 4.8 | 4.5 | Inner loops of a fixed length without a test for the remainder |
-| `dequantize_i8` | 3.4 | 3.9 | 5.5 | Packed conversions of integers to floats |
-| `power_f32` | 3.2 | 3.4 | 6.2 | Loads of interleaved pairs |
+| `clip_f32` | 41.6 | 11.0 | 7.3 | Float minimum and maximum. A float `Select` goes through integer registers |
+| `relu_f32` | 16.7 | 13.1 | 10.8 | As `clip_f32` |
+| `hex_decode` | 14.3 | 14.6 | 29.0 | Packed `Select`, every second element, narrow results |
+| `fir_f32` | 7.7 | 9.5 | 9.5 | Inner loops of a fixed short length are neither unrolled nor packed |
+| `intersect_u64` | 5.5 | 2.8 | 3.0 | A packed total in a register. It is in memory here, so every iteration waits for the one before |
+| `blend_u8` | 5.0 | 4.4 | 3.5 | Products in 16-bit lanes. SSE2 has no product of 32-bit lanes, so each takes two instructions and shuffles |
+| `table_rows_f32` | 4.1 | 4.8 | 4.5 | Inner loops of a fixed length without a test for the remainder |
+| `dequantize_i8` | 3.5 | 3.9 | 5.5 | Packed conversions of integers to floats |
+| `power_f32` | 2.9 | 3.4 | 6.2 | Loads of interleaved pairs |
 
 Some gaps show on one target or under one rule only:
 
@@ -386,8 +388,8 @@ Some gaps show on one target or under one rule only:
   behind than with strict ones. A float total needs the client's permission to
   change the order of additions.
 
-Scalar code is 1.5 times behind GCC's on average in run time. `full`, which
-also packs loops, is 11% faster than it. `full` takes longer than `standard`
+Scalar code is 1.6 times behind GCC's on average in run time. `full`, which
+also packs loops, is 12% faster than it. `full` takes longer than `standard`
 on a few kernels although it executes less. `clip_f32` needs 1.7 times as long,
 because the two comparisons in an iteration set the low byte of one register,
 and the processor waits for its older value.
