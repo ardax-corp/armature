@@ -72,6 +72,27 @@ test("every search gets masks of one block and of a group, once") {
     }
 }
 
+test("the first iterations run before any other new work") {
+    for (_, g) in all_shapes()? {
+        let out = transform_graph(g, vectorize_search_loops)?;
+        // The entry of a loop only sets a counter.
+        let entries = 0;
+        for i in 0..g.blocks.len() {
+            let nodes = out.blocks[i].nodes;
+            if let Exit::Jump(e) = out.blocks[i].exit {
+                if e.target > g.blocks.len() {
+                    assert!(nodes.len() == 1);
+                    if let Node::Const(w, n) = nodes[0] {
+                        assert!(w == Width::I64 && n == 8);
+                        entries += 1;
+                    }
+                }
+            }
+        }
+        assert!(entries > 0);
+    }
+}
+
 test("the counted loop pass leaves searches alone") {
     for (_, g) in all_shapes()? {
         let out = transform_graph(g, vectorize_counted_loops)?;

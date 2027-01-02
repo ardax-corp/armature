@@ -20,14 +20,15 @@ use armature::places::Places;
 use armature::search_blocks::FARTHEST;
 use armature::search_blocks::Search;
 use armature::search_blocks::State;
-use armature::search_blocks::WARMUP;
 use armature::search_blocks::advance;
 use armature::search_blocks::ahead;
 use armature::search_blocks::assemble;
+use armature::search_blocks::close_guard;
 use armature::search_blocks::element;
 use armature::search_blocks::fill;
 use armature::search_blocks::later;
 use armature::search_blocks::log2;
+use armature::search_blocks::open_guard;
 use armature::search_blocks::passed;
 use armature::search_blocks::plan_state;
 use armature::search_blocks::restore;
@@ -98,35 +99,9 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
     let limited = s.plan.limited();
     let pages = !readable || !limited;
 
-    // Guard. Both successors take the header parameters.
-    let params = t.body.params;
-    let args: Vec<int> = Vec::with_capacity(n + 2);
-    let first = Copy::open(t, keys, place, params);
-    for i in 0..n {
-        first.ids[i] = i;
-        args.push(i);
-    }
-    let (count, ok) = guard(first, s.plan, -1);
+    // New blocks follow the first iterations in this order.
     let steps_id = tail + 1;
-    let inner = params;
-    let extras: Vec<Width> = Vec::new();
-    let enter = with(args, first.number(WARMUP));
-    if limited {
-        enter.push(first.apply(Binary::Sub, count, first.number(WARMUP)));
-        inner.push(Width::I64);
-        extras.push(Width::I64);
-    }
-    first
-        .finish(
-            if ok < 0 {
-                Exit::Jump(new Edge(steps_id, enter))
-            } else {
-                Exit::Branch(ok, new Edge(steps_id, enter), new Edge(tail, args))
-            },
-        );
-
-    // New blocks follow in this order.
-    let setup_id = steps_id + steps(t);
+    let setup_id = steps_id + steps(t) + 1;
     let rest_id = setup_id + 1;
     let near_id = setup_id + 2;
     let next_id = setup_id + 3;
@@ -134,8 +109,17 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
     let end_id = setup_id + 5;
     let far_id = setup_id + 6;
     let step_id = setup_id + 7;
-    let state = plan_state(t, s, true, limited);
+    let state = plan_state(t, s, true, false);
     let group = 16 * s.groups;
+
+    // Guard. Both successors take the header parameters.
+    let first = open_guard(t, keys, place);
+    let (count, ok) = guard(first, s.plan, -1);
+    let inner = t.body.params;
+    if limited {
+        inner.push(Width::I64);
+    }
+    close_guard(first, count, ok, setup_id, tail);
 
     // Setup. Fill the lane constants and find the first address of every
     // array and the bytes that may be read from there.
@@ -154,9 +138,6 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
         initial.push(start);
     }
     initial.push(room(setup, s, starts, pages, limit));
-    if limited {
-        initial.push(n);
-    }
     setup
         .finish(
             if s.far.is_some() {
@@ -166,7 +147,7 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
                 Exit::Jump(new Edge(rest_id, initial))
             },
         );
-    let blocks: Vec<Copy> = [setup];
+    let blocks: Vec<Copy> = [first, setup];
 
     let rest = Copy::open(t, keys, place, state.widths);
     let some = rest.apply(Binary::GeS, state.left, rest.number(16));
@@ -212,27 +193,20 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
     blocks.push(found);
 
     // No block fits before the limit or the end of a page. Cross the page
-    // with scalar steps, unless the original loop can finish as well.
+    // with scalar steps. The guard then looks at what is left.
     let end = Copy::open(t, keys, place, state.widths);
     restore(end, state);
     let done = passed(end, state, s);
     let results = later(end, done);
-    let again = with(results, end.number(lanes));
-    if limited {
-        let left = end.apply(Binary::Sub, state.count, done);
-        let one = end.number(lanes);
-        again.push(end.apply(Binary::Sub, left, one));
-        end.finish(
+    end.finish(
+        Exit::Jump(
             if pages {
-                let many = end.apply(Binary::GeS, left, end.number(2 * lanes));
-                Exit::Branch(many, new Edge(steps_id, again), new Edge(tail, results))
+                new Edge(steps_id, with(results, end.number(lanes)))
             } else {
-                Exit::Jump(new Edge(tail, results))
+                new Edge(tail, results)
             },
-        );
-    } else {
-        end.finish(Exit::Jump(new Edge(steps_id, again)));
-    }
+        ),
+    );
     blocks.push(end);
 
     if let Some(out) = s.far {
@@ -251,5 +225,5 @@ fn rewrite_streams(Graph g, Trace t, Search s, bool readable, Option<Places> pla
         step.finish(Exit::Branch(more, new Edge(far_id, after), new Edge(rest_id, after)));
         blocks.push(step);
     }
-    return assemble(g, first, extras, blocks, places);
+    return assemble(g, t, keys, place, blocks, places);
 }
