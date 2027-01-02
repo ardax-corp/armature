@@ -11,7 +11,8 @@ typedef uint64_t loop(void *, const void *, const void *, uint64_t, uint64_t, ui
 #define LOOPS(X)                                                                  \
     X(find8, 1, 7) X(find16, 2, 7) X(find32, 4, 7) X(find64, 8, 7)                 \
     X(length, 1, 0) X(countdown, 4, 7) X(above, 4, 7) X(at_least, 1, 200)            \
-    X(letters, 1, 0) X(plain, 1, 0) X(less_f32, 4, 0x3f800000)
+    X(letters, 1, 0) X(plain, 1, 0) X(less_f32, 4, 0x3f800000)                      \
+    X(product64, 8, 0)
 #define DECLARE(name, size, k) extern loop name, name##_readable, name##_scalar;
 LOOPS(DECLARE)
 #define ROW(name, size, k) {#name, {name##_scalar, name, name##_readable}, size, k},
@@ -51,8 +52,9 @@ int main(void) {
             unsigned char *p = a + 16;
             memset(p, 'b', capacity);
             for (unsigned i = 0; size == 4 && i < 2048; ++i) memcpy(p + 4 * i, &(uint32_t){0x40000000}, 4);
-            if (!strcmp(cases[c].name, "above")) memset(p, 0, capacity);
-            uint64_t stop = !strcmp(cases[c].name, "above") ? 8 : !strcmp(cases[c].name, "plain") ? 200 : cases[c].k;
+            int small = !strcmp(cases[c].name, "above") || size == 8 && !cases[c].k;
+            if (small) memset(p, 0, capacity);
+            uint64_t stop = small ? (size == 8 ? 1ull << 60 : 8) : !strcmp(cases[c].name, "plain") ? 200 : cases[c].k;
             if (!strcmp(cases[c].name, "less_f32")) stop = 0;
             memcpy(p + n * size, &stop, size);
             uint64_t limit = j == 4 ? 1024 : n;

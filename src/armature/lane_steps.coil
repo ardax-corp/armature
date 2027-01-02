@@ -13,6 +13,10 @@ use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
 use armature::ir::width_bytes;
+use armature::loop_checks::Scaled;
+use armature::loop_checks::find_check;
+use armature::loop_checks::find_scaled;
+use armature::loop_checks::opposite;
 use armature::loop_trace::Trace;
 
 const NONE = 0x10000000;
@@ -66,6 +70,8 @@ shared class Lanes {
     // The element inside each lane that the current steps use.
     turn: int,
     input: int,
+    // Only the sign bit of each lane matters for a mask.
+    signs: bool,
 }
 
 fn cleared(int n, int value) -> Vec<int> {
@@ -118,21 +124,6 @@ fn unsigned_order(Binary op) -> Binary {
     };
 }
 
-fn opposite(Binary op) -> Binary {
-    return match op {
-        Binary::Eq => Binary::Ne,
-        Binary::Ne => Binary::Eq,
-        Binary::LtS => Binary::GeS,
-        Binary::LtU => Binary::GeU,
-        Binary::LeS => Binary::GtS,
-        Binary::LeU => Binary::GtU,
-        Binary::GtS => Binary::LeS,
-        Binary::GtU => Binary::LeU,
-        Binary::GeS => Binary::LtS,
-        default => Binary::LtU,
-    };
-}
-
 impl Lanes {
     /// `total` is the accumulator parameter, or -1 for a stored result.
     pub static fn open(Trace trace, Width element, int bytes, int total) -> Option<Lanes> {
@@ -167,6 +158,7 @@ impl Lanes {
                     0,
                     0,
                     NONE,
+                    false,
                 ),
             );
         }
@@ -297,6 +289,7 @@ impl Lanes {
     /// any. Each test is a condition and whether it must hold. Further
     /// groups join the same lanes of the next 16 bytes of every load.
     pub fn stops(Vec<(int, bool)> tests, bool pass, int groups) -> Option<Kernel> {
+        self.signs = true;
         let output = NONE;
         let join = if pass {
             Binary::And
@@ -740,20 +733,24 @@ impl Lanes {
     }
 
     // Lanes of all ones where the condition is nonzero, or where it is zero.
+    // Only their sign bits are defined if `signs` is set.
     fn truth(int id, bool wanted) -> int {
         let t = self.trace;
+        if let Some(product) = find_scaled(t, id) {
+            return self.scaled(product, wanted);
+        }
         match t.node(id) ?? Node::Const(Width::I64, 0) {
             Node::Apply(op, a, b) => {
                 if is_comparison(op) {
-                    return self.compare(
-                        if wanted {
-                            op
-                        } else {
-                            opposite(op)
-                        },
-                        a,
-                        b,
-                    );
+                    if !wanted {
+                        op = opposite(op);
+                    }
+                    let sign = self.sign_test(id, op, a, b);
+                    return if sign == NONE {
+                        self.compare(op, a, b)
+                    } else {
+                        sign
+                    };
                 }
                 if t.is_flag(a) && t.is_flag(b) {
                     if op == Binary::Xor {
@@ -796,6 +793,80 @@ impl Lanes {
             Binary::Eq
         };
         return self.apply(op, self.value(id), self.literal(0));
+    }
+
+    // Lanes whose sign bit gives the result of an overflow check, or of any
+    // test for a negative number. SSE2 has no comparison of I64 lanes.
+    fn sign_test(int id, Binary op, int a, int b) -> int {
+        if !self.signs || self.floating() || !self.fits(a) {
+            return NONE;
+        }
+        if op == Binary::LtS && self.trace.literal(b) == Some(0) {
+            return if self.narrow() && !self.extends(a, true) {
+                NONE
+            } else {
+                self.value(a)
+            };
+        }
+        let t = self.trace;
+        if self.element != Width::I64 ||
+           (find_check(t, id, false).is_none() && find_check(t, id, true).is_none()) {
+            return NONE;
+        }
+        return self.below(op, self.value(a), self.value(b));
+    }
+
+    // The sign of x - y is the answer, unless the subtraction overflows.
+    fn below(Binary op, int x, int y) -> int {
+        let signed = op != unsigned_order(op);
+        let order = unsigned_order(op);
+        if order == Binary::GtU || order == Binary::LeU {
+            let other = x;
+            x = y;
+            y = other;
+        }
+        let less = self.apply(Binary::Sub, x, y);
+        let wrong = self.apply(
+            Binary::And,
+            self.apply(Binary::Xor, x, y),
+            self.apply(
+                Binary::Xor,
+                less,
+                if signed {
+                    x
+                } else {
+                    y
+                },
+            ),
+        );
+        less = self.apply(Binary::Xor, less, wrong);
+        return if order == Binary::LeU || order == Binary::GeU {
+            self.apply(Binary::Xor, less, self.literal(-1))
+        } else {
+            less
+        };
+    }
+
+    // Whether the other factor is outside the limits for which a product
+    // fits. Zero is within, and both limits are at most half of the type
+    // away, so the sign of one difference or the other is set.
+    fn scaled(Scaled s, bool wanted) -> int {
+        if self.narrow() || self.floating() || !self.fits(s.x) || !self.signs {
+            return NONE;
+        }
+        let x = self.value(s.x);
+        let below = if s.signed {
+            self.apply(Binary::Sub, x, self.literal(s.low))
+        } else {
+            x
+        };
+        let above = self.apply(Binary::Sub, self.literal(s.high), x);
+        let outside = self.apply(Binary::Or, below, above);
+        return if s.outside == wanted {
+            outside
+        } else {
+            self.apply(Binary::Xor, outside, self.literal(-1))
+        };
     }
 
     // A comparison with NaN is false except for Ne and Unordered, so only

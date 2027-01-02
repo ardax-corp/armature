@@ -26,8 +26,13 @@ use armature::ir::width_bytes;
 use armature::lane_steps::Lanes;
 use armature::lane_steps::Source;
 use armature::lane_steps::Stage;
-use armature::lane_steps::opposite;
+use armature::loop_checks::opposite;
 use armature::lane_steps::repeated_bits;
+use armature::loop_checks::Checked;
+use armature::loop_checks::allowance;
+use armature::loop_checks::checked_counter;
+use armature::loop_checks::checked_total;
+use armature::loop_checks::find_check;
 use armature::loop_trace::Trace;
 use armature::loop_trace::VARIES;
 use armature::loop_trace::cycle;
@@ -82,8 +87,11 @@ class Plan {
     // Conditions that never change, whether they must hold, and whether
     // only the lowest bit counts.
     pub fixed: Vec<(int, bool, bool)>,
-    // I32 values that must not wrap while they are extended.
+    // I32 values that must not wrap while they are extended, and counters
+    // whose next value must not wrap. The flag marks signed ones.
     pub widened: Vec<(int, bool)>,
+    pub counters: Vec<(int, bool)>,
+    pub checked: Vec<Checked>,
     pub overlaps: Vec<Overlap>,
     // Narrow values, their size in bytes and whether they are signed.
     pub exact: Vec<(int, int, bool)>,
@@ -116,6 +124,8 @@ impl Plan {
 
     pub static fn empty() -> Plan {
         return new Plan(
+            Vec::new(),
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -185,6 +195,12 @@ fn split_test(Trace t, Plan p, int cond, bool expected) -> bool {
             if is_comparison(op) {
                 if (op == Binary::Ne || op == Binary::Eq) && t.literal(b) == Some(0) && t.is_flag(a) {
                     return split_test(t, p, a, (op == Binary::Ne) == expected);
+                }
+                if let Some(check) = find_check(t, cond, expected) {
+                    if let Some(counter) = checked_counter(t, check) {
+                        p.counters.push(counter);
+                        return true;
+                    }
                 }
                 if !expected {
                     op = opposite(op);
@@ -533,8 +549,14 @@ fn bounded_by(Plan p, Trace t, int id, bool signed) -> bool {
     return false;
 }
 
-// Every address and test in use must keep its stride after widening.
+// Every address and test in use must keep its stride after widening. A
+// bound on a counter counts whole steps, so the next value is in range too.
 fn find_widened(Trace t, Plan p) {
+    for (value, signed) in p.counters {
+        if !bounded_by(p, t, value, signed) {
+            p.widened.push((value, signed));
+        }
+    }
     let n = t.arity();
     let seen = unmarked(t);
     for b in p.bounds {
@@ -560,6 +582,26 @@ fn find_widened(Trace t, Plan p) {
     }
 }
 
+// The only other test that a counted loop accepts is an overflow check of a
+// total, which the guard can rule out for a number of iterations.
+fn keep_total_in_range(Trace t, Plan p, int cond, bool expected) -> bool {
+    if let Some(check) = find_check(t, cond, expected) {
+        if let Some(total) = checked_total(t, check) {
+            if total.iterations(t.widths[total.param]) < SHORTEST {
+                return false;
+            }
+            for old in p.checked {
+                if old == total {
+                    return true;
+                }
+            }
+            p.checked.push(total);
+            return true;
+        }
+    }
+    return false;
+}
+
 fn find_plan(Trace t) -> Option<Plan> {
     let n = t.arity();
     let p = Plan::empty();
@@ -568,8 +610,13 @@ fn find_plan(Trace t) -> Option<Plan> {
             return None;
         }
     }
-    if p.bounds.len() == 0 || p.stops.len() > 0 {
+    if p.bounds.len() == 0 {
         return None;
+    }
+    for (cond, expected) in p.stops {
+        if !keep_total_in_range(t, p, cond, expected) {
+            return None;
+        }
     }
     let stores: Vec<int> = Vec::new();
     for id in n..t.count() {
@@ -878,7 +925,7 @@ fn passes(Copy c, Bound b) -> int {
 
 // The loop may already count its remaining iterations down to zero.
 fn own_counter(Trace t, Plan p) -> int {
-    if p.bounds.len() == 1 && p.fixed.len() == 0 && p.widened.len() == 0 {
+    if p.bounds.len() == 1 && p.fixed.len() == 0 && p.widened.len() == 0 && p.checked.len() == 0 {
         let b = p.bounds[0];
         if b.op == Binary::Ne &&
            b.moving < t.arity() &&
@@ -920,6 +967,10 @@ fn guard(Copy c, Plan p, int counter) -> (int, int) {
         for (id, signed) in p.widened {
             count = least(c, count, room(c, id, signed));
         }
+        for total in p.checked {
+            let most = c.number(total.iterations(c.trace.widths[total.param]));
+            count = least(c, count, most);
+        }
     }
     let ok = -1;
     if count >= 0 {
@@ -959,6 +1010,16 @@ fn guard(Copy c, Plan p, int counter) -> (int, int) {
         }
         let end = c.literal(w, size);
         ok = both(c, ok, c.apply(Binary::LtU, v, end));
+    }
+    for total in p.checked {
+        let w = c.trace.widths[total.param];
+        let v = c.value(total.param);
+        let limit = allowance(w);
+        if total.signed {
+            v = c.apply(Binary::Add, v, c.literal(w, limit));
+            limit += limit - 1;
+        }
+        ok = both(c, ok, c.apply(Binary::LeU, v, c.literal(w, limit)));
     }
     for o in p.overlaps {
         let distance = c.apply(Binary::Sub, c.value(o.to), c.value(o.from));

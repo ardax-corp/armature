@@ -59,6 +59,29 @@ FIND(equal_f32, f, get_f(a, i) == to_f(k))
 FIND(less_f32, f, get_f(a, i) < to_f(k))
 FIND(not_less_f32, f, !(get_f(a, i) < to_f(k)))
 FIND(differs_f64, d, get_d(a, i) != to_d(k))
+FIND(above64, 64, (int64_t)get_64(a, i) > (int64_t)k)
+FIND(not_above64, 64, get_64(a, i) <= k)
+#define PRODUCT(name, type, width, factor)                                        \
+    static uint64_t name##_c(ARGS) {                                              \
+        UNUSED;                                                                   \
+        uint64_t i = 0;                                                           \
+        type x;                                                                   \
+        while (i < n && !__builtin_mul_overflow((type)get_##width(a, i), (type)(factor), &x)) ++i; \
+        return i;                                                                 \
+    }
+PRODUCT(product64, int64_t, 64, 1000)
+PRODUCT(product_u64, uint64_t, 64, 7)
+PRODUCT(product_u32, uint32_t, 32, 3)
+PRODUCT(negated, int32_t, 32, -3)
+static uint64_t steps_c(ARGS) {
+    UNUSED;
+    uint32_t to = (uint32_t)s * 0x20000003u, i = to - (uint32_t)n;
+    for (uint64_t at = 0; i != to; ++at, ++i) {
+        if (get_16(a, at) == (uint32_t)k) return i;
+        if (i == 0x7fffffff) return ~(uint64_t)i;
+    }
+    return i;
+}
 static uint64_t length_c(ARGS) {
     UNUSED;
     return strlen(a);
@@ -147,12 +170,20 @@ static uint64_t checked_c(ARGS) {
     X(scaled, 8, 0x403e000000000000, 0x4024000000000000, 0xfff0000000000000,      \
       0x4025000000000000, NAN64)                                                  \
     X(matches, 2, 3, 2, 0x300, 3, 3)                                              \
-    X(checked, 4, 1000, 5, 7, 0x80000000, -1)
-#define DECLARE(name, size, k, x, y, p, q) extern loop name, name##_readable, name##_scalar;
+    X(checked, 4, 1000, 5, 7, 0x80000000, -1)                                     \
+    X(above64, 8, -5, -5, 1ull << 63, -4, ~0ull >> 1)                             \
+    X(not_above64, 8, EACH, EACH + 1, ~0ull, EACH, 5)                             \
+    X(product64, 8, 0, 9223372036854775, -9223372036854775, 9223372036854776,       \
+      -9223372036854776)                                                          \
+    X(product_u64, 8, 0, 0, 2635249153387078802, 2635249153387078803, ~0ull)      \
+    X(product_u32, 4, 0, 1, 0x55555555, 0x55555556, 0xffffffff)                   \
+    X(negated, 4, 0, 715827882, -715827882, 715827883, 0x80000000)                \
+    X(steps, 2, 0xbeef, 0xbeee, 0xefbe, 0xbeef, 0xbeef)
+#define DECLARE(name, size, k, x, y, p, q) extern loop name, name##_readable, name##_scalar, name##_marked;
 SHAPES(DECLARE)
 #define ROW(name, size, k, x, y, p, q)                                            \
     {#name, {name, name##_readable, name##_scalar, name##_c}, size, (uint64_t)(k),         \
-     {(uint64_t)(x), (uint64_t)(y)}, {(uint64_t)(p), (uint64_t)(q)}},
+     {(uint64_t)(x), (uint64_t)(y)}, {(uint64_t)(p), (uint64_t)(q)}, name##_marked},
 #define EIGHT(X, n) X(n##0) X(n##1) X(n##2) X(n##3) X(n##4) X(n##5) X(n##6) X(n##7)
 #define TENS(X)                                                                   \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) EIGHT(X, 1) X(18) X(19)     \
@@ -161,7 +192,7 @@ SHAPES(DECLARE)
 #define DECLARE_RANDOM(n) extern loop random##n, random##n##_readable, random##n##_scalar;
 TENS(DECLARE_RANDOM)
 #define RANDOM_ROW(n)                                                             \
-    {"random" #n, {random##n, random##n##_readable, random##n##_scalar, 0}, 8, 0, {0, 0}, {0, 0}},
+    {"random" #n, {random##n, random##n##_readable, random##n##_scalar, 0}, 8, 0, {0, 0}, {0, 0}, 0},
 
 static const struct {
     const char *name;
@@ -169,6 +200,7 @@ static const struct {
     loop *loops[4];
     unsigned size;
     uint64_t k, pass[2], stop[2];
+    loop *marked;
 } cases[] = {SHAPES(ROW) TENS(RANDOM_ROW)};
 enum { shapes = sizeof cases / sizeof cases[0] - 64 };
 
@@ -178,6 +210,9 @@ enum { longest = 150, stride = 1 };
 #else
 enum { longest = 90, stride = 3 };
 #endif
+
+// What a marked loop returns from its packed block.
+#define MARK 0x5ca1ab1eu
 
 static unsigned char *begin, *end;
 static uint64_t state = 0x98397e8134ace510ULL;
@@ -259,7 +294,8 @@ static int search(unsigned c) {
             static const uint64_t limits[] = {1, 1000, 1ull << 30, 1ull << 61, ~0ull >> 2};
             uint64_t n = match + limits[next() % 5];
             // These two use 32 bits of the limit.
-            if ((cases[c].loops[0] == plain || cases[c].loops[0] == checked) && n > 1 << 29)
+            if ((cases[c].loops[0] == plain || cases[c].loops[0] == checked ||
+                 cases[c].loops[0] == steps) && n > 1 << 29)
                 n = 1 << 29;
             if (cases[c].loops[0] != matches &&
                 named(c, end - (match + 1) * size, match + 1, match, n, 0)) return 1;
@@ -285,6 +321,17 @@ static int search(unsigned c) {
     return 0;
 }
 
+// A long search must pass the guards.
+static int reached(unsigned c) {
+    enum { n = 512 };
+    unsigned size = cases[c].size;
+    for (unsigned i = 0; i < n; ++i) memcpy(begin + i * size, &cases[c].pass[next() & 1], size);
+    uint64_t k = cases[c].loops[0] == plain ? 1 : cases[c].loops[0] == checked ? 2 * n : cases[c].k;
+    if (cases[c].marked(0, begin, 0, n, k, 1) == MARK) return 1;
+    printf("%s never runs packed\n", cases[c].name);
+    return 0;
+}
+
 // Mostly equal elements, so that some of the conditions hold for long.
 static int random_search(unsigned c) {
     static const uint64_t values[] = {0, 1, ~0ull, 0x7f7f7f7f7f7f7f7f, 0x8080808080808080,
@@ -307,7 +354,7 @@ int main(void) {
     if (!open_pages()) return 2;
     int failed = 0;
     for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; ++c)
-        failed += c < shapes ? search(c) : random_search(c);
+        failed += c < shapes ? search(c) || !reached(c) : random_search(c);
     if (failed) printf("%d searches failed\n", failed);
     return failed != 0;
 }

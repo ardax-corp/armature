@@ -1,5 +1,6 @@
 // Emit search loops unchanged, packed and packed with the promise of
 // readable elements, for the programs that compare them.
+use marks::marked;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
 use armature::graph::transform_graph_many;
@@ -55,6 +56,7 @@ fn emit_searches(
         if !emit(m, name, g)? {
             raise Error::Unsupported("loop was not recognized: " + name);
         }
+        let _ = m.graph(name + "_marked", marked(transform_graph(g, pages)?))?;
     }
     let seed = if argv.len() > 2 {
         parse_int(argv[2]).unwrap_or(0)
