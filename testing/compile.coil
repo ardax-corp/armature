@@ -5,10 +5,12 @@ use armature::ssa::scheduled_graph;
 use armature::loops::reorder;
 use armature::ssa::number_graph;
 use armature::ssa::localize;
-use armature::builtins::linux_target;
+use armature::darwin::Arm64;
+use armature::win64::Win64;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
 use armature::rv64::Lp64d;
 use symbolic::check_case;
-use armature::builtins::Native;
 
 // Test-only reader for the integer records produced by differential.py.
 // One block exercises the Function API. Multiple blocks exercise Graph.
@@ -152,27 +154,29 @@ impl Reader {
     }
 }
 
-fn compile(Graph g, Native target) -> Result<Vec<byte>, Error> {
+// Raw code without unwind tables where the platform has such a form.
+// Intel Macs run the System V code of Linux.
+fn compile(Graph g, PlatformAbi abi) -> Result<Vec<byte>, Error> {
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
             let f = new Function(b.params, Width::I64, b.nodes, id);
-            if target == Native::Lp64d {
-                return generate(new Lp64d(), f);
-            }
-            if target == Native::Aapcs64 {
-                return generate(new Aapcs(), f);
-            }
-            return generate(new SystemV(), f);
+            return match abi {
+                PlatformAbi::LinuxLp64d => generate(new Lp64d(), f),
+                PlatformAbi::LinuxAapcs64 => generate(new Aapcs(), f),
+                PlatformAbi::AppleArm64 => generate(new Arm64(), f),
+                PlatformAbi::WindowsX64 => generate(new Win64(), f),
+                default => generate(new SystemV(), f),
+            };
         }
     }
-    if target == Native::Lp64d {
-        return generate_graph(new Lp64d(), g);
-    }
-    if target == Native::Aapcs64 {
-        return generate_graph(new Aapcs(), g);
-    }
-    return generate_graph(new SystemV(), g);
+    return match abi {
+        PlatformAbi::LinuxLp64d => generate_graph(new Lp64d(), g),
+        PlatformAbi::LinuxAapcs64 => generate_graph(new Aapcs(), g),
+        PlatformAbi::AppleArm64 => generate_graph(new Arm64(), g),
+        PlatformAbi::WindowsX64 => generate_graph(new Win64(), g),
+        default => generate_graph(new SystemV(), g),
+    };
 }
 
 fn main() {
@@ -197,9 +201,13 @@ fn main() {
             },
         };
     }
-    let target = linux_target(argv[1])?;
-    if let Err(message) = check_case(target, g) {
-        raise "symbolic check failed: " + message;
+    let spec = TargetSpec::parse(argv[1])?;
+    let target = spec.abi;
+    // The checker knows the register sets of the Linux ABIs.
+    if let Some(cpu) = spec.linux_abi() {
+        if let Err(message) = check_case(cpu, g) {
+            raise "symbolic check failed: " + message;
+        }
     }
     match compile(g, target) {
         Ok(code) => {

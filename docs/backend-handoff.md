@@ -89,8 +89,8 @@ Each numbered item can be owned independently unless it names a dependency.
 ### 1. Establish a correctness baseline
 
 **Covered.** [Two harnesses](differential.md) compare compiled graphs with
-Python interpreters on all three Linux ISAs, with passes off and on. Run
-both after any change to IR, passes, allocation or encoding.
+Python interpreters on all three Linux ISAs, Windows x64 and both macOS
+targets, with passes off and on. Run both after any change to IR, passes, allocation or encoding.
 
 | Harness | Covers |
 | --- | --- |
@@ -283,8 +283,8 @@ metadata independently versioned.
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
 integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
-on a real GPU are open.
+software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
+are open.
 
 ## Research issue index
 

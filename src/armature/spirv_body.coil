@@ -12,20 +12,22 @@ use armature::spirv_flow::structured;
 use armature::spirv_flow::unstructured;
 use armature::spirv_module::Module;
 use armature::spirv_module::Op;
+use armature::spirv_places::Body;
+use armature::spirv_places::places_in;
 
-fn write_body(
-    Module m,
-    Graph g,
-    Vec<Vec<Width>> types,
-    int entry,
-    Vec<int> args,
-) -> Result<unit, Error> {
-    if let Some(next) = structured(g)? {
-        g = next;
+/// Write the blocks of a function after its first label.
+fn write_body(Module m, Body f, int entry, Vec<int> args) -> Result<unit, Error> {
+    let g = f.graph;
+    let types = f.types;
+    let origins = f.origins;
+    if let Some(next) = structured(g, origins)? {
+        let (graph, places) = next;
+        g = graph;
         types = verify_graph(g)?;
+        origins = places;
     }
     let top = new Scope(None, None, None);
-    let body = new Structure(g, types, shape(g)?, m, entry);
+    let body = new Structure(g, types, origins, shape(g)?, m, entry);
     body.walk(new Tail(0, args, 1), top, 0)?;
     m.emit(Op::FunctionEnd, Vec::new());
     return Ok(());
@@ -62,6 +64,7 @@ const MAX_NESTING = 1023;
 shared class Structure {
     graph: Graph,
     types: Vec<Vec<Width>>,
+    origins: Vec<Vec<int>>,
     shape: Shape,
     out: Module,
     // The block being written.
@@ -185,8 +188,9 @@ impl Structure {
             let _ = self.out.kind(types[i])?;
             ids.push(params[i]);
         }
+        let places = places_in(b.nodes, self.origins[index])?;
         for node in b.nodes {
-            ids.push(self.out.node(node, ids, types)?);
+            ids.push(self.out.node(node, ids, types, places)?);
         }
         return match b.exit {
             Exit::Return(v) => {

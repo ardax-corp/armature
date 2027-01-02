@@ -22,6 +22,7 @@ use io::file::write_bytes;
 use io::stdout;
 use io::sync::write_all;
 use spirv_floats::{floats, mix, ratios};
+use spirv_memory::{bits, narrow, pair, pair_hash, stir};
 use string::to_bytes;
 
 // Each invocation of the generated kernels owns 64 words of the buffer.
@@ -156,10 +157,18 @@ fn integers() -> Graph {
     return new Graph([b], Width::Void);
 }
 
+// What the blocks of random programs compute besides integers.
+enum Kind {
+    Plain,
+    // They carry an F32.
+    Single,
+    // They use bytes, halves and bit operations.
+    Narrow,
+}
+
 shared class Random {
     state: int,
-    // Whether the programs also carry an F32.
-    pub single: bool,
+    pub kind: Kind,
 }
 
 impl Random {
@@ -170,9 +179,9 @@ impl Random {
 }
 
 // Row address, steps left, hash, a 32-bit word, a flag and maybe an F32.
-fn state(bool single) -> Vec<Width> {
+fn state(Kind kind) -> Vec<Width> {
     let list: Vec<Width> = [Width::I64, Width::I64, Width::I64, Width::I32, Width::Bool];
-    if single {
+    if kind == Kind::Single {
         list.push(Width::F32);
     }
     return list;
@@ -180,18 +189,21 @@ fn state(bool single) -> Vec<Width> {
 
 // Mix the block number into the state and store the hash, so that the
 // buffer shows which blocks ran and in which order.
-fn step(Block b, int salt) -> Vec<int> {
+fn step(Block b, int salt, Kind kind) -> Vec<int> {
     let one = b.push(Node::Const(Width::I64, 1));
     let fuel = b.push(Node::Apply(Binary::Sub, 1, one));
     let prime = b.push(Node::Const(Width::I64, 0x100000001b3));
     let word = b.push(Node::Convert(Conversion::ZeroExtend, 3));
     let mixed = b.push(Node::Apply(Binary::Xor, 2, word));
     let number = -1;
-    if b.params.len() > 5 {
+    if kind == Kind::Single {
         number = mix(b, 5, 3, salt);
         let bits = b.push(Node::Convert(Conversion::Bitcast, number));
         let high = b.push(Node::Convert(Conversion::ZeroExtend, bits));
         mixed = b.push(Node::Apply(Binary::Add, mixed, high));
+    }
+    if kind == Kind::Narrow {
+        mixed = stir(b, 0, mixed, salt);
     }
     let salted = b.push(Node::Apply(Binary::Add, mixed, b.push(Node::Const(Width::I64, salt + 1))));
     let product = b.push(Node::Apply(Binary::Mul, salted, prime));
@@ -216,7 +228,7 @@ fn choice(Block b, Vec<int> now, Random random, bool back) -> int {
     if !back && random.below(3) == 0 {
         return now[4];
     }
-    if !back && random.single && random.below(2) == 0 {
+    if !back && random.kind == Kind::Single && random.below(2) == 0 {
         let limit = b.push(Node::Const(Width::F32, 0x4b000000));
         return b.push(Node::CompareFloat(FloatCmp::Lt, now[5], limit));
     }
@@ -230,7 +242,7 @@ fn choice(Block b, Vec<int> now, Random random, bool back) -> int {
     return b.push(Node::Select(bit, more, b.push(Node::Const(Width::I32, 0))));
 }
 
-fn start(bool single) -> Block {
+fn start(Kind kind) -> Block {
     let b = Block::new(kernel_params());
     let row = element(b, 1, 0, ROW);
     let fuel = b.push(Node::Const(Width::I64, 60));
@@ -238,7 +250,7 @@ fn start(bool single) -> Block {
     let hash = b.push(Node::Apply(Binary::Xor, first, 3));
     let flag = b.push(Node::Const(Width::Bool, 1));
     let now: Vec<int> = [row, fuel, hash, 2, flag];
-    if single {
+    if kind == Kind::Single {
         now.push(b.push(Node::LoadAt(Width::F32, row, 8)));
     }
     b.exit = Exit::Jump(new Edge(1, now));
@@ -247,7 +259,7 @@ fn start(bool single) -> Block {
 
 // A function of the same state.
 fn pass() -> Block {
-    let b = Block::new(state(false));
+    let b = Block::new(state(Kind::Plain));
     b.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3, 4]));
     return b;
 }
@@ -255,11 +267,11 @@ fn pass() -> Block {
 // Any forward edge, and back edges that end once the steps run out.
 fn arbitrary(Random random) -> Graph {
     let n = 4 + random.below(8);
-    let blocks: Vec<Block> = [start(random.single)];
+    let blocks: Vec<Block> = [start(random.kind)];
     while blocks.len() < n {
         let i = blocks.len();
-        let b = Block::new(state(random.single));
-        let now = step(b, i);
+        let b = Block::new(state(random.kind));
+        let now = step(b, i, random.kind);
         let ahead = fn () use (random, i, n, now) => new Edge(
             i + 1 + random.below(min(3, n - 1 - i)),
             now,
@@ -299,20 +311,20 @@ shared class Program {
 
 impl Program {
     fn reserve() -> int {
-        self.blocks.push(Block::new(state(self.random.single)));
+        self.blocks.push(Block::new(state(self.random.kind)));
         return self.blocks.len() - 1;
     }
 
     fn jump(int from, int to) {
         let b = self.blocks[from];
-        let now = step(b, from);
+        let now = step(b, from, self.random.kind);
         b.exit = Exit::Jump(new Edge(to, now));
         self.blocks[from] = b;
     }
 
     fn fork(int from, int yes, int no, bool back) {
         let b = self.blocks[from];
-        let now = step(b, from);
+        let now = step(b, from, self.random.kind);
         let c = choice(b, now, self.random, back);
         b.exit = Exit::Branch(c, new Edge(yes, now), new Edge(no, now));
         self.blocks[from] = b;
@@ -355,7 +367,7 @@ impl Program {
                 self.fork(at, stop, next, true);
                 if early {
                     let b = self.blocks[stop];
-                    self.leave(b, step(b, stop)[2]);
+                    self.leave(b, step(b, stop, self.random.kind)[2]);
                     self.blocks[stop] = b;
                 }
             } else {
@@ -373,7 +385,7 @@ impl Program {
         let first = self.reserve();
         let last = self.statements(first, 4, -1, -1);
         let b = self.blocks[last];
-        let now = step(b, last);
+        let now = step(b, last, self.random.kind);
         let hash = now[2];
         if let Some(name) = callee {
             hash = b.push(Node::Direct(name, now, Width::I64));
@@ -393,30 +405,30 @@ impl Program {
 }
 
 fn structured(Random random) -> Graph {
-    return new Program([start(random.single)], random, false).finish(Width::Void, None);
+    return new Program([start(random.kind)], random, false).finish(Width::Void, None);
 }
 
 // Never returns, so it is only validated.
 fn endless() -> Graph {
-    let b = Block::new(state(false));
-    b.exit = Exit::Jump(new Edge(1, step(b, 1)));
-    return new Graph([start(false), b], Width::Void);
+    let b = Block::new(state(Kind::Plain));
+    b.exit = Exit::Jump(new Edge(1, step(b, 1, Kind::Plain)));
+    return new Graph([start(Kind::Plain), b], Width::Void);
 }
 
 // Deep enough to matter. spirv-val takes 13 s at the limit of 1023.
 fn deep() -> Graph {
-    let blocks: Vec<Block> = [start(false)];
+    let blocks: Vec<Block> = [start(Kind::Plain)];
     for i in 0..200 {
-        let b = Block::new(state(false));
+        let b = Block::new(state(Kind::Plain));
         let now: Vec<int> = [0, 1, 2, 3, 4];
-        let c = choice(b, now, new Random(i, false), true);
+        let c = choice(b, now, new Random(i, Kind::Plain), true);
         b.exit = Exit::Branch(c, new Edge(2 * i + 2, now), new Edge(2 * i + 3, now));
         blocks.push(b);
-        let out = Block::new(state(false));
+        let out = Block::new(state(Kind::Plain));
         finish(out);
         blocks.push(out);
     }
-    let last = Block::new(state(false));
+    let last = Block::new(state(Kind::Plain));
     finish(last);
     blocks.push(last);
     return new Graph(blocks, Width::Void);
@@ -427,6 +439,8 @@ shared class Output {
     reference: Emitter,
     pub names: string,
     pub options: Options,
+    // Of the kernels.
+    pub inputs: Vec<Input>,
 }
 
 impl Output {
@@ -447,19 +461,19 @@ impl Output {
     }
 
     pub fn kernel(string name, Graph g) -> Result<unit, Error> {
-        return self.add(name, new ComputeShader((8, 1, 1), kernel_inputs()), g);
+        return self.add(name, new ComputeShader((8, 1, 1), self.inputs), g);
     }
 
     /// Random graphs, nested ones first. The only reason to reject one is
     /// a loop with several entries, and most have none.
-    pub fn random(string prefix, bool single, int nested, int count) -> Result<unit, Error> {
+    pub fn random(string prefix, Kind kind, int nested, int count) -> Result<unit, Error> {
         for seed in 0..nested {
-            let g = structured(new Random(seed, single));
+            let g = structured(new Random(seed, kind));
             self.kernel(prefix + "structured_" + seed.show(), g)?;
         }
         let accepted = 0;
         for seed in 0..count {
-            let g = arbitrary(new Random(seed, single));
+            let g = arbitrary(new Random(seed, kind));
             match self.kernel(prefix + "arbitrary_" + seed.show(), g) {
                 Ok(_) => {
                     accepted += 1;
@@ -481,10 +495,10 @@ impl Output {
     }
 
     /// Kernels that call two random functions, one of which calls the other.
-    pub fn calls(int count) -> Result<unit, Error> {
+    pub fn calls(string prefix, int count) -> Result<unit, Error> {
         for seed in 0..count {
-            let random = new Random(seed, false);
-            let name = "calls_" + seed.show();
+            let random = new Random(seed, Kind::Plain);
+            let name = prefix + "calls_" + seed.show();
             let inner = new Program([pass()], random, false).finish(Width::I64, None);
             let outer = new Program([pass()], random, false)
                 .finish(Width::I64, Some(name + "_inner"));
@@ -501,8 +515,8 @@ impl Output {
 
 // Call each function with the state of the one before it.
 fn caller(Vec<string> names) -> Graph {
-    let first = start(false);
-    let b = Block::new(state(false));
+    let first = start(Kind::Plain);
+    let b = Block::new(state(Kind::Plain));
     let hash = 2;
     for name in names {
         hash = b.push(Node::Direct(name, [0, 1, hash, 3, 4], Width::I64));
@@ -520,7 +534,7 @@ fn main() {
             raise Error::Unsupported(message);
         },
     };
-    let out = new Output(argv[1], m, "", Options::new());
+    let out = new Output(argv[1], m, "", Options::new(), kernel_inputs());
     out.kernel("fill", fill())?;
     out.kernel("integers", integers())?;
     let axes: Vec<Input> = [
@@ -533,13 +547,28 @@ fn main() {
     let kernel = new ComputeShader((8, 1, 1), kernel_inputs());
     out.write("endless", kernel, endless())?;
     out.write("deep", kernel, deep())?;
-    out.random("", false, 150, 1000)?;
-    out.calls(60)?;
+    out.random("", Kind::Plain, 150, 1000)?;
+    out.calls("", 60)?;
+    out.kernel("bits", bits(kernel_params()))?;
+    out.kernel("narrow", narrow(kernel_params()))?;
+    out.random("narrow_", Kind::Narrow, 50, 100)?;
+    // The same kernels with a storage buffer in place of a device address.
+    out.inputs[1] = Input::Buffer(0, 0);
+    out.kernel("buffer_integers", integers())?;
+    out.kernel("buffer_narrow", narrow(kernel_params()))?;
+    out.random("buffer_", Kind::Narrow, 50, 100)?;
+    out.calls("buffer_", 30)?;
+    out.inputs = kernel_inputs();
+    let both: Vec<Input> = [Input::GlobalId(0), Input::Buffer(0, 0), Input::Buffer(0, 1)];
+    let _ = m.graph("pair_hash", pair_hash())?;
+    out.options.define("pair_hash", pair_hash());
+    out.add("pair", new ComputeShader((8, 1, 1), both), pair())?;
+    out.options.functions = Vec::new();
     // Only validated, since the software driver does not promise subnormals.
     out.write("strict_floats", kernel, floats(kernel_params()))?;
     out.options.floats.subnormal = false;
     out.kernel("float_all", floats(kernel_params()))?;
-    out.random("float_", true, 100, 300)?;
+    out.random("float_", Kind::Single, 100, 300)?;
     out.options.floats.approximate = true;
     out.kernel("float_ratios", ratios(kernel_params()))?;
     if write_bytes(argv[1] + "/reference.o", m.finish()?).is_err() ||

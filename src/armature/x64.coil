@@ -518,7 +518,25 @@ fn product(Code code, Binary op, bool wide, int lhs, int rhs, int low, int high,
     }
 }
 
-fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, bool safe) {
+// PUSH is 0x50 and POP 0x58.
+fn borrow(Code code, int op, int reg) {
+    if reg >= 8 {
+        code.emit(0x41);
+    }
+    code.emit(op + (reg & 7));
+}
+
+fn divide(
+    Code code,
+    Binary op,
+    bool wide,
+    int dst,
+    int lhs,
+    int rhs,
+    int used,
+    int available,
+    bool safe,
+) {
     let signed = op == Binary::DivS || op == Binary::RemS;
     let rem = op == Binary::RemS || op == Binary::RemU;
     // If the right operand occupies RAX or RDX its temporary also preserves
@@ -545,11 +563,19 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
                 temp = 8;
             } else if (used & (1 << 9)) == 0 {
                 temp = 9;
+            } else if (available & (1 << temp)) == 0 {
+                // No unwind table shows that a preserved register is on the
+                // stack here, so save a volatile one. RCX is an operand.
+                temp = if lhs == 8 || dst == 8 {
+                    9
+                } else {
+                    8
+                };
             }
         }
         saved_rhs = (save & (1 << temp)) != 0;
         if saved_rhs {
-            code.emit(0x50 + temp);
+            borrow(code, 0x50, temp);
         }
         code.x86_rr(0x8b, temp, rhs, true);
         rhs = temp;
@@ -622,7 +648,7 @@ fn divide(Code code, Binary op, bool wide, int dst, int lhs, int rhs, int used, 
         code.x86_rr(0x8b, original, rhs, true);
     }
     if saved_rhs {
-        code.emit(0x58 + rhs);
+        borrow(code, 0x58, rhs);
     }
     if (save & 4) != 0 {
         code.emit(0x5a);
@@ -1241,7 +1267,17 @@ fn emit_body(
                             }
                             // RSI and RDI can be nonvolatile on other x86-64 ABIs.
                             let protected = used | (0xc0 & ~target.abi.available);
-                            divide(code, op, wide, dst, lhs, rhs, protected, safe);
+                            divide(
+                                code,
+                                op,
+                                wide,
+                                dst,
+                                lhs,
+                                rhs,
+                                protected,
+                                target.abi.available,
+                                safe,
+                            );
                         }
                     } else if op == Binary::AndNot {
                         and_not(code, target.features, wide, dst, lhs, rhs);
