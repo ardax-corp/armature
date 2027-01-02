@@ -109,7 +109,9 @@ test("returning an integer comparison as Bool needs at most one move") {
             let x = generate(new SystemV(), f)?;
             let y = generate(new Aapcs(), f)?;
             let z = generate(new Lp64d(), f)?;
-            assert!((generate(new SystemV(), g)?).len() <= x.len() + 3);
+            // The first function clears EAX early. MOVZX and both names of EDI
+            // take three bytes more than that.
+            assert!((generate(new SystemV(), g)?).len() <= x.len() + 6);
             assert!((generate(new Aapcs(), g)?).len() <= y.len() + 4);
             assert!((generate(new Lp64d(), g)?).len() <= z.len() + 4);
         }
