@@ -1,6 +1,9 @@
-// Compile one workload from testing/cost_cases.coil in a fresh process.
-// benchmarks/costs.py chooses the passes, repeats samples and checks output.
+// Compile one workload from testing/cost_cases.coil, or one kernel from
+// testing/kernels, in a fresh process. benchmarks/costs.py chooses the
+// passes, repeats samples and checks output.
+use census::count_graph;
 use cost_cases::workload;
+use kernels::corpus::kernel;
 use armature::a64::float_target as arm_floats;
 use armature::branches::LocalAllocator;
 use armature::branches::plan_for;
@@ -12,6 +15,7 @@ use armature::cache_memory::Memory;
 use armature::coalesce_params::coalesce_params;
 use armature::compile_unit::compile;
 use armature::compiled::Body;
+use armature::counted_loops::vectorize_counted_loops;
 use armature::cse::reuse_graph_values;
 use armature::dead::remove_dead_values;
 use armature::dead_stores::remove_dead_graph_stores;
@@ -73,6 +77,7 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("coalesce", coalesce_params),
         ("maps", vectorize_loops),
         ("reductions", vectorize_reductions),
+        ("counted", vectorize_counted_loops),
         ("slp", vectorize_graph),
     ];
 }
@@ -295,7 +300,7 @@ fn peak_kib() -> Result<int, string> {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 7 {
-        raise "expected TARGET CASE PASSES build|builds|image|stages ROUNDS OUTPUT";
+        raise "expected TARGET CASE PASSES build|builds|image|stages|census ROUNDS OUTPUT";
     }
     let spec = TargetSpec::parse(argv[1])?;
     let cpu = match spec.linux_abi() {
@@ -306,8 +311,11 @@ fn main() {
     };
     let functions = match workload(argv[2]) {
         Ok(jobs) => jobs,
-        Err(_) => {
-            raise "cannot construct workload " + argv[2];
+        Err(_) => match kernel(argv[2]) {
+            Ok(jobs) => jobs,
+            Err(_) => {
+                raise "cannot construct workload " + argv[2];
+            },
         },
     };
     let mode = argv[4];
@@ -364,6 +372,23 @@ fn main() {
                 };
             }
             lines.push("list" + i.show() + " " + (mono_nanos() - start).show());
+        }
+    } else if mode == "census" {
+        let counts: HashMap<string, int> = HashMap::new();
+        for (name, g) in functions {
+            // The caller of a kernel is the same for all.
+            if functions.len() > 1 && name == "run" {
+                continue;
+            }
+            match transform_graph_many(g, passes) {
+                Ok(graph) => count_graph(graph, counts),
+                Err(_) => {
+                    raise "census failed";
+                },
+            }
+        }
+        for pattern in counts.keys() {
+            lines.push(pattern + "\t" + counts.get_or(pattern, 0).show());
         }
     } else {
         let (object, rows) = match stages(spec, cpu, functions, labels, passes, rounds) {

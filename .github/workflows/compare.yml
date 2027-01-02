@@ -1,6 +1,6 @@
 name: Compare
 # Armature against Cranelift, GCC and Clang, every night on main. Pull
-# requests check the recorded ratios in CI without building the others.
+# requests check the recorded results in CI without building the others.
 on:
   schedule:
     - cron: '17 2 * * *'
@@ -10,8 +10,12 @@ on:
       - benchmarks/c/**
       - benchmarks/compare.py
       - benchmarks/cranelift/**
+      - benchmarks/kernel*/**
+      - benchmarks/kernel_*.py
       - benchmarks/ratios.*
       - scripts/bench-compare.sh
+      - scripts/bench-kernels.sh
+      - testing/kernels/**
   workflow_dispatch:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -49,10 +53,20 @@ jobs:
           cat target/compare.md
           cat target/compare.md >>"$GITHUB_STEP_SUMMARY"
           exit $status
+      - name: Compare the kernels and check the recorded results
+        if: always()
+        run: |
+          status=0
+          scripts/bench-kernels.sh --check --json target/kernels.json >target/kernels.md || status=$?
+          cat target/kernels.md
+          cat target/kernels.md >>"$GITHUB_STEP_SUMMARY"
+          exit $status
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: compare
-          path: target/compare.json
+          path: |
+            target/compare.json
+            target/kernels.json
           if-no-files-found: ignore
           retention-days: 90

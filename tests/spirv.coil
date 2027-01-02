@@ -19,7 +19,9 @@ use armature::spirv::ComputeShader;
 use armature::spirv::Feature;
 use armature::spirv::Input;
 use armature::spirv::Options;
+use armature::spirv::Shader;
 use armature::spirv_flow::structured;
+use armature::spirv_places::plain;
 
 // Execution is covered by scripts/check-spirv.sh. These tests need no driver.
 
@@ -267,7 +269,7 @@ test("a conversion to an integer never sees a number out of range") {
 test("reject values and operations outside the scalar subset") {
     let scalar = "a compute shader has scalar arithmetic and memory access only";
     let values = "a compute shader has I32, I64, F32 and Bool values only";
-    let memory = "a compute shader loads and stores I32, I64 and F32 only";
+    let memory = "a compute shader has no Bool in memory";
     let proto = new Prototype([Width::I64], Width::I64);
     assert!(
         rejected(
@@ -280,18 +282,29 @@ test("reject values and operations outside the scalar subset") {
     assert!(rejected(block([Node::Address("table")]), scalar));
     assert!(rejected(block([Node::StackSlot(16)]), scalar));
     assert!(rejected(block([Node::Join(1, 2)]), scalar));
-    assert!(rejected(block([Node::Unary(Unary::Clz, 0)]), "a compute shader has no bit counts"));
-    let narrow = Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I32, 1);
-    assert!(rejected(block([narrow]), scalar));
-    assert!(rejected(block([Node::StoreNarrow(Narrow::Half, 1, 0)]), scalar));
     assert!(rejected(block([Node::Load(Width::I128, 1)]), values));
     assert!(rejected(block([Node::Const(Width::F64, 0)]), values));
     assert!(rejected(block([Node::Load(Width::Bool, 1)]), memory));
-    let high = Node::Apply(Binary::MulHighU, 1, 2);
-    assert!(rejected(block([high]), "a compute shader has no high product"));
     let b = open();
     b.exit = Exit::Trap(1, 2);
     assert!(rejected(new Graph([b], Width::Void), "a compute shader cannot trap"));
+}
+
+// The graph with structured control flow, or None if it has it already.
+fn regular(Graph g) -> Result<Option<Graph>, Error> {
+    let origins: Vec<Vec<int>> = Vec::new();
+    for b in g.blocks {
+        origins.push(plain(b.params.len()));
+    }
+    return Ok(
+        match structured(g, origins)? {
+            Some(pair) => {
+                let (next, _) = pair;
+                Some(next)
+            },
+            None => None,
+        },
+    );
 }
 
 test("control flow without a structured form gets one") {
@@ -304,7 +317,7 @@ test("control flow without a structured form gets one") {
         routes([(2, 3), (4, 5), (4, 5), (1, 1), (0, 0)]),
     ];
     for g in simple {
-        assert!(matches!(None, structured(g)?));
+        assert!(matches!(None, regular(g)?));
         assert!(generate_graph(shader(), g).is_ok());
     }
     let tangled = [
@@ -320,10 +333,10 @@ test("control flow without a structured form gets one") {
         routes([(2, 5), (3, 1), (2, 4), (5, 5), (0, 0)]),
     ];
     for g in tangled {
-        let next = structured(g)?;
+        let next = regular(g)?;
         match next {
             Some(fixed) => {
-                assert!(matches!(None, structured(fixed)?));
+                assert!(matches!(None, regular(fixed)?));
             },
             None => {
                 assert!(false);
@@ -400,6 +413,125 @@ test("reject calls that a shader cannot make") {
     }
 }
 
+// An invocation ID and two storage buffers.
+fn buffers() -> ComputeShader {
+    return new ComputeShader(
+        (8, 1, 1),
+        [Input::GlobalId(0), Input::Buffer(0, 3), Input::Buffer(1, 2)],
+    );
+}
+
+fn requires(Shader out, Vec<Feature> wanted) -> bool {
+    return out.features == wanted;
+}
+
+fn buffers_reject(Graph g, Options options, string reason) -> bool {
+    return match buffers().compile(g, options) {
+        Err(Error::Unsupported(message)) => message == reason,
+        default => false,
+    };
+}
+
+test("narrow memory and storage buffers ask for what they use") {
+    let narrow: Vec<Node> = [
+        Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I32, 1),
+        Node::StoreNarrow(Narrow::Byte, 1, 0),
+    ];
+    let options = Options::new();
+    let bytes = shader().compile(block(narrow), options)?;
+    assert!(requires(bytes, [Feature::Int64, Feature::BufferAddress, Feature::Storage8]));
+    assert!(count(bytes.bytes, 17, [4448]) == 1);
+    assert!(count(bytes.bytes, 17, [4433]) == 0);
+    let halves = shader().compile(block([Node::StoreNarrow(Narrow::Half, 1, 0)]), options)?;
+    assert!(requires(halves, [Feature::Int64, Feature::BufferAddress, Feature::Storage16]));
+    assert!(count(halves.bytes, 17, [4433]) == 1);
+    // No device address, so neither its capability nor its addressing model.
+    let nodes: Vec<Node> = [
+        Node::Load(Width::I32, 1),
+        Node::LoadAt(Width::I32, 1, 4),
+        Node::Store(2, 0),
+        Node::LoadNarrowAt(Narrow::Half, Extension::Signed, Width::I64, 1, 2),
+    ];
+    let out = buffers().compile(block(nodes), options)?;
+    assert!(requires(out, [Feature::Int64, Feature::Storage16]));
+    assert!(count(out.bytes, 17, [5347]) == 0);
+    assert!(count(out.bytes, 14, [0, 1]) == 1);
+    // One view per buffer and element size, each Aliased.
+    let views = 0;
+    for id in 1..word(out.bytes, 3) {
+        views += count(out.bytes, 71, [id, 20]);
+    }
+    assert!(views == 3);
+    // A shader can use both kinds of address.
+    let mixed = new ComputeShader(
+        (8, 1, 1),
+        [Input::GlobalId(0), Input::Buffer(0, 0), Input::Push],
+    );
+    let both = mixed.compile(block([Node::Store(1, 0), Node::Store(2, 0)]), options)?;
+    assert!(requires(both, [Feature::Int64, Feature::BufferAddress]));
+}
+
+test("a storage buffer address stays within its buffer") {
+    let options = Options::new();
+    let only = "the address of a storage buffer only takes an offset";
+    for node in [
+        Node::Apply(Binary::Add, 1, 2),
+        Node::Apply(Binary::Sub, 1, 2),
+        Node::Apply(Binary::Eq, 1, 2),
+        Node::Apply(Binary::And, 1, 1),
+        Node::Select(0, 1, 2),
+        Node::Convert(Conversion::Truncate, 1),
+        Node::Unary(Unary::PopCount, 1),
+        Node::Store(2, 1),
+        Node::StoreNarrowAt(Narrow::Byte, 1, 4, 2),
+    ] {
+        assert!(buffers_reject(block([node]), options, only));
+    }
+    // An offset minus an address is not an address.
+    let wide = Node::Convert(Conversion::ZeroExtend, 0);
+    assert!(buffers_reject(block([wide, Node::Apply(Binary::Sub, 3, 1)]), options, only));
+    let allowed: Vec<Vec<Node>> = [
+        [Node::Apply(Binary::Sub, 1, 1), Node::Store(1, 3)],
+        [Node::Apply(Binary::LtU, 1, 1), Node::Store(1, 3)],
+        [Node::Select(0, 2, 2), Node::Store(3, 0)],
+    ];
+    for nodes in allowed {
+        assert!(buffers().compile(block(nodes), options).is_ok());
+    }
+    // One block that gets the address of either buffer.
+    let b = open();
+    b.exit = Exit::Branch(0, new Edge(1, [1]), new Edge(1, [2]));
+    let access = Block::new([Width::I64]);
+    let _ = access.push(Node::Load(Width::I32, 0));
+    finish(access);
+    let either = new Graph([b, access], Width::Void);
+    assert!(
+        buffers_reject(either, options, "an address points into one storage buffer or another"),
+    );
+    assert!(generate_graph(shader(), either).is_ok());
+}
+
+test("a function is written once for each buffer it gets") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(b.push(Node::Load(Width::I64, 0)));
+    let options = Options::new();
+    options.define("read", new Graph([b], Width::I64));
+    let calls: Vec<Node> = Vec::new();
+    for address in [1, 2, 1, 2] {
+        calls.push(Node::Direct("read", [address], Width::I64));
+    }
+    let out = buffers().compile(block(calls), options)?;
+    assert!(count(out.bytes, 54, Vec::new()) == 3);
+    assert!(count(out.bytes, 57, Vec::new()) == 4);
+    let plain = shader().compile(block(calls), options)?;
+    assert!(count(plain.bytes, 54, Vec::new()) == 2);
+    let same = Block::new([Width::I64]);
+    same.exit = Exit::Return(0);
+    options.functions = [("read", new Graph([same], Width::I64))];
+    let reason = "a function returns the address of a storage buffer";
+    assert!(buffers_reject(block(calls), options, reason));
+}
+
 test("nested control flow is limited, a long sequence is not") {
     assert!(generate_graph(shader(), nested(1023)).is_ok());
     assert!(rejected(nested(1024), "a compute shader nests control flow too deeply"));
@@ -472,6 +604,10 @@ test("the interface must fit the graph") {
     assert!(fails(new ComputeShader((1, 1, 1), third), g));
     let wide: Vec<Input> = [Input::Push, Input::GlobalId(1), Input::Push];
     assert!(fails(new ComputeShader((1, 1, 1), wide), g));
+    let narrow: Vec<Input> = [Input::Buffer(0, 0), Input::Push, Input::Push];
+    assert!(fails(new ComputeShader((1, 1, 1), narrow), g));
+    let far: Vec<Input> = [Input::GlobalId(0), Input::Buffer(-1, 0), Input::Push];
+    assert!(fails(new ComputeShader((1, 1, 1), far), g));
     let b = open();
     b.exit = Exit::Return(1);
     assert!(rejected(new Graph([b], Width::I64), "a compute shader returns Void"));

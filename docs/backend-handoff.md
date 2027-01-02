@@ -246,7 +246,8 @@ before and after a change. The [cost baseline](costs.md) covers each stage,
 each graph pass on and off, memory, code size, stack traffic and run time
 for fifteen workloads, and `scripts/bench-compare.sh`
 [compares them](costs.md#compare-with-other-compilers) with Cranelift, GCC
-and Clang. Then consult the [design measurements](design.md),
+and Clang. The [largest gaps](costs.md#largest-gaps) come from 62
+[kernels](kernels.md). Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
 and [precision costs](precision.md).
 
@@ -282,8 +283,8 @@ metadata independently versioned.
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
 integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
-on a real GPU are open.
+software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
+are open.
 
 ## Research issue index
 

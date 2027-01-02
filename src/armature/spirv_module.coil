@@ -7,15 +7,21 @@ use armature::ir::Error;
 use armature::ir::Extension;
 use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
+use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
+use armature::ir::is_high_product;
 use armature::ir::is_shift;
+use armature::ir::narrow_bytes;
 use armature::spirv_interface::Feature;
 use armature::spirv_interface::FloatRules;
 use armature::spirv_interface::Input;
+use armature::spirv_places::Body;
+use armature::spirv_places::PLAIN;
+use armature::spirv_places::find;
 use collections::map::HashMap;
 
 // Fixed IDs, declared by every module.
@@ -46,6 +52,8 @@ const INPUT = 1;
 
 const PUSH_CONSTANT = 9;
 
+const STORAGE_BUFFER = 12;
+
 const PHYSICAL = 5349;
 
 // Decorations.
@@ -71,6 +79,7 @@ enum Op {
     TypeInt = 21,
     TypeFloat = 22,
     TypeVector = 23,
+    TypeRuntimeArray = 29,
     TypeStruct = 30,
     TypePointer = 32,
     TypeFunction = 33,
@@ -133,6 +142,8 @@ enum Op {
     BitwiseOr = 197,
     BitwiseXor = 198,
     BitwiseAnd = 199,
+    Not = 200,
+    BitCount = 205,
     Phi = 245,
     LoopMerge = 246,
     SelectionMerge = 247,
@@ -162,13 +173,6 @@ fn comparison(Binary op) -> Op {
 // The bits of positive infinity. A larger magnitude is NaN.
 const INFINITY = 0x7f800000;
 
-// A function besides the entry point.
-class Callee {
-    pub id: int,
-    pub params: Vec<Width>,
-    pub result: Width,
-}
-
 // The module sections that depend on the graph. Everything else is fixed.
 shared class Module {
     bound: int,
@@ -179,9 +183,20 @@ shared class Module {
     words: HashMap<int, int>,
     longs: HashMap<int, int>,
     singles: HashMap<int, int>,
-    pub functions: HashMap<string, Callee>,
-    // Function types by their operands, since SPIR-V wants each only once.
-    signatures: Vec<(Vec<int>, int)>,
+    // The functions of the module and the IDs of those after the first.
+    bodies: Vec<Body>,
+    functions: Vec<int>,
+    // Set and binding of each storage buffer.
+    places: Vec<(int, int)>,
+    // Whether the module uses device addresses.
+    addressed: bool,
+    // Types besides the fixed ones, since SPIR-V wants each only once.
+    types: Vec<(Vec<int>, int)>,
+    // Place, element size and variable of each view of a storage buffer.
+    views: Vec<(int, int, int)>,
+    // Whether the module accesses 8- and 16-bit memory.
+    bytes: bool,
+    halves: bool,
     floats: FloatRules,
     // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
     float: int,
@@ -204,7 +219,12 @@ fn extend(Vec<int> list, Vec<int> rest) -> Vec<int> {
 }
 
 impl Module {
-    pub static fn new(FloatRules floats) -> Module {
+    pub static fn new(
+        FloatRules floats,
+        Vec<Body> bodies,
+        Vec<(int, int)> places,
+        bool addressed,
+    ) -> Module {
         return new Module(
             FIRST_FREE,
             Vec::new(),
@@ -214,8 +234,14 @@ impl Module {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
-            HashMap::new(),
+            bodies,
             Vec::new(),
+            places,
+            addressed,
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
             floats,
             0,
             0,
@@ -258,11 +284,16 @@ impl Module {
         self.define(Op::TypeInt, [UINT, 32, 0]);
         self.define(Op::TypeInt, [ULONG, 64, 0]);
         self.define(Op::TypeFunction, [SIGNATURE, VOID]);
-        self.define(Op::TypePointer, [UINT_POINTER, PHYSICAL, UINT]);
-        self.define(Op::TypePointer, [ULONG_POINTER, PHYSICAL, ULONG]);
+        if self.addressed {
+            self.define(Op::TypePointer, [UINT_POINTER, PHYSICAL, UINT]);
+            self.define(Op::TypePointer, [ULONG_POINTER, PHYSICAL, ULONG]);
+        }
         self.define(Op::TypePointer, [PUSHED_UINT, PUSH_CONSTANT, UINT]);
         self.define(Op::TypePointer, [PUSHED_ULONG, PUSH_CONSTANT, ULONG]);
         self.emit(Op::Function, [VOID, MAIN, 0, SIGNATURE]);
+        for _ in 1..self.bodies.len() {
+            self.functions.push(self.fresh());
+        }
     }
 
     pub fn kind(Width w) -> Result<int, Error> {
@@ -292,41 +323,37 @@ impl Module {
         };
     }
 
-    fn signature(Callee f) -> Result<int, Error> {
-        let operands: Vec<int> = [self.result_kind(f.result)?];
-        for w in f.params {
-            operands.push(self.kind(w)?);
-        }
-        for (known, id) in self.signatures {
-            if known == operands {
-                return Ok(id);
+    /// A type of its own ID, declared on first use.
+    fn unique(int opcode, Vec<int> operands) -> int {
+        let key: Vec<int> = extend([opcode], operands);
+        for (known, id) in self.types {
+            if known == key {
+                return id;
             }
         }
-        let id = if operands.len() == 1 && f.result == Width::Void {
-            SIGNATURE
-        } else {
-            let id = self.fresh();
-            self.define(Op::TypeFunction, extend([id], operands));
-            id
-        };
-        self.signatures.push((operands, id));
-        return Ok(id);
-    }
-
-    fn callee(string name) -> Result<Callee, Error> {
-        return match self.functions.get(name) {
-            Some(f) => Ok(f),
-            None => Err(Error::BadSymbol),
-        };
+        let id = self.fresh();
+        self.define(opcode, extend([id], operands));
+        self.types.push((key, id));
+        return id;
     }
 
     /// Start a function. Return the label of its first block and its parameters.
-    pub fn open_function(string name) -> Result<(int, Vec<int>), Error> {
-        let f = self.callee(name)?;
-        self.emit(Op::Function, [self.result_kind(f.result)?, f.id, 0, self.signature(f)?]);
-        let params: Vec<int> = Vec::with_capacity(f.params.len());
-        for w in f.params {
-            params.push(self.value(Op::FunctionParameter, self.kind(w)?, Vec::new()));
+    pub fn open_function(int index) -> Result<(int, Vec<int>), Error> {
+        let g = self.bodies[index].graph;
+        let result = self.result_kind(g.result)?;
+        let kinds: Vec<int> = Vec::new();
+        for w in g.blocks[0].params {
+            kinds.push(self.kind(w)?);
+        }
+        let signature = if kinds.len() == 0 && result == VOID {
+            SIGNATURE
+        } else {
+            self.unique(Op::TypeFunction, extend([result], kinds))
+        };
+        self.emit(Op::Function, [result, self.functions[index - 1], 0, signature]);
+        let params: Vec<int> = Vec::with_capacity(kinds.len());
+        for kind in kinds {
+            params.push(self.value(Op::FunctionParameter, kind, Vec::new()));
         }
         return Ok((self.label(), params));
     }
@@ -337,12 +364,22 @@ impl Module {
         Width result,
         Vec<int> ids,
         Vec<Width> types,
+        Vec<int> places,
     ) -> Result<int, Error> {
-        let f = self.callee(name)?;
-        let same = args.len() == f.params.len() && result == f.result;
-        let operands: Vec<int> = [f.id];
+        let passed: Vec<int> = Vec::new();
+        for id in args {
+            passed.push(places[id]);
+        }
+        let index = find(self.bodies, name, passed);
+        if index < 0 {
+            raise Error::BadSymbol;
+        }
+        let g = self.bodies[index].graph;
+        let params = g.blocks[0].params;
+        let same = args.len() == params.len() && result == g.result;
+        let operands: Vec<int> = [self.functions[index - 1]];
         for i in 0..args.len() {
-            same = same && types[args[i]] == f.params[i];
+            same = same && types[args[i]] == params[i];
             operands.push(ids[args[i]]);
         }
         if !same {
@@ -443,7 +480,8 @@ impl Module {
                             UINT
                         },
                     );
-            } else {
+            }
+            if let Input::GlobalId(_) = inputs[i] {
                 indexed = true;
             }
         }
@@ -469,6 +507,8 @@ impl Module {
                         UINT,
                         [position, axis],
                     ),
+                    // The address is the offset in the buffer.
+                    Input::Buffer(_, _) => self.constant(ULONG, 0),
                     Input::Push => {
                         let kind = fields[next];
                         let pointer = if kind == ULONG {
@@ -505,6 +545,9 @@ impl Module {
         if is_shift(op) {
             return Ok(self.shift(op, kind, a, b));
         }
+        if is_high_product(op) {
+            return Ok(self.high_product(op == Binary::MulHighS, kind, a, b));
+        }
         let logical = kind == BOOL;
         let opcode = match op {
             Binary::Add => Op::IAdd,
@@ -525,8 +568,12 @@ impl Module {
             } else {
                 Op::BitwiseXor
             },
+            Binary::AndNot => {
+                b = self.value(Op::Not, kind, [b]);
+                Op::BitwiseAnd
+            },
             default => {
-                raise Error::Unsupported("a compute shader has no high product");
+                return Ok(self.extreme(op, kind, a, b));
             },
         };
         return Ok(self.value(opcode, kind, [a, b]));
@@ -543,6 +590,133 @@ impl Module {
         } else {
             self.value(Op::INotEqual, BOOL, [id, self.constant(kind, 0)])
         };
+    }
+
+    fn extreme(Binary op, int kind, int a, int b) -> int {
+        let opcode = match op {
+            Binary::MinS => Op::SLess,
+            Binary::MinU => Op::ULess,
+            Binary::MaxS => Op::SGreater,
+            default => Op::UGreater,
+        };
+        return self.value(Op::Select, kind, [self.value(opcode, BOOL, [a, b]), a, b]);
+    }
+
+    fn with(int opcode, int kind, int a, int n) -> int {
+        return self.value(opcode, kind, [a, self.constant(kind, n)]);
+    }
+
+    // The two halves of an I64, as I32.
+    fn halved(int a) -> (int, int) {
+        let high = self.with(Op::ShiftRight, ULONG, a, 32);
+        return (self.value(Op::UConvert, UINT, [a]), self.value(Op::UConvert, UINT, [high]));
+    }
+
+    fn joined(int low, int high) -> int {
+        let top = self.with(Op::ShiftLeft, ULONG, self.value(Op::UConvert, ULONG, [high]), 32);
+        return self.value(Op::BitwiseOr, ULONG, [self.value(Op::UConvert, ULONG, [low]), top]);
+    }
+
+    // Use 64-bit products of 32-bit numbers. Few devices see OpUMulExtended
+    // on I64, because GLSL does not have it.
+    fn high_product(bool signed, int kind, int a, int b) -> int {
+        if kind == UINT {
+            let opcode = if signed {
+                Op::SConvert
+            } else {
+                Op::UConvert
+            };
+            let product = self.value(
+                Op::IMul,
+                ULONG,
+                [self.value(opcode, ULONG, [a]), self.value(opcode, ULONG, [b])],
+            );
+            let (_, high) = self.halved(product);
+            return high;
+        }
+        let low_a = self.with(Op::BitwiseAnd, ULONG, a, 0xffffffff);
+        let low_b = self.with(Op::BitwiseAnd, ULONG, b, 0xffffffff);
+        let high_a = self.with(Op::ShiftRight, ULONG, a, 32);
+        let high_b = self.with(Op::ShiftRight, ULONG, b, 32);
+        let first = self.value(Op::IMul, ULONG, [low_a, low_b]);
+        // None of these sums exceeds 64 bits.
+        let carried = self.with(Op::ShiftRight, ULONG, first, 32);
+        let left = self.value(
+            Op::IAdd,
+            ULONG,
+            [self.value(Op::IMul, ULONG, [high_a, low_b]), carried],
+        );
+        let right = self.value(
+            Op::IAdd,
+            ULONG,
+            [
+                self.value(Op::IMul, ULONG, [low_a, high_b]),
+                self.with(Op::BitwiseAnd, ULONG, left, 0xffffffff),
+            ],
+        );
+        let result = self.value(Op::IMul, ULONG, [high_a, high_b]);
+        for part in [left, right] {
+            let top = self.with(Op::ShiftRight, ULONG, part, 32);
+            result = self.value(Op::IAdd, ULONG, [result, top]);
+        }
+        if signed {
+            // A negative operand counts 2^64 too much.
+            for (sign, other) in [(a, b), (b, a)] {
+                let mask = self.with(Op::ShiftRightSigned, ULONG, sign, 63);
+                let excess = self.value(Op::BitwiseAnd, ULONG, [mask, other]);
+                result = self.value(Op::ISub, ULONG, [result, excess]);
+            }
+        }
+        return result;
+    }
+
+    // Vulkan counts bits of 32-bit numbers only.
+    fn ones(int kind, int a) -> int {
+        if kind == UINT {
+            return self.value(Op::BitCount, UINT, [a]);
+        }
+        let (low, high) = self.halved(a);
+        let sum = self.value(Op::IAdd, UINT, [self.ones(UINT, low), self.ones(UINT, high)]);
+        return self.value(Op::UConvert, ULONG, [sum]);
+    }
+
+    fn leading_zeros(int kind, int a) -> int {
+        if kind == UINT {
+            // FindUMsb gives -1 for zero.
+            let top = self.value(Op::ExtInst, UINT, [self.glsl(), 75, a]);
+            return self.value(Op::ISub, UINT, [self.constant(UINT, 31), top]);
+        }
+        let (low, high) = self.halved(a);
+        let below = self.with(Op::IAdd, UINT, self.leading_zeros(UINT, low), 32);
+        let count = self.value(
+            Op::Select,
+            UINT,
+            [self.truth(UINT, high), self.leading_zeros(UINT, high), below],
+        );
+        return self.value(Op::UConvert, ULONG, [count]);
+    }
+
+    fn swapped(int kind, int a) -> int {
+        if kind == ULONG {
+            let (low, high) = self.halved(a);
+            return self.joined(self.swapped(UINT, high), self.swapped(UINT, low));
+        }
+        let count = self.constant(UINT, 8);
+        let right = self.shift(Binary::RotR, UINT, a, count);
+        let left = self.shift(Binary::RotL, UINT, a, count);
+        let odd = self.with(Op::BitwiseAnd, UINT, right, 0xff00ff00);
+        return self.value(
+            Op::BitwiseOr,
+            UINT,
+            [odd, self.with(Op::BitwiseAnd, UINT, left, 0x00ff00ff)],
+        );
+    }
+
+    fn glsl() -> int {
+        if self.library == 0 {
+            self.library = self.fresh();
+        }
+        return self.library;
     }
 
     // SPIR-V leaves a count of the operand width or more undefined.
@@ -690,19 +864,24 @@ impl Module {
         return self.value(Op::Bitcast, self.float, [bits]);
     }
 
-    fn unary(Unary op, int a) -> Result<int, Error> {
+    fn unary(Unary op, int kind, int a) -> Result<int, Error> {
         return match op {
             Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
             Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
             Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, 0x7fffffff, a)),
             Unary::Sqrt => {
                 self.check_approximate()?;
-                if self.library == 0 {
-                    self.library = self.fresh();
-                }
-                Ok(self.value(Op::ExtInst, self.float, [self.library, 31, a]))
+                Ok(self.value(Op::ExtInst, self.float, [self.glsl(), 31, a]))
             },
-            default => Err(Error::Unsupported("a compute shader has no bit counts")),
+            Unary::PopCount => Ok(self.ones(kind, a)),
+            Unary::Clz => Ok(self.leading_zeros(kind, a)),
+            // The bits below the lowest one, or all bits of zero.
+            Unary::Ctz => {
+                let below = self.value(Op::ISub, kind, [a, self.constant(kind, 1)]);
+                let inverse = self.value(Op::Not, kind, [a]);
+                Ok(self.ones(kind, self.value(Op::BitwiseAnd, kind, [inverse, below])))
+            },
+            Unary::ByteSwap => Ok(self.swapped(kind, a)),
         };
     }
 
@@ -790,45 +969,132 @@ impl Module {
         };
     }
 
-    // Pointer, alignment. Vulkan requires the natural alignment.
-    fn place(int kind, int address, int offset) -> Result<(int, int), Error> {
-        if kind == BOOL {
-            raise Error::Unsupported("a compute shader loads and stores I32, I64 and F32 only");
+    // The unsigned integer of 1, 2, 4 or 8 bytes.
+    fn element(int bytes) -> int {
+        if bytes == 4 {
+            return UINT;
         }
+        if bytes == 8 {
+            return ULONG;
+        }
+        self.bytes = self.bytes || bytes == 1;
+        self.halves = self.halves || bytes == 2;
+        return self.unique(Op::TypeInt, [bytes * 8, 0]);
+    }
+
+    // A variable that shows a storage buffer as an array of such integers.
+    fn view(int place, int bytes) -> int {
+        for (known, size, id) in self.views {
+            if known == place && size == bytes {
+                return id;
+            }
+        }
+        let array = self.fresh();
+        let record = self.fresh();
+        self.define(Op::TypeRuntimeArray, [array, self.element(bytes)]);
+        self.define(Op::TypeStruct, [record, array]);
+        self.decorate(Op::Decorate, [array, 6, bytes]); // ArrayStride
+        self.decorate(Op::Decorate, [record, 2]); // Block
+        self.decorate(Op::MemberDecorate, [record, 0, 35, 0]); // Offset
+        let id = self.variable(STORAGE_BUFFER, record);
+        let (set, binding) = self.places[place];
+        self.decorate(Op::Decorate, [id, 34, set]); // DescriptorSet
+        self.decorate(Op::Decorate, [id, 33, binding]); // Binding
+        // Other views, buffers and device addresses may reach the same bytes.
+        self.decorate(Op::Decorate, [id, 20]); // Aliased
+        self.views.push((place, bytes, id));
+        return id;
+    }
+
+    // A pointer and the memory operands of its access.
+    fn locate(int bytes, int place, int address, int offset) -> (int, Vec<int>) {
         if offset != 0 {
             address = self.value(Op::IAdd, ULONG, [address, self.constant(ULONG, offset)]);
         }
-        if kind == ULONG {
-            return Ok((self.value(Op::ConvertToPointer, ULONG_POINTER, [address]), 8));
+        let element = self.element(bytes);
+        if place == PLAIN {
+            let pointer = if bytes == 4 {
+                UINT_POINTER
+            } else if bytes == 8 {
+                ULONG_POINTER
+            } else {
+                self.unique(Op::TypePointer, [PHYSICAL, element])
+            };
+            // Aligned. Vulkan requires the natural alignment.
+            return (self.value(Op::ConvertToPointer, pointer, [address]), [2, bytes]);
         }
-        return Ok((self.value(Op::ConvertToPointer, UINT_POINTER, [address]), 4));
+        let record = self.view(place, bytes);
+        // No storage buffer is larger than 32 bits can count.
+        let index = self.value(Op::UConvert, UINT, [address]);
+        if bytes > 1 {
+            let shift = if bytes == 2 {
+                1
+            } else if bytes == 4 {
+                2
+            } else {
+                3
+            };
+            index = self.with(Op::ShiftRight, UINT, index, shift);
+        }
+        let pointer = self.unique(Op::TypePointer, [STORAGE_BUFFER, element]);
+        let zero = self.constant(UINT, 0);
+        return (self.value(Op::AccessChain, pointer, [record, zero, index]), Vec::new());
     }
 
-    fn load(int kind, int address, int offset) -> Result<int, Error> {
-        let (pointer, bytes) = self.place(kind, address, offset)?;
-        let held = if kind == self.float {
-            UINT
+    // An I32, I64 or F32 has the same size in memory.
+    fn size(int kind) -> Result<int, Error> {
+        if kind == BOOL {
+            raise Error::Unsupported("a compute shader has no Bool in memory");
+        }
+        return Ok(if kind == ULONG {
+            8
         } else {
-            kind
-        };
-        return Ok(self.from_bits(kind, self.value(Op::Load, held, [pointer, 2, bytes]))); // Aligned
+            4
+        });
+    }
+
+    fn load(int kind, int place, int address, int offset) -> Result<int, Error> {
+        let bytes = self.size(kind)?;
+        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let held = self.value(Op::Load, self.element(bytes), extend([pointer], rules));
+        return Ok(self.from_bits(kind, held));
     }
 
     // The result of a store is the stored value.
-    fn store(int kind, int address, int offset, int id) -> Result<int, Error> {
-        let (pointer, bytes) = self.place(kind, address, offset)?;
+    fn store(int kind, int place, int address, int offset, int id) -> Result<int, Error> {
+        let (pointer, rules) = self.locate(self.size(kind)?, place, address, offset);
         let held = if kind == self.float {
             self.to_bits(id)
         } else {
             id
         };
-        self.emit(Op::Store, [pointer, held, 2, bytes]); // Aligned
+        self.emit(Op::Store, extend([pointer, held], rules));
         return Ok(id);
     }
 
+    fn load_narrow(Narrow size, Extension e, int kind, int place, int address, int offset) -> int {
+        let bytes = narrow_bytes(size);
+        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let held = self.value(Op::Load, self.element(bytes), extend([pointer], rules));
+        let opcode = if e == Extension::Signed {
+            Op::SConvert
+        } else {
+            Op::UConvert
+        };
+        return self.value(opcode, kind, [held]);
+    }
+
+    fn store_narrow(Narrow size, int place, int address, int offset, int id) -> int {
+        let bytes = narrow_bytes(size);
+        let (pointer, rules) = self.locate(bytes, place, address, offset);
+        let held = self.value(Op::UConvert, self.element(bytes), [id]);
+        self.emit(Op::Store, extend([pointer, held], rules));
+        return id;
+    }
+
     /// Return the SPIR-V ID of a verified node. ids and types cover the
-    /// values before it.
-    pub fn node(Node node, Vec<int> ids, Vec<Width> types) -> Result<int, Error> {
+    /// values before it, and places the memory that each of them points to.
+    pub fn node(Node node, Vec<int> ids, Vec<Width> types, Vec<int> places) -> Result<int, Error> {
         return match node {
             Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
             Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
@@ -846,14 +1112,35 @@ impl Module {
             },
             Node::Convert(op, a) => self.convert(op, self.kind(types[a])?, ids[a]),
             Node::Unary(op, a) => {
-                let _ = self.kind(types[a])?;
-                self.unary(op, ids[a])
+                self.unary(op, self.kind(types[a])?, ids[a])
             },
-            Node::Direct(name, args, w) => self.call(name, args, w, ids, types),
-            Node::Load(w, p) => self.load(self.kind(w)?, ids[p], 0),
-            Node::LoadAt(w, p, offset) => self.load(self.kind(w)?, ids[p], offset),
-            Node::Store(p, a) => self.store(self.kind(types[a])?, ids[p], 0, ids[a]),
-            Node::StoreAt(p, offset, a) => self.store(self.kind(types[a])?, ids[p], offset, ids[a]),
+            Node::Direct(name, args, w) => self.call(name, args, w, ids, types, places),
+            Node::Load(w, p) => self.load(self.kind(w)?, places[p], ids[p], 0),
+            Node::LoadAt(w, p, at) => self.load(self.kind(w)?, places[p], ids[p], at),
+            Node::Store(p, a) => self.store(self.kind(types[a])?, places[p], ids[p], 0, ids[a]),
+            Node::StoreAt(p, at, a) => self.store(
+                self.kind(types[a])?,
+                places[p],
+                ids[p],
+                at,
+                ids[a],
+            ),
+            Node::LoadNarrow(size, e, w, p) => Ok(
+                self.load_narrow(size, e, self.kind(w)?, places[p], ids[p], 0),
+            ),
+            Node::LoadNarrowAt(
+                size,
+                e,
+                w,
+                p,
+                at,
+            ) => Ok(self.load_narrow(size, e, self.kind(w)?, places[p], ids[p], at)),
+            Node::StoreNarrow(size, p, a) => Ok(
+                self.store_narrow(size, places[p], ids[p], 0, ids[a]),
+            ),
+            Node::StoreNarrowAt(size, p, at, a) => Ok(
+                self.store_narrow(size, places[p], ids[p], at, ids[a]),
+            ),
             default => Err(
                 Error::Unsupported("a compute shader has scalar arithmetic and memory access only"),
             ),
@@ -880,7 +1167,16 @@ impl Module {
     }
 
     pub fn features() -> Vec<Feature> {
-        let list: Vec<Feature> = [Feature::Int64, Feature::BufferAddress];
+        let list: Vec<Feature> = [Feature::Int64];
+        if self.addressed {
+            list.push(Feature::BufferAddress);
+        }
+        if self.bytes {
+            list.push(Feature::Storage8);
+        }
+        if self.halves {
+            list.push(Feature::Storage16);
+        }
         for (feature, _) in self.controls() {
             list.push(feature);
         }
@@ -889,7 +1185,17 @@ impl Module {
 
     pub fn assemble((int, int, int) size) -> Vec<byte> {
         let head: Vec<int> = [0x07230203, 0x00010500, 0, self.bound, 0];
-        for capability in [1, 11, 5347] { // Shader, Int64, PhysicalStorageBufferAddresses
+        let capabilities: Vec<int> = [1, 11]; // Shader, Int64
+        if self.addressed {
+            capabilities.push(5347); // PhysicalStorageBufferAddresses
+        }
+        if self.bytes {
+            capabilities.push(4448); // StorageBuffer8BitAccess
+        }
+        if self.halves {
+            capabilities.push(4433); // StorageBuffer16BitAccess
+        }
+        for capability in capabilities {
             append(head, Op::Capability, [capability]);
         }
         let controls = self.controls();
@@ -900,7 +1206,12 @@ impl Module {
             // "GLSL.std.450" with its terminator.
             append(head, Op::ExtInstImport, [self.library, 0x4c534c47, 0x6474732e, 0x3035342e, 0]);
         }
-        append(head, Op::MemoryModel, [5348, 1]); // PhysicalStorageBuffer64, GLSL450
+        let addressing = if self.addressed {
+            5348 // PhysicalStorageBuffer64
+        } else {
+            0 // Logical
+        };
+        append(head, Op::MemoryModel, [addressing, 1]); // GLSL450
         // GLCompute, then "main" with its terminator.
         append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
         let (x, y, z) = size;
