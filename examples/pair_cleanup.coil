@@ -1,6 +1,7 @@
 // Protect a two-word C result and an unrelated, computed scalar owner.
-use armature::elf::Module;
-use armature::elf::ReleaseValue;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
+use armature::cleanup_writer::open_cleanup;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -15,24 +16,25 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
+    };
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
         raise Error::BadBody;
     }
-    let target = match TargetSpec::parse(argv[1]) {
-        Ok(t) => t,
-        Err(message) => {
-            raise Error::Unsupported(message);
-        },
-    };
-    let cpu = match target.linux_abi() {
-        Some(cpu) => cpu,
-        None => {
-            raise Error::BadBody;
-        },
-    };
-    let m = Module::unwind(cpu);
+    let m = open(argv[1])?;
     let w = Width::I64;
     let pair = Width::I64Pair;
     for indirect in [false, true] {
@@ -63,7 +65,7 @@ fn main() {
         } else {
             Node::Direct("pair_step", ids, pair)
         };
-        let plan = match plan_pairs(target.abi, widths) {
+        let plan = match plan_pairs(m.abi, widths) {
             Ok(Some(plan)) => plan,
             default => {
                 raise Error::BadBody;
@@ -82,13 +84,13 @@ fn main() {
         } else {
             "pair_guard"
         };
-        let _ = m.graph_cleanup_values(
+        let _ = (m.graph_values)(
             name,
             new Graph([b], pair),
             [new ReleaseValue(0, call, owner, "drop_pair_owner")],
         )?;
     }
-    if write_all(stdout(), m.finish()).is_err() {
+    if write_all(stdout(), (m.object.code.finish)()?).is_err() {
         raise Error::Unsupported("write failed");
     }
 }

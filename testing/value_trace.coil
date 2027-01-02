@@ -22,7 +22,6 @@
 // 21      part *= x;
 // 22      return part + x;
 //     }
-use armature::builtins::Native;
 use armature::dwarf::Scalar;
 use armature::graph::Block;
 use armature::graph::Edge;
@@ -33,7 +32,7 @@ use armature::inline_debug::Mapped;
 use armature::inline_debug::Source;
 use armature::inline_debug::Statement;
 use armature::inline_debug::call_statements;
-use armature::inline_debug::compile_unwind;
+use armature::inline_debug::compile_unwind_for;
 use armature::inline_debug::expand;
 use armature::inline_debug::mapped;
 use armature::inline_debug::optimize;
@@ -42,6 +41,7 @@ use armature::ir::Binary;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::pipeline::tracked_graphs;
+use armature::targets::TargetSpec;
 
 // More simultaneous values than any target has integer registers.
 const TEMPORARIES: int = 32;
@@ -153,7 +153,7 @@ fn source() -> Result<Mapped, string> {
 
 /// The value IDs belong to the optimized graph, so find the operations
 /// that survived before placing any stop.
-fn compile(Native cpu) -> Result<FramedOutput, string> {
+fn compile(TargetSpec spec) -> Result<FramedOutput, string> {
     let body = optimize(source()?, tracked_graphs(false))?;
     let g = body.graph;
     if g.blocks.len() != 4 {
@@ -210,5 +210,5 @@ fn compile(Native cpu) -> Result<FramedOutput, string> {
             new Statement(3, last, last + 1, [new Watch(0, "total", Scalar::I64), rest]),
         ],
     )?;
-    return compile_unwind(cpu, expand(traced, "mix", mix()?)?);
+    return compile_unwind_for(spec, expand(traced, "mix", mix()?)?);
 }

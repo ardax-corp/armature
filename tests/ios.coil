@@ -1,3 +1,4 @@
+use armature::cleanup_writer::open_cleanup;
 use armature::cache_key::key;
 use armature::compile_unit::compile;
 use armature::dwarf::Line;
@@ -78,6 +79,7 @@ test("iOS registry names select baseline AOT targets only") {
         assert!(registry.open_object(name, true).is_ok());
         assert!(spec.with(Feature::Lse).open(false).is_err());
         assert!(TargetSpec::parse(name + "+lse").is_err());
+        assert!(open_cleanup(spec).is_err());
         assert!(Image::for_target(spec, false).is_err());
         assert!(Image::for_target(spec, true).is_err());
     }

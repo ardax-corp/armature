@@ -7,9 +7,10 @@
 extern "C" {
 #endif
 
-/* Intel and Apple Silicon macOS hosts that permit anonymous RW to RX
- * transitions. Errors are negative errno values. The caller owns each
- * reservation and serializes its publication, use and retirement. */
+/* Intel and Apple Silicon hosts from macOS 11. A process with the hardened
+ * runtime needs the entitlement com.apple.security.cs.allow-jit, see
+ * macos_jit.entitlements. Errors are negative errno values. The caller owns
+ * each reservation and serializes its publication, use and retirement. */
 int64_t armature_jit_machine(void); /* Mach CPU type, or zero if unsupported */
 int64_t armature_jit_has_rvv(void); /* zero */
 /* Optional scalar instructions this process can execute, as the bits of
@@ -18,7 +19,8 @@ int64_t armature_jit_has_rvv(void); /* zero */
 int64_t armature_jit_features(void);
 int64_t armature_jit_page(void);
 
-/* Return a positive address for private zero-filled RW pages. */
+/* Return a positive address for private zero-filled RW pages of a MAP_JIT
+ * mapping. Fails under the hardened runtime without the entitlement. */
 int64_t armature_jit_reserve(int64_t size);
 
 /* Publish once. Pass page multiples with 0 < ro <= rw <= size.

@@ -2,7 +2,7 @@
 // are ordinary SSA uses until the final layout, never ABI arguments.
 use armature::elf::Module;
 use armature::image::Module as Image;
-use armature::builtins::Native;
+use armature::macho::Module as Mach;
 use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Graph;
@@ -14,7 +14,9 @@ use armature::ir::call_result;
 use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectWriter;
+use armature::targets::PlatformAbi;
 use armature::targets::elf_object;
+use armature::targets::macho_object;
 use typed::handles::{Handles, OWNER};
 use collections::map::HashMap;
 
@@ -24,6 +26,7 @@ const PREFIX = ",unwind:";
 enum Destination {
     Wasm,
     Elf(Session<Module>),
+    Apple(Session<Mach>),
     Image(Session<Image>),
 }
 
@@ -42,20 +45,17 @@ impl CleanupCalls {
         Vec<Prototype> signatures,
         Handles h,
         int definitions,
-    ) -> Result<Native, string> {
-        let cpu = match spec.linux_abi() {
-            Some(value) => value,
-            None => {
-                raise "handle cleanup requires a Linux ELF target";
-            },
-        };
+    ) -> Result<unit, string> {
+        if spec.ios.is_some() || spec.abi == PlatformAbi::WindowsX64 {
+            raise "handle cleanup requires a Linux or macOS target";
+        }
         for name in names {
             if name == "_Unwind_Resume" || name == "__gcc_personality_v0" {
                 raise "reserved handle cleanup symbol " + name;
             }
         }
         CleanupCalls::check_release(release, names, signatures, h, definitions)?;
-        return Ok(cpu);
+        return Ok(());
     }
 
     pub static fn wasm(
@@ -103,13 +103,19 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<CleanupCalls, string> {
-        let cpu = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
-        let module = if spec.riscv_v {
-            Module::rvv_unwind()
+        let _ = CleanupCalls::validate(spec, release, names, signatures, h, definitions)?;
+        let writer = if let Some(cpu) = spec.linux_abi() {
+            let module = if spec.riscv_v {
+                Module::rvv_unwind()
+            } else {
+                Module::unwind(cpu)
+            };
+            Destination::Elf(new Session(module))
+        } else if spec.abi == PlatformAbi::AppleArm64 {
+            Destination::Apple(new Session(Mach::unwind_arm64()))
         } else {
-            Module::unwind(cpu)
+            Destination::Apple(new Session(Mach::unwind_x86_64()))
         };
-        let writer = Destination::Elf(new Session(module));
         return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
     }
 
@@ -130,13 +136,16 @@ impl CleanupCalls {
         );
     }
 
-    /// Only the ELF path needs to create an emitter here. Image callers
+    /// Only the object paths need to create an emitter here. Image callers
     /// already own their emitter and its layout and import bindings.
     pub fn object_writer() -> Result<ObjectWriter, string> {
         if let Destination::Elf(session) = self.destination {
             return Ok(elf_object(session));
         }
-        raise "image cleanup has no ELF emitter";
+        if let Destination::Apple(session) = self.destination {
+            return Ok(macho_object(session));
+        }
+        raise "image cleanup has no object emitter";
     }
 
     // Use a unique symbol so block merging, edge splitting and dead-block
@@ -249,6 +258,7 @@ impl CleanupCalls {
                 raise "expected native cleanup writer";
             },
             Destination::Elf(session) => session.writer.graph_cleanup_values(name, g, actions),
+            Destination::Apple(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Image(session) => session.writer.graph_cleanup_values(name, g, actions),
         };
         return match result {
@@ -266,6 +276,7 @@ impl CleanupCalls {
                 raise "expected native cleanup writer";
             },
             Destination::Elf(session) => session.writer.symbol_sites(id)?,
+            Destination::Apple(session) => session.writer.symbol_sites(id)?,
             Destination::Image(session) => session.writer.symbol_sites(id)?,
         };
         for i in order.len()..sites.len() {

@@ -2000,7 +2000,8 @@ The [Wasm targets](wasm.md#exceptions-and-ownership) accept the same
 header and flag 2 for standard Wasm exception handling. They bypass the
 body cache for these groups.
 
-On Linux `x86_64`, `aarch64`, `riscv64` and `riscv64+v`, use
+On `x86_64`, `aarch64`, `riscv64`, `riscv64+v`, `x86_64-macos` and
+`aarch64-macos`, use
 `ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
 (unwind tables). The release index counts from zero across all definitions
 and imports. It must name a nonthrowing imported `void release(int64_t)`
