@@ -299,6 +299,9 @@ fn pointers(Emitter m) {
     let sig = new Prototype(words(2), Width::I64);
     b.exit = Exit::Tail(b.push(Node::Indirect(0, [2, 1], sig)));
     let _ = m.graph("hand_over", new Graph([b], Width::I64))?;
+    let c = Block::new(words(2));
+    c.exit = Exit::Tail(c.push(Node::Direct("clobber", [0, 1], Width::I64)));
+    let _ = m.graph("hand_out", new Graph([c], Width::I64))?;
 }
 
 fn effects(Emitter m) {

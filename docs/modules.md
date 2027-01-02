@@ -537,8 +537,8 @@ Other consumers can process the same records independently.
 
 | Kind | Patch site | ELF relocation | Addend emitted |
 | --- | --- | --- | --- |
-| `X86Call32` | Four bytes after the call opcode | `R_X86_64_PLT32` | −4 |
-| `ArmCall26` | BL instruction | `R_AARCH64_CALL26` | 0 |
+| `X86Call32` | Four bytes after the CALL or JMP opcode | `R_X86_64_PLT32` | −4 |
+| `ArmCall26` | BL or B instruction | `R_AARCH64_CALL26`, or `R_AARCH64_JUMP26` for B | 0 |
 | `RvCallPair` | AUIPC followed by JALR | `R_RISCV_CALL_PLT` | 0 |
 | `X86Got32` | RIP-relative MOV displacement | `R_X86_64_GOTPCREL` | −4 |
 | `X86Address32` | RIP-relative LEA displacement | `R_X86_64_PC32` for raw artifacts | −4 |

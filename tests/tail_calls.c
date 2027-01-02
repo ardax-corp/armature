@@ -30,6 +30,7 @@ typedef word turn3(word, void *, word);
 turn3 through3;
 typedef word turn13(word, void *, TEN(word), word);
 turn13 through13;
+word hand_out(unsigned char *, word);
 word hand_over(word (*)(word, word), word, word);
 void mark_a(word, word *);
 block_t build_a(word, word);
@@ -174,7 +175,9 @@ static void all(word n) {
     calls("a page", busy_a3000, n % 100000);
     calls("five pages", busy_a20000, n % 100000);
     calls("a large frame", busy_a70000, n % 100000);
+    unsigned char place[16] = {[8] = 13};
     check(hand_over(subtract, 4, 9) == 5, "a C function", n);
+    check(hand_out(place, 16) == 5 && place[0] == 0xa5, "a named C function", n);
 #ifdef __linux__
     wides(n);
 #endif
