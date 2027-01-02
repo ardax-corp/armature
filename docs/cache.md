@@ -120,10 +120,11 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Scalar revision 3 adds [load forwarding](graph-forward.md) before
-common subexpression elimination with either slot promotion setting.
-Upgrading from scalar revision 2 repopulates `define_scalar` entries.
-This scalar revision alone leaves raw graph keys unchanged.
+Scalar revision 5 folds constant offsets into accesses before promoting
+slots, and [ignores unused addresses](typed.md#promoting-stack-fields-to-ssa)
+while promoting. Upgrading from scalar revision 3 repopulates
+`define_scalar` entries. This scalar revision alone leaves raw graph keys
+unchanged.
 
 Code generation revision 24 keeps floating values in
 [preserved registers](calls.md#preserved-registers) on AArch64 and RV64,
