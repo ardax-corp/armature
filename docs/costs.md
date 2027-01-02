@@ -20,6 +20,7 @@ to change what it measures.
 | `--target riscv64` | Time compilation for another target. Programs are only timed for the build host |
 | `--samples 9` | Start more fresh processes per measurement. The default is 5 |
 | `--instructions` | Count host instructions with Callgrind instead of taking timings. Results barely vary with load on the host |
+| `--without` | Leave out one pass of the [full level](pipeline.md#start-from-an-optimization-level) at a time, and print [what that changes](#what-each-pass-of-the-full-level-is-worth) |
 | `--check` | Compare deterministic costs on all three Linux targets with the [recorded limits](../benchmarks/costs.txt), and on x86-64 hosts check the [ratios against other compilers](#recorded-ratios). The ratios need Valgrind |
 | `--record` | Replace the limits. Review the diff before committing it |
 
@@ -121,6 +122,47 @@ Code bytes and executed instructions for the same three configurations.
 
 The [limits file](../benchmarks/costs.txt) lists metadata, relocation,
 stack and allocation counts for all three targets.
+
+### What each pass of the full level is worth
+
+`scripts/bench-costs.sh --without` builds every workload with one pass of
+[`Level::Full`](pipeline.md#start-from-an-optimization-level) left out. Below
+1, the build or the program takes less without the pass. Compile work counts
+the host instructions of whole builds for x86-64, and all numbers are
+geometric means over the fifteen workloads.
+
+| Without | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Bytes, x86-64 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fold | 0.995 | 1.035 | 1.020 | 1.033 | 1.035 |
+| branches | 0.995 | 1.008 | 1.007 | 1.013 | 1.007 |
+| jumps | 0.999 | 1.000 | 1.000 | 1.000 | 1.000 |
+| merge | 1.001 | 1.009 | 1.009 | 1.004 | 1.010 |
+| counted | 0.940 | 1.032 | 1.028 | 1.008 | 0.944 |
+| searches | 0.864 | 0.958 | 0.984 | 1.000 | 0.872 |
+| separate | 0.994 | 1.000 | 1.000 | 1.000 | 1.000 |
+| offsets | 1.048 | 1.066 | 1.067 | 1.064 | 1.077 |
+| slots | 1.007 | 1.043 | 1.043 | 1.044 | 1.027 |
+| across | 0.934 | 1.003 | 1.004 | 1.004 | 0.999 |
+| rotate | 0.960 | 1.052 | 1.045 | 1.066 | 0.949 |
+| hoist | 0.918 | 1.004 | 1.006 | 1.006 | 0.987 |
+| indices | 0.981 | 1.010 | 1.005 | 1.025 | 0.986 |
+| masks | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
+| divisions | 0.981 | 1.030 | 1.076 | 1.031 | 1.018 |
+| reciprocals | 0.994 | 1.001 | 0.997 | 0.992 | 0.995 |
+| reuse | 0.994 | 1.021 | 1.031 | 1.029 | 1.036 |
+| stores | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
+| coalesce | 0.992 | 1.000 | 1.000 | 1.000 | 1.002 |
+| slp | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| addresses | 0.984 | 1.021 | 1.021 | 1.000 | 1.013 |
+| dead | 0.992 | 1.011 | 1.003 | 1.002 | 1.004 |
+| updates | 0.982 | 1.009 | 1.003 | 1.002 | 1.001 |
+
+The names are those of the [pass list](../benchmarks/costs.py). Most passes
+help a few programs a lot: without `offsets` the `locals` workload executes
+twice as many instructions. A pass at 1.000 finds nothing in these workloads,
+but does in the [kernels](kernels.md) or in
+[programs of clients](https://github.com/ardax-corp/armature/issues/104).
+`searches` loses here because its guard runs for every short search.
 
 ### Analysis cost budgets
 

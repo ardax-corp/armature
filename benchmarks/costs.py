@@ -11,7 +11,7 @@ import json
 import os
 from pathlib import Path
 import platform
-from statistics import fmean, median, quantiles
+from statistics import fmean, geometric_mean, median, quantiles
 import struct
 import subprocess
 import sys
@@ -291,6 +291,23 @@ def stage_instructions(pool, arch, cases, directory):
     return stages
 
 
+def leave_out(pool, cases, directory):
+    """Build and run every workload without one pass of the full level at a time."""
+    configs = {"full": FULL} | {name: tuple(p for p in FULL if p.split(":")[0] != name)
+                                for name in FULL if ":" not in name and name != "schedule"}
+    rows, _ = inspect_all(TARGETS, cases, configs, directory, ())
+    builds = build_instructions(pool, "x86_64", cases, configs, directory)
+
+    def ratio(name, value):
+        return f"{geometric_mean(value(case, name) / value(case, 'full') for case in cases):.3f}"
+
+    table("Without one pass of the full level", ["without", "compile work", *(f"executed, {t}" for t in TARGETS), "bytes, x86_64"],
+          [[name, ratio(name, lambda case, label: builds[case, label]),
+            *(ratio(name, lambda case, label, t=t: rows[t, case, label]["instructions"]) for t in TARGETS),
+            ratio(name, lambda case, label: rows["x86_64", case, label]["text"])]
+           for name in configs if name != "full"])
+
+
 def measure_times(arch, cases, configs, samples, directory, runtime):
     """Interleave configurations so drift on the host affects each alike."""
     times = {}
@@ -474,6 +491,8 @@ def main():
     mode.add_argument("--check", action="store_true",
                       help="validate all targets and compare deterministic costs with costs.txt and ratios.txt")
     mode.add_argument("--record", action="store_true", help="replace costs.txt with the current costs")
+    mode.add_argument("--without", action="store_true",
+                      help="leave out one pass of the full level at a time, on all targets")
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("samples must be positive")
@@ -508,6 +527,9 @@ def main():
                 checked = ", and so did the ratios against Cranelift and GCC"
             print(f"{len(rows)} programs returned the reference result on {len(TARGETS)} targets. "
                   f"{len(kept)} sets of size, stack and allocation limits passed{checked}.")
+            return
+        if args.without:
+            leave_out(pool, cases, directory)
             return
         host = platform.machine()
         arch = args.target or host
