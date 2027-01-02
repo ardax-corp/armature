@@ -1,0 +1,68 @@
+// Emit every shift of all lanes by one count, for each target and expanded
+// to scalar code. One function stores the results of all counts in turn.
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::targets::Emitter;
+use armature::targets::open_target;
+use armature::vector_lower::expand_graph;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// An aligned copy receives the plain shift and a second result, which still
+// needs the unshifted lanes.
+fn shifts(Shape shape, Binary op, int bits) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    for count in 0..bits {
+        for mixed in [false, true] {
+            let k = Kernel::new(shape, 1);
+            k.output = k.push(Step::Shift(op, 0, count));
+            if mixed {
+                k.output = k.push(Step::Apply(Binary::Sub, k.output, 0));
+            }
+            let at = 16 * (2 * count + if mixed {
+                1
+            } else {
+                0
+            });
+            let place = b.push(Node::Apply(Binary::Add, 0, b.push(Node::Const(w, at))));
+            let _ = b.push(Node::Vector(k, [place, 1]));
+        }
+    }
+    b.exit = Exit::Return(0);
+    return new Graph([b], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    let m = match open_target(argv[1], true) {
+        Ok(writer) => writer,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    for (bits, shape) in [
+        (8, Shape::I8x16),
+        (16, Shape::I16x8),
+        (32, Shape::I32x4),
+        (64, Shape::I64x2),
+    ] {
+        for (name, op) in [("shl", Binary::Shl), ("shru", Binary::ShrU), ("shrs", Binary::ShrS)] {
+            let g = shifts(shape, op, bits);
+            let _ = m.graph("v_" + name + bits.show(), g)?;
+            let _ = m.graph("s_" + name + bits.show(), expand_graph(g)?)?;
+        }
+    }
+    if write_all(stdout(), m.finish()?).is_err() {
+        raise Error::Unsupported("write failed");
+    }
+}

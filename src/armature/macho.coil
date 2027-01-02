@@ -916,7 +916,7 @@ fn emit_object(
                 out.replace_word(
                     start + address,
                     if cpu == CPU_ARM64 {
-                        0x94000000
+                        out.read_word(start + address) & 0xfc000000 // BL or B
                     } else {
                         0
                     },

@@ -144,6 +144,9 @@ offset folding, dead store removal and instruction reordering.
 - A quarter of the calls are variadic, with a random number of named arguments.
   The runner checks that AL covers the vector registers on x86-64 and that
   RV64 passes unnamed floats in integer registers.
+- Some functions return the result of their last call. The driver turns that
+  into a [tail call](blocks.md#tail-calls) where the stack arguments fit, on
+  every target.
 - Callbacks take up to 14 arguments and return any type. They overwrite all
   volatile registers and change one shared byte, so a load forwarded
   across a call fails.

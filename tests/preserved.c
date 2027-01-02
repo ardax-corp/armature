@@ -9,11 +9,12 @@ typedef uint64_t word;
 typedef word (*callback)(word, word *);
 typedef word *(*hold)(callback, int64_t, word *, double *);
 #define SHAPES(X) X(0, 1) X(3, 0) X(0, 5) X(2, 9) X(3, 10) X(4, 3)
-#define DECLARE(w, d) extern word *hold_##w##_##d(callback, int64_t, word *, double *);
+#define DECLARE(w, d) extern word *hold_##w##_##d(callback, int64_t, word *, double *), \
+    *tail_##w##_##d(callback, int64_t, word *, double *);
 SHAPES(DECLARE)
 
 static hold current;
-static word calls;
+static word calls, finished;
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -128,15 +129,26 @@ static void step(CONTEXT *ctx, DWORD64 expected) {
     RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx->Rip, entry, ctx, &handler, &establisher, NULL);
 }
 
-// The caller's registers after one step from a place in the tested function.
-static void recovered(CONTEXT *ctx) {
-    step(ctx, (DWORD64)current);
+// The caller's registers after one step from a place in the tested function
+// or in the one that it ends with.
+static void recovered(CONTEXT *ctx, DWORD64 function) {
+    step(ctx, function);
     word integers[] = {ctx->Rbx, ctx->Rsi, ctx->Rdi, ctx->R12, ctx->R13, ctx->R14, ctx->R15};
     if (memcmp(integers, pattern.integers, sizeof integers)) abort();
     if (memcmp(&ctx->Xmm6, pattern.floats, sizeof pattern.floats)) abort();
     DWORD64 image;
     PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx->Rip, &image, NULL);
     if (!entry || image + entry->BeginAddress != (DWORD64)with_pattern) abort();
+}
+
+// Wine does not recognize an epilogue that ends with a jump to another
+// function. Windows does, so only a native run checks these places.
+static int unknown(const unsigned char *pc) {
+    static int wine = -1;
+    if (wine < 0) wine = GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version") != NULL;
+    if (!wine) return 0;
+    while (*pc == 0x41 || (*pc & 0xf8) == 0x58) pc++; // pop
+    return *pc == 0xe9;
 }
 
 // Unwind before every instruction, also where the prologue or an epilogue
@@ -150,13 +162,15 @@ static LONG CALLBACK stop(PEXCEPTION_POINTERS info) {
     int inside = entry && image + entry->BeginAddress == (DWORD64)current;
     if (inside) {
         armed = 0;
-        CONTEXT outer = *ctx;
-        recovered(&outer);
         if (ctx->Rip == (DWORD64)current) {
             stack = ctx->Rsp + 8;
             frame = ctx->Rbp;
         }
-        if (outer.Rsp != stack || outer.Rbp != frame) abort();
+        CONTEXT outer = *ctx;
+        if (!unknown((const unsigned char *)ctx->Rip)) {
+            recovered(&outer, (DWORD64)current);
+            if (outer.Rsp != stack || outer.Rbp != frame) abort();
+        }
         steps++;
     }
     // Skip the callee, which arms the flag again before it returns.
@@ -187,7 +201,7 @@ __attribute__((noinline)) static word reply(word n, word *words) {
     CONTEXT ctx;
     RtlCaptureContext(&ctx);
     step(&ctx, (DWORD64)reply);
-    recovered(&ctx);
+    recovered(&ctx, (DWORD64)current);
     if (traps) {
         armed = 1;
         __asm__ volatile("pushfq\n\torq $0x100, (%%rsp)\n\tpopfq" ::: "cc", "memory");
@@ -196,7 +210,18 @@ __attribute__((noinline)) static word reply(word n, word *words) {
     return n * 3 + 1;
 }
 
-static int check(hold f, unsigned words, unsigned doubles) {
+// The tested function has restored every register before it jumps here.
+__attribute__((noinline)) word *finish(word *words) {
+    finished++;
+#if defined(_WIN32)
+    CONTEXT ctx;
+    RtlCaptureContext(&ctx);
+    recovered(&ctx, (DWORD64)finish);
+#endif
+    return words;
+}
+
+static int check(hold f, unsigned words, unsigned doubles, word tails) {
     for (int64_t n = 1; n < 20; n += 3) {
         word actual[5], expected[5];
         double x[11], y[11];
@@ -214,11 +239,12 @@ static int check(hold f, unsigned words, unsigned doubles) {
         }
         current = f;
         calls = 0;
+        finished = 0;
 #if defined(_WIN32)
         traps = n == 4 ? TRAP : 0;
         steps = 0;
 #endif
-        if (run(f, reply, n, actual, x) != actual || calls != (word)n) return 1;
+        if (run(f, reply, n, actual, x) != actual || calls != (word)n || finished != tails) return 1;
 #if defined(_WIN32)
         if (traps && steps < 30) return 1;
 #endif
@@ -231,7 +257,8 @@ int main(void) {
 #if defined(_WIN32)
     if (!AddVectoredExceptionHandler(1, stop)) return 1;
 #endif
-#define CHECK(w, d) if (check(hold_##w##_##d, w, d)) { puts(#w " words, " #d " doubles"); return 1; }
+#define CHECK(w, d) if (check(hold_##w##_##d, w, d, 0) || check(tail_##w##_##d, w, d, 1)) { \
+        puts(#w " words, " #d " doubles"); return 1; }
     SHAPES(CHECK)
     return 0;
 }

@@ -1,0 +1,158 @@
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_writer::open_cleanup;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::inlining::inline_calls;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::tail_calls::tail_fits;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn abis() -> Vec<PlatformAbi> {
+    return [
+        PlatformAbi::LinuxSystemV,
+        PlatformAbi::LinuxAapcs64,
+        PlatformAbi::LinuxLp64d,
+        PlatformAbi::MacX86_64,
+        PlatformAbi::AppleArm64,
+        PlatformAbi::WindowsX64,
+    ];
+}
+
+// f(n) = n == 0 ? answer : g(n - 1)
+fn step(string callee, int answer) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let done = entry.push(Node::Apply(Binary::Eq, 0, zero));
+    entry.exit = Exit::Branch(done, new Edge(1, []), new Edge(2, [0]));
+    let none: Vec<Width> = [];
+    let end = Block::new(none);
+    end.exit = Exit::Return(end.push(Node::Const(w, answer)));
+    let next = Block::new([w]);
+    let one = next.push(Node::Const(w, 1));
+    let less = next.push(Node::Apply(Binary::Sub, 0, one));
+    next.exit = Exit::Tail(next.push(Node::Direct(callee, [less], w)));
+    return new Graph([entry, end, next], w);
+}
+
+fn failure(Graph g) -> Option<Error> {
+    return match verify_graph(g) {
+        Ok(_) => None,
+        Err(e) => Some(e),
+    };
+}
+
+test("only the last call of a block can be a tail call") {
+    let w = Width::I64;
+    assert!(failure(step("g", 1)).is_none());
+    let b = Block::new([w]);
+    let call = b.push(Node::Direct("g", [0], w));
+    let more = b.push(Node::Apply(Binary::Add, call, 0));
+    b.exit = Exit::Tail(call);
+    assert!(matches!(Some(Error::InvalidTail(0, 1)), failure(new Graph([b], w))));
+    b.exit = Exit::Tail(more);
+    assert!(matches!(Some(Error::InvalidTail(0, 2)), failure(new Graph([b], w))));
+    b.exit = Exit::Tail(3);
+    assert!(matches!(Some(Error::InvalidLocal(0, 3)), failure(new Graph([b], w))));
+    let empty = Block::new([w]);
+    empty.exit = Exit::Tail(0);
+    assert!(matches!(Some(Error::InvalidTail(0, 0)), failure(new Graph([empty], w))));
+    let other = Block::new([w]);
+    other.exit = Exit::Tail(other.push(Node::Direct("g", [0], Width::F64)));
+    assert!(matches!(Some(Error::WrongResult), failure(new Graph([other], w))));
+    // Void and I64 results have the same value but not the same signature.
+    let void = Block::new([w]);
+    void.exit = Exit::Tail(void.push(Node::Direct("g", [0], Width::Void)));
+    assert!(matches!(Some(Error::WrongResult), failure(new Graph([void], w))));
+    assert!(failure(new Graph([void], Width::Void)).is_none());
+}
+
+fn tails(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        if let Exit::Tail(_) = b.exit {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test("inlining keeps a tail call only where the caller had one") {
+    let w = Width::I64;
+    let nested = inline_calls(step("g", 1), "g", step("f", 0))?;
+    assert!(tails(nested) == 1);
+    let b = Block::new([w]);
+    let call = b.push(Node::Direct("g", [0], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, call, 0)));
+    let plain = inline_calls(new Graph([b], w), "g", step("f", 0))?;
+    assert!(tails(plain) == 0);
+    // A body that always leaves through its own tail call.
+    let only = Block::new([w]);
+    only.exit = Exit::Tail(only.push(Node::Direct("h", [0], w)));
+    let chain = inline_calls(step("g", 1), "g", new Graph([only], w))?;
+    assert!(tails(chain) == 1);
+}
+
+test("a client can ask whether the stack arguments fit") {
+    let w = Width::I64;
+    let few = new Prototype([w], w);
+    let many = new Prototype([w, w, w, w, w, w, w, w, w, w], w);
+    for abi in abis() {
+        let spec = TargetSpec::baseline(abi);
+        assert!(
+            tail_fits(spec, few, few) && tail_fits(spec, many, few) && tail_fits(spec, many, many),
+        );
+        assert!(!tail_fits(spec, few, many));
+        assert!(!tail_fits(spec, few, new Prototype([w], Width::I32)));
+        let pair = new Prototype([w], Width::I64Pair);
+        assert!(tail_fits(spec, pair, pair));
+        let windows = abi == PlatformAbi::WindowsX64;
+        // Windows passes the address of a copy in the caller's frame.
+        if spec.linux_abi().is_some() || windows {
+            let vector = new Prototype([Width::F32x4], w);
+            assert!(tail_fits(spec, vector, vector) == !windows);
+        }
+        let wide = new Prototype([Width::I128], Width::I128);
+        assert!(tail_fits(spec, wide, wide) == !windows);
+    }
+}
+
+test("a tail call that needs more stack arguments is an error") {
+    let w = Width::I64;
+    for abi in abis() {
+        let out = TargetSpec::baseline(abi).open(true)?;
+        let b = Block::new([w]);
+        b.exit = Exit::Tail(b.push(Node::Direct("g", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], w)));
+        assert!(matches!(Err(Error::Unsupported(_)), out.graph("f", new Graph([b], w))));
+        let c = Block::new([w, w, w, w, w, w, w, w, w, w]);
+        c.exit = Exit::Tail(c.push(Node::Direct("g", [9, 8, 7, 6, 5, 4, 3, 2, 1, 0], w)));
+        assert!(out.graph("f", new Graph([c], w)).is_ok());
+    }
+}
+
+test("a protected call cannot be a tail call") {
+    let w = Width::I64;
+    for abi in abis() {
+        if abi == PlatformAbi::WindowsX64 {
+            continue;
+        }
+        let out = open_cleanup(TargetSpec::baseline(abi))?;
+        let b = Block::new([w]);
+        let first = b.push(Node::Direct("g", [0], w));
+        let last = b.push(Node::Direct("h", [first], w));
+        b.exit = Exit::Tail(last);
+        let g = new Graph([b], w);
+        // The frame stays for the first call and goes before the second.
+        assert!((out.graph)("kept", g, [new OnUnwind(0, first, "drop")]).is_ok());
+        assert!((out.graph)("lost", g, [new OnUnwind(0, last, "drop")]).is_err());
+    }
+}

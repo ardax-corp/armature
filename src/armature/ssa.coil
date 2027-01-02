@@ -13,7 +13,7 @@ use armature::graph::Graph;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::validate_graph;
-use armature::graph::verify_exit;
+use armature::graph::verify_exit_at;
 use armature::ir::Node;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -153,6 +153,9 @@ impl Analysis {
             Exit::Return(value) => {
                 self.read(index, id, value)?;
             },
+            Exit::Tail(value) => {
+                self.read(index, id, value)?;
+            },
             Exit::Jump(e) => {
                 self.edge(index, id, e)?;
             },
@@ -173,7 +176,7 @@ impl Analysis {
                 raise Error::MissingExit(index);
             },
         }
-        verify_exit(view, index, self.widths, b.exit)?;
+        verify_exit_at(view, index, self.widths, id, b.exit)?;
     }
 
     /// RPO visits dominators before uses even when blocks are out of layout
@@ -350,6 +353,7 @@ fn rewrite(Block b, Vec<Width> params, Vec<int> ids, Vec<Vec<int>> extras) -> Bl
 fn rewrite_exit(Exit exit, Vec<int> ids, Vec<Vec<int>> extras) -> Exit {
     return match exit {
         Exit::Return(v) => Exit::Return(ids[v]),
+        Exit::Tail(v) => Exit::Tail(ids[v]),
         Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
         Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
         Exit::Jump(e) => Exit::Jump(rewrite_edge(e, ids, extras)),

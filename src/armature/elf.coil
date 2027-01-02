@@ -534,6 +534,9 @@ impl Writer {
                 offset = (offset + 15) & -16;
                 for r in f.relocations {
                     let (arch, number, width) = encoding(r.kind);
+                    if r.kind == RelocKind::ArmCall26 && f.body[r.offset + 3] < 0x80 as byte {
+                        number = 282; // R_AARCH64_JUMP26, for the B of a tail call
+                    }
                     out.put(offset + r.offset, 8);
                     out.put(number, 4);
                     let symbol = indices.get_or(r.symbol, 0) + local;

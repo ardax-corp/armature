@@ -13,6 +13,13 @@ trap 'rm -rf -- "$work"' EXIT
 for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-windows; do
     obj="$work/$arch.o"
     "$work/emit" "$arch" >"$obj"
+    if [[ $group == tail_calls && $arch == aarch64 ]]; then
+        # An ordinary call and a tail call of external functions.
+        readelf -Wr "$obj" >"$work/relocations"
+        grep -Eq 'R_AARCH64_CALL26 .* clobber ' "$work/relocations"
+        grep -Eq 'R_AARCH64_JUMP26 .* clobber ' "$work/relocations"
+        if grep -E 'R_AARCH64_CALL26 .* (even|odd) ' "$work/relocations"; then exit 1; fi
+    fi
     flags=(-std=c11 -O2 -Wall -Wextra -Werror -fasynchronous-unwind-tables -fomit-frame-pointer "tests/$group.c" "$obj" -o "$work/run")
     case $arch in
         x86_64)

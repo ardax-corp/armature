@@ -44,7 +44,7 @@ use armature::x64::rip_address;
 use armature::x64::float_target;
 use armature::x64::machine;
 use armature::x64::setup_frame;
-use armature::x64::return_frame;
+use armature::x64::leave_frame;
 use armature::x64::saturate_with;
 use armature::x64::unary_with;
 
@@ -57,7 +57,7 @@ fn symbol_address(Code code, int dst, string name) {
 fn target() -> Machine {
     let m = machine();
     m.address = symbol_address;
-    m.ret = return_frame;
+    m.leave_with(leave_frame);
     m.abi = new Abi(
         [1, 2, 8, 9],
         0,

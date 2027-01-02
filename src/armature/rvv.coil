@@ -119,6 +119,17 @@ fn pack_predicate(Code code, int dst, int n) {
     }
 }
 
+// The immediate has five bits, so a 64-bit lane may need several steps.
+fn shift(Code code, Binary op, int dst, int src, int count) {
+    let opcode = integer_op(op) | 0x3000; // vsll.vi, vsrl.vi, vsra.vi
+    while count > 31 {
+        vv(code, opcode, dst, src, 31);
+        count -= 31;
+        src = dst;
+    }
+    vv(code, opcode, dst, src, count);
+}
+
 // Gather cannot overwrite its source. Use v31 in that case, and
 // construct nonuniform index vectors entirely in the vector file.
 fn permute(Code code, int dst, int src, Vec<int> order) {
@@ -212,6 +223,7 @@ fn emit_region(Code code, Machine m, Kernel k, Vec<int> args, Vec<int> homes, in
                             vv(code, opcode, dst, regs[a], regs[b]);
                         }
                     },
+                    Step::Shift(op, a, count) => shift(code, op, dst, regs[a], count),
                     Step::CompareFloat(op, a, b) => {
                         float_predicate(code, op, regs[a], regs[b]);
                         ready = id == packed;

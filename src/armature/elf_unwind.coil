@@ -237,9 +237,8 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
     // The prologue saves the incoming return address once for the body.
     m.abi.entry_bytes = 16;
     m.abi.link = -1;
-    let ret = m.ret;
     let trap = m.trap;
-    m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
+    m.leave_with(fn (Code code, Code -> unit last) use (p) => exit_frame(p, code, last));
     if !p.compact {
         m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
     }

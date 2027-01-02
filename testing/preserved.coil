@@ -20,8 +20,9 @@ const I = Width::I64;
 
 const F = Width::F64;
 
-// f(callback, n, words, doubles) updates both arrays in place.
-fn hold(int words, int doubles) -> Graph {
+// f(callback, n, words, doubles) updates both arrays in place. It returns
+// the address of the words, or what finish makes of it in a tail call.
+fn hold(int words, int doubles, bool tail) -> Graph {
     let entry = Block::new([I, I, I, I]);
     let values: Vec<int> = [0, 1, 2, 3];
     let types: Vec<Width> = [I, I, I, I];
@@ -63,7 +64,11 @@ fn hold(int words, int doubles) -> Graph {
     for i in 0..doubles {
         let _ = done.push(Node::StoreAt(3, 8 * i, d + i));
     }
-    done.exit = Exit::Return(2);
+    done.exit = if tail {
+        Exit::Tail(done.push(Node::Direct("finish", [2], I)))
+    } else {
+        Exit::Return(2)
+    };
     return new Graph([entry, body, done], I);
 }
 
@@ -78,7 +83,8 @@ fn main() {
     // No saves, integers, doubles, and both in even and odd numbers.
     for shape in [(0, 1), (3, 0), (0, 5), (2, 9), (3, 10), (4, 3)] {
         let (words, doubles) = shape;
-        let _ = m.graph(format("hold_%i_%i", words, doubles), hold(words, doubles))?;
+        let _ = m.graph(format("hold_%i_%i", words, doubles), hold(words, doubles, false))?;
+        let _ = m.graph(format("tail_%i_%i", words, doubles), hold(words, doubles, true))?;
     }
     if write_all(stdout(), m.finish()?).is_err() {
         raise Error::Unsupported("write failed");

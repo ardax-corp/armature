@@ -99,7 +99,8 @@ class EntrySaves {
     pub bytes: fn(int, int) -> int,
     // Replaces the setup of a function that saves registers.
     pub enter: fn(Code, int, int) -> unit,
-    // Runs before the return callback, after the frame is released.
+    // Runs before the return and tail call callbacks, after the frame is
+    // released.
     pub leave: fn(Code, int, int) -> unit,
 }
 

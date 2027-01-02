@@ -249,7 +249,7 @@ A bare trap emits `unreachable`. To report its reason and site, call
 a host function before the trap.
 
 Vector kernels operate on 16-byte snapshots. Common arithmetic,
-comparisons, shuffles and sign masks use SIMD128. Kernels with per-lane
+comparisons, shifts by one count, shuffles and sign masks use SIMD128. Kernels with per-lane
 shift counts, byte multiplication or unsigned I64 ordering fall back to
 scalar instructions. A module with packed instructions requires a SIMD
 engine. Use explicit buffers for vector parameters and results.
@@ -288,6 +288,9 @@ without slots get no frame for that.
 at once into a tail call, so a recursion of such calls takes no stack. The
 frame of the function is gone by then, so the callee may not use an address
 of one of its slots. Functions with release actions or source maps keep their calls.
+To choose for one call, or to end with an indirect call, use
+[`Exit::Tail`](blocks.md#tail-calls) in the graph instead. It always becomes
+a tail call and needs no setting of the module.
 
 Pass the same `Choices` to `wasm_key` when bodies are cached.
 

@@ -24,6 +24,10 @@ use armature::ir::has_float;
 use armature::ir::is_vector;
 use armature::ir::node_requirements;
 use armature::ir::NodeRequirements;
+use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::fp::arrange_mixed;
+use armature::branches::leave_held;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
 use armature::branches::Placements;
@@ -54,6 +58,7 @@ use armature::fp::scalar_result;
 use armature::convention::EntrySaves;
 use armature::convention::Signature;
 use armature::machine::Machine;
+use armature::machine::TailJump;
 use armature::flow::analyze_flow;
 use armature::flow::successors;
 use armature::flow::filled;
@@ -440,6 +445,9 @@ fn graph_requirements(Graph g) -> NodeRequirements {
     }
     let result = NodeRequirements::Plain;
     for block in g.blocks {
+        if let Exit::Tail(_) = block.exit {
+            return NodeRequirements::ScalarAbi;
+        }
         match node_requirements(block.nodes) {
             NodeRequirements::Plain => {},
             NodeRequirements::Kernel => {
@@ -571,8 +579,14 @@ impl MoveSink for EdgeMoves {
 // Whether the function can run without the entry sequence of its target.
 fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
     if let Some(bare) = t.abi.bare {
-        for plan in plans {
-            if plan.fp_live.len() > 0 || plan.gp_live.len() > 0 {
+        for i in 0..plans.len() {
+            // A tail call needs no frame of its own.
+            let calls = if let Exit::Tail(_) = g.blocks[i].exit {
+                1
+            } else {
+                0
+            };
+            if plans[i].fp_live.len() > calls || plans[i].gp_live.len() > calls {
                 return false;
             }
         }
@@ -646,6 +660,14 @@ fn transfer_words<T: MoveSink>(
     schedule(sink, m, dest, source);
 }
 
+fn without_last<T>(Vec<T> all) -> Vec<T> {
+    let out: Vec<T> = Vec::with_capacity(all.len());
+    for i in 0..all.len() - 1 {
+        out.push(all[i]);
+    }
+    return out;
+}
+
 impl GraphBody for ScalarBody {
     pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame, bool held) {
         scalar_entry(
@@ -676,6 +698,87 @@ impl GraphBody for ScalarBody {
     pub fn restore(ScalarBody body, Code code) {
         move_area(code, body.target, body.floats, false);
     }
+    pub fn tail(
+        ScalarBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {
+        let t = body.target;
+        let plan = body.plans[index];
+        let node = block.nodes[block.nodes.len() - 1];
+        let (pointer, inputs) = match call_inputs(node) {
+            Some(pair) => pair,
+            None => {
+                raise Error::Unsupported("the last instruction is not a call");
+            },
+        };
+        let jump = match m.tail {
+            Some(value) => value,
+            None => {
+                raise Error::Unsupported("tail calls on this target");
+            },
+        };
+        let symbol = if let Node::Direct(name, _, _) = node {
+            name
+        } else {
+            ""
+        };
+        if let Some(hooks) = t.hooks {
+            if hooks.reserve(symbol) != 0 {
+                raise Error::Unsupported("a tail call leaves no frame to clean up");
+            }
+        }
+        let params: Vec<Width> = Vec::with_capacity(inputs.len());
+        for v in inputs {
+            params.push(widths[v]);
+        }
+        let sig = t.abi.classify(params, call_result(node))?;
+        if sig.stack_bytes > body.entry.stack_bytes {
+            raise Error::Unsupported("tail call needs more stack argument space");
+        }
+        // The callee finds its stack arguments where this function found
+        // its own. All of those are in their homes since the entry.
+        let base = m.abi.aligned(frame + body.kept * 8) + m.abi.entry_bytes;
+        arrange_mixed(code, m, t, widths, plan.gp, plan.regs, pointer, inputs, sig, 0, base, false);
+        if held {
+            body.restore(code);
+        }
+        leave_held(code, m, frame, body.kept, held);
+        let reg = m.abi.pointer;
+        jump.leave(
+            code,
+            fn (Code out) use (jump, pointer, reg, node, symbol) {
+                if pointer < 0 {
+                    jump.symbol(out, symbol);
+                    return;
+                }
+                if let Node::IndirectAt(
+                    _,
+                    _,
+                    _,
+                    key,
+                    log,
+                ) = node {
+                    out.mark_call(log, key);
+                }
+                jump.address(out, reg);
+            },
+        );
+        if let Some(trace) = body.markers {
+            if let Some(points) = trace.blocks[index] {
+                // End a statement that contains the call.
+                if points.next() == widths.len() {
+                    points.mark(code, widths.len());
+                }
+            }
+        }
+        return Ok(());
+    }
     pub fn instructions(
         ScalarBody body,
         Code code,
@@ -685,6 +788,10 @@ impl GraphBody for ScalarBody {
         Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {
+        if let Exit::Tail(_) = block.exit {
+            let rest = new Block(block.params, without_last(block.nodes), Exit::Unset);
+            return body.instructions(code, m, index, rest, without_last(widths), low);
+        }
         let (start, aligned) = if body.local_bases.len() == 0 {
             (0, 0)
         } else {
@@ -1485,6 +1592,7 @@ fn place_mixed(
         let usable = (gp.available & ~gp.reserved()) | stable;
         let output = match b.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(b.params, g.result, b.nodes, output);
@@ -1676,26 +1784,20 @@ fn save_on_entry(
 ) -> (Machine, FloatTarget) {
     let (enter, leave, ret) = (saves.enter, saves.leave, m.ret);
     t.abi.setup = Some(fn (Code code) use (enter, kept, floats) => enter(code, kept, floats));
-    m.ret = fn (Code code) use (leave, ret, kept, floats) => restore_and_return(
-        leave,
-        ret,
-        code,
-        kept,
-        floats,
-    );
+    m.ret = fn (Code code) use (leave, ret, kept, floats) {
+        leave(code, kept, floats);
+        ret(code);
+    };
+    if let Some(jump) = m.tail {
+        let rest = jump.leave;
+        let restored = fn (Code code, Code -> unit last) use (leave, rest, kept, floats) {
+            leave(code, kept, floats);
+            rest(code, last);
+        };
+        m.tail = Some(new TailJump(restored, jump.address, jump.symbol));
+    }
     m.abi.entry_bytes += (saves.bytes)(kept, floats);
     return (m, t);
-}
-
-fn restore_and_return(
-    fn(Code, int, int) -> unit leave,
-    fn(Code) -> unit ret,
-    Code code,
-    int kept,
-    int floats,
-) {
-    leave(code, kept, floats);
-    ret(code);
 }
 
 fn emit_with_layout(
@@ -1878,6 +1980,7 @@ fn plan_blocks(
         }
         let output = match block.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(block.params, g.result, block.nodes, output);
