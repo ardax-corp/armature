@@ -110,14 +110,14 @@ test("workers run every pass of an optimization level") {
         ("another", caller()),
     ];
     for level in [Level::Fast, Level::Full] {
-        let passes = level_graphs(level, TargetSpec::parse("x86_64")?);
+        let passes = level_graphs(level, Some(TargetSpec::parse("x86_64")?));
         let simple = transform_graph_many(leaf(), passes)?;
         assert!(simple.blocks[0].nodes[0] != Node::StackSlot(8));
         let ordered = transform_graph_many(caller(), passes)?;
         assert!(ordered.blocks[1].exit != Exit::Return(0));
         for arch in ["x86_64", "aarch64", "riscv64"] {
             let spec = TargetSpec::parse(arch)?;
-            let passes = level_graphs(level, spec);
+            let passes = level_graphs(level, Some(spec));
             let direct = spec.open_object(true)?;
             for (name, graph) in jobs {
                 let _ = direct.code.graph(name, transform_graph_many(graph, passes)?)?;

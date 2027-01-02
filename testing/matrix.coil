@@ -27,6 +27,7 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::transform_many;
+use armature::pair_args::PairPlan;
 use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
@@ -451,12 +452,12 @@ fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
     return new Graph(blocks, g.result);
 }
 
-fn variant(TargetSpec spec, Graph g, int kind) -> Result<Graph, Error> {
+fn variant(Option<TargetSpec> target, Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
     }
     if kind == 2 {
-        return transform_graph_many(g, level_graphs(Level::Full, spec));
+        return transform_graph_many(g, level_graphs(Level::Full, target));
     }
     let passes = scalar_graphs(false);
     passes.push(coalesce_params);
@@ -464,7 +465,13 @@ fn variant(TargetSpec spec, Graph g, int kind) -> Result<Graph, Error> {
     return transform_graph_many(g, passes);
 }
 
-fn emit(TargetSpec spec, Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
+fn emit(
+    Option<TargetSpec> target,
+    Emitter out,
+    string name,
+    Graph g,
+    int kind,
+) -> Result<int, Error> {
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
@@ -475,7 +482,7 @@ fn emit(TargetSpec spec, Emitter out, string name, Graph g, int kind) -> Result<
             return out.function(name, f);
         }
     }
-    return out.graph(name, variant(spec, g, kind)?);
+    return out.graph(name, variant(target, g, kind)?);
 }
 
 fn report(string message) {
@@ -534,7 +541,7 @@ fn main() {
         };
         for kind in 0..3 {
             let name = "c" + at.show() + "_" + kind.show();
-            match variant(spec, g, kind) {
+            match variant(target, g, kind) {
                 Ok(optimized) => {
                     if let Some(target) = native {
                         if let Err(message) = check_case(target, optimized) {
@@ -548,7 +555,7 @@ fn main() {
                     continue;
                 },
             }
-            if let Err(e) = emit(spec, out, name, g, kind) {
+            if let Err(e) = emit(target, out, name, g, kind) {
                 report(name + " emit " + e.show());
             }
         }

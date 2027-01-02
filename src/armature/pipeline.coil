@@ -17,9 +17,10 @@ use armature::ir::transform_many;
 use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::targets::Emitter;
-use armature::targets::TargetSpec;
 use armature::updates::delay_updates_tracked;
+use armature::addresses::Form;
 use armature::addresses::address_form;
+use armature::targets::TargetSpec;
 use armature::addresses::repeat_addresses_tracked;
 use armature::fold::fold_constants;
 use armature::fold::fold_graph_constants;
@@ -103,8 +104,11 @@ enum Level {
 
 /// Every pass of a level in order, with source tracking. The list ends with
 /// the placement of the blocks, so nothing has to follow it. The target
-/// decides only how addresses are computed.
-fn tracked_level(Level level, TargetSpec spec) -> Vec<fn(Graph, Option<Places>) -> Graph> {
+/// decides how addresses are computed. WebAssembly has no spec: pass None.
+fn tracked_level(
+    Level level,
+    Option<TargetSpec> target,
+) -> Vec<fn(Graph, Option<Places>) -> Graph> {
     let full = level == Level::Full;
     let passes: Vec<fn(Graph, Option<Places>) -> Graph> = [
         fold_graph_constants_tracked,
@@ -141,8 +145,11 @@ fn tracked_level(Level level, TargetSpec spec) -> Vec<fn(Graph, Option<Places>) 
         passes.push(coalesce_params_tracked);
         passes.push(vectorize_graph_tracked);
     }
+    let form = match target {
+        Some(spec) => address_form(spec),
+        None => Form::Plain,
+    };
     // No pass may merge equal addresses after this one.
-    let form = address_form(spec);
     passes
         .push(
             fn (Graph g, Option<Places> places) use (form) => repeat_addresses_tracked(
@@ -158,9 +165,9 @@ fn tracked_level(Level level, TargetSpec spec) -> Vec<fn(Graph, Option<Places>) 
 }
 
 /// The passes of tracked_level for graphs without source positions.
-fn level_graphs(Level level, TargetSpec spec) -> Vec<Graph -> Graph> {
+fn level_graphs(Level level, Option<TargetSpec> target) -> Vec<Graph -> Graph> {
     let passes: Vec<Graph -> Graph> = Vec::new();
-    for pass in tracked_level(level, spec) {
+    for pass in tracked_level(level, target) {
         passes.push(fn (Graph g) use (pass) => pass(g, None));
     }
     return passes;

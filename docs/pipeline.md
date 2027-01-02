@@ -40,9 +40,10 @@ fn main() {
 
 ## Start from an optimization level
 
-`level_graphs(level, spec)` returns a complete list for graphs, including the
+`level_graphs(level, target)` returns a complete list for graphs, including the
 final [block order](blocks.md). Use it instead of `scalar_graphs` unless you
-need your own order.
+need your own order. The level depends on the target in a few places. Pass
+`Some(spec)`, or `None` for WebAssembly.
 
 ```coil
 use armature::graph::{Block, Exit, Graph, transform_graph_many};
@@ -58,7 +59,8 @@ fn main() {
     let x = b.push(Node::Load(w, slot));
     b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, x)));
     let spec = TargetSpec::baseline(PlatformAbi::LinuxAapcs64);
-    let g = transform_graph_many(new Graph([b], w), level_graphs(Level::Fast, spec))?;
+    let passes = level_graphs(Level::Fast, Some(spec));
+    let g = transform_graph_many(new Graph([b], w), passes)?;
     // Only the addition is left.
     if g.blocks[0].nodes.len() != 1 {
         raise armature::ir::Error::BadBody;
@@ -95,7 +97,7 @@ Both promote private stack slots, so read about [which slots stay in
 memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
 calls, because only you know the other functions.
 [Inline](blocks.md#inlining-direct-calls) before you run a level. Use
-`tracked_level(level, spec)` to
+`tracked_level(level, target)` to
 [keep source positions](#preserve-source-positions-through-optimization),
 and `define_level` to run a level on [compiler
 threads](parallel-scalar.md) or behind a [cache](cache.md#skip-scalar-passes-on-a-hit).
@@ -163,7 +165,7 @@ changes the call's node number, but the call still points to line 8.
 2. Choose `armature::pipeline::tracked_graphs(false)` for the same pass
    order as `scalar_graphs(false)`. Pass `true` to promote private slots.
    Append `armature::loops::reorder_tracked` for loop scheduling. Or
-   choose `tracked_level(level, spec)`, which already ends with it.
+   choose `tracked_level(level, target)`, which already ends with it.
 3. Call `optimize(input, passes)?` and use the returned map for inlining
    and compilation. Plan watches using the optimized graph's value IDs.
    Optimization rejects maps that already contain inline spans or watch

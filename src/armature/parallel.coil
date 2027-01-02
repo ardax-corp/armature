@@ -27,7 +27,7 @@ fn pipeline(Plan plan, TargetSpec spec) -> Vec<Graph -> Graph> {
     return match plan {
         Plan::Raw => Vec::new(),
         Plan::Scalar(slots, _) => scalar_graphs(slots),
-        Plan::Level(level) => level_graphs(level, spec),
+        Plan::Level(level) => level_graphs(level, Some(spec)),
     };
 }
 
