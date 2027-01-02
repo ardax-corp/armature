@@ -1,0 +1,229 @@
+// Preserved registers of Windows x64 functions, and the unwind codes that
+// describe them. The unwinder restores registers only if the fixed prologue
+// saves them, so a function saves all of them there:
+//
+//     push rbp
+//     push rbx, rsi, ...
+//     sub  rsp, n            ; XMM registers and alignment
+//     mov  rbp, rsp
+//     movaps [rsp + 16 i], xmm6 + i
+//
+// The system requires that RBP is set before anything is stored at an offset.
+// RBP points below the saves. Everything relative to it, such as the
+// slots that termination handlers read, stays where it is without them.
+// Object and image writers read the codes from these instructions. No other
+// record of the saves has to travel with a compiled body.
+use armature::Code;
+use armature::x64::frame_change;
+use armature::x64::scaled_address;
+use armature::convention::EntrySaves;
+
+/// RBX, RSI, RDI and R12 to R15. The first ones have shorter encodings.
+fn preserved_integers() -> Vec<int> {
+    return [3, 6, 7, 12, 13, 14, 15];
+}
+
+/// XMM6 to XMM15. The ABI preserves all 128 bits of each.
+fn preserved_floats() -> Vec<int> {
+    return [6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+}
+
+// An even number of pushes keeps the stack aligned without padding.
+fn pushed(int integers) -> int {
+    if integers == 7 {
+        return integers;
+    }
+    return integers + (integers & 1);
+}
+
+fn area(int integers, int floats) -> int {
+    return 16 * floats + 8 * (pushed(integers) & 1);
+}
+
+fn save_bytes(int integers, int floats) -> int {
+    return 8 * pushed(integers) + area(integers, floats);
+}
+
+fn push(Code code, int reg, bool enter) {
+    if reg >= 8 {
+        code.emit(0x41);
+    }
+    code.emit((if enter {
+        0x50
+    } else {
+        0x58
+    }) | (reg & 7));
+}
+
+fn move_floats(Code code, int count, bool store) {
+    for i in 0..count {
+        // MOVAPS, from the aligned end of the area.
+        scaled_address(
+            code,
+            if store {
+                0x0f29
+            } else {
+                0x0f28
+            },
+            false,
+            4,
+            6 + i,
+            -1,
+            0,
+            16 * i,
+        );
+    }
+}
+
+fn enter(Code code, int integers, int floats) {
+    code.emit(0x55); // push rbp
+    let regs = preserved_integers();
+    for i in 0..pushed(integers) {
+        push(code, regs[i], true);
+    }
+    let bytes = area(integers, floats);
+    if bytes > 0 {
+        frame_change(code, bytes, true);
+    }
+    code.emit(0x48);
+    code.emit(0x89);
+    code.emit(0xe5); // mov rbp, rsp
+    move_floats(code, floats, true);
+}
+
+// RSP equals RBP here. The final addition and pops form an epilogue that
+// the unwinder recognizes. Before them it still uses RBP.
+fn leave(Code code, int integers, int floats) {
+    move_floats(code, floats, false);
+    let bytes = area(integers, floats);
+    if bytes > 0 {
+        frame_change(code, bytes, false);
+    }
+    let regs = preserved_integers();
+    let count = pushed(integers);
+    for i in 0..count {
+        push(code, regs[count - 1 - i], false);
+    }
+}
+
+fn entry_saves() -> EntrySaves {
+    return new EntrySaves(save_bytes, enter, leave);
+}
+
+/// Bytes at an offset, or -1 after the end.
+fn peek(Vec<byte> body, int at, int size) -> int {
+    if at + size > body.len() {
+        return -1;
+    }
+    let value = 0;
+    for i in 0..size {
+        value = value | (body[at + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+/// The length of MOVAPS [RSP + offset], XMM at this place, or zero if
+/// another instruction is there.
+fn float_store(Vec<byte> body, int at, int reg, int offset) -> int {
+    let code = Code::reserve(16);
+    scaled_address(code, 0x0f29, false, 4, reg, -1, 0, offset);
+    let expected = code.finish();
+    for i in 0..expected.len() {
+        if peek(body, at + i, 1) != expected[i] as int {
+            return 0;
+        }
+    }
+    return expected.len();
+}
+
+/// The start of an UNWIND_INFO record: version, flags, prologue length, code
+/// count, frame register and the codes. Return none for another prologue.
+fn prologue_info(Vec<byte> body, int flags) -> Option<Vec<int>> {
+    if peek(body, 0, 1) != 0x55 {
+        return None;
+    }
+    // Operation and operand in prologue order, with the offset after it.
+    let codes: Vec<Vec<int>> = [[1 | 5 << 12]]; // PUSH_NONVOL RBP
+    let at = 1;
+    let room = 0;
+    while peek(body, at, 3) != 0xe58948 {
+        if room > 0 {
+            return None; // Only one allocation follows the pushes.
+        }
+        let first = peek(body, at, 1);
+        let long = first == 0x41;
+        let opcode = if long {
+            peek(body, at + 1, 1)
+        } else {
+            first
+        };
+        if (!long && (opcode == 0x53 || opcode == 0x56 || opcode == 0x57)) ||
+           (long && opcode >= 0x54 && opcode <= 0x57) {
+            let reg = (opcode & 7) | (if long {
+                8
+            } else {
+                0
+            });
+            at += if long {
+                2
+            } else {
+                1
+            };
+            codes.push([at | reg << 12]);
+            continue;
+        }
+        if peek(body, at, 3) == 0xec8348 {
+            room = peek(body, at + 3, 1);
+            if room > 127 {
+                return None; // The processor extends the sign.
+            }
+            at += 4;
+        } else if peek(body, at, 3) == 0xec8148 {
+            room = peek(body, at + 3, 4);
+            at += 7;
+        }
+        if room <= 0 || (room & 7) != 0 || room >= 1024 {
+            return None;
+        }
+        if room <= 128 {
+            codes.push([at | 0x200 | (room / 8 - 1) << 12]); // ALLOC_SMALL
+        } else {
+            codes.push([at | 0x100, room / 8]); // ALLOC_LARGE
+        }
+    }
+    at += 3;
+    codes.push([at | 0x300]); // SET_FPREG, offset zero
+    // The allocation holds XMM6 and the registers after it.
+    let floats = room / 16;
+    if floats > 10 {
+        return None;
+    }
+    for i in 0..floats {
+        let length = float_store(body, at, 6 + i, 16 * i);
+        if length == 0 {
+            return None;
+        }
+        at += length;
+        codes.push([at | 0x800 | (6 + i) << 12, i]); // SAVE_XMM128
+    }
+    if at > 255 {
+        return None;
+    }
+    let words: Vec<int> = [];
+    let i = codes.len() - 1;
+    while i >= 0 {
+        for word in codes[i] {
+            words.push(word);
+        }
+        i -= 1;
+    }
+    // Version one, and RBP as the frame register.
+    let out: Vec<int> = [1 | flags << 3 | at << 8, words.len() | 0x500];
+    for word in words {
+        out.push(word);
+    }
+    if (words.len() & 1) != 0 {
+        out.push(0);
+    }
+    return Some(out);
+}

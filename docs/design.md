@@ -1971,6 +1971,26 @@ Saves stay on entry when the two paths join again after the calls, in
 code compiled with value ranges or hooks that capture values, and for
 registers that hold loop inputs in functions without calls.
 
+### Saves in the Windows prologue
+
+Windows x64 finds saved registers through unwind codes, and each code names
+one instruction of the prologue. Saves therefore can't move to a later block
+there. Armature pushes the integer registers, sets RBP and then stores the
+XMM registers ([#83](https://github.com/ardax-corp/armature/issues/83)).
+Windows requires this order for stores at an offset.
+
+- RBP stays below the saves, so the offset of every slot from RBP is the same
+  with and without them. Termination handlers rely on that.
+- The frame needs no room for the saves and keeps its alignment rules.
+- The estimate for a plan already counts one store and one load for each
+  register, so a function with one call outside a loop still saves the
+  values around the call.
+
+The callback loop of [the differential checks](differential.md) keeps four
+values live across a call with ten arguments. Each iteration made 16 stack
+accesses, eight of them for these values. Now it makes eight, all of them
+for arguments and the return address.
+
 ### Registers around internal calls
 
 The [`tuples` and `tiny` workloads](costs.md) call small internal functions.
