@@ -19,6 +19,7 @@ use armature::cfi::Step;
 use armature::cfi::encode_steps;
 use armature::cfi::Trace;
 use armature::cfi::Cleanup;
+use armature::cfi::Compact;
 use armature::cfi::valid_cleanups;
 use armature::object::Unit;
 use armature::signatures::Signatures;
@@ -80,8 +81,9 @@ shared class Profile {
     pub saved_floats: int,
     // The number of the first floating register in unwind tables.
     pub first_float: int,
-    // One fixed frame must describe the whole body, including its traps.
-    pub compact: bool,
+    // Present if one record must describe the whole body, including its
+    // traps. The table of the destination shares it.
+    pub compact: Option<Compact>,
 }
 
 fn arm_table() -> Frames {
@@ -165,6 +167,9 @@ fn begin(Profile p, bool framed) {
     p.saved = 0;
     p.saved_floats = 0;
     p.trace.begin();
+    if let Some(record) = p.compact {
+        record.saved = 0;
+    }
 }
 
 // All three profiles use the encoder numbers for their preserved GPRs
@@ -172,6 +177,9 @@ fn begin(Profile p, bool framed) {
 // The saves sit above locals, at most 16 + 32*8 bytes below the CFA.
 fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
+    if let Some(record) = p.compact {
+        record.integers(regs, count, distance);
+    }
     for i in 0..count {
         let reg = regs[i];
         p.trace.rules.emit(0x80 | reg); // DW_CFA_offset
@@ -183,6 +191,9 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
 // These saves sit below the locals, at any distance that a frame allows.
 fn record_floats(Profile p, int pc, Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
+    if let Some(record) = p.compact {
+        record.floats(regs, count);
+    }
     for i in 0..count {
         p.trace.rules.emit(0x05); // DW_CFA_offset_extended
         p.trace.rules.emit(p.first_float + regs[i]);
@@ -235,7 +246,7 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
 fn scalar(Profile p, Machine m) -> FloatTarget {
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
-    if !p.compact {
+    if p.compact.is_none() {
         t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
     }
     return t;
@@ -248,7 +259,7 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
     let ret = m.ret;
     let trap = m.trap;
     m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
-    if !p.compact {
+    if p.compact.is_none() {
         m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
     }
     let saves = new SaveMap(
@@ -267,6 +278,7 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
             distance,
         ),
         fn (int pc) use (p) => forget_saves(p, pc),
+        p.compact.is_some(),
     );
     return (m, saves);
 }
@@ -384,7 +396,8 @@ fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
 /// Keep only ABI signatures, never the graph or the emitter's mutable trace.
 class Framed {
     relocation: int,
-    apple: bool,
+    // The saves in the compact unwind record of an Apple target.
+    apple: Option<int>,
     artifact: Artifact,
     rules: Vec<byte>,
     params: Vec<Width>,
@@ -400,7 +413,10 @@ impl Framed {
         }
         return new Framed(
             frames.relocation,
-            frames.apple,
+            match frames.apple {
+                Some(record) => Some(record.saved),
+                None => None,
+            },
             artifact,
             frames.trace.rules.finish(),
             params,
@@ -412,7 +428,7 @@ impl Framed {
     pub fn define(Unit unit, Frames frames, string name) -> Result<int, Error> {
         // Each Linux ABI uses a distinct PC-relative relocation. Apple
         // targets share two of them but not the calling convention.
-        if self.relocation != frames.relocation || self.apple != frames.apple {
+        if self.relocation != frames.relocation || self.apple.is_some() != frames.apple.is_some() {
             raise Error::Unsupported("unwind target mismatch");
         }
         let id = unit.define_typed_artifact(
@@ -423,6 +439,9 @@ impl Framed {
             self.calls,
         )?;
         frames.commit_rules(id, self.artifact.bytes.len(), self.rules);
+        if let Some(record) = frames.apple {
+            record.saved = self.apple.unwrap_or(0);
+        }
         return Ok(id);
     }
 }
@@ -558,7 +577,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             0,
-            false,
+            None,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
     }
@@ -578,7 +597,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             64,
-            false,
+            None,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -608,7 +627,7 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         0,
         0,
         32,
-        false,
+        None,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }

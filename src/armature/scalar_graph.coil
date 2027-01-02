@@ -45,6 +45,7 @@ use armature::fp::scalar_plan;
 use armature::fp::frame_size;
 use armature::fp::place_local;
 use armature::ir::local_slot;
+use armature::fp::paired;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
@@ -672,8 +673,19 @@ impl GraphBody for ScalarBody {
             map.forget(code.offset());
         }
     }
-    pub fn restore(ScalarBody body, Code code) {
+    pub fn traps_inside(ScalarBody body) -> bool {
+        return match body.saves {
+            Some(map) => map.fixed,
+            None => false,
+        };
+    }
+    pub fn restore(ScalarBody body, Code code) -> bool {
+        if let Some(move_pairs) = body.target.pairs {
+            move_pairs(code, body.kept, body.floats.count, false);
+            return true;
+        }
         move_area(code, body.target, body.floats, false);
+        return false;
     }
     pub fn instructions(
         ScalarBody body,
@@ -1240,6 +1252,7 @@ fn plan_graph(
         cursor = spills;
     }
     align_spills(g, plans, cursor);
+    kept = paired(t, kept);
     let late = late_saves(m, g, region, plans, kept);
     return Ok(new GraphPlan(plans, cursor, aligned, frame, has_locals, kept, 0, late));
 }
@@ -1537,13 +1550,16 @@ fn place_mixed(
     while floats > 0 && (used_floats & (1 << t.preserved[floats - 1])) == 0 {
         floats -= 1;
     }
-    let (frame, aligned) = frame_size(
-        m,
-        spills + floats * 8,
-        locals,
-        wide + result_bytes(sig),
-        n - 1,
-    )?;
+    kept = paired(t, kept);
+    floats = paired(t, floats);
+    let bytes = floats * 8;
+    let (frame, aligned) = if t.pairs.is_some() {
+        // The floating registers end the frame, next to the integers.
+        let (size, start) = frame_size(m, spills, locals, wide + result_bytes(sig), n - 1)?;
+        (size + bytes, start)
+    } else {
+        frame_size(m, spills + bytes, locals, wide + result_bytes(sig), n - 1)?
+    };
     if kept > capacity(m.abi, frame) {
         raise Error::FrameLimit(0);
     }
@@ -1714,12 +1730,12 @@ fn emit_with_layout(
         }
     }
     let plans = plan.blocks;
-    let (cursor, aligned, frame, kept) = (
-        plan.spills + plan.floats * 8,
-        plan.aligned,
-        plan.frame,
-        plan.kept,
-    );
+    let (area, cursor) = if t.pairs.is_some() {
+        (plan.frame - plan.floats * 8, plan.spills)
+    } else {
+        (plan.spills, plan.spills + plan.floats * 8)
+    };
+    let (aligned, frame, kept) = (plan.aligned, plan.frame, plan.kept);
     let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
@@ -1739,6 +1755,14 @@ fn emit_with_layout(
         homes.push(combined(types[homes.len()], plan.gp, plan.regs, base));
     }
     let late = plan.late;
+    if let Some(next) = late {
+        if let Some(map) = saves {
+            if map.fixed && calls_outside(plans, next.inside) {
+                // Save on entry instead.
+                late = None;
+            }
+        }
+    }
     if let Some(next) = late {
         let params = g.blocks[next.block].params;
         let row = combined(
@@ -1761,7 +1785,7 @@ fn emit_with_layout(
         base,
         local_bases,
         kept,
-        new FloatArea(plan.floats, plan.spills),
+        new FloatArea(plan.floats, area),
         needs_no_setup(t, g, plans),
         saves,
         active,
@@ -1782,6 +1806,16 @@ fn emit_with_layout(
     let artifact = emit_layout(body, m, g, types, homes, frame, kept, late)?;
     copy_ranges(active, markers);
     return Ok(artifact);
+}
+
+fn calls_outside(Vec<ScalarPlan> plans, Vec<bool> inside) -> bool {
+    for i in 0..plans.len() {
+        // A call has an entry even if it keeps no register alive.
+        if !inside[i] && (plans[i].gp_live.len() > 0 || plans[i].fp_live.len() > 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Give the results to the markers of the caller.

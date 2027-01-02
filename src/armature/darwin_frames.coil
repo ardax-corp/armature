@@ -1,129 +1,99 @@
-// A Mach-O file uses compact unwind. JIT code needs a DWARF trace of
-// the same instructions, including every return in a multi-exit graph.
+// The unwind profile of Apple targets. A Mach-O file uses compact unwind
+// records, which describe one frame for the whole body: where the frame
+// record is and which registers it saves. The same bytes serve JIT images,
+// where the trace gives the DWARF rules of each instruction.
 use armature::Artifact;
-use armature::Code;
-use armature::a64::machine as arm_machine;
 use armature::a64::full_range as arm_range;
+use armature::a64::machine as arm_machine;
+use armature::cfi::Compact;
 use armature::cfi::Frames;
-use armature::cfi::Trace;
+use armature::darwin::saved_pairs;
 use armature::darwin::scalar_target;
-use armature::darwin::return_frame as arm_return;
-use armature::darwin::setup_frame as arm_setup_frame;
-use armature::x64::setup_frame;
-use armature::x64::return_frame;
-use armature::elf_unwind::arm_setup;
+use armature::elf_unwind::Profile;
+use armature::elf_unwind::always_steady;
 use armature::elf_unwind::arm_leave;
+use armature::elf_unwind::arm_setup;
 use armature::elf_unwind::arm_table;
+use armature::elf_unwind::tuned_body;
 use armature::features::Features;
+use armature::fp::FloatTarget;
 use armature::graph::Graph;
-use armature::graph::verify_graph;
 use armature::ir::Error;
 use armature::ir::Function;
-use armature::ir::Width;
-use armature::ir::verify;
-use armature::native_forms::native_graph;
-use armature::scalar_graph::lower_classified;
+use armature::machine::Machine;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
-use armature::x64::machine;
 use armature::x64::float_target;
-use armature::x64::full_range;
-use armature::x64_unwind::table;
-use armature::x64_unwind::setup;
+use armature::x64::full_range as x_range;
+use armature::x64::machine as x_machine;
 use armature::x64_unwind::finish_frame;
+use armature::x64_unwind::setup;
+use armature::x64_unwind::table;
 
-fn new_frames(bool arm) -> Frames {
+fn tuned(Machine m, Features features) -> Machine {
+    m.features = features;
+    return m;
+}
+
+fn paired_target(Machine m) -> FloatTarget {
+    let target = scalar_target(m);
+    target.pairs = Some(saved_pairs);
+    return target;
+}
+
+/// The caller installs each body in the returned table, and the profile
+/// records into its trace.
+fn apple_profile(bool arm, Features features) -> (Frames, Profile) {
     let frames = if arm {
         arm_table()
     } else {
         table()
     };
-    frames.apple = true;
-    return frames;
-}
-
-fn enter(Trace trace, bool arm, Code code) {
-    trace.begin();
-    if arm {
-        arm_setup(trace, code);
-    } else {
-        setup(trace, code);
-    }
-}
-
-fn leave(Trace trace, bool arm, Code code, Code -> unit ret) {
-    trace.advance(code.offset());
-    trace.rules.emit(0x0a); // remember the frame for the next block
-    if arm {
-        arm_leave(trace, code);
-    } else {
-        finish_frame(trace, code);
-    }
-    ret(code);
-    trace.advance(code.offset());
-    trace.rules.emit(0x0b);
-}
-
-fn lower(
-    Option<Trace> capture,
-    bool arm,
-    Features features,
-    Graph g,
-    Vec<Vec<Width>> types,
-) -> Result<Artifact, Error> {
-    g = native_graph(g, types, features);
-    let m = if arm {
-        arm_machine()
-    } else {
-        machine()
-    };
-    m.features = features;
-    m.abi.entry_bytes = 16;
-    m.abi.link = -1;
-    // As with compact unwind, traps retain the caller's frame record.
-    let target = if arm {
-        scalar_target(m)
-    } else {
-        float_target(m)
-    };
-    if let Some(trace) = capture {
-        let ret = m.ret;
-        m.ret = fn (Code code) use (trace, arm, ret) => leave(trace, arm, code, ret);
-        target.abi.setup = Some(fn (Code code) use (trace, arm) => enter(trace, arm, code));
-    } else if arm {
-        m.ret = arm_return;
-        target.abi.setup = Some(arm_setup_frame);
-    } else {
-        m.ret = return_frame;
-        target.abi.setup = Some(setup_frame);
-    }
-    if arm {
-        return lower_classified(
-            m,
-            g,
-            types,
-            target,
+    let record = Compact::new(arm);
+    frames.apple = Some(record);
+    let p = if arm {
+        new Profile(
+            fn () use (features) => tuned(arm_machine(), features),
+            frames.trace,
+            arm_setup,
+            arm_leave,
+            paired_target,
             arm_range,
-            Some(PairRule::Whole),
+            PairRule::Whole,
             Packing::Neon,
-        );
-    }
-    return lower_classified(
-        m,
-        g,
-        types,
-        target,
-        full_range,
-        Some(PairRule::Consecutive),
-        Packing::Sse2,
-    );
+            always_steady,
+            true,
+            0,
+            0,
+            64,
+            Some(record),
+        )
+    } else {
+        new Profile(
+            fn () use (features) => tuned(x_machine(), features),
+            frames.trace,
+            setup,
+            finish_frame,
+            float_target,
+            x_range,
+            PairRule::Consecutive,
+            Packing::Sse2,
+            always_steady,
+            true,
+            0,
+            0,
+            0,
+            Some(record),
+        )
+    };
+    return (frames, p);
 }
 
-fn function_body(Trace trace, bool arm, Features features, Function f) -> Result<Artifact, Error> {
-    return lower(Some(trace), arm, features, as_graph(f), [verify(f)?]);
+fn function_body(Profile p, Features features, Function f) -> Result<Artifact, Error> {
+    return tuned_body(p, as_graph(f), features);
 }
 
-fn graph_body(Trace trace, bool arm, Features features, Graph g) -> Result<Artifact, Error> {
-    return lower(Some(trace), arm, features, g, verify_graph(g)?);
+fn graph_body(Profile p, Features features, Graph g) -> Result<Artifact, Error> {
+    return tuned_body(p, g, features);
 }

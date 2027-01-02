@@ -123,6 +123,10 @@ class FloatTarget {
     // in the order to save them. Leave it empty if the unwinder cannot
     // restore them.
     pub preserved: Vec<int>,
+    // Store or reload this many integer and floating registers in pairs
+    // right below the frame record, which the setup must create. Without
+    // it, each register has a slot of its own above the spilled values.
+    pub pairs: Option<fn(Code, int, int, bool) -> unit>,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -758,7 +762,7 @@ fn emit_classified(
         plan,
         frame,
         0,
-        new FloatArea(0, 0),
+        new FloatArea(0, frame),
         false,
         false,
         None,
@@ -847,12 +851,15 @@ fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
 // Optional target notification at the first instruction after all saves.
 // The first preserved register is stored 'distance' bytes below the
 // caller's pre-call SP. Subsequent words have increasing addresses.
+// Saves of a 'fixed' map hold for the whole body instead of from one
+// instruction on, so no call may run without them.
 // The second callback says that the registers hold the caller's values
 // again from this instruction on.
 class SaveMap {
     pub record: fn(int, Vec<int>, int, int) -> unit,
     pub record_floats: fn(int, Vec<int>, int, int) -> unit,
     pub forget: fn(int) -> unit,
+    pub fixed: bool,
 }
 
 /// Floating registers that a function saves, starting at an offset from
@@ -860,6 +867,14 @@ class SaveMap {
 class FloatArea {
     pub count: int,
     pub offset: int,
+}
+
+fn paired(FloatTarget t, int count) -> int {
+    return if t.pairs.is_some() {
+        count + (count & 1)
+    } else {
+        count
+    };
 }
 
 fn move_area(Code code, FloatTarget t, FloatArea area, bool store) {
@@ -879,6 +894,16 @@ fn record_saves(
 ) {
     if let Some(map) = saves {
         let top = m.abi.entry_bytes + m.abi.aligned(frame + kept * 8);
+        if t.pairs.is_some() {
+            for i in 0..kept {
+                map.record(code.offset(), [m.abi.preserved[i]], 1, m.abi.entry_bytes + 8 * (i + 1));
+            }
+            let first = m.abi.entry_bytes + 8 * (kept + 1);
+            for i in 0..area.count {
+                map.record_floats(code.offset(), [t.preserved[i]], 1, first + 8 * i);
+            }
+            return;
+        }
         if kept > 0 {
             map.record(code.offset(), m.abi.preserved, kept, top - frame);
         }
@@ -898,8 +923,12 @@ fn save_all(
     FloatArea area,
     Option<SaveMap> saves,
 ) {
-    save_kept(code, m, frame, kept);
-    move_area(code, t, area, true);
+    if let Some(move_pairs) = t.pairs {
+        move_pairs(code, kept, area.count, true);
+    } else {
+        save_kept(code, m, frame, kept);
+        move_area(code, t, area, true);
+    }
     record_saves(code, m, t, frame, kept, area, saves);
 }
 
@@ -936,7 +965,12 @@ fn scalar_entry(
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {
-            t.local_address(code, reg, frame - bytes);
+            let end = if t.pairs.is_some() {
+                area.offset
+            } else {
+                frame
+            };
+            t.local_address(code, reg, end - bytes);
         }
     }
     let id = 0;

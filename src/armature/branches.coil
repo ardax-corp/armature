@@ -1210,8 +1210,16 @@ trait GraphBody<T> {
     // runs with (or without) saved registers.
     fn save(T body, Code code, Machine m, int frame) -> unit {}
     fn resume(T body, Code code, Machine m, int frame, bool held) -> unit {}
-    // Restore what the shared epilogue does not know about.
-    fn restore(T body, Code code) -> unit {}
+    // Whether a trap leaves the frame as it is, so that the rule for the
+    // body still finds the saved registers.
+    fn traps_inside(T body) -> bool {
+        return false;
+    }
+    // Restore what the shared epilogue does not know about. Return true
+    // if it has nothing left to reload.
+    fn restore(T body, Code code) -> bool {
+        return false;
+    }
     fn instructions(
         T body,
         Code code,
@@ -1251,7 +1259,9 @@ impl GraphBody for IntegerBody {
         save_kept(code, m, frame, body.plan.kept);
     }
     pub fn resume(IntegerBody body, Code code, Machine m, int frame, bool held) {}
-    pub fn restore(IntegerBody body, Code code) {}
+    pub fn restore(IntegerBody body, Code code) -> bool {
+        return false;
+    }
     pub fn instructions(
         IntegerBody body,
         Code code,
@@ -1369,7 +1379,8 @@ fn with_row(Vec<Vec<int>> rows, int index, Vec<int> row) -> Vec<Vec<int>> {
     return out;
 }
 
-fn trap_exit(
+fn trap_exit<T: GraphBody>(
+    T body,
     Code code,
     Machine target,
     Vec<int> regs,
@@ -1383,8 +1394,18 @@ fn trap_exit(
     if args.len() < 2 {
         raise Error::Unsupported("trap needs two integer argument registers");
     }
+    // The operands can be in registers that the epilogue reloads.
     parallel(code, target, args, [regs[reason], regs[site]], target.abi.pointer);
-    leave_held(code, target, frame, kept, held);
+    if !body.traps_inside() {
+        let reload = held && !body.restore(code);
+        leave_held(code, target, frame, kept, reload);
+    } else if !held {
+        // Nothing has changed the registers, so this path can still save them.
+        body.save(code, target, frame);
+        target.trap(code);
+        body.resume(code, target, frame, false);
+        return Ok(());
+    }
     target.trap(code);
 }
 
@@ -1460,23 +1481,15 @@ fn emit_labeled_body<T: GraphBody>(
                 if g.result != Width::Void {
                     body.result(code, target, index, g.blocks[index], types[index], id, g.result);
                 }
-                if held {
-                    body.restore(code);
-                }
-                leave_held(code, target, frame, kept, held);
+                let reload = held && !body.restore(code);
+                leave_held(code, target, frame, kept, reload);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
-                if held {
-                    body.restore(code);
-                }
-                trap_exit(code, target, regs, reason, site, frame, kept, held)?;
+                trap_exit(body, code, target, regs, reason, site, frame, kept, held)?;
             },
             Exit::TrapAt(reason, site, key, log) => {
-                if held {
-                    body.restore(code);
-                }
-                trap_exit(code, target, regs, reason, site, frame, kept, held)?;
+                trap_exit(body, code, target, regs, reason, site, frame, kept, held)?;
                 traps.push((log, key, code.offset()));
             },
             Exit::Jump(edge) => {

@@ -135,9 +135,10 @@ class CompactFrame:
         self.ready, self.ret = len(made), b"\xc0\x03\x5f\xd6" if arm64 else b"\xc3"
 
     def damaged(self):
-        """Claim a register that nothing saved."""
+        """Lose the saved registers, or claim one that nothing saved."""
         encoding = self.encoding
-        self.encoding |= 1 if self.arm else 1 << 16 | 1
+        mode = encoding & 0xff000000
+        self.encoding = mode if encoding != mode else mode | (1 if self.arm else 1 << 16 | 1)
         yield
         self.encoding = encoding
 
@@ -152,6 +153,18 @@ class CompactFrame:
         pairs += [(f"D{r}", f"D{r + 1}") for r in range(8, 16, 2) if code >> 8 + (r - 8) // 2 & 1]
         return [(getattr(arm, "UC_ARM64_REG_" + name), -8 - 8 * i)
                 for i, name in enumerate(name for pair in pairs for name in pair)]
+
+    def settled(self, code, at):
+        """Whether an unwinder can stop here: at a call, or at a trap.
+
+        The saves follow the frame record, and returns reload them, so the
+        record does not hold at every other instruction.
+        """
+        if self.arm:
+            word = int.from_bytes(code[at:at + 4], "little")
+            return word >> 26 == 0x25 or word & 0xfffffc1f == 0xd63f0000 or word >> 21 == 0x6a1
+        at += code[at] == 0x41
+        return code[at] == 0xe8 or code[at] == 0xff and code[at + 1] >> 3 & 7 == 2 or code[at:at + 2] == b"\x0f\x0b"
 
     def caller(self, cpu, code, at):
         if at < self.ready or code[at:at + len(self.ret)] == self.ret:
