@@ -113,7 +113,8 @@ system unwinder's own question for the tables of an address, with a Mach
 header for each image. Cleanup on Apple Silicon needs that header: the
 unwinder crashes when a landing pad belongs to a function from
 `__register_frame`. Older systems get each function description entry that
-way, which is enough for stack walks.
+way, which is enough for stack walks. Keep the whole mapping live through
+deregistration at the same address, and release it only afterwards.
 
 ## Windows x64
 
