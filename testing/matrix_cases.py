@@ -1489,6 +1489,10 @@ def fixed():
         for first in (0, 2, 4):
             yield f"scratch {op} of {first}", scratch("apply", op, first)
     yield "scratch popcount", scratch("unary", "popcount")
+    # Only the outer call can take the place of this function.
+    b = Block([I64, I64])
+    b.exit = ("return", b.push("call", 1, (b.push("call", 1, (0,), (I64,), I64, -1), 0), (I64, I64), I64, -1))
+    yield "call with the result of a call", Case([b], I64, [([DATA, CALLBACK], bytes(SHARED), "nearest")])
     # The unnamed arguments of both calls may share the same words of the frame.
     b = Block([I64, I64, I32, I32])
     inner = b.push("call", 1, (2, 3), (I32, I32), I64, 1)
