@@ -57,6 +57,7 @@ The second names the source of each graph parameter, in order.
 | --- | --- | --- |
 | `Input::GlobalId(axis)` | I32 | `gl_GlobalInvocationID` along axis 0, 1 or 2 |
 | `Input::Push` | I32, I64 or F32 | The next field of the push constants |
+| `Input::Buffer(set, binding)` | I64 | The start of a [storage buffer](#storage-buffers) |
 
 Push constants have the layout of a C struct with the same fields. For the
 example this is
@@ -74,21 +75,68 @@ more than 16383 push constants, the limit of SPIR-V itself.
 ## What a shader can contain
 
 - I32, I64, F32 and Bool values, block parameters and constants.
-- Integer arithmetic, comparisons, shifts, rotations, division, `Select`
-  and integer conversions. Results match the native targets, including
-  division by zero and shift counts beyond the width.
+- Every integer operation, including high products, bit counts, rotations
+  and byte swaps, `Select` and integer conversions. Results match the native
+  targets, including division by zero and shift counts beyond the width.
 - F32 addition, subtraction, multiplication, comparisons, sign changes
   and conversions. See [floating point](#floating-point).
-- Loads and stores of I32, I64 and F32 at naturally aligned addresses.
+- Loads and stores of I32, I64, F32, bytes and halves at naturally aligned
+  addresses, which may lie in [storage buffers](#storage-buffers).
 - [Calls](#calls) of other graphs.
 - A `Void` result.
 
 Everything else returns `Error::Unsupported`. This includes traps,
-symbols, stack slots, F64, vectors, I128, 8- and 16-bit memory, high
-products and bit counts.
+symbols, stack slots, F64, vectors and I128.
+
+Bytes need the device feature `storageBuffer8BitAccess`, and halves
+`storageBuffer16BitAccess`. `compile` lists either in `features` only if the
+shader uses it. Devices without 8- and 16-bit registers work too, because the
+values in between are I32 or I64.
 
 Accesses are neither atomic nor ordered between invocations. Let each
 invocation write its own elements.
+
+## Storage buffers
+
+A shader can reach memory through descriptors as well as through addresses.
+`Input::Buffer(set, binding)` gives the graph the start of the buffer bound
+there. Add offsets to it and load and store as usual.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Binary, Conversion, Node, Width};
+use armature::spirv::{ComputeShader, Input, Options};
+
+fn main() {
+    let b = Block::new([Width::I32, Width::I64, Width::I64]);
+    let wide = b.push(Node::Convert(Conversion::ZeroExtend, 0));
+    let offset = b.push(Node::Apply(Binary::Mul, wide, b.push(Node::Const(Width::I64, 4))));
+    let from = b.push(Node::Apply(Binary::Add, 1, offset));
+    let to = b.push(Node::Apply(Binary::Add, 2, offset));
+    let _ = b.push(Node::Store(to, b.push(Node::Load(Width::I32, from))));
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+
+    let inputs: Vec<Input> = [Input::GlobalId(0), Input::Buffer(0, 0), Input::Buffer(0, 1)];
+    let shader = new ComputeShader((64, 1, 1), inputs);
+    let module = shader.compile(new Graph([b], Width::Void), Options::new())?;
+}
+```
+
+The graph still runs as native code, where both parameters are ordinary
+addresses. In the shader they are offsets into different buffers, so the
+compiler has to know which buffer each access reaches. It follows addresses
+through additions, subtractions, `Select`, block parameters and calls, and
+rejects a graph that
+
+- combines two buffers in one address, or may choose between them
+- stores, returns or converts the address of a buffer, or does other
+  arithmetic with it.
+
+Comparing two addresses, or taking their difference, works within one
+buffer. A function that gets addresses into different buffers appears in the
+module once for each of them. A shader that accesses memory only through
+storage buffers does not need `bufferDeviceAddress`. Several inputs may name
+the same buffer, and buffers may overlap.
 
 ## Floating point
 
@@ -194,7 +242,8 @@ fn main() {
 }
 ```
 
-The module contains each function that the shader reaches, once. Functions
+The module contains each function that the shader reaches, usually once.
+[Storage buffers](#storage-buffers) can need more copies. Functions
 can call each other, but not themselves, because SPIR-V has no recursion.
 Parameters and results are I32, I64, F32 or Bool, and a result can be
 `Void`. Calls by address and calls of unknown names are rejected.
@@ -210,8 +259,9 @@ This needs the packages `spirv-tools`, `libvulkan-dev` and
 the [C host](../tests/spirv_run.c) and compares the whole buffer with a
 native x86-64 function compiled from the same graph. The fill kernel is also
 compared with plain C. The cases are every integer and F32 operation on
-boundary values, 250 nested programs, 60 with calls, and several hundred
-random graphs with any control flow that has single-entry loops.
+boundary values, 350 nested programs, 90 with calls, and several hundred
+random graphs with any control flow that has single-entry loops. Part of them
+use bytes and halves, or storage buffers in place of addresses.
 Arithmetic NaNs are replaced before the comparison. The driver does not
 promise to keep subnormals, so modules that ask for it are only validated.
 The others must match native code that either keeps all subnormals or
