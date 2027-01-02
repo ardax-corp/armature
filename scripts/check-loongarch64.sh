@@ -17,3 +17,12 @@ readelf -Wr "$d/data.o" >"$d/relocations"
 for kind in B26 GOT_PC_HI20 GOT_PC_LO12 32_PCREL 64; do
     grep -q "R_LARCH_$kind " "$d/relocations"
 done
+for fixture in vector_compare loongarch64_simd emit_exchange; do
+    coil package --fold-calls off --root src --root testing \
+        --root "${COIL_STDLIB:-../coil-stdlib/src}" "testing/$fixture.coil" -o "$d/emit"
+    case "$fixture" in
+        vector_compare) "$d/emit" loongarch64+lsx >"$d/vector_compare.o" ;;
+        emit_exchange) "$d/emit" loongarch64 all >"$d/atomic_contention.o" ;;
+        *) "$d/emit" >"$d/loongarch64_simd.o" ;;
+    esac
+done

@@ -53,6 +53,7 @@ use armature::scalar_graph::banks;
 use armature::scalar_graph::pair_policy;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::vector_packed::Packing;
+use armature::lsx::packing as la_packing;
 use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
@@ -510,6 +511,9 @@ fn tuned_profile(Native cpu, bool vector, Features features) -> (ElfTarget, Fram
     };
     if !features.is_empty() {
         p.machine = fn () use (cpu, features) => tuned_machine(cpu, features);
+        if cpu == Native::LoongArch64 {
+            p.packing = la_packing(features);
+        }
         format.attributes = tuned_elf(cpu, vector, features).attributes;
         let r = ready(p);
         format.function = fn (Function f) use (r, features) => tuned_body(r, as_graph(f), features);

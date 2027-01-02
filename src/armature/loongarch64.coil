@@ -1,6 +1,7 @@
 use armature::ir::is_division;
 use armature::scalar_graph::lower_packed_for;
-use armature::vector_packed::Packing;
+use armature::lsx::packing;
+use armature::lsx::emit_region;
 use armature::convention::Buffer;
 use armature::convention::MixedReturn;
 use armature::wide_div::as_graph;
@@ -793,7 +794,7 @@ fn emit_range(
             Node::PackedDirect(_, _, _) => {},
             Node::Map(_, _) => {},
             Node::Reinterpret(_, _) => {},
-            Node::Vector(_, _) => {},
+            Node::Vector(k, inputs) => emit_region(code, target, k, inputs, regs, dst),
             // The scalar emitter handles all variadic calls.
             Node::VariadicAt(
                 _,
@@ -867,7 +868,7 @@ fn emit_graph_for(Machine m, Graph g, Vec<Vec<Width>> types) -> Result<Artifact,
         float_target,
         emit_nodes,
         Some(PairRule::Split),
-        Packing::Scalar,
+        packing(m.features),
     );
 }
 

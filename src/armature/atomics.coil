@@ -183,6 +183,34 @@ fn aapcs_lse(Operation op) -> Vec<byte> {
     return code.finish();
 }
 
+fn loong_atomic(Operation op) -> Vec<byte> {
+    let c = Code::reserve(36);
+    if op == Operation::CompareExchange {
+        c.word(0x38720000); // dbar 0
+        c.word(0x2200008c); // retry: ll.d t0,a0,0
+        c.word(0x5c001185); // bne t0,a1,done
+        c.word(0x001500cd); // move t1,a2
+        c.word(0x2300008d); // sc.d t1,a0,0
+        c.word(0x5bfff1a0); // beq t1,zero,retry
+        c.word(0x38720000); // done: dbar 0
+    } else {
+        // The _db variants order both sides of the read-modify-write.
+        c.word(
+            match op {
+                Operation::Exchange => 0x3869948c,
+                Operation::FetchAnd => 0x386b948c,
+                Operation::FetchOr => 0x386c948c,
+                Operation::FetchXor => 0x386d948c,
+                Operation::FetchAdd => 0x386a948c,
+                Operation::CompareExchange => 0,
+            },
+        );
+    }
+    c.word(0x00150184); // move a0,t0
+    c.word(0x4c000020);
+    return c.finish();
+}
+
 fn lp64d_a(Operation op) -> Vec<byte> {
     let code = Code::reserve(24);
     if op == Operation::CompareExchange {
@@ -251,9 +279,7 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
             aapcs
         },
         CallingConvention::Lp64d => lp64d_a,
-        CallingConvention::LoongArchLp64d => {
-            raise "LoongArch64 atomic helpers are unavailable";
-        },
+        CallingConvention::LoongArchLp64d => loong_atomic,
     };
     // These are stackless leaves. Use raw definitions without frame records.
     let writer = if atomic_rv {

@@ -182,11 +182,13 @@ test("feature masks are stable and reject unknown bits") {
         Feature::Bmi1,
         Feature::Bmi2,
         Feature::Lse,
+        Feature::Lsx,
+        Feature::Lasx,
     ];
     for i in 0..order.len() {
         assert!(Features::of([order[i]]).mask() == 1 << i);
     }
-    assert!(Features::from_mask(127).is_some() && Features::from_mask(128).is_none());
+    assert!(Features::from_mask(511).is_some() && Features::from_mask(512).is_none());
     assert!(Features::from_mask(-1).is_none());
     let both = Features::of([Feature::Bmi1, Feature::Bmi2]);
     let first = Features::of([Feature::Bmi1]);
@@ -452,4 +454,15 @@ test("LSE helpers need an explicit destination") {
     assert!(atomic_helpers("riscv64+zbb", helpers).is_err());
     let apple = atomic_helpers("aarch64-macos", helpers)?;
     assert!(atomic_helpers("aarch64-macos+lse", helpers)? != apple);
+}
+
+test("LoongArch extensions are opt-in and target-specific") {
+    let base = TargetSpec::parse("loongarch64")?;
+    assert!(!base.capabilities().simd && base.capabilities().atomics);
+    let narrow = TargetSpec::parse("loongarch64+lsx")?;
+    let wide = TargetSpec::parse("loongarch64+lasx")?;
+    assert!(narrow.capabilities().simd && wide.capabilities().simd);
+    assert!(wide.platform() != narrow.platform() && base.platform() != narrow.platform());
+    assert!(TargetSpec::parse("aarch64+lsx").is_err());
+    assert!(TargetSpec::parse("loongarch64+lasx+lasx").is_err());
 }

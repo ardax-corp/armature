@@ -19,3 +19,12 @@ done
     examples/jit_cleanup_host.cpp "$d/jit.o" "$d/frames.o" -lgcc_s -o "$d/cleanup"
 "${guest[@]}" "$d/cleanup" "$d/jit_cleanup_image.o"
 echo "LoongArch64 object and JIT cleanup passed"
+for name in vector_compare loongarch64_simd atomic_contention; do
+    "$cc" -O2 -pthread "tests/$name.c" "$d/$name.o" "$d/jit.o" -lm -o "$d/$name"
+    "${guest[@]}" "$d/$name"
+    echo "$name passed on LoongArch64"
+done
+loongarch64-linux-gnu-objdump -d "$d/vector_compare.o" >"$d/lsx.txt"
+loongarch64-linux-gnu-objdump -d "$d/loongarch64_simd.o" >"$d/lasx.txt"
+grep -Fq 'vfcmp.ceq.s' "$d/lsx.txt"
+grep -Fq 'xvadd.w' "$d/lasx.txt"

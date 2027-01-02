@@ -1,4 +1,4 @@
-# Optional scalar CPU features
+# Optional CPU features
 
 Every target emits code for the baseline CPU of its ABI. When you know
 that the destination has more, add the feature to the target name. The
@@ -13,6 +13,8 @@ functions you compile and their results stay the same.
 | `riscv64` | `zba` | [Scaled addresses](riscv64.md#scaled-addresses-with-zba), zero extension from I32 |
 | `riscv64` | `zbb` | `PopCount`, `Clz`, `Ctz`, `ByteSwap`, `RotL`, `RotR`, `AndNot`, `MinS`, `MinU`, `MaxS`, `MaxU` |
 | `aarch64` | `lse` | [Atomic helpers](memory.md#atomic-word-operations) |
+| `loongarch64` | `lsx` | 128-bit vector kernels |
+| `loongarch64` | `lasx` | LSX kernels and explicit [256-bit pairs](modules.md#loongarch64-linux) |
 
 Join names with `+` in any order, for example `x86_64+popcnt+bmi1` or
 `riscv64+v+zba+zbb`. An unknown or repeated name, or a feature of another

@@ -122,6 +122,7 @@ The [direct Coil producer](direct-memory.md#atomic-words) uses the same two help
 | `aarch64`, `aarch64-macos` | LDAXR and STLXR loops without an LSE requirement |
 | `aarch64+lse`, `aarch64-macos+lse` | One CASAL, LDADDAL, SWPAL, LDCLRAL, LDSETAL or LDEORAL, for [CPUs with LSE](cpu-features.md) |
 | `riscv64+a` | LR.D.AQRL and SC.D.RL loop, AMOADD, AMOSWAP, AMOAND, AMOOR and AMOXOR with .D.AQRL |
+| `loongarch64` | LL.D and SC.D with DBAR for compare-exchange, ordered AM*_DB.D instructions for the other five operations |
 
 These helpers are leaf functions. They preserve the stack pointer and
 do not need a frame. Pass C symbol names without a leading underscore

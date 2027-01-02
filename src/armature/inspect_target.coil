@@ -5,6 +5,7 @@ use armature::machine::RangeEncoder;
 use armature::Code;
 use armature::wide_args::PairRule;
 use armature::vector_packed::Packing;
+use armature::lsx::packing as la_packing;
 use armature::targets::Isa;
 use armature::x64::full_range as x_range;
 use armature::a64::full_range as arm_range;
@@ -67,7 +68,7 @@ fn kernels(TargetSpec spec) -> Kernels {
     return match spec.isa() {
         Isa::X86_64 => new Kernels(Packing::Sse2, Some(x_range)),
         Isa::Aarch64 => new Kernels(Packing::Neon, Some(arm_range)),
-        Isa::LoongArch64 => new Kernels(Packing::Scalar, None),
+        Isa::LoongArch64 => new Kernels(la_packing(spec.features), None),
         Isa::Riscv64 => {
             let cpu = if spec.riscv_v {
                 Rv64::with_v()
@@ -133,6 +134,7 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     spec.check()?;
     if spec.isa() == Isa::LoongArch64 {
         let m = la_machine();
+        m.features = spec.features;
         return Ok(linux_profile(Native::LoongArch64, m, la_scalar(m)));
     }
     if spec.isa() == Isa::Riscv64 {

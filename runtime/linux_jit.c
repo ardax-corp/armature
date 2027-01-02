@@ -23,7 +23,7 @@
 
 #if defined(__x86_64__)
 #include <cpuid.h>
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(__loongarch64)
 #include <sys/auxv.h>
 #elif defined(__riscv)
 /* Linux 6.4 riscv_hwprobe. Define the ABI for older sysroots. */
@@ -37,7 +37,7 @@ struct hwprobe_pair {
 };
 #endif
 
-enum { ZBA = 1, ZBB = 2, POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32, LSE = 64 };
+enum { ZBA = 1, ZBB = 2, POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32, LSE = 64, LSX = 128, LASX = 256 };
 
 int64_t armature_jit_machine(void) {
 #if __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
@@ -94,6 +94,12 @@ int64_t armature_jit_features(void) {
 #else
     if (getauxval(AT_HWCAP) >> 8 & 1) found |= LSE; /* HWCAP_ATOMICS */
 #endif
+#elif defined(__loongarch64)
+    unsigned long caps = getauxval(AT_HWCAP);
+    if (caps & (1UL << 4)) {
+        found |= LSX;
+        if (caps & (1UL << 5)) found |= LASX;
+    }
 #elif defined(__riscv)
     /* An empty CPU set asks for extensions common to all online harts.
      * Older kernels fail the call, and unknown keys come back negative. */

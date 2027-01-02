@@ -2178,8 +2178,20 @@ Object generation itself needs only Coil and the standard library.
 Use `loongarch64` for the little-endian LP64D ABI. The first eight integer
 arguments use r4 through r11. Floating arguments use f0 through f7. The
 stack is 16-byte aligned. The scalar backend supports I128, floating point,
-variadic calls, aggregate returns and scalarized vector operations. It
-does not advertise LSX, LASX or atomic helpers.
+variadic calls, aggregate returns and scalarized vector operations. All six sequentially
+consistent 64-bit atomic helpers are available on the baseline profile.
+
+Use `loongarch64+lsx` or `loongarch64+lasx` for packed integer arithmetic,
+bitwise operations, shifts, floating arithmetic and comparisons. Ordinary
+kernels always access 16 bytes. Permutations, masks and kernels sharing
+live scalar FP registers use scalar expansion. Linux JIT feature detection
+reads the LSX and LASX bits in AT_HWCAP.
+
+For a LASX destination, pass `armature::lsx::pair(k)?` to the object
+writer's `define` method. This raw leaf requires LASX. It takes an output
+pointer followed by up to seven input pointers, each spanning 32 bytes,
+and returns the output pointer. It applies the kernel independently to
+both halves and rejects kernels that require scalar expansion.
 
 Objects use ELF machine 258 and flags 0x43 for object ABI v1 with double
 precision. Direct calls and tail branches use `R_LARCH_B26`. GOT loads
