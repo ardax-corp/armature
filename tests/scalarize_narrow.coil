@@ -96,7 +96,8 @@ test("incompatible layouts, out of bounds accesses, escapes and reads before sto
         Node::Direct("escape", [p], w),
     ] {
         let copy = f;
-        let _ = copy.push(bad);
+        let added = copy.push(bad);
+        let _ = copy.push(Node::Direct("keep", [added], w));
         let result = transform(copy, promote_slots)?;
         assert!(result.nodes == copy.nodes && result.output == copy.output);
     }

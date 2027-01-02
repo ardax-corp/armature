@@ -45,11 +45,11 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     // Format 2, codegen 27. Update this fixture on deliberate version bumps.
     // SHA-256 of 0e "armature.graph" 021b 000000 00 01 01 0101 00 0100.
     assert!(id(g) == "c68a267d6fd372042b0e0b0ecea3fbf2adce61dec811103b6dc2a6ccf62563c5");
-    // Scalar revision 4, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 040001 followed by the bytes starting at 021b.
+    // Scalar revision 6, no slot promotion, scheduled. The prefix is
+    // 0f "armature.scalar" 060001 followed by the bytes starting at 021b.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "4e52c38624cfff11813176d54c8a24a47d0e70c19e0fc3189afe7a2570a31a58");
+    assert!(scalar == "11aad7eb9b7c4f91400fb53cb29e9e93e0013f8df0313d6060c07b301bf4ba63");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",
@@ -237,6 +237,10 @@ test("SIMD key covers shape, inputs, step operations, permutation and selected o
             Node::Map(new Kernel(f, 2, [Step::CompareFloat(FloatCmp::Ne, 0, 1)], 2), [0, 1]),
             Node::Map(new Kernel(s, 2, [Step::Mask(0)], 2), [0, 1]),
             Node::Map(new Kernel(s, 2, [Step::Mask(1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::ShrU, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 1, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 0, 2)], 2), [0, 1]),
             Node::Map(k, [0, 1]),
             Node::Map(k, [1, 0]),
             Node::Map(new Kernel(Shape::I16x8, 2, [a, p], 3), [0, 1]),

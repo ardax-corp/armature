@@ -30,7 +30,7 @@ const CODEGEN_VERSION = 27;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
-const SCALAR_VERSION = 4;
+const SCALAR_VERSION = 6;
 
 // Preserve the full 64-bit domain including negative constants, offsets and
 // caller keys. Small local IDs and counts take one byte, larger IDs three.
@@ -251,6 +251,12 @@ fn step(Code out, Step v) {
         Step::Mask(a) => {
             out.emit(4);
             number(out, a);
+        },
+        Step::Shift(op, a, count) => {
+            out.emit(5);
+            out.emit(binary_tag(op));
+            number(out, a);
+            number(out, count);
         },
         Step::Permute(a, order) => {
             out.emit(2);

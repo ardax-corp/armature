@@ -120,6 +120,12 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 6 folds constant offsets into accesses before promoting
+slots, and [ignores unused addresses](typed.md#promoting-stack-fields-to-ssa)
+while promoting. Upgrading from scalar revision 4 repopulates
+`define_scalar` entries. This scalar revision alone leaves raw graph keys
+unchanged.
+
 Scalar revision 4 [merges equal values](pipeline.md#choosing-the-order) before
 it forwards loads too, so two loads from an address that was computed twice
 become one. Upgrading from scalar revision 3 repopulates `define_scalar`

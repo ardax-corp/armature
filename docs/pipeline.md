@@ -51,7 +51,9 @@ fn main() {
   pass order used by the Coil adapter with optimization enabled. The adapter
   separately places blocks after rewriting.
 - Pass `true` for `slots` when you want [stack field promotion](typed.md#promoting-stack-fields-to-ssa).
-  With `false` the pipeline skips that analysis.
+  The pipeline then also folds constant offsets into loads and stores, which
+  makes fields behind computed addresses visible to it. With `false` it skips
+  both passes.
 - An empty list passes the original callback through. For example, use
   `with_passes(raw, Vec::new(), [reorder])` to schedule graphs alone.
 
@@ -130,9 +132,9 @@ you pass to `optimize` or `places::transform`.
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
-For stack fields, run `dead::remove_dead_values_tracked` after offset
-folding so unused address calculations do not hide private slots from
-dead-store elimination. The [combined example](../tests/places_pipeline.coil)
+Run `dead::remove_dead_values_tracked` after offset folding so unused
+address calculations do not hide private slots from dead-store
+elimination. Slot promotion ignores them by itself. The [combined example](../tests/places_pipeline.coil)
 shows this order and checks the resulting lines after code generation.
 
 Custom passes have type `fn(Graph, Option<Places>) -> Graph`. When given
