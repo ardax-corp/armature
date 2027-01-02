@@ -33,6 +33,7 @@ use armature::graph::verify_graph;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Error;
+use armature::jumps::bypass_jumps;
 use armature::ir::check_signature;
 use armature::ir::verify;
 use armature::object::symbol_bytes;
@@ -865,8 +866,8 @@ fn lower(
         g = lowered;
         types = verify_graph(g)?;
     }
-    let lean = remove_dead_values(g);
-    if size_of(lean) < size_of(g) {
+    let lean = remove_dead_values(bypass_jumps(g));
+    if lean.blocks.len() < g.blocks.len() || size_of(lean) < size_of(g) {
         g = lean;
         types = verify_graph(g)?;
     }
