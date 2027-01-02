@@ -53,7 +53,7 @@ fn stack_space(Policy policy, bool windows, Prototype sig) -> Result<(int, bool)
     } else if windows && record_width(result) {
         result = Width::I64;
     }
-    let slots = slots_for(Some(policy), params, result)?;
+    let slots = slots_for(Some(policy), params, result, false)?;
     let output = result_type(result, vector_words(Some(policy)));
     let layout = policy.abi.classify(slots.widths, output)?;
     return Ok((layout.stack_bytes, slots.addressed.len() > 0));

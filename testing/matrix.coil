@@ -413,7 +413,7 @@ impl Reader {
 }
 
 // End with a call instead of returning its result, where the ABI allows it.
-fn with_tail_calls(TargetSpec spec, Graph g) -> Graph {
+fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
     let own = new Prototype(g.blocks[0].params, g.result);
     let blocks: Vec<Block> = Vec::new();
     for b in g.blocks {
@@ -421,7 +421,11 @@ fn with_tail_calls(TargetSpec spec, Graph g) -> Graph {
         if let Exit::Return(id) = b.exit {
             if n >= 0 && id == b.params.len() + n {
                 if let Node::Indirect(_, _, sig) = b.nodes[n] {
-                    if tail_fits(spec, own, sig) {
+                    let fits = match native {
+                        Some(spec) => tail_fits(spec, own, sig),
+                        None => own.result == sig.result, // WebAssembly needs no room
+                    };
+                    if fits {
                         b = new Block(b.params, b.nodes, Exit::Tail(id));
                     }
                 }
@@ -494,12 +498,14 @@ fn main() {
     if argv.len() != 3 {
         raise "expected target and case file";
     }
+    let target: Option<TargetSpec> = None;
     let native: Option<Native> = None;
     let abi: Option<PlatformAbi> = None;
     let out: Emitter = if is_wasm(argv[1].split("+")[0]) {
         web(argv[1].ends_with("+pointers"))
     } else {
         let spec = TargetSpec::parse(argv[1])?;
+        target = Some(spec);
         native = spec.linux_abi();
         abi = Some(spec.abi);
         spec.open(true)?
@@ -514,7 +520,7 @@ fn main() {
             tokens.push(parse_int(token)?);
         }
         let g = match new Reader(tokens, 0, abi).graph() {
-            Ok(graph) => with_tail_calls(spec, graph),
+            Ok(graph) => with_tail_calls(target, graph),
             Err(e) => {
                 raise "case " + at.show() + " " + e.show();
             },

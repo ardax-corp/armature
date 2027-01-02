@@ -408,6 +408,11 @@ fn main() {
   a returned `_Bool` undefined on x86-64 and AArch64. If your callers read
   a wider integer, normalize the result after an ordinary call.
 
+WebAssembly needs no room for arguments, so `tail_fits` does not apply
+there: every call with the right result can end a graph. It becomes
+`return_call` or `return_call_indirect`, which
+[need an engine with tail calls](wasm.md#control-flow-and-locals).
+
 Debuggers and profilers see the callee as called by the original caller.
 For `Node::IndirectAt` the log gets the offset of the jump. Passes treat
 the call as an ordinary node and keep it last. [Inlining](#inlining-direct-calls)
