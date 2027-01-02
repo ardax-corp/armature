@@ -11,17 +11,17 @@ const FIRST_SLOT = 32;
 // register at its single consuming instruction.
 const REMATERIALIZE = -3;
 
-fn adjust(Code code, Machine target, int size, bool enter) {
+fn adjust(Code code, readonly Machine target, int size, bool enter) {
     if size != 0 {
         target.frame(code, size, enter);
     }
 }
 
-fn access(Code code, Machine target, int reg, int location, bool store) {
+fn access(Code code, readonly Machine target, int reg, int location, bool store) {
     target.stack(code, reg, location - FIRST_SLOT, store);
 }
 
-fn reload(Code code, Machine target, int location, int scratch) -> int {
+fn reload(Code code, readonly Machine target, int location, int scratch) -> int {
     if location < FIRST_SLOT {
         return location;
     }
@@ -30,7 +30,7 @@ fn reload(Code code, Machine target, int location, int scratch) -> int {
 }
 
 // Copy a whole register word between any two homes.
-fn relocate(Code code, Machine target, int dst, int src) {
+fn relocate(Code code, readonly Machine target, int dst, int src) {
     if dst == src {
         return;
     }
@@ -45,13 +45,13 @@ fn relocate(Code code, Machine target, int dst, int src) {
 
 fn input(
     Code code,
-    Machine target,
-    Vec<Node> nodes,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
     int params,
     int id,
     int location,
     int scratch,
-    fn(Code, int, Node) -> unit emit_constant,
+    fn(Code, int, readonly Node) -> unit emit_constant,
 ) -> int {
     if location == REMATERIALIZE {
         emit_constant(code, scratch, nodes[id - params]);
@@ -62,7 +62,13 @@ fn input(
 
 // External entry only. Normalize the ABI input before copying to a
 // preserved register or spill slot, so internal transfers need no masks.
-fn load_params(Code code, Machine target, Vec<Width> params, Vec<int> regs, int frame) {
+fn load_params(
+    Code code,
+    readonly Machine target,
+    readonly Vec<Width> params,
+    Vec<int> regs,
+    int frame,
+) {
     let fixed = target.abi.args.len();
     let scratch = target.abi.pointer;
     let base = FIRST_SLOT + (frame + target.abi.entry_bytes) / 8;

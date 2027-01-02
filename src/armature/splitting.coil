@@ -39,7 +39,7 @@ const NEVER = 1 << 60;
 
 // Physical operands in the order of the allocator's preference for reusing
 // a dying register. Folded literals and dead nodes read nothing.
-fn physical(Machine m, Vec<Node> nodes, int params, int id, Vec<int> marks, Vec<int> out) {
+fn physical(readonly Machine m, Vec<Node> nodes, int params, int id, Vec<int> marks, Vec<int> out) {
     let node = nodes[id - params];
     if id > params && marks[id - 1] == FOLDED {
         if let Some(addr) = match_address(nodes, params, id) {
@@ -118,7 +118,7 @@ fn mark_edge(Edge e, Vec<Vec<bool>> live, Vec<int> next, int at) {
 // read by the final comparison, return or trap are due at the end, and
 // values that only leave through an edge one position later.
 fn block_reads(
-    Machine m,
+    readonly Machine m,
     Block b,
     Vec<int> last,
     int low,
@@ -736,6 +736,8 @@ fn split_block(
     let touched: Vec<bool> = Vec::with_capacity(count);
     for id in 0..count {
         ids.push(id);
+    }
+    for _ in 0..count {
         touched.push(false);
     }
     let held = filled(count, -1);

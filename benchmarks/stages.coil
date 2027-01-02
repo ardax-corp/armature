@@ -2,7 +2,7 @@ use leaf_cases::mixed;
 use armature::ir::Error;
 use armature::graph::generate_graph;
 use armature::loops::reorder;
-use armature::pipeline::scalar_graphs;
+use armature::pipeline::scalar_graph_steps;
 use armature::x64::SystemV;
 use clock::mono_nanos;
 use conv::parse_int;
@@ -14,7 +14,7 @@ use io::sync::println;
 // stage, keeping the input fixed. Every run saves the complete final body.
 fn run(int stage, int rounds) -> Result<(int, Vec<byte>), Error> {
     let g = mixed()?;
-    let passes = scalar_graphs(false);
+    let passes = scalar_graph_steps(false);
     passes.push(reorder);
     let elapsed = 0;
     for i in 0..passes.len() {

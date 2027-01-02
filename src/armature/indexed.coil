@@ -8,12 +8,30 @@ use armature::ir::Width;
 use armature::ir::width_bytes;
 use armature::ir::narrow_bytes;
 
+// `T` is always Width, see `fits` in immediates.coil.
+fn access<T>(
+    fn(Code, readonly Machine, readonly T, int, bool, int, int, int, int, int, int) -> unit emit,
+    Code code,
+    readonly Machine m,
+    readonly T w,
+    int bytes,
+    bool signed,
+    int dst,
+    int value,
+    int base,
+    int index,
+    int shift,
+    int offset,
+) {
+    emit(code, m, w, bytes, signed, dst, value, base, index, shift, offset);
+}
+
 fn emit_integer(
     Code code,
-    Machine m,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
+    readonly Machine m,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
     int id,
     int dst,
 ) -> bool {
@@ -39,7 +57,8 @@ fn emit_integer(
             regs[addr.value]
         };
         if let Some(emit) = m.indexed {
-            emit(
+            access(
+                emit,
                 code,
                 m,
                 w,

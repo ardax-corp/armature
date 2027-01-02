@@ -61,7 +61,7 @@ fn emit_borrowed(
     Machine target,
     fn(Trace, Code) -> unit setup,
     fn(Trace, Code) -> unit leave,
-    fn(Code, Machine, string) -> unit call,
+    fn(Code, readonly Machine, string) -> unit call,
 ) -> Result<int, Error> {
     let trace = match module.frame_trace() {
         Some(t) => t,

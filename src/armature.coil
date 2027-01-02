@@ -103,11 +103,54 @@ shared class CallLog {
     pub sites: Vec<(int, int)>,
 }
 
+/// An x86-64 jump with one byte of distance at `site` has the token
+/// SHORT_JUMP - site. Code::lengthen can rewrite these jumps.
+const SHORT_JUMP = -1099511627776;
+
+/// Where an edge leads: to a block that follows, to one before it, or to
+/// an offset after it inside the code of the same block exit.
+enum Goal {
+    Forward(int),
+    Backward(int),
+    Local(int),
+}
+
+/// One jump of a laid out body. `end` is the offset after it.
+class JumpSite {
+    pub end: int,
+    pub short: bool,
+    pub goal: Goal,
+}
+
+/// Offsets from `end` on moved by a number of bytes, one pair per change.
+class Moves {
+    pub steps: Vec<(int, int)>,
+}
+
+impl Moves {
+    pub fn of(int offset) -> int {
+        let low = 0;
+        let high = self.steps.len();
+        while low < high {
+            let mid = (low + high) / 2;
+            if self.steps[mid][0] <= offset {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        if low == 0 {
+            return offset;
+        }
+        return offset + self.steps[low - 1][1];
+    }
+}
+
 class Code {
     // Nonnegative block offset, -1 for unknown or -2 to try short.
     // Keep Code within Coil's four inline fields.
     pub branch_destination: int,
-    pending: Vec<(CallLog, int, int)>,
+    pending: Vec<(Option<CallLog>, int, int)>,
     relocations: Vec<Relocation>,
     bytes: Vec<byte>,
 }
@@ -149,18 +192,181 @@ impl Code {
     /// Record the start of an indirect call. Discarded branch layouts
     /// never reach artifact(), so their entries stay private.
     pub fn mark_call(CallLog log, int key) {
-        self.pending.push((log, key, self.offset()));
+        self.pending.push((Some(log), key, self.offset()));
+    }
+
+    /// The same from a readonly node, which cannot hand out its log. The
+    /// caller of a NodeEncoder supplies it with ir::claim_calls.
+    pub fn mark_key(int key) {
+        self.pending.push((None, key, self.offset()));
+    }
+
+    pub fn unclaimed() -> bool {
+        let n = self.pending.len();
+        if n == 0 {
+            return false;
+        }
+        let (log, _, _) = self.pending[n - 1];
+        return log.is_none();
+    }
+
+    /// How many calls are marked so far.
+    pub fn marked() -> int {
+        return self.pending.len();
+    }
+
+    /// Supply the log of the last call without one among the first `limit`
+    /// calls. The result is the limit for the call before it.
+    pub fn claim(CallLog log, int limit) -> int {
+        while limit > 0 {
+            limit -= 1;
+            let (known, key, offset) = self.pending[limit];
+            if known.is_none() {
+                self.pending[limit] = (Some(log), key, offset);
+                return limit;
+            }
+        }
+        return 0;
+    }
+
+    /// Lengthen two-byte x86-64 jumps in place of emitting the body again.
+    /// `jumps` lists every edge in code order, `labels` the block offsets.
+    /// `missed` says for each Forward edge whether it needs four bytes.
+    /// The result is the code the encoder would write with those hints,
+    /// or None if another short edge no longer reaches. Nothing changes
+    /// in that case. Otherwise `labels` is updated.
+    pub fn lengthen(Vec<JumpSite> jumps, Vec<int> labels, Vec<bool> missed) -> Option<Moves> {
+        let moves = new Moves(Vec::new());
+        let size = self.bytes.len();
+        let out: Vec<byte> = Vec::with_capacity(size + jumps.len() * 4);
+        let starts: Vec<int> = Vec::with_capacity(labels.len());
+        let ends: Vec<int> = Vec::with_capacity(jumps.len());
+        let wide: Vec<bool> = Vec::with_capacity(jumps.len());
+        let cursor = 0;
+        let forward = 0;
+        for jump in jumps {
+            let end = jump.end;
+            let op = if jump.short {
+                self.bytes[end - 2] as int
+            } else {
+                self.bytes[end - 5] as int
+            };
+            // Jcc is 7x with one byte of distance and 0F 8x with four.
+            let always = op == 0xeb || op == 0xe9;
+            let low = op & 15;
+            let start = end - if jump.short {
+                2
+            } else if always {
+                5
+            } else {
+                6
+            };
+            let delta = out.len() - cursor;
+            while starts.len() < labels.len() && labels[starts.len()] <= start {
+                starts.push(labels[starts.len()] + delta);
+            }
+            while cursor < start {
+                out.push(self.bytes[cursor]);
+                cursor = cursor + 1;
+            }
+            let long = match jump.goal {
+                Goal::Forward(_) => {
+                    forward = forward + 1;
+                    missed[forward - 1]
+                },
+                Goal::Backward(dest) => {
+                    let distance = starts[dest] - out.len() - 2;
+                    distance < -128 || distance > 127
+                },
+                Goal::Local(_) => true,
+            };
+            if !long {
+                out.push(
+                    if always {
+                        0xeb as byte
+                    } else {
+                        (0x70 | low) as byte
+                    },
+                );
+                out.push(0 as byte);
+            } else {
+                if always {
+                    out.push(0xe9 as byte);
+                } else {
+                    out.push(0x0f as byte);
+                    out.push((0x80 | low) as byte);
+                }
+                for _ in 0..4 {
+                    out.push(0 as byte);
+                }
+            }
+            cursor = end;
+            ends.push(out.len());
+            wide.push(long);
+            if out.len() - end != delta {
+                moves.steps.push((end, out.len() - end));
+            }
+        }
+        let delta = out.len() - cursor;
+        while starts.len() < labels.len() {
+            starts.push(labels[starts.len()] + delta);
+        }
+        while cursor < size {
+            out.push(self.bytes[cursor]);
+            cursor = cursor + 1;
+        }
+        for i in 0..jumps.len() {
+            let end = ends[i];
+            let distance = match jumps[i].goal {
+                Goal::Forward(dest) => starts[dest] - end,
+                Goal::Backward(dest) => starts[dest] - end,
+                Goal::Local(offset) => moves.of(offset) - end,
+            };
+            if wide[i] {
+                for j in 0..4 {
+                    out[end - 4 + j] = ((distance >> (j * 8)) & 255) as byte;
+                }
+            } else {
+                if distance < -128 || distance > 127 {
+                    return None;
+                }
+                out[end - 1] = (distance & 255) as byte;
+            }
+        }
+        self.bytes = out;
+        for i in 0..self.relocations.len() {
+            self.relocations[i].offset = moves.of(self.relocations[i].offset);
+        }
+        for i in 0..self.pending.len() {
+            let (log, key, offset) = self.pending[i];
+            self.pending[i] = (log, key, moves.of(offset));
+        }
+        for i in 0..labels.len() {
+            labels[i] = starts[i];
+        }
+        return Some(moves);
     }
 
     pub fn artifact() -> Artifact {
         if self.pending.len() != 0 {
             for mark in self.pending {
                 let (log, key, offset) = mark;
-                log.sites.push((key, offset));
+                if let Some(calls) = log {
+                    calls.sites.push((key, offset));
+                }
             }
             self.pending.clear();
         }
         return new Artifact(self.bytes, self.relocations);
+    }
+
+    /// Append bytes `from` to `until` of another buffer.
+    pub fn append_range(readonly Code other, int from, int until) {
+        let i = from;
+        while i < until {
+            self.bytes.push(other.bytes[i]);
+            i = i + 1;
+        }
     }
 
     pub fn offset() -> int {

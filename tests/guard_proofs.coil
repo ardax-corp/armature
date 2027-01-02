@@ -8,7 +8,7 @@ use tests::assert;
 
 // Evaluate one pair using the standard library's checked scalar operations.
 // Narrowing the quotient also rejects I32_MIN / -1. The remainder is legal.
-fn fits(Binary op, Width w, int x, int y) -> bool {
+fn fits(readonly Binary op, readonly Width w, int x, int y) -> bool {
     if op == Binary::Shl || op == Binary::ShrS {
         let bits = if w == Width::I32 {
             32

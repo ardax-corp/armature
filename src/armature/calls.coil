@@ -3,7 +3,6 @@ use armature::ir::Width;
 use armature::ir::call_result;
 use armature::ir::call_inputs;
 use armature::Code;
-use armature::CallLog;
 use armature::machine::Machine;
 use armature::registers::count_live;
 use armature::stack::FIRST_SLOT;
@@ -25,10 +24,10 @@ fn source(int loc, int words) -> int {
 // are spills the allocator has reserved both scratch registers.
 fn arrange<T: MoveSink>(
     T sink,
-    Machine target,
-    Vec<int> regs,
+    readonly Machine target,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     int words,
 ) {
     let fixed = target.abi.args.len();
@@ -65,16 +64,16 @@ fn arrange<T: MoveSink>(
     parallel(sink, target, args, sources, scratch);
 }
 
-fn pointer_call(Code code, Machine target, string symbol) {
+fn pointer_call(Code code, readonly Machine target, string symbol) {
     target.call(code, target.abi.pointer);
 }
 
 fn indirect(
     Code code,
-    Machine target,
-    Vec<int> regs,
+    readonly Machine target,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     int live,
     int dst,
 ) {
@@ -83,15 +82,15 @@ fn indirect(
 
 fn emit_call(
     Code code,
-    Machine target,
-    Vec<int> regs,
+    readonly Machine target,
+    readonly Vec<int> regs,
     int pointer,
-    Vec<int> inputs,
+    readonly Vec<int> inputs,
     int live,
     int dst,
     string symbol,
-    fn(Code, Machine, string) -> unit emit,
-    Option<(int, CallLog)> origin,
+    fn(Code, readonly Machine, string) -> unit emit,
+    Option<int> origin,
 ) {
     let abi = target.abi;
     let fixed = abi.args.len();
@@ -101,9 +100,8 @@ fn emit_call(
     }
     let words = begin_call(code, target, overflow, live);
     arrange(code, target, regs, pointer, inputs, words);
-    if let Some(mark) = origin {
-        let (key, log) = mark;
-        code.mark_call(log, key);
+    if let Some(key) = origin {
+        code.mark_key(key);
     }
     emit(code, target, symbol);
     if dst >= 0 && dst != abi.result {
@@ -114,7 +112,7 @@ fn emit_call(
 
 // The low words hold outgoing stack arguments and any extra register
 // file saves. The enclosing spill frame stays above this temporary area.
-fn transfer_live(Code code, Machine target, int low, int live, bool store) {
+fn transfer_live(Code code, readonly Machine target, int low, int live, bool store) {
     let slot = FIRST_SLOT + low;
     let r = 0;
     while live != 0 {
@@ -130,7 +128,7 @@ fn transfer_live(Code code, Machine target, int low, int live, bool store) {
     }
 }
 
-fn reserve_call(Code code, Machine target, int low, int live) -> int {
+fn reserve_call(Code code, readonly Machine target, int low, int live) -> int {
     let abi = target.abi;
     let words = low + count_live(live);
     if abi.link >= 0 {
@@ -141,13 +139,13 @@ fn reserve_call(Code code, Machine target, int low, int live) -> int {
     return words;
 }
 
-fn begin_call(Code code, Machine target, int low, int live) -> int {
+fn begin_call(Code code, readonly Machine target, int low, int live) -> int {
     let words = reserve_call(code, target, low, live);
     transfer_live(code, target, low, live, true);
     return words;
 }
 
-fn end_call(Code code, Machine target, int low, int live, int words) {
+fn end_call(Code code, readonly Machine target, int low, int live, int words) {
     transfer_live(code, target, low, live, false);
     adjust(code, target, words * 8, false);
 }
@@ -157,13 +155,13 @@ fn end_call(Code code, Machine target, int low, int live, int words) {
 /// the IR unit value if the caller actually consumes it.
 fn integer_call(
     Code code,
-    Machine target,
-    Vec<int> regs,
-    Node node,
+    readonly Machine target,
+    readonly Vec<int> regs,
+    readonly Node node,
     int live,
     int dst,
-    fn(Code, Machine, string) -> unit direct,
-    fn(Code, int, Node) -> unit constant,
+    fn(Code, readonly Machine, string) -> unit direct,
+    fn(Code, int, readonly Node) -> unit constant,
 ) {
     if let Some(pair) = call_inputs(node) {
         let (pointer, inputs) = pair;
@@ -180,7 +178,7 @@ fn integer_call(
             _,
             _,
             key,
-            log,
+            _,
         ) = node {
             emit_call(
                 code,
@@ -192,7 +190,7 @@ fn integer_call(
                 capture,
                 "",
                 pointer_call,
-                Some((key, log)),
+                Some(key),
             );
         } else {
             indirect(code, target, regs, pointer, inputs, live, capture);

@@ -169,8 +169,12 @@ impl CleanupCalls {
         let index = b.nodes.len() - 1;
         let node = b.nodes[index];
         if let Some(pair) = call_inputs(node) {
-            let (pointer, args) = pair;
-            let count = args.len();
+            let (pointer, inputs) = pair;
+            let count = inputs.len();
+            let args: Vec<int> = Vec::with_capacity(count + owners.len() + 1);
+            for v in inputs {
+                args.push(v);
+            }
             if pointer >= 0 {
                 args.push(pointer);
             }

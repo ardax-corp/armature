@@ -164,6 +164,10 @@ fn main() {
         }
     }
     let elapsed = mono_nanos() - start;
+    // The timer leaves out freeing the input graphs, as it does making them.
+    if functions.len() != count {
+        raise "the input changed";
+    }
     let bytes = match code.finish() {
         Ok(object) => object,
         Err(_) => {

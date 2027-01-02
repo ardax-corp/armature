@@ -69,7 +69,7 @@ impl Sites {
 
     /// After begin_call, block spills are above the temporary call frame.
     /// Save owners before argument placement can overwrite their registers.
-    pub fn capture(Code code, Machine m, Vec<int> gp, int words, int base) {
+    pub fn capture(Code code, readonly Machine m, readonly Vec<int> gp, int words, int base) {
         if self.base != -2 || base < 0 || words <= base {
             return;
         }
@@ -90,7 +90,7 @@ impl Sites {
 
     /// The cleanup slots follow the caller's outgoing argument area and
     /// precede its live-register saves. The frame pointer remains the CFA.
-    pub fn prepare(Code code, Machine m, Signature sig, int base) {
+    pub fn prepare(Code code, readonly Machine m, readonly Signature sig, int base) {
         if self.base != -2 || base < 0 || sig.stack_bytes != base * 8 {
             return;
         }
@@ -133,7 +133,7 @@ impl Sites {
     pub fn finish(
         Artifact body,
         Machine m,
-        fn(Code, Machine, string) -> unit call,
+        fn(Code, readonly Machine, string) -> unit call,
     ) -> Result<(Artifact, Vec<Cleanup>), Error> {
         return self.append(body, m, call, fn (int base, int _) => base, emit_releases);
     }
@@ -144,9 +144,9 @@ impl Sites {
     pub fn append(
         Artifact body,
         Machine m,
-        fn(Code, Machine, string) -> unit call,
+        fn(Code, readonly Machine, string) -> unit call,
         fn(int, int) -> int place,
-        fn(Code, Machine, int, Vec<string>, fn(Code, Machine, string) -> unit) -> unit emit,
+        fn(Code, Machine, int, Vec<string>, fn(Code, readonly Machine, string) -> unit) -> unit emit,
     ) -> Result<(Artifact, Vec<Cleanup>), Error> {
         // An ordinal is visited only once. A missing or mismatched call,
         // duplicate, or out-of-order plan leaves the cursor short.
@@ -189,7 +189,12 @@ impl Sites {
     }
 }
 
-fn emit_landing(Code code, Machine m, string release, fn(Code, Machine, string) -> unit call) {
+fn emit_landing(
+    Code code,
+    Machine m,
+    string release,
+    fn(Code, readonly Machine, string) -> unit call,
+) {
     emit_releases(code, m, 0, [release], call);
 }
 
@@ -200,7 +205,7 @@ fn emit_releases(
     Machine m,
     int base,
     Vec<string> releases,
-    fn(Code, Machine, string) -> unit call,
+    fn(Code, readonly Machine, string) -> unit call,
 ) {
     let arg = m.abi.args[0];
     m.stack(code, m.abi.result, base + releases.len(), true);

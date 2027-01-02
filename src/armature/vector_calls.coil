@@ -77,7 +77,7 @@ fn home(int count) -> int {
     return (count * 8 + 15) & -16;
 }
 
-fn access(Code c, bool x86, Width w, int reg, int base, int offset, bool store) {
+fn access(Code c, bool x86, readonly Width w, int reg, int base, int offset, bool store) {
     if is_vector(w) {
         if x86 {
             c.emit(0xf3);

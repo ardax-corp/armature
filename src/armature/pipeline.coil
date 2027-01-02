@@ -44,8 +44,32 @@ fn scalar_functions(bool slots) -> Vec<Function -> Function> {
     return passes;
 }
 
-// Keep scheduling separate so callers can append more control-flow passes.
+/// The standard rewrites as one pass, so that transform_graph_many checks
+/// their result once. Keep scheduling separate so callers can append more
+/// control-flow passes.
 fn scalar_graphs(bool slots) -> Vec<Graph -> Graph> {
+    return [fn (Graph g) use (slots) => rewrite_graph(g, slots)];
+}
+
+// The order of scalar_graph_steps. Direct calls change the graph in place,
+// where a call through a list of passes copies what the pass writes.
+fn rewrite_graph(Graph g, bool slots) -> Graph {
+    g = fold_graph_constants_tracked(g, None);
+    g = propagate_branches_tracked(g, None);
+    g = bypass_jumps_tracked(g, None);
+    g = merge_blocks_tracked(g, None);
+    if slots {
+        g = fold_graph_offsets_tracked(g, None);
+        g = promote_graph_slots_tracked(g, None);
+    }
+    g = reduce_graph_divisions_tracked(g, None);
+    g = reuse_graph_loads_tracked(g, None);
+    return remove_dead_values_tracked(g, None);
+}
+
+/// The rewrites of scalar_graphs, in order. transform_graph_many checks the
+/// graph after each of them, which finds the rewrite that broke it.
+fn scalar_graph_steps(bool slots) -> Vec<Graph -> Graph> {
     let passes: Vec<Graph -> Graph> = [
         fold_graph_constants,
         propagate_branches,

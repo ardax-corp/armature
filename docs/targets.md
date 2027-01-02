@@ -337,7 +337,8 @@ For a forward block edge, `code.short_forward()` allows a target to try a
 short encoding. It reads a reserved destination value of -2. The ordinary
 unknown value is -1. Sharing the field keeps all four fields of `Code`
 inline in Coil. Ignore it for fixed-width jumps. On x86-64 a two-byte
-jump reserves a displacement byte at `site` and returns `-2 - site`.
+jump reserves a displacement byte at `site` and returns
+`armature::SHORT_JUMP - site`.
 Both patch callbacks decode that token and accept distances from 0
 through 127 bytes after the instruction. Outside that range they return
 false. A local branch over edge moves does not receive this hint.
@@ -377,8 +378,12 @@ an outgoing edge. The predicate must not be an alternative itself, and
 both instructions must belong to the same emission range. A debug
 boundary between them preserves the materialized comparison.
 
-The node emitter takes `(code, target, nodes, widths, regs, saved)`.
-It emits one block without the exit. Use `immediates::select(target.fits,
+The node emitter takes `(code, target, nodes, widths, regs, saved)`, all
+of them `readonly` except `code`. The type is `armature::machine::NodeEncoder`.
+A range emitter, `RangeEncoder`, also takes the first value, the end and the
+mask of registers in use. Both emit one block without the exit. A readonly
+node cannot hand out its call log, so use `code.mark_key(key)` for a call
+with a key. The driver supplies the log. Use `immediates::select(target.fits,
 nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
 A location of -1 has no code to emit. A location of -2 still requires
 the effect. Locations 32 and above are stack slots starting at 32.
@@ -388,7 +393,7 @@ A location of `stack::REMATERIALIZE` (−3) marks a deferred constant.
 Skip its definition. For each register operand of `Apply` or `Convert`,
 use `stack::input(code, target, nodes, params, id, regs[id], scratch, emit_constant)`.
 It returns the register holding the input. Supply a callback of type
-`fn(Code, int, Node) -> unit` that writes the constant into the requested
+`fn(Code, int, readonly Node) -> unit` that writes the constant into the requested
 register using your target's I32 extension convention. Choose distinct
 scratch registers for the left and right operands. Even when the final
 frame is empty, the allocator reserves both scratches if it defers a
@@ -631,9 +636,10 @@ A target can reject these functions with `Error::Unsupported` or call
 
    To record saves on a fixed-frame target, use
    `scalar_graph::lower_classified_with_saves` with the same arguments
-   and a final `Some(new SaveMap(record, record_floats, forget, false))`. Import
-   `armature::fp::SaveMap`. The first two callbacks take
-   `(int pc, Vec<int> regs, int count, int distance)` and return `unit`.
+   and a final `Some(new SaveMap(record, record_floats, forget, false, moved))`.
+   Import `armature::fp::SaveMap`. The first two callbacks take
+   `(int pc, readonly Vec<int> regs, int count, int distance)` and return
+   `unit`.
    They report integer and floating registers, each only if the function
    saves some. They run after all stores and before incoming parameters
    move. `pc` is a byte offset from the function start. Read the first
@@ -649,6 +655,13 @@ A target can reject these functions with `Error::Unsupported` or call
    whole body. Then a function that calls anything without the saves keeps
    them from its start, and a trap saves the registers if necessary and
    leaves the frame in place. See [macOS](../src/armature/darwin_frames.coil).
+
+   `moved` is `None`, or `Some` of a callback that takes a
+   `readonly armature::Moves`. Without it, the driver emits a function again
+   when an x86-64 jump needs more than one byte of distance. With it, the
+   driver makes room in the finished code and calls `moved(moves)` once.
+   Replace every offset that you recorded for this function by
+   `moves.of(offset)`.
 
    Reset the recorded state in `setup` on each attempt, including branch
    retries. The common epilogue reloads these registers and releases the
@@ -954,6 +967,36 @@ because a slot can hold different types in successive blocks. Preserve
 all 64 bits for spill copies and cycle breaks, including F32 NaN boxing.
 The shared scalar path assumes little-endian eight-byte slots and two
 reserved integer scratch registers.
+
+## Update a custom target
+
+A list of changes that need an edit in a target, pass or frontend outside this
+repository. Graphs built from `Graph`, `Block`, `Node`, `Edge` and `Exit`, and
+passes of type `Graph -> Graph`, keep working.
+
+### January 2027: callbacks read what they are given
+
+A Coil function that can write a parameter may receive its own copy. The
+callbacks of a target never write what they read, so their types now say it,
+and compilation copies less.
+
+- Write `readonly` before the type of each `Machine`, `Signature`, `Vec`,
+  `Node`, `Kernel` and enum parameter of a callback. `Code` stays as it is.
+  This applies to the callbacks of `Machine`, `FloatTarget`, `CallHooks`,
+  `CallUses`, `Bare`, `SaveMap`, `ArgumentStack::Natural` and
+  `Packing::Custom`. A function with an ordinary parameter is refused with
+  E0107, and the message names the parameter.
+- Helpers such as `stack::reload`, `stack::access` and `calls::integer_call`
+  take readonly values, so a readonly parameter can be passed on.
+- Replace `code.mark_call(log, key)` in a node emitter by `code.mark_key(key)`.
+- `new SaveMap(...)` takes a fifth argument. Pass `None` to keep the old
+  behavior, or a callback that [moves recorded offsets](#floating-point-encoders).
+- `ir::call_inputs(node)` and `ir::variable_inputs(node)` return a
+  `readonly Vec<int>`. Copy the IDs into a new vector before you append to it.
+- An x86-64 encoder returns `armature::SHORT_JUMP - site` for a short forward
+  jump, where it returned `-2 - site`.
+- `pipeline::scalar_graphs(slots)` returns one pass instead of eight or nine.
+  Use `scalar_graph_steps(slots)` to run or check them one at a time.
 
 ## Adding an object format
 

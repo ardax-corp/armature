@@ -27,13 +27,15 @@ same inputs.
   reordering on the caller for the entire batch, then passes the transformed
   jobs to `define_all`. Code generation uses the selected thread count.
 - **worker** passes the original graphs directly to `define_scalar`. Each
-  thread transforms a graph immediately before code generation.
+  thread transforms its group of graphs, then generates their code. Going
+  back and forth for every function costs more, because the passes and the
+  code generator do not fit in a core's caches together.
 
 The runner uses the one-thread serial pass run as the reference and
 checks every complete object byte for byte. It starts a fresh process
 for each sample and rotates the order between trials. `define_ms` covers
 passes, optional scheduling, worker dispatch, code generation and
-installation. Wall time, CPU time and peak resident memory cover the
+installation, but neither making nor freeing the input graphs. Wall time, CPU time and peak resident memory cover the
 whole process, including graph construction, object finishing and file
 output.
 

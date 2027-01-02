@@ -16,7 +16,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
-use armature::pipeline::scalar_graphs;
+use armature::pipeline::scalar_graph_steps;
 use armature::slp::vectorize_graph;
 use armature::vector_loops::vectorize_loops;
 use armature::vector_reductions::vectorize_reductions;
@@ -146,7 +146,7 @@ test("every broken block and edge is found after a pass") {
 
 test("a graph with nothing to improve keeps its block objects through every pass") {
     let g = sample();
-    let passes = scalar_graphs(true);
+    let passes = scalar_graph_steps(true);
     passes.push(vectorize_loops);
     passes.push(vectorize_reductions);
     passes.push(fold_graph_offsets);

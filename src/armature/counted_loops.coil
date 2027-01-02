@@ -307,7 +307,7 @@ fn mark(Trace t, int id, Vec<bool> seen) {
 
 fn unmarked(Trace t) -> Vec<bool> {
     let seen: Vec<bool> = Vec::with_capacity(t.count());
-    while seen.len() < t.count() {
+    for _ in 0..t.count() {
         seen.push(false);
     }
     return seen;

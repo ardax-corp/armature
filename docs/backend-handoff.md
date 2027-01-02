@@ -271,8 +271,8 @@ and [precision costs](precision.md).
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
-- Follow up on the [open observations](costs.md#where-to-look-next) in the
-  baseline. Choices inside the emitter, such as immediates and loop
+- Follow up on [where compile work goes](costs.md#where-compile-work-goes).
+  Choices inside the emitter, such as immediates and loop
   registers, still need switches before their cost can be isolated.
 - When output changes, follow the [cache revision rules](cache.md#what-invalidates-an-entry).
   Extend `tests/cache_stress.coil` when a new input reaches the cache key.

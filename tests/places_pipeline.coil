@@ -22,6 +22,7 @@ use armature::ir::Node;
 use armature::ir::Error;
 use armature::loops::reorder;
 use armature::loops::reorder_tracked;
+use armature::pipeline::scalar_graph_steps;
 use armature::pipeline::scalar_graphs;
 use armature::pipeline::tracked_graphs;
 use armature::places::Places;
@@ -63,10 +64,16 @@ test("tracked pipeline matches ordinary compilation and preserves final source p
         let plain = scalar_graphs(slots);
         plain.push(reorder);
         let reference = transform_graph_many(graph, plain)?;
+        // The list has one pass that does the work of these, in order.
+        let steps = scalar_graph_steps(slots);
+        steps.push(reorder);
+        let checked = transform_graph_many(graph, steps)?;
         let (out, ids) = transform(graph, rows, passes)?;
         assert!(ids == expected);
         assert!(reference.blocks.len() == 1 && out.blocks.len() == 1);
         let block = reference.blocks[0];
+        assert!(checked.blocks.len() == 1);
+        assert!(checked.blocks[0].nodes == block.nodes && checked.blocks[0].exit == block.exit);
         assert!(out.blocks[0].nodes == block.nodes && out.blocks[0].exit == block.exit);
         let result = optimize(source, passes)?;
         assert!(result.graph.blocks.len() == 1 && result.positions.len() == 1);

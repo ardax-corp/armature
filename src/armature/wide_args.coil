@@ -40,7 +40,7 @@ impl Slots {
     // callee may overwrite its copies, so store all of them for each call.
     pub fn arguments(
         Block out,
-        Vec<int> ids,
+        readonly Vec<int> ids,
         Vec<int> lo,
         Vec<int> hi,
         Vec<int> copies,
