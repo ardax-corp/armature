@@ -1,0 +1,150 @@
+// Bytes, blocks of memory and text. The C form of each kernel is in
+// benchmarks/kernels/bytes.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+fn sum() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 1);
+    b.again([b.next(i), b.add(i + 1, b.wide(b.byte(0, i)))]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn count() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, Width::I32, W]); // p, wanted, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 2);
+    let same = b.op(Binary::Eq, b.byte(0, i), 1);
+    b.again([b.next(i), b.add(i + 1, b.wide(same))]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Word(Width::I32, 101), Arg::Count]);
+}
+
+fn first_difference() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // a, b, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    b.need(b.op(Binary::Eq, b.byte(0, i), b.byte(1, i)));
+    b.again([b.next(i)]);
+    return called(b, i, true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn find() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, Width::I32, W]); // p, wanted, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    b.need(b.op(Binary::Ne, b.byte(0, i), 1));
+    b.again([b.next(i)]);
+    return called(b, i, true, [Arg::At(0), Arg::Word(Width::I32, 0), Arg::Count]);
+}
+
+fn lower_case() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let c = b.byte(1, i);
+    let capital = b.op(Binary::LtU, b.sub(c, b.k(65)), b.k(26));
+    b.store_byte(0, i, b.pick(capital, b.add(c, b.k(32)), c));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn copy() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    b.store_byte(0, i, b.byte(1, i));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn zero() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // out, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 1);
+    b.store_byte(0, i, b.k(0));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::Count]);
+}
+
+fn fill() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, Width::I32, W]); // out, value, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    b.store(0, i, 1);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::Word(Width::I32, 0x01020304), Arg::Count]);
+}
+
+fn utf8() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.k(0), b.k(0), b.k(0)]);
+    let left = i + 1;
+    let starts = i + 2;
+    let bad = i + 3;
+    b.below(i, 1);
+    let c = b.byte(0, i);
+    b.when(b.op(Binary::Ne, left, b.k(0)));
+    let wrong = b.op(Binary::Ne, b.and(c, b.k(0xc0)), b.k(0x80));
+    b.otherwise([b.sub(left, b.k(1)), starts, b.add(bad, wrong)]);
+    let more = b.add(starts, b.k(1));
+    b.when(b.op(Binary::GeU, c, b.k(0x80)));
+    let outside = b.op(Binary::GtU, b.sub(c, b.k(0xc2)), b.k(0x32));
+    let longer = b.pick(b.op(Binary::LtU, c, b.k(0xf0)), b.k(2), b.k(3));
+    let length = b.pick(b.op(Binary::LtU, c, b.k(0xe0)), b.k(1), longer);
+    b.otherwise([length, b.add(bad, outside)]);
+    let first = b.join([left, bad]);
+    let state = b.join([first, more, first + 1]);
+    b.again([b.next(i), state, state + 1, state + 2]);
+    let high = b.op(Binary::Shl, b.add(bad, left), b.k(16));
+    return called(b, b.or(high, starts), true, [Arg::At(0), Arg::Count]);
+}
+
+fn digit(Code b, int c) -> int {
+    let letter = b.add(b.sub(b.or(c, b.k(32)), b.k(97)), b.k(10));
+    return b.pick(b.op(Binary::LeU, c, b.k(57)), b.sub(c, b.k(48)), letter);
+}
+
+fn hex() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let high = digit(b, b.byte(1, b.mul(i, b.c(2))));
+    let low = digit(b, b.byte(1, b.next(b.mul(i, b.c(2)))));
+    b.store_byte(0, i, b.or(b.op(Binary::Shl, high, b.k(4)), low));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn decimals() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.c(0), b.c(0)]); // index, sum, value
+    b.below(i, 1);
+    let d = b.sub(b.byte(0, i), b.k(48));
+    b.when(b.op(Binary::LtU, d, b.k(10)));
+    b.otherwise([i + 1, b.add(b.mul(i + 2, b.c(10)), b.wide(d))]);
+    let sum = b.join([b.add(i + 1, i + 2), b.c(0)]);
+    b.again([b.next(i), sum, sum + 1]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("sum_u8", sum),
+        ("count_byte", count),
+        ("first_difference", first_difference),
+        ("find_byte", find),
+        ("lower_case", lower_case),
+        ("copy_u8", copy),
+        ("zero_u8", zero),
+        ("fill_u32", fill),
+        ("utf8_sequences", utf8),
+        ("hex_decode", hex),
+        ("sum_decimals", decimals),
+    ];
+}

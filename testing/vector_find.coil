@@ -1,0 +1,15 @@
+// Emit loops that search one array. See tests/vector_find.c for the
+// comparison.
+use random_loops::random_search;
+use search_emit::emit_searches;
+use search_shapes::shapes;
+use armature::graph::Graph;
+use armature::ir::Error;
+
+fn random(int seed) -> Result<Graph, Error> {
+    return random_search(seed, 1);
+}
+
+fn main() {
+    emit_searches(shapes()?, random)?;
+}

@@ -1,0 +1,122 @@
+// Copy a traced loop so that it runs a limited number of iterations. The
+// copy takes every exit and trap of the original. After the last allowed
+// iteration it continues somewhere else with the current loop state.
+use armature::counted_loops::Copy;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_edge;
+use armature::ir::Binary;
+use armature::ir::Width;
+use armature::loop_trace::Trace;
+use armature::passes::remap_node;
+use armature::places::Places;
+
+/// The copy takes the header parameters, the number of iterations, which
+/// is at least one, and `extras`. It occupies `size(t)` blocks from `start`
+/// on and leaves for block `after` with the parameters and extras.
+fn push_steps(
+    Graph g,
+    Trace t,
+    Vec<Width> extras,
+    int after,
+    Vec<int> keys,
+    int place,
+    Option<Places> places,
+) {
+    let start = g.blocks.len();
+    let more: Vec<Width> = [Width::I64];
+    for w in extras {
+        more.push(w);
+    }
+    for i in 0..t.blocks.len() {
+        let old = g.blocks[t.blocks[i]];
+        let p = old.params.len();
+        let params = old.params;
+        let passed: Vec<int> = Vec::with_capacity(more.len());
+        for w in more {
+            passed.push(params.len());
+            params.push(w);
+        }
+        let ids: Vec<int> = Vec::with_capacity(p + old.nodes.len());
+        for id in 0..(p + old.nodes.len()) {
+            ids.push(
+                if id < p {
+                    id
+                } else {
+                    id + more.len()
+                },
+            );
+        }
+        let copy = Block::new(params);
+        for node in old.nodes {
+            let _ = copy.push(remap_node(node, ids));
+        }
+        let inside = if i + 1 < t.blocks.len() {
+            t.blocks[i + 1]
+        } else {
+            t.blocks[0]
+        };
+        let target = start + i + 1;
+        copy.exit = match old.exit {
+            Exit::Jump(e) => Exit::Jump(onward(remap_edge(e, ids), inside, target, passed)),
+            Exit::Branch(cond, yes, no) => Exit::Branch(
+                ids[cond],
+                onward(remap_edge(yes, ids), inside, target, passed),
+                onward(remap_edge(no, ids), inside, target, passed),
+            ),
+            default => old.exit,
+        };
+        g.blocks.push(copy);
+        if let Some(map) = places {
+            map.rows.push(map.rows[t.blocks[i]]);
+        }
+    }
+
+    let n = t.arity();
+    let params = t.body.params;
+    for w in more {
+        params.push(w);
+    }
+    let turn = Copy::open(t, keys, place, params);
+    let again: Vec<int> = Vec::with_capacity(params.len());
+    let leave: Vec<int> = Vec::with_capacity(params.len());
+    for i in 0..params.len() {
+        again.push(i);
+        if i != n {
+            leave.push(i);
+        }
+    }
+    let one = turn.number(1);
+    let zero = turn.number(0);
+    let left = turn.apply(Binary::Sub, n, one);
+    again[n] = left;
+    turn.finish(
+        Exit::Branch(
+            turn.apply(Binary::Ne, left, zero),
+            new Edge(start, again),
+            new Edge(after, leave),
+        ),
+    );
+    g.blocks.push(turn.block);
+    if let Some(map) = places {
+        map.rows.push(turn.row);
+    }
+}
+
+fn size(Trace t) -> int {
+    return t.blocks.len() + 1;
+}
+
+// Only the edge that stays in the loop carries the additional values.
+fn onward(Edge e, int inside, int target, Vec<int> passed) -> Edge {
+    if e.target != inside {
+        return e;
+    }
+    let args = e.args;
+    for id in passed {
+        args.push(id);
+    }
+    return new Edge(target, args);
+}

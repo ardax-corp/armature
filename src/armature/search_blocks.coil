@@ -1,0 +1,349 @@
+// The state of a packed search and the operations that every kind of search
+// needs in its blocks.
+use armature::counted_loops::Copy;
+use armature::counted_loops::Output;
+use armature::counted_loops::Plan;
+use armature::counted_loops::in_register;
+use armature::counted_loops::lane_index;
+use armature::counted_loops::retarget;
+use armature::counted_loops::shared_lanes;
+use armature::counted_loops::spread;
+use armature::counted_loops::store_bits;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::lane_steps::Source;
+use armature::loop_steps::push_steps;
+use armature::loop_steps::size as steps;
+use armature::loop_trace::Trace;
+use armature::places::Places;
+
+// Many searches end early. The first iterations stay scalar, since the
+// setup of the packed loop takes longer than they do.
+const WARMUP = 8;
+
+// A limit beyond every address space keeps the byte counts positive. The
+// original loop continues in the unlikely case that it is reached.
+const FARTHEST = 1 << 56;
+
+/// One address that moves by an element per iteration.
+class Track {
+    // A load or store that uses it.
+    pub id: int,
+    pub loads: bool,
+    // The first load follows a test on data, so the iteration that stops
+    // may not reach it.
+    pub late: bool,
+}
+
+/// The masks of one block and of a whole group. A set bit in `near` is a
+/// lane that passes every test if `passing`, or that fails one otherwise.
+/// Stores run only in blocks without a stop.
+class Search {
+    pub plan: Plan,
+    pub near: Output,
+    pub far: Option<Output>,
+    pub stores: Vec<Output>,
+    pub passing: bool,
+    pub groups: int,
+    pub streams: Vec<Track>,
+    pub bytes: int,
+}
+
+fn stream_of(Trace t, Vec<Track> streams, int id) -> int {
+    let (address, offset, _) = t.access(id) ?? (0, 0, 0);
+    for i in 0..streams.len() {
+        let (other, start, _) = t.access(streams[i].id) ?? (0, 0, 0);
+        if t.distance(other, address) == Some(start - offset) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+fn log2(int n) -> int {
+    let bits = 0;
+    while 1 << bits < n {
+        bits += 1;
+    }
+    return bits;
+}
+
+/// Values that every packed block receives, in order. Header parameters
+/// keep their values from before the first packed iteration.
+class State {
+    pub widths: Vec<Width>,
+    // Position of each header parameter, or -1 while it waits in memory.
+    pub position: Vec<int>,
+    pub waiting: Vec<int>,
+    pub pool: Vec<(bool, int, int)>,
+    pub saved: int,
+    pub count: int,
+    pub constants: int,
+    pub mask: int,
+    // The address of each stream.
+    pub at: Vec<int>,
+    pub left: int,
+}
+
+fn add(State s, Width w) -> int {
+    s.widths.push(w);
+    return s.widths.len() - 1;
+}
+
+/// `limited` adds the bytes left and `counted` a number of iterations.
+fn plan_state(Trace t, Search s, bool limited, bool counted) -> State {
+    let state = new State(
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        -1,
+        -1,
+        -1,
+        -1,
+        Vec::new(),
+        -1,
+    );
+    for i in 0..t.arity() {
+        if in_register(t.widths[i]) {
+            state.position.push(add(state, t.widths[i]));
+        } else {
+            state.position.push(-1);
+            state.waiting.push(i);
+        }
+    }
+    if state.waiting.len() > 0 {
+        state.saved = add(state, Width::I64);
+    }
+    let kernels = Plan::empty();
+    kernels.outputs.push(s.near);
+    if let Some(far) = s.far {
+        kernels.outputs.push(far);
+    }
+    for out in s.stores {
+        kernels.outputs.push(out);
+    }
+    state.pool = shared_lanes(kernels);
+    state.constants = state.widths.len();
+    for _ in state.pool {
+        let _ = add(state, Width::I64);
+    }
+    state.mask = add(state, Width::I64);
+    for _ in s.streams {
+        state.at.push(add(state, Width::I64));
+    }
+    if limited {
+        state.left = add(state, Width::I64);
+    }
+    if counted {
+        state.count = add(state, Width::I64);
+    }
+    return state;
+}
+
+/// Store the values that wait in memory and the lane constants. Return the
+/// state up to the slot of the mask.
+fn fill(Copy c, State s) -> Vec<int> {
+    let initial: Vec<int> = Vec::with_capacity(s.widths.len() + 1);
+    for i in 0..s.position.len() {
+        c.ids[i] = i;
+        if s.position[i] >= 0 {
+            initial.push(i);
+        }
+    }
+    if s.saved >= 0 {
+        let slot = c.push(Node::AlignedSlot(16 * s.waiting.len(), 16));
+        for i in 0..s.waiting.len() {
+            let _ = c.push(Node::StoreAt(slot, 16 * i, s.waiting[i]));
+        }
+        initial.push(slot);
+    }
+    for (repeats, value, bytes) in s.pool {
+        let slot = c.push(Node::AlignedSlot(16, 16));
+        if repeats {
+            spread(c, slot, value, bytes);
+        } else {
+            let bits = c.number(value);
+            store_bits(c, slot, bits, bits);
+        }
+        initial.push(slot);
+    }
+    initial.push(c.push(Node::AlignedSlot(16, 16)));
+    return initial;
+}
+
+fn same(State s) -> Vec<int> {
+    let ids: Vec<int> = Vec::with_capacity(s.widths.len() + 1);
+    for i in 0..s.widths.len() {
+        ids.push(i);
+    }
+    return ids;
+}
+
+fn ahead(Copy c, int address, int bytes) -> int {
+    if bytes == 0 {
+        return address;
+    }
+    let distance = c.number(bytes);
+    return c.apply(Binary::Add, address, distance);
+}
+
+// Run a kernel on the block that is `group` blocks ahead.
+fn run(Copy c, State s, Search search, Output out, int dest, int group) -> int {
+    let inputs: Vec<int> = [dest];
+    let bytes = 16 / lanes(out.kernel.shape);
+    for source in out.sources {
+        inputs
+            .push(
+                match source {
+                    Source::Element(id, more) => ahead(
+                        c,
+                        s.at[stream_of(c.trace, search.streams, id)],
+                        16 * (group + more),
+                    ),
+                    Source::Repeated(id) => s.constants + lane_index(s.pool, (true, id, bytes)),
+                    Source::Literal(bits) => s.constants + lane_index(s.pool, (false, bits, bytes)),
+                    Source::Total => s.mask,
+                },
+            );
+    }
+    return c.push(Node::Vector(out.kernel, inputs));
+}
+
+/// The lanes that may leave the loop, as an I32 that is zero for none.
+fn stops(Copy c, State s, Search search, Output out) -> int {
+    let result = run(c, s, search, out, s.mask, 0);
+    let bits = c.push(Node::Load(Width::I32, result));
+    if search.passing {
+        let all = c.literal(Width::I32, (1 << lanes(out.kernel.shape)) - 1);
+        bits = c.apply(Binary::Xor, bits, all);
+    }
+    return bits;
+}
+
+/// The address of a stream for the iteration of the header parameters.
+fn element(Copy c, Track s) -> int {
+    let (address, offset, _) = c.trace.access(s.id) ?? (0, 0, 0);
+    return c.address(address, offset);
+}
+
+/// Move on by some bytes. Return the new edge values.
+fn advance(Copy c, State s, int bytes) -> Vec<int> {
+    let next = same(s);
+    let distance = c.number(bytes);
+    for at in s.at {
+        next[at] = c.apply(Binary::Add, at, distance);
+    }
+    if s.left >= 0 {
+        next[s.left] = c.apply(Binary::Sub, s.left, distance);
+    }
+    return next;
+}
+
+/// Iterations since the values of the header parameters.
+fn passed(Copy c, State s, Search search) -> int {
+    let bytes = c.apply(Binary::Sub, s.at[0], element(c, search.streams[0]));
+    return shift(c, Binary::ShrS, bytes, log2(search.bytes));
+}
+
+fn with(Vec<int> args, int extra) -> Vec<int> {
+    // Writing to the parameter would change the list of the caller.
+    let own = args;
+    own.push(extra);
+    return own;
+}
+
+fn with_width(Vec<Width> widths, Width w) -> Vec<Width> {
+    let own = widths;
+    own.push(w);
+    return own;
+}
+
+fn shift(Copy c, Binary op, int value, int amount) -> int {
+    if amount == 0 {
+        return value;
+    }
+    let n = c.number(amount);
+    return c.apply(op, value, n);
+}
+
+/// Make the header parameters available.
+fn restore(Copy c, State s) {
+    for i in 0..s.position.len() {
+        c.ids[i] = s.position[i];
+    }
+    for i in 0..s.waiting.len() {
+        let id = s.waiting[i];
+        c.ids[id] = c.push(Node::LoadAt(c.trace.widths[id], s.saved, 16 * i));
+    }
+}
+
+/// The header parameters after a number of iterations.
+fn later(Copy c, int count) -> Vec<int> {
+    let t = c.trace;
+    let n = t.arity();
+    let results: Vec<int> = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let value = c.ids[i];
+        let step = t.strides[i];
+        if step != 0 {
+            let old = c.place;
+            c.place = c.keys[t.next[i] - n];
+            let moves = count;
+            if t.widths[i] == Width::I32 {
+                moves = c.push(Node::Convert(Conversion::Truncate, moves));
+            }
+            if step != 1 {
+                let scale = c.literal(t.widths[i], step);
+                moves = c.apply(Binary::Mul, moves, scale);
+            }
+            value = c.apply(Binary::Add, value, moves);
+            c.place = old;
+        }
+        results.push(value);
+    }
+    return results;
+}
+
+/// Put the guard in place of the header. The original header follows all
+/// other blocks, then a copy of the loop that leaves after some iterations,
+/// then the new blocks. The copy continues at the first of those.
+fn assemble(
+    Graph g,
+    Copy guard,
+    Vec<Width> extras,
+    Vec<Copy> blocks,
+    Option<Places> places,
+) -> Graph {
+    let t = guard.trace;
+    let head = t.blocks[0];
+    let tail = g.blocks.len();
+    let original = g.blocks[head];
+    g.blocks.push(original);
+    if let Some(map) = places {
+        map.rows.push(map.rows[head]);
+    }
+    let after = tail + 1 + steps(t);
+    push_steps(g, t, extras, after, guard.keys, guard.place, places);
+    g.blocks[head] = guard.block;
+    for c in blocks {
+        g.blocks.push(c.block);
+    }
+    let latch = if t.blocks.len() == 1 {
+        tail
+    } else {
+        t.blocks[t.blocks.len() - 1]
+    };
+    g.blocks[latch].exit = retarget(g.blocks[latch].exit, head, tail);
+    if let Some(map) = places {
+        map.rows[head] = guard.row;
+        for c in blocks {
+            map.rows.push(c.row);
+        }
+    }
+    return g;
+}

@@ -1,3 +1,5 @@
+use armature::builtins::Native;
+
 // Test-only reader for the integer records produced by matrix_cases.py.
 // Emit one symbol per case and pass variant into a single object, so that
 // a batch of several hundred graphs needs one compiler process per target.
@@ -26,7 +28,6 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::transform_many;
-use armature::builtins::Native;
 use armature::loops::reorder;
 use armature::offsets::fold_graph_offsets;
 use armature::pair_args::PairPlan;
@@ -234,13 +235,14 @@ impl Reader {
         return widths;
     }
 
-    // Only AAPCS64 returns three or four doubles in registers.
+    // Only the two Arm ABIs return three or four doubles in registers.
     fn result() -> Width {
         let code = self.take();
         if code < 16 {
             return width(code);
         }
-        if code == 16 || self.abi != Some(PlatformAbi::LinuxAapcs64) {
+        if code == 16 ||
+           (self.abi != Some(PlatformAbi::LinuxAapcs64) && self.abi != Some(PlatformAbi::AppleArm64)) {
             return Width::IndirectResult;
         }
         return if code == 17 {
@@ -469,7 +471,7 @@ fn web(bool trusted) -> Emitter {
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 3 {
-        raise "expected architecture and case file";
+        raise "expected target and case file";
     }
     let native: Option<Native> = None;
     let abi: Option<PlatformAbi> = None;
@@ -478,9 +480,6 @@ fn main() {
     } else {
         let spec = TargetSpec::parse(argv[1])?;
         native = spec.linux_abi();
-        if native.is_none() {
-            raise "expected a Linux or WebAssembly target";
-        }
         abi = Some(spec.abi);
         spec.open(true)?
     };

@@ -27,6 +27,8 @@ jobs:
         run: |
           scripts/run-checks.py <<'CHECKS'
           scripts/check-graph-runtime.sh vector_counted --cross
+          scripts/check-graph-runtime.sh vector_find --cross
+          scripts/check-graph-runtime.sh vector_pairs --cross
           scripts/check-macho.sh
           scripts/check-coff.sh
           scripts/check-windows-debug.sh
@@ -131,6 +133,7 @@ jobs:
           scripts/check-narrow-fields.sh --cross
           scripts/check-dead-cover.sh --cross
           scripts/check-rvv.sh
+          python3 -B testing/kernel_rounding.py
           scripts/check-frame-limits.sh --cross
           CHECKS
       - run: scripts/test.sh guide:1/2
@@ -141,6 +144,7 @@ jobs:
       - run: scripts/bench-fib.sh 2
       - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
       - run: scripts/bench-costs.sh --check
+      - run: scripts/bench-kernels.sh --check --armature-only
   images:
     runs-on: ubuntu-latest
     timeout-minutes: 30

@@ -60,6 +60,7 @@ class Wasm:
     def __init__(self, target):
         self.target = target
         self.arch, *self.features = target.split("+")
+        self.name = self.arch
         self.node = None
 
     def ask(self, request):

@@ -116,8 +116,10 @@ The pass leaves these loops alone:
 
 - Calls, atomic operations, traps inside the repeated path, and loops with
   two paths back to the header. Use `Select` for a conditional value.
-- Exit tests on loaded data, such as a search, or on an overflow flag. The
-  packed loop would read past the element where the original loop stops.
+- Exit tests on loaded data, such as a search. Those are
+  [search loops](search-loops.md) with a pass of their own, as long as they
+  keep no total. An overflow check per element also keeps
+  a loop scalar.
 - Floating-point totals, since their result depends on the order.
 - Floating-point `Select`, division and remainder of integers, and totals
   wider than the elements.
@@ -172,7 +174,7 @@ See the [measurements](design.md#counted-loops) for run time, code size
 and compile time.
 
 Run `scripts/check-graph-runtime.sh vector_counted --cross` on Linux
-x86-64 to compare [27 loops](../testing/loop_shapes.coil) and 64 random
+x86-64 to compare [28 loops](../testing/loop_shapes.coil) and 64 random
 ones with their scalar form at every length up to 70, or 40 under QEMU.
 The first group is also compared with a [C reference](../tests/vector_counted.c).
 Arrays end at a protected page in one part of the test and overlap in both

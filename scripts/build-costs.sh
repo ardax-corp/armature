@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the programs behind bench-costs.sh and bench-compare.sh.
+# Build the programs behind bench-costs.sh, bench-compare.sh and bench-kernels.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
@@ -13,3 +13,4 @@ cc "${link[@]}" -o target/bench-costs
 cc -std=c11 -O2 -Wall -Wextra -Werror benchmarks/allocations.c \
     -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc "${link[@]}" -o target/count-costs
 cc -std=c11 -O2 -Wall -Wextra -Werror benchmarks/costs.c -o target/run-costs
+cc -std=c11 -O2 -Wall -Wextra -Werror -DBUFFER=32768 benchmarks/costs.c -o target/run-kernels

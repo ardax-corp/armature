@@ -89,8 +89,8 @@ Each numbered item can be owned independently unless it names a dependency.
 ### 1. Establish a correctness baseline
 
 **Covered.** [Two harnesses](differential.md) compare compiled graphs with
-Python interpreters on all three Linux ISAs, with passes off and on. Run
-both after any change to IR, passes, allocation or encoding.
+Python interpreters on all three Linux ISAs, Windows x64 and both macOS
+targets, with passes off and on. Run both after any change to IR, passes, allocation or encoding.
 
 | Harness | Covers |
 | --- | --- |
@@ -207,12 +207,13 @@ for rebinding, overflow, executable permissions and frame coverage.
 
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
+[Search loops](search-loops.md) in one or two arrays and copies up to a
+value, without a promise about the memory behind the match.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data, such as a search or an overflow check per
-  element. The pass needs a promise from the client that every element
-  below the index limit is readable, because the packed loop reads ahead.
+- Loops that stop on data and keep a total, and an overflow check per
+  element.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
 - Chains of vector operations in a function that takes or returns vectors.
@@ -243,7 +244,8 @@ before and after a change. The [cost baseline](costs.md) covers each stage,
 each graph pass on and off, memory, code size, stack traffic and run time
 for fifteen workloads, and `scripts/bench-compare.sh`
 [compares them](costs.md#compare-with-other-compilers) with Cranelift, GCC
-and Clang. Then consult the [design measurements](design.md),
+and Clang. The [largest gaps](costs.md#largest-gaps) come from 62
+[kernels](kernels.md). Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
 and [precision costs](precision.md).
 
@@ -279,8 +281,8 @@ metadata independently versioned.
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
 integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
-on a real GPU are open.
+software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
+are open.
 
 ## Research issue index
 

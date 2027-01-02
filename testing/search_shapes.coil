@@ -1,0 +1,291 @@
+// Loops that stop on data, for the search loop pass. Every function has
+// the signature from loop_shapes.coil.
+use loop_shapes::{A, B, K, N, SEED, at, block, branch, c, element, jump, low, op, open, sext, small, step, up, zext};
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::ssa::Builder;
+use armature::ssa::localize;
+
+fn load(Builder b, int bytes, Extension kind, int p) -> int {
+    return b.push(
+        match bytes {
+            1 => Node::LoadNarrow(Narrow::Byte, kind, Width::I32, p),
+            2 => Node::LoadNarrow(Narrow::Half, kind, Width::I32, p),
+            4 => Node::Load(Width::I32, p),
+            default => Node::Load(Width::I64, p),
+        },
+    );
+}
+
+fn letter(Builder b, int p) -> int {
+    return load(b, 1, Extension::Unsigned, p);
+}
+
+fn finish(Builder b) -> Result<Graph, Error> {
+    return localize(b.finish(Width::I64));
+}
+
+// Leave for block 3, which returns the index, when the condition holds.
+// It follows `up` and ends the function.
+fn until(Builder b, int cond, int i) -> Result<Graph, Error> {
+    b.end(branch(cond, 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// for (i = 0; i < n; i++) if (a[i] == k) break; return i;
+// The caller only promises that k is an I32 or I64.
+fn find(int bytes, Extension kind) -> Result<Graph, Error> {
+    let b = open();
+    let k = if bytes == 8 {
+        K
+    } else {
+        low(b, K)
+    };
+    let i = up(b, Vec::new(), Vec::new());
+    let x = load(b, bytes, kind, at(b, A, i, bytes));
+    return until(b, op(b, Binary::Eq, x, k), i);
+}
+
+// while (*p) p++; return p - a;
+fn length() -> Result<Graph, Error> {
+    let b = open();
+    b.end(jump(1, [A]));
+    let p = b.begin([Width::I64]);
+    b.end(branch(letter(b, p), 2, 3));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, p, c(b, 1))]));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, p, A)));
+    return finish(b);
+}
+
+// while (n-- && *p++ != k); return n * 1000 + the distance of p from a
+fn countdown() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let k = low(b, K);
+    b.end(jump(1, [N, A]));
+    let n = b.begin([w, w]);
+    b.end(branch(op(b, Binary::Ne, n, c(b, 0)), 2, 3));
+    block(b);
+    let left = op(b, Binary::Sub, n, c(b, 1));
+    let p = op(b, Binary::Add, n + 1, c(b, 4));
+    let differs = op(b, Binary::Ne, b.push(Node::LoadAt(Width::I32, p, -4)), k);
+    b.end(Exit::Branch(differs, new Edge(1, [left, p]), new Edge(3, Vec::new())));
+    block(b);
+    let distance = op(b, Binary::Sub, n + 1, A);
+    let weight = op(b, Binary::Mul, n, c(b, 1000));
+    b.end(Exit::Return(op(b, Binary::Add, weight, distance)));
+    return finish(b);
+}
+
+// The first element in a given order to k, tested at the bottom. Both the
+// index and the element are returned.
+fn ordered(Binary order, int bytes, Extension kind) -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let k = low(b, K);
+    b.end(Exit::Branch(op(b, Binary::Eq, N, c(b, 0)), new Edge(3, [N]), new Edge(1, [c(b, 0)])));
+    let i = b.begin([w]);
+    let x = load(b, bytes, kind, at(b, A, i, bytes));
+    let result = op(b, Binary::Xor, op(b, Binary::Shl, zext(b, x), c(b, 20)), i);
+    b.end(Exit::Branch(op(b, order, x, k), new Edge(3, [result]), new Edge(2, Vec::new())));
+    block(b);
+    let next = op(b, Binary::Add, i, c(b, 1));
+    b.end(Exit::Branch(op(b, Binary::LtU, next, N), new Edge(1, [next]), new Edge(3, [next])));
+    let last = b.begin([w]);
+    b.end(Exit::Return(last));
+    return finish(b);
+}
+
+// Skip lowercase letters and stop at a zero byte with another result.
+fn letters() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = letter(b, op(b, Binary::Add, A, i));
+    b.end(branch(op(b, Binary::Eq, x, small(b, 0)), 3, 4));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Or, i, c(b, 4096))));
+    block(b);
+    let inside = op(
+        b,
+        Binary::And,
+        op(b, Binary::GeS, x, small(b, 97)),
+        op(b, Binary::LeS, x, small(b, 122)),
+    );
+    b.end(branch(inside, 5, 6));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    block(b);
+    b.end(Exit::Return(i));
+    return finish(b);
+}
+
+// Stop at the first byte with its high bit set, or a tab, which is an OR
+// of two conditions. The index is a signed I32 that starts at k.
+fn plain() -> Result<Graph, Error> {
+    let b = open();
+    let n = low(b, N);
+    b.end(jump(1, [low(b, K)]));
+    let i = b.begin([Width::I32]);
+    b.end(branch(op(b, Binary::LtS, i, n), 2, 3));
+    block(b);
+    let x = letter(b, op(b, Binary::Add, A, sext(b, i)));
+    let high = op(b, Binary::Ne, op(b, Binary::And, x, small(b, 128)), small(b, 0));
+    let stop = op(b, Binary::Or, high, op(b, Binary::Eq, x, small(b, 9)));
+    b.end(branch(stop, 3, 4));
+    block(b);
+    b.end(Exit::Return(zext(b, i)));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, small(b, 1))]));
+    return finish(b);
+}
+
+// Stop where a floating-point comparison with k holds, or fails.
+fn floating(Width w, FloatCmp order, bool holds) -> Result<Graph, Error> {
+    let b = open();
+    let k = b.push(
+        Node::Convert(
+            Conversion::Bitcast,
+            if w == Width::F32 {
+                low(b, K)
+            } else {
+                K
+            },
+        ),
+    );
+    let i = up(b, Vec::new(), Vec::new());
+    let test = b.push(Node::CompareFloat(order, element(b, w, A, i), k));
+    if !holds {
+        test = b.push(Node::Unary(Unary::Not, test));
+    }
+    return until(b, test, i);
+}
+
+// Leave when 3 * a[i] exceeds k or a[i] is NaN, and return the sum of the
+// unrelated seed, which waits in memory, and the index.
+fn scaled() -> Result<Graph, Error> {
+    let w = Width::F64;
+    let b = open();
+    let seed = b.push(Node::Convert(Conversion::Bitcast, SEED));
+    let k = b.push(Node::Convert(Conversion::Bitcast, K));
+    b.end(jump(1, [c(b, 0), seed]));
+    let i = b.begin([Width::I64, w]);
+    b.end(branch(op(b, Binary::LtU, i, N), 2, 3));
+    block(b);
+    let x = element(b, w, A, i);
+    let three = b.push(Node::Const(w, 0x4008000000000000));
+    let y = b.push(Node::Float(armature::ir::FloatOp::Mul, x, three));
+    let more = b.push(Node::CompareFloat(FloatCmp::Gt, y, k));
+    let nan = b.push(Node::CompareFloat(FloatCmp::Unordered, x, x));
+    let first = b.push(Node::Convert(Conversion::BoolToI32, more));
+    let second = b.push(Node::Convert(Conversion::BoolToI32, nan));
+    b.end(branch(op(b, Binary::Or, first, second), 3, 4));
+    block(b);
+    let bits = b.push(Node::Convert(Conversion::Bitcast, i + 1));
+    b.end(Exit::Return(op(b, Binary::Add, bits, i)));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1)), i + 1]));
+    return finish(b);
+}
+
+// Count the matches by starting a new search behind each one. Setup runs
+// once per match.
+fn matches() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let k = low(b, K);
+    b.end(jump(1, [c(b, 0), c(b, 0)]));
+    let start = b.begin([w, w]);
+    b.end(jump(2, [start]));
+    let i = b.begin([w]);
+    b.end(branch(op(b, Binary::LtU, i, N), 3, 5));
+    block(b);
+    let x = load(b, 2, Extension::Unsigned, at(b, A, i, 2));
+    b.end(
+        Exit::Branch(
+            op(b, Binary::Eq, x, k),
+            new Edge(4, Vec::new()),
+            new Edge(2, [op(b, Binary::Add, i, c(b, 1))]),
+        ),
+    );
+    block(b);
+    let one = c(b, 1);
+    b.end(
+        jump(
+            1,
+            [op(b, Binary::Add, i, one), op(b, Binary::Add, start + 1, op(b, Binary::Add, i, one))],
+        ),
+    );
+    block(b);
+    b.end(Exit::Return(start + 1));
+    return finish(b);
+}
+
+// Each access has a bounds check against k with an exit of its own. The
+// loop also needs seed != 5 and moves its index by two per element.
+fn checked() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let enabled = op(b, Binary::Ne, SEED, c(b, 5));
+    b.end(jump(1, [c(b, 0)]));
+    let i = b.begin([w]);
+    let inside = op(b, Binary::LtS, i, op(b, Binary::Mul, N, c(b, 2)));
+    b.end(branch(op(b, Binary::And, inside, enabled), 2, 5));
+    block(b);
+    b.end(branch(op(b, Binary::GeU, i, K), 6, 3));
+    block(b);
+    let x = b.push(Node::Load(Width::I32, op(b, Binary::Add, A, op(b, Binary::Shl, i, c(b, 1)))));
+    let found = op(b, Binary::LtS, op(b, Binary::Xor, x, low(b, K)), small(b, 0));
+    b.end(branch(found, 5, 4));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 2))]));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, c(b, -1), i)));
+    return finish(b);
+}
+
+/// Loops that the pass must convert, with their C reference names.
+fn shapes() -> Result<Vec<(string, Graph)>, Error> {
+    let u = Extension::Unsigned;
+    let s = Extension::Signed;
+    let list: Vec<(string, Graph)> = [
+        ("find8", find(1, u)?),
+        ("find8_signed", find(1, s)?),
+        ("find16", find(2, u)?),
+        ("find32", find(4, u)?),
+        ("find64", find(8, u)?),
+        ("length", length()?),
+        ("countdown", countdown()?),
+        ("above", ordered(Binary::GtS, 4, u)?),
+        ("below", ordered(Binary::LtU, 2, s)?),
+        ("at_least", ordered(Binary::GeU, 1, u)?),
+        ("letters", letters()?),
+        ("plain", plain()?),
+        ("equal_f32", floating(Width::F32, FloatCmp::Eq, true)?),
+        ("less_f32", floating(Width::F32, FloatCmp::Lt, true)?),
+        ("not_less_f32", floating(Width::F32, FloatCmp::Lt, false)?),
+        ("differs_f64", floating(Width::F64, FloatCmp::Ne, true)?),
+        ("scaled", scaled()?),
+        ("matches", matches()?),
+        ("checked", checked()?),
+    ];
+    return Ok(list);
+}
