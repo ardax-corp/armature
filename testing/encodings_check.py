@@ -123,7 +123,7 @@ def check_immediate(arm, cpu, pc, code, instructions, case):
     possible = not left or op in (1, 3, 4, 5, 6, 7) or negated
     if arm:
         if op == 3:
-            possible &= signed in (3, 5, 9, 17, 33, 1025, 65537)
+            possible &= 2 < signed <= (1 << 30) + 1 and signed - 1 & signed - 2 == 0
         elif op in (4, 5, 6):
             possible &= k in arm_masks(bits) or op == 6 and k == mask
         else:
@@ -337,7 +337,7 @@ def check(arch):
     arm = arch == "aarch64"
     decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM) if arm else cs.Cs(cs.CS_ARCH_X86, cs.CS_MODE_64)
     cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM) if arm else u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
-    cpu.mem_map(0x10000, 0x20000)
+    cpu.mem_map(0x10000, 0x40000)
     pc = 0x10000
     with tempfile.TemporaryDirectory(dir="target") as tmp:
         path = Path(tmp) / "requests"
