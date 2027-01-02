@@ -42,15 +42,18 @@ STRICT = ("-O3", "-ffp-contract=off", "-fno-math-errno", "-ffreestanding", "-ffu
 FAST = ("-O3", "-ffast-math", "-ffreestanding", "-ffunction-sections", "-fdata-sections")
 PACKED_GCC = tuple(flag for flag in GCC if flag not in ("-O2", "-ffp-contract=off", "-fno-tree-vectorize"))
 DRIVERS = {"x86_64": "gcc", "aarch64": "aarch64-linux-gnu-gcc"}
-HARDENING = {"x86_64": "-fcf-protection=none", "aarch64": "-mbranch-protection=none"}
+# A distribution can build its compiler to assume more, such as AVX or a
+# landing pad at each function.
+BASELINE = {"x86_64": ("-march=x86-64", "-fcf-protection=none"),
+            "aarch64": ("-march=armv8-a", "-mbranch-protection=none")}
 
 
 def command(arch, compiler):
     if compiler.startswith("clang"):
         return ("clang", f"--target={arch}-linux-gnu", *(FAST if compiler.endswith("fast") else STRICT), *CLANG)
     if compiler == "gcc -O2":
-        return (DRIVERS[arch], *GCC, *STRICT[2:], HARDENING[arch])
-    return (DRIVERS[arch], *PACKED_GCC, *(FAST if compiler.endswith("fast") else STRICT), HARDENING[arch])
+        return (DRIVERS[arch], *GCC, *STRICT[2:], *BASELINE[arch])
+    return (DRIVERS[arch], *PACKED_GCC, *(FAST if compiler.endswith("fast") else STRICT), *BASELINE[arch])
 
 
 def compile_family(arch, compiler, family, directory):

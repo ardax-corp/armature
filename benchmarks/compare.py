@@ -29,7 +29,7 @@ GCC = ("-O2", "-ffp-contract=off", "-fno-tree-vectorize", "-fno-tree-loop-distri
        "-fno-ipa-cp", "-fno-ipa-sra", "-fno-ipa-ra", "-fno-stack-protector",
        "-fno-optimize-sibling-calls")
 COMPILERS = {
-    ("x86_64", "gcc"): ("gcc", *GCC, "-fcf-protection=none"),
+    ("x86_64", "gcc"): ("gcc", *GCC, "-march=x86-64", "-fcf-protection=none"),
     ("x86_64", "clang"): ("clang", "-O2", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize",
                           "-fno-optimize-sibling-calls", "-mllvm", "-disable-loop-idiom-all"),
     ("aarch64", "gcc"): ("aarch64-linux-gnu-gcc", *GCC, "-mbranch-protection=none"),
