@@ -123,6 +123,15 @@ static BOOL CALLBACK variable(PSYMBOL_INFO symbol, ULONG size, PVOID user) {
     return TRUE;
 }
 
+static int same(const values *a, const values *b) {
+    return a->names == b->names && a->total == b->total && a->part == b->part && a->rest == b->rest;
+}
+
+static void show(const char *label, const values *v) {
+    fprintf(stderr, "%s: names %d, total %lld, part %lld, rest %lld\n", label, v->names,
+            (long long)v->total, (long long)v->part, (long long)v->rest);
+}
+
 // The source line at an address, after checking the visible variables there.
 static DWORD inspect(const CONTEXT *ctx, DWORD64 pc, int *visible) {
     DWORD depth = SymAddrIncludeInlineTrace(process, pc);
@@ -159,7 +168,12 @@ static DWORD inspect(const CONTEXT *ctx, DWORD64 pc, int *visible) {
                : SymEnumSymbolsEx(process, 0, "*", variable, &out,
                                   SYMENUM_OPTIONS_DEFAULT | SYMENUM_OPTIONS_INLINE));
     *visible = out.found.names != 0;
-    if (*visible) CHECK(!memcmp(&out.found, &want[line.LineNumber], sizeof(values)));
+    if (*visible && !same(&out.found, &want[line.LineNumber])) {
+        fprintf(stderr, "line %lu\n", line.LineNumber);
+        show("expected", &want[line.LineNumber]);
+        show("found", &out.found);
+        CHECK(!"the variables match");
+    }
     return line.LineNumber;
 }
 
