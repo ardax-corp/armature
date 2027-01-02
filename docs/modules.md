@@ -79,6 +79,8 @@ fn main() {
 To add named writer factories from a separate package, use a
 [target registry](targets.md#registering-a-target-by-name).
 
+To inspect capabilities and validate deployment settings, use the
+[native target model](targets.md#native-target-model).
 When lowering depends on the destination, parse the name once with
 `TargetSpec::parse(name)?`. Inspect the resulting spec before calling
 `spec.open(tables)?`. This opens the same writer as `open_target(name, tables)?`.

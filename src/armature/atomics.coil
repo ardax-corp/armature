@@ -6,8 +6,7 @@ use armature::elf::Module;
 use armature::features::Feature;
 use armature::targets::object_from_elf;
 use armature::targets::TargetSpec;
-use armature::targets::PlatformAbi;
-use armature::targets::Isa;
+use armature::targets::CallingConvention;
 use armature::builtins::linux_elf;
 use armature::rv64::Rv64;
 
@@ -227,24 +226,23 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
         arch
     };
     let spec = TargetSpec::parse(name)?;
-    if spec.isa() == Isa::Riscv64 && !atomic_rv {
+    if !spec.capabilities().atomics && !atomic_rv {
         raise "atomic operations require riscv64+a";
     }
-    let emit = match spec.abi {
-        PlatformAbi::LinuxSystemV => system_v,
-        PlatformAbi::MacX86_64 => system_v,
-        PlatformAbi::WindowsX64 => win64,
-        PlatformAbi::LinuxAapcs64 => if spec.features.has(Feature::Lse) {
+    let emit = match spec.convention() {
+        CallingConvention::SystemV => system_v,
+        CallingConvention::Win64 => win64,
+        CallingConvention::Aapcs64 => if spec.features.has(Feature::Lse) {
             aapcs_lse
         } else {
             aapcs
         },
-        PlatformAbi::AppleArm64 => if spec.features.has(Feature::Lse) {
+        CallingConvention::AppleArm64 => if spec.features.has(Feature::Lse) {
             aapcs_lse
         } else {
             aapcs
         },
-        PlatformAbi::LinuxLp64d => lp64d_a,
+        CallingConvention::Lp64d => lp64d_a,
     };
     // These are stackless leaves. Use raw definitions without frame records.
     let writer = if atomic_rv {
