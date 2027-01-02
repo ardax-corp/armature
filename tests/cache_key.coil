@@ -45,11 +45,11 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     // Format 1, codegen 26. Update this fixture on deliberate version bumps.
     // SHA-256 of 0e "armature.graph" 011a 000000 00 01 01 0101 00 0100.
     assert!(id(g) == "7639185de56ce0226be41688d06daf0d5fdb080563f804522910825c4a7b7184");
-    // Scalar revision 5, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 050001 followed by the bytes starting at 011a.
+    // Scalar revision 6, no slot promotion, scheduled. The prefix is
+    // 0f "armature.scalar" 060001 followed by the bytes starting at 011a.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "a8bc09e11a3557b029796dc887ab66f491c966cb2fe7ab042b15f1299ebc3905");
+    assert!(scalar == "cecc6fa147cbb85a8e803187ce2a520fcb8c0504ba12af7e4231c5d2508cc303");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",

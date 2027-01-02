@@ -71,8 +71,9 @@ CRC-32, its answer checks the C version too.
 
 `standard` and `full` are Armature's
 [configurations](costs.md#what-it-measures). For kernels `full` also
-[vectorizes counted loops](counted-loops.md). Three rulers stand for what is
-possible:
+[reuses loads](graph-forward.md) before the loop passes, and vectorizes
+[counted loops](counted-loops.md) and [searches](search-loops.md). Three
+rulers stand for what is possible:
 
 | Ruler | Compiler |
 | --- | --- |
