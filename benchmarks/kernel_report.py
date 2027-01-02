@@ -88,10 +88,16 @@ def check(arch, compiler, name, found, expected):
 
 
 def reference(name, directory):
-    """The result and memory of plain C, checked against Python where it can tell."""
+    """The result and memory of plain C, checked against Python where it can tell.
+
+    It runs on the host, so a fault in the emulator can't hide in it.
+    """
     data, count = kernel_input(name)
     image, entry, _ = other_image("x86_64", "gcc -O2", name, 1, directory)
-    _, result, final = costs.emulate("x86_64", name, image, entry, data, count)
+    path = directory / f"{name}.reference.img"
+    path.write_bytes(image)
+    with tempfile.TemporaryDirectory(dir=directory) as own:
+        result, final, _ = costs.time_image(RUNNER, path, entry, data, count, 1, Path(own))
     known, memory = output(name)
     if known is not None and known != result:
         raise SystemExit(f"{name}: the C version returned {result:#x}, Python {known:#x}")
