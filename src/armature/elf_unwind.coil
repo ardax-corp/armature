@@ -23,17 +23,13 @@ use armature::cfi::Compact;
 use armature::cfi::valid_cleanups;
 use armature::object::Unit;
 use armature::signatures::Signatures;
-use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_graph::call_hooks;
+use armature::cleanup_graph::protect;
 use armature::cleanup_sites::Sites;
 use armature::cleanup_plan::ReleaseArg;
-use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
-use armature::fp::CallHooks;
-use armature::fp::CallUses;
 use armature::cleanup_values::ReleaseValue;
-use armature::cleanup_values::plan_values;
 use armature::convention::Bare;
-use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
@@ -44,13 +40,9 @@ use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_classified_with_saves;
-use armature::scalar_graph::legalize_classified;
 use armature::scalar_graph::emit_scalar_graph;
-use armature::cleanup_lower::remap_arguments;
-use armature::cleanup_lower::restore_calls;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
-use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
 use armature::x64::steady as x_steady;
@@ -328,68 +320,12 @@ fn protected_graph(
     let types = verify_graph(g)?;
     let m = p.machine();
     let t = p.make_float(m);
-    let uses: Option<CallUses> = None;
-    let policy = Some(new Policy(t.abi, p.pairs));
-    let sites = if values.len() == 0 {
-        let entries = plan(g, types, actions)?;
-        let (lowered, widths, changed) = legalize_classified(g, types, t, Some(p.pairs), p.packing)?;
-        if changed {
-            entries = remap_arguments(g, types, entries, policy)?;
-            g = lowered;
-            types = widths;
-        }
-        Sites::new(entries)
-    } else {
-        let (entries, allocation) = plan_values(g, types, values)?;
-        let (lowered, widths, changed) = legalize_classified(
-            allocation,
-            types,
-            t,
-            Some(p.pairs),
-            p.packing,
-        )?;
-        if changed {
-            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries, policy)?;
-            entries = mapped;
-            g = body;
-            types = widths;
-            allocation = lowered;
-        }
-        let log = Sites::new(entries);
-        uses = Some(
-            new CallUses(
-                allocation,
-                fn (Code code, Machine target, Vec<int> gp, int words, int base) use (log) => log.capture(
-                    code,
-                    target,
-                    gp,
-                    words,
-                    base,
-                ),
-            ),
-        );
-        log
-    };
+    let guarded = protect(g, types, t, p.pairs, p.packing, actions, values)?;
+    let sites = guarded.sites;
     t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
-    t.hooks = Some(
-        new CallHooks(
-            fn (string name) use (sites) => sites.reserve(name),
-            fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
-                .prepare(code, target, sig, base),
-            fn (int start, int end) use (sites) => sites.record(start, end),
-            uses,
-        ),
-    );
-    let body = emit(p, g, types, m, t)?;
+    t.hooks = Some(call_hooks(guarded, fn (Code _) => ()));
+    let body = emit(p, guarded.graph, guarded.types, m, t)?;
     return sites.finish(body, p.machine(), t.direct);
-}
-
-fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
-    let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
-    for action in actions {
-        owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
-    }
-    return owners;
 }
 
 /// A self-contained body and the exact frame rules from its final layout.
