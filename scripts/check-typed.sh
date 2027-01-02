@@ -141,6 +141,12 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             for group in args pairs compact memory moves switch slots vectors wide widths handles fallible acquire cleanup managed_pairs managed_stack; do
                 cp "$work/$group.o" "$ARMATURE_TYPED_FIXTURES/$arch-$group-$flags.o"
             done
+            # These release their owners when a C++ exception passes.
+            if [[ $arch == *-macos ]] && ((flags & 2)); then
+                for group in throwing conditional pair_cleanup managed_pairs; do
+                    "$work/host" "$arch" "$flags" "$group" >"$ARMATURE_TYPED_FIXTURES/$arch-unwind_$group-$flags.o"
+                done
+            fi
         fi
         if [[ $arch != *-* ]]; then
             "$work/host" "$arch" "$flags" slots-plain >"$work/slots-plain.o"

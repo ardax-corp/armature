@@ -1,0 +1,150 @@
+// Landing pads and framed bodies for macOS. scripts/check-macho.sh checks
+// the records and scripts/run-macos-cleanup.sh throws through them.
+use armature::builtins::Native;
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::open_cleanup;
+use armature::elf::Module as Elf;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::inspect::compile_unwind_for;
+use armature::ir::Binary;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::macho::Module;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+fn module(string name, bool tables) -> Module {
+    if name == "aarch64-macos" {
+        return if tables {
+            Module::unwind_arm64()
+        } else {
+            Module::arm64()
+        };
+    }
+    return if tables {
+        Module::unwind_x86_64()
+    } else {
+        Module::x86_64()
+    };
+}
+
+// The first parameter is an owner and the third value holds the result.
+fn guarded() -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let result = b.push(Node::Direct("probe", [1], w));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, result, 1)));
+    return new Graph([b], w);
+}
+
+fn contains(Vec<byte> bytes, string text) -> bool {
+    let wanted = string::to_bytes(text);
+    for i in 0..(bytes.len() - wanted.len() + 1) {
+        let same = true;
+        for j in 0..wanted.len() {
+            if bytes[i + j] != wanted[j] {
+                same = false;
+                break;
+            }
+        }
+        if same {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn listed(Vec<string> names, string wanted) -> bool {
+    for name in names {
+        if name == wanted {
+            return true;
+        }
+    }
+    return false;
+}
+
+test("rejected cleanup leaves a macOS object unchanged") {
+    for name in ["x86_64-macos", "aarch64-macos"] {
+        let leaf = Function::new([Width::I64], Width::I64);
+        leaf.output = 0;
+        let plain = module(name, false);
+        let release: Vec<ReleaseValue> = [new ReleaseValue(0, 2, 0, "release")];
+        assert!(plain.graph_cleanup_values("guarded", guarded(), release).is_err());
+        let m = module(name, true);
+        let _ = m.function("leaf", leaf)?;
+        let before = m.finish()?;
+        assert!(!contains(before, "__gcc_except_tab"));
+        assert!(m.graph_cleanup_values("guarded", guarded(), [new ReleaseValue(0, 2, 2, "release")]).is_err());
+        assert!(m.graph_cleanup_args("guarded", guarded(), [new ReleaseArg(0, 2, 5, "release")]).is_err());
+        assert!(m.graph_cleanup("guarded", guarded(), [new OnUnwind(0, 3, "release")]).is_err());
+        assert!(m.finish()? == before);
+        // Without actions this is an ordinary definition.
+        let other = module(name, true);
+        let _ = m.graph_cleanup("guarded", guarded(), Vec::new())?;
+        let _ = other.function("leaf", leaf)?;
+        let _ = other.graph("guarded", guarded())?;
+        assert!(m.finish()? == other.finish()?);
+        let _ = m.graph_cleanup_values("owned", guarded(), release)?;
+        let _ = m.graph("last", guarded())?;
+        let after = m.finish()?;
+        assert!(contains(after, "__gcc_except_tab"));
+        assert!(contains(after, "_GCC_except_table.owned"));
+        assert!(contains(after, "___gcc_personality_v0"));
+        assert!(m.finish()? == after);
+    }
+}
+
+test("a cleanup writer matches the module that it wraps") {
+    for name in ["x86_64-macos", "aarch64-macos"] {
+        let release: Vec<ReleaseValue> = [new ReleaseValue(0, 2, 0, "release")];
+        let m = module(name, true);
+        let _ = m.graph_cleanup_values("owned", guarded(), release)?;
+        let writer = open_cleanup(TargetSpec::parse(name)?)?;
+        let _ = (writer.graph_values)("owned", guarded(), release)?;
+        assert!((writer.object.code.finish)()? == m.finish()?);
+    }
+    assert!(open_cleanup(TargetSpec::parse("x86_64-windows")?).is_err());
+}
+
+test("macOS images bind the unwinder only for protected calls") {
+    for name in ["x86_64-macos", "aarch64-macos"] {
+        let m = Image::for_target(TargetSpec::parse(name)?, true)?;
+        let _ = m.graph("plain", guarded())?;
+        let plain = m.plan(16384)?;
+        assert!(plain.imports().len() == 1);
+        let _ = m.graph_cleanup_values("owned", guarded(), [new ReleaseValue(0, 2, 0, "release")])?;
+        let plan = m.plan(16384)?;
+        let found = plan.imports();
+        assert!(found.len() == 4);
+        for symbol in ["probe", "release", "_Unwind_Resume", "__gcc_personality_v0"] {
+            assert!(listed(found, symbol));
+        }
+    }
+}
+
+test("framed bodies stay with their platform") {
+    for (name, other, cpu) in [
+        ("x86_64-macos", "x86_64", Native::SystemV64),
+        ("aarch64-macos", "aarch64", Native::Aapcs64),
+    ] {
+        let apple = compile_unwind_for(TargetSpec::parse(name)?, guarded(), Vec::new())?;
+        let linux = compile_unwind_for(TargetSpec::parse(other)?, guarded(), Vec::new())?;
+        let m = module(name, true);
+        assert!(m.define_framed("guarded", linux.body).is_err());
+        assert!(module(name, false).define_framed("guarded", apple.body).is_err());
+        let _ = m.define_framed("guarded", apple.body)?;
+        let elf = Elf::unwind(cpu);
+        assert!(elf.define_framed("guarded", apple.body).is_err());
+        let _ = elf.define_framed("guarded", linux.body)?;
+        let image = Image::for_target(TargetSpec::parse(name)?, true)?;
+        assert!(image.define_framed("guarded", linux.body).is_err());
+        let _ = image.define_framed("guarded", apple.body)?;
+    }
+    assert!(compile_unwind_for(TargetSpec::parse("x86_64-windows")?, guarded(), Vec::new()).is_err());
+}

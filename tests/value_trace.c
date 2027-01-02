@@ -37,7 +37,7 @@ static int64_t expected(int64_t x, int64_t y) {
 }
 
 // One input for each arm of the branch.
-int64_t run_trace(int64_t entry) {
+__attribute__((noinline)) int64_t run_trace(int64_t entry) {
     int64_t (*follow)(int64_t, int64_t) = (int64_t (*)(int64_t, int64_t))(intptr_t)entry;
     trace_base = entry;
     trace_ready();

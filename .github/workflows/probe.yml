@@ -22,27 +22,9 @@ jobs:
           repository: ardax-corp/coil-stdlib
           ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
           path: .tools/.deps/stdlib
-      - run: scripts/check-jit-lldb.sh
+      - if: always()
+        run: |
+          sed 's|^"$work/jit-cleanup"|lldb --batch -o run -k "bt all" -k "register read" -k "disassemble -p -c 8" -k "frame select 1" -k "disassemble -c 60" -k "image list -o -f" "$work/jit-cleanup"|' scripts/check-jit-cleanup.sh > scripts/probe-cleanup.sh
+          bash scripts/probe-cleanup.sh
       - if: always()
         run: scripts/check-value-trace-lldb.sh
-      - if: always()
-        run: |
-          arch=$(uname -m); target=${arch/arm64/aarch64}-macos
-          mkdir -p target
-          for name in graph buffer pair; do
-            coil --root src --root "$COIL_STDLIB" --fold-calls off examples/${name}_cleanup.coil -- $target > target/macho-$arch-$name-cleanup.o
-          done
-          scripts/run-macos-cleanup.sh
-      - if: always()
-        run: scripts/check-jit-cleanup.sh
-      - if: always()
-        run: |
-          arch=x86_64-macos; if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
-          mkdir -p target; coil --root src --root .tools/.deps/stdlib/src --fold-calls off examples/macos_jit.coil -- $arch > target/$arch-jit.bin
-          clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
-          target/check-macos-jit
-          codesign -f -s - -o runtime target/check-macos-jit
-          target/check-macos-jit unentitled
-          codesign -f -s - -o runtime --entitlements runtime/macos_jit.entitlements target/check-macos-jit
-          codesign -d --entitlements - target/check-macos-jit
-          target/check-macos-jit
