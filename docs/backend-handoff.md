@@ -202,12 +202,15 @@ for rebinding, overflow, executable permissions and frame coverage.
 
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
+[Search loops](search-loops.md) in one array, without a promise about the
+memory behind the match.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data, such as a search or an overflow check per
-  element. The pass needs a promise from the client that every element
-  below the index limit is readable, because the packed loop reads ahead.
+- Loops that stop on data and read two arrays or store, such as a
+  comparison of strings or a copy up to a terminator, and an overflow check
+  per element. Two arrays cross a page at different elements, so the packed
+  loop has to step around those.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
 - Chains of vector operations in a function that takes or returns vectors.
