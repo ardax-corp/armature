@@ -3,6 +3,7 @@
 // Windows x64 passes the address of every vector.
 use armature::CallLog;
 use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
 use armature::cleanup_writer::open_cleanup;
 use armature::dwarf::Line;
 use armature::graph::Block;
@@ -17,23 +18,25 @@ use env::args;
 use io::stdout;
 use io::sync::write_all;
 
-fn main() {
-    let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 2 {
-        raise Error::BadBody;
-    }
-    let target = match TargetSpec::parse(argv[1]) {
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
         Ok(value) => value,
         Err(message) => {
             raise Error::Unsupported(message);
         },
     };
-    let m = match open_cleanup(target) {
-        Ok(writer) => writer,
-        Err(message) => {
-            raise Error::Unsupported(message);
-        },
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
     };
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    let m = open(argv[1])?;
     let w = Width::I64;
     let v = Width::I64x2;
     let b = Block::new([w, w, w, Width::F64]);
@@ -72,9 +75,9 @@ fn main() {
     }
     let (line, offset) = log.sites[0];
     let lines = match m.object.code.lines {
-        Some(value) => value,
+        Some(writer) => writer,
         None => {
-            raise Error::Unsupported("missing line writer");
+            raise Error::Unsupported("line tables");
         },
     };
     let bytes = match (lines.finish_debug)([new Line(id, offset, "packed.coil", line, 1)]) {

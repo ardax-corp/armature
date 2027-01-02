@@ -98,9 +98,9 @@ fn emit(CleanupWriter m) -> Result<Vec<byte>, Error> {
         rows.push(new Line(body, offset, "vector.coil", line, 1));
     }
     let lines = match m.object.code.lines {
-        Some(value) => value,
+        Some(writer) => writer,
         None => {
-            raise Error::Unsupported("missing line writer");
+            raise Error::Unsupported("line tables");
         },
     };
     return match (lines.finish_debug)(rows) {
@@ -109,24 +109,25 @@ fn emit(CleanupWriter m) -> Result<Vec<byte>, Error> {
     };
 }
 
-fn main() {
-    let argv = args().unwrap_or(Vec::new());
-    if argv.len() != 2 {
-        raise Error::BadBody;
-    }
-    let target = match TargetSpec::parse(argv[1]) {
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
         Ok(value) => value,
         Err(message) => {
             raise Error::Unsupported(message);
         },
     };
-    let m = match open_cleanup(target) {
-        Ok(writer) => writer,
-        Err(message) => {
-            raise Error::Unsupported(message);
-        },
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
     };
-    if write_all(stdout(), emit(m)?).is_err() {
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise Error::BadBody;
+    }
+    if write_all(stdout(), emit(open(argv[1])?)?).is_err() {
         raise Error::Unsupported("write failed");
     }
 }

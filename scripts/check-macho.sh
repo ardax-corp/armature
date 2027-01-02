@@ -4,13 +4,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
 mkdir -p target
-linker=${LD64_LLD:-ld64.lld}
-if ! command -v "$linker" >/dev/null && [[ -z ${LD64_LLD:-} ]] && command -v rustc >/dev/null; then
-    linker="$(rustc --print target-libdir)/../bin/gcc-ld/ld64.lld"
-fi
+linker=scripts/ld64.sh
 roots=(--fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}")
 builds=()
-for name in graph buffer pair; do
+for name in graph buffer pair vector packed; do
     coil package "${roots[@]}" "examples/${name}_cleanup.coil" -o "target/emit-macho-$name" &
     builds+=($!)
 done
@@ -68,7 +65,7 @@ for profile in "${profiles[@]}"; do
     python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch" "$platform"
     if [[ $platform != macos ]]; then continue; fi
     # scripts/run-macos-cleanup.sh throws through these objects on a Mac.
-    for name in graph buffer pair; do
+    for name in graph buffer pair vector packed; do
         "target/emit-macho-$name" "$target" >"$prefix-$name-cleanup.o"
         python3 tests/macho_cleanup.py "$prefix-$name-cleanup.o"
         "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -dylib -undefined dynamic_lookup \
