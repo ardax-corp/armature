@@ -79,6 +79,7 @@ fn protected_body(
     Vec<Vec<Width>> types,
     bool debug,
     Vec<ReleaseValue> actions,
+    bool trusted,
 ) -> Result<Body, Error> {
     for row in types {
         if has_wide(row) {
@@ -102,5 +103,5 @@ fn protected_body(
     }
     let verified = verify_graph(g)?;
     let sites = sites_for(g, verified, actions)?;
-    return encode(g, verified, debug, Some(sites));
+    return encode(g, verified, debug, Some(sites), trusted);
 }

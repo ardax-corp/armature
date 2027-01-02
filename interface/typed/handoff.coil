@@ -1888,7 +1888,7 @@ impl Input {
                 }
             }
             let bodies = if let Some(store) = cache {
-                Some(store.wasm(wasm_key(ready, locations.is_some())))
+                Some(store.wasm(wasm_key(ready, locations.is_some(), false)))
             } else {
                 None
             };

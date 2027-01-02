@@ -24,6 +24,7 @@ use armature::data::Pointer;
 use armature::dwarf::uleb;
 use armature::dwarf::sleb;
 use armature::wasm_body::Fixup;
+use armature::dead::remove_dead_values;
 use armature::graph::Graph;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -92,6 +93,8 @@ class Module {
     offsets: HashMap<string, int>,
     trace: Option<Layout>,
     arch: string,
+    // Whether pointers fit 32 bits without a look.
+    trusted: bool,
 }
 
 impl Module {
@@ -115,7 +118,15 @@ impl Module {
             HashMap::new(),
             trace,
             arch,
+            false,
         );
+    }
+
+    /// Vouches that each pointer of the functions defined from now on, and its sum
+    /// with a displacement, fits 32 bits. Accesses then have no check of
+    /// their own for that. Each is still checked against the size of the memory.
+    pub fn trust_pointers() {
+        self.trusted = true;
     }
 
     // One linear address space. The base follows the optional shadow stack
@@ -245,7 +256,7 @@ impl Module {
                 }
                 self.signatures.stage(pending, action.release, [Width::I64], Width::Void)?;
             }
-            lower(g, types, self.trace.is_some(), cleanup)?
+            lower(g, types, self.trace.is_some(), cleanup, self.trusted)?
         } else {
             self.lower_cached(g, types, cache)?
         };
@@ -277,11 +288,11 @@ impl Module {
             if let Some(body) = store.lookup() {
                 return Ok(body);
             }
-            let body = lower(g, types, debug, None)?;
+            let body = lower(g, types, debug, None, self.trusted)?;
             let _ = store.publish(body);
             return Ok(body);
         }
-        return lower(g, types, debug, None);
+        return lower(g, types, debug, None, self.trusted);
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
@@ -780,10 +791,11 @@ fn lower(
     Vec<Vec<Width>> types,
     bool debug,
     Option<Vec<ReleaseValue>> cleanup,
+    bool trusted,
 ) -> Result<Body, Error> {
     if let Some(actions) = cleanup {
         if actions.len() > 0 {
-            return protected_body(g, types, debug, actions);
+            return protected_body(g, types, debug, actions, trusted);
         }
     }
     // Stage logical signatures before splitting wide arguments, so
@@ -799,5 +811,18 @@ fn lower(
         g = lowered;
         types = verify_graph(g)?;
     }
-    return encode(g, types, debug, cleanup);
+    let lean = remove_dead_values(g);
+    if size_of(lean) < size_of(g) {
+        g = lean;
+        types = verify_graph(g)?;
+    }
+    return encode(g, types, debug, cleanup, trusted);
+}
+
+fn size_of(Graph g) -> int {
+    let n = 0;
+    for block in g.blocks {
+        n += block.params.len() + block.nodes.len();
+    }
+    return n;
 }

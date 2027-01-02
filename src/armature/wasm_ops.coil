@@ -1,4 +1,4 @@
-// Scalar WebAssembly instructions. All operand IDs here are absolute locals.
+// Scalar WebAssembly instructions.
 use armature::Code;
 use armature::dwarf::uleb;
 use armature::dwarf::sleb;
@@ -12,6 +12,7 @@ use armature::ir::FloatOp;
 use armature::ir::FloatCmp;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
+use armature::ir::is_extremum;
 
 // Two-word results use Wasm multi-value. Compact record bits travel
 // as i64 so a host never canonicalizes a payload as a floating NaN.
@@ -75,56 +76,81 @@ fn constant(Code c, Width w, int n) {
     }
 }
 
-fn half(Code c, bool upper) {
+/// The operand stack of a function whose values have numbers.
+trait Stack<T> {
+    fn emit(T s, int op) {}
+    fn literal(T s, Width w, int n) {}
+    fn immediate(T s, int n) {}
+    /// Reads a local with 0x20 and writes one with 0x21.
+    fn local(T s, int op, int id) {}
+    /// Puts a value on top, as often as it is called for.
+    fn push(T s, int v) -> Result<unit, Error> {}
+    /// Puts the 32-bit address on top that a pointer is, behind a check.
+    fn address(T s, int v) -> Result<unit, Error> {}
+}
+
+fn half<T: Stack>(T s, bool upper) {
     if upper {
-        constant(c, Width::I64, 32);
-        c.emit(0x88);
+        s.literal(Width::I64, 32);
+        s.emit(0x88);
     } else {
-        constant(c, Width::I64, 0xffffffff);
-        c.emit(0x83);
+        s.literal(Width::I64, 0xffffffff);
+        s.emit(0x83);
     }
 }
 
-fn product(Code c, int a, bool hi_a, int b, bool hi_b) {
-    get(c, a);
-    half(c, hi_a);
-    get(c, b);
-    half(c, hi_b);
-    c.emit(0x7e);
+fn product<T: Stack>(T s, int a, bool hi_a, int b, bool hi_b) -> Result<unit, Error> {
+    s.push(a)?;
+    half(s, hi_a);
+    s.push(b)?;
+    half(s, hi_b);
+    s.emit(0x7e);
+    return Ok(());
 }
 
 // Same four 32-bit partial products as fold_wide::high64. The destination
 // local is fresh, so it can hold the first cross product and its carry.
-fn high64(Code c, int a, int b, int dest, bool signed) {
-    product(c, a, true, b, false);
-    product(c, a, false, b, false);
-    half(c, true);
-    c.emit(0x7c);
-    put(c, dest);
-    product(c, a, true, b, true);
-    get(c, dest);
-    half(c, true);
-    c.emit(0x7c);
-    product(c, a, false, b, true);
-    get(c, dest);
-    half(c, false);
-    c.emit(0x7c);
-    half(c, true);
-    c.emit(0x7c);
+fn high64<T: Stack>(T s, int a, int b, int dest, bool signed) -> Result<unit, Error> {
+    product(s, a, true, b, false)?;
+    product(s, a, false, b, false)?;
+    half(s, true);
+    s.emit(0x7c);
+    s.local(0x21, dest);
+    product(s, a, true, b, true)?;
+    s.local(0x20, dest);
+    half(s, true);
+    s.emit(0x7c);
+    product(s, a, false, b, true)?;
+    s.local(0x20, dest);
+    half(s, false);
+    s.emit(0x7c);
+    half(s, true);
+    s.emit(0x7c);
     if signed {
         for pair in [(a, b), (b, a)] {
             let (x, y) = pair;
-            get(c, x);
-            constant(c, Width::I64, 63);
-            c.emit(0x87);
-            get(c, y);
-            c.emit(0x83);
-            c.emit(0x7d);
+            s.push(x)?;
+            s.literal(Width::I64, 63);
+            s.emit(0x87);
+            s.push(y)?;
+            s.emit(0x83);
+            s.emit(0x7d);
         }
     }
+    return Ok(());
 }
 
-fn binary(Code c, Width w, Binary op, int a, int b, int dest) -> Result<unit, Error> {
+/// `dest` is a local for the high product. `plain` tells that the divisor is
+/// neither zero nor -1.
+fn binary<T: Stack>(
+    T s,
+    Width w,
+    Binary op,
+    int a,
+    int b,
+    int dest,
+    bool plain,
+) -> Result<unit, Error> {
     let wide = w == Width::I64;
     let delta = if wide {
         0x12
@@ -133,61 +159,79 @@ fn binary(Code c, Width w, Binary op, int a, int b, int dest) -> Result<unit, Er
     };
     if op == Binary::MulHighS || op == Binary::MulHighU {
         if wide {
-            high64(c, a, b, dest, op == Binary::MulHighS);
-            return Ok(());
+            return high64(s, a, b, dest, op == Binary::MulHighS);
         }
         let extend = if op == Binary::MulHighS {
             0xac
         } else {
             0xad
         };
-        get(c, a);
-        c.emit(extend);
-        get(c, b);
-        c.emit(extend);
-        c.emit(0x7e);
-        constant(c, Width::I64, 32);
-        c.emit(0x88);
-        c.emit(0xa7);
+        s.push(a)?;
+        s.emit(extend);
+        s.push(b)?;
+        s.emit(extend);
+        s.emit(0x7e);
+        s.literal(Width::I64, 32);
+        s.emit(0x88);
+        s.emit(0xa7);
+        return Ok(());
+    }
+    // The comparison whose truth selects the first operand.
+    if is_extremum(op) {
+        s.push(a)?;
+        s.push(b)?;
+        let order = match op {
+            Binary::MinS => Binary::LtS,
+            Binary::MinU => Binary::LtU,
+            Binary::MaxS => Binary::GtS,
+            default => Binary::GtU,
+        };
+        binary(s, w, order, a, b, dest, plain)?;
+        s.emit(0x1b);
         return Ok(());
     }
     // Wasm traps on zero divisors and signed division overflow. Armature
     // defines both. For div_s by -1, wrapping negation covers MIN too.
-    if is_division(op) {
-        get(c, b);
-        c.emit(if wide {
+    let total = is_division(op) && !plain;
+    if total {
+        s.push(b)?;
+        s.emit(if wide {
             0x50
         } else {
             0x45
         });
-        c.emit(0x04);
-        c.emit(tag(w)?);
+        s.emit(0x04);
+        s.emit(tag(w)?);
         if op == Binary::RemS || op == Binary::RemU {
-            get(c, a);
+            s.push(a)?;
         } else {
-            constant(c, w, -1);
+            s.literal(w, -1);
         }
-        c.emit(0x05);
+        s.emit(0x05);
         if op == Binary::DivS {
-            get(c, b);
-            constant(c, w, -1);
-            c.emit(
+            s.push(b)?;
+            s.literal(w, -1);
+            s.emit(
                 if wide {
                     0x51
                 } else {
                     0x46
                 },
             );
-            c.emit(0x04);
-            c.emit(tag(w)?);
-            constant(c, w, 0);
-            get(c, a);
-            c.emit(0x6b + delta);
-            c.emit(0x05);
+            s.emit(0x04);
+            s.emit(tag(w)?);
+            s.literal(w, 0);
+            s.push(a)?;
+            s.emit(0x6b + delta);
+            s.emit(0x05);
         }
     }
-    get(c, a);
-    get(c, b);
+    s.push(a)?;
+    s.push(b)?;
+    if op == Binary::AndNot {
+        s.literal(w, -1);
+        s.emit(0x73 + delta);
+    }
     let opcode = match op {
         Binary::Eq => 0x46,
         Binary::Ne => 0x47,
@@ -207,6 +251,7 @@ fn binary(Code c, Width w, Binary op, int a, int b, int dest) -> Result<unit, Er
         Binary::RemS => 0x6f,
         Binary::RemU => 0x70,
         Binary::And => 0x71,
+        Binary::AndNot => 0x71,
         Binary::Or => 0x72,
         Binary::Xor => 0x73,
         Binary::Shl => 0x74,
@@ -218,21 +263,21 @@ fn binary(Code c, Width w, Binary op, int a, int b, int dest) -> Result<unit, Er
             raise Error::Unsupported("wasm32 binary operation");
         },
     };
-    c.emit(opcode + if wide && is_comparison(op) {
+    s.emit(opcode + if wide && is_comparison(op) {
         11
     } else {
         delta
     });
-    if op == Binary::DivS {
-        c.emit(0x0b);
+    if total && op == Binary::DivS {
+        s.emit(0x0b);
     }
-    if is_division(op) {
-        c.emit(0x0b);
+    if total {
+        s.emit(0x0b);
     }
     return Ok(());
 }
 
-fn unary(Code c, Width w, Unary op, int a) {
+fn unary<T: Stack>(T s, Width w, Unary op, int a) -> Result<unit, Error> {
     let delta = if w == Width::I64 {
         18
     } else {
@@ -250,41 +295,42 @@ fn unary(Code c, Width w, Unary op, int a) {
             4
         };
         for i in 0..size {
-            get(c, a);
-            constant(c, w, i * 8);
-            c.emit(0x76 + delta);
-            constant(c, w, 255);
-            c.emit(0x71 + delta);
-            constant(c, w, (size - i - 1) * 8);
-            c.emit(0x74 + delta);
+            s.push(a)?;
+            s.literal(w, i * 8);
+            s.emit(0x76 + delta);
+            s.literal(w, 255);
+            s.emit(0x71 + delta);
+            s.literal(w, (size - i - 1) * 8);
+            s.emit(0x74 + delta);
             if i != 0 {
-                c.emit(0x72 + delta);
+                s.emit(0x72 + delta);
             }
         }
-        return;
+        return Ok(());
     }
-    get(c, a);
+    s.push(a)?;
     match op {
-        Unary::Not => c.emit(0x45),
-        Unary::Clz => c.emit(0x67 + delta),
-        Unary::Ctz => c.emit(0x68 + delta),
-        Unary::PopCount => c.emit(0x69 + delta),
-        Unary::FloatAbs => c.emit(0x8b + fp),
-        Unary::FloatNeg => c.emit(0x8c + fp),
-        Unary::Sqrt => c.emit(0x91 + fp),
+        Unary::Not => s.emit(0x45),
+        Unary::Clz => s.emit(0x67 + delta),
+        Unary::Ctz => s.emit(0x68 + delta),
+        Unary::PopCount => s.emit(0x69 + delta),
+        Unary::FloatAbs => s.emit(0x8b + fp),
+        Unary::FloatNeg => s.emit(0x8c + fp),
+        Unary::Sqrt => s.emit(0x91 + fp),
         Unary::ByteSwap => {},
     }
+    return Ok(());
 }
 
-fn arithmetic(Code c, Width w, FloatOp op, int a, int b) {
-    get(c, a);
-    get(c, b);
+fn arithmetic<T: Stack>(T s, Width w, FloatOp op, int a, int b) -> Result<unit, Error> {
+    s.push(a)?;
+    s.push(b)?;
     let base = if w == Width::F32 {
         0x92
     } else {
         0xa0
     };
-    c.emit(
+    s.emit(
         base + match op {
             FloatOp::Add => 0,
             FloatOp::Sub => 1,
@@ -292,30 +338,31 @@ fn arithmetic(Code c, Width w, FloatOp op, int a, int b) {
             FloatOp::Div => 3,
         },
     );
+    return Ok(());
 }
 
-fn compare(Code c, Width w, FloatCmp op, int a, int b) {
+fn compare<T: Stack>(T s, Width w, FloatCmp op, int a, int b) -> Result<unit, Error> {
     let base = if w == Width::F32 {
         0x5b
     } else {
         0x61
     };
     if op == FloatCmp::Ordered || op == FloatCmp::Unordered {
-        get(c, a);
-        get(c, a);
-        c.emit(base);
-        get(c, b);
-        get(c, b);
-        c.emit(base);
-        c.emit(0x71);
+        s.push(a)?;
+        s.push(a)?;
+        s.emit(base);
+        s.push(b)?;
+        s.push(b)?;
+        s.emit(base);
+        s.emit(0x71);
         if op == FloatCmp::Unordered {
-            c.emit(0x45);
+            s.emit(0x45);
         }
-        return;
+        return Ok(());
     }
-    get(c, a);
-    get(c, b);
-    c.emit(
+    s.push(a)?;
+    s.push(b)?;
+    s.emit(
         base + match op {
             FloatCmp::Eq => 0,
             FloatCmp::Ne => 1,
@@ -325,6 +372,7 @@ fn compare(Code c, Width w, FloatCmp op, int a, int b) {
             default => 5,
         },
     );
+    return Ok(());
 }
 
 fn unsigned(Extension ext) -> int {
@@ -335,8 +383,8 @@ fn unsigned(Extension ext) -> int {
     };
 }
 
-fn convert(Code c, Width w, Conversion op, int a) -> Result<unit, Error> {
-    get(c, a);
+fn convert<T: Stack>(T s, Width w, Conversion op, int a) -> Result<unit, Error> {
+    s.push(a)?;
     let integer = if w == Width::I64 {
         2
     } else {
@@ -348,35 +396,35 @@ fn convert(Code c, Width w, Conversion op, int a) -> Result<unit, Error> {
         0
     };
     match op {
-        Conversion::PairBits => c.emit(
+        Conversion::PairBits => s.emit(
             if w == Width::F64 {
                 0xbd
             } else {
                 0xbf
             },
         ),
-        Conversion::MixedBits(_) => c.emit(
+        Conversion::MixedBits(_) => s.emit(
             if w == Width::F64 {
                 0xbd
             } else {
                 0xbf
             },
         ),
-        Conversion::Truncate => c.emit(0xa7),
-        Conversion::SignExtend => c.emit(0xac),
-        Conversion::ZeroExtend => c.emit(0xad),
+        Conversion::Truncate => s.emit(0xa7),
+        Conversion::SignExtend => s.emit(0xac),
+        Conversion::ZeroExtend => s.emit(0xad),
         Conversion::BoolToI32 => {},
         Conversion::ToBool => {
-            c.emit(
+            s.emit(
                 if w == Width::I64 {
                     0x50
                 } else {
                     0x45
                 },
             );
-            c.emit(0x45);
+            s.emit(0x45);
         },
-        Conversion::Bitcast => c.emit(
+        Conversion::Bitcast => s.emit(
             match w {
                 Width::F32 => 0xbc,
                 Width::F64 => 0xbd,
@@ -384,17 +432,17 @@ fn convert(Code c, Width w, Conversion op, int a) -> Result<unit, Error> {
                 default => 0xbf,
             },
         ),
-        Conversion::Promote => c.emit(0xbb),
-        Conversion::Demote => c.emit(0xb6),
-        Conversion::ToF32(ext) => c.emit(0xb2 + integer + unsigned(ext)),
-        Conversion::ToF64(ext) => c.emit(0xb7 + integer + unsigned(ext)),
+        Conversion::Promote => s.emit(0xbb),
+        Conversion::Demote => s.emit(0xb6),
+        Conversion::ToF32(ext) => s.emit(0xb2 + integer + unsigned(ext)),
+        Conversion::ToF64(ext) => s.emit(0xb7 + integer + unsigned(ext)),
         Conversion::SaturateI32(ext) => {
-            c.emit(0xfc);
-            c.emit(fp + unsigned(ext));
+            s.emit(0xfc);
+            s.emit(fp + unsigned(ext));
         },
         Conversion::SaturateI64(ext) => {
-            c.emit(0xfc);
-            c.emit(4 + fp + unsigned(ext));
+            s.emit(0xfc);
+            s.emit(4 + fp + unsigned(ext));
         },
         default => {
             raise Error::Unsupported("wasm32 conversion");

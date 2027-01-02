@@ -234,8 +234,8 @@ The scalar path handles all I32 and I64 binary operations, including
 high products and Armature's total division, scalar unary operations,
 float arithmetic and comparisons, scalar conversions and bitcasts,
 selects, full and narrow memory operations with displacements, and
-aligned and ordinary stack slots. A loop with a branch table dispatches
-graph blocks. Edge operands are read before any destination is written.
+aligned and ordinary stack slots. Edge operands are read before any
+destination is written.
 A bare trap emits `unreachable`. To report its reason and site, call
 a host function before the trap.
 
@@ -245,9 +245,34 @@ shift counts, byte multiplication or unsigned I64 ordering fall back to
 scalar instructions. A module with packed instructions requires a SIMD
 engine. Use explicit buffers for vector parameters and results.
 
+## Control flow and locals
+
+Loops become `loop` and forward jumps leave a `block`, so an engine sees
+the same loops as the graph has. A graph with an irreducible cycle, which is one
+that can be entered at more than one block, falls back to a loop around a branch
+table. Blocks are laid out [by loop](blocks.md#loop-aware-layout), whatever their order in the
+graph.
+
+A value used once becomes an operand of its user when nothing between the
+two can change it. The others get locals, which values of the same type
+share when they do not live at the same time. A block parameter takes over
+the local of the value that reaches it where that is possible.
+Results that nobody uses are dropped. Engines compile large functions much
+faster with few locals, and refuse more than 50,000.
+
+A pointer is an I64, and an access through it traps unless the address fits
+32 bits. That check costs a few instructions for each access. A producer whose
+pointers always come from the module's own memory can leave it out with
+`Module.trust_pointers()`. It applies to the functions defined afterwards and
+covers each pointer and its sum with a displacement. Accesses outside
+the memory still trap. Pass the same choice to `wasm_key` when bodies
+are cached.
+
+## Left out
+
 The target still excludes native artifacts, arbitrary C record ABIs,
 native unwind metadata and object source maps. Very large functions can hit
-engine limits on locals or block nesting. The native `TargetSpec` and
+an engine's limits on the size of a body or the nesting of blocks. The native `TargetSpec` and
 the suspended archive adapter retain their existing platform choices.
 The frontend remains responsible for supplying typed input, runtime
 imports and a memory allocation policy.
