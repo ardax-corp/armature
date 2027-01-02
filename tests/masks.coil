@@ -174,3 +174,23 @@ test("the other operations keep their source positions") {
     }
     assert!(positions == "10 11 12 14 15 16 17 ");
 }
+
+test("an I128 shift keeps bits above the first word") {
+    let b = Block::new([Width::I128]);
+    let x = b.push(Node::Apply(Binary::ShrU, 0, b.push(Node::Const(Width::I128, 3))));
+    let m = b.push(Node::Const(Width::I128, 2305843009213693951));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::And, x, m)));
+    let g = transform_graph(new Graph([b], Width::I128), remove_masks)?;
+    assert!(g.blocks[0].nodes.len() == 4, "the mask was removed");
+}
+
+test("a word cut from a short I128 stays a word") {
+    let b = Block::new([Width::I64]);
+    let x = b.push(Node::Const(Width::I128, 4934));
+    let low = b.push(Node::Convert(Conversion::Truncate, x));
+    b.exit = Exit::Return(b.push(Node::Convert(Conversion::ZeroExtend, low)));
+    assert!(
+        transform_graph(new Graph([b], Width::I64), remove_masks).is_ok(),
+        "the graph is not valid",
+    );
+}
