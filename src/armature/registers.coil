@@ -339,7 +339,7 @@ fn exchange(int params, Vec<Node> nodes, Vec<int> regs, Vec<int> last, int slots
 // Only consider literals with one physical consumer. A previous use
 // (including a call or memory operation) cancels the recipe. A logical
 // use folded to an immediate may conservatively cancel it as well.
-fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
+fn recipes(int params, Vec<Node> nodes, readonly Vec<int> last) -> Vec<bool> {
     let allowed: Vec<bool> = Vec::with_capacity(nodes.len());
     for node in nodes {
         let id = params + allowed.len();
@@ -395,7 +395,7 @@ fn recipes(int params, Vec<Node> nodes, Vec<int> last) -> Vec<bool> {
 
 // Only inspect the final consumer. The scan is bounded by the register
 // argument count and needs no per-value preference table.
-fn argument_register(Node consumer, int id, Vec<int> outgoing, int free) -> int {
+fn argument_register(Node consumer, int id, readonly Vec<int> outgoing, int free) -> int {
     if let Some(pair) = call_inputs(consumer) {
         let (_, inputs) = pair;
         let i = 0;
@@ -622,15 +622,15 @@ fn take_slot(Vec<int> recycled, int slots, int want, int claims, int limit) -> (
 fn place(
     int params,
     Vec<Node> nodes,
-    Vec<int> args,
+    readonly Vec<int> args,
     int available,
-    Vec<int> last,
+    readonly Vec<int> last,
     SpillPolicy policy,
     int return_id,
     int result_reg,
     int alignment,
     int frame_limit,
-    Vec<int> outgoing,
+    readonly Vec<int> outgoing,
     Option<Guide> guide,
 ) -> Result<(Vec<int>, int, Vec<int>), Error> {
     let saved: Vec<int> = Vec::new();
@@ -1034,7 +1034,7 @@ fn layout_for(Machine target, Function f) -> Result<(Vec<int>, int, Vec<int>), E
 }
 
 // Scan once per block when an instruction needs extra scratch registers.
-fn occupied(Vec<int> regs) -> int {
+fn occupied(readonly Vec<int> regs) -> int {
     let mask = 0;
     for r in regs {
         if r >= 0 && r < FIRST_SLOT {

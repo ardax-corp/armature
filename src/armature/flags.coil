@@ -8,7 +8,7 @@ use armature::stack::FIRST_SLOT;
 
 // A flag consumer must read the predicate only as its condition. The
 // encoder separately proves the condition dead after this instruction.
-fn selects_flags(Node next, int comparison) -> bool {
+fn selects_flags(readonly Node next, int comparison) -> bool {
     if let Node::Select(cond, yes, no) = next {
         return cond == comparison && yes != cond && no != cond;
     }
@@ -17,7 +17,7 @@ fn selects_flags(Node next, int comparison) -> bool {
 
 // An adjacent unsigned comparison can read the arithmetic flags directly.
 // Require the exact SSA operands even when allocation reuses a register.
-fn tests_wrap(Node next, Binary op, int a, int b, int result) -> bool {
+fn tests_wrap(readonly Node next, Binary op, int a, int b, int result) -> bool {
     if let Node::Apply(Binary::LtU, x, y) = next {
         if op == Binary::Add {
             return x == result && (y == a || y == b);
@@ -30,7 +30,7 @@ fn tests_wrap(Node next, Binary op, int a, int b, int result) -> bool {
 // A carry can cross full-word memory traffic. Both emitters preserve
 // flags for these accesses, including address formation and spill moves.
 // No I64 address or data operand can read the pending I32 flag.
-fn preserves_flags(Node node, Width w) -> bool {
+fn preserves_flags(readonly Node node, Width w) -> bool {
     if w != Width::I64 {
         return false;
     }
@@ -119,7 +119,13 @@ fn carries(Vec<Node> nodes, int i, int id, Binary op) -> bool {
 // The result gives the first node ID and whether the chain ends here. Only
 // collapse a step if the intermediate values cannot escape. Build the
 // last-use table lazily, once per function containing candidate chains.
-fn next_limb(Vec<Node> nodes, Vec<Width> widths, Vec<int> regs, int flag, bool add) -> (int, bool) {
+fn next_limb(
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    int flag,
+    bool add,
+) -> (int, bool) {
     let params = widths.len() - nodes.len();
     let k = flag + 1;
     while k + 2 < widths.len() && preserves_flags(nodes[k - params], widths[k]) {
@@ -212,14 +218,14 @@ fn in_register(int location) -> bool {
     return location >= 0 && location < FIRST_SLOT;
 }
 
-fn is_literal(Node node) -> bool {
+fn is_literal(readonly Node node) -> bool {
     if let Node::Const(_, _) = node {
         return true;
     }
     return false;
 }
 
-fn zero_word(Vec<Node> nodes, int params, int id) -> bool {
+fn zero_word(readonly Vec<Node> nodes, int params, int id) -> bool {
     if id >= params {
         if let Node::Const(Width::I64, value) = nodes[id - params] {
             return value == 0;

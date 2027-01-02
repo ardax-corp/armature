@@ -140,7 +140,7 @@ fn reaches(Option<Region> region, int id) -> bool {
 }
 
 fn save_later(
-    Machine m,
+    readonly Machine m,
     Graph g,
     Region region,
     Vec<Vec<int>> rows,

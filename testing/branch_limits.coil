@@ -20,6 +20,7 @@ use armature::ir::Extension;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::machine::Machine;
+use armature::machine::RangeEncoder;
 use armature::rv64::emit_range as rv64;
 use armature::x64::emit_range as x64;
 use env::args;
@@ -31,11 +32,9 @@ use io::sync::write_all;
 // block goes through the ordinary instruction emitter.
 const PAD = 0x40000000;
 
-type Emit = fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit;
-
 // Jump over a run of traps in bounded hops. Control can only cross the gap
 // from its first byte, so a branch landing inside it is caught.
-fn gap(Code code, Machine m, int bytes) {
+fn gap(Code code, readonly Machine m, int bytes) {
     while bytes > 0 {
         let end = code.offset() + bytes;
         if m.abi.link < 0 {
@@ -72,12 +71,12 @@ fn gap(Code code, Machine m, int bytes) {
 
 fn padded(
     Code code,
-    Machine m,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Vec<int> regs,
-    Vec<int> saved,
-    Emit emit,
+    readonly Machine m,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+    RangeEncoder emit,
 ) {
     let params = widths.len() - nodes.len();
     let start = params;
@@ -93,15 +92,36 @@ fn padded(
     emit(code, m, nodes, widths, regs, saved, start, widths.len(), -1);
 }
 
-fn pad_x64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+fn pad_x64(
+    Code c,
+    readonly Machine m,
+    readonly Vec<Node> n,
+    readonly Vec<Width> w,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     padded(c, m, n, w, regs, saved, x64);
 }
 
-fn pad_a64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+fn pad_a64(
+    Code c,
+    readonly Machine m,
+    readonly Vec<Node> n,
+    readonly Vec<Width> w,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     padded(c, m, n, w, regs, saved, a64);
 }
 
-fn pad_rv64(Code c, Machine m, Vec<Node> n, Vec<Width> w, Vec<int> regs, Vec<int> saved) {
+fn pad_rv64(
+    Code c,
+    readonly Machine m,
+    readonly Vec<Node> n,
+    readonly Vec<Width> w,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     padded(c, m, n, w, regs, saved, rv64);
 }
 

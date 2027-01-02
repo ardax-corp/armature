@@ -39,7 +39,7 @@ class Symbols {
 }
 
 impl MoveSink for Symbols {
-    pub fn move_value(Symbols sink, Machine target, int dst, int src, int scratch) {
+    pub fn move_value(Symbols sink, readonly Machine target, int dst, int src, int scratch) {
         if dst >= FIRST_SLOT && src >= FIRST_SLOT {
             sink.cells[scratch] = sink.cells[src];
             sink.cells[dst] = sink.cells[scratch];

@@ -15,7 +15,7 @@ fn two_inputs(Code code, int op, int dst, int lhs, int rhs) {
     code.word(op | (dst << 7) | (lhs << 15) | (rhs << 20));
 }
 
-fn unary(Code code, Features cpu, Unary op, bool wide, int dst, int src) -> bool {
+fn unary(Code code, Features cpu, readonly Unary op, bool wide, int dst, int src) -> bool {
     if !cpu.has(Feature::Zbb) {
         return false;
     }
@@ -45,7 +45,7 @@ fn unary(Code code, Features cpu, Unary op, bool wide, int dst, int src) -> bool
 fn rotate(
     Code code,
     Features cpu,
-    Binary op,
+    readonly Binary op,
     bool word,
     int dst,
     int lhs,
@@ -88,7 +88,7 @@ fn rotate(
 }
 
 /// Minimum, maximum and AND with a complement, with and without Zbb.
-fn combine(Code code, Features cpu, Binary op, int dst, int lhs, int rhs) -> bool {
+fn combine(Code code, Features cpu, readonly Binary op, int dst, int lhs, int rhs) -> bool {
     if op == Binary::AndNot {
         if cpu.has(Feature::Zbb) {
             two_inputs(code, 0x40007033, dst, lhs, rhs);

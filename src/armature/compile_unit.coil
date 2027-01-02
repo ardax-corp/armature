@@ -11,7 +11,6 @@ use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::darwin::arm_graph;
 use armature::cfi::Trace;
-use armature::Code;
 use armature::darwin_frames::graph_body as darwin_graph;
 use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
@@ -53,7 +52,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         if tables {
             // Workers need only the per-function rule stream. The final
             // destination owns the CIE and all record placement.
-            let trace = new Trace(Code::reserve(0), 0);
+            let trace = Trace::new(0);
             let lower = fn (Graph g) use (trace, arm, features) => darwin_graph(
                 trace,
                 arm,

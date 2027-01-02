@@ -70,7 +70,7 @@ fn opcode(Binary op, int n) -> int {
     };
 }
 
-fn packed(Kernel k, bool shared_fp) -> bool {
+fn packed(readonly Kernel k, bool shared_fp) -> bool {
     for step in k.steps {
         if let Step::Apply(op, _, _) = step {
             if opcode(op, lanes(k.shape)) < 0 {

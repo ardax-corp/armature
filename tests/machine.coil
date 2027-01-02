@@ -57,7 +57,14 @@ fn trace_machine() -> Machine {
     return m;
 }
 
-fn empty(Code code, Machine m, Vec<Node> nodes, Vec<Width> types, Vec<int> regs, Vec<int> saved) {
+fn empty(
+    Code code,
+    readonly Machine m,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> types,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
     if nodes.len() != 0 {
         code.emit(255);
     }

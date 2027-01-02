@@ -69,7 +69,7 @@ fn source_sites(
 fn place_arguments(
     Option<Policy> policy,
     Node node,
-    Vec<int> args,
+    readonly Vec<int> args,
     Vec<Width> types,
 ) -> Result<(Vec<Width>, Vec<int>), Error> {
     let params: Vec<Width> = Vec::with_capacity(args.len());

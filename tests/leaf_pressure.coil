@@ -126,14 +126,15 @@ test("SysV mixed leaf loops promote GP spills and record the preserved prefix on
     }
     let saves = new Saves(Vec::new(), Vec::new());
     let map = new SaveMap(
-        fn (int pc, Vec<int> regs, int count, int distance) use (saves) {
+        fn (int pc, readonly Vec<int> regs, int count, int distance) use (saves) {
             saves.events.push((pc, count, distance));
             for i in 0..count {
                 saves.registers.push(regs[i]);
             }
         },
-        fn (int pc, Vec<int> regs, int count, int distance) => (),
+        fn (int pc, readonly Vec<int> regs, int count, int distance) => (),
         fn (int pc) => (),
+        None,
     );
     let artifact = emit_scalar_graph(m, t, g, types, Some(map), None)?;
     assert!(saves.events.len() == 1);

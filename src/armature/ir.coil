@@ -1,4 +1,4 @@
-use armature::{Artifact, CallLog};
+use armature::{Artifact, CallLog, Code};
 use string::to_bytes;
 
 /// Value types. Integer signedness is a property of the operation.
@@ -126,7 +126,7 @@ fn split_words(Width w) -> bool {
     return two_fields(w) || is_vector(w);
 }
 
-fn has_float(Vec<Width> widths) -> bool {
+fn has_float(readonly Vec<Width> widths) -> bool {
     for w in widths {
         if floating(w) || is_vector(w) {
             return true;
@@ -467,7 +467,7 @@ impl Kernel {
     }
 }
 
-fn vector_operands(Step step) -> (int, int) {
+fn vector_operands(readonly Step step) -> (int, int) {
     return match step {
         Step::Apply(_, a, b) => (a, b),
         Step::Float(_, a, b) => (a, b),
@@ -479,7 +479,7 @@ fn vector_operands(Step step) -> (int, int) {
 
 // Check dead code too. Traverse backwards to compute last uses only
 // for values contributing to the selected result.
-fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
+fn verify_kernel(readonly Kernel k) -> Result<Vec<int>, Error> {
     if k.inputs < 1 || k.inputs >= MAX_ARGUMENTS {
         raise Error::TooManyParameters(k.inputs);
     }
@@ -490,7 +490,7 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
     }
     let n = lanes(k.shape);
     let last: Vec<int> = Vec::with_capacity(count);
-    while last.len() < count {
+    for _ in last.len()..count {
         last.push(-1);
     }
     last[k.output] = count;
@@ -646,7 +646,7 @@ fn variadic_signature(Node node) -> Option<(Prototype, int)> {
 }
 
 // A named call has no pointer operand to allocate.
-fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
+fn call_inputs(readonly Node node) -> Option<(int, readonly Vec<int>)> {
     return match node {
         Node::Variadic(
             p,
@@ -680,9 +680,27 @@ fn call_inputs(Node node) -> Option<(int, Vec<int>)> {
     };
 }
 
+/// Supply the logs of the calls that calls::integer_call marked in this block.
+fn claim_calls(Code code, Vec<Node> nodes) {
+    if !code.unclaimed() {
+        return;
+    }
+    for node in nodes {
+        if let Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            log,
+        ) = node {
+            code.claim(log);
+        }
+    }
+}
+
 // These nodes share variable-length input handling. Only real calls
 // clobber the caller's integer register file.
-fn variable_inputs(Node node) -> Option<(int, Vec<int>)> {
+fn variable_inputs(readonly Node node) -> Option<(int, readonly Vec<int>)> {
     if let Node::Vector(_, args) = node {
         return Some((-1, args));
     }
@@ -694,7 +712,7 @@ fn variable_inputs(Node node) -> Option<(int, Vec<int>)> {
 
 // All fixed operands for walkers. Keep the two-address projection below
 // for instruction selection and callbacks whose first input can be reused.
-fn fixed_inputs(Node node) -> (int, int, int) {
+fn fixed_inputs(readonly Node node) -> (int, int, int) {
     if let Node::Select(cond, yes, no) = node {
         return (yes, no, cond);
     }
@@ -704,7 +722,7 @@ fn fixed_inputs(Node node) -> (int, int, int) {
 
 // First operand can share its location with the result on its last use.
 // A store returns the original input value, including any truncated bits.
-fn operands(Node node) -> (int, int) {
+fn operands(readonly Node node) -> (int, int) {
     return match node {
         Node::Address(_) => (-1, -1),
         Node::StackSlot(_) => (-1, -1),
@@ -868,7 +886,7 @@ fn result_value(Width result) -> Width {
     };
 }
 
-fn call_result(Node node) -> Width {
+fn call_result(readonly Node node) -> Width {
     return match node {
         Node::PackedCallAt(_, _, _, _) => Width::I64Pair,
         Node::PackedCall(_, _) => Width::I64Pair,
@@ -902,7 +920,7 @@ fn call_result(Node node) -> Width {
     };
 }
 
-fn is_packed_call(Node node) -> bool {
+fn is_packed_call(readonly Node node) -> bool {
     return match node {
         Node::PackedCallAt(_, _, _, _) => true,
         Node::PackedCall(_, _) => true,
@@ -935,7 +953,7 @@ fn local_slot(Node node) -> Option<(int, int)> {
 
 // Verified integer comparisons and widened Booleans already produce
 // exactly zero or one. An arbitrary I32 parameter still needs a test.
-fn is_flag_word(Vec<Node> nodes, int params, int id) -> bool {
+fn is_flag_word(readonly Vec<Node> nodes, int params, int id) -> bool {
     if id < params {
         return false;
     }

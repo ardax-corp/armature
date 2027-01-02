@@ -14,7 +14,7 @@ class Address {
     pub scaled: int,
 }
 
-fn constant(Vec<Node> nodes, int params, int id) -> bool {
+fn constant(readonly Vec<Node> nodes, int params, int id) -> bool {
     if id >= params {
         if let Node::Const(_, _) = nodes[id - params] {
             return true;
@@ -26,7 +26,7 @@ fn constant(Vec<Node> nodes, int params, int id) -> bool {
 // Require an adjacent producer chain. Apart from the displacement
 // literal there are no intervening uses, so reverse liveness suffices
 // to prove single use. The access itself may also read a stored value.
-fn match_address(Vec<Node> nodes, int params, int id) -> Option<Address> {
+fn match_address(readonly Vec<Node> nodes, int params, int id) -> Option<Address> {
     let (ptr, offset, value) = match nodes[id - params] {
         Node::Load(_, p) => (p, 0, -1),
         Node::LoadAt(_, p, off) => (p, off, -1),
@@ -115,7 +115,7 @@ fn match_address(Vec<Node> nodes, int params, int id) -> Option<Address> {
     return None;
 }
 
-fn select_address(Vec<Node> nodes, int params, int id, Vec<int> last) -> bool {
+fn select_address(readonly Vec<Node> nodes, int params, int id, Vec<int> last) -> bool {
     if let Some(addr) = match_address(nodes, params, id) {
         if last[addr.sum] != -1 || (addr.scaled >= 0 && last[addr.scaled] != -1) {
             return false;

@@ -112,7 +112,7 @@ fn write_name(Code out, string name) {
 // signatures retain their original encoding. Old readers reject flagged counts.
 const VARIADIC = 0x80000000;
 
-fn write_signature(Code out, Vec<Width> params, Width result, bool variadic) {
+fn write_signature(Code out, Vec<Width> params, readonly Width result, bool variadic) {
     out.word(
         if variadic {
             params.len() | VARIADIC

@@ -192,62 +192,139 @@ fn thaw_node(Instruction v, CallLog log) -> Node {
     };
 }
 
-enum Terminator {
-    Unset,
-    Return(int),
-    Trap(int, int),
-    Jump(Edge),
-    Branch(int, Edge, Edge),
-    TrapAt(int, int, int),
-}
+// The exit of a block takes these tags, then its operands. An edge is its
+// target, the number of arguments and the arguments.
+const UNSET = 0;
 
-fn freeze_exit(Exit v) -> Terminator {
-    return match v {
-        Exit::Unset => Terminator::Unset,
-        Exit::Return(id) => Terminator::Return(id),
-        Exit::Trap(reason, site) => Terminator::Trap(reason, site),
-        Exit::Jump(edge) => Terminator::Jump(edge),
-        Exit::Branch(cond, yes, no) => Terminator::Branch(cond, yes, no),
-        Exit::TrapAt(reason, site, key, _) => Terminator::TrapAt(reason, site, key),
-    };
-}
+const RETURN = 1;
 
-fn thaw_exit(Terminator v, TrapLog log) -> Exit {
-    return match v {
-        Terminator::Unset => Exit::Unset,
-        Terminator::Return(id) => Exit::Return(id),
-        Terminator::Trap(reason, site) => Exit::Trap(reason, site),
-        Terminator::Jump(edge) => Exit::Jump(edge),
-        Terminator::Branch(cond, yes, no) => Exit::Branch(cond, yes, no),
-        Terminator::TrapAt(reason, site, key) => Exit::TrapAt(reason, site, key, log),
-    };
-}
+const TRAP = 2;
 
-class FrozenBlock {
-    pub params: Vec<Width>,
-    pub nodes: Vec<Instruction>,
-    pub exit: Terminator,
-}
+const TRAP_AT = 3;
+
+const JUMP = 4;
+
+const BRANCH = 5;
 
 /// A graph that can cross a worker boundary without transferring mutable
 /// state. This in-memory representation is not a serialized file format.
+/// It is flat because every object that two threads can see costs atomic
+/// operations to hand over, to read and to free.
 class Snapshot {
-    blocks: Vec<FrozenBlock>,
+    // For each block its parameter and node counts and its exit.
+    shape: Vec<int>,
+    params: Vec<Width>,
+    nodes: Vec<Instruction>,
     result: Width,
+}
+
+fn write_edge(Edge edge, Vec<int> out) {
+    out.push(edge.target);
+    out.push(edge.args.len());
+    for id in edge.args {
+        out.push(id);
+    }
+}
+
+fn write_exit(Exit v, Vec<int> out) {
+    match v {
+        Exit::Unset => {
+            out.push(UNSET);
+        },
+        Exit::Return(id) => {
+            out.push(RETURN);
+            out.push(id);
+        },
+        Exit::Trap(reason, site) => {
+            out.push(TRAP);
+            out.push(reason);
+            out.push(site);
+        },
+        Exit::TrapAt(reason, site, key, _) => {
+            out.push(TRAP_AT);
+            out.push(reason);
+            out.push(site);
+            out.push(key);
+        },
+        Exit::Jump(edge) => {
+            out.push(JUMP);
+            write_edge(edge, out);
+        },
+        Exit::Branch(cond, yes, no) => {
+            out.push(BRANCH);
+            out.push(cond);
+            write_edge(yes, out);
+            write_edge(no, out);
+        },
+    }
 }
 
 /// Preserve even unfinished and invalid graphs. Validation belongs to the
 /// compiler and uses the same block indices and local IDs after thawing.
 fn freeze(Graph g) -> Snapshot {
-    let blocks: Vec<FrozenBlock> = Vec::with_capacity(g.blocks.len());
+    let shape: Vec<int> = Vec::new();
+    let params: Vec<Width> = Vec::new();
+    let nodes: Vec<Instruction> = Vec::new();
     for b in g.blocks {
-        let nodes: Vec<Instruction> = Vec::with_capacity(b.nodes.len());
+        shape.push(b.params.len());
+        shape.push(b.nodes.len());
+        write_exit(b.exit, shape);
+        for w in b.params {
+            params.push(w);
+        }
         for n in b.nodes {
             nodes.push(freeze_node(n));
         }
-        blocks.push(new FrozenBlock(b.params, nodes, freeze_exit(b.exit)));
     }
-    return new Snapshot(blocks, g.result);
+    return new Snapshot(shape, params, nodes, g.result);
+}
+
+// Reads the shape from front to back.
+class Reader {
+    shape: Vec<int>,
+    pub at: int,
+}
+
+impl Reader {
+    pub fn next() -> int {
+        let v = self.shape[self.at];
+        self.at += 1;
+        return v;
+    }
+
+    fn edge() -> Edge {
+        let target = self.next();
+        let count = self.next();
+        let args: Vec<int> = Vec::with_capacity(count);
+        for i in self.at..self.at + count {
+            args.push(self.shape[i]);
+        }
+        self.at += count;
+        return new Edge(target, args);
+    }
+
+    pub fn exit(TrapLog log) -> Exit {
+        let tag = self.next();
+        if tag == JUMP {
+            return Exit::Jump(self.edge());
+        }
+        if tag == UNSET {
+            return Exit::Unset;
+        }
+        let first = self.next();
+        if tag == RETURN {
+            return Exit::Return(first);
+        }
+        if tag == BRANCH {
+            let yes = self.edge();
+            return Exit::Branch(first, yes, self.edge());
+        }
+        let site = self.next();
+        if tag == TRAP {
+            return Exit::Trap(first, site);
+        }
+        return Exit::TrapAt(first, site, self.next(), log);
+    }
 }
 
 impl Snapshot {
@@ -261,13 +338,25 @@ impl Snapshot {
     pub fn isolated() -> Isolated {
         let calls = new CallLog(Vec::new());
         let traps = new TrapLog(Vec::new());
-        let blocks: Vec<Block> = Vec::with_capacity(self.blocks.len());
-        for b in self.blocks {
-            let nodes: Vec<Node> = Vec::with_capacity(b.nodes.len());
-            for n in b.nodes {
-                nodes.push(thaw_node(n, calls));
+        let blocks: Vec<Block> = Vec::new();
+        let input = new Reader(self.shape, 0);
+        let param = 0;
+        let node = 0;
+        while input.at < self.shape.len() {
+            let arity = input.next();
+            let count = input.next();
+            let params: Vec<Width> = Vec::with_capacity(arity);
+            let nodes: Vec<Node> = Vec::with_capacity(count);
+            let exit = input.exit(traps);
+            for i in param..param + arity {
+                params.push(self.params[i]);
             }
-            blocks.push(new Block(b.params, nodes, thaw_exit(b.exit, traps)));
+            param += arity;
+            for i in node..node + count {
+                nodes.push(thaw_node(self.nodes[i], calls));
+            }
+            node += count;
+            blocks.push(new Block(params, nodes, exit));
         }
         return new Isolated(new Graph(blocks, self.result), traps, calls);
     }

@@ -477,7 +477,7 @@ test("mixed vector scratch locations never alias allocated FP values") {
 
 // Simulate a target where only the first two kernels have instructions,
 // and the first one needs the full register bank.
-fn test_support(Kernel k, bool shared) -> bool {
+fn test_support(readonly Kernel k, bool shared) -> bool {
     return k.shape == Shape::I32x4 || (k.shape == Shape::I64x2 && !shared);
 }
 

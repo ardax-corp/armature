@@ -1,9 +1,9 @@
+use armature::machine::RangeEncoder;
+
 // Scalar ABI and physical-to-DWARF register mapping for inspection points.
 // Markers are single, flag-preserving instructions with no memory accesses.
 use armature::Code;
 use armature::wide_args::PairRule;
-use armature::ir::Node;
-use armature::ir::Width;
 use armature::vector_packed::Packing;
 use armature::targets::Isa;
 use armature::x64::full_range as x_range;
@@ -40,9 +40,7 @@ class Profile {
 /// scalar floating-point values. The default emitter handles shared blocks.
 class Kernels {
     pub packing: Packing,
-    pub unshared: Option<
-        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
-    >,
+    pub unshared: Option<RangeEncoder>,
 }
 
 fn pair_rule(TargetSpec spec) -> Option<PairRule> {

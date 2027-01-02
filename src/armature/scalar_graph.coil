@@ -1,3 +1,6 @@
+use armature::Moves;
+use armature::machine::RangeEncoder;
+use armature::machine::NodeEncoder;
 use armature::branches::retry_overflow;
 use armature::ir::buffer_result;
 use armature::vector_packed::Packing;
@@ -68,6 +71,7 @@ use armature::split_homes::wanted_homes;
 use armature::split_homes::plan_cost;
 use armature::split_homes::saves_once;
 use armature::split_homes::prefix_mask;
+use armature::split_homes::lifetimes;
 use armature::split_homes::split_graph;
 use armature::splitting::Budget;
 use armature::branches::wanted_uses;
@@ -114,7 +118,7 @@ fn lower_native(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Machine) -> FloatTarget make_float,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
 ) -> Result<Artifact, Error> {
     return lower_native_for(target, g, types, make_float, emit_nodes, None);
 }
@@ -124,7 +128,7 @@ fn lower_native_for(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Machine) -> FloatTarget make_float,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
     Option<PairRule> pairs,
 ) -> Result<Artifact, Error> {
     return lower_packed_for(target, g, types, make_float, emit_nodes, pairs, Packing::Scalar);
@@ -135,7 +139,7 @@ fn lower_packed_for(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Machine) -> FloatTarget make_float,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
     Option<PairRule> pairs,
     Packing packing,
 ) -> Result<Artifact, Error> {
@@ -149,7 +153,7 @@ fn lower_packed_with(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Machine) -> FloatTarget make_float,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
     Option<PairRule> pairs,
     Packing packing,
     bool scalar,
@@ -162,11 +166,11 @@ fn lower_banked(
     Graph g,
     Vec<Vec<Width>> types,
     fn(Machine) -> FloatTarget make_float,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
     Option<PairRule> pairs,
     Packing packing,
     bool scalar,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
 ) -> Result<Artifact, Error> {
     let (wide, fp) = width_banks(types);
     // A graph that only traps can name a vector result without making one.
@@ -229,7 +233,7 @@ fn emit_split_function(
     int frame,
     Vec<int> saves,
     int kept,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+    NodeEncoder emit_nodes,
 ) -> Option<Artifact> {
     if frame == 0 && !saves_registers(saves) {
         return None;
@@ -261,7 +265,7 @@ fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result
     let (code, spilled) = emit_classified(m, t, f, widths, sig)?;
     if spilled && result_bytes(sig) == 0 && !captures_values(t) {
         let g = as_graph(f);
-        if let Ok(plan) = plan_graph(m, t, g, [widths], sig, false, false, false) {
+        if let Ok(plan) = plan_graph(m, t, None, g, [widths], sig, false, false, false) {
             if let Ok(Some(_)) = improve_mixed(m, t, g, [widths], sig, plan, false) {
                 return emit_scalar_graph(m, t, g, [widths], None, None);
             }
@@ -278,7 +282,7 @@ fn lower_classified(
     Graph g,
     Vec<Vec<Width>> types,
     FloatTarget t,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    RangeEncoder unshared,
     Option<PairRule> pairs,
     Packing packing,
 ) -> Result<Artifact, Error> {
@@ -292,16 +296,42 @@ fn lower_classified_with_saves(
     Graph g,
     Vec<Vec<Width>> types,
     FloatTarget t,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    RangeEncoder unshared,
     Option<PairRule> pairs,
     Packing packing,
     Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
-    let (lowered, widths, changed) = legalize_classified(g, types, t, pairs, packing)?;
-    if changed && captures_values(t) {
+    let policy = pair_policy(t, pairs);
+    return lower_ready(target, g, types, banks(t, Some(unshared)), policy, packing, saves);
+}
+
+// A caller can keep the banks for many functions.
+fn lower_ready(
+    readonly Machine target,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Banks banks,
+    Option<Policy> policy,
+    Packing packing,
+    Option<SaveMap> saves,
+) -> Result<Artifact, Error> {
+    let (lowered, widths, changed) = legalize(g, types, policy, packing)?;
+    if changed && captures_values(banks.target) {
         raise Error::Unsupported("remap local call uses after legalization");
     }
-    return emit_scalar_graph(target, t, lowered, widths, saves, Some(unshared));
+    return emit_with_layout(
+        target,
+        banks,
+        None,
+        lowered,
+        widths,
+        saves,
+        None,
+        false,
+        Vec::new(),
+        true,
+        None,
+    );
 }
 
 // Return whether any local IDs may have changed. Clients with additional
@@ -313,21 +343,31 @@ fn legalize_classified(
     Option<PairRule> pairs,
     Packing packing,
 ) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
-    let wide = false;
+    return legalize(g, types, pair_policy(t, pairs), packing);
+}
+
+/// How the target passes values of 16 bytes, for legalize.
+fn pair_policy(FloatTarget t, Option<PairRule> pairs) -> Option<Policy> {
+    return match pairs {
+        Some(rule) => Some(new Policy(t.abi, rule)),
+        None => None,
+    };
+}
+
+fn legalize(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Option<Policy> policy,
+    Packing packing,
+) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
     for row in types {
         if has_wide(row) || is_vector(g.result) {
-            let policy: Option<Policy> = None;
-            if let Some(rule) = pairs {
-                policy = Some(new Policy(t.abi, rule));
-            }
-            g = expand_graph_for(g, types, policy)?;
-            types = verify_graph(g)?;
-            wide = true;
-            break;
+            let next = expand_graph_for(g, types, policy)?;
+            let (lowered, widths, _) = legalize_ranges(next, verify_graph(next)?, packing)?;
+            return Ok((lowered, widths, true));
         }
     }
-    let (lowered, widths, changed) = legalize_ranges(g, types, packing)?;
-    return Ok((lowered, widths, wide || changed));
+    return legalize_ranges(g, types, packing);
 }
 
 fn lower_ranges(
@@ -335,7 +375,7 @@ fn lower_ranges(
     Graph g,
     Vec<Vec<Width>> types,
     FloatTarget t,
-    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit unshared,
+    RangeEncoder unshared,
     Packing packing,
     Option<SaveMap> saves,
 ) -> Result<Artifact, Error> {
@@ -344,38 +384,43 @@ fn lower_ranges(
 }
 
 fn legalize_ranges(
-    Graph original,
+    Graph g,
     Vec<Vec<Width>> types,
     Packing packing,
 ) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
-    // Kernel expansion is target-specific. Write through a local value so
-    // compiling one profile cannot replace blocks in the caller's graph.
-    let g = original;
+    // Kernel expansion is target-specific. Build new blocks so compiling one
+    // profile cannot replace blocks in the caller's graph, and so that a
+    // graph without kernels is passed on without a copy.
     // Block parameters carry every live value across edges. A floating
     // tail therefore need not reserve registers in an integer-only loop
     // body. Revisit earlier kernels only within a block where fallback
     // introduces scalar floating values.
-    let changed = false;
+    let blocks: Vec<Block> = Vec::new();
     for i in 0..g.blocks.len() {
         let block = g.blocks[i];
         let (_, shared) = bank_usage(block.nodes, types[i]);
         let (needed, after) = requirements(block.nodes, packing, shared);
         if needed {
-            g.blocks[i] = expand_vectors(block, packing, after)?;
-            changed = true;
+            while blocks.len() < i {
+                blocks.push(g.blocks[blocks.len()]);
+            }
+            blocks.push(expand_vectors(block, packing, after)?);
+        } else if blocks.len() > 0 {
+            blocks.push(block);
         }
     }
-    if changed {
-        types = verify_graph(g)?;
+    if blocks.len() == 0 {
+        return Ok((g, types, false));
     }
-    return Ok((g, types, changed));
+    let next = new Graph(blocks, g.result);
+    return Ok((next, verify_graph(next)?, true));
 }
 
 // A legalized I128 or vector return joins its two integer halves after
 // the last kernel. Only those final instructions can claim FP registers.
 // Keep incoming pairs and all intermediate pairs on the shared path.
 // Returns (requires scalar allocation, shares registers with kernels).
-fn bank_usage(Vec<Node> nodes, Vec<Width> widths) -> (bool, bool) {
+fn bank_usage(readonly Vec<Node> nodes, readonly Vec<Width> widths) -> (bool, bool) {
     for i in 0..widths.len() {
         let w = widths[i];
         if floating(w) || is_vector(w) {
@@ -461,20 +506,40 @@ fn needs_float(Vec<Vec<Width>> types) -> bool {
     return false;
 }
 
+// The target for blocks without scalar floating values, which may use
+// every volatile register.
+fn unshared_target(FloatTarget t, Option<RangeEncoder> unshared) -> Option<FloatTarget> {
+    if let Some(full) = unshared {
+        // Assigning to a parameter also changes the caller's target.
+        let alone = t;
+        alone.integer = full;
+        return Some(alone);
+    }
+    return None;
+}
+
+/// The target of a function, for blocks with scalar floating values and for
+/// blocks without, whose kernels may use every volatile vector register.
+/// Shared, so that the functions of a module can use one copy.
+shared class Banks {
+    pub target: readonly FloatTarget,
+    pub alone: readonly Option<FloatTarget>,
+}
+
+fn banks(FloatTarget t, Option<RangeEncoder> unshared) -> Banks {
+    return new Banks(t, unshared_target(t, unshared));
+}
+
 // Use the final widths after any fallback within this block.
 fn block_target(
-    FloatTarget t,
-    Vec<Node> nodes,
-    Vec<Width> widths,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
-) -> FloatTarget {
-    if let Some(full) = unshared {
+    readonly FloatTarget t,
+    readonly Option<FloatTarget> unshared,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+) -> readonly FloatTarget {
+    if let Some(alone) = unshared {
         let (_, shared) = bank_usage(nodes, widths);
         if !shared {
-            // Assigning to a parameter also changes the caller's target,
-            // which would hand every volatile register to later blocks.
-            let alone = t;
-            alone.integer = full;
             return alone;
         }
     }
@@ -541,11 +606,8 @@ impl SlotLayout {
 // the last slot of the shared frame. A slot can change register files
 // between blocks, so scheduling the two files separately is unsafe.
 class ScalarBody {
-    pub unshared: Option<
-        fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
-    >,
-    pub target: FloatTarget,
-    pub entry: Signature,
+    pub banks: Banks,
+    pub entry: readonly Signature,
     pub plans: Vec<ScalarPlan>,
     pub first_float: int,
     pub local_bases: Vec<(int, int)>,
@@ -562,13 +624,13 @@ class EdgeMoves {
 }
 
 impl MoveSink for EdgeMoves {
-    pub fn move_value(EdgeMoves sink, Machine m, int dst, int src, int scratch) {
+    pub fn move_value(EdgeMoves sink, readonly Machine m, int dst, int src, int scratch) {
         sink.pairs.push((dst, src));
     }
 }
 
 // Whether the function can run without the entry sequence of its target.
-fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
+fn needs_no_setup(readonly FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
     if let Some(bare) = t.abi.bare {
         for plan in plans {
             if plan.fp_live.len() > 0 || plan.gp_live.len() > 0 {
@@ -589,7 +651,7 @@ fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
 
 // Transfer uses the reserved integer pointer register to break cycles.
 // A floating word in that register must make a bitwise round trip.
-fn move_word(Code code, Machine m, FloatTarget t, int base, int dst, int src) {
+fn move_word(Code code, readonly Machine m, readonly FloatTarget t, int base, int dst, int src) {
     if dst >= base {
         if src >= base {
             t.copy(code, true, dst - base, src - base);
@@ -617,10 +679,10 @@ fn move_word(Code code, Machine m, FloatTarget t, int base, int dst, int src) {
 // halves participate in the same parallel assignment as scalar values.
 fn transfer_words<T: MoveSink>(
     T sink,
-    Machine m,
-    Edge edge,
-    Vec<int> regs,
-    Vec<int> homes,
+    readonly Machine m,
+    readonly Edge edge,
+    readonly Vec<int> regs,
+    readonly Vec<int> homes,
     int limit,
 ) {
     let source: Vec<int> = Vec::with_capacity(edge.args.len() * 2);
@@ -646,11 +708,58 @@ fn transfer_words<T: MoveSink>(
 }
 
 impl GraphBody for ScalarBody {
-    pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame, bool held) {
+    pub fn fixed(readonly ScalarBody body) -> bool {
+        if let Some(map) = body.saves {
+            if map.moved.is_none() {
+                return true;
+            }
+        } else if body.banks.target.abi.setup.is_some() {
+            // Its frame callbacks may record offsets of their own.
+            return true;
+        }
+        if let Some(trace) = body.markers {
+            if !source_only(trace) {
+                return true;
+            }
+            for block in trace.blocks {
+                if let Some(points) = block {
+                    if points.frames.len() != 0 {
+                        return true;
+                    }
+                }
+            }
+        }
+        return body.banks.target.hooks.is_some();
+    }
+    pub fn moved(ScalarBody body, readonly Moves moves) {
+        if let Some(map) = body.saves {
+            if let Some(update) = map.moved {
+                update(moves);
+            }
+        }
+        if let Some(trace) = body.markers {
+            for block in trace.blocks {
+                if let Some(points) = block {
+                    for i in 0..points.ranges.len() {
+                        let (start, end) = points.ranges[i];
+                        points.ranges[i] = (moves.of(start), moves.of(end));
+                    }
+                }
+            }
+        }
+    }
+    pub fn prologue(
+        ScalarBody body,
+        Code code,
+        readonly Machine m,
+        readonly Block entry,
+        int frame,
+        bool held,
+    ) {
         scalar_entry(
             code,
             m,
-            body.target,
+            body.banks.target,
             body.entry,
             entry.params,
             body.plans[0],
@@ -662,26 +771,26 @@ impl GraphBody for ScalarBody {
             body.saves,
         );
     }
-    pub fn save(ScalarBody body, Code code, Machine m, int frame) {
-        save_all(code, m, body.target, frame, body.kept, body.floats, body.saves);
+    pub fn save(ScalarBody body, Code code, readonly Machine m, int frame) {
+        save_all(code, m, body.banks.target, frame, body.kept, body.floats, body.saves);
     }
-    pub fn resume(ScalarBody body, Code code, Machine m, int frame, bool held) {
+    pub fn resume(ScalarBody body, Code code, readonly Machine m, int frame, bool held) {
         if held {
-            record_saves(code, m, body.target, frame, body.kept, body.floats, body.saves);
+            record_saves(code, m, body.banks.target, frame, body.kept, body.floats, body.saves);
         } else if let Some(map) = body.saves {
             map.forget(code.offset());
         }
     }
     pub fn restore(ScalarBody body, Code code) {
-        move_area(code, body.target, body.floats, false);
+        move_area(code, body.banks.target, body.floats, false);
     }
     pub fn instructions(
         ScalarBody body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {
         let (start, aligned) = if body.local_bases.len() == 0 {
@@ -706,7 +815,7 @@ impl GraphBody for ScalarBody {
         let emitted = marked_nodes(
             code,
             m,
-            block_target(body.target, block.nodes, widths, body.unshared),
+            block_target(body.banks.target, body.banks.alone, block.nodes, widths),
             block.nodes,
             widths,
             body.plans[index],
@@ -722,17 +831,17 @@ impl GraphBody for ScalarBody {
     pub fn result(
         ScalarBody body,
         Code code,
-        Machine m,
+        readonly Machine m,
         int index,
         Block block,
-        Vec<Width> widths,
+        readonly Vec<Width> widths,
         int id,
         Width w,
     ) {
         scalar_result(
             code,
             m,
-            body.target,
+            body.banks.target,
             body.plans[index],
             block.nodes,
             widths,
@@ -741,11 +850,18 @@ impl GraphBody for ScalarBody {
             body.entry.result,
         );
     }
-    pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
+    pub fn moves(
+        ScalarBody body,
+        Code code,
+        readonly Machine m,
+        readonly Edge edge,
+        readonly Vec<int> regs,
+        readonly Vec<int> homes,
+    ) {
         let limit = body.first_float + 32;
         // emit_layout has already excluded unchanged and dead edges.
         if edge.args.len() == 1 && homes[0] < limit {
-            move_word(code, m, body.target, body.first_float, homes[0], regs[edge.args[0]]);
+            move_word(code, m, body.banks.target, body.first_float, homes[0], regs[edge.args[0]]);
             return;
         }
         let sink = new EdgeMoves(Vec::with_capacity(edge.args.len()));
@@ -765,7 +881,7 @@ impl GraphBody for ScalarBody {
         }
         for pair in sink.pairs {
             let (dst, src) = pair;
-            move_word(code, m, body.target, body.first_float, dst, src);
+            move_word(code, m, body.banks.target, body.first_float, dst, src);
         }
     }
 }
@@ -815,8 +931,8 @@ fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
 // A target-specific prologue must describe any new callee saves, but
 // leaf register permutations need no change to the frame or unwind data.
 fn preserve_loop_inputs(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Graph g,
     Vec<ScalarPlan> plans,
     int frame,
@@ -914,7 +1030,7 @@ fn preserve_loop_inputs(
 // one occurs in a loop. Joining masks before testing a block avoids
 // charging two mutually exclusive calls as repeated saves.
 fn preserve_mixed_calls(
-    Machine m,
+    readonly Machine m,
     Graph g,
     Vec<ScalarPlan> plans,
     int frame,
@@ -1044,7 +1160,7 @@ fn preserve_mixed_calls(
     return (kept, region);
 }
 
-fn captures_values(FloatTarget t) -> bool {
+fn captures_values(readonly FloatTarget t) -> bool {
     if let Some(hooks) = t.hooks {
         return hooks.uses.is_some();
     }
@@ -1057,7 +1173,7 @@ fn emit_scalar_graph(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
 ) -> Result<Artifact, Error> {
     return emit_marked_graph(m, t, g, types, saves, unshared, None);
 }
@@ -1068,7 +1184,7 @@ fn emit_marked_graph(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
     Option<GraphMarkers> markers,
 ) -> Result<Artifact, Error> {
     return emit_graph_impl(m, t, g, types, saves, unshared, markers, false, Vec::new(), true);
@@ -1084,7 +1200,7 @@ fn emit_mapped_graph(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
     Option<GraphMarkers> markers,
     Vec<int> offsets,
 ) -> Result<Artifact, Error> {
@@ -1099,7 +1215,7 @@ fn emit_mapped_mode(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
     Option<GraphMarkers> markers,
     Vec<int> offsets,
     bool watches,
@@ -1115,7 +1231,7 @@ fn emit_mapped_slots(
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
     Option<GraphMarkers> markers,
     Vec<int> offsets,
     bool watches,
@@ -1127,12 +1243,12 @@ fn emit_mapped_slots(
     }
     offsets.clear();
     let result = emit_with_layout(
-        m,
-        t,
+        watched_machine(m, markers, watches),
+        banks(t, unshared),
+        planned_graph(t),
         g,
         types,
         saves,
-        unshared,
         markers,
         true,
         offsets,
@@ -1147,25 +1263,35 @@ fn emit_mapped_slots(
     return result;
 }
 
+// Watched intermediate addresses need a physical location.
+fn watched_machine(Machine m, Option<GraphMarkers> markers, bool watches) -> Machine {
+    if markers.is_none() || !watches {
+        return m;
+    }
+    let own = m;
+    own.indexed = None;
+    return own;
+}
+
 fn emit_graph_impl(
     Machine m,
     FloatTarget t,
     Graph g,
     Vec<Vec<Width>> types,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
+    Option<RangeEncoder> unshared,
     Option<GraphMarkers> markers,
     bool mapped,
     Vec<int> offsets,
     bool watches,
 ) -> Result<Artifact, Error> {
     return emit_with_layout(
-        m,
-        t,
+        watched_machine(m, markers, watches),
+        banks(t, unshared),
+        planned_graph(t),
         g,
         types,
         saves,
-        unshared,
         markers,
         mapped,
         offsets,
@@ -1187,12 +1313,23 @@ class GraphPlan {
     pub late: Option<LateSaves>,
 }
 
+// The graph with the private uses of every call, if the hooks have one.
+fn planned_graph(FloatTarget t) -> Option<Graph> {
+    if let Some(hooks) = t.hooks {
+        if let Some(uses) = hooks.uses {
+            return Some(uses.allocation);
+        }
+    }
+    return None;
+}
+
 fn plan_graph(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
+    Option<Graph> planned,
     Graph g,
     Vec<Vec<Width>> types,
-    Signature sig,
+    readonly Signature sig,
     bool watched,
     bool tracked,
     bool movable,
@@ -1202,12 +1339,7 @@ fn plan_graph(
     // planning the whole graph before emitting any instructions.
     // Keep private uses in both allocation attempts. Argument placement
     // and emission still read the original graph.
-    let allocation = g;
-    if let Some(hooks) = t.hooks {
-        if let Some(uses) = hooks.uses {
-            allocation = uses.allocation;
-        }
-    }
+    let allocation = planned.unwrap_or(g);
     // A watched branch predicate needs a real home before the terminator.
     let fuse = !watched;
     let first = plan_blocks(m, t, allocation, types, sig, fuse, movable);
@@ -1245,7 +1377,7 @@ fn plan_graph(
 }
 
 fn late_saves(
-    Machine m,
+    readonly Machine m,
     Graph g,
     Option<Region> region,
     Vec<ScalarPlan> plans,
@@ -1299,11 +1431,11 @@ fn plan_homes(GraphPlan plan) -> Homes {
 // Split live ranges if the first plan keeps any value on the stack, and
 // return the new graph with its plan only if that touches the stack less.
 fn improve_mixed(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Graph g,
     Vec<Vec<Width>> types,
-    Signature sig,
+    readonly Signature sig,
     GraphPlan plan,
     bool tracked,
 ) -> Result<Option<(GraphPlan, SplitGraph)>, Error> {
@@ -1335,16 +1467,16 @@ fn improve_mixed(
     let calls = region;
     let gp = t.abi.integer;
     let free = count_live(gp.available & ~gp.reserved());
+    let life = lifetimes(m, g, types, loops.depth);
     // Try again without the extra preserved registers if they were used.
     let kept = most;
     while kept >= 0 {
         let smaller = most > plan.kept;
         let s = split_graph(
-            m,
             g,
             types,
+            life,
             new Budget(free + kept, kept, count_live(t.available), 0),
-            loops.depth,
             region,
         );
         if let Ok(next) = place_mixed(m, t, s, sig, kept, 0, flow, loops, region) {
@@ -1383,11 +1515,10 @@ fn improve_mixed(
     };
     while ahead {
         let s = split_graph(
-            m,
             g,
             types,
+            life,
             new Budget(free + held, held, count_live(t.available) + extra, extra),
-            loops.depth,
             calls,
         );
         if let Ok(next) = place_mixed(m, t, s, sig, held, extra, flow, loops, calls) {
@@ -1403,7 +1534,7 @@ fn improve_mixed(
 
 // Only the low halves of these registers survive a call, so leave them
 // alone if the function keeps any vector.
-fn float_capacity(FloatTarget t, Vec<Vec<Width>> types) -> int {
+fn float_capacity(readonly FloatTarget t, readonly Vec<Vec<Width>> types) -> int {
     for row in types {
         for w in row {
             if is_vector(w) {
@@ -1428,7 +1559,7 @@ fn stores_floats(GraphPlan plan) -> bool {
     return false;
 }
 
-fn mask_of(Vec<int> regs, int count) -> int {
+fn mask_of(readonly Vec<int> regs, int count) -> int {
     let mask = 0;
     for i in 0..count {
         mask |= 1 << regs[i];
@@ -1437,10 +1568,10 @@ fn mask_of(Vec<int> regs, int count) -> int {
 }
 
 fn place_mixed(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     SplitGraph s,
-    Signature sig,
+    readonly Signature sig,
     int kept,
     int floats,
     Flow flow,
@@ -1599,7 +1730,7 @@ fn combined(Vec<Width> widths, Vec<int> gp, Vec<int> regs, int base) -> Vec<int>
 }
 
 /// Whether markers only ask for instruction offsets, not for values.
-fn source_only(GraphMarkers trace) -> bool {
+fn source_only(readonly GraphMarkers trace) -> bool {
     for block in trace.blocks {
         if let Some(points) = block {
             for bound in points.bounds {
@@ -1648,18 +1779,23 @@ fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
 }
 
 fn emit_with_layout(
-    Machine m,
-    FloatTarget t,
-    Graph g,
-    Vec<Vec<Width>> types,
+    readonly Machine m,
+    Banks banks,
+    Option<Graph> planned,
+    Graph original,
+    Vec<Vec<Width>> rows,
     Option<SaveMap> saves,
-    Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
     Option<GraphMarkers> markers,
     bool mapped,
     Vec<int> offsets,
     bool watches,
     Option<SlotLayout> layout,
 ) -> Result<Artifact, Error> {
+    // Most functions change none of these. Assigning to a parameter would
+    // make the caller copy its value first.
+    let t = banks.target;
+    let g = original;
+    let types = rows;
     let n = g.blocks.len();
     let sig = t.abi.classify(g.blocks[0].params, g.result)?;
     if n == 1 &&
@@ -1670,7 +1806,7 @@ fn emit_with_layout(
         let entry = g.blocks[0];
         if let Exit::Return(id) = entry.exit {
             let f = new Function(entry.params, g.result, entry.nodes, id);
-            let bank = block_target(t, entry.nodes, types[0], unshared);
+            let bank = block_target(t, banks.alone, entry.nodes, types[0]);
             // This whole-function shortcut has no separate entry label.
             if mapped {
                 offsets.push(0);
@@ -1678,10 +1814,6 @@ fn emit_with_layout(
             let (code, _) = emit_classified(m, bank, f, types[0], sig)?;
             return Ok(code);
         }
-    }
-    // Watched intermediate addresses need a physical location.
-    if markers.is_some() && watches {
-        m.indexed = None;
     }
     // Value ranges and hooks name the values of the original graph. A line
     // table only names its instructions, which keep their order.
@@ -1694,6 +1826,7 @@ fn emit_with_layout(
     let plan = plan_graph(
         m,
         t,
+        planned,
         g,
         types,
         sig,
@@ -1754,8 +1887,7 @@ fn emit_with_layout(
         late = Some(new LateSaves(next.block, next.inside, row, []));
     }
     let body = new ScalarBody(
-        unshared,
-        t,
+        banks,
         sig,
         plans,
         base,
@@ -1801,11 +1933,11 @@ fn copy_ranges(Option<GraphMarkers> from, Option<GraphMarkers> to) {
 }
 
 fn plan_blocks(
-    Machine m,
-    FloatTarget t,
+    readonly Machine m,
+    readonly FloatTarget t,
     Graph g,
     Vec<Vec<Width>> types,
-    Signature sig,
+    readonly Signature sig,
     bool fuse,
     bool forward,
 ) -> Result<(Vec<ScalarPlan>, int, int, int, bool), Error> {

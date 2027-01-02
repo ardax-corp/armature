@@ -30,7 +30,7 @@ impl Flow {
 
 fn filled(int size, int value) -> Vec<int> {
     let v: Vec<int> = Vec::with_capacity(size);
-    while v.len() < size {
+    for _ in 0..size {
         v.push(value);
     }
     return v;

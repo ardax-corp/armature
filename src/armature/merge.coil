@@ -115,6 +115,9 @@ fn merge_blocks(Graph input) -> Graph {
 
 /// Compact the source table before following edges in the compacted graph.
 fn merge_blocks_tracked(Graph input, Option<Places> places) -> Graph {
+    if input.blocks.len() == 1 {
+        return input;
+    }
     let (ids, reachable) = reachable_ids(input);
     let g = retain_reachable(input, ids, reachable);
     if let Some(map) = places {

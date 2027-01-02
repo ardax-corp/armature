@@ -15,7 +15,7 @@ fn register(int loc) -> bool {
     return loc >= 0 && loc < FIRST_SLOT;
 }
 
-fn mismatch(Edge e, Vec<int> src, Vec<int> dst) -> bool {
+fn mismatch(readonly Edge e, readonly Vec<int> src, readonly Vec<int> dst) -> bool {
     if src.len() == 0 || dst.len() == 0 {
         return false;
     }
@@ -35,9 +35,16 @@ fn mismatch(Edge e, Vec<int> src, Vec<int> dst) -> bool {
 // aliasing constraints and all local live ranges. A duplicated source
 // supplies at most one hint. Reserve the second scratch even where a
 // register-only block happened to borrow it from the spill path.
-fn align_edge(Edge edge, Vec<int> src, Vec<int> dst, int available, Vec<int> names) {
+// Return whether `names` holds new names for the homes in `dst`.
+fn align_edge(
+    readonly Edge edge,
+    readonly Vec<int> src,
+    readonly Vec<int> dst,
+    int available,
+    Vec<int> names,
+) -> bool {
     if !mismatch(edge, src, dst) {
-        return;
+        return false;
     }
     let live = occupied(dst);
     let free = available;
@@ -70,7 +77,7 @@ fn align_edge(Edge edge, Vec<int> src, Vec<int> dst, int available, Vec<int> nam
     while left != 0 {
         if (left & (1 << r)) != 0 {
             if free == 0 {
-                return;
+                return false;
             }
             while (free & (1 << next)) == 0 {
                 next += 1;
@@ -81,20 +88,20 @@ fn align_edge(Edge edge, Vec<int> src, Vec<int> dst, int available, Vec<int> nam
         }
         r += 1;
     }
-    i = 0;
-    while i < dst.len() {
-        let old = dst[i];
-        if register(old) {
-            dst[i] = names[old];
-        }
-        i += 1;
-    }
+    return true;
 }
 
 // Walk each natural loop from its incoming edge in reverse postorder.
 // A value passed unchanged along both arms of a diamond reaches the
 // join in the same home. Loop-carried updates still use parallel copies.
-fn align_loop_homes(Machine m, Graph g, Vec<Vec<int>> regs, int kept, Flow flow, Layout loops) {
+fn align_loop_homes(
+    readonly Machine m,
+    Graph g,
+    Vec<Vec<int>> regs,
+    int kept,
+    Flow flow,
+    Layout loops,
+) {
     let available = m.abi.available & ~m.abi.reserved();
     for i in 0..kept {
         available |= 1 << m.abi.preserved[i];
@@ -124,12 +131,21 @@ fn align_loop_homes(Machine m, Graph g, Vec<Vec<int>> regs, int kept, Flow flow,
         if names.len() == 0 {
             names = filled(FIRST_SLOT, -1);
         }
-        align_from(g, regs, id, best, available, names);
+        if align_from(g, regs, id, best, available, names) {
+            rename_homes(regs[id], names);
+        }
     }
 }
 
-fn align_from(Graph g, Vec<Vec<int>> regs, int id, int best, int available, Vec<int> names) {
-    match g.blocks[best].exit {
+fn align_from(
+    readonly Graph g,
+    readonly Vec<Vec<int>> regs,
+    int id,
+    int best,
+    int available,
+    Vec<int> names,
+) -> bool {
+    return match g.blocks[best].exit {
         Exit::Jump(e) => align_edge(e, regs[best], regs[id], available, names),
         Exit::Branch(_, yes, no) => {
             let e = if yes.target == id {
@@ -137,9 +153,17 @@ fn align_from(Graph g, Vec<Vec<int>> regs, int id, int best, int available, Vec<
             } else {
                 no
             };
-            align_edge(e, regs[best], regs[id], available, names);
+            align_edge(e, regs[best], regs[id], available, names)
         },
-        default => {},
+        default => false,
+    };
+}
+
+fn rename_homes(Vec<int> homes, readonly Vec<int> names) {
+    for i in 0..homes.len() {
+        if register(homes[i]) {
+            homes[i] = names[homes[i]];
+        }
     }
 }
 
@@ -166,7 +190,9 @@ fn align_region(
     for i in 0..tail + 1 {
         let id = order[i];
         if i >= header && incoming[i] >= 0 && g.blocks[id].params.len() > 0 && regs[id].len() > 0 {
-            align_from(g, regs, id, incoming[i], available, names);
+            if align_from(g, regs, id, incoming[i], available, names) {
+                rename_homes(regs[id], names);
+            }
         }
         let (a, b) = successors(g.blocks[id].exit);
         if a >= 0 {
@@ -278,20 +304,17 @@ fn reclaim_block(
     if !adjacent || previous.len() == 0 {
         return extent;
     }
-    match g.blocks[id - 1].exit {
-        Exit::Jump(e) => {
-            if e.target == id {
-                align_edge(e, previous, row, occupied(row), scratch);
-            }
+    let renamed = match g.blocks[id - 1].exit {
+        Exit::Jump(e) => e.target == id && align_edge(e, previous, row, occupied(row), scratch),
+        Exit::Branch(_, yes, no) => if yes.target == id {
+            align_edge(yes, previous, row, occupied(row), scratch)
+        } else {
+            no.target == id && align_edge(no, previous, row, occupied(row), scratch)
         },
-        Exit::Branch(_, yes, no) => {
-            if yes.target == id {
-                align_edge(yes, previous, row, occupied(row), scratch);
-            } else if no.target == id {
-                align_edge(no, previous, row, occupied(row), scratch);
-            }
-        },
-        default => {},
+        default => false,
+    };
+    if renamed {
+        rename_homes(row, scratch);
     }
     return extent;
 }

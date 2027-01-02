@@ -52,7 +52,7 @@ shared class Lanes {
 
 fn cleared(int n, int value) -> Vec<int> {
     let v: Vec<int> = Vec::with_capacity(n);
-    while v.len() < n {
+    for _ in 0..n {
         v.push(value);
     }
     return v;

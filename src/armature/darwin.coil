@@ -118,7 +118,7 @@ fn large_argument(Layout layout) -> Result<LargeArgument, LayoutError> {
     return LargeArgument::new(layout, Passing::PrivateCopy);
 }
 
-fn stack_argument(Code code, Width w, int reg, int offset, bool store) {
+fn stack_argument(Code code, readonly Width w, int reg, int offset, bool store) {
     let bytes = width_bytes(w);
     let op = match bytes {
         1 => 0x39000000,

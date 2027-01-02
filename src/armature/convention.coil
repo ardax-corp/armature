@@ -51,7 +51,7 @@ enum ArgumentStack {
     Words,
     // Shared argument positions, with one home word per register position.
     Positional,
-    Natural(fn(Code, Width, int, int, bool) -> unit),
+    Natural(fn(Code, readonly Width, int, int, bool) -> unit),
 }
 
 class Signature {
@@ -88,7 +88,7 @@ class Bare {
     pub begin: fn(Code) -> unit,
     // Whether the code for a node leaves the stack pointer alone. A
     // function with any other node keeps its setup.
-    pub steady: fn(Node) -> bool,
+    pub steady: fn(readonly Node) -> bool,
 }
 
 /// Scalar convention with separate integer and FP banks.
@@ -154,11 +154,16 @@ impl Convention {
                     named.push(params[i]);
                 }
                 let sig = self.classify(named, result)?;
-                for _ in fixed..params.len() {
-                    sig.args.push(Location::Stack(sig.stack_bytes));
-                    sig.stack_bytes += 8;
+                let args: Vec<Location> = Vec::with_capacity(params.len());
+                for place in sig.args {
+                    args.push(place);
                 }
-                return Ok(sig);
+                let bytes = sig.stack_bytes;
+                for _ in fixed..params.len() {
+                    args.push(Location::Stack(bytes));
+                    bytes += 8;
+                }
+                return Ok(new Signature(args, sig.result, bytes));
             },
             Variadic::RiscV => {
                 // LP64D uses the integer convention for unnamed doubles.
