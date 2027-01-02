@@ -1973,6 +1973,9 @@ These differ from Linux.
   when `longjmp` or a structured exception that someone handles passes
   the function. An exception that nobody handles ends the process
   without unwinding, as in C++ code.
+- With Microsoft's C++ runtime `std::uncaught_exceptions()` is zero in a
+  release function. That runtime counts an exception only while it runs
+  C++ destructors.
 - A pair returned through a hidden buffer doesn't shift the positions of
   `ReleaseArg`. They count the arguments of the call in your graph.
 

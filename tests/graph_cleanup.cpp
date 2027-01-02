@@ -1,4 +1,5 @@
 // Check per-call cleanup, unprotected calls and ordered release of multiple owners.
+#include "unwinding.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
@@ -52,12 +53,12 @@ extern "C" Word step(Word owner, Word value) {
 }
 
 extern "C" void drop_first(Word owner) noexcept {
-    assert(owner == handle && std::uncaught_exceptions() == 1);
+    assert(owner == handle && releasing(true));
     record(First);
 }
 
 extern "C" void drop_second(Word owner) noexcept {
-    assert(owner == handle && std::uncaught_exceptions() == 1);
+    assert(owner == handle && releasing(true));
     record(Second);
 }
 
@@ -76,12 +77,12 @@ extern "C" Word batch_step(Word a, Word x, Word b, Word y, Word z, Word c) {
 }
 
 extern "C" void drop_last(Word owner) noexcept {
-    assert(owner == last && std::uncaught_exceptions() == 1);
+    assert(owner == last && releasing(true));
     record(Last);
 }
 
 extern "C" void drop_middle(Word owner) noexcept {
-    assert(owner == middle && std::uncaught_exceptions() == 1);
+    assert(owner == middle && releasing(true));
     record(Middle);
 }
 
@@ -113,7 +114,7 @@ extern "C" Word probe(Word x) {
 // parameter or computed token is passed to probe except the scalar x.
 static unsigned dropped;
 extern "C" void drop_value(Word owner) noexcept {
-    assert(std::uncaught_exceptions() == 1 && dropped < 33);
+    assert(releasing(true) && dropped < 33);
     assert(count == 2 && events[1] == LeaveStep);
     assert(owner == (handle ^ (32 - dropped)));
     if (++dropped == 33) record(Released);
@@ -139,7 +140,7 @@ static Word run_remapped(Word owner, Word x) {
 extern "C" void drop_remapped(Word owner) noexcept {
     // Adding the unsigned low word -25 carries exactly when lane zero is 25.
     uint64_t high = static_cast<uint64_t>(handle) + 7 + (handle == INT64_MAX);
-    assert(std::uncaught_exceptions() == 1 && static_cast<uint64_t>(owner) == high);
+    assert(releasing(true) && static_cast<uint64_t>(owner) == high);
     record(Released);
 }
 

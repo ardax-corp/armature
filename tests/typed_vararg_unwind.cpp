@@ -1,5 +1,6 @@
 // Throw at each site separately. The original exception must reach the caller
 // after cleanup, and the private owner must never displace a variadic argument.
+#include "unwinding.h"
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
@@ -34,7 +35,7 @@ extern "C" Word second_call(int tag, ...) {
 
 extern "C" void drop_ref(Word h) noexcept {
     assert(h == INT64_MIN && drops == 0);
-    assert(std::uncaught_exceptions() == (fail_at != 0));
+    assert(releasing(fail_at != 0));
     ++drops;
 }
 

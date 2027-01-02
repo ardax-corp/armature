@@ -13,7 +13,7 @@ using Word = int64_t;
 using Entry = Word (*)(Word, Word);
 struct Failure { Word owner, value; };
 
-static std::vector<Word> log;
+static std::vector<Word> released;
 static unsigned calls, throwing;
 static Entry next_image;
 
@@ -27,7 +27,7 @@ static Word leaf(Word token, Word value) {
     return value + 7;
 }
 
-static void release(Word token) noexcept { log.push_back(token); }
+static void release(Word token) noexcept { released.push_back(token); }
 
 struct Image {
     Word base, size, frames;
@@ -76,14 +76,14 @@ struct Image {
 static void check(Entry entry, unsigned site, const std::vector<Word> &owners, Word result) {
     calls = 0;
     throwing = site;
-    log.clear();
+    released.clear();
     try {
         Word value = entry(100, 5);
         assert(!site && value == result);
     } catch (const Failure &) {
         assert(site && calls == site);
     }
-    assert(log == owners && !std::uncaught_exceptions());
+    assert(released == owners && !std::uncaught_exceptions());
 }
 
 static jmp_buf escape;
@@ -120,9 +120,9 @@ int main(int argc, char **argv) {
 
         // Handlers run for every kind of unwinding, here longjmp.
         Image jumping(argv[1], jump);
-        log.clear();
+        released.clear();
         leave(jumping.entry);
-        assert((log == std::vector<Word>{117, 121}));
+        assert((released == std::vector<Word>{117, 121}));
     }
     puts("Windows JIT cleanup passed");
     return 0;

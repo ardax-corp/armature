@@ -1,4 +1,5 @@
 // Throw through ordinary calls with vectors in registers and on the stack.
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -47,7 +48,7 @@ extern "C" Vector vector_step(PARAMETERS) { return check(1, ARGUMENTS); }
 static Vector callback(PARAMETERS) { return check(2, ARGUMENTS); }
 
 extern "C" void drop_owner(Word owner) noexcept {
-    assert(std::uncaught_exceptions() == 1 && calls == fail_at && drops < 3);
+    assert(releasing(true) && calls == fail_at && drops < 3);
     // Each protected call declares its own order.
     const Word order[][3] = {{last, middle, first}, {first, middle, last}};
     assert(owner == order[fail_at - 1][drops]);
@@ -55,7 +56,7 @@ extern "C" void drop_owner(Word owner) noexcept {
 }
 
 extern "C" void drop_hidden(Word owner) noexcept {
-    assert(std::uncaught_exceptions() == 1 && drops == 3 && !hidden_drops && owner == hidden);
+    assert(releasing(true) && drops == 3 && !hidden_drops && owner == hidden);
     ++hidden_drops;
 }
 
