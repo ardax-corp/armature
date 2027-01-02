@@ -1,0 +1,72 @@
+// A loop whose values outlive a call that can throw. They stay in
+// registers that the unwinder must restore for the caller.
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::open_cleanup;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+// Return the bits of a floating sum plus an integer sum over n rounds.
+fn build() -> Graph {
+    let w = Width::I64;
+    let d = Width::F64;
+    let types: Vec<Width> = [w, w, w, w, w, d, d, d];
+    let entry = Block::new(types);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3, 4, 5, 6, 7]));
+    let body = Block::new(types);
+    let seen = body.push(Node::Direct("step", [0, 1], w));
+    let sum = body.push(Node::Apply(Binary::Add, 2, seen));
+    let mixed = body.push(Node::Apply(Binary::Xor, 3, sum));
+    let product = body.push(Node::Float(FloatOp::Mul, 5, 6));
+    let total = body.push(Node::Float(FloatOp::Add, 7, product));
+    let one = body.push(Node::Const(w, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 0, one));
+    let zero = body.push(Node::Const(w, 0));
+    let more = body.push(Node::Apply(Binary::GtS, left, zero));
+    body.exit = Exit::Branch(
+        more,
+        new Edge(1, [left, 1, sum, mixed, 4, 5, 6, total]),
+        new Edge(2, [sum, mixed, 4, total]),
+    );
+    let last = Block::new([w, w, w, d]);
+    let bits = last.push(Node::Convert(Conversion::Bitcast, 3));
+    let a = last.push(Node::Apply(Binary::Add, 0, 1));
+    let b = last.push(Node::Apply(Binary::Add, a, 2));
+    last.exit = Exit::Return(last.push(Node::Apply(Binary::Xor, b, bits)));
+    return new Graph([entry, body, last], w);
+}
+
+fn main() {
+    let argv = args().unwrap_or(Vec::new());
+    if argv.len() != 2 {
+        raise "expected target name";
+    }
+    let m = open_cleanup(TargetSpec::parse(argv[1])?)?;
+    if (m.graph)("saves_plain", build(), Vec::new()).is_err() {
+        raise "cannot emit a loop around a call";
+    }
+    // The owner is released once the call throws.
+    if (m.graph_values)("saves_guarded", build(), [new ReleaseValue(1, 8, 4, "release")]).is_err() {
+        raise "cannot emit a protected loop around a call";
+    }
+    match (m.object.code.finish)() {
+        Ok(bytes) => {
+            if write_all(stdout(), bytes).is_err() {
+                raise "cannot write object";
+            }
+        },
+        Err(_) => {
+            raise "cannot finish object";
+        },
+    }
+}

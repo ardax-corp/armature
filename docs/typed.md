@@ -877,8 +877,10 @@ The entire slot stays in memory if fields overlap, an access falls
 outside the slot, or the address escapes. Reading a narrow field at a
 different memory size or as a Bool counts as an overlap. The address escapes
 through pointer arithmetic, storing the pointer, passing it to a call or vector kernel,
-and passing the same address twice on one edge. Other slots remain
-independent. The pass preserves explicit precision changes and leaves
+and passing the same address twice on one edge. An address that no effect
+or exit depends on is no escape, and the pass removes it. So
+[fold constant offsets](memory.md#constant-byte-offsets) first if a frontend computes field
+addresses with `Add`. Other slots remain independent. The pass preserves explicit precision changes and leaves
 lifetime management to the producer.
 
 ## Reusing common subexpressions

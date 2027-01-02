@@ -636,7 +636,7 @@ A target can reject these functions with `Error::Unsupported` or call
 
    To record saves on a fixed-frame target, use
    `scalar_graph::lower_classified_with_saves` with the same arguments
-   and a final `Some(new SaveMap(record, record_floats, forget, moved))`.
+   and a final `Some(new SaveMap(record, record_floats, forget, false, moved))`.
    Import `armature::fp::SaveMap`. The first two callbacks take
    `(int pc, readonly Vec<int> regs, int count, int distance)` and return
    `unit`.
@@ -650,6 +650,11 @@ A target can reject these functions with `Error::Unsupported` or call
    Blocks are emitted in graph order, so the saves may not hold in the
    next block. `forget(pc)` says that no register is saved from there on,
    and the other callbacks run again where the saves hold once more.
+
+   Pass `true` instead of `false` if one unwind rule must describe the
+   whole body. Then a function that calls anything without the saves keeps
+   them from its start, and a trap saves the registers if necessary and
+   leaves the frame in place. See [macOS](../src/armature/darwin_frames.coil).
 
    `moved` is `None`, or `Some` of a callback that takes a
    `readonly armature::Moves`. Without it, the driver emits a function again
@@ -832,7 +837,12 @@ A target can reject these functions with `Error::Unsupported` or call
    volatile mask, the scratches and the ABI registers. The emitter uses
    them for [values live across calls](calls.md#preserved-registers) in
    functions without vectors. Pass `[]` if there are none, or if the
-   unwinder in use cannot restore them.
+   unwinder in use cannot restore them. Then pass `None` for `framed`, or
+   `Some(new FramedSaves(multiple, move_all))` to keep the saved registers
+   right below a frame record that `abi.setup` creates.
+   `move_all(code, integers, floats, store)` stores or reloads both counts
+   of registers. The emitter rounds each count up to a multiple of
+   `multiple`, for example 2 for instructions that move a pair.
 
    Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,
@@ -968,7 +978,7 @@ and compilation copies less.
 - Helpers such as `stack::reload`, `stack::access` and `calls::integer_call`
   take readonly values, so a readonly parameter can be passed on.
 - Replace `code.mark_call(log, key)` in a node emitter by `code.mark_key(key)`.
-- `new SaveMap(...)` takes a fourth argument. Pass `None` to keep the old
+- `new SaveMap(...)` takes a fifth argument. Pass `None` to keep the old
   behavior, or a callback that [moves recorded offsets](#floating-point-encoders).
 - `ir::call_inputs(node)` and `ir::variable_inputs(node)` return a
   `readonly Vec<int>`. Copy the IDs into a new vector before you append to it.

@@ -219,6 +219,7 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
             kept.floats = count;
         },
         fn (int pc) => (),
+        false,
         None,
     );
     let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;

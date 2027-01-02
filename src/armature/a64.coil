@@ -1381,6 +1381,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         fp_choose,
         [8, 9, 10, 11, 12, 13, 14, 15],
+        None,
     );
 }
 

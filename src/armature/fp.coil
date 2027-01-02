@@ -128,6 +128,19 @@ class FloatTarget {
     // in the order to save them. Leave it empty if the unwinder cannot
     // restore them.
     pub preserved: Vec<int>,
+    // Keep the saved registers right below the frame record, which the
+    // setup must create. Without it, they sit above the spilled values.
+    pub framed: Option<FramedSaves>,
+}
+
+/// Saved registers at fixed distances below the frame record. The integer
+/// registers come first, in the order of the convention, and then the
+/// floating ones, each 8 bytes below the one before.
+class FramedSaves {
+    // Both counts are rounded up to a multiple of this.
+    pub multiple: int,
+    // Store or reload this many integer and floating registers.
+    pub move_all: fn(Code, int, int, bool) -> unit,
 }
 
 fn read(Code code, readonly FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -837,7 +850,7 @@ fn emit_classified(
         plan,
         frame,
         0,
-        new FloatArea(0, 0),
+        new FloatArea(0, frame),
         false,
         false,
         None,
@@ -942,12 +955,16 @@ fn join_vector(Code code, readonly Machine m, readonly FloatTarget t, int reg, i
 // Optional target notification at the first instruction after all saves.
 // The first preserved register is stored 'distance' bytes below the
 // caller's pre-call SP. Subsequent words have increasing addresses.
+// Saves of a 'fixed' map hold for the whole body instead of from one
+// instruction on, so no call may run without them.
 // The second callback says that the registers hold the caller's values
 // again from this instruction on.
 class SaveMap {
     pub record: fn(int, readonly Vec<int>, int, int) -> unit,
     pub record_floats: fn(int, readonly Vec<int>, int, int) -> unit,
     pub forget: fn(int) -> unit,
+    // Whether one rule must describe the saves of the whole body.
+    pub fixed: bool,
     /// Correct every offset reported so far after the driver lengthened
     /// jumps. With None the driver emits the function again instead.
     pub moved: Option<fn(readonly Moves) -> unit>,
@@ -958,6 +975,13 @@ class SaveMap {
 class FloatArea {
     pub count: int,
     pub offset: int,
+}
+
+fn rounded(readonly FloatTarget t, int count) -> int {
+    return match t.framed {
+        Some(saves) => (count + saves.multiple - 1) / saves.multiple * saves.multiple,
+        None => count,
+    };
 }
 
 fn move_area(Code code, readonly FloatTarget t, FloatArea area, bool store) {
@@ -977,6 +1001,20 @@ fn record_saves(
 ) {
     if let Some(map) = saves {
         let top = m.abi.entry_bytes + m.abi.aligned(frame + kept * 8);
+        if t.framed.is_some() {
+            if kept > 0 {
+                let regs: Vec<int> = Vec::with_capacity(kept);
+                for i in 0..kept {
+                    regs.push(m.abi.preserved[kept - 1 - i]);
+                }
+                map.record(code.offset(), regs, kept, m.abi.entry_bytes + 8 * kept);
+            }
+            let first = m.abi.entry_bytes + 8 * (kept + 1);
+            for i in 0..area.count {
+                map.record_floats(code.offset(), [t.preserved[i]], 1, first + 8 * i);
+            }
+            return;
+        }
         if kept > 0 {
             map.record(code.offset(), m.abi.preserved, kept, top - frame);
         }
@@ -996,8 +1034,12 @@ fn save_all(
     FloatArea area,
     Option<SaveMap> saves,
 ) {
-    save_kept(code, m, frame, kept);
-    move_area(code, t, area, true);
+    if let Some(framed) = t.framed {
+        (framed.move_all)(code, kept, area.count, true);
+    } else {
+        save_kept(code, m, frame, kept);
+        move_area(code, t, area, true);
+    }
     record_saves(code, m, t, frame, kept, area, saves);
 }
 
@@ -1037,7 +1079,12 @@ fn scalar_entry(
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {
-            t.local_address(code, reg, frame - bytes);
+            let end = if t.framed.is_some() {
+                area.offset
+            } else {
+                frame
+            };
+            t.local_address(code, reg, end - bytes);
         }
     }
     let id = 0;

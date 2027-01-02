@@ -26,12 +26,16 @@ use armature::division::reduce_divisions;
 use armature::division::reduce_graph_divisions;
 use armature::dead::remove_dead_values;
 use armature::passes::remove_unused;
+use armature::offsets::fold_graph_offsets;
+use armature::offsets::fold_graph_offsets_tracked;
+use armature::offsets::fold_offsets;
 use armature::scalarize::promote_slots;
 use armature::scalarize::promote_graph_slots;
 
 fn scalar_functions(bool slots) -> Vec<Function -> Function> {
     let passes: Vec<Function -> Function> = [fold_constants];
     if slots {
+        passes.push(fold_offsets);
         passes.push(promote_slots);
     }
     passes.push(reduce_divisions);
@@ -55,6 +59,7 @@ fn rewrite_graph(Graph g, bool slots) -> Graph {
     g = bypass_jumps_tracked(g, None);
     g = merge_blocks_tracked(g, None);
     if slots {
+        g = fold_graph_offsets_tracked(g, None);
         g = promote_graph_slots_tracked(g, None);
     }
     g = reduce_graph_divisions_tracked(g, None);
@@ -72,6 +77,7 @@ fn scalar_graph_steps(bool slots) -> Vec<Graph -> Graph> {
         merge_blocks,
     ];
     if slots {
+        passes.push(fold_graph_offsets);
         passes.push(promote_graph_slots);
     }
     passes.push(reduce_graph_divisions);
@@ -90,6 +96,7 @@ fn tracked_graphs(bool slots) -> Vec<fn(Graph, Option<Places>) -> Graph> {
         merge_blocks_tracked,
     ];
     if slots {
+        passes.push(fold_graph_offsets_tracked);
         passes.push(promote_graph_slots_tracked);
     }
     passes.push(reduce_graph_divisions_tracked);

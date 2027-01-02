@@ -154,7 +154,7 @@ test("reject mismatched frame ABI, bad fixup spans and invalid PC maps") {
     assert!(decode(encode(valid)).is_some());
     for invalid in [
         new Body(cpu, Unwind::Dwarf(2, [1]), code, [], w, calls, [], []),
-        new Body(cpu, Unwind::Compact, code, [], w, calls, [], []),
+        new Body(cpu, Unwind::Compact(0x307), code, [], w, calls, [], []),
         new Body(cpu, mode, new Artifact(bytes, [r, r]), [], w, calls, [], []),
         new Body(
             cpu,
