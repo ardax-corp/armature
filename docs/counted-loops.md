@@ -98,7 +98,7 @@ predecessor. Inner loops qualify.
 
 | Part | Accepted |
 | --- | --- |
-| Exit tests | Any number, at the top, in the middle or at the bottom. Each compares an I32 or I64 value that moves by a constant per iteration with an unchanging value, signed or unsigned. Joined tests (`And`, `Or`) and unchanging conditions also work |
+| Exit tests | Any number, at the top, in the middle or at the bottom. Each compares an I32 or I64 value that moves by a constant per iteration with an unchanging value, signed or unsigned. Joined tests (`And`, `Or`) and unchanging conditions also work, and so do [overflow checks](#check-totals-and-indices-for-overflow) of a total or an index |
 | Addresses | Pointers that advance by the element size, or a base plus a scaled index. An I32 index can be sign- or zero-extended. The guard ends the packed loop before it wraps |
 | Elements | 8, 16, 32 and 64-bit integers, F32 and F64. All loads and stores of a loop must use the same element size |
 | Results | Several stores and running totals in one loop |
@@ -121,8 +121,9 @@ The pass leaves these loops alone:
   two paths back to the header. Use `Select` for a conditional value.
 - Exit tests on loaded data, such as a search. Those are
   [search loops](search-loops.md) with a pass of their own, as long as they
-  keep no total. An overflow check per element also keeps
-  a loop scalar.
+  keep no total.
+- An overflow check of a total whose elements have the same size as the
+  total, because two of them can be enough to overflow.
 - Floating-point totals, since their result depends on the order.
 - Floating-point `Select`, division and remainder of integers.
 - Addresses that move backwards or skip elements.
@@ -153,6 +154,29 @@ A single total without stores takes 32 bytes per iteration if the kernels
 fit the registers, so it needs at least 32 bytes of elements to run packed.
 The calculation can have at most 64 steps per kernel. A longer one stays
 scalar.
+
+## Check totals and indices for overflow
+
+Leave the loop when [checked arithmetic](typed.md#checked-arithmetic) sets
+its flag, as a language with overflow traps does for every `total += a[i]`
+and `i += 1`. The packed loop has no such test. The guard finds a number of
+iterations for which no check can fail, and the original loop handles the
+rest. It leaves at the same element and with the same total as before.
+
+- **Totals** of `Add` and `Sub`, when the type of each term limits its
+  size: an extended byte, halfword or I32, or a calculation with a
+  [known range](#add-small-elements-to-a-wide-total). The total must start
+  in the middle half of its type, from −2⁶² to 2⁶² for a signed I64 and
+  below 2⁶² for an unsigned one. An I32 total stays packed for about 2³⁰
+  divided by the largest term, which is 16,384 halfwords or 4 million
+  bytes. That is enough for any array with an I64 total. Several checks in
+  one iteration are fine.
+- **Indices** and other counters, when the check looks no further ahead
+  than the next iteration.
+
+Checks of an element itself, such as `d[i] = a[i] + b[i]`, can fail at any
+element. [Search loops](search-loops.md#check-elements-for-overflow) accept
+those.
 
 ## Choosing loops for a target
 

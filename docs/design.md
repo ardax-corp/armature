@@ -2637,10 +2637,13 @@ figures, so treat small differences as noise.
 | `dot_s8_32`, I32 sum of byte products | 7.0 → 8.6 | 28 → 16 | 86 → 27 | 1077 → 235 |
 | `sum_s32_64`, I64 sum of I32 | 8.2 → 7.6 | 33 → 16 | 75 → 29 | 912 → 329 |
 | `dot_s32_64`, I64 sum of I32 products | 8.2 → 8.2 | 36 → 29 | 95 → 79 | 1291 → 1103 |
+| `checked_s32_64`, sum with overflow checks | 3.9 → 3.8 | 25 → 14 | 37 → 20 | 399 → 191 |
+| `checked_u8_64`, the same over bytes | 3.9 → 4.9 | 14 → 11 | 40 → 12 | 396 → 56 |
+| `indexed`, I64 with a checked index | 3.4 → 4.0 | 9.8 → 10 | 40 → 25 | 503 → 218 |
 
 A call too short for the packed loop paid up to 3.4 ns for the guard.
 Requiring eight iterations keeps most other calls at or below their scalar
-time. The last row shows why the default policy rejects ordered
+time. The row `conditional_sum` shows why the default policy rejects ordered
 comparisons of I64 elements. Totals take up to eight elements per
 iteration, because each iteration waits for the previous total to reload.
 
@@ -2744,6 +2747,11 @@ arrays had different alignments and were equal, or were copied whole. Build
 | `mismatch32`, I32 | 3.3 → 4.2 | 10 → 12 | 40 → 17 | 684 → 190 | 2801 → 727 |
 | `copy_until32`, I32 | 3.9 → 4.5 | 12 → 12 | 43 → 21 | 622 → 173 | 2533 → 673 |
 | `in_place`, I32 | 3.3 → 4.5 | 11 → 12 | 47 → 22 | 490 → 197 | 1877 → 757 |
+| `add32`, signed overflow check | 4.5 → 5.8 | 20 → 19 | 91 → 26 | 1364 → 301 | 5589 → 1171 |
+| `borrow32`, unsigned | 2.6 → 3.6 | 8.3 → 9.9 | 36 → 19 | 489 → 210 | 1997 → 809 |
+| `times10`, I32 by a literal | 3.1 → 3.8 | 12 → 13 | 47 → 27 | 734 → 256 | 3021 → 1004 |
+| `subtract64`, signed I64 | 4.2 → 6.1 | 20 → 19 | 89 → 40 | 1385 → 586 | 5536 → 2322 |
+| `carry64`, unsigned I64 | 3.9 → 5.9 | 16 → 18 | 66 → 43 | 938 → 616 | 3023 → 1983 |
 
 | Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
 | --- | ---: | ---: | ---: | ---: |
@@ -2751,6 +2759,17 @@ arrays had different alignments and were equal, or were copied whole. Build
 | `strings` | 65 → 775 | 76 → 656 | 92 → 8256 | 92 → 792 |
 | `copy_string` | 40 → 578 | 52 → 544 | 36 → 5164 | 36 → 612 |
 | `combine` | 82 → 1246 | 76 → 936 | 76 → 8320 | 76 → 1060 |
+
+**Overflow checks.** The flag of a signed sum is the sign of a bitwise
+expression, and a mask reads only the sign bit of each lane. So the packed
+check needs no comparison, which also makes it fast for I64 lanes on SSE2.
+A carry out of an I64 lane is the sign of `d ^ ((x ^ y) & (d ^ y))` with
+`d = x - y`, for the wrapped sum `x` and one operand `y`. The same sequence
+can order any two I64 lanes, but a plain search with it took 650 ns where
+the scalar loop took 620, so those stay scalar. A product with a literal
+overflows outside two limits. Both are at most half of the type away from
+zero, so the signs of two differences decide, and the pass needs no upper
+half of the product.
 
 The pass takes up to 2% of the compile time of the
 [cost workloads](costs.md) without a loop, and 10 to 23 µs per function for

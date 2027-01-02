@@ -109,6 +109,22 @@ static uint64_t store_first_c(ARGS) {
     return i;
 }
 
+#define CHECKED(name, type, width, how, other)                                    \
+    static uint64_t name##_c(ARGS) {                                              \
+        UNUSED;                                                                   \
+        uint64_t i = 0;                                                           \
+        type x;                                                                   \
+        for (; i < n && !__builtin_##how##_overflow((type)get_##width(a, i), (type)(other), &x); ++i) \
+            put_##width(d, i, (uint##width##_t)x);                                \
+        return i;                                                                 \
+    }
+CHECKED(add32, int32_t, 32, add, get_32(b, i))
+CHECKED(subtract64, int64_t, 64, sub, get_64(b, i))
+CHECKED(carry64, uint64_t, 64, add, get_64(b, i))
+CHECKED(carry32, uint32_t, 32, add, k)
+CHECKED(borrow32, uint32_t, 32, sub, k)
+CHECKED(times10, int32_t, 32, mul, 10)
+
 // What the loop does with its second array and the destination.
 enum {
     EQUAL = 1,    // stops when b differs from a
@@ -118,6 +134,7 @@ enum {
     UPDATES = 16, // reads the destination
     ENDLESS = 32, // has no limit
     NEXT = 64,    // reads element i + 1 of a
+    BOTH = 128,   // needs an element of b that passes to stop
 };
 #define NAN64 0xfff8000000000001
 #define EACH 0xbeef12345678f00d
@@ -136,11 +153,17 @@ enum {
     X(copy_until64, 8, STORES, EACH, EACH ^ 1, EACH ^ 1ull << 63, EACH)           \
     X(combine, 1, STORES | SKIPS, 0x1234, 1, 255, 0)                              \
     X(in_place, 4, STORES | UPDATES, 5, 0, 0x7fffffff, 0x80000000)                \
-    X(store_first, 4, STORES | BEFORE | UPDATES, 0, 0x3f000000, 0x80000000, 0x40800000)
-#define DECLARE(name, size, flags, k, x, y, p) extern loop name, name##_readable, name##_scalar;
+    X(store_first, 4, STORES | BEFORE | UPDATES, 0, 0x3f000000, 0x80000000, 0x40800000) \
+    X(add32, 4, STORES | BOTH, 0, 1, 0x3fffffff, 0x7fffffff)                      \
+    X(subtract64, 8, STORES | BOTH, 0, 1, 1ull << 62, 1ull << 63)                 \
+    X(carry64, 8, STORES | BOTH, 0, 1, ~0ull >> 1, ~0ull)                         \
+    X(carry32, 4, STORES, 16, 0, 0xffffffef, 0xfffffff0)                          \
+    X(borrow32, 4, STORES, 0x80000001, 0x80000001, 0xffffffff, 0x80000000)        \
+    X(times10, 4, STORES, 0, 214748364, -214748364, 214748365)
+#define DECLARE(name, size, flags, k, x, y, p) extern loop name, name##_readable, name##_scalar, name##_marked;
 SHAPES(DECLARE)
 #define ROW(name, size, flags, k, x, y, p)                                        \
-    {#name, {name, name##_readable, name##_scalar, name##_c}, size, flags, k, {x, y}, p},
+    {#name, {name, name##_readable, name##_scalar, name##_c}, size, flags, k, {x, y}, p, name##_marked},
 #define EIGHT(X, n) X(n##0) X(n##1) X(n##2) X(n##3) X(n##4) X(n##5) X(n##6) X(n##7)
 #define TENS(X)                                                                   \
     X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) EIGHT(X, 1) X(18) X(19)     \
@@ -150,7 +173,7 @@ SHAPES(DECLARE)
 TENS(DECLARE_RANDOM)
 #define RANDOM_ROW(n)                                                             \
     {"random" #n, {random##n, random##n##_readable, random##n##_scalar, 0}, 8,    \
-     STORES | UPDATES, 0, {0, 0}, 0},
+     STORES | UPDATES, 0, {0, 0}, 0, 0},
 
 static const struct shape {
     const char *name;
@@ -158,6 +181,7 @@ static const struct shape {
     loop *loops[4];
     unsigned size, flags;
     uint64_t k, pass[2], stop;
+    loop *marked;
 } cases[] = {SHAPES(ROW) TENS(RANDOM_ROW)};
 enum { shapes = sizeof cases / sizeof cases[0] - 64 };
 
@@ -167,6 +191,9 @@ enum { longest = 150, stride = 1 };
 #else
 enum { longest = 90, stride = 5 };
 #endif
+
+// What a marked loop returns from its packed block.
+#define MARK 0x5ca1ab1eu
 
 // Three regions of several pages, each followed by a protected one, and a
 // copy of the destination.
@@ -247,6 +274,7 @@ static unsigned fill(const struct shape *c, unsigned char *d, unsigned char *a, 
     memcpy(last, &c->stop, size);
     if (c->flags & NEXT) memset(last + size, 0, size), last[size] = 9;
     if (!(c->flags & EQUAL)) {
+        if (c->flags & BOTH) memcpy(b + match * size, &c->pass[next() & 1], size);
         if (c->flags & STORES && c->flags & UPDATES) memcpy(d + match * size, &c->stop, size);
         return match + !(c->flags & SKIPS);
     }
@@ -297,6 +325,16 @@ static int search(const struct shape *c) {
             n = next() & 1 || c->flags & ENDLESS ? at + 1 : next() % (at + 2);
             if (compare_all(c, d, a, b, whole, n, c->k, 1)) return 1;
         }
+    return 0;
+}
+
+// A long loop over separate arrays must pass the guards.
+static int reached(const struct shape *c) {
+    enum { n = 512 };
+    unsigned char *a = ends[0] - 8192, *b = ends[1] - 8192, *d = ends[2] - 8192;
+    (void)fill(c, d, a, b, n);
+    if (c->marked(d, a, b, n, c->k, 1) == MARK) return 1;
+    printf("%s never runs packed\n", c->name);
     return 0;
 }
 
@@ -368,7 +406,7 @@ int main(void) {
     for (unsigned i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         const struct shape *c = &cases[i];
         failed += i >= shapes ? random_search(c)
-                              : search(c) || (c->flags & STORES && overlap(c, named_value));
+                              : search(c) || !reached(c) || (c->flags & STORES && overlap(c, named_value));
     }
     if (failed) printf("%d loops failed\n", failed);
     return failed != 0;

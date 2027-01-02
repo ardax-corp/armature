@@ -213,12 +213,15 @@ for rebinding, overflow, executable permissions and frame coverage.
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
 [Search loops](search-loops.md) in one or two arrays and copies up to a
-value, without a promise about the memory behind the match.
+value, without a promise about the memory behind the match. Overflow checks
+of elements, indices and totals of smaller elements.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data and keep a total, and an overflow check per
-  element.
+- Loops that stop on data and keep a total. This includes a total with an
+  overflow check whose elements have its own size. Expect little from that
+  one on SSE2: testing and adding two I64 lanes takes about as long as the
+  two scalar additions with their checks.
 - Floating-point `Select`, and addresses that move backwards or skip
   elements.
 - Chains of vector operations in a function that takes or returns vectors.

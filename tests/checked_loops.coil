@@ -1,0 +1,116 @@
+use checked_shapes::{carries, checked, copies, searches, tally, totals};
+use loop_shapes::{A, K, N, SEED, block, branch, c, element, jump, op, open, up};
+use search_shapes::{finish, until};
+use armature::checked::Arithmetic;
+use armature::counted_loops::vectorize_counted_loops;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::pipeline::scalar_graphs;
+use armature::search_loops::vectorize_search_loops;
+use tests::assert;
+
+fn packed(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        for node in b.nodes {
+            if let Node::Vector(_, _) = node {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+// Both passes together, as a pipeline runs them.
+fn both(Graph g) -> Result<Graph, Error> {
+    return transform_graph_many(g, [vectorize_search_loops, vectorize_counted_loops]);
+}
+
+test("loops with overflow checks get packed loops, once") {
+    let list = copies()?;
+    for shape in searches()? {
+        let (name, g) = shape;
+        // Two I64 lanes cannot be ordered quickly on every target.
+        if name == "above64" || name == "not_above64" {
+            assert!(packed(both(g)?) == 0);
+        } else {
+            list.push(shape);
+        }
+    }
+    for shape in totals()? {
+        list.push(shape);
+    }
+    for (name, g) in list {
+        let out = both(g)?;
+        if packed(out) == 0 {
+            raise name;
+        }
+        assert!(packed(both(out)?) == packed(out));
+        // The usual scalar passes keep the checks recognizable.
+        assert!(packed(both(transform_graph_many(g, scalar_graphs(true))?)?) == packed(out));
+    }
+}
+
+// The search for the end of a counted loop needs no mask.
+test("checks of counters and totals leave a counted loop") {
+    for (_, g) in totals()? {
+        assert!(packed(transform_graph(g, vectorize_search_loops)?) == 0);
+        assert!(packed(transform_graph(g, vectorize_counted_loops)?) > 0);
+    }
+}
+
+// A total of I64 elements, which can overflow after two of them.
+fn whole() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let i = up(b, [w], [SEED]);
+    let x = element(b, w, A, i);
+    let (next, overflow) = checked(b, w, Extension::Signed, Arithmetic::Add, i + 1, x);
+    return tally(b, w, i, next, overflow);
+}
+
+// Leave when the total falls below another value, not below an operand.
+fn limited() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let i = up(b, [w], [SEED]);
+    let x = b.push(
+        Node::Convert(armature::ir::Conversion::ZeroExtend, element(b, Width::I32, A, i)),
+    );
+    let next = op(b, Binary::Add, i + 1, x);
+    return tally(b, w, i, next, op(b, Binary::LtU, next, K));
+}
+
+// A carry is possible in every iteration, also if the total never falls.
+test("a check of an addend that can be negative keeps the scalar loop") {
+    for (_, g) in carries()? {
+        assert!(packed(both(g)?) == 0);
+    }
+}
+
+// A search that also leaves if the index `ahead` overflows.
+fn looking(int ahead, Extension sign) -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let (_, overflow) = checked(b, w, sign, Arithmetic::Add, i, c(b, ahead));
+    let same = op(b, Binary::Eq, element(b, w, A, i), K);
+    return until(b, op(b, Binary::Or, same, overflow), i);
+}
+
+test("other checks keep the scalar loop") {
+    assert!(packed(both(whole()?)?) == 0);
+    assert!(packed(both(limited()?)?) == 0);
+    for sign in [Extension::Signed, Extension::Unsigned] {
+        assert!(packed(both(looking(1, sign)?)?) > 0);
+        assert!(packed(both(looking(2, sign)?)?) == 0);
+        assert!(packed(both(looking(-1, sign)?)?) == 0);
+    }
+}
