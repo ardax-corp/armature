@@ -821,6 +821,7 @@ enum Error {
     NotDominating(int, int),
     InvalidTrapOperand(int, int),
     InvalidCondition(int),
+    InvalidTail(int, int),
     JumpRange(int),
     InvalidOperand(int, int),
     MixedWidths(int),
@@ -913,6 +914,24 @@ fn call_result(Node node) -> Width {
             _,
         ) => proto.result,
         default => Width::I64,
+    };
+}
+
+/// Whether a graph can end with this call. Variadic and packed vector
+/// calls need work after they return.
+fn tail_call(Node node) -> bool {
+    return match node {
+        Node::Direct(_, _, _) => true,
+        Node::Call(_, _, _) => true,
+        Node::Indirect(_, _, _) => true,
+        Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        default => false,
     };
 }
 

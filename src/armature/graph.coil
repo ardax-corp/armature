@@ -1,6 +1,8 @@
 use armature::passes::remap_args;
 use armature::ir::check_signature;
 use armature::ir::result_value;
+use armature::ir::tail_call;
+use armature::ir::call_result;
 use armature::Artifact;
 use armature::ir::Node;
 use armature::ir::Width;
@@ -27,11 +29,15 @@ enum Exit {
     Jump(Edge),
     Branch(int, Edge, Edge),
     TrapAt(int, int, int, TrapLog),
+    // Call in place of this function. The ID names the last node of the
+    // block, a call with the result of the graph.
+    Tail(int),
 }
 
 fn exit_inputs(Exit exit) -> Vec<int> {
     return match exit {
         Exit::Return(id) => [id],
+        Exit::Tail(id) => [id],
         Exit::Trap(reason, site) => [reason, site],
         Exit::TrapAt(reason, site, _, _) => [reason, site],
         Exit::Jump(e) => e.args,
@@ -57,6 +63,7 @@ fn remap_edge(Edge e, Vec<int> ids) -> Edge {
 fn remap_exit(Exit exit, Vec<int> ids) -> Exit {
     return match exit {
         Exit::Return(v) => Exit::Return(ids[v]),
+        Exit::Tail(v) => Exit::Tail(ids[v]),
         Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
         Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
         Exit::Jump(e) => Exit::Jump(remap_edge(e, ids)),
@@ -121,7 +128,18 @@ fn check_trap(int index, Vec<Width> widths, int reason, int site) {
     }
 }
 
-fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
+fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) -> Result<unit, Error> {
+    return verify_exit_at(g, index, widths, widths.len(), exit);
+}
+
+// End is the ID after the last value of the block.
+fn verify_exit_at(
+    Graph g,
+    int index,
+    Vec<Width> widths,
+    int end,
+    Exit exit,
+) -> Result<unit, Error> {
     match exit {
         Exit::Unset => {
             raise Error::MissingExit(index);
@@ -131,6 +149,18 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
                 raise Error::InvalidLocal(index, id);
             }
             if widths[id] != result_value(g.result) {
+                raise Error::WrongResult;
+            }
+        },
+        Exit::Tail(id) => {
+            if id < 0 || id >= widths.len() {
+                raise Error::InvalidLocal(index, id);
+            }
+            let nodes = g.blocks[index].nodes;
+            if id != end - 1 || nodes.len() == 0 || !tail_call(nodes[nodes.len() - 1]) {
+                raise Error::InvalidTail(index, id);
+            }
+            if call_result(nodes[nodes.len() - 1]) != g.result {
                 raise Error::WrongResult;
             }
         },
@@ -154,6 +184,7 @@ fn verify_exit(Graph g, int index, Vec<Width> widths, Exit exit) {
             let _ = edge_valid(g, index, widths, no)?;
         },
     }
+    return Ok(());
 }
 
 fn check_entry(Graph g) -> Result<unit, Error> {

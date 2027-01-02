@@ -185,6 +185,8 @@ shared class Encoder {
     slots: HashMap<int, int>,
     code: Code,
     body: Body,
+    // Whether the call at hand takes the place of the function.
+    leaving: bool,
     // The block at hand and its first value in the plan.
     block: int,
     base: int,
@@ -411,6 +413,9 @@ impl Encoder {
     }
 
     fn call_result(Width result, int v) -> Result<unit, Error> {
+        if self.leaving {
+            return Ok(()); // the caller of this function gets it
+        }
         if result == Width::Void {
             // Nothing is there unless something asks for the usual zero.
             if self.plan.mode[self.base + v] != UNUSED {
@@ -433,8 +438,15 @@ impl Encoder {
         Option<int> site,
     ) -> Result<unit, Error> {
         self.address(pointer)?;
+        if self.leaving {
+            self.adjust_stack(false);
+        }
         self.location(site);
-        self.code.emit(0x11);
+        self.code.emit(if self.leaving {
+            0x13
+        } else {
+            0x11
+        });
         self.fixup(Fixup::Indirect(params, result));
         self.code.emit(0); // table index
         return Ok(());
@@ -584,7 +596,12 @@ impl Encoder {
                 for arg in args {
                     self.push(arg)?;
                 }
-                self.code.emit(0x10);
+                if self.leaving {
+                    self.adjust_stack(false);
+                    self.code.emit(0x12);
+                } else {
+                    self.code.emit(0x10);
+                }
                 self.fixup(Fixup::Direct(name));
                 self.call_result(result, v)?;
             },
@@ -863,7 +880,10 @@ impl Encoder {
                 releases.push(actions[site]);
                 site += 1;
             }
-            if self.ending(v).is_some() {
+            if self.ends_with(v) {
+                if releases.len() > 0 {
+                    raise Error::Unsupported("a tail call with a cleanup action");
+                }
                 break;
             }
             let mode = self.plan.mode[self.base + v];
@@ -902,20 +922,32 @@ impl Encoder {
         return Ok(site);
     }
 
-    // The name and the arguments of call `v`, if the function ends with it.
-    fn ending(int v) -> Option<(string, Vec<int>)> {
+    // Whether call `v` takes the place of the function: the graph says so, or
+    // its result is returned at once and the producer allows it.
+    fn ends_with(int v) -> bool {
         let block = self.graph.blocks[self.block];
-        if !self.tails || v + 1 != block.params.len() + block.nodes.len() {
-            return None;
-        }
-        if let Exit::Return(r) = block.exit {
-            if let Some(Node::Direct(name, args, w)) = self.node(v) {
-                if r == v && w == self.graph.result && w != Width::Bool {
-                    return Some((name, args));
+        return match block.exit {
+            Exit::Tail(call) => call == v,
+            Exit::Return(r) => {
+                if !self.tails || r != v || v + 1 != block.params.len() + block.nodes.len() {
+                    return false;
                 }
-            }
+                match self.node(v) {
+                    Some(Node::Direct(_, _, w)) => w == self.graph.result && w != Width::Bool,
+                    default => false,
+                }
+            },
+            default => false,
+        };
+    }
+
+    fn last_call(int v) -> Result<unit, Error> {
+        self.leaving = true;
+        if let Some(node) = self.node(v) {
+            self.operate(node, v)?;
         }
-        return None;
+        self.leaving = false;
+        return Ok(());
     }
 
     // Drops the result of a call that nobody asked for.
@@ -951,15 +983,8 @@ impl Encoder {
     fn finish(Exit exit, int at) -> Result<unit, Error> {
         match exit {
             Exit::Return(v) => {
-                if let Some(call) = self.ending(v) {
-                    let (name, args) = call;
-                    for arg in args {
-                        self.push(arg)?;
-                    }
-                    self.adjust_stack(false);
-                    self.code.emit(0x12); // return_call
-                    self.fixup(Fixup::Direct(name));
-                    return Ok(());
+                if self.ends_with(v) {
+                    return self.last_call(v);
                 }
                 if self.graph.result != Width::Void {
                     self.push(v)?;
@@ -971,6 +996,7 @@ impl Encoder {
                 self.adjust_stack(false);
                 self.code.emit(0x0f);
             },
+            Exit::Tail(v) => self.last_call(v)?,
             Exit::TrapAt(_, _, key, _) => {
                 if !self.debug {
                     raise Error::Unsupported("wasm32 trap sites require a source map");
@@ -1183,6 +1209,7 @@ fn encode(
         slots,
         c,
         new Body(Code::reserve(0), Vec::new(), frame > 0, frame, c.offset()),
+        false,
         0,
         0,
         shape,

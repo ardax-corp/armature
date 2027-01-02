@@ -534,6 +534,10 @@ fn terminator(Code out, Exit v) {
             number(out, site);
             number(out, key);
         },
+        Exit::Tail(id) => {
+            out.emit(6);
+            number(out, id);
+        },
     }
 }
 

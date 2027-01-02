@@ -79,6 +79,9 @@ fn emit(Native cpu, bool vector, Graph g, bool group) -> Result<(Artifact, int),
             Exit::TrapAt(_, _, _, _) => {
                 raise "leaf cannot trap";
             },
+            Exit::Tail(_) => {
+                raise "leaf cannot end with a tail call";
+            },
             default => {},
         }
         for node in block.nodes {
