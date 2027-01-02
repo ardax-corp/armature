@@ -270,6 +270,17 @@ fn halves() -> Result<Graph, Error> {
     return done(b, i);
 }
 
+// d[i] = a[i] == k over bytes, where k can be out of range
+fn marks() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, Vec::new(), Vec::new());
+    let same = op(b, Binary::Eq, byte(b, Extension::Signed, op(b, Binary::Add, A, i)), k);
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), same));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
 // seed + the sum of a[i] * b[i]
 fn dot(Width w) -> Result<Graph, Error> {
     let b = open();
@@ -495,6 +506,7 @@ fn shapes() -> Result<Vec<(string, Graph)>, Error> {
         ("upper", upper(false)?),
         ("upper_signed", upper(true)?),
         ("halves", halves()?),
+        ("marks", marks()?),
         ("dot32", dot(Width::I32)?),
         ("dot64", dot(Width::I64)?),
         ("min_signed", extreme(Binary::LtS, false)?),
