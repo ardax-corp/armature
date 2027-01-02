@@ -1,0 +1,303 @@
+// Structured code for the kernel corpus, emitted the way a simple frontend
+// would: every use computes its address and constants again, and each loop
+// tests at the top. Open a region, emit its contents, then close it.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::node_width;
+use armature::ir::width_bytes;
+use armature::ssa::Procedure;
+use armature::ssa::localize;
+
+/// A loop or an `if` that still has jumps without a target.
+class Region {
+    pub head: int,
+    // Blocks that leave by their false edge, each with its condition.
+    pub exits: Vec<(int, int)>,
+    // The end of the first arm with its results.
+    pub arm: int,
+    pub results: Vec<int>,
+}
+
+class Code {
+    blocks: Vec<Block>,
+    widths: Vec<Width>,
+    regions: Vec<Region>,
+}
+
+/// Start a function. Its parameters have the values 0, 1, 2 and so on.
+fn open(Vec<Width> params) -> Code {
+    let widths: Vec<Width> = Vec::new();
+    for w in params {
+        widths.push(w);
+    }
+    return new Code([Block::new(params)], widths, Vec::new());
+}
+
+impl Code {
+    pub fn push(Node node) -> int {
+        let id = self.widths.len();
+        // Only a mistake in a kernel can fail here.
+        self.widths.push(node_width(self.widths, id, node).unwrap_or(Width::Void));
+        self.blocks[self.blocks.len() - 1].nodes.push(node);
+        return id;
+    }
+
+    fn begin(Vec<int> values) -> int {
+        let params: Vec<Width> = Vec::new();
+        for id in values {
+            params.push(self.widths[id]);
+        }
+        let first = self.widths.len();
+        for w in params {
+            self.widths.push(w);
+        }
+        self.blocks.push(Block::new(params));
+        return first;
+    }
+
+    fn end(Exit exit) {
+        self.blocks[self.blocks.len() - 1].exit = exit;
+    }
+
+    // Send the false edges of a region to the next block.
+    fn close(Region r) {
+        let next = self.blocks.len();
+        for (at, cond) in r.exits {
+            self.blocks[at].exit = Exit::Branch(
+                cond,
+                new Edge(at + 1, Vec::new()),
+                new Edge(next, Vec::new()),
+            );
+        }
+    }
+
+    fn leave(int cond) {
+        let last = self.regions.len() - 1;
+        self.regions[last].exits.push((self.blocks.len() - 1, cond));
+        let _ = self.begin(Vec::new());
+    }
+
+    /// Open a loop that carries values. Returns the ID of the first one. The
+    /// others follow. They keep their last value after the loop.
+    pub fn repeat(Vec<int> values) -> int {
+        let head = self.blocks.len();
+        self.end(Exit::Jump(new Edge(head, values)));
+        let first = self.begin(values);
+        self.regions.push(new Region(head, Vec::new(), -1, Vec::new()));
+        return first;
+    }
+
+    /// Leave the innermost loop unless the condition holds.
+    pub fn need(int cond) {
+        self.leave(cond);
+    }
+
+    /// Close the innermost loop with the next values.
+    pub fn again(Vec<int> values) {
+        let r = self.regions.pop().unwrap_or(new Region(0, Vec::new(), -1, Vec::new()));
+        self.end(Exit::Jump(new Edge(r.head, values)));
+        self.close(r);
+        let _ = self.begin(Vec::new());
+    }
+
+    /// Open an `if`.
+    pub fn when(int cond) {
+        self.regions.push(new Region(-1, Vec::new(), -1, Vec::new()));
+        self.leave(cond);
+    }
+
+    /// End the first arm with its results and start the other arm.
+    pub fn otherwise(Vec<int> values) {
+        let last = self.regions.len() - 1;
+        self.close(self.regions[last]);
+        self.regions[last].arm = self.blocks.len() - 1;
+        self.regions[last].results = values;
+        let _ = self.begin(Vec::new());
+    }
+
+    /// End the other arm. Returns the ID of the first result of the `if`.
+    pub fn join(Vec<int> values) -> int {
+        let r = self.regions.pop().unwrap_or(new Region(0, Vec::new(), -1, Vec::new()));
+        let next = self.blocks.len();
+        self.blocks[r.arm].exit = Exit::Jump(new Edge(next, r.results));
+        self.end(Exit::Jump(new Edge(next, values)));
+        return self.begin(values);
+    }
+
+    pub fn finish(int result) -> Result<Graph, Error> {
+        self.end(Exit::Return(result));
+        return localize(new Procedure(self.blocks, self.widths[result]));
+    }
+
+    // An I64 constant.
+    pub fn c(int n) -> int {
+        return self.push(Node::Const(Width::I64, n));
+    }
+
+    // An I32 constant.
+    pub fn k(int n) -> int {
+        return self.push(Node::Const(Width::I32, n));
+    }
+
+    // An F32 constant from its bits.
+    pub fn f(int bits) -> int {
+        return self.push(Node::Const(Width::F32, bits));
+    }
+
+    pub fn op(Binary o, int x, int y) -> int {
+        return self.push(Node::Apply(o, x, y));
+    }
+
+    pub fn add(int x, int y) -> int {
+        return self.op(Binary::Add, x, y);
+    }
+
+    pub fn sub(int x, int y) -> int {
+        return self.op(Binary::Sub, x, y);
+    }
+
+    pub fn mul(int x, int y) -> int {
+        return self.op(Binary::Mul, x, y);
+    }
+
+    pub fn and(int x, int y) -> int {
+        return self.op(Binary::And, x, y);
+    }
+
+    pub fn or(int x, int y) -> int {
+        return self.op(Binary::Or, x, y);
+    }
+
+    pub fn xor(int x, int y) -> int {
+        return self.op(Binary::Xor, x, y);
+    }
+
+    pub fn float(FloatOp o, int x, int y) -> int {
+        return self.push(Node::Float(o, x, y));
+    }
+
+    pub fn compare(FloatCmp o, int x, int y) -> int {
+        return self.push(Node::CompareFloat(o, x, y));
+    }
+
+    pub fn pick(int cond, int yes, int no) -> int {
+        return self.push(Node::Select(cond, yes, no));
+    }
+
+    pub fn convert(Conversion kind, int x) -> int {
+        return self.push(Node::Convert(kind, x));
+    }
+
+    /// The address of an element.
+    pub fn at(int base, int index, int size) -> int {
+        if size == 1 {
+            return self.add(base, index);
+        }
+        return self.add(base, self.mul(index, self.c(size)));
+    }
+
+    pub fn load(Width w, int base, int index) -> int {
+        return self.push(Node::Load(w, self.at(base, index, width_bytes(w))));
+    }
+
+    pub fn store(int base, int index, int value) {
+        let size = width_bytes(self.widths[value]);
+        let _ = self.push(Node::Store(self.at(base, index, size), value));
+    }
+
+    /// Bytes and halfwords become I32 values, as in C.
+    pub fn byte(int base, int index) -> int {
+        let address = self.at(base, index, 1);
+        return self.push(Node::LoadNarrow(Narrow::Byte, Extension::Unsigned, Width::I32, address));
+    }
+
+    pub fn signed_byte(int base, int index) -> int {
+        let address = self.at(base, index, 1);
+        return self.push(Node::LoadNarrow(Narrow::Byte, Extension::Signed, Width::I32, address));
+    }
+
+    pub fn signed_half(int base, int index) -> int {
+        let address = self.at(base, index, 2);
+        return self.push(Node::LoadNarrow(Narrow::Half, Extension::Signed, Width::I32, address));
+    }
+
+    pub fn store_byte(int base, int index, int value) {
+        let _ = self.push(Node::StoreNarrow(Narrow::Byte, self.at(base, index, 1), value));
+    }
+
+    pub fn store_half(int base, int index, int value) {
+        let _ = self.push(Node::StoreNarrow(Narrow::Half, self.at(base, index, 2), value));
+    }
+
+    /// Stop the innermost loop at `n`.
+    pub fn below(int i, int n) {
+        self.need(self.op(Binary::LtS, i, n));
+    }
+
+    pub fn next(int i) -> int {
+        return self.add(i, self.c(1));
+    }
+
+    // (x << n) | (x >> (32 - n)), for I32.
+    pub fn rotate(int x, int n) -> int {
+        let high = self.op(Binary::Shl, x, self.k(n));
+        return self.or(high, self.op(Binary::ShrU, x, self.k(32 - n)));
+    }
+
+    pub fn wide(int x) -> int {
+        return self.convert(Conversion::ZeroExtend, x);
+    }
+
+    pub fn wide_signed(int x) -> int {
+        return self.convert(Conversion::SignExtend, x);
+    }
+}
+
+/// An argument that `run` passes to a kernel.
+enum Arg {
+    // A place in the buffer.
+    At(int),
+    Word(Width, int),
+    Count,
+}
+
+/// A kernel with the function `run(data, count)` that calls it once. `run`
+/// returns the result as an I64, or zero if it has none.
+fn called(Code b, int result, bool used, Vec<Arg> args) -> Result<Vec<(string, Graph)>, Error> {
+    let g = b.finish(result)?;
+    let w = Width::I64;
+    let r = open([w, w]);
+    let ids: Vec<int> = Vec::new();
+    for arg in args {
+        ids.push(
+            match arg {
+                Arg::At(offset) => r.add(0, r.c(offset)),
+                Arg::Word(kind, value) => r.push(Node::Const(kind, value)),
+                Arg::Count => 1,
+            },
+        );
+    }
+    let value = r.push(Node::Direct("kernel", ids, g.result));
+    let answer = if !used {
+        r.c(0)
+    } else if g.result == Width::F32 {
+        r.wide(r.convert(Conversion::Bitcast, value))
+    } else if g.result == Width::I32 {
+        r.wide(value)
+    } else {
+        value
+    };
+    let module: Vec<(string, Graph)> = [("kernel", g), ("run", r.finish(answer)?)];
+    return Ok(module);
+}
