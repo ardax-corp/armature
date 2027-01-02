@@ -120,6 +120,11 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 4 [merges equal values](pipeline.md#choosing-the-order) before
+it forwards loads too, so two loads from an address that was computed twice
+become one. Upgrading from scalar revision 3 repopulates `define_scalar`
+entries and leaves raw graph keys unchanged.
+
 Scalar revision 3 adds [load forwarding](graph-forward.md) before
 common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
