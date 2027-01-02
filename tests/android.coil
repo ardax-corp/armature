@@ -1,0 +1,39 @@
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Width;
+use armature::registry::TargetRegistry;
+use armature::targets::OperatingSystem;
+use armature::targets::ObjectFormat;
+use armature::targets::TargetSpec;
+use tests::assert;
+
+test("Android and Linux share ELF conventions but cannot exchange compiled bodies") {
+    let b = Block::new([Width::I64]);
+    b.exit = Exit::Return(0);
+    let g = new Graph([b], Width::I64);
+    for arch in ["aarch64", "x86_64"] {
+        let name = arch + "-linux-android";
+        let android = TargetSpec::parse(name)?;
+        let linux = TargetSpec::parse(arch)?;
+        assert!(android.os() == OperatingSystem::Android);
+        assert!(android.format() == ObjectFormat::Elf64);
+        assert!(android.elf_abi() == linux.linux_abi());
+        assert!(android.linux_abi().is_none());
+        assert!(android.features.is_empty());
+        assert!(TargetRegistry::new().open_object(name, true).is_ok());
+        for tables in [false, true] {
+            assert!(Image::for_target(android, tables).is_err());
+            assert!(key(android, tables, "", g) != key(linux, tables, "", g));
+            let out = android.open_compiled(tables)?;
+            assert!(out.define_compiled("id", compile(linux, tables, g)?).is_err());
+            assert!(out.define_compiled("id", compile(android, tables, g)?)? == 0);
+        }
+    }
+    assert!(TargetSpec::parse("riscv64-linux-android").is_err());
+    assert!(TargetSpec::parse("aarch64-linux-android+lse").is_err());
+    assert!(TargetSpec::parse("x86_64-linux-android+bmi2").is_err());
+}

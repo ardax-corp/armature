@@ -60,6 +60,8 @@ test("cache revision, target, feature, table and pipeline contributions are stab
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
