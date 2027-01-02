@@ -32,6 +32,9 @@ PLACEMENTS = range(1, 5)
 LIMITS = Path(__file__).with_name("costs.txt")
 BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
 
+# The list a client gets from pipeline::scalar_graphs(false), then reorder. It
+# checks the graph once, where the separate passes below check after each.
+LIBRARY = ("library",)
 STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "loads", "reuse", "dead", "schedule")
 # Loop vectorization first needs the loop's original shape. Offset folding
 # exposes private fields to slot promotion and dead-store elimination.
@@ -434,7 +437,7 @@ def ratio_failures(pool, rows, cases, directory):
     """Compare geometric means against the numbers recorded for other compilers."""
     builds = {}
     if platform.machine() == "x86_64":
-        counted = build_instructions(pool, "x86_64", [*COUNTED, *cases], {"standard": STANDARD}, directory)
+        counted = build_instructions(pool, "x86_64", [*COUNTED, *cases], {"standard": LIBRARY}, directory)
         builds = {case: n for (case, _), n in counted.items()}
     programs = {key: (row["text"], row["instructions"]) for key, row in rows.items()}
     reference, limits = ratios.load()
