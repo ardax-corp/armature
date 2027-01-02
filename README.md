@@ -130,7 +130,9 @@ Its support is suspended. It is not built or tested in CI.
   Reserve [local stack storage](docs/memory.md#local-stack-storage) for temporary buffers.
   Optional passes [reuse known loads](docs/graph-forward.md) and
   [remove overwritten private stores](docs/dead-stores.md).
-  Another one [tests loops at the bottom](docs/rotate-loops.md).
+  Another one [tests loops at the bottom](docs/rotate-loops.md). Two more
+  [reuse values across blocks](docs/values-across-blocks.md) and compute what
+  does not change in front of a loop.
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
 - Opt in to [POPCNT, BMI, Zba, Zbb and LSE](docs/cpu-features.md) for a known destination CPU.
 - [Register target factories](docs/targets.md#registering-a-target-by-name) and

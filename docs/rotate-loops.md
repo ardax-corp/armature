@@ -85,3 +85,6 @@ GCC -O2, as a geometric mean with every optional pass enabled.
 | x86-64 | 1.26 | 1.22 | 1.12 → 1.18 |
 | AArch64 | 1.30 | 1.26 | 1.16 → 1.22 |
 | RV64 | 1.21 | 1.17 | 1.08 → 1.12 |
+
+On the [62 kernels](kernels.md) the same ratio goes from 1.47 to 1.39 on
+x86-64 and from 1.47 to 1.40 on AArch64.

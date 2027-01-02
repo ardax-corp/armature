@@ -37,11 +37,12 @@ STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", 
 # exposes private fields to slot promotion and dead-store elimination. Slot
 # promotion leaves empty blocks, and a rotated loop needs its blocks merged.
 FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "jumps:2",
-        "rotate", "merge:2", "divisions", "reuse", "stores", "coalesce", "slp", "dead",
-        "schedule")
+        "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions", "reuse",
+        "stores", "coalesce", "slp", "dead", "schedule")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.
-NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:2"}}
+NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
+         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"}}
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")
 # The runtime written in Coil also allocates, and the toolkit can move.

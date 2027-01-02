@@ -35,6 +35,8 @@ use armature::loops::reorder;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::scalar_graphs;
+use armature::global::hoist_loop_values;
+use armature::global::reuse_across_blocks;
 use armature::rotate::rotate_loops;
 use armature::rv64::float_target as rv_floats;
 use armature::scalar_graph::legalize_ranges;
@@ -81,6 +83,8 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
         ("rotate", rotate_loops),
+        ("across", reuse_across_blocks),
+        ("hoist", hoist_loop_values),
     ];
 }
 
