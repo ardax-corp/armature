@@ -2,6 +2,8 @@
 #include "../runtime/windows_jit.h"
 
 #include <windows.h>
+#include <dbghelp.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -15,6 +17,30 @@ typedef int64_t (*unary)(int64_t);
 static unary run;
 static DWORD64 base;
 static int calls;
+
+// Windows has no interface through which a process hands the symbols of
+// generated code to a debugger. DbgHelp in the same process, which crash
+// reporters use, accepts a module without a file and names for its functions.
+static void name_function(uint32_t size) {
+    HANDLE process = GetCurrentProcess();
+    CHECK(SymInitialize(process, NULL, FALSE));
+    CHECK(SymLoadModuleEx(process, NULL, "generated", NULL, base, size, NULL, SLMFLAG_VIRTUAL) == base);
+    DWORD64 image;
+    PRUNTIME_FUNCTION row = RtlLookupFunctionEntry((DWORD64)run, &image, NULL);
+    CHECK(row && image == base);
+    CHECK(SymAddSymbol(process, base, "affine", base + row->BeginAddress, row->EndAddress - row->BeginAddress, 0));
+}
+
+static int named(DWORD64 pc) {
+    static union { SYMBOL_INFO info; char room[sizeof(SYMBOL_INFO) + 64]; } symbol;
+    memset(&symbol, 0, sizeof symbol);
+    symbol.info.SizeOfStruct = sizeof(SYMBOL_INFO);
+    symbol.info.MaxNameLen = 64;
+    DWORD64 offset;
+    return SymFromAddr(GetCurrentProcess(), pc, &offset, &symbol.info) &&
+           !memcmp(symbol.room + offsetof(SYMBOL_INFO, Name), "affine", 7) &&
+           offset == pc - (DWORD64)run;
+}
 
 static void page_state(DWORD64 address, DWORD protection) {
     MEMORY_BASIC_INFORMATION info;
@@ -49,6 +75,7 @@ __declspec(noinline) static int64_t callback(int64_t x) {
     unwind(&ctx, (DWORD64)&callback);
     DWORD64 frame = ctx.Rbp;
     CHECK(frame >= ctx.Rsp + 32); // Win64 home space
+    CHECK(named(ctx.Rip));
     unwind(&ctx, (DWORD64)run);
     CHECK(ctx.Rsp == frame + 16);
     DWORD64 image;
@@ -117,8 +144,12 @@ int main(void) {
     CHECK(!RtlLookupFunctionEntry((DWORD64)run, &image, NULL));
     CHECK(armature_jit_register_frames(address + frames) == 0);
     CHECK(RtlLookupFunctionEntry((DWORD64)run, &image, NULL) && image == base);
+    name_function(size);
     invoke(14);
     invoke(-7);
+    // Remove the name before the addresses can belong to another image.
+    CHECK(SymUnloadModule64(GetCurrentProcess(), base) && !named((DWORD64)run));
+    CHECK(SymCleanup(GetCurrentProcess()));
     CHECK(calls == 2 && bytes[data] == 42);
     CHECK(armature_jit_deregister_frames(address + frames) == 0);
     CHECK(!RtlLookupFunctionEntry((DWORD64)run, &image, NULL));

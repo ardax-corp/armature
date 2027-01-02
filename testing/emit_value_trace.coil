@@ -1,4 +1,8 @@
+use armature::codeview::Signature;
+use armature::coff::Module as Windows;
 use armature::dwarf::CompilationUnit;
+use armature::dwarf::DebugInfo;
+use armature::dwarf::Scalar;
 use armature::elf::Module as Elf;
 use armature::inline_debug::FramedOutput;
 use armature::ir::Error;
@@ -8,7 +12,7 @@ use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
-use value_trace::compile;
+use value_trace::{compile, compile_windows};
 
 fn traced(Result<int, Error> result) -> Result<int, string> {
     return match result {
@@ -45,8 +49,30 @@ fn main() {
     if argv.len() != 2 {
         raise "expected target name";
     }
-    let bytes = object(TargetSpec::parse(argv[1])?)?;
+    let spec = TargetSpec::parse(argv[1])?;
+    let bytes = if spec.abi == PlatformAbi::WindowsX64 {
+        windows_object()?
+    } else {
+        object(spec)?
+    };
     if write_all(stdout(), bytes).is_err() {
         raise "cannot write traced object";
     }
+}
+
+fn windows_object() -> Result<Vec<byte>, string> {
+    let output = compile_windows()?;
+    let m = Windows::x86_64();
+    let id = match m.define_frame_artifact("follow", output.artifact) {
+        Ok(index) => index,
+        Err(_) => {
+            raise "cannot define traced function";
+        },
+    };
+    let info = DebugInfo::new(output.rows(id));
+    info.scopes = output.scopes(id);
+    info.sites = output.sites(id);
+    let w = Scalar::I64;
+    let inlined: Vec<Signature> = [new Signature(0, [w, w], Some(w), false)];
+    return m.finish_debug_functions(info, [new Signature(id, [w, w], Some(w), false)], inlined);
 }

@@ -1447,6 +1447,14 @@ The cross targets run under QEMU with `gdb-multiarch`.
 `scripts/check-value-trace-lldb.sh` makes the same checks in LLDB on a
 Linux or macOS host, with an object and two images on each.
 
+On Windows the same graph becomes a DLL with a PDB.
+`scripts/check-windows-value-trace.sh` links it, and a
+[native program](../tests/windows_value_trace.c) stops before each instruction
+of the function and reads the variables with DbgHelp, the library behind
+Microsoft's debuggers. It also unwinds to the caller from every address and
+compares all preserved registers, including XMM6 to XMM15. Wine does not
+show the constant, so only the native run checks that home.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
