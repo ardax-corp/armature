@@ -223,6 +223,18 @@ static uint64_t checked_u16_32_c(ARGS) {
     return (uint32_t)t;
 }
 CHECKED(carried_u16_32, uint32_t, uint32_t, add, get_16(a, i))
+#define STEPPED(name, total, more)                                                \
+    static uint64_t name##_c(ARGS) {                                              \
+        UNUSED;                                                                   \
+        total t = (total)s;                                                       \
+        for (uint64_t i = 0; i < n; ++i)                                          \
+            if (__builtin_add_overflow((total)(t + get_16(a, i) + 2), (total)(more), &t)) return ~i; \
+        return t;                                                                 \
+    }
+STEPPED(stepped32, uint32_t, 1)
+STEPPED(stepped64, uint64_t, 1)
+STEPPED(carries32, uint32_t, -1)
+STEPPED(carries64, uint64_t, -1)
 static uint64_t balance_c(ARGS) {
     UNUSED;
     int64_t t = (int64_t)s;
@@ -283,7 +295,7 @@ static uint64_t copy_sum_c(ARGS) {
     X(masked7, 1, 0) X(masked9, 1, 0)                                             \
     X(checked_s32_64, 4, 0) X(checked_u8_64, 1, 0) X(checked_s8_64, 1, 0)         \
     X(checked_u16_32, 2, 0) X(carried_u16_32, 2, 0) X(balance, 4, 0) X(part, 2, 0) \
-    X(indexed, 8, 0) X(keyed_sum, 4, 0)
+    X(stepped32, 2, 0) X(stepped64, 2, 0) X(indexed, 8, 0) X(keyed_sum, 4, 0)
 #define DECLARE(name, size, fp) extern loop name, name##_scalar, name##_marked;
 SHAPES(DECLARE)
 #define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, name##_marked, size, fp},
@@ -296,11 +308,19 @@ SHAPES(DECLARE)
 TENS(DECLARE_RANDOM)
 #define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 0, 8, 2},
 
+// Loops that may stay scalar, with their reference.
+#define CARRIES(X)                                                                \
+    X(carries32, carries32) X(carries32_swapped, carries32)                       \
+    X(carries64, carries64) X(carries64_swapped, carries64)
+#define DECLARE_SCALAR(name, same) extern loop name, name##_scalar;
+CARRIES(DECLARE_SCALAR)
+#define SCALAR_ROW(name, same) {#name, name, name##_scalar, same##_c, 0, 2, 0},
+
 static const struct {
     const char *name;
     loop *packed, *scalar, *reference, *marked;
     unsigned size, kind;
-} cases[] = {SHAPES(ROW) TENS(RANDOM_ROW)};
+} cases[] = {SHAPES(ROW) CARRIES(SCALAR_ROW) TENS(RANDOM_ROW)};
 
 // Other hosts and emulators may not allow unaligned elements.
 #ifdef __x86_64__

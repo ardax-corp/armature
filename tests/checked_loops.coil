@@ -1,4 +1,4 @@
-use checked_shapes::{checked, copies, searches, tally, totals};
+use checked_shapes::{carries, checked, copies, searches, tally, totals};
 use loop_shapes::{A, K, N, SEED, block, branch, c, element, jump, op, open, up};
 use search_shapes::{finish, until};
 use armature::checked::Arithmetic;
@@ -86,6 +86,13 @@ fn limited() -> Result<Graph, Error> {
     );
     let next = op(b, Binary::Add, i + 1, x);
     return tally(b, w, i, next, op(b, Binary::LtU, next, K));
+}
+
+// A carry is possible in every iteration, also if the total never falls.
+test("a check of an addend that can be negative keeps the scalar loop") {
+    for (_, g) in carries()? {
+        assert!(packed(both(g)?) == 0);
+    }
 }
 
 // A search that also leaves if the index `ahead` overflows.

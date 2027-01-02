@@ -228,11 +228,16 @@ fn checked_total(Trace t, Check check) -> Option<Checked> {
         if let Some(whole) = reach(t, param, t.next[param]) {
             if let Some(part) = reach(t, param, check.low) {
                 let before = reach(t, param, check.x);
+                let term = check.y;
                 if before.is_none() {
                     before = reach(t, param, check.y);
+                    term = check.x;
                 }
                 let (low, high) = joined(joined(whole, part), before ?? (0, 0));
-                if low < 0 && !check.signed {
+                // Adding a negative value, which is a large unsigned one,
+                // carries even if the total stays above its start.
+                let (least, _) = range_of(t, term) ?? (-1, 0);
+                if !check.signed && (low < 0 || least < 0) {
                     return None;
                 }
                 return Some(

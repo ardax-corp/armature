@@ -465,7 +465,17 @@ fn random_total(int seed) -> Result<Graph, Error> {
     }
     let overflow = -1;
     let result = if r.next(3) == 0 {
-        let (sum, flag) = checked(l, acc_width, i + 1, term);
+        let before = i + 1;
+        if r.next(2) == 0 {
+            // Check a second step only, which can undo the first.
+            before = apply(l, Binary::Add, before, term);
+            for _ in 0..r.next(2) {
+                let first = put(l, Node::Const(acc_width, r.next(9) - 2));
+                before = apply(l, Binary::Add, before, first);
+            }
+            term = put(l, Node::Const(acc_width, r.next(9) - 4));
+        }
+        let (sum, flag) = checked(l, acc_width, before, term);
         overflow = flag;
         sum
     } else {

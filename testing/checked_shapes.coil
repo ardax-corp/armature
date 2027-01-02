@@ -172,6 +172,31 @@ fn sum(Width w, int bytes, Extension kind, Extension sign, Arithmetic how) -> Re
     return tally(b, w, i, next, overflow);
 }
 
+// before = total + a[i] + 2, total = before + more, where only the last
+// addition is checked for a carry. It has one unless `before` is zero if
+// `more` is -1, although the total never falls.
+fn stepped(Width w, int more, bool swapped) -> Result<Graph, Error> {
+    let b = open();
+    let start = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [start]);
+    let x = load(b, 2, Extension::Unsigned, at(b, A, i, 2));
+    if w == Width::I64 {
+        x = zext(b, x);
+    }
+    let before = op(b, Binary::Add, op(b, Binary::Add, i + 1, x), b.push(Node::Const(w, 2)));
+    let last = b.push(Node::Const(w, more));
+    let (next, overflow) = if swapped {
+        checked(b, w, Extension::Unsigned, Arithmetic::Add, last, before)
+    } else {
+        checked(b, w, Extension::Unsigned, Arithmetic::Add, before, last)
+    };
+    return tally(b, w, i, next, overflow);
+}
+
 // total = total + a[i] - b[i], both checked
 fn balance() -> Result<Graph, Error> {
     let w = Width::I64;
@@ -223,9 +248,23 @@ fn totals() -> Result<Vec<(string, Graph)>, Error> {
         ("checked_s8_64", sum(w, 1, s, s, Arithmetic::Sub)?),
         ("checked_u16_32", sum(Width::I32, 2, u, s, Arithmetic::Add)?),
         ("carried_u16_32", sum(Width::I32, 2, u, u, Arithmetic::Add)?),
+        ("stepped32", stepped(Width::I32, 1, false)?),
+        ("stepped64", stepped(Width::I64, 1, true)?),
         ("balance", balance()?),
         ("part", part()?),
         ("indexed", indexed()?),
+    ];
+    return Ok(list);
+}
+
+/// Loops with a carry in almost every iteration, which no limit on the
+/// number of iterations rules out. They may stay scalar.
+fn carries() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("carries32", stepped(Width::I32, -1, false)?),
+        ("carries32_swapped", stepped(Width::I32, -1, true)?),
+        ("carries64", stepped(Width::I64, -1, false)?),
+        ("carries64_swapped", stepped(Width::I64, -1, true)?),
     ];
     return Ok(list);
 }
