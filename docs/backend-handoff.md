@@ -124,10 +124,8 @@ Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
 **Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux ABIs, Windows x64 and Intel macOS. Apple Arm64 rejects
-them. Select `VectorRule::Registers` there with natural stack packing, add
-both macOS targets to `scripts/export-vector-signatures.sh`, and run the
-same C fixture natively.
+on all six ABIs. Structs that contain a vector and vectors in variadic
+calls are still rejected.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -278,9 +276,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
-on a real GPU are open.
+structured integer and F32 kernels and compares them with native code on a
+software Vulkan driver. Helper calls, narrow memory, vectors, workgroup
+memory and a run on a real GPU are open.
 
 ## Research issue index
 
