@@ -1,0 +1,1109 @@
+use armature::cleanup_values::ReleaseValue;
+use armature::ir::call_inputs;
+use armature::Code;
+use armature::wasm_choices::Choices;
+use armature::wasm_simd::kernel;
+use armature::dwarf::uleb;
+use armature::graph::Graph;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::variadic_signature;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::Narrow;
+use armature::ir::Extension;
+use armature::wasm_ops::tag;
+use armature::wasm_ops::low;
+use armature::ir::two_fields;
+use armature::ir::record_width;
+use armature::wasm_ops::get;
+use armature::wasm_ops::put;
+use armature::wasm_ops::constant;
+use armature::wasm_ops::binary;
+use armature::wasm_ops::unary;
+use armature::wasm_ops::arithmetic;
+use armature::wasm_ops::compare;
+use armature::wasm_ops::convert;
+use armature::wasm_ops::unsigned;
+use armature::ir::Conversion;
+use armature::wasm_plan::HELD;
+use armature::wasm_plan::INLINE;
+use armature::wasm_plan::Kind;
+use armature::wasm_plan::Plan;
+use armature::wasm_plan::UNUSED;
+use armature::wasm_plan::kind;
+use armature::wasm_plan::plain_divisor;
+use armature::wasm_plan::same_as;
+use armature::wasm_ops::Stack;
+use armature::wasm_scopes::Scope;
+use armature::wasm_scopes::Structure;
+use armature::wasm_scopes::structure;
+use collections::map::HashMap;
+
+enum Fixup {
+    Location(int),
+    Global(int),
+    Direct(string),
+    Cleanup(string),
+    Address(string),
+    Indirect(Vec<Width>, Width),
+}
+
+class Body {
+    pub code: Code,
+    pub calls: Vec<(int, Fixup)>,
+    pub memory: bool,
+    pub frame: int,
+    pub entry: int,
+}
+
+// A memory instruction with no alignment to rely on.
+fn memory_op(Code c, int opcode, int offset) {
+    c.emit(opcode);
+    c.emit(0);
+    uleb(c, offset);
+}
+
+fn load_op(Code c, Width w, Option<Narrow> size, Extension ext, int offset) {
+    if let Some(n) = size {
+        let start = if w == Width::I64 {
+            0x30
+        } else {
+            0x2c
+        };
+        memory_op(
+            c,
+            start + unsigned(ext) + if n == Narrow::Half {
+                2
+            } else {
+                0
+            },
+            offset,
+        );
+    } else if w == Width::Bool {
+        memory_op(c, 0x2d, offset);
+        c.emit(0x45);
+        c.emit(0x45);
+    } else {
+        memory_op(
+            c,
+            match w {
+                Width::I32 => 0x28,
+                Width::F64 => 0x2b,
+                Width::F32 => 0x2a,
+                default => 0x29,
+            },
+            offset,
+        );
+    }
+}
+
+fn store_op(Code c, Width w, Option<Narrow> size, int offset) {
+    let op = match w {
+        Width::I32 => 0x36,
+        Width::Bool => 0x3a,
+        Width::F32 => 0x38,
+        Width::F64 => 0x39,
+        default => 0x37,
+    };
+    if let Some(n) = size {
+        op = if w == Width::I64 {
+            0x3c
+        } else {
+            0x3a
+        } + if n == Narrow::Half {
+            1
+        } else {
+            0
+        };
+    }
+    memory_op(c, op, offset);
+}
+
+// As in the wasm32 C calling convention, pass the fixed arguments and
+// one i32 pointer to the naturally aligned, already promoted tail. Calls
+// reuse the outgoing area below this function's addressable slots.
+fn tail_size(Prototype proto, int fixed) -> int {
+    let size = 0;
+    for i in fixed..proto.params.len() {
+        let align = if proto.params[i] == Width::I32 {
+            4
+        } else {
+            8
+        };
+        size = ((size + align - 1) & -align) + align;
+    }
+    return (size + 15) & -16;
+}
+
+// Only modules with addressable locals reserve a shadow stack. Page
+// zero remains available to the caller. Global zero points at the frame.
+const STACK_PAGES: int = 16;
+
+// What a call takes of an engine's stack besides eight bytes for each local.
+// Engines do not tell. With this, recursions of functions with a few locals and
+// with many take at most a quarter more in V8 than what is counted.
+const CALL: int = 80;
+
+fn slot_size(Node node) -> Result<int, Error> {
+    let size = match node {
+        Node::StackSlot(n) => n,
+        Node::AlignedSlot(n, _) => n,
+        default => 0,
+    };
+    if size > STACK_PAGES * 65536 {
+        raise Error::FrameLimit(size);
+    }
+    return Ok((size + 15) & -16);
+}
+
+/// How one function is encoded. Values are numbered from the start of the
+/// block at hand, as in the graph.
+shared class Encoder {
+    graph: Graph,
+    types: Vec<Vec<Width>>,
+    plan: Plan,
+    // The final number of each local of the plan.
+    numbers: Vec<int>,
+    debug: bool,
+    trusted: bool,
+    // Whether it can end in a call.
+    tails: bool,
+    protected: bool,
+    // The locals of the frame's address, of the block to run next where
+    // those have no structure, and the first one of the vectors.
+    frame: int,
+    next: int,
+    vectors: int,
+    // Where in the frame each slot is, by the number of its value.
+    slots: HashMap<int, int>,
+    code: Code,
+    body: Body,
+    // The block at hand and its first value in the plan.
+    block: int,
+    base: int,
+    shape: Structure,
+    // The scopes around what is encoded, innermost last.
+    open: Vec<Scope>,
+}
+
+impl Stack for Encoder {
+    pub fn emit(Encoder e, int op) {
+        e.code.emit(op);
+    }
+
+    pub fn literal(Encoder e, Width w, int n) {
+        constant(e.code, w, n);
+    }
+
+    pub fn immediate(Encoder e, int n) {
+        uleb(e.code, n);
+    }
+
+    pub fn local(Encoder e, int op, int id) {
+        e.code.emit(op);
+        uleb(e.code, id);
+    }
+
+    pub fn push(Encoder e, int v) -> Result<unit, Error> {
+        if e.plan.mode[e.base + v] == INLINE {
+            let nodes = e.graph.blocks[e.block].nodes;
+            let i = v - (e.types[e.block].len() - nodes.len());
+            let same = same_as(nodes[i]);
+            return if same >= 0 {
+                e.push(same)
+            } else {
+                e.operate(nodes[i], v)
+            };
+        }
+        get(e.code, e.numbers[e.plan.low[e.base + v]]);
+        return Ok(());
+    }
+
+    pub fn address(Encoder e, int v) -> Result<unit, Error> {
+        let offset = e.index(v, 0)?;
+        if offset != 0 {
+            constant(e.code, Width::I32, offset);
+            e.code.emit(0x6a);
+        }
+        return Ok(());
+    }
+}
+
+impl Encoder {
+    fn node(int v) -> Option<Node> {
+        let nodes = self.graph.blocks[self.block].nodes;
+        let i = v - (self.types[self.block].len() - nodes.len());
+        return if i < 0 {
+            None
+        } else {
+            Some(nodes[i])
+        };
+    }
+
+    fn width(int v) -> Width {
+        return self.types[self.block][v];
+    }
+
+    fn fixup(Fixup what) {
+        self.body.calls.push((self.code.offset(), what));
+    }
+
+    fn location(Option<int> key) {
+        if let Some(k) = key {
+            self.fixup(Fixup::Location(k));
+        }
+    }
+
+    // Pushes the 32-bit address of `v` plus `offset`, or of something below
+    // it. Gives what the memory instruction has to add: it does so without
+    // overflow and checks the sum. Unless the producer vouches for its
+    // pointers, any other 64-bit sum is checked before it is cut short.
+    fn index(int v, int offset) -> Result<int, Error> {
+        if offset >= 0 {
+            match self.node(v) {
+                Some(Node::Convert(Conversion::ZeroExtend, x)) => {
+                    if self.plan.mode[self.base + v] == INLINE {
+                        self.push(x)?;
+                    } else {
+                        self.push(v)?;
+                        self.code.emit(0xa7);
+                    }
+                    return Ok(offset);
+                },
+                Some(Node::StackSlot(_)) => {
+                    get(self.code, self.frame);
+                    return Ok(offset + (self.slots.get(self.base + v) ?? 0));
+                },
+                Some(Node::AlignedSlot(_, _)) => {
+                    get(self.code, self.frame);
+                    return Ok(offset + (self.slots.get(self.base + v) ?? 0));
+                },
+                Some(Node::Address(_)) => {
+                    self.push(v)?;
+                    self.code.emit(0xa7);
+                    return Ok(offset);
+                },
+                default => {},
+            }
+        }
+        if !self.trusted {
+            self.sum(v, offset)?;
+            constant(self.code, Width::I64, 0xffffffff);
+            self.code.emit(0x56); // i64.gt_u
+            self.code.emit(0x04);
+            self.code.emit(0x40);
+            self.code.emit(0x00);
+            self.code.emit(0x0b);
+        } else if offset >= 0 {
+            self.push(v)?;
+            self.code.emit(0xa7);
+            return Ok(offset);
+        }
+        self.sum(v, offset)?;
+        self.code.emit(0xa7);
+        return Ok(0);
+    }
+
+    fn sum(int v, int offset) -> Result<unit, Error> {
+        self.push(v)?;
+        if offset != 0 {
+            constant(self.code, Width::I64, offset);
+            self.code.emit(0x7c);
+        }
+        return Ok(());
+    }
+
+    fn load(int p, int offset, Width w, Option<Narrow> size, Extension ext) -> Result<unit, Error> {
+        self.body.memory = true;
+        let more = self.index(p, offset)?;
+        load_op(self.code, w, size, ext, more);
+        return Ok(());
+    }
+
+    fn store(int p, int offset, Option<Narrow> size, int v) -> Result<unit, Error> {
+        self.body.memory = true;
+        let more = self.index(p, offset)?;
+        self.push(v)?;
+        store_op(self.code, self.width(v), size, more);
+        return Ok(());
+    }
+
+    fn call_result(Width result, int v) -> Result<unit, Error> {
+        if result == Width::Void {
+            // Nothing is there unless something asks for the usual zero.
+            if self.plan.mode[self.base + v] != UNUSED {
+                constant(self.code, Width::I64, 0);
+            }
+            return Ok(());
+        }
+        let _ = tag(low(result))?;
+        if result == Width::Bool {
+            self.code.emit(0x45);
+            self.code.emit(0x45);
+        }
+        return Ok(());
+    }
+
+    fn call_indirect(
+        int pointer,
+        Vec<Width> params,
+        Width result,
+        Option<int> site,
+    ) -> Result<unit, Error> {
+        self.address(pointer)?;
+        self.location(site);
+        self.code.emit(0x11);
+        self.fixup(Fixup::Indirect(params, result));
+        self.code.emit(0); // table index
+        return Ok(());
+    }
+
+    fn indirect(
+        int v,
+        int pointer,
+        Vec<int> args,
+        Width result,
+        Option<int> site,
+    ) -> Result<unit, Error> {
+        let params: Vec<Width> = Vec::new();
+        for arg in args {
+            self.push(arg)?;
+            params.push(self.width(arg));
+        }
+        self.call_indirect(pointer, params, result, site)?;
+        return self.call_result(result, v);
+    }
+
+    fn variadic(
+        int v,
+        int pointer,
+        string name,
+        Vec<int> args,
+        Prototype proto,
+        int fixed,
+        Option<int> site,
+    ) -> Result<unit, Error> {
+        let offset = 0;
+        for i in fixed..args.len() {
+            let w = proto.params[i];
+            let align = if w == Width::I32 {
+                4
+            } else {
+                8
+            };
+            offset = (offset + align - 1) & -align;
+            self.stack_pointer();
+            self.push(args[i])?;
+            store_op(self.code, w, None, offset);
+            offset += align;
+        }
+        let params: Vec<Width> = Vec::new();
+        for i in 0..fixed {
+            self.push(args[i])?;
+            params.push(proto.params[i]);
+        }
+        params.push(Width::I32);
+        if offset == 0 {
+            constant(self.code, Width::I32, 0);
+        } else {
+            self.stack_pointer();
+        }
+        if pointer < 0 {
+            self.code.emit(0x10);
+            self.fixup(Fixup::Direct(name));
+        } else {
+            self.call_indirect(pointer, params, proto.result, site)?;
+        }
+        return self.call_result(proto.result, v);
+    }
+
+    fn needs_debug() -> Result<unit, Error> {
+        if !self.debug {
+            raise Error::Unsupported("wasm32 call sites require a source map");
+        }
+        return Ok(());
+    }
+
+    // Leaves the value of node `v` on the stack, or nothing for a store or a
+    // call without a result.
+    fn operate(Node node, int v) -> Result<unit, Error> {
+        match node {
+            Node::Vector(k, args) => {
+                self.body.memory = true;
+                kernel(self, k, args, self.vectors)?;
+            },
+            Node::Words(a, b) => {
+                self.push(a)?;
+                self.push(b)?;
+            },
+            Node::Word(p, field) => get(
+                self.code,
+                self.numbers[if field == 0 {
+                    self.plan.low[self.base + p]
+                } else {
+                    self.plan.high[self.base + p]
+                }],
+            ),
+            Node::Const(w, n) => constant(
+                self.code,
+                if record_width(w) {
+                    Width::I64
+                } else {
+                    w
+                },
+                n,
+            ),
+            Node::Apply(op, a, b) => {
+                let dest = self.plan.low[self.base + v];
+                if dest >= 0 {
+                    dest = self.numbers[dest];
+                }
+                let plain = match self.node(b) {
+                    Some(n) => plain_divisor(n),
+                    None => false,
+                };
+                binary(self, self.width(a), op, a, b, dest, plain)?;
+            },
+            Node::Unary(op, a) => unary(self, self.width(a), op, a)?,
+            Node::Float(op, a, b) => arithmetic(self, self.width(a), op, a, b)?,
+            Node::CompareFloat(op, a, b) => compare(self, self.width(a), op, a, b)?,
+            Node::Convert(op, a) => convert(self, self.width(a), op, a)?,
+            Node::Select(cond, yes, no) => {
+                self.push(yes)?;
+                self.push(no)?;
+                self.push(cond)?;
+                self.code.emit(0x1b);
+            },
+            Node::Address(name) => {
+                self.code.emit(0x42);
+                self.fixup(Fixup::Address(name));
+            },
+            Node::StackSlot(_) => self.slot(v),
+            Node::AlignedSlot(_, _) => self.slot(v),
+            Node::Variadic(
+                pointer,
+                name,
+                args,
+                proto,
+                fixed,
+            ) => self.variadic(v, pointer, name, args, proto, fixed, None)?,
+            Node::VariadicAt(
+                pointer,
+                args,
+                proto,
+                fixed,
+                key,
+                _,
+            ) => {
+                self.needs_debug()?;
+                self.variadic(v, pointer, "", args, proto, fixed, Some(key))?;
+            },
+            Node::Direct(name, args, result) => {
+                for arg in args {
+                    self.push(arg)?;
+                }
+                self.code.emit(0x10);
+                self.fixup(Fixup::Direct(name));
+                self.call_result(result, v)?;
+            },
+            Node::Call(pointer, args, result) => self.indirect(v, pointer, args, result, None)?,
+            Node::Indirect(pointer, args, proto) => self.indirect(
+                v,
+                pointer,
+                args,
+                proto.result,
+                None,
+            )?,
+            Node::IndirectAt(
+                pointer,
+                args,
+                proto,
+                key,
+                _,
+            ) => {
+                self.needs_debug()?;
+                self.indirect(v, pointer, args, proto.result, Some(key))?;
+            },
+            Node::Load(w, p) => self.load(p, 0, w, None, Extension::Unsigned)?,
+            Node::LoadAt(w, p, off) => self.load(p, off, w, None, Extension::Unsigned)?,
+            Node::LoadNarrow(n, ext, w, p) => self.load(p, 0, w, Some(n), ext)?,
+            Node::LoadNarrowAt(
+                n,
+                ext,
+                w,
+                p,
+                off,
+            ) => self.load(p, off, w, Some(n), ext)?,
+            Node::Store(p, x) => self.store(p, 0, None, x)?,
+            Node::StoreAt(p, off, x) => self.store(p, off, None, x)?,
+            Node::StoreNarrow(n, p, x) => self.store(p, 0, Some(n), x)?,
+            Node::StoreNarrowAt(n, p, off, x) => self.store(p, off, Some(n), x)?,
+            default => {
+                raise Error::Unsupported("unsupported wasm32 instruction");
+            },
+        }
+        return Ok(());
+    }
+
+    fn slot(int v) {
+        get(self.code, self.frame);
+        constant(self.code, Width::I32, self.slots.get(self.base + v) ?? 0);
+        self.code.emit(0x6a);
+        self.code.emit(0xad);
+    }
+
+    fn stack_pointer() {
+        self.code.emit(0x23);
+        self.fixup(Fixup::Global(0));
+        self.code.emit(0);
+    }
+
+    fn adjust_stack(bool enter) {
+        let frame = self.body.frame;
+        if frame == 0 {
+            return;
+        }
+        if enter {
+            self.stack_pointer();
+            self.code.emit(0x23);
+            self.fixup(Fixup::Global(1));
+            self.code.emit(1); // per-instance stack floor
+            self.code.emit(0x6b);
+            constant(self.code, Width::I32, frame);
+            self.code.emit(0x49); // i32.lt_u
+            self.code.emit(0x04);
+            self.code.emit(0x40);
+            self.code.emit(0x00);
+            self.code.emit(0x0b);
+        }
+        self.stack_pointer();
+        constant(self.code, Width::I32, frame);
+        self.code.emit(if enter {
+            0x6b
+        } else {
+            0x6a
+        });
+        if enter && self.frame >= 0 {
+            self.code.emit(0x22);
+            uleb(self.code, self.frame);
+        }
+        self.code.emit(0x24);
+        self.fixup(Fixup::Global(0));
+        self.code.emit(0);
+    }
+
+    // A successful call skips the handler after storing its results. On
+    // exception catch_all_ref branches with the original exception on the
+    // operand stack, below each release call's arguments.
+    fn protect() {
+        for op in [0x02, 0x40, 0x02, 0x69, 0x1f, 0x40, 1, 3, 0] {
+            self.code.emit(op);
+        }
+    }
+
+    // The values for the parameters of a block. All are on the stack before
+    // the first is written. Most are in their locals already.
+    fn transfer(Edge e) -> Result<unit, Error> {
+        let moves: Vec<int> = Vec::new();
+        let target = self.plan.bases[e.target];
+        for j in 0..e.args.len() {
+            let v = e.args[j];
+            let to = target + j;
+            let from = self.base + v;
+            if self.plan.mode[from] != INLINE &&
+               self.plan.low[from] == self.plan.low[to] &&
+               self.plan.high[from] == self.plan.high[to] {
+                continue;
+            }
+            self.push(v)?;
+            moves.push(self.plan.low[to]);
+            if self.plan.high[to] >= 0 {
+                get(self.code, self.numbers[self.plan.high[from]]);
+                moves.push(self.plan.high[to]);
+            }
+        }
+        while let Some(to) = moves.pop() {
+            put(self.code, self.numbers[to]);
+        }
+        return Ok(());
+    }
+
+    fn is_settled(Edge e) -> bool {
+        let target = self.plan.bases[e.target];
+        for j in 0..e.args.len() {
+            let from = self.base + e.args[j];
+            if self.plan.mode[from] == INLINE ||
+               self.plan.low[from] != self.plan.low[target + j] ||
+               self.plan.high[from] != self.plan.high[target + j] {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // How many scopes out a branch to the block at position `to` goes from
+    // the one at `from`, with `more` scopes around it than are open.
+    fn distance(int from, int to, int more) -> Result<int, Error> {
+        let k = self.open.len();
+        while k > 0 {
+            k -= 1;
+            let s = self.open[k];
+            let found = if to <= from {
+                s.repeats && s.start == to
+            } else {
+                !s.repeats && s.end == to
+            };
+            if found {
+                return Ok(self.open.len() - 1 - k + more);
+            }
+        }
+        raise Error::Unsupported("wasm32 control flow");
+    }
+
+    fn jump(int op, int from, int to, int more) -> Result<unit, Error> {
+        self.code.emit(op);
+        let distance = self.distance(from, to, more)?;
+        uleb(self.code, distance);
+        return Ok(());
+    }
+
+    fn leave(Exit exit, int at) -> Result<unit, Error> {
+        match exit {
+            Exit::Jump(e) => {
+                self.transfer(e)?;
+                let to = self.shape.position[e.target];
+                if to != at + 1 {
+                    self.jump(0x0c, at, to, 0)?;
+                }
+            },
+            Exit::Branch(cond, yes, no) => {
+                let y = self.shape.position[yes.target];
+                let n = self.shape.position[no.target];
+                self.push(cond)?;
+                if y == at + 1 && n == at + 1 {
+                    self.code.emit(0x04);
+                    self.code.emit(0x40);
+                    self.transfer(yes)?;
+                    self.code.emit(0x05);
+                    self.transfer(no)?;
+                    self.code.emit(0x0b);
+                    return Ok(());
+                }
+                if y == at + 1 {
+                    self.code.emit(0x45);
+                    let e = yes;
+                    yes = no;
+                    no = e;
+                    y = n;
+                    n = at + 1;
+                }
+                if self.is_settled(yes) {
+                    self.jump(0x0d, at, y, 0)?;
+                } else {
+                    self.code.emit(0x04);
+                    self.code.emit(0x40);
+                    self.transfer(yes)?;
+                    self.jump(0x0c, at, y, 1)?;
+                    self.code.emit(0x0b);
+                }
+                self.transfer(no)?;
+                if n != at + 1 {
+                    self.jump(0x0c, at, n, 0)?;
+                }
+            },
+            default => {},
+        }
+        return Ok(());
+    }
+
+    // A jump where a loop around all blocks looks at the next one's position.
+    fn dispatch(Exit exit, int at) -> Result<unit, Error> {
+        match exit {
+            Exit::Jump(e) => self.select(e)?,
+            Exit::Branch(cond, yes, no) => {
+                self.push(cond)?;
+                self.code.emit(0x04);
+                self.code.emit(0x40);
+                self.select(yes)?;
+                self.code.emit(0x05);
+                self.select(no)?;
+                self.code.emit(0x0b);
+            },
+            default => {
+                return Ok(());
+            },
+        }
+        self.code.emit(0x0c);
+        uleb(self.code, self.shape.order.len() - at - 1);
+        return Ok(());
+    }
+
+    fn select(Edge e) -> Result<unit, Error> {
+        self.transfer(e)?;
+        constant(self.code, Width::I32, self.shape.position[e.target]);
+        put(self.code, self.next);
+        return Ok(());
+    }
+
+    // The release calls for an exception from the call before them, which
+    // then goes on.
+    fn handler(Vec<ReleaseValue> actions) -> Result<unit, Error> {
+        self.code.emit(0x0b); // end try_table
+        self.code.emit(0x0c);
+        self.code.emit(1); // skip the handler
+        self.code.emit(0x0b);
+        for a in actions {
+            self.push(a.owner)?;
+            self.code.emit(0x10);
+            self.fixup(Fixup::Cleanup(a.release));
+        }
+        // A release may read the frame, so it stays until the last one is done.
+        self.adjust_stack(false);
+        self.code.emit(0x0a); // throw_ref
+        self.code.emit(0x0b);
+        return Ok(());
+    }
+
+    fn nodes(Vec<ReleaseValue> actions, int site) -> Result<int, Error> {
+        let block = self.graph.blocks[self.block];
+        let first = block.params.len();
+        for i in 0..block.nodes.len() {
+            let node = block.nodes[i];
+            let v = first + i;
+            let releases: Vec<ReleaseValue> = Vec::new();
+            while site < actions.len() &&
+                  actions[site].block == self.block &&
+                  actions[site].value == v {
+                releases.push(actions[site]);
+                site += 1;
+            }
+            if self.ending(v).is_some() {
+                break;
+            }
+            let mode = self.plan.mode[self.base + v];
+            let acts = kind(node) == Kind::Effect;
+            let known = same_as(node) >= 0;
+            if mode == INLINE && !known || mode == UNUSED && !acts {
+                if releases.len() > 0 {
+                    raise Error::Unsupported("cleanup requires a call");
+                }
+                continue;
+            }
+            let guarded = releases.len() > 0 || (self.protected && self.body.frame > 0);
+            if guarded {
+                if call_inputs(node).is_some() {
+                    self.protect();
+                } else if releases.len() > 0 {
+                    raise Error::Unsupported("cleanup requires a call");
+                } else {
+                    guarded = false;
+                }
+            }
+            self.operate(node, v)?;
+            if mode == HELD && !known {
+                let other = self.plan.high[self.base + v];
+                if other >= 0 {
+                    put(self.code, self.numbers[other]);
+                }
+                put(self.code, self.numbers[self.plan.low[self.base + v]]);
+            } else if !known {
+                self.forget(node);
+            }
+            if guarded {
+                self.handler(releases)?;
+            }
+        }
+        return Ok(site);
+    }
+
+    // The name and the arguments of call `v`, if the function ends with it.
+    fn ending(int v) -> Option<(string, Vec<int>)> {
+        let block = self.graph.blocks[self.block];
+        if !self.tails || v + 1 != block.params.len() + block.nodes.len() {
+            return None;
+        }
+        if let Exit::Return(r) = block.exit {
+            if let Some(Node::Direct(name, args, w)) = self.node(v) {
+                if r == v && w == self.graph.result && w != Width::Bool {
+                    return Some((name, args));
+                }
+            }
+        }
+        return None;
+    }
+
+    // Drops the result of a call that nobody asked for.
+    fn forget(Node node) {
+        let result = match node {
+            Node::Call(_, _, w) => w,
+            Node::Direct(_, _, w) => w,
+            Node::Indirect(_, _, proto) => proto.result,
+            Node::IndirectAt(
+                _,
+                _,
+                proto,
+                _,
+                _,
+            ) => proto.result,
+            default => match variadic_signature(node) {
+                Some(tail) => {
+                    let (proto, _) = tail;
+                    proto.result
+                },
+                None => Width::Void,
+            },
+        };
+        if result == Width::Void {
+            return;
+        }
+        self.code.emit(0x1a);
+        if two_fields(result) {
+            self.code.emit(0x1a);
+        }
+    }
+
+    fn finish(Exit exit, int at) -> Result<unit, Error> {
+        match exit {
+            Exit::Return(v) => {
+                if let Some(call) = self.ending(v) {
+                    let (name, args) = call;
+                    for arg in args {
+                        self.push(arg)?;
+                    }
+                    self.adjust_stack(false);
+                    self.code.emit(0x12); // return_call
+                    self.fixup(Fixup::Direct(name));
+                    return Ok(());
+                }
+                if self.graph.result != Width::Void {
+                    self.push(v)?;
+                    let other = self.plan.high[self.base + v];
+                    if other >= 0 {
+                        get(self.code, self.numbers[other]);
+                    }
+                }
+                self.adjust_stack(false);
+                self.code.emit(0x0f);
+            },
+            Exit::TrapAt(_, _, key, _) => {
+                if !self.debug {
+                    raise Error::Unsupported("wasm32 trap sites require a source map");
+                }
+                self.location(Some(key));
+                self.code.emit(0);
+            },
+            Exit::Trap(_, _) => self.code.emit(0),
+            Exit::Unset => {
+                raise Error::Unsupported("wasm32 trap metadata");
+            },
+            default => {
+                if self.shape.regular {
+                    self.leave(exit, at)?;
+                } else {
+                    self.dispatch(exit, at)?;
+                }
+            },
+        }
+        return Ok(());
+    }
+
+    fn blocks(Vec<ReleaseValue> actions) -> Result<unit, Error> {
+        let order = self.shape.order;
+        let regular = self.shape.regular;
+        // The actions are in the order of the graph's blocks.
+        let first: Vec<int> = Vec::with_capacity(self.graph.blocks.len());
+        for _ in self.graph.blocks {
+            first.push(actions.len());
+        }
+        let k = actions.len();
+        while k > 0 {
+            k -= 1;
+            first[actions[k].block] = k;
+        }
+        if !regular {
+            // A zero-initialized local selects the entry. Nested blocks turn
+            // each br_table depth into the start of that block's code.
+            self.code.emit(0x03);
+            self.code.emit(0x40);
+            for _ in order {
+                self.code.emit(0x02);
+                self.code.emit(0x40);
+            }
+            get(self.code, self.next);
+            self.code.emit(0x0e);
+            uleb(self.code, order.len());
+            for i in 0..order.len() {
+                uleb(self.code, i);
+            }
+            self.code.emit(0);
+        }
+        for at in 0..order.len() {
+            if !regular {
+                self.code.emit(0x0b);
+            }
+            while self.open.len() > 0 && self.open[self.open.len() - 1].end == at {
+                self.code.emit(0x0b);
+                let _ = self.open.pop();
+            }
+            for s in self.shape.opens[at] {
+                self
+                    .code
+                    .emit(
+                        if s.repeats {
+                            0x03
+                        } else {
+                            0x02
+                        },
+                    );
+                self.code.emit(0x40);
+                self.open.push(s);
+            }
+            let id = order[at];
+            self.block = id;
+            self.base = self.plan.bases[id];
+            let _ = self.nodes(actions, first[id])?;
+            self.finish(self.graph.blocks[id].exit, at)?;
+        }
+        for _ in self.open {
+            self.code.emit(0x0b);
+        }
+        if !regular {
+            self.code.emit(0x0b);
+        }
+        if order.len() > 1 {
+            self.code.emit(0x00); // nothing gets past the last block
+        }
+        self.code.emit(0x0b);
+        return Ok(());
+    }
+
+    pub fn run(Vec<ReleaseValue> actions) -> Result<Body, Error> {
+        self.adjust_stack(true);
+        let params = self.graph.blocks[0].params;
+        for i in 0..params.len() {
+            if params[i] == Width::Bool {
+                get(self.code, i);
+                self.code.emit(0x45);
+                self.code.emit(0x45);
+                put(self.code, i);
+            }
+        }
+        self.blocks(actions)?;
+        let body = self.body;
+        body.code = self.code;
+        return Ok(body);
+    }
+}
+
+// The size of the frame, where each slot is in it, and how many vectors are
+// needed at a time.
+fn frame_of(Graph g, Plan plan, Vec<int> order) -> Result<(int, HashMap<int, int>, int), Error> {
+    let slots: HashMap<int, int> = HashMap::new();
+    let vectors = 0;
+    let outgoing = 0;
+    for id in order {
+        for node in g.blocks[id].nodes {
+            if let Node::Vector(k, _) = node {
+                if vectors < k.inputs + k.steps.len() {
+                    vectors = k.inputs + k.steps.len();
+                }
+            }
+            if let Some(tail) = variadic_signature(node) {
+                let (proto, fixed) = tail;
+                let size = tail_size(proto, fixed);
+                if size > outgoing {
+                    outgoing = size;
+                }
+            }
+        }
+    }
+    let frame = outgoing;
+    for id in order {
+        let block = g.blocks[id];
+        for i in 0..block.nodes.len() {
+            let size = slot_size(block.nodes[i])?;
+            let v = plan.bases[id] + block.params.len() + i;
+            if size > 0 && plan.mode[v] != UNUSED {
+                let _ = slots.insert(v, frame);
+                frame += size;
+                if frame > STACK_PAGES * 65536 {
+                    raise Error::FrameLimit(frame);
+                }
+            }
+        }
+    }
+    if frame > STACK_PAGES * 65536 {
+        raise Error::FrameLimit(frame);
+    }
+    return Ok((frame, slots, vectors));
+}
+
+fn encode(
+    Graph g,
+    Vec<Vec<Width>> types,
+    bool debug,
+    Option<Vec<ReleaseValue>> cleanup,
+    Choices choices,
+) -> Result<Body, Error> {
+    let shape = structure(g.blocks)?;
+    let plan = Plan::of(g, types, shape.order, cleanup, choices.trusted)?;
+    let (frame, slots, vectors) = frame_of(g, plan, shape.order)?;
+    let widths = g.blocks[0].params;
+    let (numbers, ranges) = plan.numbers(widths.len());
+    let count = numbers.len();
+    if choices.counted && frame > 0 {
+        let least = (CALL + 8 * count + 16 * vectors) & -16;
+        if frame < least {
+            frame = least;
+        }
+    }
+    // More locals of this function's own: two numbers, then the vectors.
+    let base = -1;
+    let next = -1;
+    let extra = 0;
+    if slots.len() > 0 {
+        base = count;
+        extra += 1;
+    }
+    if !shape.regular {
+        next = count + extra;
+        extra += 1;
+    }
+    if extra > 0 {
+        ranges.push((extra, 0x7f));
+    }
+    if vectors > 0 {
+        ranges.push((vectors, 0x7b));
+    }
+    let c = Code::reserve(64);
+    uleb(c, ranges.len());
+    for range in ranges {
+        let (n, t) = range;
+        uleb(c, n);
+        c.emit(t);
+    }
+    let e = new Encoder(
+        g,
+        types,
+        plan,
+        numbers,
+        debug,
+        choices.trusted,
+        choices.tails && cleanup.is_none() && !debug,
+        cleanup.is_some(),
+        base,
+        next,
+        count + extra,
+        slots,
+        c,
+        new Body(Code::reserve(0), Vec::new(), frame > 0, frame, c.offset()),
+        0,
+        0,
+        shape,
+        Vec::new(),
+    );
+    return e.run(cleanup ?? Vec::new());
+}

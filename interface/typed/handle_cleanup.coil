@@ -24,6 +24,7 @@ use collections::map::HashMap;
 const PREFIX = ",unwind:";
 
 enum Destination {
+    Wasm,
     Elf(Session<Module>),
     Apple(Session<Mach>),
     Image(Session<Image>),
@@ -45,7 +46,7 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<unit, string> {
-        if spec.abi == PlatformAbi::WindowsX64 {
+        if spec.ios.is_some() || spec.abi == PlatformAbi::WindowsX64 {
             raise "handle cleanup requires a Linux or macOS target";
         }
         for name in names {
@@ -53,6 +54,28 @@ impl CleanupCalls {
                 raise "reserved handle cleanup symbol " + name;
             }
         }
+        CleanupCalls::check_release(release, names, signatures, h, definitions)?;
+        return Ok(());
+    }
+
+    pub static fn wasm(
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<CleanupCalls, string> {
+        CleanupCalls::check_release(release, names, signatures, h, definitions)?;
+        return Ok(new CleanupCalls(release, names[release], Destination::Wasm, HashMap::new()));
+    }
+
+    static fn check_release(
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<unit, string> {
         if definitions < 0 ||
            release < definitions ||
            release >= names.len() ||
@@ -231,6 +254,9 @@ impl CleanupCalls {
 
     pub fn emit(string name, Graph g, Vec<ReleaseValue> actions) -> Result<int, string> {
         let result = match self.destination {
+            Destination::Wasm => {
+                raise "expected native cleanup writer";
+            },
             Destination::Elf(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Apple(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Image(session) => session.writer.graph_cleanup_values(name, g, actions),
@@ -246,6 +272,9 @@ impl CleanupCalls {
     // Landing pads follow the body and have no producer source position.
     pub fn debug_order(int id, Vec<(string, int)> order) -> Result<Vec<(string, int)>, string> {
         let sites = match self.destination {
+            Destination::Wasm => {
+                raise "expected native cleanup writer";
+            },
             Destination::Elf(session) => session.writer.symbol_sites(id)?,
             Destination::Apple(session) => session.writer.symbol_sites(id)?,
             Destination::Image(session) => session.writer.symbol_sites(id)?,

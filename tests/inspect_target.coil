@@ -64,7 +64,8 @@ test("inspection maps physical registers and emits a single NOP per ISA") {
         }
     }
     assert!(
-        profile(new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none()), false).is_err(),
+        profile(new TargetSpec(PlatformAbi::LinuxSystemV, true, Features::none(), None), false)
+            .is_err(),
     );
 }
 

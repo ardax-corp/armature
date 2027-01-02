@@ -1,3 +1,12 @@
+use armature::wasm_adapter::Adapter as WasmAdapter;
+use armature::wasm_choices::Choices;
+use armature::wasm_target::is_wasm;
+use armature::wasm::BodyCache;
+use armature::wasm_body::Body as WasmBody;
+use armature::wasm_cache::restore as restore_wasm;
+use armature::wasm_cache::record as record_wasm;
+use armature::cache_key::wasm_key;
+
 // Experimental standalone profile of the typed handoff. The host owns
 // aligned int64_t words for the duration of one synchronous call.
 use armature::leaves::emit_leaf;
@@ -26,6 +35,10 @@ use armature::graph::remap_exit;
 use armature::graph::remap_edge;
 use armature::pair_args::PairPlan;
 use armature::pair_args::plan_pairs;
+use armature::pair_args::flat_pairs;
+use armature::wasm::Module as Wasm;
+use armature::wasm_debug::Layout as WasmLayout;
+use armature::wasm_debug::attach;
 use armature::ir::result_value;
 use armature::ir::call_result;
 use armature::passes::remap_node;
@@ -210,8 +223,8 @@ const TABLES = 4294967296;
 
 const MOVE_SYMBOL = ",move";
 
-fn lower_moves(Graph g, TargetSpec spec, bool optimize) -> Result<Graph, string> {
-    let mode = if spec.unaligned_integers() {
+fn lower_moves(Graph g, bool unaligned, bool optimize) -> Result<Graph, string> {
+    let mode = if unaligned {
         Access::UnalignedWords
     } else {
         Access::AlignedWords
@@ -286,6 +299,29 @@ shared class TypedCache {
 }
 
 impl TypedCache {
+    pub fn wasm(string id) -> BodyCache {
+        let cache = self;
+        return new BodyCache(
+            fn () use (cache, id) {
+                if let Some(bytes) = cache.store.lookup(id) {
+                    if let Some(body) = restore_wasm(id, bytes) {
+                        cache.hits += 1;
+                        return Some(body);
+                    }
+                }
+                cache.misses += 1;
+                return None;
+            },
+            fn (WasmBody body) use (cache, id) {
+                if !cache.store.publish(id, record_wasm(id, body)) {
+                    cache.write_failures += 1;
+                    return false;
+                }
+                return true;
+            },
+        );
+    }
+
     pub static fn new(Store store) -> TypedCache {
         return new TypedCache(store, 0, 0, 0);
     }
@@ -551,7 +587,7 @@ impl Input {
     }
 
     fn header(
-        TargetSpec spec,
+        Option<TargetSpec> native,
         bool memory,
         bool tables,
         Option<Session<Image>> image,
@@ -769,8 +805,11 @@ impl Input {
                     raise "use an explicit buffer for a vector parameter";
                 }
             }
-            if spec.abi == PlatformAbi::WindowsX64 && (result == Width::I128 || has_wide(params)) {
-                raise "Win64 requires scalar wrappers for I128 arguments and results";
+            if let Some(spec) = native {
+                if spec.abi == PlatformAbi::WindowsX64 &&
+                   (result == Width::I128 || has_wide(params)) {
+                    raise "Win64 requires scalar wrappers for I128 arguments and results";
+                }
             }
             if let Some(h) = self.handles {
                 h.signature(
@@ -780,11 +819,15 @@ impl Input {
                 )?;
             }
             if (features & 8) != 0 {
-                let plan = match plan_pairs(spec.abi, params) {
-                    Ok(value) => value,
-                    Err(_) => {
-                        raise "cannot place pair arguments within the target ABI slot limit";
-                    },
+                let plan = if let Some(spec) = native {
+                    match plan_pairs(spec.abi, params) {
+                        Ok(value) => value,
+                        Err(_) => {
+                            raise "cannot place pair arguments within the target ABI slot limit";
+                        },
+                    }
+                } else {
+                    flat_pairs(params)
                 };
                 self.plans.push(plan);
             }
@@ -795,17 +838,21 @@ impl Input {
         }
         if (features & 2097152) != 0 {
             if let Some(h) = self.handles {
-                let hooks = match image {
-                    Some(session) => CleanupCalls::open_image(
-                        spec,
-                        release,
-                        self.names,
-                        self.signatures,
-                        h,
-                        n,
-                        session,
-                    )?,
-                    None => CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                let hooks = if let Some(spec) = native {
+                    match image {
+                        Some(session) => CleanupCalls::open_image(
+                            spec,
+                            release,
+                            self.names,
+                            self.signatures,
+                            h,
+                            n,
+                            session,
+                        )?,
+                        None => CleanupCalls::open(spec, release, self.names, self.signatures, h, n)?,
+                    }
+                } else {
+                    CleanupCalls::wasm(release, self.names, self.signatures, h, n)?
                 };
                 self.cleanups = Some(hooks);
             }
@@ -1692,7 +1739,7 @@ impl Input {
         return Ok(graph);
     }
 
-    fn read_graph(int i, TargetSpec spec, bool optimize, bool debug) -> Result<Graph, string> {
+    fn read_graph(int i, bool unaligned, bool optimize, bool debug) -> Result<Graph, string> {
         self.function = self.names[i];
         self.block = -1;
         self.value = -1;
@@ -1706,7 +1753,7 @@ impl Input {
         }
         let graph = self.body(i)?;
         if self.has_move {
-            graph = lower_moves(graph, spec, optimize)?;
+            graph = lower_moves(graph, unaligned, optimize)?;
             self.has_move = false;
         }
         return Ok(graph);
@@ -1730,7 +1777,7 @@ impl Input {
             out.origins.clear();
             out.next = 0;
             while i < self.definitions && pending.len() < 32 * workers {
-                let decoded = self.read_graph(i, out.spec, optimize, debug);
+                let decoded = self.read_graph(i, out.spec.unaligned_integers(), optimize, debug);
                 if let Err(reason) = decoded {
                     // Earlier definitions can still fail during lowering.
                     failure = Some(reason);
@@ -1795,6 +1842,93 @@ impl Input {
         }
     }
 
+    // Keep the wire decoder, ownership checks and optional scalar passes
+    // common. A finished Wasm module needs no native image or frame ABI.
+    pub fn emit_wasm(
+        Option<WasmAdapter> adapter,
+        string arch,
+        bool unwind,
+        Option<TypedCache> cache,
+        bool optimize,
+        bool memory,
+        Option<string> locations,
+    ) -> Result<Output, string> {
+        let n = self.header(None, memory, unwind, None)?;
+        if unwind && self.cleanups.is_none() {
+            raise "wasm32 unwind requires ARM_FEATURE_CLEANUP";
+        }
+        self.definitions = n;
+        let layout = WasmLayout::new();
+        let writer = new Session(
+            Wasm::with_target(
+                if locations.is_some() {
+                    Some(layout)
+                } else {
+                    None
+                },
+                arch,
+            ),
+        );
+        self.install_tables(
+            fn (string name, Vec<byte> bytes, int align, bool writable) use (writer) => writer
+                .writer
+                .data(name, bytes, align, writable),
+        )?;
+        let orders: Vec<Vec<(string, int)>> = Vec::new();
+        for i in 0..n {
+            let g = self.read_graph(i, true, optimize, locations.is_some())?;
+            let ready = prepare_with_slots(g, optimize, (self.features & 64) != 0)?;
+            let actions = if let Some(hooks) = self.cleanups {
+                Some(hooks.restore(ready)?)
+            } else {
+                None
+            };
+            if let Some(trace) = self.trace {
+                if let Some(origins) = trace.calls {
+                    orders.push(resolve_symbols(ready, origins));
+                }
+            }
+            let bodies = if let Some(store) = cache {
+                Some(store.wasm(wasm_key(ready, locations.is_some(), Choices::new())))
+            } else {
+                None
+            };
+            let emitted = if let Some(sites) = actions {
+                writer.writer.graph_cleanup_values(self.function, ready, sites)
+            } else {
+                writer.writer.graph_cached(self.function, ready, bodies)
+            };
+            if let Err(error) = emitted {
+                raise "cannot emit wasm32 function: " + error.show();
+            }
+        }
+        if self.at != self.size {
+            raise "trailing typed input";
+        }
+        let linked = if let Some(runtime) = adapter {
+            writer.writer.finish_with(runtime)
+        } else {
+            writer.writer.finish()
+        };
+        let bytes = match linked {
+            Ok(module) => module,
+            Err(error) => {
+                raise "cannot link wasm32 module: " + error.show();
+            },
+        };
+        if let Some(source) = locations {
+            let rows = resolve_rows(
+                fn (int id) use (layout) => Ok(layout.symbols[id]),
+                orders,
+                source,
+                Vec::new(),
+                layout.extra,
+            )?;
+            return Ok(Output::Object(attach(bytes, layout, rows)?));
+        }
+        return Ok(Output::Object(bytes));
+    }
+
     pub fn emit(
         TargetSpec spec,
         bool optimize,
@@ -1806,7 +1940,7 @@ impl Input {
         int workers,
         Option<TypedCache> cache,
     ) -> Result<Output, string> {
-        let definitions = self.header(spec, memory, tables, image)?;
+        let definitions = self.header(Some(spec), memory, tables, image)?;
         self.definitions = definitions;
         if self.literals.len() > 0 {
             if destination == Destination::Text ||
@@ -1847,7 +1981,7 @@ impl Input {
             let local: Vec<int> = Vec::with_capacity(definitions);
             let calls: Vec<Vec<int>> = Vec::with_capacity(definitions);
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, false)?;
+                let graph = self.read_graph(i, spec.unaligned_integers(), optimize, false)?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let (body, stack) = emit_member(cpu, spec.riscv_v, ready)?;
                 // Count the actual calls retained by the emitter. Their order
@@ -1894,7 +2028,7 @@ impl Input {
             let entries: Vec<int> = Vec::with_capacity(definitions);
             let stacks: Vec<int> = Vec::with_capacity(definitions);
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, false)?;
+                let graph = self.read_graph(i, spec.unaligned_integers(), optimize, false)?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let (body, stack) = emit_leaf(cpu, spec.riscv_v, ready)?;
                 entries.push(bytes.len());
@@ -1952,7 +2086,12 @@ impl Input {
                 object = Some(writer.code);
             }
             for i in 0..definitions {
-                let graph = self.read_graph(i, spec, optimize, locations.is_some())?;
+                let graph = self.read_graph(
+                    i,
+                    spec.unaligned_integers(),
+                    optimize,
+                    locations.is_some(),
+                )?;
                 let ready = prepare_with_slots(graph, optimize, (self.features & 64) != 0)?;
                 let actions: Vec<ReleaseValue> = Vec::new();
                 if let Some(cleanups) = self.cleanups {
@@ -2211,6 +2350,35 @@ fn compile_typed_image_cached(
     };
 }
 
+fn compile_wasm_with(
+    WasmAdapter adapter,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    Option<TypedCache> cache,
+) -> Result<Vec<byte>, string> {
+    if !is_wasm(target) {
+        raise "expected a WebAssembly target";
+    }
+    return match compile_with(
+        target,
+        symbols,
+        input,
+        count,
+        flags,
+        locations,
+        Destination::Object,
+        cache,
+        Some(adapter),
+    )? {
+        Output::Object(bytes) => Ok(bytes),
+        default => Err("expected WebAssembly output"),
+    };
+}
+
 fn compile_output(
     string target,
     string symbols,
@@ -2221,26 +2389,26 @@ fn compile_output(
     Destination destination,
     Option<TypedCache> cache,
 ) -> Result<Output, string> {
-    let spec = TargetSpec::parse(target)?;
+    return compile_with(target, symbols, input, count, flags, locations, destination, cache, None);
+}
+
+fn compile_with(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    Option<string> locations,
+    Destination destination,
+    Option<TypedCache> cache,
+    Option<WasmAdapter> adapter,
+) -> Result<Output, string> {
     if (flags & ~0xff0007) != 0 {
         raise "unknown Armature v1 flags " + flags.show();
     }
     let data = input as ptr<int>;
     if data.is_null() || count <= 0 {
         raise "expected a nonempty typed word array";
-    }
-    let image: Option<Session<Image>> = None;
-    if destination != Destination::Object && destination != Destination::Leaves {
-        if let Destination::Image(size) = destination {
-            if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
-                raise "invalid image page size";
-            }
-        }
-        if destination == Destination::Text && spec.linux_abi().is_none() {
-            raise "closed text requires a Linux target";
-        }
-        let writer = Image::for_target(spec, (flags & 2) != 0)?;
-        image = Some(new Session(writer));
     }
     let reader = new Input(
         data,
@@ -2265,18 +2433,49 @@ fn compile_output(
         false,
         None,
     );
-    return match reader
-        .emit(
-            spec,
-            (flags & 1) != 0,
-            (flags & 2) != 0,
-            (flags & 4) != 0,
-            locations,
-            image,
-            destination,
-            flags >> 16,
-            cache,
-        ) {
+    let output = if is_wasm(target) {
+        if destination != Destination::Object {
+            raise "wasm32 requires typed module output";
+        }
+        reader
+            .emit_wasm(
+                adapter,
+                target,
+                (flags & 2) != 0,
+                cache,
+                (flags & 1) != 0,
+                (flags & 4) != 0,
+                locations,
+            )
+    } else {
+        let spec = TargetSpec::parse(target)?;
+        let image: Option<Session<Image>> = None;
+        if destination != Destination::Object && destination != Destination::Leaves {
+            if let Destination::Image(size) = destination {
+                if size < 4096 || size > 0x7fffffff || (size & (size - 1)) != 0 {
+                    raise "invalid image page size";
+                }
+            }
+            if destination == Destination::Text && spec.linux_abi().is_none() {
+                raise "closed text requires a Linux target";
+            }
+            let writer = Image::for_target(spec, (flags & 2) != 0)?;
+            image = Some(new Session(writer));
+        }
+        reader
+            .emit(
+                spec,
+                (flags & 1) != 0,
+                (flags & 2) != 0,
+                (flags & 4) != 0,
+                locations,
+                image,
+                destination,
+                flags >> 16,
+                cache,
+            )
+    };
+    return match output {
         Ok(bytes) => Ok(bytes),
         Err(message) => {
             let context = "typed input at word " + reader.at.show();

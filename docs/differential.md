@@ -167,6 +167,11 @@ offset folding, dead store removal and instruction reordering.
   conversions, private slots with partial reads, critical edges, bounded
   loops, switches, unreachable blocks and values that stay live throughout.
   A third of them also inline a second random graph.
+- The same graphs also become WebAssembly modules, which
+  [Node](../testing/matrix_wasm.mjs) runs. `wasm32+pointers` repeats them in a
+  module that [trusts its pointers](wasm.md#control-flow-and-locals). Cases with
+  structs or vectors are left out there, rounding is always to nearest, and a
+  trap is compared without its site.
 - Every run selects one of four rounding modes. The runner sets it in the
   control register before entry and requires the same mode afterwards.
 - The comparison covers callback arguments in order, 256 bytes of shared

@@ -22,6 +22,10 @@ impl Signatures {
         return self.declare_kind(name, params, result, false);
     }
 
+    pub fn contains(string name) -> bool {
+        return self.known.contains(name);
+    }
+
     pub fn variadic(string name) -> bool {
         if let Some(entry) = self.known.get(name) {
             return entry.variadic;

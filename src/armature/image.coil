@@ -419,6 +419,9 @@ impl Module {
     /// Select an image backend independently of the compilation host.
     pub static fn for_target(TargetSpec spec, bool unwind) -> Result<Module, string> {
         spec.check()?;
+        if spec.ios.is_some() {
+            raise "iOS supports ahead-of-time objects only";
+        }
         if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
             let arm = spec.abi == PlatformAbi::AppleArm64;
             return Ok(Module::macos(arm, unwind, spec.features));

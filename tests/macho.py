@@ -10,6 +10,8 @@ from unicorn import x86_const as x86
 
 
 ARCH = sys.argv[3]
+PLATFORM = sys.argv[4] if len(sys.argv) > 4 else "macos"
+VERSION = {"macos": (1, 0xB0000), "ios": (2, 0xE0000), "ios-simulator": (7, 0xE0000)}[PLATFORM]
 assert ARCH in ("arm64", "x86_64")
 ARM = ARCH == "arm64"
 
@@ -30,7 +32,7 @@ def commands(data, kind):
 
 def inspect(data):
     cmds = dict(commands(data, 1))
-    assert struct.unpack_from("<II", data, cmds[0x32] + 8) == (1, 0xB0000)
+    assert struct.unpack_from("<II", data, cmds[0x32] + 8) == VERSION
     section = cmds[0x19] + 72
     assert data[section:section + 7] == b"__text\0"
     assert data[section + 16:section + 23] == b"__TEXT\0"
@@ -108,6 +110,9 @@ def inspect(data):
 def execute(data):
     cpu = Uc(UC_ARCH_ARM64, UC_MODE_ARM) if ARM else Uc(UC_ARCH_X86, UC_MODE_64)
     base = entry = None
+    if PLATFORM != "macos":
+        build = dict(commands(data, 2))[0x32]
+        assert struct.unpack_from("<II", data, build + 8) == VERSION
     for tag, pos in commands(data, 2):
         if tag == 0x19:
             name, addr, length, offset, size = struct.unpack_from("<16s4Q", data, pos + 8)
@@ -155,7 +160,7 @@ def execute(data):
             assert cpu.reg_read(x86.UC_X86_REG_RBP) == 0x12345670
         expected = (3 * (3 * a + (b ^ 13) + b) + (a ^ 13)) ^ (b + 1)
         assert cpu.reg_read(result) == expected & mask, (a, b, cpu.reg_read(result))
-    print(f"{ARCH} Mach-O linked C calls passed for {len(cases)} inputs")
+    print(f"{PLATFORM} {ARCH} Mach-O linked C calls passed for {len(cases)} inputs")
 
 
 inspect(Path(sys.argv[1]).read_bytes())

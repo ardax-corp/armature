@@ -40,6 +40,25 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## iOS object output
+
+Pass `"aarch64-apple-ios"` or `"aarch64-apple-ios-sim"` to the ordinary,
+cached or debug typed entry points. Both produce [ARM64 Mach-O objects](modules.md#ios-device-and-simulator)
+for iOS 14.0. Use the same target for every object in a static library.
+The device and simulator use separate cache entries. Image and closed
+text output are unavailable on iOS.
+
+## WebAssembly output
+
+Pass `"wasm32"`, `"wasm32-unknown-unknown"`, `"wasm32-wasip1"` or
+`"wasm32-wasip1-threads"` to the ordinary, cached or debug typed entry point to receive
+a complete WebAssembly module. See the [Wasm host contract](wasm.md)
+for imports, pair and I128 layouts, callbacks, memory and source maps.
+For [linker input](wasm.md#relocatable-objects), select `"wasm32-object"`
+or `"wasm32-unknown-emscripten"` with the ordinary or cached entry point.
+For Coil prelude calls, use the [optional runtime adapter](../adapters/coil_wasm/README.md).
+Wasm uses the same cache API and compiles serially. Native unwind tables are unavailable.
+
 ## Compile several functions in parallel
 
 When compiling a group, add `ARM_TYPED_JOBS(n)` to the flags of
@@ -1976,6 +1995,10 @@ can receive up to 256 distinct inputs including the selector. No extra
 host permission, runtime symbol or jump table is required.
 
 ## Handle cleanup on unwind (1.22)
+
+The [Wasm targets](wasm.md#exceptions-and-ownership) accept the same
+header and flag 2 for standard Wasm exception handling. They bypass the
+body cache for these groups.
 
 On `x86_64`, `aarch64`, `riscv64`, `riscv64+v`, `x86_64-macos` and
 `aarch64-macos`, use

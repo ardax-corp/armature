@@ -45,6 +45,8 @@ for typed definitions.
 | `riscv64`, `riscv64+v` | Linux LP64D, [optional vector extension](riscv64.md#opting-into-the-vector-extension) | ELF64 |
 | `x86_64-macos` | macOS x86-64 | Mach-O |
 | `aarch64-macos` | Apple arm64 | Mach-O |
+| [`aarch64-apple-ios`](#ios-device-and-simulator) | Apple arm64 device | Mach-O |
+| [`aarch64-apple-ios-sim`](#ios-device-and-simulator) | Apple arm64 simulator | Mach-O |
 | `x86_64-windows` | Windows x64 | COFF |
 
 Add [optional CPU features](cpu-features.md) to a Linux name, as in `x86_64+popcnt`.
@@ -86,7 +88,7 @@ use armature::features::Features;
 use armature::targets::{PlatformAbi, TargetSpec};
 
 fn main() {
-    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true, Features::none());
+    let spec = new TargetSpec(PlatformAbi::LinuxLp64d, true, Features::none(), None);
     let output = spec.open(true)?;
     let isa = spec.isa();
     let format = spec.format();
@@ -99,7 +101,10 @@ The `abi` field fixes the instruction set and object format. Choose
 `WindowsX64` from `PlatformAbi`. The second constructor argument sets
 `riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
 The third selects [optional scalar instructions](cpu-features.md) on Linux.
-`TargetSpec::baseline(abi)` selects neither.
+The fourth is an optional iOS deployment. Existing direct constructor calls
+need a final `None` to retain their previous destination. Prefer
+`TargetSpec::baseline(abi)` for the default platform without extensions.
+Use `os()` and `environment()` to distinguish deployments that share an ABI.
 `linux_abi()` returns the optional `Native` value for Linux record layout
 helpers. Use `unaligned_integers()` to decide whether ordinary memory can
 use unaligned 8-, 16-, 32- and 64-bit integer accesses. It gives no
@@ -2072,6 +2077,52 @@ freestanding C caller and callee and execute the linked code in Unicorn.
 The script uses Clang and `ld64.lld` on PATH, falling back to the linker
 in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
 Object generation itself needs only Coil and the standard library.
+
+## iOS device and simulator
+
+Select `aarch64-apple-ios` for a device or `aarch64-apple-ios-sim` for
+the Apple Silicon simulator. Both use the [Apple arm64 ABI](#apple-silicon)
+and the Armv8.0 baseline. They emit relocatable Mach-O objects with an
+iOS 14.0 minimum. The device uses platform 2 in `LC_BUILD_VERSION` and
+the simulator uses platform 7. macOS remains platform 1 with minimum 11.0.
+
+Use either name with `open_target`, `open_object` or the built-in registry.
+To raise the deployment minimum, pass the packed Mach-O version to
+`ios_arm64`. The upper 16 bits hold the major version, followed by 8 bits
+each for minor and patch. This example selects simulator 15.2.1 and
+requests compact unwind records.
+
+```coil
+use armature::targets::{Environment, TargetSpec};
+
+fn main() {
+    let spec = TargetSpec::ios_arm64(Environment::Simulator, 0x000f0201)?;
+    let writer = spec.open_object(true)?;
+}
+```
+
+Use `Environment::Native` for a physical device. Worker bodies and cache
+keys include both the environment and minimum version. A compiled body
+can only be installed into a matching destination. Both iOS targets
+reject in-memory images. Use separate archives for each platform and
+let Xcode link and sign the application.
+
+To try the [Mach-O example](../examples/macho.coil) on Linux, run these
+commands from the repository root with Coil and LLVM on your path.
+
+```sh
+mkdir -p target
+for arch in aarch64-apple-ios aarch64-apple-ios-sim; do
+    coil --fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+        examples/macho.coil -- "$arch" > "target/$arch.o"
+    llvm-ar rcs --format=darwin "target/$arch.a" "target/$arch.o"
+done
+```
+
+The example imports `adjust` from its C caller. Run `scripts/check-macho.sh`
+to link the archives with freestanding Clang callers and exercise them
+under Unicorn. This checks the calling convention, relocations and
+compact unwind output without an Apple SDK. It does not launch an iOS app.
 
 ## Apple Silicon
 

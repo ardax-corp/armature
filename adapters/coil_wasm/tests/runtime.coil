@@ -1,0 +1,36 @@
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::wasm::Module;
+use coil_wasm::runtime::runtime;
+use tests::assert;
+
+test("adapter selection is per link and preserves explicit definitions") {
+    let m = Module::with_target(None, "wasm32-wasip1-threads");
+    let w = Width::I64;
+    let empty = m.finish()?;
+    let _ = m.declare("coil_wasm_spawn", [w], w)?;
+    assert!(m.finish_with(runtime())? == empty);
+    let f = Function::new([w], w);
+    f.output = f.push(Node::Direct("coil_wasm_spawn", [0], w));
+    let _ = m.function("spawn", f)?;
+    let plain = m.finish()?;
+    let adapted = m.finish_with(runtime())?;
+    assert!(adapted != plain);
+    assert!(adapted == m.finish_with(runtime())?);
+    assert!(plain == m.finish()?);
+    f.output = 0;
+    f.nodes.clear();
+    assert!(m.function("coil_wasm_spawn", f)? == 1);
+    assert!(m.finish_with(runtime())? == m.finish()?);
+}
+
+test("plain WASI leaves private frontend imports alone") {
+    let m = Module::with_target(None, "wasm32-wasip1");
+    let f = Function::new(Vec::new(), Width::I64);
+    f.output = f.push(Node::Direct("coil_wasi_unknown", Vec::new(), Width::I64));
+    let _ = m.function("entry", f)?;
+    assert!(m.finish().is_ok());
+    assert!(m.finish_with(runtime()).is_err());
+    assert!(m.finish().is_ok());
+}
