@@ -52,7 +52,7 @@ fn pair_rule(TargetSpec spec) -> Option<PairRule> {
         PlatformAbi::LinuxAapcs64 => Some(PairRule::Even),
         PlatformAbi::AppleArm64 => Some(PairRule::Whole),
         PlatformAbi::LinuxLp64d => Some(PairRule::Split),
-        PlatformAbi::WindowsX64 => None,
+        PlatformAbi::WindowsX64 => Some(PairRule::Unsupported),
     };
 }
 

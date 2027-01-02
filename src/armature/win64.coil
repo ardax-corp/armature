@@ -33,6 +33,7 @@ use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::vector_packed::win_inline;
 use armature::x64::win_range;
+use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
 use armature::x64::win_full_range;
 use armature::x64::rip_address;
@@ -69,7 +70,7 @@ fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
     t.abi.variadic = Variadic::Windows;
-    t.abi.vectors = VectorRule::Unsupported;
+    t.abi.vectors = VectorRule::References;
     t.abi.stack = ArgumentStack::Positional;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;
@@ -96,7 +97,7 @@ fn lower(Machine m, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
         types,
         scalar_target(m),
         win_full_range,
-        None,
+        Some(PairRule::Unsupported),
         Packing::Custom(win_inline),
     );
 }

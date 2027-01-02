@@ -4,7 +4,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <unwind.h>
+#endif
 
 typedef struct { float a, b; } singles;
 typedef struct { int32_t a; float b; } int_single;
@@ -41,6 +45,12 @@ static void check(int index, int slot, const void *value, size_t size) {
         fprintf(stderr, "case %d value %d differs\n", index, slot);
         exit(1);
     }
+}
+
+// A callee owns its parameters, also those it receives through a pointer.
+static void overwrite(void *value, size_t size) {
+    memset(value, 0xa5, size);
+    __asm__ volatile("" ::: "memory");
 }
 
 // C can use every volatile register, including whole vectors on AArch64.
@@ -81,7 +91,26 @@ int again(void) {
     return calls++ % 3 != 2;
 }
 
-#ifndef PLAIN
+#if !defined PLAIN && defined _WIN32
+// The second function above this one: the generated one, then its caller.
+static int unwinds(uintptr_t generated) {
+    CONTEXT ctx;
+    RtlCaptureContext(&ctx);
+    for (int depth = 0; depth < 8 && ctx.Rip; ++depth) {
+        DWORD64 base, establisher;
+        void *data;
+        PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+        if (!entry) return 0;
+        int found = base + entry->BeginAddress == generated;
+        RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, ctx.Rip, entry, &ctx, &data, &establisher, NULL);
+        if (!found) continue;
+        // C called the generated function, so the next frame is invoke_N.
+        entry = RtlLookupFunctionEntry(ctx.Rip, &base, NULL);
+        return entry && base + entry->BeginAddress != generated;
+    }
+    return 0;
+}
+#elif !defined PLAIN
 struct walk {
     uintptr_t generated;
     int stage;
@@ -98,6 +127,12 @@ static _Unwind_Reason_Code visit(struct _Unwind_Context *ctx, void *arg) {
     if (start == walk->generated) walk->stage = 1;
     return _URC_NO_REASON;
 }
+
+static int unwinds(uintptr_t generated) {
+    struct walk walk = {generated, 0};
+    _Unwind_Backtrace(visit, &walk);
+    return walk.stage == 2;
+}
 #endif
 
 void note(int index, const unsigned char *slots);
@@ -105,9 +140,7 @@ void note(int index, const unsigned char *slots) {
     for (int i = 0; i < 24; ++i)
         if (sizes[index][i]) check(index, i, slots + 16 * i, sizes[index][i]);
 #ifndef PLAIN
-    struct walk walk = {(uintptr_t)entries[index], 0};
-    _Unwind_Backtrace(visit, &walk);
-    if (walk.stage != 2) {
+    if (!unwinds((uintptr_t)entries[index])) {
         fprintf(stderr, "case %d could not be unwound\n", index);
         exit(1);
     }
