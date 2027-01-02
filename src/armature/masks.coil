@@ -16,7 +16,8 @@ use armature::ir::is_comparison;
 use armature::passes::remap_node;
 use armature::places::Places;
 
-const FULL = 64;
+/// More bits than a word, for an I128 and for what is not known.
+const FULL = 128;
 
 /// Nodes to look through for one answer.
 const DEPTH = 6;
@@ -25,6 +26,7 @@ fn full(Width w) -> int {
     return match w {
         Width::Bool => 1,
         Width::I32 => 32,
+        Width::I64 => 64,
         default => FULL,
     };
 }
@@ -36,7 +38,7 @@ fn length(Width w, int n) -> int {
         n = n & 4294967295;
     }
     if n < 0 {
-        return FULL;
+        return bits;
     }
     let count = 0;
     while n > 0 {
@@ -81,6 +83,51 @@ fn literal(Block b, int id) -> Option<(Width, int)> {
     return None;
 }
 
+// Whether a value is an I64, as far as its operations tell.
+fn is_word(Block b, int id) -> bool {
+    while id >= b.params.len() {
+        match b.nodes[id - b.params.len()] {
+            Node::Const(w, _) => {
+                return w == Width::I64;
+            },
+            Node::Load(w, _) => {
+                return w == Width::I64;
+            },
+            Node::LoadAt(w, _, _) => {
+                return w == Width::I64;
+            },
+            Node::LoadNarrow(_, _, w, _) => {
+                return w == Width::I64;
+            },
+            Node::LoadNarrowAt(
+                _,
+                _,
+                w,
+                _,
+                _,
+            ) => {
+                return w == Width::I64;
+            },
+            Node::Convert(kind, _) => {
+                return kind == Conversion::ZeroExtend || kind == Conversion::SignExtend;
+            },
+            Node::Apply(op, x, _) => {
+                if is_comparison(op) {
+                    return false;
+                }
+                id = x;
+            },
+            Node::Select(_, x, _) => {
+                id = x;
+            },
+            default => {
+                return false;
+            },
+        }
+    }
+    return b.params[id] == Width::I64;
+}
+
 // A mask, or a word that is cut and extended again: the value below it and
 // the number of low bits it keeps.
 fn kept(Block b, Node node) -> Option<(int, int)> {
@@ -90,7 +137,7 @@ fn kept(Block b, Node node) -> Option<(int, int)> {
                 let (w, n) = mask;
                 // Count the ones from the bottom.
                 let count = 0;
-                while count < full(w) && ((n >> count) & 1) == 1 {
+                while count < 64 && count < full(w) && ((n >> count) & 1) == 1 {
                     count += 1;
                 }
                 if count > 0 {
@@ -101,7 +148,9 @@ fn kept(Block b, Node node) -> Option<(int, int)> {
         Node::Convert(Conversion::ZeroExtend, t) => {
             if t >= b.params.len() {
                 if let Node::Convert(Conversion::Truncate, x) = b.nodes[t - b.params.len()] {
-                    return Some((x, 32));
+                    if is_word(b, x) {
+                        return Some((x, 32));
+                    }
                 }
             }
         },
