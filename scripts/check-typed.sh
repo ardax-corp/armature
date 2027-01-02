@@ -144,7 +144,9 @@ for arch in x86_64 aarch64 riscv64 riscv64+v x86_64-macos aarch64-macos x86_64-w
             # These release their owners when a C++ exception passes.
             if [[ $arch == *-macos ]] && ((flags & 2)); then
                 for group in throwing conditional pair_cleanup managed_pairs; do
-                    "$work/host" "$arch" "$flags" "$group" >"$ARMATURE_TYPED_FIXTURES/$arch-unwind_$group-$flags.o"
+                    for mode in 2 3; do
+                        "$work/host" "$arch" "$mode" "$group" >"$ARMATURE_TYPED_FIXTURES/$arch-unwind_$group-$mode.o"
+                    done
                 done
             fi
         fi
