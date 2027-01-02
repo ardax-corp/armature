@@ -1,0 +1,125 @@
+use armature::ir::{Error, Width};
+use text::{Searchable, Text};
+
+fn is_wasm(string arch) -> bool {
+    return arch == "wasm32" ||
+           arch == "wasm32-object" ||
+           arch == "wasm32-unknown-emscripten" ||
+           arch == "wasm32-unknown-unknown" ||
+           arch == "wasm32-wasip1" ||
+           arch == "wasm32-wasip1-threads";
+}
+
+// Preview 1 uses i32 for pointers, lengths, handles and errno. The mask
+// identifies i64 arguments such as file offsets, rights and timestamps.
+fn preview1(string field) -> Result<(int, int), Error> {
+    if field == "sched_yield" {
+        return Ok((0, 0));
+    }
+    if field == "proc_exit" ||
+       field == "proc_raise" ||
+       field == "fd_close" ||
+       field == "fd_datasync" ||
+       field == "fd_sync" {
+        return Ok((1, 0));
+    }
+    if field == "args_get" ||
+       field == "args_sizes_get" ||
+       field == "environ_get" ||
+       field == "environ_sizes_get" ||
+       field == "clock_res_get" ||
+       field == "fd_fdstat_get" ||
+       field == "fd_fdstat_set_flags" ||
+       field == "fd_filestat_get" ||
+       field == "fd_prestat_get" ||
+       field == "fd_renumber" ||
+       field == "fd_tell" ||
+       field == "random_get" ||
+       field == "sock_shutdown" {
+        return Ok((2, 0));
+    }
+    if field == "fd_filestat_set_size" {
+        return Ok((2, 2));
+    }
+    if field == "clock_time_get" {
+        return Ok((3, 2));
+    }
+    if field == "fd_allocate" || field == "fd_fdstat_set_rights" {
+        return Ok((3, 6));
+    }
+    if field == "fd_prestat_dir_name" ||
+       field == "path_create_directory" ||
+       field == "path_remove_directory" ||
+       field == "path_unlink_file" ||
+       field == "sock_accept" {
+        return Ok((3, 0));
+    }
+    if field == "fd_advise" || field == "fd_filestat_set_times" {
+        return Ok((4, 6));
+    }
+    if field == "fd_seek" {
+        return Ok((4, 2));
+    }
+    if field == "fd_read" || field == "fd_write" || field == "poll_oneoff" {
+        return Ok((4, 0));
+    }
+    if field == "fd_pread" || field == "fd_pwrite" || field == "fd_readdir" {
+        return Ok((5, 8));
+    }
+    if field == "path_filestat_get" || field == "path_symlink" || field == "sock_send" {
+        return Ok((5, 0));
+    }
+    if field == "path_readlink" || field == "path_rename" || field == "sock_recv" {
+        return Ok((6, 0));
+    }
+    if field == "path_filestat_set_times" {
+        return Ok((7, 48));
+    }
+    if field == "path_link" {
+        return Ok((7, 0));
+    }
+    if field == "path_open" {
+        return Ok((9, 96));
+    }
+    raise Error::Unsupported("unknown WASI preview 1 import");
+}
+
+fn host_import(
+    bool wasi,
+    bool threads,
+    string name,
+    Vec<Width> params,
+    Width result,
+) -> Result<(string, string), Error> {
+    if threads && name == "wasi.thread-spawn" {
+        if params.len() != 1 || params[0] != Width::I32 || result != Width::I32 {
+            raise Error::Unsupported("invalid WASI thread-spawn signature");
+        }
+        return Ok(("wasi", "thread-spawn"));
+    }
+    let prefix = "wasi_snapshot_preview1.";
+    if !wasi || !name.starts_with(prefix) {
+        return Ok(("env", name));
+    }
+    let field = name.slice(prefix.len(), name.len()).unwrap_or("");
+    let (arity, wide) = preview1(field)?;
+    let expected = if field == "proc_exit" {
+        Width::Void
+    } else {
+        Width::I32
+    };
+    if result != expected || params.len() != arity {
+        raise Error::Unsupported("invalid WASI preview 1 signature");
+    }
+    for i in 0..arity {
+        let w = if (wide & (1 << i)) != 0 {
+            Width::I64
+        } else {
+            Width::I32
+        };
+        if params[i] != w {
+            raise Error::Unsupported("invalid WASI preview 1 parameter");
+        }
+    }
+    return Ok(("wasi_snapshot_preview1", field));
+}

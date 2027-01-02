@@ -21,6 +21,7 @@ enum Platform {
     Tuned(Native, bool, Features),
     MacX86_64,
     AppleArm64,
+    IosArm64(bool, int), // simulator flag and packed deployment version
     WindowsX64,
     TunedDesktop(Desktop, Features),
     Custom(string),
@@ -57,6 +58,9 @@ impl Platform {
 
     pub fn is_darwin() -> bool {
         let plain = self.baseline();
+        if let Platform::IosArm64(_, _) = plain {
+            return true;
+        }
         return plain == Platform::MacX86_64 || plain == Platform::AppleArm64;
     }
 }

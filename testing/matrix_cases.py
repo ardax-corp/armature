@@ -46,8 +46,9 @@ KINDS = ("const wide apply float compare unary convert select load store loadn s
          "call join word slot inline words pack unpack map cast").split()
 
 # Shared data, private slots and callbacks live at fixed interpreter addresses.
-# Only the shared and callback addresses reach the compiled code.
-DATA, CALLBACK, SLOTS = 0x30000, 0x40000, 0x7000_0000
+# Only the shared and callback addresses reach the compiled code. The first
+# page of a WebAssembly memory is free for the client, so the data is there.
+DATA, CALLBACK, SLOTS = 0x8000, 0x40000, 0x7000_0000
 SHARED = 256
 # Booleans own the last bytes so every load of one sees zero or one.
 WORDS = SHARED - 32
@@ -551,8 +552,10 @@ def literal(rng, t):
 
 
 class Builder:
-    def __init__(self, rng, block, types):
+    def __init__(self, rng, block, types, passed=None):
         self.rng, self.b, self.allowed = rng, block, types
+        # What calls may pass and return.
+        self.passed = passed or types
         self.pool = {t: [] for t in range(len(NAMES))}
         self.exact = set()
         for i, t in enumerate(block.params):
@@ -669,7 +672,7 @@ class Builder:
         # A wrapper can hand on its own buffer. Otherwise the call gets a local one.
         own = t == result and rng.randrange(2)
         p = mine if own else b.push("slot", SIZE[t], 8)
-        params = [rng.choice(self.allowed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
+        params = [rng.choice(self.passed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
         args = [self.value(t) for t in params]
         got = b.push("call", b.roles["callback"], (p, *args), (I64, *params), t, -1)
         for i, f in rng.sample([*enumerate(FIELDS[t])], rng.randrange(len(FIELDS[t]) + 1)):
@@ -682,8 +685,8 @@ class Builder:
         pointer = b.roles["callback"]
         if index:
             pointer = b.push("apply", "add", pointer, b.push("const", I64, 16 * index))
-        params = [rng.choice(self.allowed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
-        result = rng.choice([*self.allowed, VOID])
+        params = [rng.choice(self.passed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
+        result = rng.choice([*self.passed, VOID])
         named = -1
         if rng.randrange(4) == 0:
             # C promotes unnamed arguments. The IR takes scalars up to 64 bits.
@@ -876,22 +879,24 @@ def shape(rng, types, count, buffer=0):
     return Block(params, roles=roles)
 
 
-def generate(seed):
+def generate(seed, banned=()):
+    """One program. Signatures leave out the banned types, which its body still uses."""
     rng = random.Random(seed * 7919 + 13)
     types = PROFILES[seed % len(PROFILES)]
     plain = [t for t in types if t not in FIELDS]
-    inner = graph(rng, plain, rng.choice((1, 1, 2, 3)), (1, 3, 7), (0, 2, 5), slots=False) \
+    inner = graph(rng, plain, rng.choice((1, 1, 2, 3)), (1, 3, 7), (0, 2, 5), banned, slots=False) \
         if seed % 3 == 0 else None
-    return graph(rng, types, rng.choice((1, 2, 3, 5, 7)), (2, 6, 12, 24), (0, 2, 6, 14, 26), inner)
+    return graph(rng, types, rng.choice((1, 2, 3, 5, 7)), (2, 6, 12, 24), (0, 2, 6, 14, 26), banned, inner)
 
 
-def graph(rng, types, stages, steps, pressure, inner=None, slots=True):
+def graph(rng, types, stages, steps, pressure, banned, inner=None, slots=True):
     # Inlining rejects bodies that own a slot, so those are built without one.
-    result = rng.choice(types)
+    passed = [t for t in types if t not in banned]
+    result = rng.choice(passed)
     buffers = BUFFERS if slots and {I64, F64} <= set(types) else ()
     if buffers and rng.randrange(3) == 0:
         result = rng.choice(buffers)
-    blocks = [shape(rng, types, rng.choice((0, 2, 5, 11, 20)), result in BUFFERS and 1 + (i > 0))
+    blocks = [shape(rng, types if i else passed, rng.choice((0, 2, 5, 11, 20)), result in BUFFERS and 1 + (i > 0))
               for i in range(stages)]
     # A trap receives values over an ordinary edge from any failed check.
     traps = [Block([I64, I64]) for _ in range(rng.randrange(3))]
@@ -901,7 +906,7 @@ def graph(rng, types, stages, steps, pressure, inner=None, slots=True):
             reason = t.push("apply", "xor", reason, 0)
         t.exit = ("trap", reason, 0)
     for i, b in enumerate(blocks):
-        g = Builder(rng, b, types)
+        g = Builder(rng, b, types, passed)
         # Values defined early and read by the exit stay live across calls.
         live = [(t, g.const(t)) for t in rng.choices(types, k=rng.choice(pressure))]
         live = [(t, g.push(t, "apply", "xor", v, g.value(t)) if t in (*INTEGERS, BOOL) else v)
@@ -1035,6 +1040,18 @@ def inputs(case, seed, run):
     return args, bytes(memory), mode
 
 
+def in_signatures(case):
+    """Types of the parameters and results of the function and its calls."""
+    found = {case.result, *case.blocks[0].params}
+    bodies = [case]
+    if case.inner and any(node[0] == "inline" for b in case.blocks for node in b.nodes):
+        bodies.append(case.inner)
+    for node in (node for body in bodies for b in body.blocks for node in b.nodes):
+        if node[0] == "call":
+            found.update(node[3], [node[4]])
+    return found
+
+
 def checked_join(w, sign, op, traps):
     """A checked operation whose two outcomes meet, or trap, under pressure.
 
@@ -1154,13 +1171,13 @@ def rolling(t, count):
     return Case([head, early, body, done], t, vectors)
 
 
-def scratch(kind, op):
+def scratch(kind, op, first=4):
     """A function without calls whose inputs outlive an operation on fixed registers."""
     b = Block([I64] * 6)
     if kind == "unary":
         value = b.push(kind, op, b.push("apply", "add", 0, 3))
     else:
-        value = b.push(kind, op, 4, 5)
+        value = b.push(kind, op, first, first + 1)
     for v in range(6):
         value = b.push("apply", "xor" if v % 2 else "add", value, v)
     b.exit = ("return", value)
@@ -1328,8 +1345,15 @@ def fixed():
         for count in (2, 6, 20):
             yield f"roll {count} {NAMES[t]}", rolling(t, count)
     for op in ("divs", "divu", "rems", "remu", "mulhs", "mulhu"):
-        yield f"scratch {op}", scratch("apply", op)
+        for first in (0, 2, 4):
+            yield f"scratch {op} of {first}", scratch("apply", op, first)
     yield "scratch popcount", scratch("unary", "popcount")
+    # The unnamed arguments of both calls may share the same words of the frame.
+    b = Block([I64, I64, I32, I32])
+    inner = b.push("call", 1, (2, 3), (I32, I32), I64, 1)
+    outer = b.push("call", 1, (inner, 2, 3), (I64, I32, I32), I64, 1)
+    b.exit = ("return", outer)
+    yield "variadic argument", Case([b], I64, [([DATA, CALLBACK, 5, 7], bytes(SHARED), "nearest")])
     # RV64 conditional branches reach 4 KiB. A store takes one 4-byte instruction.
     for count in range(1000, 1032):
         for taken in (True, False):

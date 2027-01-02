@@ -118,7 +118,7 @@ The pass leaves these loops alone:
   two paths back to the header. Use `Select` for a conditional value.
 - Exit tests on loaded data, such as a search. Those are
   [search loops](search-loops.md) with a pass of their own, as long as they
-  store nothing and keep no total. An overflow check per element also keeps
+  keep no total. An overflow check per element also keeps
   a loop scalar.
 - Floating-point totals, since their result depends on the order.
 - Floating-point `Select`, division and remainder of integers, and totals

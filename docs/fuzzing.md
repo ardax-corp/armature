@@ -19,18 +19,23 @@ scripts/fuzz.py --only matrix --only integers --seed 5000000 --count 200
 
 | Generator | Programs | Compared with |
 | --- | --- | --- |
-| `matrix` | [Mixed-type graphs](differential.md#mixed-types-traps-and-rounding), also with optional CPU features | Python interpreter |
+| `matrix` | [Mixed-type graphs](differential.md#mixed-types-traps-and-rounding), also with optional CPU features and as WebAssembly in Node | Python interpreter |
 | `integers` | [Integer graphs](differential.md#what-is-checked) | Python interpreter |
 | `loops` | [Counted loops](counted-loops.md#cost-and-testing), also on RV64 with V | Their scalar form |
 | `searches` | [Search loops](search-loops.md#cost-and-testing), also on RV64 with V | Their scalar form |
+| `pairs` | [Loops over two arrays and copies](search-loops.md#cost-and-testing), also on RV64 with V | Their scalar form |
 | `signatures` | [Calls that mix vectors, scalars and records](vectors.md), with a stack walk | C compiler |
 | `owners` | Typed programs over owned handles, with every host call failing in turn | Interpreter in the test host |
 | `ranges` | Chains of checked arithmetic, on x86-64 only | Interpreter in the test host |
 
+The first two also generate code for Windows and both macOS targets, which
+[the emulator](differential.md#windows-and-macos) runs on Linux. The others need
+a C compiler for the target and cover Linux only.
+
 The time is shared between them, with half of it for `matrix`. Each batch
 runs on one target and the next batch on another. With `--count` every seed runs
 on every target. The first two also run the
-[allocation checker](differential.md#symbolic-allocation-checks) on each program.
+[allocation checker](differential.md#symbolic-allocation-checks) on each Linux program.
 
 ## Findings
 

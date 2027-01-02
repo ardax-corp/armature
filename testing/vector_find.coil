@@ -1,76 +1,15 @@
-// Emit every search loop unchanged, packed and packed with the promise of
-// readable elements. See tests/vector_find.c for the comparison.
+// Emit loops that search one array. See tests/vector_find.c for the
+// comparison.
 use random_loops::random_search;
+use search_emit::emit_searches;
 use search_shapes::shapes;
-use armature::search_loops::vectorize_search_loops_if;
 use armature::graph::Graph;
-use armature::graph::transform_graph;
-use armature::graph::transform_graph_many;
 use armature::ir::Error;
-use armature::ir::Kernel;
-use armature::loops::reorder;
-use armature::targets::Emitter;
-use armature::targets::open_target;
-use conv::parse_int;
-use env::args;
-use io::stderr;
-use io::stdout;
-use io::sync::write_all;
-use string::to_bytes;
 
-// Cover the kernels that the default policy finds too slow as well.
-fn always(Kernel k) -> bool {
-    return true;
-}
-
-fn pages(Graph g) -> Graph {
-    return vectorize_search_loops_if(g, always, false);
-}
-
-fn promised(Graph g) -> Graph {
-    return vectorize_search_loops_if(g, always, true);
-}
-
-const RANDOM = 64;
-
-fn emit(Emitter m, string name, Graph g) -> Result<bool, Error> {
-    let packed = transform_graph_many(g, [pages, reorder])?;
-    let _ = m.graph(name + "_scalar", transform_graph(g, reorder)?)?;
-    let _ = m.graph(name, packed)?;
-    let _ = m.graph(name + "_readable", transform_graph_many(g, [promised, reorder])?)?;
-    return Ok(packed.blocks.len() > g.blocks.len());
+fn random(int seed) -> Result<Graph, Error> {
+    return random_search(seed, 1);
 }
 
 fn main() {
-    let argv = args().unwrap_or(Vec::new());
-    let m = match open_target(argv[1], true) {
-        Ok(writer) => writer,
-        Err(message) => {
-            raise Error::Unsupported(message);
-        },
-    };
-    for (name, g) in shapes()? {
-        if !emit(m, name, g)? {
-            raise Error::Unsupported("loop was not recognized: " + name);
-        }
-    }
-    let seed = if argv.len() > 2 {
-        parse_int(argv[2]).unwrap_or(0)
-    } else {
-        0
-    };
-    let found = 0;
-    for i in 0..RANDOM {
-        if emit(m, "random" + i.show(), random_search(seed * RANDOM + i)?)? {
-            found += 1;
-        }
-    }
-    let note = found.show() + " of " + RANDOM.show() + " random searches vectorized\n";
-    let _ = write_all(stderr(), to_bytes(note));
-    if found * 2 < RANDOM {
-        raise Error::Unsupported("too few random searches vectorized");
-    }
-    if write_all(stdout(), m.finish()?).is_err() {
-        raise Error::Unsupported("write failed");
-    }
+    emit_searches(shapes()?, random)?;
 }

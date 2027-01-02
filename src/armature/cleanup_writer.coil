@@ -61,6 +61,9 @@ fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
 /// Open an object module with unwind tables.
 fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     spec.check()?;
+    if spec.ios.is_some() {
+        raise "cleanup is not available on iOS";
+    }
     if spec.abi == PlatformAbi::WindowsX64 {
         return Ok(windows(Coff::tuned(spec.features)));
     }

@@ -1,0 +1,15 @@
+// Emit loops that compare two arrays or copy up to a value. See
+// tests/vector_pairs.c for the comparison.
+use pair_shapes::shapes;
+use random_loops::random_search;
+use search_emit::emit_searches;
+use armature::graph::Graph;
+use armature::ir::Error;
+
+fn random(int seed) -> Result<Graph, Error> {
+    return random_search(seed, 2 + seed % 2);
+}
+
+fn main() {
+    emit_searches(shapes()?, random)?;
+}

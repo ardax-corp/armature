@@ -1,0 +1,241 @@
+// Coil prelude declarations and its runtime ABI belong to this client.
+use armature::Code;
+use armature::ir::Error;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::wasm_body::Body;
+use armature::wasm_body::Fixup;
+use armature::wasm_ops::constant;
+use armature::wasm_ops::get;
+use armature::wasm_ops::index32;
+use armature::wasm_runtime::atomic;
+use armature::wasm_target::host_import;
+use armature::wasm_target::preview1;
+use armature::wasm_adapter::Adapter;
+use armature::wasm_adapter::Helper;
+use armature::wasm_adapter::Dependency;
+use text::{Searchable, Text};
+
+const SPAWN = "coil_wasi_thread_spawn";
+
+const RESIZE = "emscripten_resize_heap";
+
+// Emscripten owns the JS heap views. A raw memory.grow would leave
+// those views detached. Ask its runtime to resize and return the old
+// page count, or -1 on failure. The requested byte count must fit i32.
+fn web_grow(Code c, Vec<(int, Fixup)> calls) {
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0xad); // old pages
+    get(c, 0);
+    c.emit(0x50);
+    c.emit(0x45); // nonzero request
+    c.emit(4);
+    c.emit(0x40);
+    get(c, 0);
+    constant(c, Width::I64, 65535);
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0xad);
+    c.emit(0x7d);
+    c.emit(0x56); // unsigned pages > remaining
+    c.emit(4);
+    c.emit(0x40);
+    constant(c, Width::I64, -1);
+    c.emit(0x0f);
+    c.emit(11);
+    get(c, 0);
+    c.emit(0xa7);
+    c.emit(0x3f);
+    c.emit(0);
+    c.emit(0x6a);
+    constant(c, Width::I32, 16);
+    c.emit(0x74);
+    c.emit(0x10);
+    calls.push((c.offset(), Fixup::Direct(RESIZE)));
+    c.emit(0x45);
+    c.emit(4);
+    c.emit(0x40);
+    constant(c, Width::I64, -1);
+    c.emit(0x0f);
+    c.emit(11);
+    c.emit(11);
+}
+
+fn helper_body(
+    string name,
+    Prototype proto,
+    bool threads,
+    bool web,
+) -> Result<Option<Body>, Error> {
+    let c = Code::reserve(32);
+    c.emit(0); // no locals
+    let calls: Vec<(int, Fixup)> = Vec::new();
+    let arity = 0;
+    if name == "coil_wasm_sp" {
+        c.emit(0x23);
+        calls.push((c.offset(), Fixup::Global(0)));
+        c.emit(0);
+        c.emit(0xad);
+    } else if web && name == "coil_wasm_grow" {
+        arity = 1;
+        web_grow(c, calls);
+    } else if name == "coil_wasm_pages" {
+        c.emit(0x3f);
+        c.emit(0);
+        c.emit(0xad);
+    } else if name == "coil_wasm_grow" {
+        arity = 1;
+        index32(c, 0, 0);
+        c.emit(0x40);
+        c.emit(0);
+        c.emit(0xac);
+    } else if name == "coil_wasm_copy" || name == "coil_wasm_fill" {
+        arity = 3;
+        index32(c, 0, 0);
+        if name == "coil_wasm_copy" {
+            index32(c, 1, 0);
+        } else {
+            get(c, 1);
+            c.emit(0xa7);
+        }
+        index32(c, 2, 0);
+        c.emit(0xfc);
+        if name == "coil_wasm_copy" {
+            c.emit(10);
+            c.emit(0);
+            c.emit(0);
+        } else {
+            c.emit(11);
+            c.emit(0);
+        }
+        constant(c, Width::I64, 0);
+    } else if name == "coil_wasm_trap" {
+        c.emit(0);
+    } else if threads && name == "coil_wasm_spawn" {
+        arity = 1;
+        index32(c, 0, 0);
+        c.emit(0x10);
+        calls.push((c.offset(), Fixup::Direct(SPAWN)));
+        constant(c, Width::I32, 0);
+        c.emit(0x48); // runtime returns 1 for a negative WASI status
+        c.emit(0xad);
+    } else if threads && (name == "coil_wasm_wait" || name == "coil_wasm_notify") {
+        arity = 2;
+        index32(c, 0, 0);
+        get(c, 1);
+        c.emit(0xa7);
+        if name == "coil_wasm_wait" {
+            arity = 3;
+            get(c, 2);
+        }
+        atomic(c, if arity == 3 {
+            1
+        } else {
+            0
+        });
+        c.emit(0xad);
+    } else {
+        return Ok(None);
+    }
+    if proto.result != Width::I64 || proto.params.len() != arity {
+        raise Error::Unsupported("invalid Wasm runtime helper signature");
+    }
+    for w in proto.params {
+        if w != Width::I64 {
+            raise Error::Unsupported("expected I64 runtime argument");
+        }
+    }
+    c.emit(0x0b);
+    return Ok(Some(new Body(c, calls, true, 0, 1)));
+}
+
+// Coil's prelude declares WASI functions with int arguments and an int
+// result. Adapt that ABI only when the entire prototype uses I64. Already
+// lowered producers still pass the exact Preview 1 types to host_import.
+fn runtime_wasi(string name, Prototype proto) -> Result<Option<(Prototype, Body)>, Error> {
+    if !name.starts_with("coil_wasi_") || proto.result != Width::I64 {
+        return Ok(None);
+    }
+    let field = name.slice(10, name.len()).unwrap_or("");
+    let (arity, wide) = preview1(field)?;
+    if arity != proto.params.len() {
+        raise Error::Unsupported("invalid Coil WASI arity");
+    }
+    let c = Code::reserve(32);
+    c.emit(0);
+    let params: Vec<Width> = Vec::new();
+    for i in 0..arity {
+        if proto.params[i] != Width::I64 {
+            raise Error::Unsupported("expected Coil int for WASI argument");
+        }
+        get(c, i);
+        if (wide & (1 << i)) != 0 {
+            params.push(Width::I64);
+        } else {
+            c.emit(0xa7); // i32.wrap_i64
+            params.push(Width::I32);
+        }
+    }
+    c.emit(0x10);
+    let calls: Vec<(int, Fixup)> = [(c.offset(), Fixup::Direct("," + name))];
+    let result = Width::I32;
+    if field == "proc_exit" {
+        result = Width::Void;
+        constant(c, Width::I64, 0);
+    } else {
+        c.emit(0xac); // i64.extend_i32_s
+    }
+    c.emit(11);
+    return Ok(Some((new Prototype(params, result), new Body(c, calls, false, 0, 1))));
+}
+
+fn resolve(string arch, string name, Prototype proto) -> Result<Option<Helper>, Error> {
+    let web = arch == "wasm32-unknown-emscripten";
+    let threads = arch == "wasm32-wasip1-threads";
+    if !web && !threads && arch != "wasm32-wasip1" {
+        return Ok(None);
+    }
+    if let Some(pair) = runtime_wasi(name, proto)? {
+        let (physical, body) = pair;
+        return Ok(Some(new Helper(body, Some(new Dependency("," + name, name, physical)))));
+    }
+    if let Some(body) = helper_body(name, proto, threads, web)? {
+        let dependency: Option<Dependency> = None;
+        if name == "coil_wasm_spawn" || (web && name == "coil_wasm_grow") {
+            let symbol = if web {
+                RESIZE
+            } else {
+                SPAWN
+            };
+            dependency = Some(
+                new Dependency(symbol, symbol, new Prototype([Width::I32], Width::I32)),
+            );
+        }
+        return Ok(Some(new Helper(body, dependency)));
+    }
+    return Ok(None);
+}
+
+fn bind(string arch, string name, Prototype proto) -> Result<(string, string), Error> {
+    let threads = arch == "wasm32-wasip1-threads";
+    let wasi = threads || arch == "wasm32-wasip1";
+    if threads && name == SPAWN {
+        return host_import(true, true, "wasi.thread-spawn", proto.params, proto.result);
+    }
+    if (wasi || arch == "wasm32-unknown-emscripten") && name.starts_with("coil_wasi_") {
+        let field = name.slice(10, name.len()).unwrap_or("");
+        return host_import(
+            true,
+            threads,
+            "wasi_snapshot_preview1." + field,
+            proto.params,
+            proto.result,
+        );
+    }
+    return host_import(wasi, threads, name, proto.params, proto.result);
+}
+
+fn runtime() -> Adapter {
+    return new Adapter(resolve, bind);
+}

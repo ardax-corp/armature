@@ -89,8 +89,8 @@ Each numbered item can be owned independently unless it names a dependency.
 ### 1. Establish a correctness baseline
 
 **Covered.** [Two harnesses](differential.md) compare compiled graphs with
-Python interpreters on all three Linux ISAs, with passes off and on. Run
-both after any change to IR, passes, allocation or encoding.
+Python interpreters on all three Linux ISAs, Windows x64 and both macOS
+targets, with passes off and on. Run both after any change to IR, passes, allocation or encoding.
 
 | Harness | Covers |
 | --- | --- |
@@ -208,15 +208,13 @@ for rebinding, overflow, executable permissions and frame coverage.
 
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
-[Search loops](search-loops.md) in one array, without a promise about the
-memory behind the match.
+[Search loops](search-loops.md) in one or two arrays and copies up to a
+value, without a promise about the memory behind the match.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data and read two arrays or store, such as a
-  comparison of strings or a copy up to a terminator, and an overflow check
-  per element. Two arrays cross a page at different elements, so the packed
-  loop has to step around those.
+- Loops that stop on data and keep a total, and an overflow check per
+  element.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
 - Chains of vector operations in a function that takes or returns vectors.

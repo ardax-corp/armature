@@ -6,6 +6,10 @@ including [branches and loops](docs/blocks.md#floating-point-branches),
 to raw machine code or linkable ELF64, Mach-O and COFF objects
 with one or more C-callable functions. A Linux x86-64 host can emit all listed objects without
 a cross-assembler, target SDK or linker.
+The typed API also emits [WebAssembly modules](docs/wasm.md) for
+freestanding hosts, WASI Preview 1 and WASI threads
+with `open_target("wasm32", false)` or the [typed C interface](docs/handoff.md#webassembly-output).
+Use `wasm32-object` or `wasm32-unknown-emscripten` to link with external C code.
 
 A compiler written in another language can send [typed functions from C](docs/handoff.md)
 to an in-process library and receive objects, raw code or loadable images.
@@ -24,6 +28,8 @@ work, research issues and verification steps for contributors.
 | [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
 | [Windows x64](docs/modules.md#windows-x64) (experimental typed APIs) | RCX, RDX | RAX | COFF AMD64 |
 | [macOS arm64](docs/modules.md#apple-silicon) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
+| [iOS arm64 device](docs/modules.md#ios-device-and-simulator) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
+| [iOS arm64 simulator](docs/modules.md#ios-device-and-simulator) (typed APIs) | X0, X1 | X0 | Mach-O 64 LE |
 | [macOS x86-64](docs/modules.md#macos-x86-64) (typed APIs) | RDI, RSI | RAX | Mach-O 64 LE |
 
 For source breakpoints, use DWARF maps on [Linux](docs/modules.md#linux-source-maps)
@@ -83,6 +89,9 @@ Set a [thread budget](docs/handoff.md#compile-several-functions-in-parallel)
 to compile the functions of an object or a JIT image in parallel, and
 [reuse typed functions](docs/handoff.md#reuse-typed-functions) across
 compilations through a bounded in-memory cache or the host's own storage.
+
+The [optional Coil Wasm adapter](adapters/coil_wasm/README.md) supplies
+Coil runtime conventions for typed WebAssembly clients.
 
 An earlier importer for Coil's own compiler output is in [adapters](adapters/README.md).
 Its support is suspended. It is not built or tested in CI.

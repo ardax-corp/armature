@@ -1,4 +1,4 @@
-"""Compare random typed graphs on three targets with the matrix_cases interpreter."""
+"""Compare random typed graphs on native and WebAssembly targets with the matrix_cases interpreter."""
 import argparse
 from bisect import bisect_right
 import copy
@@ -16,6 +16,8 @@ from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 from elf_functions import functions
 import matrix_cases as m
+import matrix_wasm
+import matrix_desktop as desktop
 import rv64_isa
 import rv64_optional as optional
 from matrix_cases import (BITS, BOOL, BUFFERS, CALLBACK, DATA, F32, F64, FLOATS, I32, I64, I128,
@@ -25,18 +27,29 @@ from matrix_cases import (BITS, BOOL, BUFFERS, CALLBACK, DATA, F32, F64, FLOATS,
                           reply_value, types_of)
 
 TOP, BASE, STOP = 0x80000, 0x100000, 0x200000
-MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243}
-FIELD, VECTOR = "field", "vector"
+# The object reader of each target, or its ELF machine number.
+MACHINES = {"x86_64": 62, "aarch64": 183, "riscv64": 243, "x86_64-windows": desktop.windows,
+            "x86_64-macos": desktop.macos, "aarch64-macos": desktop.macos}
+WASM = "wasm32"
+FIELD, VECTOR, COPY = "field", "vector", "copy"
+REJECTED = re.compile(r"(optimize|emit) Error::Unsupported")
 VARIANTS = ("as written", "scalar passes", "all passes")
 
 
 class Machine:
-    """Registers and argument rules, written from the three platform ABIs."""
+    """Registers and argument rules, written from the six platform ABIs."""
 
     def __init__(self, target):
         self.target = target
-        self.arch, *self.features = target.split("+")
-        arch = self.arch
+        self.name, *self.features = target.split("+")
+        arch, _, system = self.name.partition("-")
+        self.arch, self.windows, self.apple = arch, system == "windows", system == "macos"
+        # Apple Arm64 packs stack arguments by their size.
+        self.packs = self.apple and arch == "aarch64"
+        # Types that the compiler rejects in signatures of this target.
+        self.banned = {I128} if self.windows else set(m.VECTORS) if self.packs else set()
+        # Bytes below the stack pointer that no signal handler overwrites.
+        self.red_zone = 128 if arch == "x86_64" and not self.windows or self.packs else 0
         if arch == "x86_64":
             self.setup = u.UC_ARCH_X86, u.UC_MODE_64
             names = "RDI RSI RDX RCX R8 R9".split()
@@ -50,6 +63,12 @@ class Machine:
             self.wide = self.floats
             self.sp, self.pc = x86.UC_X86_REG_RSP, x86.UC_X86_REG_RIP
             self.ret, self.pushed = b"\xc3", 8
+            if self.windows:
+                self.ints, self.floats, self.results = [self.ints[i] for i in (3, 2, 4, 5)], self.floats[:4], self.results[:1]
+                self.saved += [x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI]
+                self.saved_floats = self.volatile_floats[6:]
+                self.volatile = [r for r in self.volatile if r not in self.saved]
+                self.volatile_floats = self.volatile_floats[:6]
         elif arch == "aarch64":
             self.setup = u.UC_ARCH_ARM64, u.UC_MODE_ARM
             regs = [getattr(arm, f"UC_ARM64_REG_X{i}") for i in range(31)]
@@ -57,6 +76,8 @@ class Machine:
             self.ints, self.floats, self.results = regs[:8], vectors[:8], regs[:2]
             self.saved, self.saved_floats = regs[19:30], vectors[8:16]
             self.volatile = regs[:18]
+            if self.apple:  # X18 belongs to the system.
+                self.saved = regs[18:30]
             # A callee keeps only the low half of V8 to V15.
             self.volatile_floats = [getattr(arm, f"UC_ARM64_REG_Q{i}") for i in range(32)]
             self.wide = self.volatile_floats[:8]
@@ -100,8 +121,10 @@ class Machine:
 
         A piece is a location, the type it holds there and its first bit. Packed
         struct words are I64. FIELD is an I32 whose upper half the ABI ignores.
-        VECTOR fills one 16-byte register.
+        VECTOR fills one 16-byte register. COPY is the address of a private copy.
         """
+        if self.windows:
+            return self.positions(types, named, result)
         ints = self.results if result else self.ints
         floats = self.floats[:2] if result else self.floats
         used, taken, stack, out = 0, 0, 0, []
@@ -109,13 +132,14 @@ class Machine:
 
         def memory(words, kind):
             nonlocal stack
-            stack += 8 * words
-            return [(("stack", stack - 8 * (words - k)), kind, 64 * k) for k in range(words)]
+            start = (stack + align - 1) & -align
+            stack = start + (SIZE[t] if align < 8 else 8 * words)
+            return [(("stack", start + 8 * k), kind, 64 * k) for k in range(words)]
 
         def integers(words, kind, pair=False):
             """Integer registers, or the stack once they cannot hold every word."""
             nonlocal used, stack
-            if arm64 and pair:
+            if arm64 and pair and not self.packs:
                 used += used & 1
             free = len(ints) - used
             if free < words:
@@ -124,8 +148,6 @@ class Machine:
                     return [(ints[-1], kind, 0), *((p, kind, 64) for p, _, _ in memory(1, kind))]
                 if arm64:
                     used = len(ints)
-                if pair:
-                    stack += stack & 8
                 return memory(words, kind)
             used += words
             return [(ints[used - words + k], kind, 64 * k) for k in range(words)]
@@ -143,12 +165,17 @@ class Machine:
             # LP64D passes unnamed floats like integers.
             free = 0 if riscv and 0 <= named <= i else len(floats) - taken
             words = (BITS[t] + 63) // 64
+            align = 16 if t == I128 or t in m.VECTORS else 8
+            if self.packs and 0 <= named <= i:
+                out.append(memory(1, t))
+                continue
+            if self.packs and (t not in m.FIELDS or t == 7):
+                align = max(align, 16) if t == I128 else SIZE[m.FIELDS[t][0] if t in m.FIELDS else t]
             if t in m.VECTORS and not riscv:
                 if free:
                     out.append([(self.wide[taken], VECTOR, 0)])
                     taken += 1
                 else:
-                    stack += stack & 8
                     out.append(memory(2, I64))
                 continue
             if t not in m.FIELDS or t in m.VECTORS:
@@ -185,9 +212,35 @@ class Machine:
         self.vectors = taken
         return out, stack
 
+    def positions(self, types, named, result):
+        """Windows x64: one register or stack word for each argument, chosen by its index."""
+        out = []
+        if result and types[0] in m.VECTORS:
+            return [[(self.wide[0], VECTOR, 0)]], 0
+        for i, t in enumerate(types):
+            whole = t not in m.LARGE and t not in m.VECTORS
+            # An unnamed float is in both registers. Callees read the integer one.
+            bank = self.floats if t in FLOATS and not 0 <= named <= i else self.results if result else self.ints
+            place = bank[i] if i < 4 else ("stack", 8 * i)
+            out.append([(place, COPY if not whole else I64 if t in m.SMALL else t, 0)])
+        # The caller leaves room for the four registers.
+        return out, 8 * max(4, len(types))
+
+    def stacked(self, kind):
+        """Bytes of a stack slot that hold a value of this kind."""
+        return SIZE[kind] if self.packs else 8
+
+    def returned(self, t):
+        """Where a result travels that needs no address."""
+        return self.fields(t) if t in BUFFERS else self.places([t], result=True)[0][0]
+
+    def addressed(self, t):
+        """Whether the caller supplies the address of a result, explicitly or not."""
+        return t in BUFFERS or self.windows and t in m.LARGE
+
     def signature(self, types, result, named=-1):
         """Place a large result's address, then the other arguments."""
-        if result not in BUFFERS:
+        if not self.addressed(result):
             return None, *self.places(types, named)
         if self.arch == "aarch64":
             where = None if self.fields(result) else arm.UC_ARM64_REG_X8
@@ -204,9 +257,11 @@ class Machine:
 
     def extended(self, t, place, value, rng):
         """Fill unused high bits with what the ABI guarantees, or with noise."""
+        if t == BOOL and self.packs:
+            return value | rng.getrandbits(32) << 32
         if t == FIELD:
             return value | rng.getrandbits(32) << 32
-        if t == VECTOR:
+        if t in (VECTOR, COPY):
             return value
         if t == I32:
             if self.arch == "riscv64":
@@ -226,7 +281,7 @@ class Machine:
         """Read a value produced by compiled code, checking its extension."""
         if t == FIELD:
             return word & 0xffffffff
-        if t == VECTOR:
+        if t in (VECTOR, COPY):
             return word
         if t == I32 and self.arch == "riscv64" and word != m.unsigned(m.signed(word & 0xffffffff, 32), 64):
             raise ValueError("I32 is not sign extended")
@@ -317,11 +372,31 @@ def frame_rows(machine, path, bodies):
             rows.append((int(pc, 16) - start, machine.dwarf(base), int(offset or 0), places))
         found[start] = rows
     for body in bodies.values():
-        body.rows, body.seen = found[body.start], set()
+        body.rows = found[body.start]
 
 
-def check_unwind(machine, cpu, code, top, saved, failures):
-    """Recover the caller's registers from the unwind row of each instruction."""
+def frame_step(code, top, saved):
+    """Recover the caller's registers as Windows or macOS does."""
+    others = {}  # By the restored registers, those that must still hold their value.
+
+    def right(uc, pc):
+        found = code.frame.caller(uc, code, pc)
+        if not found:
+            return True
+        sp, back, regs = found
+        if (sp, back) != (top, STOP) or any(saved.get(reg, value) != value for reg, value in regs.items()):
+            return False
+        key = tuple(regs)
+        if key not in others:
+            kept = [reg for reg in saved if reg not in regs]
+            others[key] = kept, [saved[reg] for reg in kept]
+        kept, values = others[key]
+        return [*uc.reg_read_batch(kept)] == values
+    return right
+
+
+def row_step(code, top, saved):
+    """Recover the caller's registers from the row of .eh_frame for an instruction."""
     starts, rows = [row[0] for row in code.rows], []
     for _, base, offset, places in code.rows:
         kept = [reg for reg in saved if reg not in places]
@@ -330,18 +405,29 @@ def check_unwind(machine, cpu, code, top, saved, failures):
         rows.append((offset, [base, *kept], [saved[reg] for reg in kept], low,
                      [(at - low, word) for at, word in stored]))
 
+    def right(uc, pc):
+        offset, regs, kept, low, stored = rows[bisect_right(starts, pc) - 1]
+        frame, *now = uc.reg_read_batch(regs)
+        if frame + offset != top or now != kept:
+            return False
+        words = uc.mem_read(top + low, -low) if stored else b""
+        return all(words[at:at + 8] == word for at, word in stored)
+    return right
+
+
+def check_steps(machine, cpu, code, right, failures):
+    """Stop at the first visit of each instruction, as a signal or a profiler can."""
     def step(uc, address, length, data):
         pc = address - BASE
         if pc in code.seen:
             return
         code.seen.add(pc)
-        offset, regs, kept, low, stored = rows[bisect_right(starts, pc) - 1]
-        frame, *now = uc.reg_read_batch(regs)
-        right = frame + offset == top and now == kept
-        if right and stored:
-            words = uc.mem_read(top + low, -low)
-            right = all(words[at:at + 8] == word for at, word in stored)
-        if not right:
+        below = uc.reg_read(machine.sp) - machine.red_zone
+        try:
+            uc.mem_write(below - 64, b"\xa5" * 64)
+        except u.UcError:
+            pass  # Beyond the committed part of a Windows stack.
+        if not right(uc, pc):
             failures.append(f"unwind row at {pc:#x}")
             uc.emu_stop()
 
@@ -359,7 +445,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         raise ValueError("code is too large for the test layout")
     cpu.mem_map(DATA, 0x1000)
     cpu.mem_map(CALLBACK, 0x1000)
-    cpu.mem_map(TOP - 0x20000, 0x21000)
+    committed = 0x1000 if machine.windows else 0x20000
+    cpu.mem_map(TOP - committed, committed + 0x1000)
     cpu.mem_write(BASE, code)
     cpu.mem_write(DATA, memory)
     for i in range(16):
@@ -378,11 +465,16 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     def put(t, pieces, sp, value):
         value = joined(t, value)
         for place, kind, bit in pieces:
-            size = {FIELD: 32, VECTOR: 128}.get(kind) or BITS[kind]
+            size = {FIELD: 32, VECTOR: 128, COPY: 128}.get(kind) or BITS[kind]
             part = value >> bit & (1 << size) - 1
+            if kind == COPY:
+                # Above the stack arguments there is room for 64 of them.
+                at = next(copies)
+                cpu.mem_write(at, part.to_bytes(16, "little"))
+                part = at
             word = machine.extended(kind, place, part, rng)
             if isinstance(place, tuple):
-                cpu.mem_write(sp + place[1], word.to_bytes(8, "little"))
+                cpu.mem_write(sp + place[1], word.to_bytes(8, "little")[:machine.stacked(kind)])
             else:
                 cpu.reg_write(place, word)
 
@@ -390,16 +482,22 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         value = 0
         for place, kind, bit in pieces:
             if isinstance(place, tuple):
-                word = int.from_bytes(cpu.mem_read(sp + place[1], 8), "little")
+                word = int.from_bytes(cpu.mem_read(sp + place[1], machine.stacked(kind)), "little")
             else:
                 word = cpu.reg_read(place) & (1 << (128 if kind == VECTOR else 64)) - 1
+            if kind == COPY:
+                if word % 16:
+                    raise ValueError("misaligned private copy")
+                # The callee owns the copy.
+                at, word = word, int.from_bytes(cpu.mem_read(word, 16), "little")
+                cpu.mem_write(at, rng.randbytes(16))
             value |= machine.narrowed(kind, place, word) << bit
         return has_nan(t, parted(t, value))
 
     large = case.result in BUFFERS
     types, args = case.blocks[0].params[large:], args[large:]
     buffer, places, size = machine.signature(types, case.result)
-    guard = rng.randbytes(64)
+    guard, copies = rng.randbytes(64), iter(range(TOP - 0x400, TOP, 16))
     cpu.mem_write(RESULT, guard)
     if machine.arch == "aarch64":
         cpu.reg_write(arm.UC_ARM64_REG_X8, rng.getrandbits(64))
@@ -407,6 +505,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         cpu.reg_write(buffer, RESULT)
     # The entry stack pointer leaves the caller's arguments above it.
     sp = TOP - 0x400 - ((size + 15) & ~15) - machine.pushed
+    # The arguments and whatever lies between them belong to the callee.
+    cpu.mem_write(sp + machine.pushed, rng.randbytes(size))
     for t, where, value in zip(types, places, args):
         put(t, where, sp + machine.pushed, value)
     cpu.reg_write(machine.sp, sp)
@@ -419,11 +519,13 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     for reg, value in saved.items():
         cpu.reg_write(reg, value)
     events, failures = [], []
-    if hasattr(code, "rows"):
+    if hasattr(code, "frame"):
+        check_steps(machine, cpu, code, frame_step(code, sp + machine.pushed, saved), failures)
+    elif hasattr(code, "rows"):
         caller = dict(saved)
         if not machine.pushed:
             caller[link] = STOP
-        check_unwind(machine, cpu, code, sp + machine.pushed, caller, failures)
+        check_steps(machine, cpu, code, row_step(code, sp + machine.pushed, caller), failures)
 
     def callback(uc, address, length, data):
         try:
@@ -438,16 +540,20 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
             at = cpu.reg_read(machine.sp)
             if (at + machine.pushed) % 16:
                 raise ValueError("misaligned call")
-            buffer, where, _ = machine.signature(params, result, named)
+            buffer, where, size = machine.signature(params, result, named)
             if buffer:
                 buffer = cpu.reg_read(buffer)
                 if buffer % 8:
                     raise ValueError("misaligned result address")
-            if wide and named >= 0 and not machine.vectors <= cpu.reg_read(x86.UC_X86_REG_AL) <= 8:
+            if machine.windows and any(0 <= named <= i and t in FLOATS and cpu.reg_read(f) % 2 ** 64 != cpu.reg_read(r)
+                                       for i, (t, f, r) in enumerate(zip(params, machine.floats, machine.ints))):
+                raise ValueError("unnamed float is not in both registers")
+            if wide and not machine.windows and named >= 0 and not machine.vectors <= cpu.reg_read(x86.UC_X86_REG_AL) <= 8:
                 raise ValueError("AL does not count the vector registers")
             values = [(t, get(t, spots, at + machine.pushed)) for t, spots in zip(params, where)]
             shared = bytes(cpu.mem_read(DATA, SHARED))
             events.append((index, values, shared, result, named))
+            cpu.mem_write(at + machine.pushed, rng.randbytes(size))
             for reg in machine.volatile:
                 cpu.reg_write(reg, rng.getrandbits(64))
             kept = {reg: cpu.reg_read(reg) for reg in machine.saved_floats}
@@ -466,10 +572,8 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
                     raise ValueError("invalid result address") from None
                 if wide:
                     cpu.reg_write(x86.UC_X86_REG_RAX, buffer)
-            elif result in BUFFERS:
-                put(result, machine.fields(result), 0, reply_value(n, result))
             elif result != VOID:
-                put(result, machine.places([result], result=True)[0][0], 0, reply_value(n, result))
+                put(result, machine.returned(result), 0, reply_value(n, result))
         except ValueError as error:
             failures.append(str(error))
             uc.emu_stop()
@@ -477,13 +581,24 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
     if machine.arch == "riscv64":
         box_singles(cpu, code, failures)
     cpu.hook_add(u.UC_HOOK_CODE, callback, begin=CALLBACK, end=CALLBACK + 255)
-    trapped = []
+    trapped, bottom = [], TOP - committed
+
+    def commit(uc, access, address, size, value, data):
+        """Windows adds one stack page at a time, when its guard page is touched."""
+        nonlocal bottom
+        if not bottom - 0x1000 <= address < bottom or bottom <= TOP - 0x20000:
+            return False
+        bottom -= 0x1000
+        uc.mem_map(bottom, 0x1000)
+        return True
 
     def interrupt(uc, number, data):
         trapped.append(number)
         uc.emu_stop()
 
     cpu.hook_add(u.UC_HOOK_INTR, interrupt)
+    if machine.windows:
+        cpu.hook_add(u.UC_HOOK_MEM_READ_UNMAPPED | u.UC_HOOK_MEM_WRITE_UNMAPPED, commit)
     try:
         cpu.emu_start(BASE, STOP, count=2_000_000)
     except u.UcError as error:
@@ -494,16 +609,18 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         raise ValueError(failures[0])
     if not trapped and cpu.reg_read(machine.pc) != STOP:
         raise ValueError("did not return")
-    if cpu.reg_read(machine.sp) != sp + (0 if trapped else machine.pushed):
+    # A trap leaves the frames of Windows and macOS in place for the unwinder.
+    framed = trapped and hasattr(code, "frame")
+    if not framed and cpu.reg_read(machine.sp) != sp + (0 if trapped else machine.pushed):
         raise ValueError("stack pointer not restored")
     if cpu.reg_read(control) & machine.rounding_mask != value_of_mode:
         raise ValueError("rounding mode changed")
     for reg, value in saved.items():
-        if cpu.reg_read(reg) != value:
+        if not framed and cpu.reg_read(reg) != value:
             raise ValueError(f"saved register {reg} changed")
     if trapped:
         outcome = ("trap", *(cpu.reg_read(r) for r in machine.ints[:2]))
-    elif large:
+    elif large or buffer:
         t, left = case.result, bytes(cpu.mem_read(RESULT, 64))
         used = SIZE[t] if buffer else 0
         if left[used:] != guard[used:]:
@@ -511,17 +628,17 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
         if wide and cpu.reg_read(x86.UC_X86_REG_RAX) != RESULT:
             raise ValueError("RAX does not hold the result address")
         outcome = "return", (has_nan(t, parted(t, int.from_bytes(left[:used], "little"))) if buffer
-                             else get(t, machine.fields(t), sp))
+                             else get(t, machine.returned(t), sp))
     else:
         t = case.result
-        outcome = "return", get(t, machine.places([t], result=True)[0][0], sp)
+        outcome = "return", get(t, machine.returned(t), sp)
     return outcome, bytes(cpu.mem_read(DATA, SHARED)), events
 
 
-def compile_cases(target, cases, directory):
+def compile_cases(machine, cases, directory):
     """Symbols per case index and messages for the ones that failed."""
-    arch = target.split("+")[0]
-    path = Path(directory) / f"{arch}.txt"
+    target = machine.target
+    path = Path(directory) / f"{machine.name}.txt"
     path.write_text("\n".join(map(encode, cases)) + "\n")
     try:
         run = subprocess.run(["target/test-matrix", target, path], capture_output=True, timeout=60 + len(cases))
@@ -535,28 +652,45 @@ def compile_cases(target, cases, directory):
         # Separate the failing case from the rest of the batch.
         half = len(cases) // 2
         for start, part in ((0, cases[:half]), (half, cases[half:])):
-            good, bad = compile_cases(target, part, directory)
+            good, bad = compile_cases(machine, part, directory)
             for source, out in ((good, symbols), (bad, errors)):
                 for name, value in source.items():
                     i, kind = name[1:].split("_")
                     out[f"c{int(i) + start}_{kind}"] = value
         return symbols, errors
-    obj = Path(directory) / f"{arch}.o"
+    obj = Path(directory) / f"{machine.name}.o"
     obj.write_bytes(run.stdout)
-    if arch == "riscv64":
-        rv64_isa.check(obj)
     errors = dict(line.split(" ", 1) for line in run.stderr.decode().splitlines())
-    bodies = functions(obj, MACHINES[arch])
-    frame_rows(Machine(arch), obj, bodies)
+    if len(errors) == len(VARIANTS) * len(cases):
+        return {}, errors  # There is no section to read.
+    if machine.arch == WASM:
+        return machine.load(obj), errors
+    if callable(read := MACHINES[machine.name]):
+        bodies = read(obj)
+    else:
+        if machine.arch == "riscv64":
+            rv64_isa.check(obj)
+        bodies = functions(obj, read)
+        frame_rows(machine, obj, bodies)
+    for body in bodies.values():
+        body.seen = set()
     return bodies, errors
 
 
-def check_code(machine, code, case, seed, runs):
+def check_code(machine, code, case, seed, runs, wanted=None):
     for run in runs:
         args, memory, mode = inputs(case, seed, run)
-        want = interpret(case, args, memory, mode)
+        if machine.arch == WASM:
+            mode = "nearest"
+        want = wanted[run] if wanted else interpret(case, args, memory, mode)
         try:
-            got = execute(machine, code, case, args, memory, mode, seed * 31 + run, want[2])
+            if machine.arch == WASM:
+                got = machine.execute(code, case, args, memory, want[2])
+                # The reason of a trap does not leave the module.
+                if want[0][0] == got[0][0] == "trap":
+                    want = got[:1] + want[1:]
+            else:
+                got = execute(machine, code, case, args, memory, mode, seed * 31 + run, want[2])
         except ValueError as error:
             return run, "execution", str(error)
         # Report the earliest visible difference: calls see memory as it was.
@@ -679,6 +813,50 @@ def renamed(node, remap):
     return tuple(node)
 
 
+def split_wide(case):
+    """A fixed case that passes each I128 as two words, for an ABI without a rule for it."""
+    pair = next(t for t in m.LARGE if m.FIELDS[t] == (I64, I64))
+    assert case.vectors and not any(e[0] == 0 for b in case.blocks for e in edges_of(b.exit))
+    blocks = []
+    for old in case.blocks:
+        b = m.Block(list(old.params))
+        ids = [*range(len(old.params))]
+        if not blocks:
+            b.params = [x for t in old.params for x in ([I64, I64] if t == I128 else [t])]
+            ids = [i + old.params[:i].count(I128) for i in ids]
+            ids = [b.push("join", v, v + 1) if t == I128 else v for v, t in zip(ids, old.params)]
+        for node in old.nodes:
+            node = renamed(node, ids.__getitem__)
+            if node[0] == "call":
+                _, pointer, args, params, result, named = node
+                words = [[b.push("word", v, k) for k in (0, 1)] if t == I128 else [v] for v, t in zip(args, params)]
+                params = [x for t in params for x in ((I64, I64) if t == I128 else (t,))]
+                node = "call", pointer, tuple(sum(words, [])), tuple(params), pair if result == I128 else result, named
+            got = b.push(*node)
+            if node[0] == "call" and result == I128:
+                got = b.push("join", b.push("word", got, 0), b.push("word", got, 1))
+            ids.append(got)
+        b.exit = map_exit(old.exit, ids.__getitem__, lambda e: (e[0], [ids[v] for v in e[1]]))
+        if b.exit[0] == "return" and case.result == I128:
+            b.exit = "return", b.push("words", *(b.push("word", b.exit[1], k) for k in (0, 1)))
+        blocks.append(b)
+    vectors = [([x for v, t in zip(args, case.blocks[0].params)
+                 for x in ((v & (1 << 64) - 1, v >> 64) if t == I128 else (v,))], *rest)
+               for args, *rest in case.vectors]
+    return m.Case(blocks, pair if case.result == I128 else case.result, vectors)
+
+
+def adapted(machine, batch):
+    """Add a program with an accepted signature for each one that the target rejects."""
+    for title, seed, case, runs in batch:
+        rejected = m.in_signatures(case) & machine.banned
+        yield title, seed, case, runs, bool(rejected)
+        if rejected:
+            case = split_wide(case) if case.vectors else generate(seed, machine.banned)
+            assert not m.in_signatures(case) & machine.banned
+            yield title, seed, case, runs, False
+
+
 def valid(case, seed, run):
     try:
         interpret(case, *inputs(case, seed, run))
@@ -702,7 +880,7 @@ def shrink(machine, case, seed, run, label, kind, directory, spoil=lambda case: 
         found = None
         pending = (c for c in reductions(case) if valid(c, seed, run))
         while batch := list(islice(pending, 32)):
-            symbols, errors = compile_cases(machine.target, [spoil(c) for c in batch], directory)
+            symbols, errors = compile_cases(machine, [spoil(c) for c in batch], directory)
             found = next((c for i, c in enumerate(batch) if fails(symbols, errors, i, c)), None)
             if found:
                 break
@@ -756,36 +934,72 @@ def probe_boxing(machine):
             raise RuntimeError(f"riscv64 missed the boxing probe: {intact}, {damaged}")
 
 
-def probe_unwind(machine, directory):
+def probe_windows(machine):
+    """Hand-written code that breaks one rule of Windows x64 at a time."""
+    same, called = m.Block([I64]), m.Block([I64, I64])
+    same.exit = ("return", 0)
+    called.exit = ("return", called.push("call", 1, (0,), (I64,), I64, -1))
+    keep = bytes.fromhex("48 89 c8 c3")  # mov rax, rcx; ret
+    for name, b, good, bad, label in (
+            ("red zone", same, keep, "48 89 4c 24 f8 48 8b 44 24 f8 c3", "outcome"),
+            ("guard page", same, keep, "48 89 8c 24 00 e0 ff ff 48 89 c8 c3", "execution"),
+            ("XMM6", same, keep, "0f 57 f6 48 89 c8 c3", "execution"),
+            # sub rsp; call rdx; add rsp; ret, with and without room for four registers
+            ("home area", called, bytes.fromhex("48 83 ec 28 ff d2 48 83 c4 28 c3"),
+             "48 83 ec 08 ff d2 48 83 c4 08 c3", "execution")):
+        case = m.Case([b], I64, [([5, CALLBACK][:len(b.params)], bytes(SHARED), "nearest")])
+        found = []
+        for code in (good, bytes.fromhex(bad)):
+            body = desktop.Body(code)
+            if b is same:  # A leaf without unwind codes.
+                body.frame, body.seen = desktop.WindowsFrame(b"\1\0\0\0", 0), set()
+            found.append(check_code(machine, body, case, 0, (0,)))
+        if found[0] or not found[1] or found[1][1] != label:
+            raise RuntimeError(f"{machine.name} missed the {name} probe: {found}")
+
+
+def damaged_rows(code):
     """Lose the saved registers, or every row after the first."""
-    case = m.early(True, False)
-    symbols, errors = compile_cases(machine.arch, [case], directory)
-    assert not errors, errors
-    code = symbols["c0_0"]
     rows = code.rows
     saves = next(i for i, row in enumerate(rows) if len(row[3]) == max(len(r[3]) for r in rows))
     for damaged in (rows[:saves] + [(*rows[saves][:3], {}), *rows[saves + 1:]], rows[:1]):
-        code.rows, code.seen = damaged, set()
+        code.rows = damaged
+        yield
+
+
+def probe_unwind(machine, directory):
+    """Every kind of damage to the unwind information must be reported."""
+    case = m.early(True, False)
+    symbols, errors = compile_cases(machine, [case], directory)
+    assert not errors, errors
+    code = symbols["c0_0"]
+    for _ in code.frame.damaged() if hasattr(code, "frame") else damaged_rows(code):
+        code.seen = set()
         failures = [check_code(machine, code, case, 0, (run,)) for run in range(len(case.vectors))]
         if not any(f and f[2].startswith("unwind row") for f in failures):
-            raise RuntimeError(f"{machine.arch} missed the unwind probe: {failures}")
+            raise RuntimeError(f"{machine.name} missed the unwind probe: {failures}")
 
 
 def probe(machine, directory):
     """Prove that the comparison notices damage and that reduction keeps it."""
     if machine.arch == "riscv64":
         probe_boxing(machine)
-    probe_unwind(machine, directory)
+    if machine.arch != WASM:
+        if machine.windows:
+            probe_windows(machine)
+        probe_unwind(machine, directory)
     good = m.checked_join(I64, "s", "add", True)
     for name, (label, change) in PROBES.items():
+        if name == "trap" and machine.arch == WASM:
+            continue
         spoil = spoiled(change)
-        symbols, errors = compile_cases(machine.target, [spoil(good)], directory)
+        symbols, errors = compile_cases(machine, [spoil(good)], directory)
         assert not errors, errors
         for kind in range(len(VARIANTS)):
             failures = [check_code(machine, symbols[f"c0_{kind}"], good, 0, (run,))
                         for run in range(0, len(good.vectors), 6)]
             if not any(f and f[1] == label for f in failures):
-                raise RuntimeError(f"{machine.arch} missed the {name} probe: {failures}")
+                raise RuntimeError(f"{machine.name} missed the {name} probe: {failures}")
 
     # Only the corrupted subtraction should survive among the other nodes.
     b = m.Block([I64, I64])
@@ -796,7 +1010,7 @@ def probe(machine, directory):
     case = m.Case([b], I64, [(args, bytes(SHARED), "nearest")])
     small = shrink(machine, case, 0, 0, "outcome", 0, directory, spoiled(PROBES["subtraction"][1]))
     if len(small.blocks[0].nodes) != 1:
-        raise RuntimeError(f"{machine.arch} did not reduce the probe:\n{describe(small)}")
+        raise RuntimeError(f"{machine.name} did not reduce the probe:\n{describe(small)}")
 
 
 def describe(case):
@@ -812,14 +1026,33 @@ def describe(case):
     return "\n".join(lines)
 
 
-def check_batch(machine, batch, directory, keep_going):
-    symbols, errors = compile_cases(machine.target, [case for _, _, case, _ in batch], directory)
+def check_batch(machine, batch, directory, keep_going, counts):
+    if machine.arch == WASM:
+        batch = [(*row, False) for row in batch if matrix_wasm.supported(row[2])]
+    else:
+        batch = [*adapted(machine, batch)]
+    if not batch:
+        return 0
+    symbols, errors = compile_cases(machine, [case for _, _, case, _, _ in batch], directory)
     failed = 0
-    for i, (title, seed, case, runs) in enumerate(batch):
+    for i, (title, seed, case, runs, rejected) in enumerate(batch):
+        wanted = []
+        for run in runs:
+            args, memory, mode = inputs(case, seed, run)
+            wanted.append(interpret(case, args, memory, "nearest" if machine.arch == WASM else mode))
+        counts["rejected"] += rejected
+        for outcome, _, events in () if rejected else wanted:
+            counts[outcome[0]] += 1
+            counts["calls"] += len(events)
         for kind, variant in enumerate(VARIANTS):
             name = f"c{i}_{kind}"
-            if name in symbols:
-                failure = check_code(machine, symbols[name], case, seed, runs)
+            if rejected and REJECTED.fullmatch(errors.get(name, "")):
+                continue
+            # A pass may remove the part with the rejected signature.
+            if name in symbols and not (rejected and kind == 0):
+                failure = check_code(machine, symbols[name], case, seed, runs, wanted)
+            elif name in symbols:
+                failure = 0, "signature", "compiled instead of Error::Unsupported"
             else:
                 failure = 0, "compile", errors.get(name, "missing symbol")
             if not failure:
@@ -829,14 +1062,15 @@ def check_batch(machine, batch, directory, keep_going):
             print(f"{machine.target} {title} input {run}, {variant}, {label}: {reason}", flush=True)
             if keep_going:
                 continue
-            print(describe(shrink(machine, case, seed, run, label, kind, directory)))
+            smaller = case if label == "signature" else shrink(machine, case, seed, run, label, kind, directory)
+            print(describe(smaller))
             raise SystemExit("Reduced case above. For a random case, repeat with"
                              f" --arch {machine.target} --random-only --seed {seed} --count 1.")
     return failed
 
 
 def target_name(text):
-    if text.split("+")[0] not in MACHINES:
+    if text.split("+")[0] not in (*MACHINES, WASM):
         raise argparse.ArgumentTypeError(f"unknown target {text}")
     return text
 
@@ -849,33 +1083,30 @@ def main():
     parser.add_argument("--keep-going", action="store_true", help="list every failing seed")
     parser.add_argument("--random-only", action="store_true", help="skip probes and fixed cases")
     parser.add_argument("--arch", type=target_name, action="append",
-                        help="a Linux target, optionally with CPU features such as riscv64+zbb")
+                        help="a target name, optionally with CPU features such as riscv64+zbb")
     opts = parser.parse_args()
     seeds = range(opts.seed, opts.seed + opts.count)
     named = [] if opts.random_only else list(m.fixed())
     cases = ((f"seed {seed}", seed, generate(seed), range(opts.runs)) for seed in seeds)
     batches = [[(name, 0, case, range(len(case.vectors))) for name, case in named]] if named else []
     batches = chain(batches, iter(lambda: list(islice(cases, 200)), []))
-    machines = [Machine(arch) for arch in opts.arch or MACHINES]
-    counts = {"return": 0, "trap": 0, "calls": 0}
+    machines = [matrix_wasm.Wasm(arch) if arch.split("+")[0] == WASM else Machine(arch)
+                for arch in opts.arch or (*MACHINES, WASM)]
+    counts = {"return": 0, "trap": 0, "calls": 0, "rejected": 0}
     failed = 0
     with tempfile.TemporaryDirectory(dir="target") as directory:
         if named:
             for machine in machines:
                 probe(machine, directory)
         for batch in batches:
-            for _, seed, case, runs in batch:
-                for run in runs:
-                    outcome, _, events = interpret(case, *inputs(case, seed, run))
-                    counts[outcome[0]] += 1
-                    counts["calls"] += len(events)
             for machine in machines:
-                failed += check_batch(machine, batch, directory, opts.keep_going)
+                failed += check_batch(machine, batch, directory, opts.keep_going, counts)
     if failed:
         raise SystemExit(f"{failed} failures")
-    print(f"{', '.join(opts.arch or MACHINES)}: {len(named)} fixed cases and seeds"
+    print(f"{', '.join(machine.target for machine in machines)}: {len(named)} fixed cases and seeds"
           f" {seeds[0]}..{seeds[-1]} passed: {counts['return']} returns,"
-          f" {counts['trap']} traps and {counts['calls']} calls per variant.")
+          f" {counts['trap']} traps and {counts['calls']} calls per variant."
+          + (f" {counts['rejected']} signatures rejected." if counts["rejected"] else ""))
 
 
 if __name__ == "__main__":
