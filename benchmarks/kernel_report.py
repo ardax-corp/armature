@@ -27,9 +27,10 @@ RESULTS = Path("benchmarks/kernels/results.txt")
 RUNNER = "target/run-kernels"
 # One per cent lets a change elsewhere in a function move an instruction.
 ROOM = 1.01
-# Counted loops come right after the two older passes, which accept less.
-AFTER = FULL.index("reductions") + 1
-ARMATURE = {"standard": STANDARD, "full": (*FULL[:AFTER], "counted", *FULL[AFTER:])}
+# A loop matches more often once each element is loaded only once. Counted loops
+# come right after the two older passes, which accept less.
+FIRST, AFTER = FULL.index("maps"), FULL.index("reductions") + 1
+ARMATURE = {"standard": STANDARD, "full": (*FULL[:FIRST], "reuse", *FULL[FIRST:AFTER], "counted", *FULL[AFTER:])}
 RULERS = {"scalar": ("gcc -O2",), "strict": ("gcc -O3", "clang -O3"),
           "relaxed": ("gcc -O3 fast", "clang -O3 fast")}
 COLUMNS = (*ARMATURE, *RULERS)

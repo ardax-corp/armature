@@ -41,9 +41,9 @@ fn main() {
 ## Choosing the order
 
 - `scalar_functions(slots)` folds constants, optionally promotes private
-  slots, reduces divisions by constants, [forwards matching loads](memory.md#forward-repeated-loads),
-  [reuses common expressions and
-  simplifies identities](typed.md#reusing-common-subexpressions) and
+  slots, reduces divisions by constants, [reuses common expressions and
+  simplifies identities](typed.md#reusing-common-subexpressions),
+  [forwards matching loads](memory.md#forward-repeated-loads) and
   removes unused values.
 - `scalar_graphs(slots)` also propagates branch conditions, bypasses jumps
   and merges blocks immediately after constant folding. [Load forwarding](graph-forward.md)
@@ -55,9 +55,13 @@ fn main() {
 - An empty list passes the original callback through. For example, use
   `with_passes(raw, Vec::new(), [reorder])` to schedule graphs alone.
 
-Forwarding runs before common subexpression elimination. For example,
-two reads of the same byte can become one read, which in turn lets
-the optimizer replace a bitwise OR of those results with the byte itself.
+Value reuse and load forwarding find work for each other, so
+`armature::load_reuse::reuse_graph_loads` runs them in turns. Two reads match
+once their addresses are one value, even if each access computed its own. One
+read in place of two in turn lets the optimizer replace a bitwise OR of those
+results with the byte itself. The pass stops when forwarding finds nothing,
+or after three turns. Functions without repeated loads pay for one.
+`reuse_loads` does the same for straight-line functions.
 The [Coil memory example](coil.md#compile-raw-memory-operations) demonstrates
 this on all three Linux targets. Use ordinary memory for these loads.
 Represent synchronization and device access with calls that preserve
@@ -68,8 +72,10 @@ To choose your own passes, supply a `Vec<Function -> Function>` and a
 before [removing overwritten stores](dead-stores.md), then remove dead
 values. After a pass unifies local values, [merge matching block
 parameters](coalesce-params.md) before removing dead values. For loops, run
-[vectorization](counted-loops.md) while the expected loop structure is
-still present, with a separate pass for [searches](search-loops.md). Two smaller passes cover one
+`reuse_graph_loads` and then [vectorization](counted-loops.md) while the
+expected loop structure is still present, with a separate pass for
+[searches](search-loops.md). A loop that reads each element once matches more
+often. Two smaller passes cover one
 [array loop](vectors.md#automatic-loop-vectorization) and one
 [reduction](vector-reductions.md) form. Append `reorder` after any pass
 that changes control flow. Select vector passes according to the destination and workload.

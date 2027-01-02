@@ -2,7 +2,7 @@
 
 Use `armature::graph_forward::forward_graph_loads` with `transform_graph`
 or `transform_graph_many`. The [standard scalar pipeline](pipeline.md)
-already includes this pass before value reuse. It reuses an earlier
+already includes this pass, in turns with value reuse. It reuses an earlier
 load or a full-width store result in the same block. It can also reuse
 an existing block parameter when every incoming edge supplies a
 matching value. One predecessor can supply a load and another a store.
