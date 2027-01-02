@@ -194,10 +194,46 @@ for the whole pipeline.
 A limit per pass is more useful. Compare its row in the report with the
 bytes, stack accesses and instructions it saves on the same workload.
 
-### Where to look next
+### Where compile work goes
 
-- Native run time differs by less than the spread on `pressure` and
-  `calls`.
+The target for compile work was 1.5 times Cranelift's instructions over the
+scorecard and no workload above 2. The larger inputs are at 1.6, down from 2.6.
+The fifteen small workloads are at 2.3, down from 3.1, and these profiles show
+why. They are Callgrind counts of a `standard` build, without reading the
+input.
+
+- **Memory management takes 33% to 43%.** Coil allocates arrays and most
+  records one by one, counts the references to each and frees it when the
+  last one goes. In `tuples` that is 1.3 of 3.0 million instructions. An
+  empty array costs about 790 from allocation to release. Cranelift keeps its
+  tables in a few arrays that it reuses for every function.
+- **The second register plan takes 53% of `tuples`, 54% of `calls`, 63% of
+  `recursion` and 65% of `pressure`.** A function with values that do not
+  fit in registers is [planned twice](design.md#split-live-ranges), and the
+  cheaper plan is used. These are the workloads furthest above 2.
+- **The passes take 45% of a large module**, and no single one stands out.
+  Dead code removal takes 9%, turning branches into selects 7.5%, the first
+  check of the graph 6%, merging blocks 5% and the check after the rewrites
+  4%.
+
+To get further, either the second plan has to start from the results of the
+first, or Coil has to allocate less. Rewriting a single pass will not do it.
+
+### Where compile memory goes
+
+A process that compiles 512 functions peaks at 32 MB. Of that, 18 MB are pages
+of the executable itself, 12 MB are in use before compilation starts, mostly for
+the input graphs, and compilation adds 1.2 MB. It adds 0.3 MB for 64 functions,
+6.3 MB for 4,096 and 0.7 MB for one function of 5,000 blocks, so it grows with
+the output. The target of 16 MB for the whole process is out of reach while the
+program alone takes 18.
+
+### Compiling on several threads
+
+[define_scalar](parallel-scalar.md) compiles 512 functions with 25 to 37
+blocks on four threads 2.5 times as fast as on one. The rest goes to handing
+graphs and code over, to installing the results in order, and to the collector
+of reference cycles, which runs on one thread.
 
 ### Code placement changes run time
 
@@ -311,7 +347,7 @@ What stands out:
   problem. It is fixed since: the emitter skips the second plan where it
   cannot save a memory access
   ([issue #72](https://github.com/ardax-corp/armature/issues/72)). The 64
-  functions now take 1.9 times the compile work of Cranelift.
+  functions now take 1.4 times the compile work of Cranelift.
 - Memory for compilation barely grows with the module, but even the
   smallest one adds about 9 MiB. Start-up takes another 8 MiB, twice as
   much as in Cranelift's process.

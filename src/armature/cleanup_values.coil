@@ -135,7 +135,10 @@ fn plan_values(
                 }
                 let name = scalar_name(node);
                 if !seen.is_empty() {
-                    let merged = args;
+                    let merged: Vec<int> = Vec::with_capacity(args.len() + next - start);
+                    for arg in args {
+                        merged.push(arg);
+                    }
                     for j in start..next {
                         let owner = sites[j].owner;
                         if seen.contains(owner) {

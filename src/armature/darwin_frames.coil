@@ -11,6 +11,7 @@ use armature::cfi::Frames;
 use armature::darwin::saved_pairs;
 use armature::darwin::scalar_target;
 use armature::elf_unwind::Profile;
+use armature::elf_unwind::Ready;
 use armature::elf_unwind::always_steady;
 use armature::elf_unwind::arm_leave;
 use armature::elf_unwind::arm_setup;
@@ -115,10 +116,10 @@ fn apple_profile(bool arm, Features features) -> (Frames, Profile) {
     return (frames, p);
 }
 
-fn function_body(Profile p, Features features, Function f) -> Result<Artifact, Error> {
-    return tuned_body(p, as_graph(f), features);
+fn function_body(Ready r, Features features, Function f) -> Result<Artifact, Error> {
+    return tuned_body(r, as_graph(f), features);
 }
 
-fn graph_body(Profile p, Features features, Graph g) -> Result<Artifact, Error> {
-    return tuned_body(p, g, features);
+fn graph_body(Ready r, Features features, Graph g) -> Result<Artifact, Error> {
+    return tuned_body(r, g, features);
 }

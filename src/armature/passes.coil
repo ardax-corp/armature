@@ -10,25 +10,30 @@ fn last_uses(Function f) -> Vec<int> {
 }
 
 /// A terminator can use multiple values on either of its edges.
-fn live_until(int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
+fn live_until(int params, readonly Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
     return live_with(new PlainInputs(), params, nodes, roots);
 }
 
 // Target-independent passes visit every logical operand. A backend can
 // instead describe which inputs actually need a physical location.
 trait Inputs<T> {
-    fn uses(T policy, Vec<Node> nodes, int params, Node node) -> (int, int) {}
+    fn uses(
+        readonly T policy,
+        readonly Vec<Node> nodes,
+        int params,
+        readonly Node node,
+    ) -> (int, int) {}
 }
 
 class PlainInputs {}
 
 impl Inputs for PlainInputs {
-    pub fn uses(PlainInputs policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
+    pub fn uses(readonly PlainInputs policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
         return operands(node);
     }
 }
 
-fn is_store(Node node) -> bool {
+fn is_store(readonly Node node) -> bool {
     return match node {
         Node::StoreAt(_, _, _) => true,
         Node::StoreNarrowAt(_, _, _, _) => true,
@@ -38,15 +43,20 @@ fn is_store(Node node) -> bool {
     };
 }
 
-fn live_with<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> roots) -> Vec<int> {
+fn live_with<T: Inputs>(
+    T policy,
+    int params,
+    readonly Vec<Node> nodes,
+    Vec<int> roots,
+) -> Vec<int> {
     return live_selected(policy, params, nodes, roots, false);
 }
 
 fn live_selected<T: Inputs>(
     T policy,
     int params,
-    Vec<Node> nodes,
-    Vec<int> roots,
+    readonly Vec<Node> nodes,
+    readonly Vec<int> roots,
     bool indexed,
 ) -> Vec<int> {
     let count = params + nodes.len();
@@ -63,7 +73,13 @@ fn live_selected<T: Inputs>(
 
 // The caller seeds each exit operand with the end position. Work
 // backwards in that same table to include the operands of live nodes.
-fn trace_selected<T: Inputs>(T policy, int params, Vec<Node> nodes, Vec<int> last, bool indexed) {
+fn trace_selected<T: Inputs>(
+    T policy,
+    int params,
+    readonly Vec<Node> nodes,
+    Vec<int> last,
+    bool indexed,
+) {
     let id = params + nodes.len();
     while id > params {
         id = id - 1;

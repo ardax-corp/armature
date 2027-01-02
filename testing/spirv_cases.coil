@@ -22,7 +22,9 @@ use env::args;
 use io::file::write_bytes;
 use io::stdout;
 use io::sync::write_all;
+use spirv_doubles::{double_ratios, doubles, mix_double};
 use spirv_floats::{floats, mix, ratios};
+use spirv_groups::{MEMBERS, alone, contended, exchange, group_inputs, scan, shared_operations};
 use spirv_lanes::{operations, places, places_mix, quotients, weave};
 use spirv_memory::{bits, narrow, pair, pair_hash, stir};
 use string::to_bytes;
@@ -164,6 +166,8 @@ enum Kind {
     Plain,
     // They carry an F32.
     Single,
+    // They carry an F64.
+    Double,
     // They use bytes, halves and bit operations.
     Narrow,
     // They carry a vector.
@@ -182,11 +186,14 @@ impl Random {
     }
 }
 
-// Row address, steps left, hash, a 32-bit word, a flag and maybe an F32 or a vector.
+// Row address, steps left, hash, a 32-bit word, a flag and maybe a float or a vector.
 fn state(Kind kind) -> Vec<Width> {
     let list: Vec<Width> = [Width::I64, Width::I64, Width::I64, Width::I32, Width::Bool];
     if kind == Kind::Single {
         list.push(Width::F32);
+    }
+    if kind == Kind::Double {
+        list.push(Width::F64);
     }
     if kind == Kind::Lanes {
         list.push(Width::I32x4);
@@ -208,6 +215,11 @@ fn step(Block b, int salt, Kind kind) -> Vec<int> {
         let bits = b.push(Node::Convert(Conversion::Bitcast, extra));
         let high = b.push(Node::Convert(Conversion::ZeroExtend, bits));
         mixed = b.push(Node::Apply(Binary::Add, mixed, high));
+    }
+    if kind == Kind::Double {
+        extra = mix_double(b, 5, 3, salt);
+        let bits = b.push(Node::Convert(Conversion::Bitcast, extra));
+        mixed = b.push(Node::Apply(Binary::Add, mixed, bits));
     }
     if kind == Kind::Lanes {
         extra = weave(b, 5, mixed, salt);
@@ -268,6 +280,9 @@ fn start(Kind kind) -> Block {
     let now: Vec<int> = [row, fuel, hash, 2, flag];
     if kind == Kind::Single {
         now.push(b.push(Node::LoadAt(Width::F32, row, 8)));
+    }
+    if kind == Kind::Double {
+        now.push(b.push(Node::LoadAt(Width::F64, row, 8)));
     }
     if kind == Kind::Lanes {
         now.push(b.push(Node::LoadAt(Width::I32x4, row, 8)));
@@ -601,11 +616,30 @@ fn main() {
     out.options.define("pair_hash", pair_hash());
     out.add("pair", new ComputeShader((8, 1, 1), both), pair())?;
     out.options.functions = Vec::new();
+    out.options.operations = shared_operations();
+    let group = new ComputeShader((MEMBERS, 1, 1), group_inputs());
+    out.add("group_scan", group, scan())?;
+    out.add("group_contended", group, contended())?;
+    out.add("group_alone", group, alone())?;
+    for seed in 0..30 {
+        let callee = "group_body_" + seed.show();
+        let random = new Random(seed, Kind::Plain);
+        let body = new Program([pass()], random, false).finish(Width::I64, None);
+        let _ = m.graph(callee, body)?;
+        out.options.functions = [(callee, body)];
+        out.add("group_exchange_" + seed.show(), group, exchange(callee))?;
+    }
+    out.options.functions = Vec::new();
     out.kernel("float_all", floats(kernel_params()))?;
     out.random("float_", Kind::Single, 100, 300)?;
     out.options.floats.approximate = true;
     out.kernel("float_quotients", quotients(kernel_params()))?;
     out.kernel("float_ratios", ratios(kernel_params()))?;
+    out.kernel("double_all", doubles(kernel_params()))?;
+    out.kernel("double_ratios", double_ratios(kernel_params()))?;
+    out.random("double_", Kind::Double, 50, 100)?;
+    out.options.floats.subnormal = true;
+    out.write("strict_doubles", kernel, doubles(kernel_params()))?;
     if write_bytes(argv[1] + "/reference.o", m.finish()?).is_err() ||
        write_all(stdout(), to_bytes(out.names)).is_err() {
         raise Error::Unsupported("write failed");

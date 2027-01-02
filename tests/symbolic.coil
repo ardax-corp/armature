@@ -177,7 +177,7 @@ class CountLoads {
 }
 
 impl MoveSink for CountLoads {
-    pub fn move_value(CountLoads sink, Machine target, int dst, int src, int scratch) {
+    pub fn move_value(CountLoads sink, readonly Machine target, int dst, int src, int scratch) {
         if src >= FIRST_SLOT {
             sink.loads = sink.loads + 1;
         }

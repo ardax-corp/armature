@@ -11,6 +11,7 @@ use armature::compiled::Body;
 use armature::darwin_frames::apple_profile;
 use armature::darwin_frames::function_body;
 use armature::darwin_frames::graph_body;
+use armature::elf_unwind::ready;
 use armature::macho::CPU_X86_64;
 use armature::macho::CPU_ARM64;
 use armature::macho::plain_unit;
@@ -403,6 +404,7 @@ impl Module {
             return new Module(platform, plain_unit(arm, features), [], [], None, None);
         }
         let (frames, profile) = apple_profile(arm, features);
+        let r = ready(profile);
         let unit = Unit::new(
             if arm {
                 4
@@ -414,8 +416,8 @@ impl Module {
             } else {
                 CPU_X86_64
             },
-            fn (Function f) use (profile, features) => function_body(profile, features, f),
-            fn (Graph g) use (profile, features) => graph_body(profile, features, g),
+            fn (Function f) use (r, features) => function_body(r, features, f),
+            fn (Graph g) use (r, features) => graph_body(r, features, g),
             mac_patch_size,
         );
         return new Module(platform, unit, [], [], Some(frames), Some(profile));

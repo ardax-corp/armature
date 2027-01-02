@@ -22,7 +22,7 @@ fn vex(Code code, int map, int prefix, int opcode, bool wide, int reg, int extra
 }
 
 /// POPCNT, LZCNT and TZCNT define the result for a zero input.
-fn count(Code code, Features cpu, Unary op, bool wide, int dst, int src) -> bool {
+fn count(Code code, Features cpu, readonly Unary op, bool wide, int dst, int src) -> bool {
     let opcode = match op {
         Unary::PopCount => if cpu.has(Feature::Popcnt) {
             0x0fb8
@@ -55,7 +55,7 @@ fn count(Code code, Features cpu, Unary op, bool wide, int dst, int src) -> bool
 fn shift(
     Code code,
     Features cpu,
-    Binary op,
+    readonly Binary op,
     bool wide,
     int dst,
     int lhs,
@@ -123,7 +123,7 @@ fn and_not(Code code, Features cpu, bool wide, int dst, int lhs, int rhs) {
 }
 
 /// Baseline minimum and maximum. Both forms only need CMP and CMOV.
-fn extremum(Code code, Binary op, bool wide, int dst, int lhs, int rhs) {
+fn extremum(Code code, readonly Binary op, bool wide, int dst, int lhs, int rhs) {
     if dst == rhs {
         rhs = lhs;
         lhs = dst;

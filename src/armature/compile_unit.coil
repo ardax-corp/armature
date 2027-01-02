@@ -12,6 +12,7 @@ use armature::compile_sites::isolate;
 use armature::darwin::arm_graph;
 use armature::darwin_frames::apple_profile;
 use armature::darwin_frames::graph_body;
+use armature::elf_unwind::ready;
 use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
 use armature::ir::Error;
@@ -47,7 +48,8 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
             // Workers need only the per-function rule stream. The final
             // destination owns the CIE and all record placement.
             let (frames, profile) = apple_profile(arm, features);
-            let lower = fn (Graph g) use (profile, features) => graph_body(profile, features, g);
+            let r = ready(profile);
+            let lower = fn (Graph g) use (r, features) => graph_body(r, features, g);
             return emit(platform, lower, Unwind::Plain, Some(frames), input);
         }
         let lower = if arm {

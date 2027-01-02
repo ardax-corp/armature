@@ -77,7 +77,7 @@ An object that parses successfully proves only the first step.
 | Linux AArch64 AAPCS64 | ELF64, NEON, opt-in LSE helpers, Linux JIT | Indirect results, instruction cache synchronization |
 | Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, Zbb, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
 | macOS Intel and Apple Silicon | Two Mach-O ABIs, native loaders, compact unwind and DWARF | Exercise each ABI separately, especially variadics, unwind fallback, debugger visibility and executable memory policy |
-| Windows x64, experimental | COFF, CodeView, dynamic function tables | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks |
+| Windows x64, experimental | COFF, opt-in POPCNT, LZCNT, BMI1 and BMI2, CodeView, termination handlers, native loader | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks. Ordinary signatures reject I128 |
 
 ## Remaining work in suggested order
 
@@ -169,12 +169,11 @@ infer roots from integer width.
 On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
 through folding, inlining, a spill, a call and a join on all three targets.
 LLDB does the same on both macOS architectures and Linux x86-64, in objects
-and JIT images.
+and JIT images. DbgHelp does it on Windows x64.
 
-**Audit.** Repeat that trace in a debugger for Windows. Use
-`codeview_locals.coil` and the platform frame writers. Inspect actual
-breakpoints, parameters, moving locals, unavailable values, inline frames
-and line stepping. Check prologues, epilogues and multiple exits.
+**Audit.** Inspect actual breakpoints, parameters, moving locals,
+unavailable values, inline frames and line stepping. Check prologues,
+epilogues and multiple exits.
 
 **Covered.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
 on Linux and macOS and [termination handlers](modules.md#release-owners-on-windows)
@@ -183,20 +182,22 @@ on Windows release explicit owners, in objects and JIT images.
 **Audit.** For every new kind of protected call, throw through
 direct and indirect calls with stack arguments, local owners and buffered
 results. Verify cleanup order, exactly-once release and propagation to the
-original catcher. A normal return must skip the exception path. Test explicit traps, runtime error returns, debugger
-walks and system exception cleanup independently.
+original catcher. A normal return must skip the exception path. Test
+explicit traps, runtime error returns, debugger walks and system exception
+cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
 
-The Linux loader has tests for two copies, failed loads, retried removal
-and repeated use. The JIT guide states
+The Linux and Windows loaders have tests for two copies, failed loads,
+retried removal and repeated use. The JIT guide states
 [who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
 
 The macOS loader runs [under the hardened runtime](jit.md#sign-for-the-hardened-runtime)
-and registers images with [LLDB](jit.md#debug-in-lldb).
+and registers images with [LLDB](jit.md#debug-in-lldb). Windows offers
+[no registration for a debugger](jit.md#debug-generated-code-on-windows),
+only names inside the process.
 
-**Gap.** Add native debugger registration
-for Windows. Start with a platform fixture that loads two copies
+**Audit.** For a new platform, start with a fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
@@ -270,8 +271,8 @@ and [precision costs](precision.md).
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
-- Follow up on the [open observations](costs.md#where-to-look-next) in the
-  baseline. Choices inside the emitter, such as immediates and loop
+- Follow up on [where compile work goes](costs.md#where-compile-work-goes).
+  Choices inside the emitter, such as immediates and loop
   registers, still need switches before their cost can be isolated.
 - When output changes, follow the [cache revision rules](cache.md#what-invalidates-an-entry).
   Extend `tests/cache_stress.coil` when a new input reaches the cache key.
@@ -289,8 +290,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-integer, F32 and vector kernels and compares them with native code on a
-software Vulkan driver. Workgroup memory and a run on a real GPU are open.
+integer, float and vector kernels and compares them with native code on a
+software Vulkan driver. Workgroups can share memory. A run on a real GPU is
+open.
 
 ## Research issue index
 
@@ -343,7 +345,7 @@ host and toolchain prerequisites.
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-graph-runtime.sh tail_calls --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
+| Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-lifetimes.sh`, `check-windows-value-trace.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

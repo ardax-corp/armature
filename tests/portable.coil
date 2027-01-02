@@ -160,7 +160,13 @@ test("snapshot transport preserves arbitrary operands, including unfinished grap
     let g = copy.thaw();
     assert!(g.blocks.len() == 3 && g.result == Width::I128);
     assert!(g.blocks[0].params == b.params && g.blocks[0].nodes == nodes);
-    assert!(g.blocks[0].exit == b.exit);
+    // An edge is a new object, so compare what it holds.
+    if let Exit::Jump(edge) = g.blocks[0].exit {
+        let args: Vec<int> = [2, 1];
+        assert!(edge.target == 3 && edge.args == args);
+    } else {
+        panic "lost jump";
+    }
     assert!(g.blocks[1].exit == trap.exit && g.blocks[2].exit == Exit::Unset);
     assert!(freeze(new Graph([], w)).thaw().blocks.len() == 0);
 }

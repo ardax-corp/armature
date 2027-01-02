@@ -21,7 +21,7 @@ enum Packing {
     Scalar,
     Sse2,
     Neon,
-    Custom(fn(Kernel, bool) -> bool),
+    Custom(fn(readonly Kernel, bool) -> bool),
 }
 
 const GENERAL_BYTES = -1;
@@ -31,13 +31,13 @@ const SPLAT_BYTE = -2;
 const REPEATED_BYTES = -3;
 
 // Without liveness information, conservatively check even unused steps.
-fn arithmetic_mask(bool x86, Kernel k, Option<Vec<int>> last, int free) -> int {
+fn arithmetic_mask(bool x86, readonly Kernel k, Option<Vec<int>> last, int free) -> int {
     return available_for(x86, k, last, free, 14);
 }
 
 // Reserve the same scratch registers used by emission. The shared
 // bank has only the last pair, so kernels needing scratch fall back.
-fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratch) -> int {
+fn available_for(bool x86, readonly Kernel k, Option<Vec<int>> last, int free, int scratch) -> int {
     if !x86 && k.shape != Shape::I64x2 {
         return free;
     }
@@ -105,7 +105,7 @@ fn available_for(bool x86, Kernel k, Option<Vec<int>> last, int free, int scratc
 
 // Use only volatile registers. The two-register shared bank makes
 // reusing an input at its last use particularly valuable.
-fn schedule(bool x86, Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
+fn schedule(bool x86, readonly Kernel k, Vec<int> last, bool shared_fp) -> Option<Vec<int>> {
     let free = volatile_mask(x86);
     if shared_fp {
         // XMM14/15 are the scalar scratch pair. On Arm use V16
@@ -135,7 +135,7 @@ fn volatile_mask(bool x86) -> int {
 // region the pair ends the contiguous volatile register bank.
 const WIN_SCRATCH = 4;
 
-fn sse_schedule(Kernel k, Vec<int> last, int bank, int scratch) -> Option<Vec<int>> {
+fn sse_schedule(readonly Kernel k, Vec<int> last, int bank, int scratch) -> Option<Vec<int>> {
     let free = available_for(true, k, Some(last), bank, scratch);
     return schedule_mask(k, last, free, true);
 }
@@ -148,18 +148,18 @@ fn sse_bank(int pair, bool shared) -> int {
     };
 }
 
-fn win_inline(Kernel k, bool shared) -> bool {
+fn win_inline(readonly Kernel k, bool shared) -> bool {
     let last = verify(k).unwrap_or(Vec::new());
     return sse_schedule(k, last, sse_bank(WIN_SCRATCH, shared), WIN_SCRATCH).is_some();
 }
 
-fn schedule_mask(Kernel k, Vec<int> last, int free, bool x86) -> Option<Vec<int>> {
+fn schedule_mask(readonly Kernel k, Vec<int> last, int free, bool x86) -> Option<Vec<int>> {
     return allocate(k, last, free, x86, 0);
 }
 
 // SSE2 can overwrite the right input only by exchanging the operands.
 // Even floating add and multiply can select a different NaN payload.
-fn symmetric(Step step) -> bool {
+fn symmetric(readonly Step step) -> bool {
     if let Step::Apply(op, _, _) = step {
         return commutes(op);
     }
@@ -172,7 +172,7 @@ fn symmetric(Step step) -> bool {
     return false;
 }
 
-fn allocate(Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Vec<int>> {
+fn allocate(readonly Kernel k, Vec<int> last, int free, bool x86, int fixed) -> Option<Vec<int>> {
     let regs = filled(last.len(), -1);
     let id = 0;
     while id < last.len() {
@@ -228,9 +228,9 @@ fn emit(Code code, Machine m, bool x86, Kernel k, Vec<int> regs, Vec<int> addres
 
 fn emit_region(
     Code code,
-    Machine m,
+    readonly Machine m,
     bool x86,
-    Kernel k,
+    readonly Kernel k,
     Vec<int> regs,
     Vec<int> addresses,
     int result,
@@ -262,7 +262,7 @@ fn emit_region(
     }
 }
 
-fn emit_steps(Code code, bool x86, Kernel k, Vec<int> regs, int scratch) {
+fn emit_steps(Code code, bool x86, readonly Kernel k, Vec<int> regs, int scratch) {
     for id in k.inputs..regs.len() {
         let dst = regs[id];
         if dst < 0 {
@@ -556,7 +556,7 @@ fn byte_candidate(Code code, int direction, int amount, int dst, int lo, int hi)
 
 // Select shifted lanes independently at each power of two using a
 // sign-expanded count bit. Snapshot counts even for x << x.
-fn sse_narrow_shift(Code code, Shape shape, Binary op, int dst, int b, int scratch) {
+fn sse_narrow_shift(Code code, Shape shape, readonly Binary op, int dst, int b, int scratch) {
     let counts = scratch - 1;
     let mask = scratch;
     let candidate = scratch + 1;
@@ -695,7 +695,7 @@ fn neon_shift(Code code, Shape shape, Binary op, int dst, int a, int count) {
 
 // SSE2 compares overwrite their first source. Reverse the operands
 // during allocation as well as emission so a dying source can be reused.
-fn sources(bool x86, Step step) -> (int, int) {
+fn sources(bool x86, readonly Step step) -> (int, int) {
     if x86 {
         if let Step::CompareFloat(op, a, b) = step {
             if op == FloatCmp::Gt || op == FloatCmp::Ge {
@@ -761,7 +761,7 @@ fn sse_gt64(Code code, bool unsigned, int a, int b, int tmp) {
     code.emit(0xf5);
 }
 
-fn sse_compare(Code code, Shape shape, Binary op, int dst, int b, int tmp) {
+fn sse_compare(Code code, Shape shape, readonly Binary op, int dst, int b, int tmp) {
     let lane = size(shape);
     if op == Binary::Eq || op == Binary::Ne {
         if lane == 3 {
@@ -802,7 +802,7 @@ fn sse_compare(Code code, Shape shape, Binary op, int dst, int b, int tmp) {
     }
 }
 
-fn neon_compare(Code code, Shape shape, Binary op, int dst, int a, int b) {
+fn neon_compare(Code code, Shape shape, readonly Binary op, int dst, int a, int b) {
     let opcode = match op {
         Binary::Eq => 0x6e208c00,
         Binary::Ne => 0x6e208c00,
@@ -825,7 +825,7 @@ fn neon_compare(Code code, Shape shape, Binary op, int dst, int a, int b) {
     }
 }
 
-fn sse_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b) {
+fn sse_compare_float(Code code, bool double, readonly FloatCmp op, int dst, int a, int b) {
     if dst != a {
         rr(code, 0x6f, dst, a);
     }
@@ -849,7 +849,7 @@ fn sse_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b)
     code.emit(predicate);
 }
 
-fn neon_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b) {
+fn neon_compare_float(Code code, bool double, readonly FloatCmp op, int dst, int a, int b) {
     let precision = if double {
         1 << 22
     } else {
@@ -881,7 +881,7 @@ fn neon_compare_float(Code code, bool double, FloatCmp op, int dst, int a, int b
     }
 }
 
-fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
+fn sse(Code code, Shape shape, readonly Binary op, int dst, int a, int b, int scratch) {
     if dst != a {
         rr(code, 0x6f, dst, a);
     }
@@ -918,7 +918,7 @@ fn sse(Code code, Shape shape, Binary op, int dst, int a, int b, int scratch) {
 
 // Eight word indices fit in eight nibbles. Reuse this representation
 // for both halves of a byte shuffle without building temporary vectors.
-fn word_order(Vec<int> order, int start, int shift) -> int {
+fn word_order(readonly Vec<int> order, int start, int shift) -> int {
     let words = 0;
     for i in 0..8 {
         words |= (order[start + i] >> shift) << (4 * i);
@@ -992,7 +992,7 @@ fn shuffle_words(Code code, int dst, int src, int words, int scratch) {
 
 // Nonnegative plans preserve pairs, optionally swapping every pair.
 // Share this decision with scratch reservation, including dead-source reuse.
-fn byte_plan(Vec<int> order) -> int {
+fn byte_plan(readonly Vec<int> order) -> int {
     let swap = order[0] & 1;
     let words = 0;
     for i in 0..8 {
@@ -1020,7 +1020,15 @@ fn byte_plan(Vec<int> order) -> int {
 // the high end of its word. Multiplication by 256 discards the high
 // byte, multiplication by 1 preserves it. The final logical shift
 // leaves values in 0..255, so PACKUSWB cannot saturate.
-fn byte_half(Code code, int dst, int src, Vec<int> order, int start, int scratch, bool repeat) {
+fn byte_half(
+    Code code,
+    int dst,
+    int src,
+    readonly Vec<int> order,
+    int start,
+    int scratch,
+    bool repeat,
+) {
     let tmp = scratch;
     let factors = scratch + 1;
     shuffle_words(code, dst, src, word_order(order, start, 1), tmp);
@@ -1061,7 +1069,7 @@ fn byte_half(Code code, int dst, int src, Vec<int> order, int start, int scratch
     }
 }
 
-fn shuffle_bytes(Code code, int dst, int src, Vec<int> order, int scratch) {
+fn shuffle_bytes(Code code, int dst, int src, readonly Vec<int> order, int scratch) {
     let plan = byte_plan(order);
     if plan == SPLAT_BYTE {
         let lane = order[0];
@@ -1107,7 +1115,7 @@ fn shuffle_bytes(Code code, int dst, int src, Vec<int> order, int scratch) {
     }
 }
 
-fn shuffle(Code code, int dst, int src, Vec<int> order) {
+fn shuffle(Code code, int dst, int src, readonly Vec<int> order) {
     let control = 0;
     let i = 0;
     while i < 4 {
@@ -1123,7 +1131,7 @@ fn shuffle(Code code, int dst, int src, Vec<int> order) {
     code.emit(control);
 }
 
-fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
+fn neon(Code code, Shape shape, readonly Binary op, int dst, int a, int b) {
     if is_comparison(op) {
         neon_compare(code, shape, op, dst, a, b);
         return;
@@ -1171,7 +1179,7 @@ fn neon(Code code, Shape shape, Binary op, int dst, int a, int b) {
 
 // DUP broadcasts lane zero of the result. INS fills only differing lanes.
 // Keep an aliased source in V31 until the last read.
-fn permute(Code code, Shape shape, int dst, int src, Vec<int> order) {
+fn permute(Code code, Shape shape, int dst, int src, readonly Vec<int> order) {
     let s = size(shape);
     let i = 0;
     let reverse = true;
@@ -1206,7 +1214,7 @@ fn permute(Code code, Shape shape, int dst, int src, Vec<int> order) {
     }
 }
 
-fn sse_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
+fn sse_float(Code code, bool double, readonly FloatOp op, int dst, int a, int b) {
     if dst != a {
         rr(code, 0x6f, dst, a);
     }
@@ -1225,7 +1233,7 @@ fn sse_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
     code.emit(0xc0 | ((dst & 7) << 3) | (b & 7));
 }
 
-fn neon_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
+fn neon_float(Code code, bool double, readonly FloatOp op, int dst, int a, int b) {
     let opcode = match op {
         FloatOp::Add => 0x4e20d400,
         FloatOp::Sub => 0x4ea0d400,
@@ -1242,11 +1250,11 @@ fn neon_float(Code code, bool double, FloatOp op, int dst, int a, int b) {
 // registers are local to this operation, so no scalar call frame is needed.
 fn emit_inline(
     Code code,
-    Machine m,
+    readonly Machine m,
     bool x86,
-    Kernel k,
-    Vec<int> args,
-    Vec<int> homes,
+    readonly Kernel k,
+    readonly Vec<int> args,
+    readonly Vec<int> homes,
     int dst,
     bool shared_fp,
 ) {
@@ -1255,11 +1263,11 @@ fn emit_inline(
 
 fn emit_with_pair(
     Code code,
-    Machine m,
+    readonly Machine m,
     bool x86,
-    Kernel k,
-    Vec<int> args,
-    Vec<int> homes,
+    readonly Kernel k,
+    readonly Vec<int> args,
+    readonly Vec<int> homes,
     int dst,
     bool shared_fp,
     int pair,
@@ -1280,7 +1288,7 @@ fn emit_with_pair(
 
 // PSLLQ and PSRLQ read one unsigned count from the low 64 bits.
 // Shift two snapshots with different counts, then join their useful halves.
-fn sse_wide_shift(Code code, Binary op, int dst, int b, int scratch) {
+fn sse_wide_shift(Code code, readonly Binary op, int dst, int b, int scratch) {
     let counts = scratch - 1;
     let high = scratch;
     let sign = scratch + 1;

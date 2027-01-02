@@ -29,9 +29,11 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::inline_debug::FramedOutput;
 use armature::inline_debug::Mapped;
+use armature::inline_debug::Output;
 use armature::inline_debug::Source;
 use armature::inline_debug::Statement;
 use armature::inline_debug::call_statements;
+use armature::inline_debug::compile as compile_platform;
 use armature::inline_debug::compile_unwind_for;
 use armature::inline_debug::expand;
 use armature::inline_debug::mapped;
@@ -153,7 +155,7 @@ fn source() -> Result<Mapped, string> {
 
 /// The value IDs belong to the optimized graph, so find the operations
 /// that survived before placing any stop.
-fn compile(TargetSpec spec) -> Result<FramedOutput, string> {
+fn stopped() -> Result<Mapped, string> {
     let body = optimize(source()?, tracked_graphs(false))?;
     let g = body.graph;
     if g.blocks.len() != 4 {
@@ -195,7 +197,7 @@ fn compile(TargetSpec spec) -> Result<FramedOutput, string> {
         }
     }
     let rest = new Watch(1, "rest", Scalar::I64);
-    let traced = call_statements(
+    let stops = call_statements(
         g,
         lines,
         [
@@ -210,5 +212,14 @@ fn compile(TargetSpec spec) -> Result<FramedOutput, string> {
             new Statement(3, last, last + 1, [new Watch(0, "total", Scalar::I64), rest]),
         ],
     )?;
-    return compile_unwind_for(spec, expand(traced, "mix", mix()?)?);
+    return expand(stops, "mix", mix()?);
+}
+
+fn compile(TargetSpec spec) -> Result<FramedOutput, string> {
+    return compile_unwind_for(spec, stopped()?);
+}
+
+/// The same function with the frame that the Windows object writer expects.
+fn compile_windows() -> Result<Output, string> {
+    return compile_platform(TargetSpec::parse("x86_64-windows")?, stopped()?);
 }

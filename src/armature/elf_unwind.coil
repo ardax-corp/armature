@@ -1,3 +1,6 @@
+use armature::Moves;
+use armature::machine::RangeEncoder;
+
 // A target owns its frame instructions and DWARF register numbering.
 // One trace is shared only by the callbacks for the current emission.
 use armature::Artifact;
@@ -40,9 +43,14 @@ use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_classified_with_saves;
+use armature::scalar_graph::lower_ready;
+use armature::scalar_graph::Banks;
+use armature::scalar_graph::banks;
+use armature::scalar_graph::pair_policy;
 use armature::scalar_graph::emit_scalar_graph;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
 use armature::x64::steady as x_steady;
@@ -63,10 +71,10 @@ shared class Profile {
     pub setup: fn(Trace, Code) -> unit,
     pub leave: fn(Trace, Code) -> unit,
     pub make_float: fn(Machine) -> FloatTarget,
-    pub unshared: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
+    pub unshared: RangeEncoder,
     pub pairs: PairRule,
     pub packing: Packing,
-    pub steady: fn(Node) -> bool,
+    pub steady: fn(readonly Node) -> bool,
     // Whether the function has a frame record.
     pub framed: bool,
     pub saved: int,
@@ -149,7 +157,7 @@ fn enter(Profile p, Code code) {
     p.setup(p.trace, code);
 }
 
-fn always_steady(Node node) -> bool {
+fn always_steady(readonly Node node) -> bool {
     return true;
 }
 
@@ -167,7 +175,7 @@ fn begin(Profile p, bool framed) {
 // All three profiles use the encoder numbers for their preserved GPRs
 // (including RBX and R12-R15) and a CIE data alignment factor of -8.
 // The saves sit above locals, at most 16 + 32*8 bytes below the CFA.
-fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
+fn record_saves(Profile p, int pc, readonly Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
     if let Some(record) = p.compact {
         record.integers(regs, count, distance);
@@ -181,7 +189,7 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
 }
 
 // These saves sit below the locals, at any distance that a frame allows.
-fn record_floats(Profile p, int pc, Vec<int> regs, int count, int distance) {
+fn record_floats(Profile p, int pc, readonly Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
     if let Some(record) = p.compact {
         record.floats(regs, count);
@@ -254,14 +262,14 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
         m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
     }
     let saves = new SaveMap(
-        fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_saves(
+        fn (int pc, readonly Vec<int> regs, int count, int distance) use (p) => record_saves(
             p,
             pc,
             regs,
             count,
             distance,
         ),
-        fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_floats(
+        fn (int pc, readonly Vec<int> regs, int count, int distance) use (p) => record_floats(
             p,
             pc,
             regs,
@@ -270,6 +278,7 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
         ),
         fn (int pc) use (p) => forget_saves(p, pc),
         p.compact.is_some(),
+        Some(fn (readonly Moves moves) use (p) => p.trace.moved(moves)),
     );
     return (m, saves);
 }
@@ -282,13 +291,12 @@ fn emit(
     FloatTarget t,
 ) -> Result<Artifact, Error> {
     let (framed, saves) = prepare_frame(p, m);
-    m = framed;
     // Protected calls have already been mapped to the final graph.
     if t.hooks.is_some() {
-        return emit_scalar_graph(m, t, g, types, Some(saves), Some(p.unshared));
+        return emit_scalar_graph(framed, t, g, types, Some(saves), Some(p.unshared));
     }
     return lower_classified_with_saves(
-        m,
+        framed,
         g,
         types,
         t,
@@ -299,9 +307,31 @@ fn emit(
     );
 }
 
-fn lower(Profile p, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+// What every ordinary function of a module needs to know about its target.
+// The functions only read it, so build it once.
+shared class Ready {
+    pub machine: Machine,
+    pub banks: Banks,
+    pub policy: Option<Policy>,
+    pub packing: Packing,
+    pub saves: Option<SaveMap>,
+}
+
+fn ready(Profile p) -> Ready {
     let m = p.machine();
-    return emit(p, g, types, m, scalar(p, m));
+    let t = scalar(p, m);
+    let (framed, saves) = prepare_frame(p, m);
+    return new Ready(
+        framed,
+        banks(t, Some(p.unshared)),
+        pair_policy(t, Some(p.pairs)),
+        p.packing,
+        Some(saves),
+    );
+}
+
+fn lower(Ready r, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    return lower_ready(r.machine, g, types, r.banks, r.policy, r.packing, r.saves);
 }
 
 fn begin_sites(Profile p, Sites sites, Code code) {
@@ -453,25 +483,18 @@ fn emit_cleanup(
     return Ok(id);
 }
 
-fn function(Profile p, Function f) -> Result<Artifact, Error> {
-    return lower(p, as_graph(f), [verify(f)?]);
-}
-
-fn graph(Profile p, Graph g) -> Result<Artifact, Error> {
-    return lower(p, g, verify_graph(g)?);
-}
-
 fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames, Profile) {
-    format.function = fn (Function f) use (p) => function(p, f);
-    format.graph = fn (Graph g) use (p) => graph(p, g);
+    let r = ready(p);
+    format.function = fn (Function f) use (r) => lower(r, as_graph(f), [verify(f)?]);
+    format.graph = fn (Graph g) use (r) => lower(r, g, verify_graph(g)?);
     return (format, frames, p);
 }
 
 /// Select the instruction forms before lowering. Cleanup bodies skip this
 /// step because their protected calls are planned on the original graph.
-fn tuned_body(Profile p, Graph g, Features features) -> Result<Artifact, Error> {
+fn tuned_body(Ready r, Graph g, Features features) -> Result<Artifact, Error> {
     let types = verify_graph(g)?;
-    return lower(p, native_graph(g, types, features), types);
+    return lower(r, native_graph(g, types, features), types);
 }
 
 /// The unwind rules do not depend on the optional instructions.
@@ -484,8 +507,9 @@ fn tuned_profile(Native cpu, bool vector, Features features) -> (ElfTarget, Fram
     if !features.is_empty() {
         p.machine = fn () use (cpu, features) => tuned_machine(cpu, features);
         format.attributes = tuned_elf(cpu, vector, features).attributes;
-        format.function = fn (Function f) use (p, features) => tuned_body(p, as_graph(f), features);
-        format.graph = fn (Graph g) use (p, features) => tuned_body(p, g, features);
+        let r = ready(p);
+        format.function = fn (Function f) use (r, features) => tuned_body(r, as_graph(f), features);
+        format.graph = fn (Graph g) use (r, features) => tuned_body(r, g, features);
     }
     return (format, frames, p);
 }

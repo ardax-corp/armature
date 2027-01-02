@@ -11,6 +11,32 @@ use armature::features::Features;
 // stack parameters are separate and must remain addressable above this range.
 const BUILTIN_FRAME_LIMIT = 98304;
 
+/// Emits every node of a block. The four vectors hold the nodes, the width of
+/// each value, its home and the registers to save around each call. They and
+/// the machine are readonly, so a caller can pass what it shares without a copy.
+type NodeEncoder = fn(
+    Code,
+    readonly Machine,
+    readonly Vec<Node>,
+    readonly Vec<Width>,
+    readonly Vec<int>,
+    readonly Vec<int>,
+) -> unit;
+
+/// The same for the values from one ID up to, but not including, another. The
+/// last argument is the mask of registers in use.
+type RangeEncoder = fn(
+    Code,
+    readonly Machine,
+    readonly Vec<Node>,
+    readonly Vec<Width>,
+    readonly Vec<int>,
+    readonly Vec<int>,
+    int,
+    int,
+    int,
+) -> unit;
+
 // Integer register convention. Masks use the encoder's register numbers.
 // The pointer register is reserved at block boundaries for parallel copies.
 class Abi {
@@ -69,9 +95,9 @@ class Machine {
     pub patch: fn(Code, int, int) -> bool,
     pub ret: fn(Code) -> unit,
     pub call: fn(Code, int) -> unit,
-    pub fits: fn(Binary, int) -> bool,
-    pub branch_fits: fn(Binary, int) -> bool,
-    pub branch: fn(Code, Condition, bool, bool) -> int,
+    pub fits: fn(readonly Binary, int) -> bool,
+    pub branch_fits: fn(readonly Binary, int) -> bool,
+    pub branch: fn(Code, readonly Condition, bool, bool) -> int,
     pub resolve: fn(Code, int, int) -> bool,
     pub trap: fn(Code) -> unit,
     // Canonicalize an incoming C _Bool in place, including call results.
@@ -79,8 +105,10 @@ class Machine {
     pub address: fn(Code, int, string) -> unit,
     // Optional scalar access (width, bytes, signed, dst, value or -1,
     // base, index, shift, byte offset). See docs/targets.md for spill rules.
-    pub indexed: Option<fn(Code, Machine, Width, int, bool, int, int, int, int, int, int) -> unit>,
-    pub overflow: Option<fn(Code, Binary, bool, int, int, int, bool, bool) -> int>,
+    pub indexed: Option<
+        fn(Code, readonly Machine, readonly Width, int, bool, int, int, int, int, int, int) -> unit,
+    >,
+    pub overflow: Option<fn(Code, readonly Binary, bool, int, int, int, bool, bool) -> int>,
     // Optional instructions the built-in encoders may use. Custom targets
     // with their own encoders pass Features::none().
     pub features: Features,
@@ -100,7 +128,12 @@ impl Machine {
 }
 
 impl Inputs for Machine {
-    pub fn uses(Machine policy, Vec<Node> nodes, int params, Node node) -> (int, int) {
+    pub fn uses(
+        readonly Machine policy,
+        readonly Vec<Node> nodes,
+        int params,
+        readonly Node node,
+    ) -> (int, int) {
         if let Node::Apply(op, a, b) = node {
             let (src, imm) = select(policy.fits, nodes, params, op, a, b);
             if imm >= 0 {

@@ -1200,7 +1200,7 @@ body before allocating registers. Unchanged blocks can be shared with the
 input. Treat both bodies as immutable.
 
 Use `armature::vector_packed::Packing::Custom(supports)` for a new target.
-The callback `supports(Kernel k, bool shared_fp) -> bool` returns true
+The callback `supports(readonly Kernel k, bool shared_fp) -> bool` returns true
 when the emitter can handle the complete kernel with the available
 registers. Set `shared_fp` if the surrounding code already requires scalar
 floating-point allocation. The callback may run again with `shared_fp`

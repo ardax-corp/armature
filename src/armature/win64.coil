@@ -73,11 +73,11 @@ fn target() -> Machine {
     return m;
 }
 
-fn saturate(Code code, bool wide, bool long, Extension ext, int dst, int src) {
+fn saturate(Code code, bool wide, bool long, readonly Extension ext, int dst, int src) {
     saturate_with(4, 5, code, wide, long, ext, dst, src);
 }
 
-fn unary(Code code, Unary op, bool wide, int dst, int src) {
+fn unary(Code code, readonly Unary op, bool wide, int dst, int src) {
     unary_with(5, code, op, wide, dst, src);
 }
 

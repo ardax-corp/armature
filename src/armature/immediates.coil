@@ -2,27 +2,42 @@ use armature::ir::{Node, Binary, Width};
 
 // Interpret the low word as signed for sign-extending immediate fields.
 fn literal(readonly Node node) -> int {
-    return match node {
-        Node::Const(Width::I32, n) => ((n & 0xffffffff) ^ 0x80000000) - 0x80000000,
-        Node::Const(_, n) => n,
-        default => 0,
-    };
+    if let Node::Const(w, n) = node {
+        if w == Width::I32 {
+            return ((n & 0xffffffff) ^ 0x80000000) - 0x80000000;
+        }
+        return n;
+    }
+    return 0;
 }
 
-fn fits(fn(Binary, int) -> bool accepts, Binary op, readonly Node node) -> bool {
+// `T` is always Binary. Coil counts an enum without payloads that is passed
+// to a function value as written, even when the function takes it `readonly`,
+// and would copy the graph it came from. A type parameter avoids that.
+fn fits<T>(fn(readonly T, int) -> bool accepts, readonly T op, readonly Node node) -> bool {
     if let Node::Const(_, _) = node {
-        return accepts(op, literal(node)) || fits_twice(accepts, op, node);
+        return accepts(op, literal(node));
     }
     return false;
 }
 
-// A logical operation on 32 bits can also take a literal that the encoder
-// reads as the same word in both halves.
-fn fits_twice(fn(Binary, int) -> bool accepts, Binary op, readonly Node node) -> bool {
-    if let Node::Const(Width::I32, n) = node {
-        return is_logical(op) && accepts(op, (n & 0xffffffff) | (n << 32));
+// A 32-bit literal as the same word in both halves, see accepted.
+fn fits_twice<T>(fn(readonly T, int) -> bool accepts, readonly T op, readonly Node node) -> bool {
+    if let Node::Const(w, n) = node {
+        return w == Width::I32 && accepts(op, (n & 0xffffffff) | (n << 32));
     }
     return false;
+}
+
+/// Whether an operation has a form for this literal. A logical operation
+/// on 32 bits can also take one that the encoder reads as the same word in
+/// both halves.
+fn accepted(
+    fn(readonly Binary, int) -> bool accepts,
+    readonly Binary op,
+    readonly Node node,
+) -> bool {
+    return fits(accepts, op, node) || (is_logical(op) && fits_twice(accepts, op, node));
 }
 
 fn is_zero(readonly Node node) -> bool {
@@ -33,7 +48,7 @@ fn is_zero(readonly Node node) -> bool {
     };
 }
 
-fn is_logical(Binary op) -> bool {
+fn is_logical(readonly Binary op) -> bool {
     return match op {
         Binary::And => true,
         Binary::Or => true,
@@ -70,21 +85,21 @@ fn commutes(Binary op) -> bool {
 // The same rule drives physical liveness, allocation and instruction emission.
 // A subtraction from literal zero needs only its right operand, see negates().
 fn select(
-    fn(Binary, int) -> bool accepts,
-    Vec<Node> nodes,
+    fn(readonly Binary, int) -> bool accepts,
+    readonly Vec<Node> nodes,
     int params,
     Binary op,
     int a,
     int b,
 ) -> (int, int) {
-    if b >= params && fits(accepts, op, nodes[b - params]) {
+    if b >= params && accepted(accepts, op, nodes[b - params]) {
         return (a, b);
     }
-    if a >= params && commutes(op) && fits(accepts, op, nodes[a - params]) {
+    if a >= params && commutes(op) && accepted(accepts, op, nodes[a - params]) {
         return (b, a);
     }
     if let Binary::Sub = op {
-        if a >= params && is_zero(nodes[a - params]) && accepts(op, 0) {
+        if a >= params && is_zero(nodes[a - params]) && fits(accepts, op, nodes[a - params]) {
             return (b, a);
         }
     }
