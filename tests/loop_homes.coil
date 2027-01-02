@@ -1,3 +1,4 @@
+use armature::loop_homes::align_homes;
 use armature::loop_homes::edge_to;
 use armature::loop_homes::reclaim;
 use armature::ir::Error;
@@ -675,4 +676,36 @@ test("a second entry into a loop prevents register reclamation throughout its co
         assert!(spills(old.regs[id]) > 0 && spills(plan.regs[id]) == spills(old.regs[id]));
     }
     assert!(check_case(cpu, g).is_ok());
+}
+
+// A loop leaves from its header and from its end. The second way goes
+// through one more block, as the check of a remainder does.
+fn two_ways_out() -> Result<Graph, Error> {
+    let entry = new Block([Width::I64, Width::I64], [], Exit::Jump(new Edge(1, [0, 1])));
+    let head = new Block([Width::I64, Width::I64], [], Exit::Trap(0, 0));
+    let test = head.push(Node::Apply(Binary::LtS, 0, 1));
+    head.exit = Exit::Branch(test, new Edge(2, [0, 1]), new Edge(4, [0, 1]));
+    let body = new Block([Width::I64, Width::I64], [], Exit::Trap(0, 0));
+    let next = body.push(Node::Apply(Binary::Mul, 0, 1));
+    let again = body.push(Node::Apply(Binary::LtS, next, 1));
+    body.exit = Exit::Branch(again, new Edge(1, [next, 1]), new Edge(3, [next, 1]));
+    let check = new Block([Width::I64, Width::I64], [], Exit::Jump(new Edge(4, [0, 1])));
+    let after = new Block([Width::I64, Width::I64], [], Exit::Trap(0, 0));
+    after.exit = Exit::Return(after.push(Node::Apply(Binary::Sub, 0, 1)));
+    let g = new Graph([entry, head, body, check, after], Width::I64);
+    verify_graph(g)?;
+    return Ok(g);
+}
+
+test("the block after a loop takes the registers of the loop") {
+    let g = two_ways_out()?;
+    let m = native_machine(Native::SystemV64);
+    // The block on the second way keeps both values in memory.
+    let (a, b) = (FIRST_SLOT, FIRST_SLOT + 1);
+    let rows: Vec<Vec<int>> = [[7, 6], [0, 1, 2], [1, 2, 0, 8], [a, b], [1, 2, 0]];
+    let calls: Vec<bool> = [false, false, false, false, false];
+    align_homes(m, g, rows, 0, calls, None);
+    for block in [1, 2, 4] {
+        assert!(rows[block][0] == rows[0][0] && rows[block][1] == rows[0][1]);
+    }
 }
