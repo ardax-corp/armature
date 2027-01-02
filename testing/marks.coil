@@ -1,0 +1,26 @@
+// Tell whether a call reaches the packed part of a loop.
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Node;
+
+// The C programs compare results with this number.
+const MARK = 0x5ca1ab1e;
+
+/// Replace every packed block by a return of MARK.
+fn marked(Graph g) -> Graph {
+    for i in 0..g.blocks.len() {
+        let packed = false;
+        for node in g.blocks[i].nodes {
+            if let Node::Vector(_, _) = node {
+                packed = true;
+            }
+        }
+        if packed {
+            let b = Block::new(g.blocks[i].params);
+            b.exit = Exit::Return(b.push(Node::Const(g.result, MARK)));
+            g.blocks[i] = b;
+        }
+    }
+    return g;
+}

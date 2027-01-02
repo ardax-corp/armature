@@ -13,7 +13,8 @@ typedef uint64_t loop(void *, const void *, const void *, uint64_t, uint64_t, ui
     X(folded32) X(folded64) X(varied32) X(varied64) X(sum_u8_64) X(sum_s8_32) X(sum_s16_64)   \
     X(sum_u32_64) X(sum_s32_64) X(gap_sum) X(matches) X(larger_bytes) X(distance) \
     X(dot_s8_32) X(dot_s8_64) X(dot_s16_32) X(dot_s16_64) X(dot_s32_64) X(top_byte) X(copy_sum) \
-    X(blend) X(blend_literal) X(blur) X(saturate)
+    X(blend) X(blend_literal) X(blur) X(saturate) X(checked_s32_64) X(checked_u8_64) \
+    X(checked_u16_32) X(indexed)
 #define DECLARE(name) extern loop name, name##_scalar;
 LOOPS(DECLARE)
 #define ROW(name) {#name, {name##_scalar, name}},

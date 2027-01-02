@@ -1,5 +1,6 @@
 // Emit loops that search one array. See tests/vector_find.c for the
 // comparison.
+use checked_shapes::searches;
 use random_loops::random_search;
 use search_emit::emit_searches;
 use search_shapes::shapes;
@@ -11,5 +12,9 @@ fn random(int seed) -> Result<Graph, Error> {
 }
 
 fn main() {
-    emit_searches(shapes()?, random)?;
+    let list = shapes()?;
+    for shape in searches()? {
+        list.push(shape);
+    }
+    emit_searches(list, random)?;
 }

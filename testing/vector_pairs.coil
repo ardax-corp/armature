@@ -1,5 +1,6 @@
 // Emit loops that compare two arrays or copy up to a value. See
 // tests/vector_pairs.c for the comparison.
+use checked_shapes::copies;
 use pair_shapes::shapes;
 use random_loops::random_search;
 use search_emit::emit_searches;
@@ -11,5 +12,9 @@ fn random(int seed) -> Result<Graph, Error> {
 }
 
 fn main() {
-    emit_searches(shapes()?, random)?;
+    let list = shapes()?;
+    for shape in copies()? {
+        list.push(shape);
+    }
+    emit_searches(list, random)?;
 }

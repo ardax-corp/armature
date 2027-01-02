@@ -413,8 +413,8 @@ impl Trace {
         };
     }
 
-    // A literal small enough for the stride arithmetic.
-    fn small(int id) -> Option<int> {
+    /// A literal small enough for the stride arithmetic.
+    pub fn small(int id) -> Option<int> {
         if let Some(n) = self.literal(id) {
             if n > -LITERAL_LIMIT && n < LITERAL_LIMIT {
                 return Some(n);
