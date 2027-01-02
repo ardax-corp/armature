@@ -15,13 +15,16 @@ extern "C" Word batch(Word, Word, Word, Word, Word, Word);
 
 enum Event { Step, LeaveStep, First, Second, Last, Middle, Released, LeaveCaller, Caught, Destroyed };
 static Event events[10];
-static unsigned count;
+// The runtime destroys the exception after the last statement of the handler.
+// Clang for Windows would keep the count from before that.
+static volatile unsigned count;
 static Word handle, input;
 static int calls, throw_on;
 
 static void record(Event event) {
     assert(count < std::size(events));
-    events[count++] = event;
+    events[count] = event;
+    count = count + 1;
 }
 
 static void verify(std::initializer_list<Event> expected) {
