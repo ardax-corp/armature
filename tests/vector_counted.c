@@ -50,6 +50,7 @@ MAP(cipher, 8, get_8(a, i) ^ get_8(b, i) ^ (uint8_t)k)
 MAP(upper, 8, get_8(a, i) - (get_8(a, i) >= 97 && get_8(a, i) <= 122 ? 32 : 0))
 #define upper_signed_c upper_c
 MAP(halves, 16, (uint16_t)(((get_16(a, i) >> 4) + get_16(b, i) * 5) << 2))
+MAP(marks, 8, (uint32_t)(int8_t)get_8(a, i) == (uint32_t)k)
 MAP(fill, 16, (uint16_t)k)
 
 static uint64_t saxpy_c(ARGS) {
@@ -164,7 +165,7 @@ static uint64_t twice_c(ARGS) {
 #define SHAPES(X)                                                                 \
     X(scale32, 4, 0) X(scale64, 8, 0) X(saxpy, 4, 1) X(pointers, 8, 1)            \
     X(checked, 4, 0) X(signed_index, 4, 0) X(unsigned_index, 4, 0)                \
-    X(cipher, 1, 0) X(upper, 1, 0) X(upper_signed, 1, 0) X(halves, 2, 0)          \
+    X(cipher, 1, 0) X(upper, 1, 0) X(upper_signed, 1, 0) X(halves, 2, 0) X(marks, 1, 0)         \
     X(dot32, 4, 0) X(dot64, 8, 0) X(min_signed, 4, 0) X(max_signed, 4, 0)         \
     X(min_unsigned, 4, 0) X(max_unsigned, 4, 0) X(count, 4, 0)                    \
     X(conditional_sum, 8, 0) X(bottom, 8, 0) X(several, 4, 0) X(fill, 2, 0)       \

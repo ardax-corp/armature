@@ -1,0 +1,853 @@
+// Vectorize loops that stop on loaded data, such as a search for a value.
+// The packed loop only looks for the iteration that may leave the loop. It
+// then moves the scalar state there, and the original loop decides.
+//
+// Nothing says that the elements behind a match are readable. An aligned
+// block lies in one page, however, and the packed loop reads a block only
+// if it contains an element that the scalar loop would read as well.
+use armature::counted_loops::Copy;
+use armature::counted_loops::Join;
+use armature::counted_loops::Output;
+use armature::counted_loops::Plan;
+use armature::counted_loops::both;
+use armature::counted_loops::find_widened;
+use armature::counted_loops::guard;
+use armature::counted_loops::in_register;
+use armature::counted_loops::lane_index;
+use armature::counted_loops::least;
+use armature::counted_loops::mark;
+use armature::counted_loops::place_keys;
+use armature::counted_loops::repeatable;
+use armature::counted_loops::retarget;
+use armature::counted_loops::shared_lanes;
+use armature::counted_loops::split_test;
+use armature::counted_loops::spread;
+use armature::counted_loops::store_bits;
+use armature::counted_loops::unmarked;
+use armature::counted_loops::worthwhile;
+use armature::flow::successors;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Step;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::lanes;
+use armature::ir::signature_only;
+use armature::ir::two_fields;
+use armature::ir::width_bytes;
+use armature::lane_steps::Lanes;
+use armature::lane_steps::Source;
+use armature::loop_steps::push_steps;
+use armature::loop_steps::size as steps;
+use armature::loop_trace::Trace;
+use armature::loop_trace::VARIES;
+use armature::loop_trace::cycle;
+use armature::loop_trace::flatten;
+use armature::loop_trace::predecessor_counts;
+use armature::places::Places;
+use armature::vector_packed::compare_scratch;
+
+// Many searches end early. The first iterations stay scalar, since the
+// setup of the packed loop takes longer than they do.
+const WARMUP = 8;
+
+// Shorter arrays do not repay the setup of a packed loop.
+const SHORTEST = 24;
+
+// Blocks of 16 bytes per iteration of the long loop. The smallest page of
+// every target is a multiple of this group.
+const WIDEST = 4;
+
+// A limit beyond every address space keeps the byte counts positive. The
+// original loop continues in the unlikely case that it is reached.
+const FARTHEST = 1 << 56;
+
+/// The masks of one block and of a whole group. A set bit in `near` is a
+/// lane that passes every test if `passing`, or that fails one otherwise.
+class Search {
+    pub plan: Plan,
+    pub near: Output,
+    pub far: Option<Output>,
+    pub passing: bool,
+    pub groups: int,
+    // A load of the searched array, and its element size.
+    pub load: int,
+    pub bytes: int,
+}
+
+// SSE2 instructions beyond the first for each comparison. Other targets
+// need at most one more.
+fn excess(Kernel k) -> int {
+    let sum = k.steps.len();
+    for s in k.steps {
+        if let Step::Apply(op, _, _) = s {
+            if is_comparison(op) {
+                sum += 2 * compare_scratch(k.shape, op);
+            }
+        }
+    }
+    return sum;
+}
+
+fn find_mask(Trace t, Plan p, int load, int groups) -> Option<(Output, bool)> {
+    let best: Option<Output> = None;
+    let passing = false;
+    let (_, _, bytes) = t.access(load) ?? (0, 0, 0);
+    for pass in [false, true] {
+        if let Some(builder) = Lanes::open(t, t.widths[load], bytes, -1) {
+            if let Some(k) = builder.stops(p.stops, pass, groups) {
+                let (id, _) = p.stops[0];
+                let out = new Output(
+                    id,
+                    -1,
+                    Join::Apply(Binary::Or),
+                    k,
+                    builder.sources,
+                    builder.assumed,
+                );
+                let better = match best {
+                    Some(old) => excess(k) < excess(old.kernel),
+                    None => true,
+                };
+                if better {
+                    best = Some(out);
+                    passing = pass;
+                }
+            }
+        }
+    }
+    if let Some(out) = best {
+        return Some((out, passing));
+    }
+    return None;
+}
+
+// The loops read one address per iteration and keep nothing but counters.
+fn find_search(Trace t, Kernel -> bool select) -> Option<Search> {
+    let n = t.arity();
+    let p = Plan::empty();
+    for test in t.tests {
+        if !split_test(t, p, test.cond, test.expected) {
+            return None;
+        }
+    }
+    if p.stops.len() == 0 {
+        return None;
+    }
+    for i in 0..n {
+        if two_fields(t.widths[i]) || signature_only(t.widths[i]) || t.strides[i] == VARIES {
+            return None;
+        }
+    }
+    let load = -1;
+    for id in n..t.count() {
+        if !repeatable(t.body.nodes[id - n]) {
+            return None;
+        }
+        if let Some(access) = t.access(id) {
+            let (address, offset, bytes) = access;
+            if load < 0 {
+                load = id;
+                if t.strides[address] != bytes {
+                    return None;
+                }
+            } else {
+                let (first, start, size) = t.access(load) ?? (0, 0, 0);
+                if bytes != size || t.distance(first, address) != Some(start - offset) {
+                    return None;
+                }
+            }
+        }
+    }
+    if load < 0 {
+        return None;
+    }
+    let (_, _, bytes) = t.access(load) ?? (0, 0, 0);
+    p.group = SHORTEST;
+    find_widened(t, p);
+    if let Some(one) = find_mask(t, p, load, 1) {
+        let (near, passing) = one;
+        if !select(near.kernel) {
+            return None;
+        }
+        p.require(near);
+        let groups = WIDEST;
+        while groups > 1 {
+            if let Some(more) = find_mask(t, p, load, groups) {
+                let (far, same) = more;
+                if same == passing && select(far.kernel) {
+                    return Some(new Search(p, near, Some(far), passing, groups, load, bytes));
+                }
+            }
+            groups /= 2;
+        }
+        return Some(new Search(p, near, None, passing, 1, load, bytes));
+    }
+    return None;
+}
+
+fn log2(int n) -> int {
+    let bits = 0;
+    while 1 << bits < n {
+        bits += 1;
+    }
+    return bits;
+}
+
+/// Values that every packed block receives, in order. Header parameters
+/// keep their values from before the first iteration.
+class State {
+    pub widths: Vec<Width>,
+    // Position of each header parameter, or -1 while it waits in memory.
+    pub position: Vec<int>,
+    pub waiting: Vec<int>,
+    pub pool: Vec<(bool, int, int)>,
+    pub saved: int,
+    pub count: int,
+    pub constants: int,
+    pub mask: int,
+    pub at: int,
+    pub left: int,
+}
+
+fn add(State s, Width w) -> int {
+    s.widths.push(w);
+    return s.widths.len() - 1;
+}
+
+fn plan_state(Trace t, Search s, bool limited, bool counted) -> State {
+    let state = new State(Vec::new(), Vec::new(), Vec::new(), Vec::new(), -1, -1, -1, -1, -1, -1);
+    for i in 0..t.arity() {
+        if in_register(t.widths[i]) {
+            state.position.push(add(state, t.widths[i]));
+        } else {
+            state.position.push(-1);
+            state.waiting.push(i);
+        }
+    }
+    if state.waiting.len() > 0 {
+        state.saved = add(state, Width::I64);
+    }
+    let kernels = Plan::empty();
+    kernels.outputs.push(s.near);
+    if let Some(far) = s.far {
+        kernels.outputs.push(far);
+    }
+    state.pool = shared_lanes(kernels);
+    state.constants = state.widths.len();
+    for _ in state.pool {
+        let _ = add(state, Width::I64);
+    }
+    state.mask = add(state, Width::I64);
+    state.at = add(state, Width::I64);
+    if limited {
+        state.left = add(state, Width::I64);
+    }
+    if counted {
+        state.count = add(state, Width::I64);
+    }
+    return state;
+}
+
+fn same(State s) -> Vec<int> {
+    let ids: Vec<int> = Vec::with_capacity(s.widths.len() + 1);
+    for i in 0..s.widths.len() {
+        ids.push(i);
+    }
+    return ids;
+}
+
+// The lanes that may leave the loop, as an I32 that is zero for none.
+fn stops(Copy c, State s, Output out, bool passing) -> int {
+    let inputs: Vec<int> = [s.mask];
+    let bytes = 16 / lanes(out.kernel.shape);
+    for source in out.sources {
+        inputs
+            .push(
+                match source {
+                    Source::Element(_, ahead) => if ahead == 0 {
+                        s.at
+                    } else {
+                        let distance = c.number(16 * ahead);
+                        c.apply(Binary::Add, s.at, distance)
+                    },
+                    Source::Repeated(id) => s.constants + lane_index(s.pool, (true, id, bytes)),
+                    Source::Literal(bits) => s.constants + lane_index(s.pool, (false, bits, bytes)),
+                    Source::Total => s.mask,
+                },
+            );
+    }
+    let result = c.push(Node::Vector(out.kernel, inputs));
+    let bits = c.push(Node::Load(Width::I32, result));
+    if passing {
+        let all = c.literal(Width::I32, (1 << lanes(out.kernel.shape)) - 1);
+        bits = c.apply(Binary::Xor, bits, all);
+    }
+    return bits;
+}
+
+fn element(Copy c, Search s) -> int {
+    let (address, offset, _) = c.trace.access(s.load) ?? (0, 0, 0);
+    return c.address(address, offset);
+}
+
+// Move on by some bytes. Return the new edge values.
+fn advance(Copy c, State s, int bytes) -> Vec<int> {
+    let next = same(s);
+    let distance = c.number(bytes);
+    next[s.at] = c.apply(Binary::Add, s.at, distance);
+    if s.left >= 0 {
+        next[s.left] = c.apply(Binary::Sub, s.left, distance);
+    }
+    return next;
+}
+
+fn with(Vec<int> args, int extra) -> Vec<int> {
+    // Writing to the parameter would change the list of the caller.
+    let own = args;
+    own.push(extra);
+    return own;
+}
+
+fn rewrite(Graph g, Trace t, Search s, bool readable, Option<Places> places) -> Graph {
+    let n = t.arity();
+    let head = t.blocks[0];
+    let (keys, place) = place_keys(t, places);
+    let tail = g.blocks.len();
+    let size = log2(s.bytes);
+
+    // Guard. Both successors take the header parameters.
+    let params = t.body.params;
+    let args: Vec<int> = Vec::with_capacity(n + 1);
+    let first = Copy::open(t, keys, place, params);
+    for i in 0..n {
+        first.ids[i] = i;
+        args.push(i);
+    }
+    let (count, ok) = guard(first, s.plan, -1);
+    let limited = count >= 0;
+    // Without a limit there is nothing that the promise could refer to.
+    let aligned = !readable || !limited;
+    if aligned && s.bytes > 1 {
+        let low = first.number(s.bytes - 1);
+        let zero = first.number(0);
+        let rest = first.apply(Binary::And, element(first, s), low);
+        ok = both(first, ok, first.apply(Binary::Eq, rest, zero));
+    }
+    let enter = args;
+    let inner = params;
+    let extras: Vec<Width> = Vec::new();
+    enter.push(first.number(WARMUP));
+    if limited {
+        enter.push(count);
+        inner.push(Width::I64);
+        extras.push(Width::I64);
+    }
+    first
+        .finish(
+            if ok < 0 {
+                Exit::Jump(new Edge(tail + 1, enter))
+            } else {
+                Exit::Branch(ok, new Edge(tail + 1, enter), new Edge(tail, args))
+            },
+        );
+
+    // New blocks follow the original header in this order.
+    let setup_id = tail + 1 + steps(t);
+    let near_id = setup_id + 1;
+    let next_id = setup_id + 2;
+    let found_id = setup_id + 3;
+    let resume_id = setup_id + 4;
+    let used = setup_id + 5;
+    let end_id = -1;
+    if limited {
+        end_id = used;
+        used += 1;
+    }
+    let pick_id = -1;
+    let far_id = -1;
+    let step_id = -1;
+    if s.far.is_some() {
+        if aligned {
+            pick_id = used;
+            used += 1;
+        }
+        far_id = used;
+        step_id = used + 1;
+    }
+    let state = plan_state(t, s, limited, limited && aligned);
+
+    // Setup. Fill the lane constants and find the first block. Its lanes
+    // in front of the first element never count as a stop.
+    let setup = Copy::open(t, keys, place, inner);
+    for i in 0..n {
+        setup.ids[i] = i;
+    }
+    let initial: Vec<int> = Vec::with_capacity(state.widths.len() + 1);
+    for i in 0..n {
+        if state.position[i] >= 0 {
+            initial.push(i);
+        }
+    }
+    if state.saved >= 0 {
+        let slot = setup.push(Node::AlignedSlot(16 * state.waiting.len(), 16));
+        for i in 0..state.waiting.len() {
+            let _ = setup.push(Node::StoreAt(slot, 16 * i, state.waiting[i]));
+        }
+        initial.push(slot);
+    }
+    for (repeats, value, bytes) in state.pool {
+        let slot = setup.push(Node::AlignedSlot(16, 16));
+        if repeats {
+            spread(setup, slot, value, bytes);
+        } else {
+            let bits = setup.number(value);
+            store_bits(setup, slot, bits, bits);
+        }
+        initial.push(slot);
+    }
+    initial.push(setup.push(Node::AlignedSlot(16, 16)));
+    let start = element(setup, s);
+    let limit = n;
+    if limited {
+        let farthest = setup.number(FARTHEST);
+        let used = setup.number(WARMUP);
+        limit = least(setup, setup.apply(Binary::Sub, n, used), farthest);
+    }
+    let front = -1;
+    let bytes = if limited {
+        shift(setup, Binary::Shl, limit, size)
+    } else {
+        -1
+    };
+    if aligned {
+        let low = setup.number(15);
+        front = setup.apply(Binary::And, start, low);
+        start = setup.apply(Binary::Sub, start, front);
+        if limited {
+            bytes = setup.apply(Binary::Add, bytes, front);
+        }
+    }
+    initial.push(start);
+    if limited {
+        initial.push(bytes);
+    }
+    if state.count >= 0 {
+        initial.push(limit);
+    }
+    let every = setup.literal(Width::I32, -1);
+    let keep = every;
+    if aligned {
+        let lane = setup
+            .push(Node::Convert(Conversion::Truncate, shift(setup, Binary::ShrU, front, size)));
+        keep = setup.apply(Binary::Shl, every, lane);
+    }
+    let wide = -1;
+    if far_id >= 0 && !aligned {
+        let group = setup.number(16 * s.groups);
+        wide = setup.apply(Binary::GeU, bytes, group);
+    }
+    setup
+        .finish(
+            if wide < 0 {
+                Exit::Jump(new Edge(near_id, with(initial, keep)))
+            } else {
+                Exit::Branch(
+                    wide,
+                    new Edge(far_id, initial),
+                    new Edge(near_id, with(initial, keep)),
+                )
+            },
+        );
+    let blocks: Vec<Copy> = [setup];
+
+    // One block of 16 bytes. Bits outside `keep` lie before the array.
+    let key = if s.near.id >= n {
+        keys[s.near.id - n]
+    } else {
+        place
+    };
+    let near = Copy::open(t, keys, key, with_width(state.widths, Width::I32));
+    let bits = stops(near, state, s.near, s.passing);
+    if aligned {
+        bits = near.apply(Binary::And, bits, state.widths.len());
+    }
+    near.place = place;
+    near.finish(
+        Exit::Branch(
+            bits,
+            new Edge(found_id, with(same(state), bits)),
+            new Edge(next_id, same(state)),
+        ),
+    );
+    blocks.push(near);
+
+    let next = Copy::open(t, keys, place, state.widths);
+    let after = advance(next, state, 16);
+    let again = with(after, next.literal(Width::I32, -1));
+    let onward = if pick_id >= 0 {
+        new Edge(pick_id, after)
+    } else {
+        new Edge(near_id, again)
+    };
+    if limited {
+        let least_left = next.number(
+            if aligned {
+                1
+            } else {
+                16
+            },
+        );
+        let more = next.apply(Binary::GeS, after[state.left], least_left);
+        next.finish(Exit::Branch(more, onward, new Edge(end_id, after)));
+    } else {
+        next.finish(Exit::Jump(onward));
+    }
+    blocks.push(next);
+
+    // The first stop is in lane ctz(bits).
+    let found = Copy::open(t, keys, place, with_width(state.widths, Width::I32));
+    restore(found, state);
+    let lane = found.push(Node::Unary(Unary::Ctz, state.widths.len()));
+    let done = found.apply(Binary::Sub, state.at, element(found, s));
+    done = shift(found, Binary::ShrS, done, size);
+    let index = found
+        .apply(Binary::Add, done, found.push(Node::Convert(Conversion::ZeroExtend, lane)));
+    if state.count >= 0 {
+        index = least(found, index, state.count);
+    }
+    found.finish(Exit::Jump(new Edge(resume_id, with(same(state), index))));
+    blocks.push(found);
+
+    // Continue the scalar loop at the given iteration.
+    let resume = Copy::open(t, keys, place, with_width(state.widths, Width::I64));
+    restore(resume, state);
+    let results: Vec<int> = Vec::with_capacity(n);
+    for i in 0..n {
+        let old = resume.ids[i];
+        let step = t.strides[i];
+        if step != 0 {
+            resume.place = keys[t.next[i] - n];
+            let moves = state.widths.len();
+            if t.widths[i] == Width::I32 {
+                moves = resume.push(Node::Convert(Conversion::Truncate, moves));
+            }
+            if step != 1 {
+                let scale = resume.literal(t.widths[i], step);
+                moves = resume.apply(Binary::Mul, moves, scale);
+            }
+            old = resume.apply(Binary::Add, old, moves);
+            resume.place = place;
+        }
+        results.push(old);
+    }
+    resume.finish(Exit::Jump(new Edge(tail, results)));
+    blocks.push(resume);
+
+    if limited {
+        let end = Copy::open(t, keys, place, state.widths);
+        let total = state.count;
+        if total < 0 {
+            restore(end, state);
+            let passed = end.apply(Binary::Sub, state.at, element(end, s));
+            total = shift(end, Binary::ShrU, passed, size);
+        }
+        end.finish(Exit::Jump(new Edge(resume_id, with(same(state), total))));
+        blocks.push(end);
+    }
+    if pick_id >= 0 {
+        let pick = Copy::open(t, keys, place, state.widths);
+        let low = pick.number(16 * s.groups - 1);
+        let zero = pick.number(0);
+        let part = pick.apply(Binary::And, state.at, low);
+        let whole = pick.apply(Binary::Eq, part, zero);
+        let all = pick.literal(Width::I32, -1);
+        pick.finish(
+            Exit::Branch(
+                whole,
+                new Edge(far_id, same(state)),
+                new Edge(near_id, with(same(state), all)),
+            ),
+        );
+        blocks.push(pick);
+    }
+    if let Some(out) = s.far {
+        let far = Copy::open(t, keys, key, state.widths);
+        let any = stops(far, state, out, s.passing);
+        far.place = place;
+        let all = far.literal(Width::I32, -1);
+        far.finish(
+            Exit::Branch(
+                any,
+                new Edge(near_id, with(same(state), all)),
+                new Edge(step_id, same(state)),
+            ),
+        );
+        blocks.push(far);
+        let step = Copy::open(t, keys, place, state.widths);
+        let after = advance(step, state, 16 * s.groups);
+        if limited {
+            let least_left = step.number(
+                if aligned {
+                    1
+                } else {
+                    16 * s.groups
+                },
+            );
+            let more = step.apply(Binary::GeS, after[state.left], least_left);
+            if aligned {
+                step.finish(Exit::Branch(more, new Edge(far_id, after), new Edge(end_id, after)));
+            } else {
+                // Less than a group is left, perhaps whole blocks of it.
+                let block = step_id + 1;
+                step.finish(Exit::Branch(more, new Edge(far_id, after), new Edge(block, after)));
+                let rest = Copy::open(t, keys, place, state.widths);
+                let one = rest.number(16);
+                let some = rest.apply(Binary::GeS, state.left, one);
+                let all = rest.literal(Width::I32, -1);
+                rest.finish(
+                    Exit::Branch(
+                        some,
+                        new Edge(near_id, with(same(state), all)),
+                        new Edge(end_id, same(state)),
+                    ),
+                );
+                blocks.push(step);
+                step = rest;
+            }
+        } else {
+            step.finish(Exit::Jump(new Edge(far_id, after)));
+        }
+        blocks.push(step);
+    }
+
+    let original = g.blocks[head];
+    g.blocks.push(original);
+    if let Some(map) = places {
+        map.rows.push(map.rows[head]);
+    }
+    push_steps(g, t, extras, setup_id, keys, place, places);
+    g.blocks[head] = first.block;
+    for c in blocks {
+        g.blocks.push(c.block);
+    }
+    let latch = if t.blocks.len() == 1 {
+        tail
+    } else {
+        t.blocks[t.blocks.len() - 1]
+    };
+    g.blocks[latch].exit = retarget(g.blocks[latch].exit, head, tail);
+    if let Some(map) = places {
+        map.rows[head] = first.row;
+        for c in blocks {
+            map.rows.push(c.row);
+        }
+    }
+    return g;
+}
+
+fn with_width(Vec<Width> widths, Width w) -> Vec<Width> {
+    let own = widths;
+    own.push(w);
+    return own;
+}
+
+fn shift(Copy c, Binary op, int value, int amount) -> int {
+    if amount == 0 {
+        return value;
+    }
+    let n = c.number(amount);
+    return c.apply(op, value, n);
+}
+
+// Make the header parameters of the first iteration available.
+fn restore(Copy c, State s) {
+    for i in 0..s.position.len() {
+        c.ids[i] = s.position[i];
+    }
+    for i in 0..s.waiting.len() {
+        let id = s.waiting[i];
+        c.ids[id] = c.push(Node::LoadAt(c.trace.widths[id], s.saved, 16 * i));
+    }
+}
+
+fn holds_mask(Graph g, int id) -> bool {
+    for node in g.blocks[id].nodes {
+        if let Node::Vector(k, _) = node {
+            if k.output >= k.inputs {
+                if let Step::Mask(_) = k.steps[k.output - k.inputs] {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+fn listed(Vec<int> ids, int wanted) -> bool {
+    for id in ids {
+        if id == wanted {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Recognize the loop that an earlier search left to finish. Its entry from
+// the packed loop is a jump two or three blocks after a mask.
+fn is_finish(Graph g, Vec<int> path) -> bool {
+    let wanted: Vec<int> = [path[0]];
+    for depth in 0..3 {
+        let before: Vec<int> = Vec::new();
+        for i in 0..g.blocks.len() {
+            if depth == 0 && listed(path, i) {
+                continue;
+            }
+            let (x, y) = successors(g.blocks[i].exit);
+            let enters = (x >= 0 && listed(wanted, x)) || (y >= 0 && listed(wanted, y));
+            if !enters || (y >= 0 && depth < 2) {
+                continue;
+            }
+            if holds_mask(g, i) {
+                return true;
+            }
+            before.push(i);
+        }
+        wanted = before;
+    }
+    return false;
+}
+
+// The warm-up of an earlier search leaves for the setup of its masks.
+fn is_warmup(Graph g, Vec<int> path) -> bool {
+    for id in path {
+        let (x, y) = successors(g.blocks[id].exit);
+        for exit in [x, y] {
+            if exit < 0 || listed(path, exit) {
+                continue;
+            }
+            let (near, far) = successors(g.blocks[exit].exit);
+            if (near >= 0 && holds_mask(g, near)) || (far >= 0 && holds_mask(g, far)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+/// Optional pass for transform_graph on verified graphs.
+fn vectorize_search_loops(Graph g) -> Graph {
+    return vectorize_search_loops_if_tracked(g, worthwhile, false, None);
+}
+
+/// Let callers apply a target-specific cost policy after proving legality.
+/// With `readable` the caller promises that the loop could read every
+/// element its index tests allow, also those behind a match.
+fn vectorize_search_loops_if(Graph g, Kernel -> bool select, bool readable) -> Graph {
+    return vectorize_search_loops_if_tracked(g, select, readable, None);
+}
+
+fn vectorize_search_loops_tracked(Graph g, Option<Places> places) -> Graph {
+    return vectorize_search_loops_if_tracked(g, worthwhile, false, places);
+}
+
+fn vectorize_search_loops_if_tracked(
+    Graph g,
+    Kernel -> bool select,
+    bool readable,
+    Option<Places> places,
+) -> Graph {
+    // Search first. Most functions have no such loop, and a graph that is
+    // only read keeps its checked blocks.
+    let found = searches(g, select);
+    if found.len() == 0 {
+        return g;
+    }
+    return rewrite_all(g, found, readable, places);
+}
+
+fn searches(Graph g, Kernel -> bool select) -> Vec<(Trace, Search)> {
+    let found: Vec<(Trace, Search)> = Vec::new();
+    if !repeats(g) {
+        return found;
+    }
+    let counts = predecessor_counts(g);
+    for head in 0..counts.len() {
+        if counts[head] == 0 || (head > 0 && counts[head] == 1) {
+            continue;
+        }
+        let path = cycle(g, counts, head);
+        if path.len() == 0 || !may_search(g, path) {
+            continue;
+        }
+        if let Some(t) = flatten(g, path) {
+            if let Some(s) = find_search(t, select) {
+                if !is_finish(g, path) && !is_warmup(g, path) {
+                    found.push((t, s));
+                }
+            }
+        }
+    }
+    return found;
+}
+
+// Every cycle has an edge to the same or an earlier block.
+fn repeats(Graph g) -> bool {
+    for i in 0..g.blocks.len() {
+        let (x, y) = successors(g.blocks[i].exit);
+        if (x >= 0 && x <= i) || (y >= 0 && y <= i) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A cheap test for the two things that every search has: it loads, and it
+// neither stores nor calls.
+fn may_search(Graph g, Vec<int> path) -> bool {
+    let loads = false;
+    for id in path {
+        for node in g.blocks[id].nodes {
+            match node {
+                Node::Load(_, _) => {
+                    loads = true;
+                },
+                Node::LoadAt(_, _, _) => {
+                    loads = true;
+                },
+                Node::LoadNarrow(_, _, _, _) => {
+                    loads = true;
+                },
+                Node::LoadNarrowAt(
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                ) => {
+                    loads = true;
+                },
+                default => {
+                    if !repeatable(node) {
+                        return false;
+                    }
+                },
+            }
+        }
+    }
+    return loads;
+}
+
+// Loops rewritten here do not hide another loop that follows them.
+fn rewrite_all(Graph g, Vec<(Trace, Search)> found, bool readable, Option<Places> places) -> Graph {
+    for (t, s) in found {
+        g = rewrite(g, t, s, readable, places);
+    }
+    return g;
+}

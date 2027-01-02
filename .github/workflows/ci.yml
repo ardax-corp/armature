@@ -27,6 +27,7 @@ jobs:
         run: |
           scripts/run-checks.py <<'CHECKS'
           scripts/check-graph-runtime.sh vector_counted --cross
+          scripts/check-graph-runtime.sh vector_find --cross
           scripts/check-macho.sh
           scripts/check-coff.sh
           scripts/check-windows-debug.sh

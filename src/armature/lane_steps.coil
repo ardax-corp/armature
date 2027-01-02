@@ -4,6 +4,7 @@
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Extension;
+use armature::ir::FloatCmp;
 use armature::ir::Kernel;
 use armature::ir::Node;
 use armature::ir::Shape;
@@ -37,6 +38,9 @@ shared class Lanes {
     pub element: Width,
     pub bytes: int,
     pub sources: Vec<Source>,
+    // Unchanging values that must equal their narrow lane, and whether the
+    // lane is signed. The caller tests them before the packed loop.
+    pub assumed: Vec<(int, bool)>,
     steps: Vec<Step>,
     values: Vec<int>,
     flags: Vec<int>,
@@ -96,6 +100,21 @@ fn unsigned_order(Binary op) -> Binary {
     };
 }
 
+fn opposite(Binary op) -> Binary {
+    return match op {
+        Binary::Eq => Binary::Ne,
+        Binary::Ne => Binary::Eq,
+        Binary::LtS => Binary::GeS,
+        Binary::LtU => Binary::GeU,
+        Binary::LeS => Binary::GtS,
+        Binary::LeU => Binary::GtU,
+        Binary::GtS => Binary::LeS,
+        Binary::GtU => Binary::LeU,
+        Binary::GeS => Binary::LtS,
+        default => Binary::LtU,
+    };
+}
+
 impl Lanes {
     /// `total` is the accumulator parameter, or -1 for a stored result.
     pub static fn open(Trace trace, Width element, int bytes, int total) -> Option<Lanes> {
@@ -107,6 +126,7 @@ impl Lanes {
                     shape,
                     element,
                     bytes,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     cleared(n, 0),
@@ -233,6 +253,40 @@ impl Lanes {
                 output = self.value(id);
             }
         }
+        return self.finish(output);
+    }
+
+    /// Steps for a mask of the lanes that pass every test, or that fail
+    /// any. Each test is a condition and whether it must hold. Further
+    /// groups join the same lanes of the next 16 bytes of every load.
+    pub fn stops(Vec<(int, bool)> tests, bool pass, int groups) -> Option<Kernel> {
+        let output = NONE;
+        let join = if pass {
+            Binary::And
+        } else {
+            Binary::Or
+        };
+        for lag in 0..groups {
+            self.advance(lag);
+            for (cond, expected) in tests {
+                let lanes = self.truth(cond, expected == pass);
+                if lanes == NONE {
+                    return None;
+                }
+                output = if output == NONE {
+                    lanes
+                } else {
+                    self.apply(join, output, lanes)
+                };
+            }
+        }
+        if output == NONE {
+            return None;
+        }
+        return self.finish(self.step(Step::Mask(output)));
+    }
+
+    fn finish(int output) -> Option<Kernel> {
         if output == NONE {
             return None;
         }
@@ -242,6 +296,8 @@ impl Lanes {
             let next = match s {
                 Step::Apply(op, a, b) => Step::Apply(op, place(a, n), place(b, n)),
                 Step::Float(op, a, b) => Step::Float(op, place(a, n), place(b, n)),
+                Step::CompareFloat(op, a, b) => Step::CompareFloat(op, place(a, n), place(b, n)),
+                Step::Mask(a) => Step::Mask(place(a, n)),
                 default => s,
             };
             let _ = k.push(next);
@@ -461,18 +517,127 @@ impl Lanes {
         };
     }
 
+    // Lanes of all ones where the condition is nonzero, or where it is zero.
+    fn truth(int id, bool wanted) -> int {
+        let t = self.trace;
+        match t.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::Apply(op, a, b) => {
+                if is_comparison(op) {
+                    return self.compare(
+                        if wanted {
+                            op
+                        } else {
+                            opposite(op)
+                        },
+                        a,
+                        b,
+                    );
+                }
+                if t.is_flag(a) && t.is_flag(b) {
+                    if op == Binary::Xor {
+                        return self.apply(op, self.truth(a, true), self.truth(b, wanted));
+                    }
+                    if op == Binary::And || op == Binary::Or {
+                        let join = if wanted == (op == Binary::And) {
+                            Binary::And
+                        } else {
+                            Binary::Or
+                        };
+                        return self.apply(join, self.truth(a, wanted), self.truth(b, wanted));
+                    }
+                }
+            },
+            Node::CompareFloat(op, a, b) => {
+                return self.compare_float(op, a, b, wanted);
+            },
+            Node::Convert(Conversion::BoolToI32, a) => {
+                return self.truth(a, wanted);
+            },
+            Node::Convert(Conversion::ToBool, a) => {
+                return self.truth(a, wanted);
+            },
+            Node::Unary(Unary::Not, a) => {
+                return self.truth(a, !wanted);
+            },
+            default => {},
+        }
+        // A lane says whether the full value is zero only if it holds all
+        // bits that can be set.
+        if self.floating() ||
+           !self.fits(id) ||
+           (self.narrow() && !self.extends(id, false) && !self.extends(id, true)) {
+            return NONE;
+        }
+        let op = if wanted {
+            Binary::Ne
+        } else {
+            Binary::Eq
+        };
+        return self.apply(op, self.value(id), self.literal(0));
+    }
+
+    // A comparison with NaN is false except for Ne and Unordered, so only
+    // the two symmetric pairs have an opposite.
+    fn compare_float(FloatCmp op, int a, int b, bool wanted) -> int {
+        let x = self.value(a);
+        let y = self.value(b);
+        if !self.floating() || x == NONE || y == NONE || self.steps.len() + 1 >= MAX_STEPS {
+            return NONE;
+        }
+        if !wanted {
+            let other = match op {
+                FloatCmp::Eq => Some(FloatCmp::Ne),
+                FloatCmp::Ne => Some(FloatCmp::Eq),
+                FloatCmp::Ordered => Some(FloatCmp::Unordered),
+                FloatCmp::Unordered => Some(FloatCmp::Ordered),
+                default => None,
+            };
+            if let Some(kind) = other {
+                return self.step(Step::CompareFloat(kind, x, y));
+            }
+        }
+        let lanes = self.step(Step::CompareFloat(op, x, y));
+        return if wanted {
+            lanes
+        } else {
+            self.apply(Binary::Xor, lanes, self.literal(-1))
+        };
+    }
+
     fn compare(Binary op, int a, int b) -> int {
         if self.floating() || !self.fits(a) {
             return NONE;
         }
         if self.narrow() {
-            if self.extends(a, false) && self.extends(b, false) {
+            if self.holds(a, false) && self.holds(b, false) {
                 op = unsigned_order(op);
-            } else if !self.extends(a, true) || !self.extends(b, true) {
+                self.assume(a, false);
+                self.assume(b, false);
+            } else if self.holds(a, true) && self.holds(b, true) {
+                self.assume(a, true);
+                self.assume(b, true);
+            } else {
                 return NONE;
             }
         }
         return self.apply(op, self.value(a), self.value(b));
+    }
+
+    // Like `extends`, but an unchanging value can also be tested later.
+    fn holds(int id, bool signed) -> bool {
+        return self.extends(id, signed) || (self.trace.fixed(id) && self.fits(id));
+    }
+
+    fn assume(int id, bool signed) {
+        if self.extends(id, signed) {
+            return;
+        }
+        for (old, kind) in self.assumed {
+            if old == id && kind == signed {
+                return;
+            }
+        }
+        self.assumed.push((id, signed));
     }
 
     // Whether the scalar value is exactly its lane with sign or zero bits

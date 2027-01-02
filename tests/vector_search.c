@@ -29,7 +29,7 @@ int main(void) {
 #endif
     unsigned char pattern[16];
     memset(pattern, 0xf1, sizeof pattern);
-    for (size_t n = 0; n <= 97; ++n) {
+    for (size_t n = 0; n <= 170; ++n) {
         unsigned char *p = mem + page - n;
         memset(p, 0, n);
         if (find_byte(p, n, 0xf1) != n) return 2;
