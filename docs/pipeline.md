@@ -77,7 +77,9 @@ parameters](coalesce-params.md) before removing dead values. For loops, run
 `reuse_graph_loads` and then [vectorization](counted-loops.md) while the
 expected loop structure is still present, with a separate pass for
 [searches](search-loops.md). A loop that reads each element once matches more
-often. Two smaller passes cover one
+often. Then [test the loops at the bottom](rotate-loops.md), with a pass
+before and after it that [reuses values across
+blocks](values-across-blocks.md). Two smaller vector passes cover one
 [array loop](vectors.md#automatic-loop-vectorization) and one
 [reduction](vector-reductions.md) form. Append `reorder` after any pass
 that changes control flow. Select vector passes according to the destination and workload.
@@ -130,6 +132,9 @@ you pass to `optimize` or `places::transform`.
 | [`counted_loops::vectorize_counted_loops_tracked`](counted-loops.md#keep-source-positions) | Each packed kernel takes the position of its store or total. |
 | [`search_loops::vectorize_search_loops_tracked`](search-loops.md#keep-source-positions) | Each packed kernel takes the position of a test on loaded data. |
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
+| [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
+| [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
+| [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
 Run `dead::remove_dead_values_tracked` after offset folding so unused

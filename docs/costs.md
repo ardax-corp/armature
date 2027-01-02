@@ -52,9 +52,12 @@ last six are small programs of a kind that clients compile.
 A configuration is a list of passes. `none` runs no passes and `standard`
 runs the [scalar pipeline](pipeline.md) with block scheduling. `-reuse`
 removes one pass from `standard` and `+slots` adds one. `full` enables
-every optional pass as well, including loop vectorization. Adding slot
-promotion or dead-store elimination also adds offset folding, because
-neither can see through unfolded addresses.
+every optional pass as well, including loop vectorization. A
+number, as in `merge:2`, marks another run of a pass. Adding slot promotion
+or dead-store elimination also adds offset folding, because neither can see
+through unfolded addresses. A pass that changes the shape of a loop comes
+with another run of block merging, and `+hoist` tests loops at the bottom
+first, so that more loads can move.
 
 Before any number counts, every program runs in an emulator and must
 return the result and leave the memory computed by an

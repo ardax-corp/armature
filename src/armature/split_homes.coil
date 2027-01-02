@@ -432,7 +432,8 @@ fn want_edge(Edge e, int from, Vec<Vec<int>> rows, Vec<int> wants) {
 
 /// Homes that the planned neighbors of a block use for its values: the
 /// slots of its inputs in the nearest predecessor, then the homes of loop
-/// headers that it jumps back to.
+/// headers that it jumps back to. If that is the block itself, name its
+/// parameters as a guide does.
 fn wanted_homes(Graph g, int id, int from, Vec<Vec<int>> rows) -> Vec<int> {
     let b = g.blocks[id];
     let wants = filled(b.params.len() + b.nodes.len(), -1);
@@ -445,7 +446,15 @@ fn wanted_homes(Graph g, int id, int from, Vec<Vec<int>> rows) -> Vec<int> {
         }
     }
     for e in edges(b.exit) {
-        want_edge(e, id, rows, wants);
+        if e.target == id {
+            for i in 0..e.args.len() {
+                if wants[e.args[i]] == -1 {
+                    wants[e.args[i]] = -2 - i;
+                }
+            }
+        } else {
+            want_edge(e, id, rows, wants);
+        }
     }
     return wants;
 }
@@ -528,7 +537,7 @@ fn place_split(
         while true {
             let low = checked_exit(m, b, fuse);
             let last = wanted_uses(m, b, fuse, low, s.live);
-            let near = guide(b.params.len(), b.nodes, last, stable, args, wanted, lasting);
+            let near = guide(b.params.len(), b.nodes, last, stable, args, wanted, lasting, i > 0);
             let (homes, bytes, calls) = place(
                 b.params.len(),
                 b.nodes,

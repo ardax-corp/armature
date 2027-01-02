@@ -1,0 +1,132 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::merge::merge_blocks;
+use armature::places::transform;
+use armature::rotate::MAX_COPIED;
+use armature::rotate::rotate_loops;
+use armature::rotate::rotate_loops_tracked;
+use tests::assert;
+
+// Sums the words from p while the count is positive. The header does some
+// extra operations first, and the body jumps back from one or two blocks.
+fn words(int extra, bool fork) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let none = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, none]));
+    let head = Block::new([w, w, w]); // p, count, sum
+    let zero = head.push(Node::Const(w, 0));
+    let left = 1;
+    for _ in 0..extra {
+        left = head.push(Node::Apply(Binary::Xor, left, 0));
+    }
+    let more = head.push(Node::Apply(Binary::GtS, left, zero));
+    head.exit = Exit::Branch(more, new Edge(2, [1, 0, 2]), new Edge(3, [2]));
+    let body = Block::new([w, w, w]); // count, p, sum
+    let sum = body.push(Node::Apply(Binary::Add, 2, body.push(Node::Load(w, 1))));
+    let next = body.push(Node::Apply(Binary::Add, 1, body.push(Node::Const(w, 8))));
+    let count = body.push(Node::Apply(Binary::Sub, 0, body.push(Node::Const(w, 1))));
+    let back = new Edge(1, [next, count, sum]);
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let arms: Vec<Block> = [];
+    if fork {
+        let odd = body.push(Node::Apply(Binary::LtS, sum, 0));
+        let pass: Vec<int> = [next, count, sum];
+        body.exit = Exit::Branch(odd, new Edge(4, pass), new Edge(5, pass));
+        for _ in 0..2 {
+            let arm = Block::new([w, w, w]);
+            arm.exit = Exit::Jump(new Edge(1, [0, 1, 2]));
+            arms.push(arm);
+        }
+    } else {
+        body.exit = Exit::Jump(back);
+    }
+    let blocks: Vec<Block> = [entry, head, body, done];
+    for arm in arms {
+        blocks.push(arm);
+    }
+    return new Graph(blocks, w);
+}
+
+fn same(Vec<int> a, Vec<int> b) -> bool {
+    return a == b;
+}
+
+fn jumps_to(Graph g, int target) -> int {
+    let count = 0;
+    for b in g.blocks {
+        if let Exit::Jump(e) = b.exit {
+            if e.target == target {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+test("the block that jumps back tests the next values itself") {
+    let g = words(0, false);
+    let out = transform_graph(g, rotate_loops)?;
+    // The header stays as a guard in front of the loop.
+    assert!(jumps_to(out, 1) == 1);
+    let last = out.blocks[2];
+    assert!(last.nodes.len() == g.blocks[2].nodes.len() + 2);
+    if let Exit::Branch(c, again, end) = last.exit {
+        // 8 is the next count, 6 the next pointer and 4 the next sum.
+        assert!(last.nodes[c - 3] == Node::Apply(Binary::GtS, 8, 9));
+        assert!(again.target == 2 && same(again.args, [8, 6, 4]));
+        assert!(end.target == 3 && same(end.args, [4]));
+    } else {
+        raise "expected a test at the bottom";
+    }
+    let merged = transform_graph(out, merge_blocks)?;
+    assert!(merged.blocks.len() == 3);
+}
+
+test("every block that jumps back gets a copy within one budget") {
+    assert!(jumps_to(transform_graph(words(0, true), rotate_loops)?, 1) == 1);
+    assert!(jumps_to(transform_graph(words(MAX_COPIED / 2 - 1, true), rotate_loops)?, 1) == 1);
+    assert!(jumps_to(transform_graph(words(MAX_COPIED / 2, true), rotate_loops)?, 1) == 3);
+    assert!(jumps_to(transform_graph(words(MAX_COPIED - 1, false), rotate_loops)?, 1) == 1);
+    assert!(jumps_to(transform_graph(words(MAX_COPIED, false), rotate_loops)?, 1) == 2);
+}
+
+test("a header that calls or that stays in the loop is not copied") {
+    let w = Width::I64;
+    let g = words(0, false);
+    let head = g.blocks[1];
+    let _ = head.push(Node::Call(0, [], w));
+    let blocks = g.blocks;
+    blocks[1] = head;
+    assert!(jumps_to(rotate_loops(new Graph(blocks, w)), 1) == 2);
+
+    // Both ways out of this header lead to the block that jumps back.
+    let inner = words(0, false).blocks[1];
+    if let Exit::Branch(c, yes, _) = inner.exit {
+        inner.exit = Exit::Branch(c, yes, new Edge(2, [0, 1, 2]));
+    }
+    blocks[1] = inner;
+    assert!(jumps_to(rotate_loops(new Graph(blocks, w)), 1) == 2);
+}
+
+test("a graph without such a loop comes back unchanged") {
+    let w = Width::I64;
+    let b = Block::new([w]);
+    b.exit = Exit::Return(0);
+    let out = rotate_loops(new Graph([b], w));
+    assert!(out.blocks.len() == 1 && out.blocks[0].nodes.len() == 0);
+}
+
+test("copied operations keep their source keys and the jump back loses its own") {
+    let rows: Vec<Vec<int>> = [[1, 2], [3, 4, 5], [6, 7, 8, 9, 10, 11, 12], [13]];
+    let (_, out) = transform(words(0, false), rows, [rotate_loops_tracked])?;
+    let expected: Vec<Vec<int>> = [[1, 2], [3, 4, 5], [6, 7, 8, 9, 10, 11, 3, 4, 5], [13]];
+    assert!(out == expected);
+}
