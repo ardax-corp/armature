@@ -549,35 +549,30 @@ fn bounded_by(Plan p, Trace t, int id, bool signed) -> bool {
     return false;
 }
 
-// Every address and test in use must keep its stride after widening. A
-// bound on a counter counts whole steps, so the next value is in range too.
+// Limit the steps before the value wraps, once. A bound on it counts whole
+// steps, so the next value is in range too.
+fn keep_in_range(Trace t, Plan p, int value, bool signed) {
+    if bounded_by(p, t, value, signed) {
+        return;
+    }
+    for (old, sign) in p.widened {
+        if old == value && sign == signed {
+            return;
+        }
+    }
+    p.widened.push((value, signed));
+}
+
+// Strides assume that no I32 wraps before its extension. That holds for an
+// unchanging value as well if the steps of its parts cancel out.
 fn find_widened(Trace t, Plan p) {
     for (value, signed) in p.counters {
-        if !bounded_by(p, t, value, signed) {
-            p.widened.push((value, signed));
-        }
+        keep_in_range(t, p, value, signed);
     }
-    let n = t.arity();
-    let seen = unmarked(t);
-    for b in p.bounds {
-        mark(t, b.moving, seen);
-    }
-    for id in n..t.count() {
-        if let Some(access) = t.access(id) {
-            let (address, _, _) = access;
-            if t.strides[address] != VARIES {
-                mark(t, address, seen);
-            }
-        }
-    }
-    for id in n..t.count() {
-        if seen[id] {
-            if let Some(extension) = t.widened(id) {
-                let (value, signed) = extension;
-                if !bounded_by(p, t, value, signed) {
-                    p.widened.push((value, signed));
-                }
-            }
+    for id in t.arity()..t.count() {
+        if let Some(extension) = t.widened(id) {
+            let (value, signed) = extension;
+            keep_in_range(t, p, value, signed);
         }
     }
 }

@@ -237,6 +237,55 @@ fn indexed() -> Result<Graph, Error> {
     return finish(b);
 }
 
+// d[i] = a[i] + k, and leave after that if the test of `stop` holds.
+fn stopping(fn(Builder, int) -> int stop) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = op(b, Binary::Add, element(b, Width::I64, A, i), K);
+    let _ = b.push(Node::Store(at(b, DST, i, 8), x));
+    b.end(branch(stop(b, i), 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// The low half of i - 1 wraps in the second iteration. Its extension minus
+// one is then the largest value, so adding one carries.
+fn wrapped_carry(Builder b, int i) -> int {
+    let x = op(b, Binary::Sub, zext(b, low(b, op(b, Binary::Sub, i, c(b, 1)))), c(b, 1));
+    let (_, overflow) = checked(b, Width::I64, Extension::Unsigned, Arithmetic::Add, x, c(b, 1));
+    return overflow;
+}
+
+// The same at the limit of a signed half.
+fn wrapped_sign(Builder b, int i) -> int {
+    let half = sext(b, low(b, op(b, Binary::Add, i, c(b, 0x7fffffff))));
+    let x = op(b, Binary::Add, half, c(b, -0x7fffffff80000001));
+    let (_, overflow) = checked(b, Width::I64, Extension::Signed, Arithmetic::Add, x, c(b, 1));
+    return overflow;
+}
+
+// i >= n + the extension of i + 0x7ffffff8 - (i + 0x7ffffff8), which is n
+// for eight iterations and then negative.
+fn wrapped_limit(Builder b, int i) -> int {
+    let far = op(b, Binary::Add, i, c(b, 0x7ffffff8));
+    let gap = op(b, Binary::Sub, sext(b, low(b, far)), far);
+    return op(b, Binary::GeS, i, op(b, Binary::Add, N, gap));
+}
+
+/// Loops over I64 elements in which the low half of a counter wraps. Only
+/// the scalar loop can run these iterations.
+fn wraps() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("wrapped_carry", stopping(wrapped_carry)?),
+        ("wrapped_sign", stopping(wrapped_sign)?),
+        ("wrapped_limit", stopping(wrapped_limit)?),
+    ];
+    return Ok(list);
+}
+
 /// Loops for the counted loop pass.
 fn totals() -> Result<Vec<(string, Graph)>, Error> {
     let s = Extension::Signed;

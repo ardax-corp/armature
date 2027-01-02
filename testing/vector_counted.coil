@@ -1,6 +1,6 @@
 // Emit every loop twice, unchanged and vectorized, followed by a table of
 // random loops. See tests/vector_counted.c for the comparison.
-use checked_shapes::{carries, totals};
+use checked_shapes::{carries, totals, wraps};
 use loop_shapes::shapes;
 use marks::marked;
 use random_loops::{random_loop, random_total};
@@ -56,8 +56,10 @@ fn main() {
         }
         let _ = m.graph(name + "_marked", marked(transform_graph(g, vectorize)?))?;
     }
-    for (name, g) in carries()? {
-        let _ = emit(m, name, g)?;
+    for list in [carries()?, wraps()?] {
+        for (name, g) in list {
+            let _ = emit(m, name, g)?;
+        }
     }
     let seed = if argv.len() > 2 {
         parse_int(argv[2]).unwrap_or(0)

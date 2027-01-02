@@ -235,6 +235,19 @@ STEPPED(stepped32, uint32_t, 1)
 STEPPED(stepped64, uint64_t, 1)
 STEPPED(carries32, uint32_t, -1)
 STEPPED(carries64, uint64_t, -1)
+// The test after the store leaves in iteration `last`.
+#define WRAPPED(name, last)                                                       \
+    static uint64_t name##_c(ARGS) {                                              \
+        UNUSED;                                                                   \
+        for (uint64_t i = 0; i < n; ++i) {                                        \
+            put_64(d, i, get_64(a, i) + k);                                       \
+            if (i == (last)) return i;                                            \
+        }                                                                         \
+        return n;                                                                 \
+    }
+WRAPPED(wrapped_carry, 1)
+WRAPPED(wrapped_sign, 1)
+WRAPPED(wrapped_limit, 8)
 static uint64_t balance_c(ARGS) {
     UNUSED;
     int64_t t = (int64_t)s;
@@ -308,19 +321,21 @@ SHAPES(DECLARE)
 TENS(DECLARE_RANDOM)
 #define RANDOM_ROW(n) {"random" #n, random##n, random##n##_scalar, 0, 0, 8, 2},
 
-// Loops that may stay scalar, with their reference.
-#define CARRIES(X)                                                                \
-    X(carries32, carries32) X(carries32_swapped, carries32)                       \
-    X(carries64, carries64) X(carries64_swapped, carries64)
-#define DECLARE_SCALAR(name, same) extern loop name, name##_scalar;
-CARRIES(DECLARE_SCALAR)
-#define SCALAR_ROW(name, same) {#name, name, name##_scalar, same##_c, 0, 2, 0},
+// Loops that may stay scalar or never run packed, with their reference.
+#define OTHERS(X)                                                                 \
+    X(carries32, carries32, 2) X(carries32_swapped, carries32, 2)                 \
+    X(carries64, carries64, 2) X(carries64_swapped, carries64, 2)                 \
+    X(wrapped_carry, wrapped_carry, 8) X(wrapped_sign, wrapped_sign, 8)           \
+    X(wrapped_limit, wrapped_limit, 8)
+#define DECLARE_OTHER(name, same, size) extern loop name, name##_scalar;
+OTHERS(DECLARE_OTHER)
+#define OTHER_ROW(name, same, size) {#name, name, name##_scalar, same##_c, 0, size, 0},
 
 static const struct {
     const char *name;
     loop *packed, *scalar, *reference, *marked;
     unsigned size, kind;
-} cases[] = {SHAPES(ROW) CARRIES(SCALAR_ROW) TENS(RANDOM_ROW)};
+} cases[] = {SHAPES(ROW) OTHERS(OTHER_ROW) TENS(RANDOM_ROW)};
 
 // Other hosts and emulators may not allow unaligned elements.
 #ifdef __x86_64__
