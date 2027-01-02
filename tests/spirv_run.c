@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#include <xmmintrin.h>
 
 enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
 #define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
@@ -29,7 +30,7 @@ static VkCommandPool pool;
 static VkCommandBuffer commands;
 static VkPipelineLayout layout;
 static uint64_t *mapped, address;
-static uint64_t initial[BYTES / 8], expected[BYTES / 8];
+static uint64_t initial[BYTES / 8], expected[BYTES / 8], flushed[BYTES / 8];
 
 static void check(VkResult r, const char *what) {
     if (r != VK_SUCCESS) {
@@ -192,6 +193,7 @@ static void prepare(int round, int floats) {
         }
     }
     memcpy(expected, initial, BYTES);
+    memcpy(flushed, initial, BYTES);
     memcpy(mapped, initial, BYTES);
 }
 
@@ -202,6 +204,20 @@ static void compare(const char *name, int round) {
                 (long)i - GUARD, (unsigned long)mapped[i], (unsigned long)expected[i], (unsigned long)initial[i]);
         exit(1);
     }
+}
+
+/* Vulkan lets a device keep subnormal numbers or treat them as zero, unless
+ * it promises one. Versions of Mesa's driver differ. The first result that
+ * tells decides what every later one has to match. */
+static void choose_subnormals(void) {
+    static int known, zero;
+    if (!memcmp(expected, flushed, BYTES)) return;
+    if (!known) {
+        zero = !memcmp(mapped, flushed, BYTES);
+        known = 1;
+        printf("the driver %s subnormal numbers\n", zero ? "flushes" : "keeps");
+    }
+    if (zero) memcpy(expected, flushed, BYTES);
 }
 
 /* The fill kernel in C, so that one case does not rely on Armature at all. */
@@ -252,14 +268,19 @@ int main(int argc, char **argv) {
             run_grid(pipeline, (Grid)symbol);
             changed++;
         } else {
-            /* Mesa keeps subnormal numbers, though it does not promise to. */
             int floats = !strncmp(name, "float_", 6);
             for (int round = 0; round < (floats ? 6 : 3); round++) {
                 prepare(round, floats);
                 struct Push push = {address + GUARD * 8, COUNT, random_word()};
                 Kernel native = strcmp(name, "fill") ? (Kernel)symbol : plain_fill;
                 for (uint32_t id = 0; id < ROWS; id++) native(id, expected + GUARD, push.count, push.seed);
+                /* Flush results and inputs to zero. */
+                unsigned mode = _mm_getcsr();
+                _mm_setcsr(mode | 0x8040);
+                for (uint32_t id = 0; id < ROWS; id++) native(id, flushed + GUARD, push.count, push.seed);
+                _mm_setcsr(mode);
                 dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+                choose_subnormals();
                 compare(name, round);
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
             }

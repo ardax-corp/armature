@@ -178,4 +178,6 @@ native x86-64 function compiled from the same graph. The fill kernel is also
 compared with plain C. The cases are every integer and F32 operation on
 boundary values, 250 nested programs and several hundred random graphs.
 Arithmetic NaNs are replaced before the comparison. The driver does not
-support `subnormal`, so those modules are only validated.
+promise to keep subnormals, so modules that ask for it are only validated.
+The others must match native code that either keeps all subnormals or
+treats them all as zero.
