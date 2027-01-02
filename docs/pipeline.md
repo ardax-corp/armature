@@ -79,8 +79,9 @@ Compile work counts the host instructions of a whole build for x86-64.
 | `Level::Full` | 1.52 | 0.85 | 0.85 | 0.88 | 1.04 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
-  [loop tests at the bottom](rotate-loops.md), [addresses inside
-  accesses](memory.md#share-an-index-between-accesses) and [later counter
+  [loop tests at the bottom](rotate-loops.md), [one base for neighbouring
+  elements](memory.md#share-a-base-between-neighbouring-elements), [addresses
+  inside accesses](memory.md#share-an-index-between-accesses) and [later counter
   updates](rotate-loops.md#update-a-counter-after-its-last-use) to the scalar
   passes, and [divides by any constant](typed.md#reducing-scalar-division-by-constants)
   without a division. Use it while developing, and for code that runs once.
