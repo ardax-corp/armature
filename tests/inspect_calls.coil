@@ -69,7 +69,8 @@ fn physical(Isa isa, Location loc) -> int {
 
 fn check_saves(TargetSpec spec, Scope original, Scope saved, int stack_bytes) {
     let isa = spec.isa();
-    let fixed = spec.abi == PlatformAbi::WindowsX64 || spec.abi == PlatformAbi::AppleArm64;
+    let windows = spec.abi == PlatformAbi::WindowsX64;
+    let fixed = spec.abi == PlatformAbi::AppleArm64;
     for i in 0..4 {
         let reg = physical(isa, original.variables[i].location);
         let peer = physical(isa, original.variables[i ^ 2].location);
@@ -79,7 +80,12 @@ fn check_saves(TargetSpec spec, Scope original, Scope saved, int stack_bytes) {
             if !fixed {
                 // Both GP values survive both calls in the first two preserved homes.
                 let preserved = match isa {
-                    Isa::X86_64 => reg == 3 || reg == 12,
+                    Isa::X86_64 => reg == 3 ||
+                                   reg == (if windows {
+                        6
+                    } else {
+                        12
+                    }),
                     Isa::Aarch64 => reg == 19 || reg == 20,
                     Isa::Riscv64 => reg == 9 || reg == 18,
                 };
