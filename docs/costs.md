@@ -350,11 +350,13 @@ Three causes cost many kernels a little or a few a lot:
   fewer instructions over all kernels on x86-64 and 1.7% on AArch64, and up
   to 17% on one. In `full`, both passes before the loop passes save 3.2%
   and 3.3%. `max_i32` then falls to a fifth, because the
-  loop pass recognizes the maximum. No kernel gets worse.
+  loop pass recognizes the maximum. No kernel gets worse. See
+  [issue #79](https://github.com/ardax-corp/armature/issues/79).
 - **Packed shifts on x86-64 fall back to one lane at a time,** even by a
   constant, for which SSE2 has an instruction. `full` is therefore slower
   than `standard` on `popcount_masks`, `byte_swap_shifts`, `parity_folds`
-  and `bit_reverse_masks`, up to 2.5 times.
+  and `bit_reverse_masks`, up to 2.5 times. See
+  [issue #80](https://github.com/ardax-corp/armature/issues/80).
 - **Scalar code is 1.6 times behind GCC's.** Addresses are multiplied out
   at each access and loops test at the top.
 
