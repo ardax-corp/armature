@@ -32,11 +32,11 @@ PLACEMENTS = range(1, 5)
 LIMITS = Path(__file__).with_name("costs.txt")
 BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
 
-STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "loads", "reuse", "dead", "schedule")
+STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
 # Loop vectorization first needs the loop's original shape. Offset folding
 # exposes private fields to slot promotion and dead-store elimination.
 FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "divisions",
-        "loads", "reuse", "stores", "coalesce", "slp", "dead", "schedule")
+        "reuse", "stores", "coalesce", "slp", "dead", "schedule")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD)
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")

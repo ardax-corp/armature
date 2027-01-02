@@ -1,0 +1,89 @@
+// Writes one of two objects that scripts/check-wasm-object.sh links. Each has a function and
+// data that the other one has by the same name. The first calls the second one's function
+// by its name and by its address, and a function of the host that is not in `env`.
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::data::Pointer;
+use armature::wasm::Module;
+use armature::wasm_adapter::Adapter;
+use armature::wasm_target::host_import;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const W: Width = Width::I64;
+
+const YIELD: string = "wasi_snapshot_preview1.sched_yield";
+
+/// Gives what it gets and `more`, which it reads from data.
+fn same(Module m, int more) -> Result<unit, Error> {
+    let bytes: Vec<byte> = [more as byte];
+    for _ in 0..7 {
+        bytes.push(0 as byte);
+    }
+    let _ = m.data("word", bytes, 8, false)?;
+    let f = Function::new([W], W);
+    let held = f.push(Node::Load(W, f.push(Node::Address("word"))));
+    f.output = f.push(Node::Apply(Binary::Add, 0, held));
+    let _ = m.function("same", f)?;
+    return Ok(());
+}
+
+fn first() -> Result<Vec<byte>, Error> {
+    let m = Module::with_target(None, "wasm32-object");
+    same(m, 1)?;
+    let _ = m.declare("other", [W], W)?;
+    let _ = m.declare(YIELD, Vec::new(), Width::I32)?;
+    let zeros: Vec<byte> = Vec::new();
+    for _ in 0..8 {
+        zeros.push(0 as byte);
+    }
+    let _ = m.data_with_pointers("table", zeros, 8, [new Pointer(0, "other", 0)])?;
+    let f = Function::new([W], W);
+    let v = f.push(Node::Direct("same", [0], W));
+    v = f.push(Node::Direct("other", [v], W));
+    v = f.push(Node::Call(f.push(Node::Address("other")), [v], W));
+    let held = f.push(Node::Load(W, f.push(Node::Address("table"))));
+    f.output = f.push(Node::Call(held, [v], W));
+    let _ = m.function("run", f)?;
+    let wait = Function::new(Vec::new(), Width::I32);
+    wait.output = wait.push(Node::Direct(YIELD, Vec::new(), Width::I32));
+    let _ = m.function("wait", wait)?;
+    m.export_only(["run", "wait"]);
+    return m.finish_with(
+        new Adapter(
+            fn (string _, string _, Prototype _) => Ok(None),
+            fn (string _, string name, Prototype p) => host_import(
+                true,
+                false,
+                name,
+                p.params,
+                p.result,
+            ),
+        ),
+    );
+}
+
+fn second() -> Result<Vec<byte>, Error> {
+    let m = Module::with_target(None, "wasm32-object");
+    same(m, 20)?;
+    let f = Function::new([W], W);
+    f.output = f.push(Node::Direct("same", [0], W));
+    let _ = m.function("other", f)?;
+    m.export_only(["other"]);
+    return m.finish();
+}
+
+fn main() -> Result<unit, Error> {
+    let made = if args().unwrap_or(Vec::new())[1] == "first" {
+        first()?
+    } else {
+        second()?
+    };
+    let _ = write_all(stdout(), made);
+    return Ok(());
+}

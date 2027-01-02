@@ -1,0 +1,57 @@
+// Merging equal values and forwarding loads each find work for the other:
+// two loads match once their addresses are one value, and what used the
+// loads matches once they are one.
+use armature::cse::reuse_graph_values_tracked;
+use armature::cse::reuse_values;
+use armature::forward::forward_loads;
+use armature::graph::Graph;
+use armature::graph_forward::forward_graph_loads_tracked;
+use armature::ir::Function;
+use armature::places::Places;
+
+// A chain of pointers that is followed twice needs one round for each link.
+// Long ones are rare, and every round reads the whole function.
+const ROUNDS = 3;
+
+fn size(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        count += b.nodes.len();
+    }
+    return count;
+}
+
+/// Merge equal values and repeated loads of straight-line code.
+fn reuse_loads(Function f) -> Function {
+    let out = reuse_values(f);
+    for _ in 0..ROUNDS {
+        // Forwarding only ever removes loads.
+        let before = out.nodes.len();
+        out = forward_loads(out);
+        if out.nodes.len() == before {
+            break;
+        }
+        out = reuse_values(out);
+    }
+    return out;
+}
+
+/// Merge equal values and repeated loads, including loads from an address that
+/// was computed twice. Use with transform_graph.
+fn reuse_graph_loads(Graph g) -> Graph {
+    return reuse_graph_loads_tracked(g, None);
+}
+
+/// Keep the places of surviving definitions, as the two passes do alone.
+fn reuse_graph_loads_tracked(Graph g, Option<Places> places) -> Graph {
+    let out = reuse_graph_values_tracked(g, places);
+    for _ in 0..ROUNDS {
+        let before = size(out);
+        out = forward_graph_loads_tracked(out, places);
+        if size(out) == before {
+            break;
+        }
+        out = reuse_graph_values_tracked(out, places);
+    }
+    return out;
+}
