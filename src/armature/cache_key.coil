@@ -31,7 +31,7 @@ const CODEGEN_VERSION = 34;
 
 // Bump when scalar_graphs or reorder can change the graph produced for
 // the same input. Entries keyed after optimization are unaffected.
-const SCALAR_VERSION = 7;
+const SCALAR_VERSION = 8;
 
 // The same for the passes of an optimization level.
 const LEVEL_VERSION = 1;

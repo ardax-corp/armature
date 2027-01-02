@@ -1,6 +1,9 @@
 /* Run compute shaders on a Vulkan device and compare every byte they leave in
  * memory with a native function built from the same graph.
- * Usage: spirv_run DIRECTORY FIRST STEP < names */
+ * Usage: spirv_run DIRECTORY FIRST STEP [DEVICE] < names
+ * With part of a device name, or "" for the first GPU, it uses that device
+ * in place of the software driver. Then it skips the shaders that the device
+ * lacks a feature for, and reports differences without stopping. */
 #include <dlfcn.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,20 +45,55 @@ static VkPipelineLayout layout;
 static VkDescriptorSetLayout set_layout;
 static VkDescriptorSet set;
 static uint64_t *mapped, address;
+/* Part of a device name, or null for the software driver. */
+static const char *wanted;
+static const char *current = "the device";
+static VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
+static VkPhysicalDevice16BitStorageFeatures have16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
+static VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+static VkPhysicalDeviceVulkan12Properties props12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES};
 static uint64_t initial[BYTES / 8], expected[BYTES / 8], flushed[BYTES / 8];
 
 static void check(VkResult r, const char *what) {
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "%s failed with %d\n", what, r);
+        fprintf(stderr, "%s: %s failed with %d\n", current, what, r);
         exit(1);
     }
 }
 
-static void open_device(void) {
+/* The validation layer knows which feature each module has to enable. */
+static VkBool32 complain(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT type,
+                         const VkDebugUtilsMessengerCallbackDataEXT *data, void *unused) {
+    (void)severity, (void)type, (void)unused;
+    fprintf(stderr, "%s: %s\n", current, data->pMessage);
+    exit(1);
+}
+
+static void open_instance(void) {
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .apiVersion = VK_API_VERSION_1_2};
     VkInstanceCreateInfo info = {.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, .pApplicationInfo = &app};
-    check(vkCreateInstance(&info, NULL, &instance), "vkCreateInstance");
-    /* Software only, so that every host runs the same driver. */
+    const char *layer = "VK_LAYER_KHRONOS_validation", *extension = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    if (!wanted) {
+        info.enabledLayerCount = info.enabledExtensionCount = 1;
+        info.ppEnabledLayerNames = &layer;
+        info.ppEnabledExtensionNames = &extension;
+    }
+    VkResult r = vkCreateInstance(&info, NULL, &instance);
+    if (r == VK_ERROR_LAYER_NOT_PRESENT) fprintf(stderr, "install vulkan-validationlayers\n");
+    check(r, "vkCreateInstance");
+    if (wanted) return;
+    VkDebugUtilsMessengerCreateInfoEXT m = {
+        .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+        .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+        .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT, .pfnUserCallback = complain};
+    VkDebugUtilsMessengerEXT messenger;
+    PFN_vkCreateDebugUtilsMessengerEXT create =
+        (PFN_vkCreateDebugUtilsMessengerEXT)vkGetInstanceProcAddr(instance, "vkCreateDebugUtilsMessengerEXT");
+    check(create(instance, &m, NULL, &messenger), "vkCreateDebugUtilsMessengerEXT");
+}
+
+static void open_device(void) {
+    /* Software unless asked, so that every host runs the same driver. */
     VkPhysicalDevice list[16];
     uint32_t n = 16;
     VkResult r = vkEnumeratePhysicalDevices(instance, &n, list);
@@ -63,22 +101,24 @@ static void open_device(void) {
     VkPhysicalDeviceProperties props;
     for (uint32_t i = 0; i < n && !physical; i++) {
         vkGetPhysicalDeviceProperties(list[i], &props);
-        if (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU && props.apiVersion >= VK_API_VERSION_1_2)
+        int software = props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
+        int fits = wanted ? strstr(props.deviceName, wanted) && (*wanted || !software) : software;
+        if (fits && props.apiVersion >= VK_API_VERSION_1_2)
             physical = list[i];
     }
     if (!physical) {
-        fprintf(stderr, "no software Vulkan 1.2 driver, install mesa-vulkan-drivers\n");
+        fprintf(stderr, wanted ? "no such Vulkan 1.2 device\n"
+                               : "no software Vulkan 1.2 driver, install mesa-vulkan-drivers\n");
         exit(1);
     }
-    VkPhysicalDevice16BitStorageFeatures have16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
-    VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                                               .pNext = &have16};
-    VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
+    have.pNext = &have12;
+    have12.pNext = &have16;
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    if (!have.features.shaderInt64 || !have.features.shaderInt16 || !have.features.shaderFloat64 ||
-        !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess || !have12.shaderInt8 ||
-        !have16.storageBuffer16BitAccess || !have12.shaderBufferInt64Atomics || !have12.shaderSharedInt64Atomics) {
-        fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
+    VkPhysicalDeviceProperties2 all = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &props12};
+    vkGetPhysicalDeviceProperties2(physical, &all);
+    if (wanted) printf("%s, %s %s\n", props.deviceName, props12.driverName, props12.driverInfo);
+    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress) {
+        fprintf(stderr, "%s lacks a feature that every shader uses\n", props.deviceName);
         exit(1);
     }
     float priority = 1;
@@ -89,13 +129,16 @@ static void open_device(void) {
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &n, families);
     while (q.queueFamilyIndex < n && !(families[q.queueFamilyIndex].queueFlags & VK_QUEUE_COMPUTE_BIT))
         q.queueFamilyIndex++;
-    VkPhysicalDevice16BitStorageFeatures want16 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES,
-                                                   .storageBuffer16BitAccess = VK_TRUE};
-    VkPhysicalDeviceVulkan12Features want12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
-                                               .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
-                                               .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE,
-                                               .shaderBufferInt64Atomics = VK_TRUE, .shaderSharedInt64Atomics = VK_TRUE};
-    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE, .shaderFloat64 = VK_TRUE};
+    /* Only what the shaders use. */
+    VkPhysicalDevice16BitStorageFeatures want16 = {.sType = have16.sType,
+                                                   .storageBuffer16BitAccess = have16.storageBuffer16BitAccess};
+    VkPhysicalDeviceVulkan12Features want12 = {.sType = have12.sType, .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
+                                               .storageBuffer8BitAccess = have12.storageBuffer8BitAccess,
+                                               .shaderInt8 = have12.shaderInt8,
+                                               .shaderBufferInt64Atomics = have12.shaderBufferInt64Atomics,
+                                               .shaderSharedInt64Atomics = have12.shaderSharedInt64Atomics};
+    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderFloat64 = have.features.shaderFloat64,
+                                     .shaderInt16 = have.features.shaderInt16};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
     check(vkCreateDevice(physical, &d, NULL, &device), "vkCreateDevice");
@@ -164,6 +207,32 @@ static void open_buffer(void) {
     }
 }
 
+/* Whether the device has what the module declares. */
+static int supported(const uint32_t *words, size_t n) {
+    int shared = 0, atomics = 0;
+    for (size_t i = 5; i < n && words[i] >> 16; i += words[i] >> 16) {
+        uint32_t op = words[i] & 0xffff, *p = (uint32_t *)words + i + 1;
+        VkBool32 ok = VK_TRUE;
+        if (op == 17) /* OpCapability */
+            switch (p[0]) {
+            case 10: ok = have.features.shaderFloat64; break;
+            case 12: atomics = 1; break;
+            case 22: ok = have.features.shaderInt16; break;
+            case 39: ok = have12.shaderInt8; break;
+            case 4433: ok = have16.storageBuffer16BitAccess; break;
+            case 4448: ok = have12.storageBuffer8BitAccess; break;
+            }
+        if (op == 16 && p[1] == 4461) /* OpExecutionMode SignedZeroInfNanPreserve */
+            ok = p[2] == 64 ? props12.shaderSignedZeroInfNanPreserveFloat64 : props12.shaderSignedZeroInfNanPreserveFloat32;
+        if (op == 16 && p[1] == 4462) /* RoundingModeRTE */
+            ok = p[2] == 64 ? props12.shaderRoundingModeRTEFloat64 : props12.shaderRoundingModeRTEFloat32;
+        if (op == 59 && p[2] == 4) shared = 1; /* OpVariable in workgroup memory */
+        if (!ok) return 0;
+    }
+    return !atomics || (have12.shaderBufferInt64Atomics && (!shared || have12.shaderSharedInt64Atomics));
+}
+
+/* Null if the device lacks a feature. */
 static VkPipeline open_pipeline(const char *path) {
     static uint32_t words[1 << 20];
     FILE *f = fopen(path, "rb");
@@ -173,6 +242,11 @@ static VkPipeline open_pipeline(const char *path) {
         exit(1);
     }
     fclose(f);
+    if (!supported(words, n)) {
+        if (wanted) return VK_NULL_HANDLE;
+        fprintf(stderr, "the software driver lacks a feature of %s\n", current);
+        exit(1);
+    }
     VkShaderModuleCreateInfo m = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                   .codeSize = n * 4, .pCode = words};
     VkShaderModule module;
@@ -203,6 +277,9 @@ static void dispatch(VkPipeline pipeline, const void *push, uint32_t size, uint3
     check(vkQueueSubmit(queue, 1, &s, VK_NULL_HANDLE), "vkQueueSubmit");
     check(vkQueueWaitIdle(queue), "vkQueueWaitIdle");
 }
+
+/* Set for the current shader. */
+static int differs;
 
 static uint64_t random_word(void) {
     static uint64_t s = 0x9e3779b97f4a7c15;
@@ -251,12 +328,15 @@ static void prepare(int round, int floats) {
 }
 
 static void compare(const char *name, int round) {
-    for (size_t i = 0; i < BYTES / 8; i++) {
-        if (mapped[i] == expected[i]) continue;
-        fprintf(stderr, "%s, round %d, word %ld: %016lx, expected %016lx, was %016lx\n", name, round,
-                (long)i - GUARD, (unsigned long)mapped[i], (unsigned long)expected[i], (unsigned long)initial[i]);
-        exit(1);
-    }
+    size_t first = 0, count = 0;
+    for (size_t i = BYTES / 8; i-- > 0;)
+        if (mapped[i] != expected[i]) first = i, count++;
+    if (!count) return;
+    fprintf(stderr, "%s, round %d, word %ld: %016lx, expected %016lx, was %016lx, %zu words differ\n", name, round,
+            (long)first - GUARD, (unsigned long)mapped[first], (unsigned long)expected[first],
+            (unsigned long)initial[first], count);
+    if (!wanted) exit(1);
+    differs = 1;
 }
 
 /* Vulkan lets a device keep subnormal numbers or treat them as zero, unless
@@ -277,6 +357,57 @@ static void choose_subnormals(int bits) {
 /* The fill kernel in C, so that one case does not rely on Armature at all. */
 static void plain_fill(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed) {
     if (id < count) ((uint32_t *)data)[id] = id * 3 + (uint32_t)seed;
+}
+
+/* The kernels of testing/spirv_work.coil in C. */
+static void plain_product(float *data) {
+    const float *a = data, *b = data + 2048;
+    for (int i = 0; i < 64; i++)
+        for (int j = 0; j < 64; j++) {
+            float sum = 0;
+            for (int k = 0; k < 32; k++) sum += a[32 * i + k] * b[64 * k + j];
+            data[4096 + 64 * i + j] = sum;
+        }
+}
+
+static void blur_row(const float *in, float *out) {
+    for (int x = 0; x < 64; x++) {
+        float sum = 0, weight = 0.5f;
+        for (int far = 0; far < 8 && x + far < 64; far++) {
+            float pixel = in[x + far];
+            if (pixel < 0) return;
+            sum += pixel * weight;
+            weight *= 0.5f;
+            if (pixel >= 0.875f) break;
+        }
+        out[x] = sum + in[x] * (weight + weight);
+    }
+}
+
+static void plain_blur(float *data) {
+    for (int y = 0; y < 64; y++) blur_row(data + 64 * y, data + 4096 + 64 * y);
+}
+
+/* Numbers from 0 to 1, and a few negative ones. */
+static void run_work(const char *name, VkPipeline pipeline, Kernel native) {
+    prepare(1, 0);
+    float *in = (float *)(initial + GUARD), *want = (float *)(flushed + GUARD);
+    for (int i = 0; i < ROWS * WORDS * 2; i++) {
+        uint64_t w = random_word();
+        in[i] = (float)(w & 0xffffff) * (w >> 56 ? 0x1p-24f : -0x1p-24f);
+    }
+    memcpy(expected, initial, BYTES);
+    memcpy(flushed, initial, BYTES);
+    memcpy(mapped, initial, BYTES);
+    for (uint32_t id = 0; id < ROWS; id++) native(id, expected + GUARD, COUNT, 0);
+    (strcmp(name, "work_blur") ? plain_product : plain_blur)(want);
+    if (memcmp(expected, flushed, BYTES)) {
+        fprintf(stderr, "wrong native %s\n", name);
+        exit(1);
+    }
+    struct Push push = {address + GUARD * 8, COUNT, 0};
+    dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+    compare(name, 1);
 }
 
 static void run_grid(VkPipeline pipeline, Grid native) {
@@ -376,7 +507,8 @@ static void run_group(const char *name, VkPipeline pipeline, Member native) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 2;
+    if (argc != 4 && argc != 5) return 2;
+    wanted = argv[4];
     char path[4096], name[128];
     snprintf(path, sizeof path, "%s/reference.so", argv[1]);
     void *reference = dlopen(path, RTLD_NOW);
@@ -385,14 +517,21 @@ int main(int argc, char **argv) {
         return 1;
     }
     *(void (**)(void))dlsym(reference, "next_invocation") = member_wait;
+    open_instance();
     open_device();
     open_buffer();
-    int line = 0, first = atoi(argv[2]), step = atoi(argv[3]), ran = 0, changed = 0;
+    int line = 0, first = atoi(argv[2]), step = atoi(argv[3]), ran = 0, changed = 0, skipped = 0, different = 0;
     while (scanf("%127s", name) == 1) {
         if (line++ % step != first) continue;
-        ran++;
+        current = name;
         snprintf(path, sizeof path, "%s/%s.spv", argv[1], name);
         VkPipeline pipeline = open_pipeline(path);
+        if (!pipeline) {
+            skipped++;
+            continue;
+        }
+        ran++;
+        differs = 0;
         void *symbol = dlsym(reference, name);
         if (!symbol) {
             fprintf(stderr, "no native %s\n", name);
@@ -403,6 +542,9 @@ int main(int argc, char **argv) {
             changed++;
         } else if (!strcmp(name, "pair")) {
             run_pair(pipeline, (Pair)symbol);
+            changed++;
+        } else if (!strncmp(name, "work_", 5)) {
+            run_work(name, pipeline, (Kernel)symbol);
             changed++;
         } else if (!strncmp(name, "group_", 6)) {
             run_group(name, pipeline, (Member)symbol);
@@ -427,12 +569,15 @@ int main(int argc, char **argv) {
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
             }
         }
+        different += differs;
         vkDestroyPipeline(device, pipeline, NULL);
     }
     if (!ran || changed != ran) {
         fprintf(stderr, "%d of %d shaders wrote to memory\n", changed, ran);
         return 1;
     }
-    printf("%d shaders match their native reference\n", ran);
-    return 0;
+    printf("%d shaders match their native reference\n", ran - different);
+    if (skipped) printf("%d skipped for a missing feature\n", skipped);
+    if (different) printf("%d differ\n", different);
+    return different != 0;
 }

@@ -123,7 +123,12 @@ same for the optimization levels and `define_level`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
-Scalar revision 7 turns multiplications by a power of two into shifts.
+Scalar revision 8 turns multiplications by a power of two into shifts.
+Upgrading from scalar revision 7 repopulates `define_scalar` entries and
+leaves raw graph keys unchanged.
+
+Scalar revision 7 merges equal values that had evicted each other from the
+lookup table of [value reuse](typed.md#reusing-common-subexpressions) before.
 Upgrading from scalar revision 6 repopulates `define_scalar` entries and
 leaves raw graph keys unchanged.
 

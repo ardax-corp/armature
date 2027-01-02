@@ -128,3 +128,46 @@ test("an all-ones key cannot match the empty slot or a different signed value") 
     assert!(out.nodes[0] == Node::Const(w, -1));
     assert!(out.nodes[1] == Node::Const(w, 65535));
 }
+
+test("an address is shared even where its parts had one slot") {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    for _ in 0..2 {
+        let eight = b.push(Node::Const(w, 8));
+        let scaled = b.push(Node::Apply(Binary::Mul, 1, eight));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, 0, scaled)));
+    }
+    let out = transform_graph(new Graph([b], w), reuse_graph_values)?;
+    assert!(out.blocks[0].nodes.len() == 3 && out.blocks[0].exit == Exit::Return(4));
+}
+
+test("every repeated expression is found in a block of any size") {
+    let w = Width::I64;
+    for count in [3, 9, 20] {
+        let params: Vec<Width> = Vec::new();
+        for _ in 0..count {
+            params.push(w);
+        }
+        let b = Block::new(params);
+        for round in 0..2 {
+            for i in 0..count {
+                for j in 0..i {
+                    // Write the second copy with its operands swapped.
+                    let (x, y) = if round == 0 {
+                        (i, j)
+                    } else {
+                        (j, i)
+                    };
+                    let _ = b.push(Node::Apply(Binary::Mul, x, y));
+                    let _ = b.push(Node::Apply(Binary::Xor, x, y));
+                    let _ = b.push(Node::Apply(Binary::Sub, i, j));
+                    let _ = b.push(Node::Join(i, j));
+                    let _ = b.push(Node::Const(w, (i * count + j + 1) * 4096));
+                }
+            }
+        }
+        b.exit = Exit::Return(0);
+        let out = transform_graph(new Graph([b], w), reuse_graph_values)?;
+        assert!(out.blocks[0].nodes.len() * 2 == b.nodes.len());
+    }
+}
