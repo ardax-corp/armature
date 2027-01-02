@@ -12,3 +12,9 @@ target/typed-wasm-object 1 object >target/increment.wasm.o
 "${WASM_LD:-wasm-ld}" --no-entry --export-all --export-table --growable-table \
     target/increment.wasm.o target/fixture.wasm.o -o target/linked.wasm
 node tests/wasm.mjs --linked <target/linked.wasm
+for object in first second; do
+    "${COIL:-coil}" --fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}" \
+        testing/wasm_link.coil -- "$object" >"target/$object.wasm.o"
+done
+"${WASM_LD:-wasm-ld}" --no-entry target/first.wasm.o target/second.wasm.o -o target/linked-names.wasm
+node tests/wasm_link.mjs target/linked-names.wasm

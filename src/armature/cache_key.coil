@@ -607,7 +607,7 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
 /// `choices` are those of the module.
 fn wasm_key(Graph g, bool debug, Choices choices) -> string {
     let out = Code::reserve(40 + g.blocks.len() * 16);
-    text(out, "armature.wasm32.v5");
+    text(out, "armature.wasm32.v6");
     number(out, CODEGEN_VERSION);
     for flag in [debug, choices.trusted, choices.counted, choices.tails] {
         out.emit(if flag {
