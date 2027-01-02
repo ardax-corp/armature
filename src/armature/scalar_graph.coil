@@ -66,7 +66,10 @@ use armature::flow::filled;
 use armature::loops::layout;
 use armature::loop_homes::align_homes;
 use armature::spill_homes::align_incoming;
+use armature::split_homes::Regions;
+use armature::split_homes::fewer;
 use armature::split_homes::improve;
+use armature::split_homes::slots_in_loops;
 use armature::split_homes::Homes;
 use armature::split_homes::SplitGraph;
 use armature::split_homes::hints;
@@ -1455,18 +1458,20 @@ fn improve_mixed(
         0
     };
     // A fixed prologue cannot save registers on only some of the paths.
-    let region = if most > 0 && t.abi.saves.is_none() {
+    let calls = if most > 0 && t.abi.saves.is_none() {
         call_region(g, flow)
     } else {
         None
     };
-    let calls = region;
+    let regions = Regions::new(calls);
     let gp = t.abi.integer;
     let free = count_live(gp.available & ~gp.reserved());
     // Try again without the extra preserved registers if they were used.
     let kept = most;
     while kept >= 0 {
         let smaller = most > plan.kept;
+        let region = regions.now;
+        let homes: Option<Homes> = None;
         let s = split_graph(
             m,
             g,
@@ -1477,18 +1482,19 @@ fn improve_mixed(
         );
         if let Ok(next) = place_mixed(m, t, s, sig, kept, 0, flow, loops, region) {
             smaller = next.kept > plan.kept;
-            let cost = plan_cost(m, s.graph, plan_homes(next), loops.depth);
+            let found = plan_homes(next);
+            let cost = plan_cost(m, s.graph, found, loops.depth);
+            homes = Some(found);
             if cost < best {
                 best = cost;
                 result = Some((next, s));
             }
         }
-        if region.is_some() && result.is_none() {
-            region = None;
+        if regions.retry(m, s.graph, homes, flow, loops.depth, result.is_some()) {
             continue;
         }
         kept = if kept == most && smaller {
-            plan.kept
+            fewer(plan.kept, slots_in_loops(first, loops.depth), most)
         } else {
             -1
         };
@@ -1509,24 +1515,36 @@ fn improve_mixed(
         },
         None => (stores_floats(plan), plan.kept),
     };
-    while ahead {
+    if !ahead {
+        return Ok(result);
+    }
+    regions = Regions::new(calls);
+    let better = false;
+    while true {
+        let region = regions.now;
         let s = split_graph(
             m,
             g,
             types,
             new Budget(free + held, held, count_live(t.available) + extra, extra),
             loops.depth,
-            calls,
+            region,
         );
-        if let Ok(next) = place_mixed(m, t, s, sig, held, extra, flow, loops, calls) {
-            if plan_cost(m, s.graph, plan_homes(next), loops.depth) < best {
-                return Ok(Some((next, s)));
+        let homes: Option<Homes> = None;
+        if let Ok(next) = place_mixed(m, t, s, sig, held, extra, flow, loops, region) {
+            let found = plan_homes(next);
+            let cost = plan_cost(m, s.graph, found, loops.depth);
+            homes = Some(found);
+            if cost < best {
+                best = cost;
+                result = Some((next, s));
+                better = true;
             }
         }
-        ahead = calls.is_some();
-        calls = None;
+        if !regions.retry(m, s.graph, homes, flow, loops.depth, better) {
+            return Ok(result);
+        }
     }
-    return Ok(result);
 }
 
 // Only the low halves of these registers survive a call, so leave them

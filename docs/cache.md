@@ -136,6 +136,11 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 33 saves registers in front of a loop
+[that needs them](design.md#saves-after-an-early-return), also if the calls
+come behind it. Upgrading from revision 30 repopulates both raw and scalar
+entries on every target.
+
 Code generation revision 30 keeps more values of a
 [loop of one block](design.md#split-live-ranges) where the next round
 expects them. Upgrading from revision 29 repopulates both raw and scalar

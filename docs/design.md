@@ -2009,6 +2009,20 @@ Saves stay on entry when the two paths join again after the calls, in
 code compiled with value ranges or hooks that capture values, and for
 registers that hold loop inputs in functions without calls.
 
+A loop can run before the block that saves, such as a loop in front of a
+check that rarely fails and then calls. It has only the volatile registers
+then, and accesses the stack in every round if they are not enough
+([#106](https://github.com/ardax-corp/armature/issues/106)). If the plan has
+such a loop, Armature plans once more with the saves in front of it, or on
+entry if no block there qualifies. The estimate decides between the two: one
+save and a restore at each return, or the accesses of the loop.
+
+A plan that may use all preserved registers takes them for every value that
+is needed after a call, even where one slot would do. The emitter therefore
+also tries a plan with the preserved registers of the first plan and as many
+more as its loops have slots. The loop of issue 106 then saves one register
+instead of five.
+
 ### Saves in the Windows prologue
 
 Windows x64 finds saved registers through unwind codes, and each code names
