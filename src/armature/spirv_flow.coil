@@ -17,6 +17,7 @@ use armature::loops::Cycles;
 use armature::loops::Layout;
 use armature::loops::cycles;
 use armature::loops::layout;
+use armature::spirv_places::PLAIN;
 use collections::sort_by;
 
 fn single_entries(Graph g) -> Result<Flow, Error> {
@@ -128,7 +129,8 @@ fn lists(int n) -> Vec<Vec<int>> {
 /// Give each loop one exit and each branch one block to meet in, where the
 /// graph does not have them. Paths to different places then meet in a new
 /// block, which follows a number that they carry. None if nothing is missing.
-fn structured(Graph g) -> Result<Option<Graph>, Error> {
+/// origins has the place of each block parameter, and so has the result.
+fn structured(Graph g, Vec<Vec<int>> origins) -> Result<Option<(Graph, Vec<Vec<int>>)>, Error> {
     let changed = false;
     let limit = g.blocks.len() * 20 + 1000;
     while true {
@@ -141,7 +143,7 @@ fn structured(Graph g) -> Result<Option<Graph>, Error> {
                 None => {
                     return Ok(
                         if changed {
-                            Some(g)
+                            Some((g, origins))
                         } else {
                             None
                         },
@@ -149,7 +151,9 @@ fn structured(Graph g) -> Result<Option<Graph>, Error> {
                 },
             },
         };
-        g = gather(g, flow, owners, targets);
+        let (next, more) = gather(g, origins, flow, owners, targets);
+        g = next;
+        origins = more;
         changed = true;
         if g.blocks.len() > limit {
             raise unstructured();
@@ -297,15 +301,17 @@ fn split_branches(Graph g, Flow flow, Layout plan) -> Option<(Vec<int>, Vec<Vec<
 }
 
 // The parameters of a block that leads to several others. Only one of them
-// is next, so they share the parameters of equal width.
+// is next, so they share the parameters of equal width and place.
 class Slots {
     pub widths: Vec<Width>,
+    pub origins: Vec<int>,
     // For each target, the slot of each of its parameters.
     pub places: Vec<Vec<int>>,
 }
 
-fn share(Graph g, Vec<int> targets) -> Slots {
+fn share(Graph g, Vec<Vec<int>> origins, Vec<int> targets) -> Slots {
     let widths: Vec<Width> = Vec::new();
+    let kept: Vec<int> = Vec::new();
     let places: Vec<Vec<int>> = Vec::new();
     for t in targets {
         let used: Vec<bool> = Vec::new();
@@ -313,13 +319,17 @@ fn share(Graph g, Vec<int> targets) -> Slots {
             used.push(false);
         }
         let place: Vec<int> = Vec::new();
-        for w in g.blocks[t].params {
+        let params = g.blocks[t].params;
+        for i in 0..params.len() {
+            let w = params[i];
+            let from = origins[t][i];
             let slot = 0;
-            while slot < widths.len() && (used[slot] || widths[slot] != w) {
+            while slot < widths.len() && (used[slot] || widths[slot] != w || kept[slot] != from) {
                 slot += 1;
             }
             if slot == widths.len() {
                 widths.push(w);
+                kept.push(from);
                 used.push(false);
             }
             used[slot] = true;
@@ -327,11 +337,17 @@ fn share(Graph g, Vec<int> targets) -> Slots {
         }
         places.push(place);
     }
-    return new Slots(widths, places);
+    return new Slots(widths, kept, places);
 }
 
 // Redirect the edges from the blocks of each owner to its targets.
-fn gather(Graph g, Flow flow, Vec<int> owners, Vec<Vec<int>> targets) -> Graph {
+fn gather(
+    Graph g,
+    Vec<Vec<int>> origins,
+    Flow flow,
+    Vec<int> owners,
+    Vec<Vec<int>> targets,
+) -> (Graph, Vec<Vec<int>>) {
     let blocks = g.blocks;
     let first = filled(targets.len(), -1);
     let slots: Vec<Slots> = Vec::with_capacity(targets.len());
@@ -343,7 +359,7 @@ fn gather(Graph g, Flow flow, Vec<int> owners, Vec<Vec<int>> targets) -> Graph {
             list = sort_by(targets[owner], fn (int t) use (flow) => flow.rank[t]);
         }
         targets[owner] = list;
-        slots.push(share(g, list));
+        slots.push(share(g, origins, list));
         if list.len() > 0 {
             first[owner] = count;
             count += list.len() - 1;
@@ -380,9 +396,14 @@ fn gather(Graph g, Flow flow, Vec<int> owners, Vec<Vec<int>> targets) -> Graph {
         let list = targets[owner];
         for i in 0..list.len() - 1 {
             blocks.push(follow(list, slots[owner], first[owner], i));
+            let row: Vec<int> = [PLAIN];
+            for from in slots[owner].origins {
+                row.push(from);
+            }
+            origins.push(row);
         }
     }
-    return new Graph(blocks, g.result);
+    return (new Graph(blocks, g.result), origins);
 }
 
 // The block may need constants for the number and for unused parameters.

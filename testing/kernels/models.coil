@@ -1,0 +1,218 @@
+// Linear algebra and the loops of model inference. The C form of each kernel
+// is in benchmarks/kernels/models.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+const S = Width::F32;
+
+const ONE = 0x3f800000;
+
+const HALF = 0x3f000000;
+
+fn dot() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // a, b, n
+    let i = b.repeat([b.c(0), b.f(0)]);
+    b.below(i, 2);
+    let product = b.float(FloatOp::Mul, b.load(S, 0, i), b.load(S, 1, i));
+    let sum = b.float(FloatOp::Add, i + 1, product);
+    b.again([b.next(i), sum]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn axpy() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, S, W]); // out, x, y, a, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 4);
+    let product = b.float(FloatOp::Mul, 3, b.load(S, 1, i));
+    b.store(0, i, b.float(FloatOp::Add, product, b.load(S, 2, i)));
+    b.again([b.next(i)]);
+    return called(
+        b,
+        i,
+        false,
+        [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Word(S, 0x3f400000), Arg::Count],
+    );
+}
+
+fn matvec() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // y, a, x, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let j = b.repeat([b.c(0), b.f(0)]);
+    b.below(j, 3);
+    let cell = b.add(b.mul(i, 3), j);
+    let product = b.float(FloatOp::Mul, b.load(S, 1, cell), b.load(S, 2, j));
+    b.again([b.next(j), b.float(FloatOp::Add, j + 1, product)]);
+    b.store(0, i, j + 1);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(20480), Arg::At(0), Arg::At(16384), Arg::Count]);
+}
+
+fn matmul() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // c, a, b, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let j = b.repeat([b.c(0)]);
+    b.below(j, 3);
+    let k = b.repeat([b.c(0), b.f(0)]);
+    b.below(k, 3);
+    let left = b.load(S, 1, b.add(b.mul(i, 3), k));
+    let right = b.load(S, 2, b.add(b.mul(k, 3), j));
+    b.again([b.next(k), b.float(FloatOp::Add, k + 1, b.float(FloatOp::Mul, left, right))]);
+    b.store(0, b.add(b.mul(i, 3), j), k + 1);
+    b.again([b.next(j)]);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(18432), Arg::At(0), Arg::At(9216), Arg::Count]);
+}
+
+fn rmsnorm() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // y, x, n
+    let i = b.repeat([b.c(0), b.f(0)]);
+    b.below(i, 2);
+    let square = b.float(FloatOp::Mul, b.load(S, 1, i), b.load(S, 1, i));
+    b.again([b.next(i), b.float(FloatOp::Add, i + 1, square)]);
+    let count = b.convert(Conversion::ToF32(Extension::Signed), 2);
+    let mean = b.float(FloatOp::Div, i + 1, count);
+    let root = b.push(Node::Unary(Unary::Sqrt, b.float(FloatOp::Add, mean, b.f(0x37000000))));
+    let scale = b.float(FloatOp::Div, b.f(ONE), root);
+    let j = b.repeat([b.c(0)]);
+    b.below(j, 2);
+    b.store(0, j, b.float(FloatOp::Mul, b.load(S, 1, j), scale));
+    b.again([b.next(j)]);
+    return called(b, j, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn exponential() -> Result<Graph, Error> {
+    let b = open([S]);
+    let scaled = b.float(FloatOp::Mul, 0, b.f(0x3fb8aa3b));
+    let rounded = b.float(FloatOp::Sub, scaled, b.f(HALF));
+    let k = b.convert(Conversion::SaturateI32(Extension::Signed), rounded);
+    let whole = b.convert(Conversion::ToF32(Extension::Signed), k);
+    let r = b.float(FloatOp::Sub, 0, b.float(FloatOp::Mul, whole, b.f(0x3f317218)));
+    let p = b.f(0x3c088889);
+    for factor in [0x3d2aaaab, 0x3e2aaaab, HALF, ONE, ONE] {
+        p = b.float(FloatOp::Add, b.float(FloatOp::Mul, p, r), b.f(factor));
+    }
+    let scale = b.op(Binary::Shl, b.add(k, b.k(127)), b.k(23));
+    return b.finish(b.float(FloatOp::Mul, p, b.convert(Conversion::Bitcast, scale)));
+}
+
+fn softmax() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // y, x, n
+    let i = b.repeat([b.c(1), b.load(S, 1, b.c(0))]);
+    b.below(i, 2);
+    let more = b.compare(FloatCmp::Gt, b.load(S, 1, i), i + 1);
+    b.again([b.next(i), b.pick(more, b.load(S, 1, i), i + 1)]);
+    let j = b.repeat([b.c(0), b.f(0)]);
+    b.below(j, 2);
+    let below = b.float(FloatOp::Sub, b.load(S, 1, j), i + 1);
+    let e = b.push(Node::Direct("exponential", [below], S));
+    b.store(0, j, e);
+    b.again([b.next(j), b.float(FloatOp::Add, j + 1, e)]);
+    let scale = b.float(FloatOp::Div, b.f(ONE), j + 1);
+    let k = b.repeat([b.c(0)]);
+    b.below(k, 2);
+    b.store(0, k, b.float(FloatOp::Mul, b.load(S, 0, k), scale));
+    b.again([b.next(k)]);
+    let module = called(b, k, false, [Arg::At(4096), Arg::At(0), Arg::Count])?;
+    module.push(("exponential", exponential()?));
+    return Ok(module);
+}
+
+fn argmax() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // x, n
+    let i = b.repeat([b.c(1), b.c(0), b.load(S, 0, b.c(0))]);
+    b.below(i, 1);
+    b.when(b.compare(FloatCmp::Gt, b.load(S, 0, i), i + 2));
+    b.otherwise([i, b.load(S, 0, i)]);
+    let best = b.join([i + 1, i + 2]);
+    b.again([b.next(i), best, best + 1]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn relu() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // y, x, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let positive = b.compare(FloatCmp::Gt, b.load(S, 1, i), b.f(0));
+    b.store(0, i, b.pick(positive, b.load(S, 1, i), b.f(0)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn dot_bytes() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // a, b, n
+    let i = b.repeat([b.c(0), b.k(0)]);
+    b.below(i, 2);
+    let product = b.mul(b.signed_byte(0, i), b.signed_byte(1, i));
+    b.again([b.next(i), b.add(i + 1, product)]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn quantize() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, S, W]); // q, x, scale, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let v = b.float(FloatOp::Mul, b.load(S, 1, i), 2);
+    let low = b.f(0xc2fe0000);
+    let high = b.f(0x42fe0000);
+    v = b.pick(b.compare(FloatCmp::Lt, v, low), low, v);
+    v = b.pick(b.compare(FloatCmp::Gt, v, high), high, v);
+    let half = b.pick(b.compare(FloatCmp::Lt, v, b.f(0)), b.f(0xbf000000), b.f(HALF));
+    let rounded = b.float(FloatOp::Add, v, half);
+    b.store_byte(0, i, b.convert(Conversion::SaturateI32(Extension::Signed), rounded));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Word(S, 0x41a00000), Arg::Count]);
+}
+
+fn dequantize() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, S, W]); // y, q, scale, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let q = b.convert(Conversion::ToF32(Extension::Signed), b.signed_byte(1, i));
+    b.store(0, i, b.float(FloatOp::Mul, q, 2));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Word(S, 0x3d000000), Arg::Count]);
+}
+
+fn table_rows() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, table, tokens, n
+    let t = b.repeat([b.c(0)]);
+    b.below(t, 3);
+    let token = b.wide(b.load(Width::I32, 2, t));
+    let row = b.at(1, b.mul(token, b.c(64)), 4);
+    let j = b.repeat([b.c(0)]);
+    b.below(j, b.c(64));
+    b.store(0, b.add(b.mul(t, b.c(64)), j), b.load(S, row, j));
+    b.again([b.next(j)]);
+    b.again([b.next(t)]);
+    return called(b, t, false, [Arg::At(12288), Arg::At(0), Arg::At(8192), Arg::Count]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("dot_f32", dot),
+        ("axpy_f32", axpy),
+        ("matvec_f32", matvec),
+        ("matmul_f32", matmul),
+        ("rmsnorm_f32", rmsnorm),
+        ("softmax_f32", softmax),
+        ("argmax_f32", argmax),
+        ("relu_f32", relu),
+        ("dot_i8", dot_bytes),
+        ("quantize_f32", quantize),
+        ("dequantize_i8", dequantize),
+        ("table_rows_f32", table_rows),
+    ];
+}

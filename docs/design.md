@@ -2578,6 +2578,58 @@ time of `transform_graph` with an empty pass on those without array loops.
 On `arrays` it took 80 µs against 18 µs. Flattening a
 candidate is limited to 96 operations, so a large function stays linear.
 
+### Search loops
+
+[Search loop vectorization](search-loops.md) accepts loops that stop on the
+elements of one array. Time its [fixtures](../testing/search_shapes.coil):
+
+```sh
+mkdir -p target
+coil package --fold-calls off --root testing --root src --root ../coil-stdlib/src \
+    testing/vector_find.coil -o target/emit-find
+target/emit-find "$(uname -m)" > target/find.o
+cc -std=c11 -O2 benchmarks/search_loops.c target/find.o -o target/bench-find
+target/bench-find
+```
+
+One run on a shared Xeon at 2.1 GHz gave these medians, in nanoseconds per
+call from scalar to packed, without a promise about the memory behind the
+match. Nothing matches in the first four columns. In the last one the
+fourth of 1,024 elements does.
+
+| Loop | 3 elements | 16 | 64 | 1024 | Early match |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `find8`, a byte | 4.3 → 4.9 | 12 → 10 | 41 → 18 | 340 → 37 | 4.5 → 4.3 |
+| `length`, `strlen` | 3.9 → 3.9 | 12 → 15 | 33 → 17 | 226 → 34 | 3.9 → 3.9 |
+| `letters`, outside a range or zero | 3.9 → 4.3 | 13 → 14 | 65 → 25 | 1104 → 146 | 4.5 → 4.9 |
+| `find16`, a 16-bit integer | 3.3 → 4.8 | 8.5 → 10 | 38 → 20 | 329 → 77 | 3.5 → 4.5 |
+| `find32`, an I32 | 3.3 → 4.5 | 8.5 → 10 | 35 → 20 | 346 → 118 | 3.5 → 5.6 |
+| `find64`, an I64 | 3.3 → 5.5 | 8.5 → 13 | 39 → 30 | 346 → 294 | 3.3 → 4.8 |
+| `less_f32` | 3.3 → 5.2 | 13 → 14 | 62 → 22 | 816 → 118 | 3.5 → 4.8 |
+
+An aligned group of 64 bytes takes about as long as two scalar iterations.
+Without the eight scalar iterations in front, an early match cost 10 to
+17 ns more than before. SSE2 compares I64 lanes in two halves, which
+leaves little of the gain. The hand-written `find_byte`, which reads only
+below its length, takes 22 ns for 1,024 bytes.
+
+Code size in bytes, excluding padding, from scalar to packed:
+
+| Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
+| --- | ---: | ---: | ---: | ---: |
+| `find8` | 31 → 905 | 44 → 656 | 48 → 4740 | 48 → 724 |
+| `find8` with the promise | 31 → 525 | 44 → 636 | 48 → 4648 | 48 → 720 |
+| `length` | 33 → 379 | 32 → 388 | 40 → 4252 | 40 → 464 |
+| `letters` | 67 → 1216 | 68 → 812 | 80 → 10768 | 80 → 924 |
+| `less_f32` | 49 → 998 | 52 → 684 | 56 → 1220 | 56 → 752 |
+
+The pass takes up to 2% of the compile time of the
+[cost workloads](costs.md) without a loop, and 10 to 23 µs per function for
+those with one that it leaves alone. A packed search takes about 1.5 ms to
+compile on x86-64 instead of 0.1 ms. It has ten times the operations, and
+70% of its time goes to the second plan that
+[splits live ranges](#split-live-ranges) when values do not fit in registers.
+
 ## Call argument measurements
 
 The allocator checks the final consumer of a value that needs a fresh

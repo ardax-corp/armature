@@ -330,6 +330,15 @@ fn is_shift(Binary op) -> bool {
     };
 }
 
+fn is_bitwise(Binary op) -> bool {
+    return match op {
+        Binary::And => true,
+        Binary::Or => true,
+        Binary::Xor => true,
+        default => false,
+    };
+}
+
 fn is_comparison(Binary op) -> bool {
     return match op {
         Binary::Eq => true,
@@ -521,7 +530,8 @@ fn verify_kernel(Kernel k) -> Result<Vec<int>, Error> {
                 }
             },
             Step::Apply(op, _, _) => {
-                if floating {
+                // Lane masks of floating comparisons can be combined.
+                if floating && !is_bitwise(op) {
                     raise Error::MixedWidths(id);
                 }
                 if b < 0 || b >= id {

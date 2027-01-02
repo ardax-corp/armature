@@ -1,0 +1,121 @@
+// Count which operations use each other's results, to see which rewrites
+// would apply often. Call `count_graph` on the graphs that reach the emitter.
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::immediates::commutes;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::fixed_inputs;
+use armature::ir::variable_inputs;
+use collections::map::HashMap;
+use text::{Searchable, Text};
+
+// An enum shows as its case without the payload, as in "Binary::Add".
+fn short(string name) -> string {
+    return name.split("::")[1];
+}
+
+fn operation(Node node) -> string {
+    return match node {
+        Node::Apply(op, _, _) => short(op.show()),
+        Node::Float(op, _, _) => "Float" + short(op.show()),
+        Node::CompareFloat(op, _, _) => "Float" + short(op.show()),
+        Node::Unary(op, _) => short(op.show()),
+        Node::Convert(kind, _) => short(kind.show()),
+        default => short(node.show()),
+    };
+}
+
+fn swaps(Node node) -> bool {
+    return match node {
+        Node::Apply(op, _, _) => commutes(op),
+        Node::Float(op, _, _) => op == FloatOp::Add || op == FloatOp::Mul,
+        default => false,
+    };
+}
+
+fn note(HashMap<string, int> counts, string pattern) {
+    counts.insert(pattern, counts.get_or(pattern, 0) + 1);
+}
+
+// `inner` holds the pairs already found for each value of the block.
+fn count_use(
+    HashMap<string, int> counts,
+    string user,
+    Vec<string> names,
+    Vec<Vec<string>> inner,
+    Vec<int> inputs,
+    bool swapped,
+) -> Vec<string> {
+    let known: Vec<string> = Vec::new();
+    for id in inputs {
+        known.push(if id >= 0 {
+            names[id]
+        } else {
+            "_"
+        });
+    }
+    let pairs: Vec<string> = Vec::new();
+    for i in 0..inputs.len() {
+        if known[i] == "_" {
+            continue;
+        }
+        let before = if i > 0 && !swapped {
+            "_, ".repeat(i)
+        } else {
+            ""
+        };
+        pairs.push(user + "(" + before + known[i] + ")");
+        note(counts, "2 " + pairs[pairs.len() - 1]);
+        for pair in inner[inputs[i]] {
+            note(counts, "3 " + user + "(" + before + pair + ")");
+        }
+    }
+    if inputs.len() == 2 && known[0] != "_" && known[1] != "_" {
+        let (a, b) = if swapped &&
+                        (known[0] == "Const" || (known[1] != "Const" && known[1] < known[0])) {
+            (known[1], known[0])
+        } else {
+            (known[0], known[1])
+        };
+        note(counts, "3 " + user + "(" + a + ", " + b + ")");
+    }
+    return pairs;
+}
+
+/// Add the patterns of a graph to `counts`. The keys of pairs start with "2 "
+/// and those of triples with "3 ". Positions of no interest are "_". Values
+/// from other blocks are unknown, so they count as "_" too.
+fn count_graph(Graph g, HashMap<string, int> counts) {
+    for b in g.blocks {
+        let names: Vec<string> = Vec::new();
+        let inner: Vec<Vec<string>> = Vec::new();
+        for _ in b.params {
+            names.push("_");
+            inner.push(Vec::new());
+        }
+        for node in b.nodes {
+            let name = operation(node);
+            let inputs: Vec<int> = Vec::new();
+            if let None = variable_inputs(node) {
+                let (x, y, extra) = fixed_inputs(node);
+                if extra >= 0 {
+                    inputs.push(extra);
+                }
+                if x >= 0 {
+                    inputs.push(x);
+                }
+                if y >= 0 {
+                    inputs.push(y);
+                }
+            }
+            inner.push(count_use(counts, name, names, inner, inputs, swaps(node)));
+            names.push(name);
+            note(counts, "1 " + name);
+        }
+        if let Exit::Branch(cond, _, _) = b.exit {
+            let _ = count_use(counts, "Branch", names, inner, [cond], false);
+        }
+    }
+}

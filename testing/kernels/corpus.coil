@@ -1,0 +1,23 @@
+// Kernels of general use, each as a graph that a simple frontend could emit.
+// docs/kernels.md lists them. benchmarks/kernel_report.py runs and compares them.
+use armature::graph::Graph;
+use armature::ir::Error;
+use kernels::bits::kernels as bits;
+use kernels::bytes::kernels as bytes;
+use kernels::hashes::kernels as hashes;
+use kernels::images::kernels as images;
+use kernels::models::kernels as models;
+use kernels::structures::kernels as structures;
+
+/// The functions of a kernel. `run(data, count)` calls it on a 32 KiB buffer.
+fn kernel(string name) -> Result<Vec<(string, Graph)>, Error> {
+    let families = [models(), bytes(), hashes(), images(), structures(), bits()];
+    for family in families {
+        for (known, build) in family {
+            if known == name {
+                return build();
+            }
+        }
+    }
+    raise Error::Unsupported("unknown kernel");
+}

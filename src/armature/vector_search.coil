@@ -64,14 +64,17 @@ fn find_byte() -> Graph {
 
     // Build the repeated byte once, outside the loop.
     let setup = Block::new([w, w, i]);
-    let wide = setup.push(Node::Convert(Conversion::ZeroExtend, 2));
+    let extended = setup.push(Node::Convert(Conversion::ZeroExtend, 2));
     let ones = setup.push(Node::Const(w, 0x0101010101010101));
-    let bytes = setup.push(Node::Apply(Binary::Mul, wide, ones));
+    let bytes = setup.push(Node::Apply(Binary::Mul, extended, ones));
     let pattern = setup.push(Node::AlignedSlot(16, 16));
     let _ = setup.push(Node::Store(pattern, bytes));
     let _ = setup.push(Node::StoreAt(pattern, 8, bytes));
     let dest = setup.push(Node::AlignedSlot(16, 16));
-    setup.exit = Exit::Jump(new Edge(2, [0, 1, pattern, dest, 1]));
+    let group = setup.push(Node::Const(w, 64));
+    let long = setup.push(Node::Apply(Binary::GeU, 1, group));
+    let begin: Vec<int> = [0, 1, pattern, dest, 1];
+    setup.exit = Exit::Branch(long, new Edge(9, begin), new Edge(2, begin));
 
     // Only enter with at least 16 readable bytes. Keep both slots live.
     let state: Vec<Width> = [w, w, w, w, w];
@@ -112,10 +115,43 @@ fn find_byte() -> Graph {
 
     let done = Block::new([w, w]);
     done.exit = Exit::Return(done.push(Node::Apply(Binary::Sub, 1, 0)));
+
+    // Test four blocks at once. The loop above finds the block of a match.
+    let wide = Block::new(state);
+    let all = Kernel::new(Shape::I8x16, 5);
+    let found = all.push(Step::Apply(Binary::Eq, 0, 4));
+    let inputs: Vec<int> = [3, 0];
+    for n in 1..4 {
+        let equal = all.push(Step::Apply(Binary::Eq, n, 4));
+        found = all.push(Step::Apply(Binary::Or, found, equal));
+        let distance = wide.push(Node::Const(w, 16 * n));
+        inputs.push(wide.push(Node::Apply(Binary::Add, 0, distance)));
+    }
+    inputs.push(2);
+    all.output = all.push(Step::Mask(found));
+    let any_bits = wide.push(Node::Load(i, wide.push(Node::Vector(all, inputs))));
+    let same: Vec<int> = [0, 1, 2, 3, 4];
+    wide.exit = Exit::Branch(any_bits, new Edge(2, same), new Edge(10, same));
+
+    let skip = Block::new(state);
+    let four = skip.push(Node::Const(w, 64));
+    let after = skip.push(Node::Apply(Binary::Add, 0, four));
+    let rest = skip.push(Node::Apply(Binary::Sub, 1, four));
+    let more_groups = skip.push(Node::Apply(Binary::GeU, rest, four));
+    let moved: Vec<int> = [after, rest, 2, 3, 4];
+    skip.exit = Exit::Branch(more_groups, new Edge(9, moved), new Edge(11, moved));
+    let last = Block::new(state);
+    let block = last.push(Node::Const(w, 16));
+    let some = last.push(Node::Apply(Binary::GeU, 1, block));
+    last.exit = Exit::Branch(some, new Edge(2, same), new Edge(8, [0, 1, 2, 4]));
+
     let hit = Block::new([w, w, i]);
     let count = hit.push(Node::Unary(Unary::Ctz, 2));
     let lane = hit.push(Node::Convert(Conversion::ZeroExtend, count));
     let offset = hit.push(Node::Apply(Binary::Sub, 1, 0));
     hit.exit = Exit::Return(hit.push(Node::Apply(Binary::Add, offset, lane)));
-    return new Graph([entry, setup, batch, advance, tail, one, done, hit, finish], w);
+    return new Graph(
+        [entry, setup, batch, advance, tail, one, done, hit, finish, wide, skip, last],
+        w,
+    );
 }

@@ -7,6 +7,9 @@ enum Input {
     Push,
     // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
     GlobalId(int),
+    // The start of the storage buffer at this descriptor set and binding, as
+    // I64. Only loads and stores from addresses based on it may use it.
+    Buffer(int, int),
 }
 
 /// What F32 arithmetic has to guarantee. Vulkan leaves the first three
@@ -33,6 +36,8 @@ impl FloatRules {
 enum Feature {
     Int64,
     BufferAddress,
+    Storage8,
+    Storage16,
     NearestF32,
     SpecialF32,
     SubnormalF32,
@@ -44,6 +49,8 @@ impl Feature {
         return match self {
             Feature::Int64 => "shaderInt64",
             Feature::BufferAddress => "bufferDeviceAddress",
+            Feature::Storage8 => "storageBuffer8BitAccess",
+            Feature::Storage16 => "storageBuffer16BitAccess",
             Feature::NearestF32 => "shaderRoundingModeRTEFloat32",
             Feature::SpecialF32 => "shaderSignedZeroInfNanPreserveFloat32",
             Feature::SubnormalF32 => "shaderDenormPreserveFloat32",
