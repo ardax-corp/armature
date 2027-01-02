@@ -1,6 +1,8 @@
 // Random counted loops with the signature from loop_shapes.coil. The
 // scalar loop is the reference, so any mix of operations is useful.
 use loop_shapes::{A, B, DST, K, N, SEED, at, block, branch, c, jump, low, op, open, sext, zext, small};
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -14,6 +16,7 @@ use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::Width;
+use armature::records::Sink;
 use armature::ssa::Builder;
 use armature::ssa::localize;
 
@@ -40,6 +43,19 @@ shared class Loop {
     // Read only element i of this many arrays for a search, or also its
     // neighbors in all three for zero.
     pub arrays: int,
+}
+
+impl Sink for Loop {
+    pub fn append_node(Loop sink, Node node) -> int {
+        return sink.b.push(node);
+    }
+}
+
+/// The wrapped result and the overflow flag.
+fn checked(Loop l, Width w, int x, int y) -> (int, int) {
+    let sign = [Extension::Signed, Extension::Unsigned][l.r.next(2)];
+    let kind = [Arithmetic::Add, Arithmetic::Sub][l.r.next(2)];
+    return checked_arithmetic(l, w, sign, kind, x, y);
 }
 
 fn put(Loop l, Node node) -> int {
@@ -323,6 +339,9 @@ fn stop(Loop l) -> int {
                 flag = put(l, Node::Unary(Unary::Not, flag));
             }
             put(l, Node::Convert(Conversion::BoolToI32, flag))
+        } else if l.bytes >= 4 && l.r.next(4) == 0 {
+            let (_, overflow) = checked(l, l.width, x, leaf(l));
+            overflow
         } else {
             comparison(l, x, leaf(l))
         };
@@ -403,6 +422,100 @@ fn random_search(int seed, int arrays) -> Result<Graph, Error> {
     }
     let count = apply(l, Binary::Add, i + 1, number(l, 1));
     l.b.end(jump(1, [bounds.next(l, i), count]));
+    return localize(l.b.finish(w));
+}
+
+/// Add up terms of elements 1 to n in a total that is wider than they are,
+/// in every iteration or under a condition. Some loops also store.
+fn random_total(int seed) -> Result<Graph, Error> {
+    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
+    for _ in 0..3 {
+        let _ = r.next(2);
+    }
+    let w = Width::I64;
+    let bytes = [1, 1, 2, 4][r.next(4)];
+    let wide = bytes == 4 || r.next(3) > 0;
+    let b = open();
+    let lane = repeated(b, Width::I32);
+    let bounds = Bounds::open(b, r.next(6));
+    let (acc, acc_width) = if wide {
+        (SEED, w)
+    } else {
+        (low(b, SEED), Width::I32)
+    };
+    b.end(jump(1, [bounds.start, acc, c(b, 0)]));
+    let i = b.begin([bounds.width, acc_width, w]);
+    b.end(branch(bounds.test(b, i), 2, 3));
+    block(b);
+    let kind = if r.next(2) == 0 {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+    let index = bounds.index(b, i, i + 2);
+    let l = new Loop(b, r, Width::I32, bytes, index, lane, kind, 0);
+    let value = expression(l, r.next(3));
+    let term = value;
+    if wide {
+        term = if r.next(2) == 0 {
+            sext(l.b, value)
+        } else {
+            zext(l.b, value)
+        };
+    }
+    let overflow = -1;
+    let result = if r.next(3) == 0 {
+        let before = i + 1;
+        if r.next(2) == 0 {
+            // Check a second step only, which can undo the first.
+            before = apply(l, Binary::Add, before, term);
+            for _ in 0..r.next(2) {
+                let first = put(l, Node::Const(acc_width, r.next(9) - 2));
+                before = apply(l, Binary::Add, before, first);
+            }
+            term = put(l, Node::Const(acc_width, r.next(9) - 4));
+        }
+        let (sum, flag) = checked(l, acc_width, before, term);
+        overflow = flag;
+        sum
+    } else {
+        apply(l, [Binary::Add, Binary::Add, Binary::Sub, Binary::Xor][r.next(4)], i + 1, term)
+    };
+    if r.next(3) == 0 {
+        let test = comparison(l, load(l, A), leaf(l));
+        result = put(
+            l,
+            if r.next(2) == 0 {
+                Node::Select(test, result, i + 1)
+            } else {
+                Node::Select(test, i + 1, result)
+            },
+        );
+    }
+    if r.next(4) == 0 {
+        store(l, DST, expression(l, 1));
+    }
+    let count = apply(l, Binary::Add, i + 2, number(l, 1));
+    let again = jump(1, [bounds.next(l, i), result, count]);
+    l.b.end(if overflow < 0 {
+        again
+    } else {
+        branch(overflow, 4, 5)
+    });
+    block(l.b);
+    let answer = if wide {
+        i + 1
+    } else {
+        zext(l.b, i + 1)
+    };
+    answer = apply(l, Binary::Xor, answer, apply(l, Binary::Mul, i + 2, number(l, 0x9e3779b1)));
+    l.b.end(Exit::Return(answer));
+    if overflow >= 0 {
+        block(l.b);
+        l.b.end(Exit::Return(apply(l, Binary::Sub, number(l, -1), i + 2)));
+        block(l.b);
+        l.b.end(again);
+    }
     return localize(l.b.finish(w));
 }
 

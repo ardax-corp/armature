@@ -240,7 +240,9 @@ original inputs to its successor. The built-in targets recognize this
 sequence and combine arithmetic with the branch when registers permit.
 If you also need the flag as a value, pass it on an edge as usual.
 Armature then keeps the explicit check. You choose how to handle failure,
-including whether to branch to a trap block.
+including whether to branch to a trap block. Loops over arrays with such
+checks can run packed, see [counted](counted-loops.md#check-totals-and-indices-for-overflow)
+and [search loops](search-loops.md#check-elements-for-overflow).
 
 This function returns the byte count for an array of eight-byte elements,
 or zero if the unsigned product overflows.
@@ -877,8 +879,10 @@ The entire slot stays in memory if fields overlap, an access falls
 outside the slot, or the address escapes. Reading a narrow field at a
 different memory size or as a Bool counts as an overlap. The address escapes
 through pointer arithmetic, storing the pointer, passing it to a call or vector kernel,
-and passing the same address twice on one edge. Other slots remain
-independent. The pass preserves explicit precision changes and leaves
+and passing the same address twice on one edge. An address that no effect
+or exit depends on is no escape, and the pass removes it. So
+[fold constant offsets](memory.md#constant-byte-offsets) first if a frontend computes field
+addresses with `Add`. Other slots remain independent. The pass preserves explicit precision changes and leaves
 lifetime management to the producer.
 
 ## Reusing common subexpressions

@@ -270,8 +270,9 @@ bytes. Register and offset arguments are Coil integers.
 | `indexed` | Optional scalar load and store callback for scaled addresses |
 | `overflow` | Optional signed arithmetic and conditional branch callback |
 | `features` | [Optional scalar instructions](cpu-features.md) that built-in encoders may use. Pass `Features::none()` from a custom target |
+| `tail` | How to end with a [tail call](blocks.md#tail-calls), or `None` to reject them. See [below](#ending-with-a-call) |
 
-Append `indexed`, `overflow` and `features` after `address` when constructing a machine.
+Append `indexed`, `overflow`, `features` and `tail` after `address` when constructing a machine.
 Pass `None` for either of the two callbacks to use the portable expansion.
 
 With `Some(overflow_branch)`, the graph emitter can defer a signed check
@@ -525,6 +526,30 @@ The shared graph emitter already handles these steps. See [x64.coil](../src/arma
 Package the output with [custom ELF flags](typed.md#custom-elf-flags)
 or [a custom module](modules.md#custom-targets).
 
+### Ending with a call
+
+`Machine.tail` holds an optional `armature::machine::TailJump`. Graphs
+with a [tail call](blocks.md#tail-calls) use the scalar path, so they need
+the floating-point encoders below as well.
+
+| Field | Contract |
+| --- | --- |
+| `leave(code, last)` | Do everything that `ret` does before its final instruction, such as popping a frame record, then call `last(code)` once. Use `leave_bare` if `ret` is a single instruction |
+| `address(code, reg)` | Jump to the address in `abi.pointer`. The shared code never leaves it in a preserved register |
+| `symbol(code, name)` | Jump to a named function and record the fixup |
+
+If you wrap `ret` to undo what your entry sequence did, call
+`m.leave_with(leave)` instead of assigning it. This updates the return and
+the tail call together. Describe the same unwind states on both paths, and
+restore the state of the function body after the jump, since other blocks
+can follow. Windows recognizes an epilogue by its instructions. Put
+nothing between the last `pop` or `add rsp` and the jump, and encode an
+indirect jump with a REX.W prefix.
+
+A named jump uses the same relocation as a named call. The image linker
+and the object writers accept `JMP` and `B` in place of `CALL` and `BL`. On
+RV64 the pair goes through T1 in place of RA.
+
 ## Floating-point encoders
 
 The public `Backend` trait receives the complete verified scalar type
@@ -606,7 +631,7 @@ A target can reject these functions with `Error::Unsupported` or call
 
    To record saves on a fixed-frame target, use
    `scalar_graph::lower_classified_with_saves` with the same arguments
-   and a final `Some(new SaveMap(record, record_floats, forget))`. Import
+   and a final `Some(new SaveMap(record, record_floats, forget, false))`. Import
    `armature::fp::SaveMap`. The first two callbacks take
    `(int pc, Vec<int> regs, int count, int distance)` and return `unit`.
    They report integer and floating registers, each only if the function
@@ -620,12 +645,28 @@ A target can reject these functions with `Error::Unsupported` or call
    next block. `forget(pc)` says that no register is saved from there on,
    and the other callbacks run again where the saves hold once more.
 
+   Pass `true` instead of `false` if one unwind rule must describe the
+   whole body. Then a function that calls anything without the saves keeps
+   them from its start, and a trap saves the registers if necessary and
+   leaves the frame in place. See [macOS](../src/armature/darwin_frames.coil).
+
    Reset the recorded state in `setup` on each attempt, including branch
    retries. The common epilogue reloads these registers and releases the
    local frame before invoking `ret` or `trap`. Update the rules there and
    restore the body rules for subsequent blocks. See the [ELF example](../src/armature/elf_unwind.coil).
    Pass `None` or use `lower_classified` to keep fixed-frame targets on
    per-call saves.
+
+   Some systems describe saved registers only in a fixed prologue. Set
+   `t.abi.saves` to an `armature::convention::EntrySaves` for them and use
+   `lower_classified`. `enter(code, integers, floats)` replaces `setup` in a
+   function that saves registers. It stores the first `integers` registers of
+   `m.abi.preserved` and the first `floats` of `t.preserved`. `leave` restores
+   them after the frame is released, before a return or a tail call. `bytes`
+   returns the stack space of `enter` that `m.abi.entry_bytes` does not
+   include. It must keep the stack aligned. These saves are never in the frame, and they are
+   not delayed on paths without calls. Traps don't restore them. See
+   [the Windows prologue](../src/armature/win64_saves.coil).
 
    Targets with a separate integer fast path can use
    `scalar_graph::lower_banked`. Pass the arguments to `lower_packed_with`
@@ -794,7 +835,12 @@ A target can reject these functions with `Error::Unsupported` or call
    volatile mask, the scratches and the ABI registers. The emitter uses
    them for [values live across calls](calls.md#preserved-registers) in
    functions without vectors. Pass `[]` if there are none, or if the
-   unwinder in use cannot restore them.
+   unwinder in use cannot restore them. Then pass `None` for `framed`, or
+   `Some(new FramedSaves(multiple, move_all))` to keep the saved registers
+   right below a frame record that `abi.setup` creates.
+   `move_all(code, integers, floats, store)` stores or reloads both counts
+   of registers. The emitter rounds each count up to a multiple of
+   `multiple`, for example 2 for instructions that move a pair.
 
    Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,

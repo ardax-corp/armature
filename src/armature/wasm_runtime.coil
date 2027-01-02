@@ -14,8 +14,9 @@ fn atomic(Code c, int op) {
 }
 
 // A fresh instance owns its globals but shares linear memory. Growing
-// memory allocates disjoint stack pages even with concurrent starts.
-fn start_body(Segment storage, int base, int guard, bool stack) -> Vec<byte> {
+// memory allocates disjoint stack pages even with concurrent starts. With `given`
+// the producer allocates them, and only the first instance has a stack here.
+fn start_body(Segment storage, int base, int guard, bool stack, bool given) -> Vec<byte> {
     let c = Code::reserve(96);
     c.emit(0);
     if stack {
@@ -73,6 +74,13 @@ fn start_body(Segment storage, int base, int guard, bool stack) -> Vec<byte> {
         constant(c, Width::I32, 2);
         atomic(c, 0x17); // i32.atomic.store
         c.emit(5);
+        if given {
+            // An empty stack, where any frame traps.
+            c.emit(0x23);
+            c.emit(1);
+            c.emit(0x24);
+            c.emit(0);
+        }
         c.emit(3);
         c.emit(0x40);
         constant(c, Width::I32, guard);

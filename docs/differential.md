@@ -60,8 +60,7 @@ private test data and have no compatibility guarantee.
 - A callback loop runs once and eight times. The difference in stack
   accesses isolates the work per additional call. It may include
   outgoing stack arguments and return-address traffic. Saving loop inputs
-  on every iteration fails the test. Windows and macOS arm64 have a higher
-  limit, because code with a frame stores live values around each call there.
+  on every iteration fails the test.
 - Constant-pressure cases force both operands into scratch registers
   with a spilled result. They cover I32 and I64 arithmetic, conversions,
   AArch64 remainder and a constant kept across a callback. Ordered stores
@@ -144,6 +143,9 @@ offset folding, dead store removal and instruction reordering.
 - A quarter of the calls are variadic, with a random number of named arguments.
   The runner checks that AL covers the vector registers on x86-64 and that
   RV64 passes unnamed floats in integer registers.
+- Some functions return the result of their last call. The driver turns that
+  into a [tail call](blocks.md#tail-calls) where the stack arguments fit, on
+  every target.
 - Callbacks take up to 14 arguments and return any type. They overwrite all
   volatile registers and change one shared byte, so a load forwarded
   across a call fails.
@@ -209,6 +211,8 @@ scalar [after an I128](calls.md#128-bit-integer-arguments).
   and `.xdata` on Windows, including epilogues, and `__compact_unwind` on
   macOS. Every function needs an entry. A compact entry describes only the
   body, so the runner skips the instructions that set up and remove the frame.
+  It compares the saved registers at each call and trap, where an unwinder
+  reads them.
 
 On all targets the runner overwrites the memory below the red zone before each
 new instruction, as a signal handler may. A trap ends the program inside the

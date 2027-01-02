@@ -24,6 +24,10 @@ use armature::ir::has_float;
 use armature::ir::is_vector;
 use armature::ir::node_requirements;
 use armature::ir::NodeRequirements;
+use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::fp::arrange_mixed;
+use armature::branches::leave_held;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
 use armature::branches::Placements;
@@ -45,19 +49,22 @@ use armature::fp::scalar_plan;
 use armature::fp::frame_size;
 use armature::fp::place_local;
 use armature::ir::local_slot;
+use armature::fp::rounded;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
 use armature::fp::marked_nodes;
 use armature::fp::Markers;
 use armature::fp::scalar_result;
+use armature::convention::EntrySaves;
 use armature::convention::Signature;
 use armature::machine::Machine;
+use armature::machine::TailJump;
 use armature::flow::analyze_flow;
 use armature::flow::successors;
 use armature::flow::filled;
 use armature::loops::layout;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::spill_homes::align_incoming;
 use armature::split_homes::improve;
 use armature::split_homes::Homes;
@@ -439,6 +446,9 @@ fn graph_requirements(Graph g) -> NodeRequirements {
     }
     let result = NodeRequirements::Plain;
     for block in g.blocks {
+        if let Exit::Tail(_) = block.exit {
+            return NodeRequirements::ScalarAbi;
+        }
         match node_requirements(block.nodes) {
             NodeRequirements::Plain => {},
             NodeRequirements::Kernel => {
@@ -570,8 +580,8 @@ impl MoveSink for EdgeMoves {
 // Whether the function can run without the entry sequence of its target.
 fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
     if let Some(bare) = t.abi.bare {
-        for plan in plans {
-            if plan.fp_live.len() > 0 || plan.gp_live.len() > 0 {
+        for i in 0..plans.len() {
+            if calls_inside(g.blocks[i], plans[i]) {
                 return false;
             }
         }
@@ -645,6 +655,14 @@ fn transfer_words<T: MoveSink>(
     schedule(sink, m, dest, source);
 }
 
+fn without_last<T>(Vec<T> all) -> Vec<T> {
+    let out: Vec<T> = Vec::with_capacity(all.len());
+    for i in 0..all.len() - 1 {
+        out.push(all[i]);
+    }
+    return out;
+}
+
 impl GraphBody for ScalarBody {
     pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame, bool held) {
         scalar_entry(
@@ -672,8 +690,98 @@ impl GraphBody for ScalarBody {
             map.forget(code.offset());
         }
     }
-    pub fn restore(ScalarBody body, Code code) {
+    pub fn traps_inside(ScalarBody body) -> bool {
+        return match body.saves {
+            Some(map) => map.fixed,
+            None => false,
+        };
+    }
+    pub fn restore(ScalarBody body, Code code) -> bool {
+        if let Some(framed) = body.target.framed {
+            (framed.move_all)(code, body.kept, body.floats.count, false);
+            return true;
+        }
         move_area(code, body.target, body.floats, false);
+        return false;
+    }
+    pub fn tail(
+        ScalarBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {
+        let t = body.target;
+        let plan = body.plans[index];
+        let node = block.nodes[block.nodes.len() - 1];
+        let (pointer, inputs) = match call_inputs(node) {
+            Some(pair) => pair,
+            None => {
+                raise Error::Unsupported("the last instruction is not a call");
+            },
+        };
+        let jump = match m.tail {
+            Some(value) => value,
+            None => {
+                raise Error::Unsupported("tail calls on this target");
+            },
+        };
+        let symbol = if let Node::Direct(name, _, _) = node {
+            name
+        } else {
+            ""
+        };
+        if let Some(hooks) = t.hooks {
+            if hooks.reserve(symbol) != 0 {
+                raise Error::Unsupported("a tail call leaves no frame to clean up");
+            }
+        }
+        let params: Vec<Width> = Vec::with_capacity(inputs.len());
+        for v in inputs {
+            params.push(widths[v]);
+        }
+        let sig = t.abi.classify(params, call_result(node))?;
+        if sig.stack_bytes > body.entry.stack_bytes {
+            raise Error::Unsupported("tail call needs more stack argument space");
+        }
+        // The callee finds its stack arguments where this function found
+        // its own. All of those are in their homes since the entry.
+        let base = m.abi.aligned(frame + body.kept * 8) + m.abi.entry_bytes;
+        arrange_mixed(code, m, t, widths, plan.gp, plan.regs, pointer, inputs, sig, 0, base, false);
+        let reload = held && !body.restore(code);
+        leave_held(code, m, frame, body.kept, reload);
+        let reg = m.abi.pointer;
+        jump.leave(
+            code,
+            fn (Code out) use (jump, pointer, reg, node, symbol) {
+                if pointer < 0 {
+                    jump.symbol(out, symbol);
+                    return;
+                }
+                if let Node::IndirectAt(
+                    _,
+                    _,
+                    _,
+                    key,
+                    log,
+                ) = node {
+                    out.mark_call(log, key);
+                }
+                jump.address(out, reg);
+            },
+        );
+        if let Some(trace) = body.markers {
+            if let Some(points) = trace.blocks[index] {
+                // End a statement that contains the call.
+                if points.next() == widths.len() {
+                    points.mark(code, widths.len());
+                }
+            }
+        }
+        return Ok(());
     }
     pub fn instructions(
         ScalarBody body,
@@ -684,6 +792,10 @@ impl GraphBody for ScalarBody {
         Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {
+        if let Exit::Tail(_) = block.exit {
+            let rest = new Block(block.params, without_last(block.nodes), Exit::Unset);
+            return body.instructions(code, m, index, rest, without_last(widths), low);
+        }
         let (start, aligned) = if body.local_bases.len() == 0 {
             (0, 0)
         } else {
@@ -812,6 +924,11 @@ fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
     return false;
 }
 
+// Whether the unwinder of the target can restore preserved registers.
+fn describes_saves(FloatTarget t, bool tracked) -> bool {
+    return t.abi.setup.is_none() || t.abi.saves.is_some() || tracked;
+}
+
 // A target-specific prologue must describe any new callee saves, but
 // leaf register permutations need no change to the frame or unwind data.
 fn preserve_loop_inputs(
@@ -823,11 +940,10 @@ fn preserve_loop_inputs(
     bool tracked,
     bool movable,
 ) -> Result<(int, Option<Region>), Error> {
-    let can_save = (t.abi.setup.is_none() || tracked) &&
+    let can_save = describes_saves(t, tracked) &&
                    m.abi.preserved.len() != 0 &&
                    frame < m.abi.frame_limit;
     let backward = false;
-    let across = false;
     let seen = 0;
     let repeated = false;
     let leaf = true;
@@ -837,10 +953,9 @@ fn preserve_loop_inputs(
         if plans[i].gp_live.len() != 0 || plans[i].fp_live.len() != 0 {
             leaf = false;
         }
-        if !across {
+        if !backward {
             let (a, b) = successors(g.blocks[i].exit);
-            across = (a >= 0 && a < i) || (b >= 0 && b < i);
-            backward = backward || across || a == i || b == i;
+            backward = (a >= 0 && a <= i) || (b >= 0 && b <= i);
         }
         if !leaf && !can_save {
             return Ok((0, None));
@@ -867,42 +982,27 @@ fn preserve_loop_inputs(
     if !leaf && seen == 0 {
         return Ok((0, None));
     }
-    let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
-    if leaf && !promote && (!across || !has_gp_moves(g, plans)) {
+    if leaf && !(can_save && frame > 0 && has_gp_spill(plans)) {
         return Ok((0, None));
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
     if leaf {
         let kept = 0;
-        if promote {
-            for id in flow.order {
-                if loops.depth[id] == 0 || plans[id].frame == 0 {
-                    continue;
-                }
-                kept = promote_loop(m.abi, plans[id].gp, frame, kept);
-                if kept > 0 {
-                    // The GP slots follow the FP slots in one namespace.
-                    // Preserve FP offsets and trim the unused end of the GP bank.
-                    let bytes = spill_bytes(plans[id].gp);
-                    let fp_bytes = spill_bytes(plans[id].regs);
-                    if fp_bytes > bytes {
-                        bytes = fp_bytes;
-                    }
-                    plans[id].frame = m.abi.aligned(bytes);
-                }
+        for id in flow.order {
+            if loops.depth[id] == 0 || plans[id].frame == 0 {
+                continue;
             }
-        }
-        // Promotion can create or eliminate moves. Run the check once,
-        // on the final GP homes, before debug plans and pair encoding.
-        if across && (!promote || has_gp_moves(g, plans)) {
-            let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
-            for plan in plans {
-                rows.push(plan.gp);
-            }
-            align_loop_homes(m, g, rows, kept, flow, loops);
-            for i in 0..plans.len() {
-                plans[i].gp = rows[i];
+            kept = promote_loop(m.abi, plans[id].gp, frame, kept);
+            if kept > 0 {
+                // The GP slots follow the FP slots in one namespace.
+                // Preserve FP offsets and trim the unused end of the GP bank.
+                let bytes = spill_bytes(plans[id].gp);
+                let fp_bytes = spill_bytes(plans[id].regs);
+                if fp_bytes > bytes {
+                    bytes = fp_bytes;
+                }
+                plans[id].frame = m.abi.aligned(bytes);
             }
         }
         return Ok((kept, None));
@@ -1223,7 +1323,16 @@ fn plan_graph(
         },
         Ok(plan) => plan,
     };
-    let (kept, region) = preserve_loop_inputs(m, t, g, plans, frame, tracked, movable)?;
+    let (kept, region) = preserve_loop_inputs(
+        m,
+        t,
+        g,
+        plans,
+        frame,
+        tracked,
+        movable && t.abi.saves.is_none(),
+    )?;
+    align_registers(m, g, plans, kept, region);
     if kept > 0 && cursor > 0 {
         let spills = 0;
         for plan in plans {
@@ -1240,6 +1349,7 @@ fn plan_graph(
         cursor = spills;
     }
     align_spills(g, plans, cursor);
+    kept = rounded(t, kept);
     let late = late_saves(m, g, region, plans, kept);
     return Ok(new GraphPlan(plans, cursor, aligned, frame, has_locals, kept, 0, late));
 }
@@ -1259,6 +1369,23 @@ fn late_saves(
         return save_later(m, g, part, rows, kept);
     }
     return None;
+}
+
+// Run this on the final registers, before debug plans and pair encoding.
+fn align_registers(Machine m, Graph g, Vec<ScalarPlan> plans, int kept, Option<Region> region) {
+    if !has_gp_moves(g, plans) {
+        return;
+    }
+    let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
+    let calls: Vec<bool> = Vec::with_capacity(plans.len());
+    for plan in plans {
+        rows.push(plan.gp);
+        calls.push(plan.gp_live.len() > 0 || plan.fp_live.len() > 0);
+    }
+    align_homes(m, g, rows, kept, calls, region);
+    for i in 0..plans.len() {
+        plans[i].gp = rows[i];
+    }
 }
 
 fn align_spills(Graph g, Vec<ScalarPlan> plans, int cursor) {
@@ -1322,12 +1449,13 @@ fn improve_mixed(
     let loops = layout(flow);
     let best = plan_cost(m, g, first, loops.depth);
     let result: Option<(GraphPlan, SplitGraph)> = None;
-    let most = if t.abi.setup.is_none() || tracked {
+    let most = if describes_saves(t, tracked) {
         capacity(m.abi, 0)
     } else {
         0
     };
-    let region = if most > 0 {
+    // A fixed prologue cannot save registers on only some of the paths.
+    let region = if most > 0 && t.abi.saves.is_none() {
         call_region(g, flow)
     } else {
         None
@@ -1470,6 +1598,7 @@ fn place_mixed(
         let usable = (gp.available & ~gp.reserved()) | stable;
         let output = match b.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(b.params, g.result, b.nodes, output);
@@ -1537,22 +1666,25 @@ fn place_mixed(
     while floats > 0 && (used_floats & (1 << t.preserved[floats - 1])) == 0 {
         floats -= 1;
     }
-    let (frame, aligned) = frame_size(
-        m,
-        spills + floats * 8,
-        locals,
-        wide + result_bytes(sig),
-        n - 1,
-    )?;
+    kept = rounded(t, kept);
+    floats = rounded(t, floats);
+    let bytes = if t.abi.saves.is_some() {
+        // The entry sequence saves them outside the frame.
+        0
+    } else {
+        floats * 8
+    };
+    let (frame, aligned) = if t.framed.is_some() {
+        // The floating registers end the frame, next to the integers.
+        let (size, start) = frame_size(m, spills, locals, wide + result_bytes(sig), n - 1)?;
+        (size + bytes, start)
+    } else {
+        frame_size(m, spills + bytes, locals, wide + result_bytes(sig), n - 1)?
+    };
     if kept > capacity(m.abi, frame) {
         raise Error::FrameLimit(0);
     }
-    if leaf && n > 1 {
-        align_loop_homes(m, g, integer_rows, kept, flow, loops);
-        for i in 0..n {
-            plans[i].gp = integer_rows[i];
-        }
-    }
+    align_registers(m, g, plans, kept, region);
     align_spills(g, plans, spills);
     let late = if kept + floats > 0 {
         late_saves(m, g, region, plans, kept)
@@ -1647,6 +1779,32 @@ fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
     return new GraphMarkers(blocks, Vec::new());
 }
 
+// Move the registers of one function into its entry and return sequences.
+fn save_on_entry(
+    Machine m,
+    FloatTarget t,
+    EntrySaves saves,
+    int kept,
+    int floats,
+) -> (Machine, FloatTarget) {
+    let (enter, leave, ret) = (saves.enter, saves.leave, m.ret);
+    t.abi.setup = Some(fn (Code code) use (enter, kept, floats) => enter(code, kept, floats));
+    m.ret = fn (Code code) use (leave, ret, kept, floats) {
+        leave(code, kept, floats);
+        ret(code);
+    };
+    if let Some(jump) = m.tail {
+        let rest = jump.leave;
+        let restored = fn (Code code, Code -> unit last) use (leave, rest, kept, floats) {
+            leave(code, kept, floats);
+            rest(code, last);
+        };
+        m.tail = Some(new TailJump(restored, jump.address, jump.symbol));
+    }
+    m.abi.entry_bytes += (saves.bytes)(kept, floats);
+    return (m, t);
+}
+
 fn emit_with_layout(
     Machine m,
     FloatTarget t,
@@ -1714,12 +1872,23 @@ fn emit_with_layout(
         }
     }
     let plans = plan.blocks;
-    let (cursor, aligned, frame, kept) = (
-        plan.spills + plan.floats * 8,
-        plan.aligned,
-        plan.frame,
-        plan.kept,
-    );
+    let (kept, floats) = (plan.kept, plan.floats);
+    if let Some(saves) = t.abi.saves {
+        // The entry sequence has them, so the frame holds no other saves.
+        if kept + floats > 0 {
+            let (framed, entered) = save_on_entry(m, t, saves, kept, floats);
+            m = framed;
+            t = entered;
+        }
+        kept = 0;
+        floats = 0;
+    }
+    let (area, cursor) = if t.framed.is_some() {
+        (plan.frame - floats * 8, plan.spills)
+    } else {
+        (plan.spills, plan.spills + floats * 8)
+    };
+    let (aligned, frame) = (plan.aligned, plan.frame);
     let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
@@ -1739,6 +1908,14 @@ fn emit_with_layout(
         homes.push(combined(types[homes.len()], plan.gp, plan.regs, base));
     }
     let late = plan.late;
+    if let Some(next) = late {
+        if let Some(map) = saves {
+            if map.fixed && calls_outside(g, plans, next.inside) {
+                // Save on entry instead.
+                late = None;
+            }
+        }
+    }
     if let Some(next) = late {
         let params = g.blocks[next.block].params;
         let row = combined(
@@ -1761,7 +1938,7 @@ fn emit_with_layout(
         base,
         local_bases,
         kept,
-        new FloatArea(plan.floats, plan.spills),
+        new FloatArea(floats, area),
         needs_no_setup(t, g, plans),
         saves,
         active,
@@ -1782,6 +1959,27 @@ fn emit_with_layout(
     let artifact = emit_layout(body, m, g, types, homes, frame, kept, late)?;
     copy_ranges(active, markers);
     return Ok(artifact);
+}
+
+// Whether the block calls while the function has its frame.
+fn calls_inside(Block block, ScalarPlan plan) -> bool {
+    // A tail call needs no frame of its own.
+    let calls = if let Exit::Tail(_) = block.exit {
+        1
+    } else {
+        0
+    };
+    // A call has an entry even if it keeps no register alive.
+    return plan.fp_live.len() > calls || plan.gp_live.len() > calls;
+}
+
+fn calls_outside(Graph g, Vec<ScalarPlan> plans, Vec<bool> inside) -> bool {
+    for i in 0..plans.len() {
+        if !inside[i] && calls_inside(g.blocks[i], plans[i]) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Give the results to the markers of the caller.
@@ -1821,6 +2019,7 @@ fn plan_blocks(
         }
         let output = match block.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(block.params, g.result, block.nodes, output);

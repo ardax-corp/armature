@@ -17,6 +17,27 @@ static vector_caller generated_vectors;
 static mixed generated;
 static DWORD64 parent;
 
+// The size of the register saves between RBP and the saved RBP.
+static DWORD64 saved_bytes(DWORD64 function) {
+    DWORD64 image;
+    PRUNTIME_FUNCTION record = RtlLookupFunctionEntry(function, &image, NULL);
+    assert(record);
+    const uint8_t *info = (const uint8_t *)(image + record->UnwindData);
+    DWORD64 bytes = 0;
+    // Two bytes for each code, in reverse. The last one pushes RBP.
+    for (int i = 0; i < info[2] - 1; ++i) {
+        uint8_t code = info[5 + 2 * i];
+        switch (code & 15) {
+        case 0: bytes += 8; break;                     // PUSH_NONVOL
+        case 2: bytes += 8 * (code >> 4) + 8; break;   // ALLOC_SMALL
+        case 3: break;                                 // SET_FPREG
+        case 8: ++i; break;                            // SAVE_XMM128 and its offset
+        default: assert(!"unexpected unwind code");
+        }
+    }
+    return bytes;
+}
+
 static void step(CONTEXT *ctx, DWORD64 expected) {
     DWORD64 image = 0, establisher = 0;
     PVOID handler = NULL;
@@ -35,7 +56,7 @@ __declspec(noinline) static double capture(int a, double b, uint64_t c,
     DWORD64 frame = ctx.Rbp;
     assert(frame >= ctx.Rsp + 48);
     step(&ctx, (DWORD64)generated);
-    assert(ctx.Rsp == frame + 16);
+    assert(ctx.Rsp == frame + saved_bytes((DWORD64)generated) + 16);
     DWORD64 image = 0;
     PRUNTIME_FUNCTION record = RtlLookupFunctionEntry(ctx.Rip, &image, NULL);
     assert(record && image + record->BeginAddress == parent);
@@ -58,7 +79,7 @@ __declspec(noinline) static singles4 capture_vectors(singles4 a, double x, float
     // Four home slots, four stack pointers, six 16-byte copies.
     assert(frame >= ctx.Rsp + 160);
     step(&ctx, (DWORD64)generated_vectors);
-    assert(ctx.Rsp == frame + 16);
+    assert(ctx.Rsp == frame + saved_bytes((DWORD64)generated_vectors) + 16);
     DWORD64 image = 0;
     PRUNTIME_FUNCTION record = RtlLookupFunctionEntry(ctx.Rip, &image, NULL);
     assert(record && image + record->BeginAddress == parent);

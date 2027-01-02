@@ -1,0 +1,242 @@
+// Vector kernels for testing/spirv_cases.coil.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Kernel;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::lanes;
+use armature::ir::vector_width;
+use spirv_floats::{close, row_of};
+
+fn comparisons() -> Vec<Binary> {
+    return [
+        Binary::Eq,
+        Binary::Ne,
+        Binary::LtS,
+        Binary::LtU,
+        Binary::LeS,
+        Binary::LeU,
+        Binary::GtS,
+        Binary::GtU,
+        Binary::GeS,
+        Binary::GeU,
+    ];
+}
+
+fn arithmetic() -> Vec<Binary> {
+    return [
+        Binary::Add,
+        Binary::Sub,
+        Binary::Mul,
+        Binary::And,
+        Binary::Or,
+        Binary::Xor,
+        Binary::Shl,
+        Binary::ShrU,
+        Binary::ShrS,
+    ];
+}
+
+fn relations() -> Vec<FloatCmp> {
+    return [
+        FloatCmp::Eq,
+        FloatCmp::Ne,
+        FloatCmp::Lt,
+        FloatCmp::Le,
+        FloatCmp::Gt,
+        FloatCmp::Ge,
+        FloatCmp::Ordered,
+        FloatCmp::Unordered,
+    ];
+}
+
+/// Every lane order of the tests: backwards, across the parts and repeated.
+fn order(Shape shape, int kind) -> Vec<int> {
+    let n = lanes(shape);
+    let list: Vec<int> = Vec::with_capacity(n);
+    for i in 0..n {
+        list.push(
+            match kind % 3 {
+                0 => n - 1 - i,
+                1 => (i * 5 + 3) % n,
+                default => i / 2,
+            },
+        );
+    }
+    return list;
+}
+
+fn map(Block b, Shape shape, Vec<int> inputs, Step step) -> int {
+    let k = Kernel::new(shape, inputs.len());
+    k.output = k.push(step);
+    return b.push(Node::Map(k, inputs));
+}
+
+// Replace each NaN by zero, because arithmetic may choose its payload.
+fn settle_lanes(Block b, int id) -> int {
+    let known = map(b, Shape::F32x4, [id], Step::CompareFloat(FloatCmp::Ordered, 0, 0));
+    let bits: Vec<int> = [
+        b.push(Node::Reinterpret(Width::I32x4, id)),
+        b.push(Node::Reinterpret(Width::I32x4, known)),
+    ];
+    return b.push(
+        Node::Reinterpret(Width::F32x4, map(b, Shape::I32x4, bits, Step::Apply(Binary::And, 0, 1))),
+    );
+}
+
+/// Each operation of one shape on two vectors made of the first two words,
+/// once in each order.
+fn operations(Shape shape, Vec<Width> params) -> Graph {
+    let b = Block::new(params);
+    let row = row_of(b);
+    let x = b.push(Node::Load(Width::I64, row));
+    let y = b.push(Node::LoadAt(Width::I64, row, 8));
+    let w = vector_width(shape);
+    let inputs: Vec<int> = [
+        b.push(Node::Reinterpret(w, b.push(Node::Words(x, y)))),
+        b.push(Node::Reinterpret(w, b.push(Node::Join(y, x)))),
+    ];
+    let results: Vec<int> = Vec::new();
+    if shape == Shape::F32x4 {
+        for op in [FloatOp::Add, FloatOp::Sub, FloatOp::Mul] {
+            results.push(settle_lanes(b, map(b, shape, inputs, Step::Float(op, 0, 1))));
+        }
+        for op in relations() {
+            results.push(map(b, shape, inputs, Step::CompareFloat(op, 0, 1)));
+        }
+    } else {
+        for op in comparisons() {
+            results.push(map(b, shape, inputs, Step::Apply(op, 0, 1)));
+        }
+        for op in arithmetic() {
+            results.push(map(b, shape, inputs, Step::Apply(op, 0, 1)));
+        }
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            for count in [1, 128 / lanes(shape) - 1] {
+                results.push(map(b, shape, [inputs[0]], Step::Shift(op, 0, count)));
+            }
+        }
+    }
+    for kind in 0..3 {
+        results.push(map(b, shape, [inputs[0]], Step::Permute(0, order(shape, kind))));
+    }
+    for input in inputs {
+        results.push(map(b, shape, [input], Step::Mask(0)));
+    }
+    for i in 0..results.len() {
+        let _ = b.push(Node::StoreAt(row, 16 + 16 * i, results[i]));
+    }
+    return close(b);
+}
+
+/// Divide the lanes, which Vulkan does not round correctly.
+fn quotients(Vec<Width> params) -> Graph {
+    let b = Block::new(params);
+    let row = row_of(b);
+    let x = b.push(Node::Load(Width::F32x4, row));
+    let y = map(b, Shape::F32x4, [x], Step::Permute(0, [2, 3, 0, 1]));
+    let ratio = map(b, Shape::F32x4, [x, y], Step::Float(FloatOp::Div, 0, 1));
+    let _ = b.push(Node::StoreAt(row, 32, settle_lanes(b, ratio)));
+    return close(b);
+}
+
+/// Kernels on memory that overlaps or is not used, accesses at the lane
+/// alignment, I128 values, and vectors through a branch and a call.
+fn places(Vec<Width> params) -> Graph {
+    let b = Block::new(params);
+    let row = row_of(b);
+    let at = fn (int offset) use (mut b, row) => b.push(
+        Node::Apply(Binary::Add, row, b.push(Node::Const(Width::I64, offset))),
+    );
+    let k = Kernel::new(Shape::I16x8, 3);
+    let sum = k.push(Step::Apply(Binary::Add, 0, 2));
+    k.output = k.push(Step::Permute(sum, order(Shape::I16x8, 1)));
+    // The destination covers half of each input. The second input is unused.
+    let end = b.push(Node::Vector(k, [at(8), at(0), b.push(Node::Const(Width::I64, 0)), at(16)]));
+    let _ = b.push(Node::StoreNarrowAt(Narrow::Byte, end, 100, 2));
+    let odd = b.push(Node::LoadAt(Width::I8x16, row, 4));
+    let _ = b.push(Node::StoreAt(row, 76, odd));
+    let wide = b.push(Node::LoadAt(Width::I128, row, 16));
+    let _ = b.push(Node::StoreAt(row, 128, b.push(Node::WideConst(0x0123456789abcdef, -2))));
+    let _ = b.push(Node::StoreAt(row, 144, wide));
+    let _ = b.push(Node::StoreAt(row, 160, b.push(Node::Word(wide, 1))));
+    let words = b.push(Node::Reinterpret(Width::I32x4, wide));
+    let other = b.push(Node::Load(Width::I32x4, row));
+    let odd_id = b.push(Node::Apply(Binary::And, 0, b.push(Node::Const(Width::I32, 1))));
+    let both = b.push(Node::Reinterpret(Width::I128, other));
+    let wider = b.push(Node::Select(odd_id, wide, both));
+    let chosen = b.push(Node::Reinterpret(Width::I32x4, wider));
+    let called = b.push(Node::Direct("places_mix", [chosen, 2, words], Width::I32x4));
+    b.exit = Exit::Branch(odd_id, new Edge(1, [row, called]), new Edge(1, [row, other]));
+    let next = Block::new([Width::I64, Width::I32x4]);
+    let _ = next.push(Node::StoreAt(0, 176, 1));
+    next.exit = Exit::Return(next.push(Node::Const(Width::I64, 0)));
+    return new Graph([b, next], Width::Void);
+}
+
+/// Combine two vectors, unless a word is odd.
+fn places_mix() -> Graph {
+    let w = Width::I32x4;
+    let b = Block::new([w, Width::I32, w]);
+    let odd = b.push(Node::Apply(Binary::And, 1, b.push(Node::Const(Width::I32, 1))));
+    b.exit = Exit::Branch(odd, new Edge(1, [0]), new Edge(2, [0, 2]));
+    let early = Block::new([w]);
+    early.exit = Exit::Return(0);
+    let last = Block::new([w, w]);
+    last.exit = Exit::Return(map(last, Shape::I32x4, [0, 1], Step::Apply(Binary::Sub, 0, 1)));
+    return new Graph([b, early, last], w);
+}
+
+/// Mix a vector of a random program with a word by a kernel of five steps.
+fn weave(Block b, int state, int word, int salt) -> int {
+    let shapes = [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2, Shape::F32x4];
+    let shape = shapes[salt % 5];
+    let w = vector_width(shape);
+    let pair = b.push(Node::Join(word, b.push(Node::Unary(Unary::ByteSwap, word))));
+    let k = Kernel::new(shape, 2);
+    let last = 0;
+    for i in 0..5 {
+        let n = salt * 31 + i * 7;
+        last = k.push(
+            if i == 2 {
+                Step::Permute(last, order(shape, salt))
+            } else if shape == Shape::F32x4 {
+                Step::CompareFloat(relations()[n % 8], last, n % 2)
+            } else if i == 3 {
+                Step::Apply(comparisons()[n % 10], last, 1)
+            } else if i == 4 && salt % 2 == 0 {
+                Step::Shift(arithmetic()[6 + n % 3], last, n % (128 / lanes(shape)))
+            } else {
+                Step::Apply(arithmetic()[n % 9], last, n % 2)
+            },
+        );
+    }
+    k.output = last;
+    let left = state;
+    let right = b.push(Node::Reinterpret(Width::I32x4, pair));
+    if shape == Shape::F32x4 {
+        // No subnormals, since a driver may flush them in some instructions
+        // and keep them in others. Mesa 26.2 does.
+        let bit = 0x0080000000800000;
+        let bits = b.push(Node::Reinterpret(Width::I32x4, b.push(Node::WideConst(bit, bit))));
+        left = map(b, Shape::I32x4, [left, bits], Step::Apply(Binary::Or, 0, 1));
+        right = map(b, Shape::I32x4, [right, bits], Step::Apply(Binary::Or, 0, 1));
+    }
+    let inputs: Vec<int> = [
+        b.push(Node::Reinterpret(w, left)),
+        b.push(Node::Reinterpret(w, right)),
+    ];
+    let mixed = b.push(Node::Reinterpret(Width::I32x4, b.push(Node::Map(k, inputs))));
+    let other = b.push(Node::Reinterpret(Width::I32x4, pair));
+    let sum = map(b, Shape::I32x4, [mixed, other], Step::Apply(Binary::Add, 0, 1));
+    return map(b, Shape::I32x4, [sum, state], Step::Apply(Binary::Xor, 0, 1));
+}

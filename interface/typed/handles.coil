@@ -707,6 +707,9 @@ impl Handles {
                     raise "ownership mismatch at return value " + v.show();
                 }
             },
+            Exit::Tail(_) => {
+                raise "owned calls return to their caller";
+            },
             Exit::Trap(r, s) => {
                 self.scalar(r)?;
                 self.scalar(s)?;

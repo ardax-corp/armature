@@ -19,20 +19,17 @@ use armature::cfi::Step;
 use armature::cfi::encode_steps;
 use armature::cfi::Trace;
 use armature::cfi::Cleanup;
+use armature::cfi::Compact;
 use armature::cfi::valid_cleanups;
 use armature::object::Unit;
 use armature::signatures::Signatures;
-use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_graph::call_hooks;
+use armature::cleanup_graph::protect;
 use armature::cleanup_sites::Sites;
 use armature::cleanup_plan::ReleaseArg;
-use armature::cleanup_plan::plan;
 use armature::fp::FloatTarget;
-use armature::fp::CallHooks;
-use armature::fp::CallUses;
 use armature::cleanup_values::ReleaseValue;
-use armature::cleanup_values::plan_values;
 use armature::convention::Bare;
-use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
@@ -43,13 +40,9 @@ use armature::ir::Width;
 use armature::ir::verify;
 use armature::machine::Machine;
 use armature::scalar_graph::lower_classified_with_saves;
-use armature::scalar_graph::legalize_classified;
 use armature::scalar_graph::emit_scalar_graph;
-use armature::cleanup_lower::remap_arguments;
-use armature::cleanup_lower::restore_calls;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
-use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
 use armature::x64::steady as x_steady;
@@ -80,8 +73,9 @@ shared class Profile {
     pub saved_floats: int,
     // The number of the first floating register in unwind tables.
     pub first_float: int,
-    // One fixed frame must describe the whole body, including its traps.
-    pub compact: bool,
+    // Present if one record must describe the whole body, including its
+    // traps. The table of the destination shares it.
+    pub compact: Option<Compact>,
 }
 
 fn arm_table() -> Frames {
@@ -165,6 +159,9 @@ fn begin(Profile p, bool framed) {
     p.saved = 0;
     p.saved_floats = 0;
     p.trace.begin();
+    if let Some(record) = p.compact {
+        record.saved = 0;
+    }
 }
 
 // All three profiles use the encoder numbers for their preserved GPRs
@@ -172,6 +169,9 @@ fn begin(Profile p, bool framed) {
 // The saves sit above locals, at most 16 + 32*8 bytes below the CFA.
 fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
+    if let Some(record) = p.compact {
+        record.integers(regs, count, distance);
+    }
     for i in 0..count {
         let reg = regs[i];
         p.trace.rules.emit(0x80 | reg); // DW_CFA_offset
@@ -183,6 +183,9 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
 // These saves sit below the locals, at any distance that a frame allows.
 fn record_floats(Profile p, int pc, Vec<int> regs, int count, int distance) {
     p.trace.advance(pc);
+    if let Some(record) = p.compact {
+        record.floats(regs, count);
+    }
     for i in 0..count {
         p.trace.rules.emit(0x05); // DW_CFA_offset_extended
         p.trace.rules.emit(p.first_float + regs[i]);
@@ -235,7 +238,7 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
 fn scalar(Profile p, Machine m) -> FloatTarget {
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
-    if !p.compact {
+    if p.compact.is_none() {
         t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
     }
     return t;
@@ -245,10 +248,9 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
     // The prologue saves the incoming return address once for the body.
     m.abi.entry_bytes = 16;
     m.abi.link = -1;
-    let ret = m.ret;
     let trap = m.trap;
-    m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
-    if !p.compact {
+    m.leave_with(fn (Code code, Code -> unit last) use (p) => exit_frame(p, code, last));
+    if p.compact.is_none() {
         m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
     }
     let saves = new SaveMap(
@@ -267,6 +269,7 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
             distance,
         ),
         fn (int pc) use (p) => forget_saves(p, pc),
+        p.compact.is_some(),
     );
     return (m, saves);
 }
@@ -316,75 +319,20 @@ fn protected_graph(
     let types = verify_graph(g)?;
     let m = p.machine();
     let t = p.make_float(m);
-    let uses: Option<CallUses> = None;
-    let policy = Some(new Policy(t.abi, p.pairs));
-    let sites = if values.len() == 0 {
-        let entries = plan(g, types, actions)?;
-        let (lowered, widths, changed) = legalize_classified(g, types, t, Some(p.pairs), p.packing)?;
-        if changed {
-            entries = remap_arguments(g, types, entries, policy)?;
-            g = lowered;
-            types = widths;
-        }
-        Sites::new(entries)
-    } else {
-        let (entries, allocation) = plan_values(g, types, values)?;
-        let (lowered, widths, changed) = legalize_classified(
-            allocation,
-            types,
-            t,
-            Some(p.pairs),
-            p.packing,
-        )?;
-        if changed {
-            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries, policy)?;
-            entries = mapped;
-            g = body;
-            types = widths;
-            allocation = lowered;
-        }
-        let log = Sites::new(entries);
-        uses = Some(
-            new CallUses(
-                allocation,
-                fn (Code code, Machine target, Vec<int> gp, int words, int base) use (log) => log.capture(
-                    code,
-                    target,
-                    gp,
-                    words,
-                    base,
-                ),
-            ),
-        );
-        log
-    };
+    let guarded = protect(g, types, t, p.pairs, p.packing, actions, values)?;
+    let sites = guarded.sites;
     t.abi.setup = Some(fn (Code code) use (p, sites) => begin_sites(p, sites, code));
-    t.hooks = Some(
-        new CallHooks(
-            fn (string name) use (sites) => sites.reserve(name),
-            fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
-                .prepare(code, target, sig, base),
-            fn (int start, int end) use (sites) => sites.record(start, end),
-            uses,
-        ),
-    );
-    let body = emit(p, g, types, m, t)?;
+    t.hooks = Some(call_hooks(guarded, fn (Code _) => ()));
+    let body = emit(p, guarded.graph, guarded.types, m, t)?;
     return sites.finish(body, p.machine(), t.direct);
-}
-
-fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
-    let owners: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
-    for action in actions {
-        owners.push(new ReleaseArg(action.block, action.value, 0, action.release));
-    }
-    return owners;
 }
 
 /// A self-contained body and the exact frame rules from its final layout.
 /// Keep only ABI signatures, never the graph or the emitter's mutable trace.
 class Framed {
     relocation: int,
-    apple: bool,
+    // The saves in the compact unwind record of an Apple target.
+    apple: Option<int>,
     artifact: Artifact,
     rules: Vec<byte>,
     params: Vec<Width>,
@@ -400,7 +348,10 @@ impl Framed {
         }
         return new Framed(
             frames.relocation,
-            frames.apple,
+            match frames.apple {
+                Some(record) => Some(record.saved),
+                None => None,
+            },
             artifact,
             frames.trace.rules.finish(),
             params,
@@ -412,7 +363,7 @@ impl Framed {
     pub fn define(Unit unit, Frames frames, string name) -> Result<int, Error> {
         // Each Linux ABI uses a distinct PC-relative relocation. Apple
         // targets share two of them but not the calling convention.
-        if self.relocation != frames.relocation || self.apple != frames.apple {
+        if self.relocation != frames.relocation || self.apple.is_some() != frames.apple.is_some() {
             raise Error::Unsupported("unwind target mismatch");
         }
         let id = unit.define_typed_artifact(
@@ -423,6 +374,9 @@ impl Framed {
             self.calls,
         )?;
         frames.commit_rules(id, self.artifact.bytes.len(), self.rules);
+        if let Some(record) = frames.apple {
+            record.saved = self.apple.unwrap_or(0);
+        }
         return Ok(id);
     }
 }
@@ -558,7 +512,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             0,
-            false,
+            None,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
     }
@@ -578,7 +532,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             64,
-            false,
+            None,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -608,7 +562,7 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         0,
         0,
         32,
-        false,
+        None,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }

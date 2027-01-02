@@ -54,6 +54,9 @@ fn last_references(Block b) -> Vec<int> {
         Exit::Return(id) => {
             last[id] = end;
         },
+        Exit::Tail(id) => {
+            last[id] = end;
+        },
         Exit::Trap(reason, site) => {
             last[reason] = end;
             last[site] = end;

@@ -26,7 +26,7 @@ use armature::late_saves::Region;
 use armature::late_saves::save_later;
 use armature::late_saves::call_region;
 use armature::late_saves::reaches;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::loops::Layout;
 use armature::loops::layout;
 use armature::machine::Machine;
@@ -66,6 +66,7 @@ class SplitGraph {
 fn end_reads(Machine m, Block b, int low) -> Vec<int> {
     return match b.exit {
         Exit::Return(id) => [id],
+        Exit::Tail(id) => [id],
         Exit::Trap(reason, site) => [reason, site],
         Exit::TrapAt(reason, site, _, _) => [reason, site],
         Exit::Branch(cond, yes, no) => {
@@ -300,6 +301,15 @@ fn saved_cost(Vec<Vec<int>> rows, int block, int call) -> int {
     return 2 * MEMORY_COST * count_live(rows[block][call]);
 }
 
+// Whether the exit restores the registers of the caller.
+fn returns(Exit exit) -> bool {
+    return match exit {
+        Exit::Return(_) => true,
+        Exit::Tail(_) => true,
+        default => false,
+    };
+}
+
 /// Weighted stack accesses and register copies of one plan.
 fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
     let total = 0;
@@ -363,19 +373,19 @@ fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
                 },
             );
         }
+        if returns(b.exit) {
+            if let Some(next) = homes.late {
+                if !next.inside[i] {
+                    // Leaves before the saves.
+                    total += cost * block_weight(depth[i]);
+                    continue;
+                }
+            }
+            cost += homes.kept * MEMORY_COST;
+        }
         match b.exit {
             Exit::Branch(c, _, _) => {
                 cost += in_memory(gp, c);
-            },
-            Exit::Return(_) => {
-                if let Some(next) = homes.late {
-                    if !next.inside[i] {
-                        // Leaves before the saves.
-                        total += cost * block_weight(depth[i]);
-                        continue;
-                    }
-                }
-                cost += homes.kept * MEMORY_COST;
             },
             default => {},
         }
@@ -422,7 +432,8 @@ fn want_edge(Edge e, int from, Vec<Vec<int>> rows, Vec<int> wants) {
 
 /// Homes that the planned neighbors of a block use for its values: the
 /// slots of its inputs in the nearest predecessor, then the homes of loop
-/// headers that it jumps back to.
+/// headers that it jumps back to. If that is the block itself, name its
+/// parameters as a guide does.
 fn wanted_homes(Graph g, int id, int from, Vec<Vec<int>> rows) -> Vec<int> {
     let b = g.blocks[id];
     let wants = filled(b.params.len() + b.nodes.len(), -1);
@@ -435,7 +446,15 @@ fn wanted_homes(Graph g, int id, int from, Vec<Vec<int>> rows) -> Vec<int> {
         }
     }
     for e in edges(b.exit) {
-        want_edge(e, id, rows, wants);
+        if e.target == id {
+            for i in 0..e.args.len() {
+                if wants[e.args[i]] == -1 {
+                    wants[e.args[i]] = -2 - i;
+                }
+            }
+        } else {
+            want_edge(e, id, rows, wants);
+        }
     }
     return wants;
 }
@@ -518,7 +537,7 @@ fn place_split(
         while true {
             let low = checked_exit(m, b, fuse);
             let last = wanted_uses(m, b, fuse, low, s.live);
-            let near = guide(b.params.len(), b.nodes, last, stable, args, wanted, lasting);
+            let near = guide(b.params.len(), b.nodes, last, stable, args, wanted, lasting, i > 0);
             let (homes, bytes, calls) = place(
                 b.params.len(),
                 b.nodes,
@@ -528,6 +547,7 @@ fn place_split(
                 SpillPolicy::SlotsAndLiterals,
                 match b.exit {
                     Exit::Return(id) => id,
+                    Exit::Tail(id) => id,
                     default => -1,
                 },
                 abi.result,
@@ -572,13 +592,11 @@ fn place_split(
     if kept > capacity(abi, frame) {
         raise Error::FrameLimit(0);
     }
-    let leaf = true;
-    for row in saves {
-        leaf = leaf && row.len() == 0;
+    let calls: Vec<bool> = Vec::with_capacity(n);
+    for masks in saves {
+        calls.push(masks.len() > 0);
     }
-    if leaf && n > 1 {
-        align_loop_homes(m, g, rows, kept, flow, loops);
-    }
+    align_homes(m, g, rows, kept, calls, region);
     if frame > 0 && n > 1 {
         let incoming = incoming_spills(g);
         let scratch: Vec<int> = Vec::new();

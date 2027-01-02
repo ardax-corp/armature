@@ -88,11 +88,23 @@ fn linux_platform(Native cpu, bool vector, Features features) -> Platform {
 // DWARF instructions are relative to this function, independent of its FDE.
 enum Unwind {
     Plain,
-    Compact,
-    // Fixed Darwin frame for objects, with per-PC rules for in-memory use.
-    CompactCfi(Vec<byte>),
+    // The saved registers of a fixed Darwin frame for objects.
+    Compact(int),
+    // The same with per-PC rules for in-memory use.
+    CompactCfi(int, Vec<byte>),
     Win64,
     Dwarf(int, Vec<byte>),
+}
+
+impl Unwind {
+    /// The registers in a compact unwind record.
+    pub fn saved() -> int {
+        return match self {
+            Unwind::Compact(bits) => bits,
+            Unwind::CompactCfi(bits, _) => bits,
+            default => 0,
+        };
+    }
 }
 
 class Body {
@@ -191,8 +203,8 @@ impl Body {
         }
         let valid = match self.frame {
             Unwind::Plain => !tables && !platform.is_windows(),
-            Unwind::Compact => tables && platform.is_darwin(),
-            Unwind::CompactCfi(_) => tables && platform.is_darwin(),
+            Unwind::Compact(_) => tables && platform.is_darwin(),
+            Unwind::CompactCfi(_, _) => tables && platform.is_darwin(),
             Unwind::Win64 => tables && platform.is_windows(),
             Unwind::Dwarf(_, _) => false,
         };
@@ -211,7 +223,7 @@ impl Body {
         if self.target != platform {
             raise Error::Unsupported("compiled target mismatch");
         }
-        if let Unwind::CompactCfi(rules) = self.frame {
+        if let Unwind::CompactCfi(_, rules) = self.frame {
             let plain = platform.baseline();
             if !((plain == Platform::MacX86_64 && frames.relocation == 2) ||
                  (plain == Platform::AppleArm64 && frames.relocation == 261)) {

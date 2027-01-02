@@ -121,6 +121,10 @@ impl Code {
         self.bytes.push((n & 255) as byte);
     }
 
+    pub fn replace_byte(int site, int n) {
+        self.bytes[site] = (n & 255) as byte;
+    }
+
     pub fn word(int n) {
         self.emit(n);
         self.emit(n >> 8);

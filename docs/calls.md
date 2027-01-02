@@ -190,6 +190,9 @@ To show a callback’s signature and address in GDB, add a
 [function pointer type](modules.md#inspect-function-pointers) to
 your DWARF type table.
 
+To end a function with a call instead of returning to it, use a
+[tail call](blocks.md#tail-calls) in a graph.
+
 ### Record callback locations
 
 For a callback with a source position, use
@@ -1296,30 +1299,33 @@ For example, a pointer can stay in a register through two calls taking
 and returning F32. In mixed graphs, two saves of the same register must
 occur on a common reachable path, or one save must occur in a loop.
 Two calls on mutually exclusive arms alone do not qualify.
-[Linux unwind tables](modules.md#linux-stack-walking) track the saves.
-Windows and framed macOS functions keep per-call saves for both banks.
+The unwind tables of [Linux](modules.md#linux-stack-walking),
+[macOS](modules.md#macos-compact-unwind) and
+[Windows](modules.md#windows-x64-stack-walking) describe the saves.
 
-F32 and F64 values can use the preserved floating registers of AArch64 and
-RV64 in the same way. System V x86-64 has none, so its floating values
-still go to the stack around a call. AArch64 preserves only the low 64 bits
-of these registers. A function that handles a vector in a register
-therefore leaves them alone.
+F32 and F64 values can use the preserved floating registers of AArch64,
+RV64 and Windows x64 in the same way. System V x86-64 has none, so its
+floating values still go to the stack around a call. A function that
+handles a vector in a register leaves these registers alone, because
+AArch64 preserves only their low 64 bits.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
-exits. Back edges to block zero skip this setup. A leaf loop can also
+exits. With macOS unwind tables a trap keeps them in the frame. Back edges to block zero skip this setup. A leaf loop can also
 use preserved registers for spills. An isolated call outside a loop
 keeps the usual caller saves.
 
 | Target | Integer registers | Floating registers | Left available for a frame pointer |
 | --- | --- | --- | --- |
 | System V x86-64 | RBX, R12–R15 | none | RBP |
+| Windows x64 | RBX, RSI, RDI, R12–R15 | XMM6–XMM15 | none, RBP is the frame pointer |
 | AArch64 | X19–X28 | D8–D15 | X29 |
 | RV64 | s1–s11 | fs0–fs11 | s0 |
 
 These registers share the 96 KiB fixed frame limit with spill slots.
 Spills take priority. If the saves would exceed the limit, the remaining
-values use caller saves. The choice is an optimization and may change
+values use caller saves. Apple Silicon saves registers in pairs, one
+instruction for two, right below the frame record. The choice is an optimization and may change
 between releases. See the measurements for [integer](design.md#callee-saved-registers)
 and [floating](design.md#registers-around-internal-calls) registers.
 

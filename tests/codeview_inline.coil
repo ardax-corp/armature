@@ -81,9 +81,8 @@ test("CodeView nests parameter records and coextensive lexical blocks inside inl
         0x114d,
         0x113e,
         0x1141, // inner, parameter and range
-        0x1103,
-        0x1106,
-        6, // block and shadowing register variable
+        0x113e,
+        0x1141, // shadowing variable of the block, directly in the site
         0x114e,
         0x114e,
         6,
@@ -93,11 +92,115 @@ test("CodeView nests parameter records and coextensive lexical blocks inside inl
         offset += 2 + read(data, offset, 2);
     }
     assert!(offset == end);
-    // Each parameter covers only its own inline interval.
-    for (i, lo, length) in [(1, 2, 5), (2, 4, 2)] {
+    // Each parameter and the local cover only their own intervals.
+    for (i, lo, length) in [(1, 2, 5), (2, 4, 2), (3, 4, 2)] {
         let (at, id) = output.sites[i];
         assert!(id == 0 && read(data, at, 4) == lo && read(data, at + 6, 2) == length);
     }
+}
+
+// The symbol records of the first procedure as (offset, tag).
+fn symbols(Vec<byte> data) -> Vec<(int, int)> {
+    let found: Vec<(int, int)> = [];
+    let at = 4;
+    while read(data, at, 4) != 0xf1 {
+        at += 8 + ((read(data, at + 4, 4) + 3) & -4);
+    }
+    let end = at + 8 + read(data, at + 4, 4);
+    at += 8;
+    while at < end {
+        found.push((at, read(data, at + 2, 2)));
+        at += 2 + read(data, at, 2);
+    }
+    return found;
+}
+
+fn count(Vec<(int, int)> records, int wanted) -> int {
+    let n = 0;
+    for (_, tag) in records {
+        if tag == wanted {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn local(string name, Location location) -> Variable {
+    return new Variable(name, Scalar::I64, location);
+}
+
+test("the locals of an inline site are ranges of one record, not lexical blocks") {
+    let info = nested();
+    let r = Location::Register(3);
+    let m = Location::Relative(7, 40);
+    info.scopes = [
+        new Scope(0, 0, 8, [local("root", r)]),
+        new Scope(0, 2, 7, [local("whole", Location::Constant(42))]),
+        new Scope(0, 2, 4, [local("moving", r), local("partial", Location::Constant(1))]),
+        new Scope(0, 4, 6, [local("moving", m)]), // Belongs to the nested site.
+        new Scope(
+            0,
+            6,
+            7,
+            [local("moving", Location::Ranges([new LocationRange(6, 7, m)])), local("late", r)],
+        ),
+    ];
+    let output = encode(info)?;
+    let data = output.bytes;
+    let records = symbols(data);
+    // Only the variable of the physical function needs a block.
+    assert!(count(records, 0x1103) == 1 && count(records, 0x1106) == 1);
+    assert!(count(records, 0x1107) == 1 && count(records, 0x113e) == 4);
+    let tags: Vec<int> = [];
+    for (_, tag) in records {
+        tags.push(tag);
+    }
+    let wanted: Vec<int> = [
+        0x1110,
+        0x1103,
+        0x1106, // root
+        0x114d,
+        0x114d,
+        0x113e,
+        0x1145, // moving in the nested site
+        0x114e,
+        0x1107, // whole
+        0x113e,
+        0x1141,
+        0x1145, // moving, in a register and then in memory
+        0x113e, // partial has no value that a range could describe
+        0x113e,
+        0x1141, // late
+        0x114e,
+        6,
+        6,
+    ];
+    assert!(tags == wanted);
+    let (at, _) = records[12];
+    assert!(read(data, at + 8, 2) == 0x100); // fIsOptimizedOut
+    // Skip the relocations of the procedure and its block.
+    for (i, lo) in [(2, 4), (3, 2), (4, 6), (5, 6)] {
+        let (at, _) = output.sites[i];
+        assert!(read(data, at, 4) == lo);
+    }
+}
+
+test("overlapping locals of one inline site keep separate records") {
+    let info = nested();
+    let r = Location::Register(3);
+    info.scopes = [
+        new Scope(0, 2, 7, [local("x", r)]),
+        new Scope(0, 2, 4, [local("x", Location::Register(1))]),
+        new Scope(0, 6, 7, [new Variable("x", Scalar::I32, r)]),
+    ];
+    let output = encode(info)?;
+    assert!(count(symbols(output.bytes), 0x113e) == 3);
+    // Ranges must stay inside the block that declares them.
+    let wide = Location::Ranges([new LocationRange(2, 6, r)]);
+    info.scopes = [new Scope(0, 2, 4, [local("x", wide)])];
+    assert!(encode(info).is_err());
+    info.scopes = [new Scope(0, 2, 4, [local("x", Location::Ranges([]))])];
+    assert!(encode(info).is_err());
 }
 
 test("CodeView requires mapped inline starts and a joint lexical and inline tree") {

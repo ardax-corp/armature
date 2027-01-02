@@ -10,9 +10,8 @@ use armature::compiled::Unwind;
 use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
 use armature::darwin::arm_graph;
-use armature::cfi::Trace;
-use armature::Code;
-use armature::darwin_frames::graph_body as darwin_graph;
+use armature::darwin_frames::apple_profile;
+use armature::darwin_frames::graph_body;
 use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
 use armature::ir::Error;
@@ -36,13 +35,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
     if let Some(cpu) = spec.elf_abi() {
         if tables {
             let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
-            return emit(
-                platform,
-                format.graph,
-                Unwind::Plain,
-                Some((frames.relocation, frames.trace)),
-                input,
-            );
+            return emit(platform, format.graph, Unwind::Plain, Some(frames), input);
         }
         let format = tuned_elf(cpu, spec.riscv_v, spec.features);
         return emit(platform, format.graph, Unwind::Plain, None, input);
@@ -53,14 +46,9 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         if tables {
             // Workers need only the per-function rule stream. The final
             // destination owns the CIE and all record placement.
-            let trace = new Trace(Code::reserve(0), 0);
-            let lower = fn (Graph g) use (trace, arm, features) => darwin_graph(
-                trace,
-                arm,
-                features,
-                g,
-            );
-            return emit(platform, lower, Unwind::Compact, Some((0, trace)), input);
+            let (frames, profile) = apple_profile(arm, features);
+            let lower = fn (Graph g) use (profile, features) => graph_body(profile, features, g);
+            return emit(platform, lower, Unwind::Plain, Some(frames), input);
         }
         let lower = if arm {
             arm_graph
@@ -96,20 +84,14 @@ fn compile_dwarf(
     Frames frames,
     Graph g,
 ) -> Result<Body, Error> {
-    return emit(
-        platform,
-        lower,
-        Unwind::Plain,
-        Some((frames.relocation, frames.trace)),
-        isolate(g),
-    );
+    return emit(platform, lower, Unwind::Plain, Some(frames), isolate(g));
 }
 
 fn emit(
     Platform platform,
     fn(Graph) -> Result<Artifact, Error> lower,
     Unwind mode,
-    Option<(int, Trace)> frames,
+    Option<Frames> frames,
     Isolated isolated,
 ) -> Result<Body, Error> {
     let g = isolated.graph;
@@ -123,12 +105,10 @@ fn emit(
     }
     let code = lower(isolated.graph)?;
     if let Some(table) = frames {
-        let (relocation, trace) = table;
-        let rules = trace.rules.finish();
-        mode = if mode == Unwind::Compact {
-            Unwind::CompactCfi(rules)
-        } else {
-            Unwind::Dwarf(relocation, rules)
+        let rules = table.trace.rules.finish();
+        mode = match table.apple {
+            Some(record) => Unwind::CompactCfi(record.saved, rules),
+            None => Unwind::Dwarf(table.relocation, rules),
         };
     }
     return Ok(

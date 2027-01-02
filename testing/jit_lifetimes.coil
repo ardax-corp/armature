@@ -1,6 +1,5 @@
 // Fail each runtime operation in turn while a second copy of the image
 // stays loaded. Run scripts/check-jit-lifetimes.sh.
-use armature::builtins::Native;
 use armature::dwarf::Line;
 use armature::image::Module;
 use armature::image::Plan;
@@ -11,13 +10,15 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::Loaded;
-use armature::jit::host;
+use armature::jit::host_target;
 use armature::jit::load;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug;
 use armature::jit_debug::load_debug_lines;
 use armature::jit_debug::load_debug_with_data;
 use armature::pc_map::PcMap;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -31,6 +32,9 @@ extern "armature_jit" {
     fn host_call_count() -> int;
     fn invoke_word(int address, int x) -> int;
     fn unwind_owner(int address) -> int;
+    fn armature_jit_debug_alloc(int length) -> int;
+    fn armature_jit_debug_add(int address, int length) -> int;
+    fn armature_jit_debug_remove(int handle) -> int;
 }
 
 // Operation numbers in tests/jit_faults.c.
@@ -57,8 +61,13 @@ fn check(bool ok, string message) {
 }
 
 // int64_t step(int64_t x) { return scale(x) + ++count; }
-fn build(Native cpu, int page) -> Result<Plan, Error> {
-    let m = Module::unwind(cpu);
+fn build(TargetSpec spec, int page) -> Result<Plan, Error> {
+    let m = match Module::for_target(spec, true) {
+        Ok(value) => value,
+        Err(message) => {
+            panic message;
+        },
+    };
     let w = Width::I64;
     let f = Function::new([w], w);
     let scaled = f.push(Node::Direct("scale", [0], w));
@@ -92,7 +101,36 @@ fn counts(int mappings, int frames, int symbols) -> bool {
 }
 
 fn loaded(Plan plan, HashMap<string, int> imports) -> Result<Loaded, LoadError> {
-    return load_debug_with_data(plan, imports, ["step"], ["count"], None);
+    if has_debugger()? {
+        return load_debug_with_data(plan, imports, ["step"], ["count"], None);
+    }
+    return Loaded::observe_with_data(
+        plan,
+        imports,
+        ["step"],
+        ["count"],
+        fn (int base) => observe(),
+        fn (int handle) => armature_jit_debug_remove(handle),
+    );
+}
+
+// Only Linux debuggers read symbols from a process. Elsewhere the host
+// observes an image through the same three operations, without symbols.
+fn has_debugger() -> Result<bool, LoadError> {
+    let spec = host_target()?;
+    return Ok(spec.linux_abi().is_some());
+}
+
+fn observe() -> Result<int, LoadError> {
+    let address = armature_jit_debug_alloc(64);
+    if address <= 0 {
+        raise LoadError::Observe(-address);
+    }
+    let handle = armature_jit_debug_add(address, 64);
+    if handle <= 0 {
+        raise LoadError::Observe(-handle);
+    }
+    return Ok(handle);
 }
 
 // Calls the function and asks the unwinder who owns its second byte.
@@ -134,13 +172,15 @@ impl Keep {
 // Inputs rejected before the loader reserves memory.
 fn check_rejected(Plan plan, HashMap<string, int> imports, int page) -> Result<unit, LoadError> {
     let reserved = fault_attempts(RESERVE);
-    let other = if host()? == Native::Aapcs64 {
-        Native::SystemV64
-    } else {
-        Native::Aapcs64
-    };
-    for (cpu, size) in [(other, page), (host()?, page * 2)] {
-        let wrong = match build(cpu, size) {
+    let other = TargetSpec::baseline(
+        if plan.machine() == 183 {
+            PlatformAbi::LinuxSystemV
+        } else {
+            PlatformAbi::LinuxAapcs64
+        },
+    );
+    for (foreign, spec, size) in [(true, other, page), (false, host_target()?, page * 2)] {
+        let wrong = match build(spec, size) {
             Ok(value) => value,
             Err(error) => {
                 raise LoadError::Link(error);
@@ -149,12 +189,12 @@ fn check_rejected(Plan plan, HashMap<string, int> imports, int page) -> Result<u
         match loaded(wrong, imports) {
             Err(LoadError::WrongMachine(wanted, actual)) => {
                 check(
-                    cpu == other && wanted == wrong.machine() && actual == plan.machine(),
+                    foreign && wanted == wrong.machine() && actual == plan.machine(),
                     "wrong machine",
                 );
             },
             Err(LoadError::WrongPage(wanted, actual)) => {
-                check(cpu != other && wanted == page * 2 && actual == page, "wrong page");
+                check(!foreign && wanted == page * 2 && actual == page, "wrong page");
             },
             default => {
                 panic "accepted an image for another host";
@@ -178,9 +218,13 @@ fn check_rejected(Plan plan, HashMap<string, int> imports, int page) -> Result<u
 }
 
 // Inputs rejected after the reservation must give all of it back.
-fn check_unlinked(Plan plan, HashMap<string, int> imports) {
+fn check_unlinked(Plan plan, HashMap<string, int> imports) -> Result<unit, LoadError> {
     let none: HashMap<string, int> = HashMap::new();
+    let source_maps = has_debugger()?;
     for table in [none, imports] {
+        if table.len() != 0 && !source_maps {
+            continue;
+        }
         // The second table is complete, so its failure is the source map.
         let result = if table.len() == 0 {
             loaded(plan, table)
@@ -196,6 +240,7 @@ fn check_unlinked(Plan plan, HashMap<string, int> imports) {
         }
         check(counts(1, 1, 1), "a rejected image left registrations behind");
     }
+    return Ok(());
 }
 
 fn check_load_faults(
@@ -375,7 +420,7 @@ fn check_repeated(Plan plan, HashMap<string, int> imports, Keep keep) -> Result<
 
 fn main() {
     let page = page_size()?;
-    let plan = match build(host()?, page) {
+    let plan = match build(host_target()?, page) {
         Ok(value) => value,
         Err(error) => {
             raise LoadError::Link(error);
@@ -385,7 +430,7 @@ fn main() {
     let _ = imports.insert("scale", scale_address(3));
     let keep = new Keep(loaded(plan, imports)?, 0);
     check_rejected(plan, imports, page)?;
-    check_unlinked(plan, imports);
+    check_unlinked(plan, imports)?;
     check(host_call_count() == 0, "a rejected image called the host");
     check_load_faults(plan, imports, keep)?;
     check(host_call_count() == keep.calls, "a failed load called the host");

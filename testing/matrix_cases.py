@@ -432,7 +432,7 @@ def run_graph(case, args, shared, events, mode, allocated):
         data[at:at + size] = (exact(value) & ((1 << 8 * size) - 1)).to_bytes(size, "little")
 
     dest = 0
-    for _ in range(400):
+    for _ in range(4000):
         block = case.blocks[dest]
         types, v = types_of(block), list(args)
         for node in block.nodes:
@@ -679,7 +679,8 @@ class Builder:
             self.push(f, "load", f, rng.choice((p, got)), 8 * i, exact=True)
         return own
 
-    def call(self):
+    def call(self, last=None):
+        """Call with random arguments. A last call returns the given type."""
         rng, b = self.rng, self.b
         index = rng.randrange(8)
         pointer = b.roles["callback"]
@@ -688,7 +689,9 @@ class Builder:
         params = [rng.choice(self.passed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
         result = rng.choice([*self.passed, VOID])
         named = -1
-        if rng.randrange(4) == 0:
+        if last is not None:
+            result = last
+        elif rng.randrange(4) == 0:
             # C promotes unnamed arguments. The IR takes scalars up to 64 bits.
             named = rng.randint(0, len(params))
             plain = [t for t in self.allowed if t != I128 and t not in FIELDS]
@@ -701,7 +704,7 @@ class Builder:
         if result == VOID:
             b.push(*node)
         else:
-            self.push(result, *node, exact=True)
+            return self.push(result, *node, exact=True)
 
     def step(self):
         rng = self.rng
@@ -883,10 +886,147 @@ def generate(seed, banned=()):
     """One program. Signatures leave out the banned types, which its body still uses."""
     rng = random.Random(seed * 7919 + 13)
     types = PROFILES[seed % len(PROFILES)]
+    if seed % 4 == 3:
+        return Rounds(rng).case()
     plain = [t for t in types if t not in FIELDS]
     inner = graph(rng, plain, rng.choice((1, 1, 2, 3)), (1, 3, 7), (0, 2, 5), banned, slots=False) \
         if seed % 3 == 0 else None
     return graph(rng, types, rng.choice((1, 2, 3, 5, 7)), (2, 6, 12, 24), (0, 2, 6, 14, 26), banned, inner)
+
+
+class Rounds:
+    """Loops and tests that often repeat a load, a test or an operation of an
+    earlier block. Few addresses and small literals make values meet again."""
+    RELATIONS = "eq", "ne", "lts", "ltu", "les", "leu", "gts", "gtu", "ges", "geu"
+
+    def __init__(self, rng):
+        self.rng, self.blocks, self.tests = rng, [], []
+        self.names = ["base", "callback", *(f"v{i}" for i in range(rng.randint(2, 5)))]
+        self.begin(self.names)
+
+    def begin(self, names):
+        names = list(names)
+        if self.blocks:
+            self.rng.shuffle(names)
+        self.b = Block([I64] * len(names), roles={n: i for i, n in enumerate(names) if n in ("base", "callback")})
+        self.b.names, self.b.place = names, len(self.blocks)
+        self.env = {n: i for i, n in enumerate(names)}
+        self.blocks.append(self.b)
+        return self.b
+
+    def edge(self, block, env=None):
+        return block.place, [(env or self.env)[n] for n in block.names]
+
+    def small(self):
+        return self.b.push("const", I64, self.rng.randrange(-2, 7))
+
+    def value(self):
+        return self.small() if self.rng.randrange(4) == 0 else \
+            self.env[self.rng.choice([n for n in self.env if n not in ("base", "callback")])]
+
+    def address(self):
+        rng, b = self.rng, self.b
+        base = self.env["base"]
+        if rng.randrange(4) == 0:
+            at = b.push("apply", "and", self.value(), b.push("const", I64, 1))
+            return b.push("apply", "add", base, b.push("apply", "shl", at, b.push("const", I64, 3))), 0
+        if rng.randrange(4) == 0:
+            return b.push("apply", "add", base, b.push("const", I64, 8)), rng.choice((-8, 0))
+        return base, 8 * rng.randrange(4)
+
+    def flag(self):
+        rng, b = self.rng, self.b
+        if self.tests and rng.randrange(2):
+            # Ask again, perhaps about values that have changed since.
+            op, x, y = rng.choice(self.tests)
+            op = rng.choice((op, op, rng.choice(self.RELATIONS)))
+        else:
+            op, x = rng.choice(self.RELATIONS), rng.choice([n for n in self.env if n[0] == "v"])
+            y = rng.choice([n for n in self.env if n[0] == "v"] + [0, 1, 3, 3])
+            self.tests.append((op, x, y))
+        sides = [self.env[v] if isinstance(v, str) else b.push("const", I64, v) for v in (x, y)]
+        if rng.randrange(5) == 0:
+            sides.reverse()
+        return b.push("apply", op, *sides)
+
+    def step(self, depth):
+        rng, b = self.rng, self.b
+        name = rng.choice([n for n in self.env if n[0] == "v"])
+        kind = rng.randrange(12)
+        if kind < 3:
+            self.env[name] = b.push("load", I64, *self.address())
+        elif kind == 3:
+            p, at = self.address()
+            self.env[name] = b.push("loadn", rng.randrange(2), rng.randrange(2), I64, p, at + rng.choice((0, 0, 2)))
+        elif kind == 4:
+            b.push("store", *self.address(), self.value())
+        elif kind < 8:
+            op = rng.choice(("add", "add", "sub", "mul", "xor", "shl", "and", "shru"))
+            self.env[name] = b.push("apply", op, self.value(), self.value())
+        elif kind == 8 and rng.randrange(3) == 0:
+            args = rng.sample([v for n, v in self.env.items() if n[0] == "v"], rng.randrange(2))
+            self.env[name] = b.push("call", self.env["callback"], tuple(args), (I64,) * len(args), I64, -1)
+        elif kind < 11 and depth < 3:
+            self.choose(depth + 1)
+        elif depth < 3 and len(self.blocks) < 24:
+            self.repeat(depth + 1)
+
+    def steps(self, depth):
+        for _ in range(self.rng.randint(1, 5)):
+            self.step(depth)
+
+    def choose(self, depth):
+        before, env, flag = self.b, dict(self.env), self.flag()
+        arms = []
+        for _ in range(self.rng.randint(1, 2)):
+            start = self.begin(env)
+            self.steps(depth)
+            arms.append((start, self.b, self.env))
+        # A variable of an inner loop ends with it, so all arms share env.
+        end = self.begin(env)
+        first = self.edge(arms[0][0], env)
+        other = self.edge(arms[1][0] if len(arms) > 1 else end, env)
+        before.exit = ("branch", flag, *((first, other) if self.rng.randrange(2) else (other, first)))
+        for _, last, now in arms:
+            last.exit = ("jump", self.edge(end, now))
+
+    def repeat(self, depth):
+        rng, count = self.rng, f"c{depth}"
+        outside = list(self.env)
+        self.env[count] = self.b.push("const", I64, rng.randint(1, 3))
+        before, env = self.b, self.env
+        head = self.begin(env)
+        before.exit = ("jump", self.edge(head, env))
+        bottom = rng.randrange(2)
+        if not bottom:
+            if rng.randrange(2):
+                self.step(3)
+            test, now = self.b.push("apply", "gts", self.env[count], self.b.push("const", I64, 0)), self.env
+            body = self.begin(env)
+            out = [(head, test, body, now)]
+        self.steps(depth)
+        last = self.b
+        self.env[count] = last.push("apply", "sub", self.env[count], last.push("const", I64, 1))
+        now = self.env
+        if bottom:
+            test = last.push("apply", "gts", now[count], last.push("const", I64, 0))
+            out = [(last, test, head, now)]
+        else:
+            last.exit = ("jump", self.edge(head, now))
+        end = self.begin(outside)
+        for block, test, go, now in out:
+            block.exit = ("branch", test, self.edge(go, now), self.edge(end, now))
+
+    def case(self):
+        for _ in range(self.rng.randint(3, 8)):
+            self.step(0)
+        b = self.b
+        total = b.push("const", I64, 0)
+        for name, v in self.env.items():
+            if name[0] == "v":
+                total = b.push("apply", "xor", b.push("apply", "rotl", total, b.push("const", I64, 9)), v)
+        b.exit = ("return", total)
+        return Case(self.blocks, I64)
 
 
 def graph(rng, types, stages, steps, pressure, banned, inner=None, slots=True):
@@ -948,7 +1088,8 @@ def graph(rng, types, stages, steps, pressure, banned, inner=None, slots=True):
             b.exit = ("return", p)
             continue
         if i == stages - 1:
-            b.exit = ("return", g.value(result))
+            # The compiler turns a returned call into a tail call where it fits.
+            b.exit = ("return", g.value(result) if rng.randrange(4) else g.call(result))
             continue
         if rng.randrange(4) == 0:
             # The remaining count bounds every cycle through any back edge.
@@ -1348,6 +1489,10 @@ def fixed():
         for first in (0, 2, 4):
             yield f"scratch {op} of {first}", scratch("apply", op, first)
     yield "scratch popcount", scratch("unary", "popcount")
+    # Only the outer call can take the place of this function.
+    b = Block([I64, I64])
+    b.exit = ("return", b.push("call", 1, (b.push("call", 1, (0,), (I64,), I64, -1), 0), (I64, I64), I64, -1))
+    yield "call with the result of a call", Case([b], I64, [([DATA, CALLBACK], bytes(SHARED), "nearest")])
     # The unnamed arguments of both calls may share the same words of the frame.
     b = Block([I64, I64, I32, I32])
     inner = b.push("call", 1, (2, 3), (I32, I32), I64, 1)

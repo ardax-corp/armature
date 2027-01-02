@@ -29,6 +29,23 @@ const TYPE_INDEX = 6;
 
 const GLOBAL_INDEX = 7;
 
+// Flags of a symbol.
+const WEAK = 1;
+
+const LOCAL = 2;
+
+const HIDDEN = 4;
+
+const UNDEFINED = 16;
+
+const EXPORTED = 32;
+
+const NAMED = 64;
+
+// Where the stack of an instance ends, if the producer gives the stacks. All such objects in
+// a module share it.
+const FLOOR = "armature_stack_floor";
+
 class Patch {
     pub kind: int,
     pub offset: int,
@@ -76,9 +93,10 @@ fn required<T>(Option<T> item) -> Result<T, Error> {
 
 fn relocatable(
     Vec<string> imports,
-    HashMap<string, string> aliases,
+    HashMap<string, (string, string)> bindings,
     Vec<string> definitions,
     int visible,
+    HashMap<string, int> flags,
     HashMap<string, Vec<byte>> types,
     HashMap<string, Body> bodies,
     Segment storage,
@@ -86,6 +104,8 @@ fn relocatable(
     int sites,
     bool table,
     bool stack,
+    bool floor,
+    Vec<string> features,
 ) -> Result<Vec<byte>, Error> {
     let out = Code::reserve(128);
     out.word(0x6d736100);
@@ -122,23 +142,31 @@ fn relocatable(
         let _ = ids.insert(symbol, index);
         append(signatures, required(types.get(symbol))?);
         symbols.emit(0);
-        symbols
-            .emit(
-                if imported {
-                    16
-                } else if index >= imports.len() + visible {
-                    2 // Private runtime adapter, local to this object.
-                } else {
-                    0
-                },
-            );
-        uleb(symbols, index);
         if imported {
-            name(hosts, "env");
-            name(hosts, aliases.get(symbol) ?? symbol);
+            let (from, field) = required(bindings.get(symbol))?;
+            name(hosts, from);
+            name(hosts, field);
             hosts.emit(0);
             uleb(hosts, index);
+            // The linker looks for a definition of a name in env. One elsewhere is the host's.
+            if from == "env" {
+                symbols.emit(UNDEFINED);
+                uleb(symbols, index);
+            } else {
+                uleb(symbols, UNDEFINED | NAMED);
+                uleb(symbols, index);
+                name(symbols, symbol);
+            }
         } else {
+            symbols
+                .emit(
+                    if index >= imports.len() + visible {
+                        LOCAL // Private runtime adapter.
+                    } else {
+                        required(flags.get(symbol))?
+                    },
+                );
+            uleb(symbols, index);
             name(
                 symbols,
                 if index >= imports.len() + visible {
@@ -175,6 +203,14 @@ fn relocatable(
     section(out, 2, hosts);
     section(out, 3, decls);
     let code_id = 3;
+    if stack && floor {
+        let globals = Code::reserve(8);
+        for b in [1, 0x7f, 1, 0x41, 0, 11] {
+            globals.emit(b);
+        }
+        section(out, 6, globals);
+        code_id += 1;
+    }
     if table {
         let elems = Code::reserve(16);
         elems.emit(1);
@@ -193,7 +229,7 @@ fn relocatable(
         let item = storage.items[i];
         let _ = ids.insert(item.symbol, functions + i);
         symbols.emit(1);
-        symbols.emit(0);
+        symbols.emit(required(flags.get(item.symbol))?);
         blob(symbols, item.name);
         uleb(symbols, i);
         symbols.emit(0);
@@ -207,9 +243,16 @@ fn relocatable(
         symbols.emit(2);
         symbols.emit(16);
         symbols.emit(0);
-        symbols.emit(1);
-        symbols.emit(16);
-        name(symbols, "__stack_low");
+        if floor {
+            symbols.emit(2);
+            symbols.emit(WEAK | HIDDEN);
+            symbols.emit(1);
+            name(symbols, FLOOR);
+        } else {
+            symbols.emit(1);
+            symbols.emit(16);
+            name(symbols, "__stack_low");
+        }
     }
     let code = Code::reserve(64);
     uleb(code, definitions.len());
@@ -224,7 +267,11 @@ fn relocatable(
         for (offset, fix) in body.calls {
             let stop = match fix {
                 Fixup::Address(_) => offset - 1,
-                Fixup::Global(1) => offset - 1,
+                Fixup::Global(1) => if floor {
+                    offset
+                } else {
+                    offset - 1
+                },
                 default => offset,
             };
             for i in start..stop {
@@ -264,7 +311,9 @@ fn relocatable(
                 },
                 Fixup::Global(index) => {
                     start += 1;
-                    if index == 1 {
+                    if index == 1 && floor {
+                        patches.push(new Patch(GLOBAL_INDEX, linked.offset(), sp + 1, 0));
+                    } else if index == 1 {
                         linked.emit(0x41);
                         patches.push(new Patch(MEMORY_SLEB, linked.offset(), sp + 1, 0));
                     } else {
@@ -344,5 +393,15 @@ fn relocatable(
     section(out, 0, linking);
     relocations(out, "reloc.CODE", code_id, patches);
     relocations(out, "reloc.DATA", code_id + 1, pointers);
+    if features.len() > 0 {
+        let told = Code::reserve(48);
+        name(told, "target_features");
+        uleb(told, features.len());
+        for feature in features {
+            told.emit(0x2b);
+            name(told, feature);
+        }
+        section(out, 0, told);
+    }
     return Ok(out.finish());
 }

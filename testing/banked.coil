@@ -219,6 +219,7 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
             kept.floats = count;
         },
         fn (int pc) => (),
+        false,
     );
     let _ = emit_marked_graph(m, target, g, types, Some(saves), unshared, Some(trace))?;
     return Ok((g, Some(new Mixed(g, types, trace.plans, kept.count, kept.floats, None))));
@@ -1083,6 +1084,8 @@ fn check_block(Native t, Mixed all, int index, int base) {
                 read(s, x)?;
             }
         },
+        // The last call read its arguments. Its result goes to the caller.
+        Exit::Tail(_) => {},
         Exit::Trap(r, site) => {
             read(s, r)?;
             read(s, site)?;

@@ -12,11 +12,16 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::width_bytes;
+use armature::loop_checks::Scaled;
+use armature::loop_checks::find_check;
+use armature::loop_checks::find_scaled;
+use armature::loop_checks::opposite;
 use armature::loop_trace::Trace;
 
 const NONE = 0x10000000;
 
-const MAX_STEPS = 32;
+const MAX_STEPS = 64;
 
 /// Where a kernel input comes from. Every source is 16 bytes in memory.
 enum Source {
@@ -28,6 +33,16 @@ enum Source {
     Literal(int),
     // Running lanes of the accumulator.
     Total,
+    // The result of an earlier kernel of the same iteration.
+    Partial(int),
+}
+
+/// One kernel with the origin of each input.
+class Stage {
+    pub kernel: Kernel,
+    pub sources: Vec<Source>,
+    // Values to test before the packed loop, see `Lanes::assumed`.
+    pub assumed: Vec<(int, bool)>,
 }
 
 /// Builds the steps for one result. Inputs have negative IDs until the
@@ -37,6 +52,11 @@ shared class Lanes {
     pub shape: Shape,
     pub element: Width,
     pub bytes: int,
+    // Bytes of each loaded element. If a lane is wider, it takes as many
+    // elements in turn as it has room for.
+    part: int,
+    // Whether a lane holds only the low bits of an I32 or I64 value.
+    pub low: bool,
     pub sources: Vec<Source>,
     // Unchanging values that must equal their narrow lane, and whether the
     // lane is signed. The caller tests them before the packed loop.
@@ -47,7 +67,11 @@ shared class Lanes {
     exact: Vec<int>,
     total: int,
     lag: int,
+    // The element inside each lane that the current steps use.
+    turn: int,
     input: int,
+    // Only the sign bit of each lane matters for a mask.
+    signs: bool,
 }
 
 fn cleared(int n, int value) -> Vec<int> {
@@ -100,24 +124,20 @@ fn unsigned_order(Binary op) -> Binary {
     };
 }
 
-fn opposite(Binary op) -> Binary {
-    return match op {
-        Binary::Eq => Binary::Ne,
-        Binary::Ne => Binary::Eq,
-        Binary::LtS => Binary::GeS,
-        Binary::LtU => Binary::GeU,
-        Binary::LeS => Binary::GtS,
-        Binary::LeU => Binary::GtU,
-        Binary::GtS => Binary::LeS,
-        Binary::GtU => Binary::LeU,
-        Binary::GeS => Binary::LtS,
-        default => Binary::LtU,
-    };
-}
-
 impl Lanes {
     /// `total` is the accumulator parameter, or -1 for a stored result.
     pub static fn open(Trace trace, Width element, int bytes, int total) -> Option<Lanes> {
+        return Lanes::widening(trace, element, bytes, bytes, total);
+    }
+
+    /// Lanes of `bytes` bytes over elements of `part` bytes in memory.
+    pub static fn widening(
+        Trace trace,
+        Width element,
+        int bytes,
+        int part,
+        int total,
+    ) -> Option<Lanes> {
         if let Some(shape) = shape_of(element, bytes) {
             let n = trace.count();
             return Some(
@@ -126,6 +146,8 @@ impl Lanes {
                     shape,
                     element,
                     bytes,
+                    part,
+                    bytes < 4,
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),
@@ -134,7 +156,9 @@ impl Lanes {
                     cleared(2 * n, 0),
                     total,
                     0,
+                    0,
                     NONE,
+                    false,
                 ),
             );
         }
@@ -144,7 +168,7 @@ impl Lanes {
     // A narrow element is calculated in I32 or I64 registers. Only its low
     // bits are stored, and only those bits exist in a lane.
     fn narrow() -> bool {
-        return self.bytes < 4;
+        return self.low;
     }
 
     fn floating() -> bool {
@@ -180,6 +204,10 @@ impl Lanes {
                 },
                 Source::Total => match wanted {
                     Source::Total => true,
+                    default => false,
+                },
+                Source::Partial(a) => match wanted {
+                    Source::Partial(b) => a == b,
                     default => false,
                 },
             };
@@ -221,6 +249,7 @@ impl Lanes {
     pub fn result(int id, int groups) -> Option<Kernel> {
         let output = NONE;
         let plain = false;
+        groups *= self.bytes / self.part;
         if let Some(Node::Apply(op, a, b)) = self.trace.node(id) {
             let join = if op == Binary::Sub {
                 Binary::Add
@@ -260,6 +289,7 @@ impl Lanes {
     /// any. Each test is a condition and whether it must hold. Further
     /// groups join the same lanes of the next 16 bytes of every load.
     pub fn stops(Vec<(int, bool)> tests, bool pass, int groups) -> Option<Kernel> {
+        self.signs = true;
         let output = NONE;
         let join = if pass {
             Binary::And
@@ -297,6 +327,7 @@ impl Lanes {
                 Step::Apply(op, a, b) => Step::Apply(op, place(a, n), place(b, n)),
                 Step::Float(op, a, b) => Step::Float(op, place(a, n), place(b, n)),
                 Step::CompareFloat(op, a, b) => Step::CompareFloat(op, place(a, n), place(b, n)),
+                Step::Shift(op, a, count) => Step::Shift(op, place(a, n), count),
                 Step::Mask(a) => Step::Mask(place(a, n)),
                 default => s,
             };
@@ -306,8 +337,10 @@ impl Lanes {
         return Some(k);
     }
 
-    fn advance(int lag) {
-        self.lag = lag;
+    fn advance(int element) {
+        let ratio = self.bytes / self.part;
+        self.lag = element / ratio;
+        self.turn = element % ratio;
         self.values = cleared(self.trace.count(), 0);
         self.flags = cleared(self.trace.count(), 0);
     }
@@ -338,10 +371,14 @@ impl Lanes {
             if let Some(access) = t.access(id) {
                 let (address, _, bytes) = access;
                 if t.stored(id) >= 0 ||
-                   bytes != self.bytes ||
+                   bytes != self.part ||
                    t.strides[address] != bytes ||
                    !self.fits(id) {
                     return NONE;
+                }
+                if self.part < self.bytes {
+                    let (low, _) = t.range(id);
+                    return self.extract(id, low < 0);
                 }
                 return self.source(Source::Element(id, self.lag));
             }
@@ -362,6 +399,163 @@ impl Lanes {
             };
         }
         return NONE;
+    }
+
+    fn once(Step s) -> int {
+        for i in 0..self.steps.len() {
+            if self.steps[i] == s {
+                return i;
+            }
+        }
+        return if self.steps.len() >= MAX_STEPS {
+            NONE
+        } else {
+            self.step(s)
+        };
+    }
+
+    // One element of each lane with sign or zero bits above it. SSE2 cannot
+    // shift I64 lanes right with sign fill, so these flip the sign bit,
+    // extend with zeros and subtract the value of the flipped bit.
+    fn extract(int id, bool signed) -> int {
+        let x = self.source(Source::Element(id, self.lag));
+        let bits = 8 * self.part;
+        let at = self.turn * bits;
+        let rest = 8 * self.bytes - bits;
+        let half = 1 << (bits - 1);
+        if signed && self.bytes < 8 {
+            if at < rest {
+                x = self.shift(Binary::Shl, x, rest - at);
+            }
+            return self.shift(Binary::ShrS, x, rest);
+        }
+        if signed {
+            x = self.once(
+                Step::Apply(
+                    Binary::Xor,
+                    x,
+                    self.source(Source::Literal(repeated_bits(half, self.part))),
+                ),
+            );
+        }
+        if at > 0 {
+            x = self.shift(Binary::ShrU, x, at);
+        }
+        if at < rest {
+            x = self.apply(Binary::And, x, self.literal(2 * half - 1));
+        }
+        return if signed {
+            self.apply(Binary::Sub, x, self.literal(half))
+        } else {
+            x
+        };
+    }
+
+    /// Steps for the sum of a value over `count` elements, starting with
+    /// element `from`. If `cond` is not -1, only elements where it is
+    /// `wanted` count.
+    pub fn sum(int id, int cond, bool wanted, int from, int count) -> Option<Kernel> {
+        let total = NONE;
+        for i in from..(from + count) {
+            self.advance(i);
+            let v = self.value(id);
+            if cond >= 0 {
+                v = self.apply(Binary::And, v, self.truth(cond, wanted));
+            }
+            if v == NONE {
+                return None;
+            }
+            total = if total == NONE {
+                v
+            } else {
+                self.apply(Binary::Add, total, v)
+            };
+        }
+        return self.finish(total);
+    }
+
+    /// Steps for a stored result that needs wider lanes than its elements.
+    /// Calculate one element of each lane after the other, and put the low
+    /// bits of each where its element belongs.
+    pub fn merge(int id) -> Option<Kernel> {
+        let ratio = self.bytes / self.part;
+        let bits = 8 * self.part;
+        let (low, high) = self.trace.range(id);
+        let clear = low >= 0 && low <= high && high < 1 << bits;
+        let all = NONE;
+        for i in 0..ratio {
+            self.advance(i);
+            let v = self.value(id);
+            if i + 1 < ratio && !clear {
+                v = self.apply(Binary::And, v, self.literal((1 << bits) - 1));
+            }
+            if i > 0 {
+                v = self.shift(Binary::Shl, v, i * bits);
+            }
+            if v == NONE {
+                return None;
+            }
+            all = if i == 0 {
+                v
+            } else {
+                self.apply(Binary::Or, all, v)
+            };
+        }
+        return self.finish(all);
+    }
+
+    /// Steps that add all lanes of `from` bytes of some vectors to a wider
+    /// total, or subtract them. Neighbors join until they fill a lane.
+    pub fn fold(Vec<Source> parts, int from, bool signed, bool negative) -> Option<Kernel> {
+        let bits = 8 * from;
+        let full = 8 * self.bytes;
+        let half = 1 << (bits - 1);
+        let sum = NONE;
+        for part in parts {
+            let x = self.source(part);
+            if signed {
+                let flip = self.source(Source::Literal(repeated_bits(half, from)));
+                x = self.apply(Binary::Xor, x, flip);
+            }
+            let odd = self.shift(Binary::ShrU, x, bits);
+            if 2 * bits < full {
+                odd = self.fields(odd, bits);
+            }
+            let pair = self.apply(Binary::Add, self.fields(x, bits), odd);
+            sum = if sum == NONE {
+                pair
+            } else {
+                self.apply(Binary::Add, sum, pair)
+            };
+        }
+        // No field is near its limit now, so sums cannot reach the next one.
+        bits *= 2;
+        while bits < full {
+            let pairs = self.apply(Binary::Add, sum, self.shift(Binary::ShrU, sum, bits));
+            sum = self.fields(pairs, bits);
+            bits *= 2;
+        }
+        if signed {
+            let flipped = half * parts.len() * (self.bytes / from);
+            sum = self.apply(Binary::Sub, sum, self.literal(flipped));
+        }
+        let op = if negative {
+            Binary::Sub
+        } else {
+            Binary::Add
+        };
+        return self.finish(self.apply(op, self.source(Source::Total), sum));
+    }
+
+    // Keep every other field of the given size, starting with the lowest.
+    fn fields(int x, int bits) -> int {
+        let mask = 0;
+        let at = 0;
+        while at < 64 {
+            mask |= ((1 << bits) - 1) << at;
+            at += 2 * bits;
+        }
+        return self.apply(Binary::And, x, self.source(Source::Literal(mask)));
     }
 
     fn arithmetic(int id, Binary op, int a, int b) -> int {
@@ -397,8 +591,13 @@ impl Lanes {
         return self.apply(Binary::And, self.flag(id), self.literal(1));
     }
 
-    // Multiplication by a power of two needs fewer SSE2 instructions than
-    // a shift with separate counts, and the same number elsewhere.
+    fn shift(Binary op, int x, int count) -> int {
+        if x == NONE || self.steps.len() >= MAX_STEPS {
+            return NONE;
+        }
+        return self.step(Step::Shift(op, x, count));
+    }
+
     fn shift_left(int id, int a, int b) -> int {
         let x = self.value(a);
         if let Some(n) = self.trace.literal(b) {
@@ -411,16 +610,10 @@ impl Lanes {
             if count == 0 {
                 return x;
             }
-            if count == 1 {
-                return self.apply(Binary::Add, x, x);
-            }
             if count >= 8 * self.bytes {
                 return self.literal(0);
             }
-            if self.bytes == 2 || self.bytes == 4 {
-                return self.apply(Binary::Mul, x, self.literal(1 << count));
-            }
-            return self.apply(Binary::Shl, x, self.literal(count));
+            return self.shift(Binary::Shl, x, count);
         }
         if self.narrow() {
             return NONE;
@@ -441,9 +634,14 @@ impl Lanes {
             } else if op != Binary::ShrS || !self.extends(a, true) {
                 return NONE;
             }
-            if count == 0 {
-                return self.value(a);
-            }
+            return if count == 0 {
+                self.value(a)
+            } else {
+                self.shift(op, self.value(a), count)
+            };
+        }
+        if let Some(n) = self.trace.literal(b) {
+            return self.shift(op, self.value(a), n & (8 * self.bytes - 1));
         }
         return self.apply(op, self.value(a), self.value(b));
     }
@@ -480,6 +678,23 @@ impl Lanes {
         }
         if self.narrow() {
             return self.value(a);
+        }
+        // An element loaded as an I32, in a part of an I64 lane.
+        if self.part < self.bytes && self.bytes == 8 && how != Conversion::Truncate {
+            if let Some(access) = self.trace.access(a) {
+                let (address, _, bytes) = access;
+                if bytes == self.part && self.trace.strides[address] == bytes {
+                    let signed = how == Conversion::SignExtend;
+                    if bytes < 4 {
+                        let (low, _) = self.trace.range(a);
+                        if low < 0 && !signed {
+                            return NONE;
+                        }
+                        signed = low < 0;
+                    }
+                    return self.extract(a, signed);
+                }
+            }
         }
         // An I64 comparison has I64 lanes. Widening its I32 flag keeps them.
         if how == Conversion::ZeroExtend && self.element == Width::I64 {
@@ -518,20 +733,24 @@ impl Lanes {
     }
 
     // Lanes of all ones where the condition is nonzero, or where it is zero.
+    // Only their sign bits are defined if `signs` is set.
     fn truth(int id, bool wanted) -> int {
         let t = self.trace;
+        if let Some(product) = find_scaled(t, id) {
+            return self.scaled(product, wanted);
+        }
         match t.node(id) ?? Node::Const(Width::I64, 0) {
             Node::Apply(op, a, b) => {
                 if is_comparison(op) {
-                    return self.compare(
-                        if wanted {
-                            op
-                        } else {
-                            opposite(op)
-                        },
-                        a,
-                        b,
-                    );
+                    if !wanted {
+                        op = opposite(op);
+                    }
+                    let sign = self.sign_test(id, op, a, b);
+                    return if sign == NONE {
+                        self.compare(op, a, b)
+                    } else {
+                        sign
+                    };
                 }
                 if t.is_flag(a) && t.is_flag(b) {
                     if op == Binary::Xor {
@@ -565,7 +784,7 @@ impl Lanes {
         // bits that can be set.
         if self.floating() ||
            !self.fits(id) ||
-           (self.narrow() && !self.extends(id, false) && !self.extends(id, true)) {
+           (!self.whole(id) && !self.extends(id, false) && !self.extends(id, true)) {
             return NONE;
         }
         let op = if wanted {
@@ -574,6 +793,80 @@ impl Lanes {
             Binary::Eq
         };
         return self.apply(op, self.value(id), self.literal(0));
+    }
+
+    // Lanes whose sign bit gives the result of an overflow check, or of any
+    // test for a negative number. SSE2 has no comparison of I64 lanes.
+    fn sign_test(int id, Binary op, int a, int b) -> int {
+        if !self.signs || self.floating() || !self.fits(a) {
+            return NONE;
+        }
+        if op == Binary::LtS && self.trace.literal(b) == Some(0) {
+            return if self.narrow() && !self.extends(a, true) {
+                NONE
+            } else {
+                self.value(a)
+            };
+        }
+        let t = self.trace;
+        if self.element != Width::I64 ||
+           (find_check(t, id, false).is_none() && find_check(t, id, true).is_none()) {
+            return NONE;
+        }
+        return self.below(op, self.value(a), self.value(b));
+    }
+
+    // The sign of x - y is the answer, unless the subtraction overflows.
+    fn below(Binary op, int x, int y) -> int {
+        let signed = op != unsigned_order(op);
+        let order = unsigned_order(op);
+        if order == Binary::GtU || order == Binary::LeU {
+            let other = x;
+            x = y;
+            y = other;
+        }
+        let less = self.apply(Binary::Sub, x, y);
+        let wrong = self.apply(
+            Binary::And,
+            self.apply(Binary::Xor, x, y),
+            self.apply(
+                Binary::Xor,
+                less,
+                if signed {
+                    x
+                } else {
+                    y
+                },
+            ),
+        );
+        less = self.apply(Binary::Xor, less, wrong);
+        return if order == Binary::LeU || order == Binary::GeU {
+            self.apply(Binary::Xor, less, self.literal(-1))
+        } else {
+            less
+        };
+    }
+
+    // Whether the other factor is outside the limits for which a product
+    // fits. Zero is within, and both limits are at most half of the type
+    // away, so the sign of one difference or the other is set.
+    fn scaled(Scaled s, bool wanted) -> int {
+        if self.narrow() || self.floating() || !self.fits(s.x) || !self.signs {
+            return NONE;
+        }
+        let x = self.value(s.x);
+        let below = if s.signed {
+            self.apply(Binary::Sub, x, self.literal(s.low))
+        } else {
+            x
+        };
+        let above = self.apply(Binary::Sub, self.literal(s.high), x);
+        let outside = self.apply(Binary::Or, below, above);
+        return if s.outside == wanted {
+            outside
+        } else {
+            self.apply(Binary::Xor, outside, self.literal(-1))
+        };
     }
 
     // A comparison with NaN is false except for Ne and Unordered, so only
@@ -608,7 +901,7 @@ impl Lanes {
         if self.floating() || !self.fits(a) {
             return NONE;
         }
-        if self.narrow() {
+        if !self.whole(a) {
             if self.holds(a, false) && self.holds(b, false) {
                 op = unsigned_order(op);
                 self.assume(a, false);
@@ -621,6 +914,11 @@ impl Lanes {
             }
         }
         return self.apply(op, self.value(a), self.value(b));
+    }
+
+    // Whether a lane holds every bit of the value, as it is.
+    fn whole(int id) -> bool {
+        return !self.narrow() || width_bytes(self.trace.widths[id]) <= self.bytes;
     }
 
     // Like `extends`, but an unchanging value can also be tested later.
@@ -642,7 +940,7 @@ impl Lanes {
 
     // Whether the scalar value is exactly its lane with sign or zero bits
     // above it. Cached as one for yes and two for no.
-    fn extends(int id, bool signed) -> bool {
+    pub fn extends(int id, bool signed) -> bool {
         let key = if signed {
             2 * id + 1
         } else {
@@ -670,6 +968,16 @@ impl Lanes {
             } else {
                 n >= 0 && n < 2 * half
             };
+        }
+        let (low, high) = t.range(id);
+        let half = 1 << (8 * self.bytes - 1);
+        let least = if signed {
+            -half
+        } else {
+            0
+        };
+        if low <= high && low >= least && high < least + 2 * half {
+            return true;
         }
         return match t.node(id) ?? Node::Const(Width::I64, 0) {
             Node::LoadNarrow(_, kind, _, _) => (kind == Extension::Signed) == signed &&
@@ -702,8 +1010,8 @@ impl Lanes {
             Node::Select(_, a, b) => self.extends(a, signed) && self.extends(b, signed),
             Node::Convert(how, a) => match how {
                 Conversion::BoolToI32 => true,
-                Conversion::SignExtend => self.extends(a, signed),
-                Conversion::Truncate => self.extends(a, signed),
+                Conversion::SignExtend => (signed || self.bytes < 4) && self.extends(a, signed),
+                Conversion::Truncate => (signed || self.bytes < 4) && self.extends(a, signed),
                 Conversion::ZeroExtend => !signed && self.extends(a, false),
                 default => false,
             },

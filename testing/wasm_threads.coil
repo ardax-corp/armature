@@ -1,0 +1,117 @@
+// Writes a module whose producer gives its threads their stacks, for tests/wasm_threads.mjs,
+// or an object for one with the argument `object`.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::wasm::Module;
+use armature::wasm_adapter::Adapter;
+use armature::wasm_adapter::Helper;
+use armature::wasm_target::host_import;
+use armature::wasm_threads::compare_exchange;
+use armature::wasm_threads::fetch_add;
+use armature::wasm_threads::notify;
+use armature::wasm_threads::use_stack;
+use armature::wasm_threads::wait;
+use env::args;
+use io::stdout;
+use io::sync::write_all;
+
+const W: Width = Width::I64;
+
+const STACK: int = 65536;
+
+fn resolve(string _, string name, Prototype _) -> Result<Option<Helper>, Error> {
+    for (known, make) in [
+        ("add", fetch_add),
+        ("exchange", compare_exchange),
+        ("sleep", wait),
+        ("wake", notify),
+        ("use_stack", use_stack),
+    ] {
+        if known == name {
+            return Ok(Some(new Helper(make(), None)));
+        }
+    }
+    return Ok(None);
+}
+
+// Calls a helper of `n` words.
+fn shown(Module m, string name, string helper, int n) -> Result<unit, Error> {
+    let params: Vec<Width> = Vec::new();
+    let args: Vec<int> = Vec::new();
+    for i in 0..n {
+        params.push(W);
+        args.push(i);
+    }
+    let f = Function::new(params, W);
+    f.output = f.push(Node::Direct(helper, args, W));
+    let _ = m.function(name, f)?;
+    return Ok(());
+}
+
+fn main() -> Result<unit, Error> {
+    let object = args().unwrap_or(Vec::new()).len() > 1;
+    let m = Module::with_target(
+        None,
+        if object {
+            "wasm32-object"
+        } else {
+            "wasm32-wasip1-threads"
+        },
+    );
+    m.given_stacks();
+    let five: Vec<byte> = [5 as byte];
+    while five.len() < 8 {
+        five.push(0 as byte);
+    }
+    let _ = m.data("count", five, 8, true)?;
+    let f = Function::new([W], W);
+    // Where the frame is, after its word was written and read.
+    let slot = f.push(Node::StackSlot(64));
+    let _ = f.push(Node::Store(slot, 0));
+    let back = f.push(Node::Load(W, slot));
+    let _ = f.push(Node::Direct("add", [f.push(Node::Address("count")), back], W));
+    f.output = slot;
+    let _ = m.function("work", f)?;
+    let t = Function::new([Width::I32, Width::I32], Width::Void);
+    let floor = t.push(Node::Convert(Conversion::ZeroExtend, 1));
+    let top = t.push(Node::Apply(Binary::Add, floor, t.push(Node::Const(W, STACK))));
+    let _ = t.push(Node::Direct("use_stack", [floor, top], W));
+    let at = t.push(Node::Direct("work", [t.push(Node::Const(W, 37))], W));
+    let place = t.push(Node::Address("place"));
+    let _ = t.push(Node::Store(place, at));
+    let _ = t.push(Node::Direct("wake", [place, t.push(Node::Const(W, 1))], W));
+    t.output = floor;
+    let _ = m.function("wasi_thread_start", t)?;
+    let _ = m.zeroed("place", 8, 8)?;
+    shown(m, "fetch_add", "add", 2)?;
+    shown(m, "compare_exchange", "exchange", 3)?;
+    shown(m, "wait", "sleep", 3)?;
+    shown(m, "notify", "wake", 2)?;
+    shown(m, "stack", "use_stack", 2)?;
+    if object {
+        let names: Vec<string> = ["work", "wasi_thread_start", "count", "place"];
+        for name in ["fetch_add", "compare_exchange", "wait", "notify", "stack"] {
+            names.push(name);
+        }
+        m.export_only(names);
+    }
+    let made = m.finish_with(
+        new Adapter(
+            resolve,
+            fn (string _, string name, Prototype p) => host_import(
+                true,
+                true,
+                name,
+                p.params,
+                p.result,
+            ),
+        ),
+    )?;
+    let _ = write_all(stdout(), made);
+    return Ok(());
+}

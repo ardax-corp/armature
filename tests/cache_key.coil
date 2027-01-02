@@ -42,14 +42,14 @@ test("cache revision, target, feature, table and pipeline contributions are stab
     let b = Block::new([w]);
     b.exit = Exit::Return(0);
     let g = new Graph([b], w);
-    // Format 1, codegen 26. Update this fixture on deliberate version bumps.
-    // SHA-256 of 0e "armature.graph" 011a 000000 00 01 01 0101 00 0100.
-    assert!(id(g) == "7639185de56ce0226be41688d06daf0d5fdb080563f804522910825c4a7b7184");
-    // Scalar revision 3, no slot promotion, scheduled. The prefix is
-    // 0f "armature.scalar" 030001 followed by the bytes starting at 011a.
+    // Format 2, codegen 30. Update this fixture on deliberate version bumps.
+    // SHA-256 of 0e "armature.graph" 021e 000000 00 01 01 0101 00 0100.
+    assert!(id(g) == "4df5719bc023af07248b18f1f43fa2dfc9beee37e274140848505d5a9fa0e1f7");
+    // Scalar revision 6, no slot promotion, scheduled. The prefix is
+    // 0f "armature.scalar" 060001 followed by the bytes starting at 021e.
     let spec = TargetSpec::parse("x86_64")?;
     let scalar = scalar_key(spec, false, "", g, false, true);
-    assert!(scalar == "59e0892bde8cbaf5fb5bd4d30a835d1b1f20908734b4a54ca7900673dacda565");
+    assert!(scalar == "44c1767be9cc4cdb59b217592ea81af845969cbd483b3a9aec80f5fa7a740120");
     let keys: Vec<string> = [];
     for arch in [
         "x86_64",
@@ -239,6 +239,10 @@ test("SIMD key covers shape, inputs, step operations, permutation and selected o
             Node::Map(new Kernel(f, 2, [Step::CompareFloat(FloatCmp::Ne, 0, 1)], 2), [0, 1]),
             Node::Map(new Kernel(s, 2, [Step::Mask(0)], 2), [0, 1]),
             Node::Map(new Kernel(s, 2, [Step::Mask(1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::ShrU, 0, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 1, 1)], 2), [0, 1]),
+            Node::Map(new Kernel(s, 2, [Step::Shift(Binary::Shl, 0, 2)], 2), [0, 1]),
             Node::Map(k, [0, 1]),
             Node::Map(k, [1, 0]),
             Node::Map(new Kernel(Shape::I16x8, 2, [a, p], 3), [0, 1]),

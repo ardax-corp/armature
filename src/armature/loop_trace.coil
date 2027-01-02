@@ -3,6 +3,8 @@
 // back to its header. Every other edge leaves the loop.
 use armature::ir::Binary;
 use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::infer;
@@ -47,6 +49,57 @@ shared class Trace {
     pub tests: Vec<Test>,
     pub next: Vec<int>,
     pub strides: Vec<int>,
+    // Filled on the first use of `range`.
+    ranges: Vec<(int, int)>,
+}
+
+// Ranges stay within 32 bits, so a product of two fits 64 bits.
+const UNKNOWN = (1, 0);
+
+const LOWEST = -0x80000000;
+
+const HIGHEST = 0x7fffffff;
+
+fn limited(int low, int high) -> (int, int) {
+    return if low < LOWEST || high > HIGHEST {
+        UNKNOWN
+    } else {
+        (low, high)
+    };
+}
+
+fn smaller(int a, int b) -> int {
+    return if a < b {
+        a
+    } else {
+        b
+    };
+}
+
+fn larger(int a, int b) -> int {
+    return if a < b {
+        b
+    } else {
+        a
+    };
+}
+
+fn product((int, int) x, (int, int) y) -> (int, int) {
+    let (a, b) = x;
+    let (c, d) = y;
+    return limited(
+        smaller(smaller(a * c, a * d), smaller(b * c, b * d)),
+        larger(larger(a * c, a * d), larger(b * c, b * d)),
+    );
+}
+
+fn loaded(Narrow size, Extension kind) -> (int, int) {
+    let half = 1 << (8 * narrow_bytes(size) - 1);
+    return if kind == Extension::Signed {
+        (-half, half - 1)
+    } else {
+        (0, 2 * half - 1)
+    };
 }
 
 fn predecessor_counts(Graph g) -> Vec<int> {
@@ -202,7 +255,7 @@ fn flatten(Graph g, Vec<int> path) -> Option<Trace> {
     if widths.len() == 0 {
         return None;
     }
-    let t = new Trace(path, body, origins, widths, tests, args, Vec::new());
+    let t = new Trace(path, body, origins, widths, tests, args, Vec::new(), Vec::new());
     t.find_strides();
     return Some(t);
 }
@@ -236,8 +289,132 @@ impl Trace {
         return None;
     }
 
-    // A literal small enough for the stride arithmetic.
-    fn small(int id) -> Option<int> {
+    /// The least and greatest signed value that the operation can have, or
+    /// a pair in the wrong order if that is unknown.
+    pub fn range(int id) -> (int, int) {
+        if self.ranges.len() == 0 {
+            for w in self.body.params {
+                self
+                    .ranges
+                    .push(
+                        if w == Width::Bool {
+                            (0, 1)
+                        } else {
+                            UNKNOWN
+                        },
+                    );
+            }
+            for node in self.body.nodes {
+                self.ranges.push(self.find_range(node));
+            }
+        }
+        return self.ranges[id];
+    }
+
+    fn find_range(Node node) -> (int, int) {
+        return match node {
+            Node::Const(w, n) => {
+                let value = signed_value(w, n);
+                limited(value, value)
+            },
+            Node::LoadNarrow(size, kind, _, _) => loaded(size, kind),
+            Node::LoadNarrowAt(
+                size,
+                kind,
+                _,
+                _,
+                _,
+            ) => loaded(size, kind),
+            Node::Apply(op, a, b) => if is_comparison(op) {
+                (0, 1)
+            } else {
+                self.arithmetic_range(op, a, b)
+            },
+            Node::Select(_, a, b) => {
+                let (low, high) = self.ranges[a];
+                let (least, most) = self.ranges[b];
+                if low > high || least > most {
+                    UNKNOWN
+                } else {
+                    (smaller(low, least), larger(high, most))
+                }
+            },
+            Node::Convert(how, a) => match how {
+                Conversion::BoolToI32 => (0, 1),
+                Conversion::ToBool => (0, 1),
+                Conversion::SignExtend => self.ranges[a],
+                Conversion::Truncate => self.ranges[a],
+                Conversion::ZeroExtend => {
+                    let (low, _) = self.ranges[a];
+                    if low < 0 {
+                        UNKNOWN
+                    } else {
+                        self.ranges[a]
+                    }
+                },
+                default => UNKNOWN,
+            },
+            default => UNKNOWN,
+        };
+    }
+
+    fn arithmetic_range(Binary op, int a, int b) -> (int, int) {
+        let x = self.ranges[a];
+        let y = self.ranges[b];
+        let (low, high) = x;
+        let (least, most) = y;
+        if op == Binary::And {
+            // A value without the sign bit clears all higher bits.
+            if least >= 0 && least <= most {
+                return (
+                    0,
+                    if low >= 0 && low <= high {
+                        smaller(high, most)
+                    } else {
+                        most
+                    },
+                );
+            }
+            return if low >= 0 && low <= high {
+                (0, high)
+            } else {
+                UNKNOWN
+            };
+        }
+        if low > high || least > most {
+            return UNKNOWN;
+        }
+        // Counts are taken modulo the width.
+        let count = if least == most && least >= 0 && least < 31 {
+            least
+        } else {
+            -1
+        };
+        return match op {
+            Binary::Add => limited(low + least, high + most),
+            Binary::Sub => limited(low - most, high - least),
+            Binary::Mul => product(x, y),
+            Binary::Shl => if count < 0 {
+                UNKNOWN
+            } else {
+                product(x, (1 << count, 1 << count))
+            },
+            Binary::ShrS => if count < 0 {
+                UNKNOWN
+            } else {
+                (low >> count, high >> count)
+            },
+            Binary::ShrU => if count < 0 || low < 0 {
+                UNKNOWN
+            } else {
+                (low >> count, high >> count)
+            },
+            default => UNKNOWN,
+        };
+    }
+
+    /// A literal small enough for the stride arithmetic.
+    pub fn small(int id) -> Option<int> {
         if let Some(n) = self.literal(id) {
             if n > -LITERAL_LIMIT && n < LITERAL_LIMIT {
                 return Some(n);

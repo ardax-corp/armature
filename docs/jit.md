@@ -125,7 +125,7 @@ Copy `target/windows-jit.bin` to the same path in a Windows x64 checkout.
 From the repository root in a developer shell with Clang and the Windows SDK, run
 
 ```powershell
-clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -o target/windows-jit.exe
+clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -ldbghelp -o target/windows-jit.exe
 ./target/windows-jit.exe
 ```
 
@@ -156,8 +156,38 @@ and stack walk, deregister with the same header address before releasing
 the mapping. Keep the mapping alive if deregistration fails.
 The Coil loader manages this lifetime through `close()?`.
 
-Windows supports native stack walking. The cleanup landing pads and
-debugger registration described below are for Linux and macOS.
+The shared unwind information serves ordinary functions. Functions that
+[release owners](#release-owners-during-native-unwinding) have records of
+their own behind the table.
+
+### Debug generated code on Windows
+
+Windows has no counterpart to the registration described below for Linux
+and macOS. A process cannot hand symbols, lines or variables of generated
+code to a debugger. Choose by what you need.
+
+| You need | Do this |
+|---|---|
+| Call stacks | Nothing. The loader registers each image with `RtlAddFunctionTable`, and debuggers read the same [dynamic function tables](https://learn.microsoft.com/windows/win32/devnotes/rtlgetfunctiontablelisthead). |
+| Names in your own crash reporter or profiler | Add the functions to DbgHelp in the same process, as shown below. |
+| Source lines, variables and inline frames | Compile the same functions [into an object](modules.md#windows-x64-source-maps), link a DLL with a PDB and load that while you debug. |
+| A source position for a sampled address | Use a [PC map](#recover-inlined-calls). It needs no debugger interface. |
+
+DbgHelp accepts a module without a file. After the load, give it the
+image's address range and one name for each function.
+
+```c
+SymLoadModuleEx(process, NULL, "generated", NULL, base, size, NULL, SLMFLAG_VIRTUAL);
+SymAddSymbol(process, base, "affine", base + offset, length, 0);
+```
+
+Call `SymUnloadModule64(process, base)` before you close the image,
+because a later image can reuse its addresses. From Coil, do both in the
+callbacks of `Loaded::load_observed`. A DbgHelp session belongs to one
+process and its functions are not thread-safe. A debugger in another
+process does not see these names.
+The [native test](../tests/windows_jit.c) resolves a generated caller this
+way from inside its callback.
 
 ## Embed the loader
 
@@ -405,6 +435,12 @@ calls and a second call in the outer function. The
 [Coil host](../examples/jit_cleanup.coil) loads two copies with different
 imports. The [C++ bridge](../examples/jit_cleanup_host.cpp) catches the
 original exception and checks the owner values and release order.
+
+On Windows, start with `Module::windows_x64()` and follow the same steps.
+Bind `__C_specific_handler` from the C runtime of the process in place of
+the two symbols in step 2. See [the differences](modules.md#release-owners-on-windows)
+and the [C++ host](../tests/windows_jit_cleanup.cpp), which also passes one
+exception through the frames of two images.
 
 1. Build the final graph before recording block and value IDs. Follow the
    [graph cleanup rules](modules.md#protect-a-direct-graph-call), importing
@@ -764,6 +800,10 @@ same address range.
 - `scripts/check-jit-lifetimes.sh` injects a failure into every step of
   loading and closing. It also checks imports, machine and page
   mismatches, repeated load and close and a PC map saved before unload.
+- `scripts/export-windows-lifetimes.sh` compiles the same program for
+  Windows, with the compiler and the loader inside. Link it with
+  [jit_faults.c](../tests/jit_faults.c) and MinGW. `scripts/check-wine.sh`
+  shows the command.
 
 ## Permissions and errors
 

@@ -1,4 +1,8 @@
 use armature::cleanup_values::ReleaseValue;
+use armature::loop_checks::opposite;
+use armature::ir::Binary;
+use armature::ir::Unary;
+use armature::ir::is_comparison;
 use armature::ir::call_inputs;
 use armature::Code;
 use armature::wasm_choices::Choices;
@@ -181,12 +185,20 @@ shared class Encoder {
     slots: HashMap<int, int>,
     code: Code,
     body: Body,
+    // The call at hand that takes the place of the function, or -1. Calls
+    // among its arguments are ordinary ones.
+    leaving: int,
     // The block at hand and its first value in the plan.
     block: int,
     base: int,
     shape: Structure,
     // The scopes around what is encoded, innermost last.
     open: Vec<Scope>,
+    // Where the code ended after the last write of a local, which that one is and
+    // where the instruction starts.
+    written: int,
+    last: int,
+    write_at: int,
 }
 
 impl Stack for Encoder {
@@ -218,7 +230,7 @@ impl Stack for Encoder {
                 e.operate(nodes[i], v)
             };
         }
-        get(e.code, e.numbers[e.plan.low[e.base + v]]);
+        e.read(e.numbers[e.plan.low[e.base + v]]);
         return Ok(());
     }
 
@@ -241,6 +253,76 @@ impl Encoder {
         } else {
             Some(nodes[i])
         };
+    }
+
+    // A local that was just written keeps its value on the stack.
+    fn read(int id) {
+        if self.code.offset() == self.written && self.last == id {
+            self.code.replace_byte(self.write_at, 0x22);
+            self.written = -1;
+        } else {
+            get(self.code, id);
+        }
+    }
+
+    fn write(int id) {
+        self.write_at = self.code.offset();
+        put(self.code, id);
+        self.written = self.code.offset();
+        self.last = id;
+    }
+
+    fn is_zero(int v) -> bool {
+        return match self.node(v) {
+            Some(Node::Const(_, n)) => n == 0,
+            default => false,
+        };
+    }
+
+    fn comparison(Binary op, int a, int b) -> Result<unit, Error> {
+        let w = self.width(a);
+        if op == Binary::Eq && self.is_zero(b) {
+            self.push(a)?;
+            self
+                .code
+                .emit(
+                    if w == Width::I64 {
+                        0x50
+                    } else {
+                        0x45
+                    },
+                );
+            return Ok(());
+        }
+        return binary(self, w, op, a, b, -1, false);
+    }
+
+    // Leaves a number that is not zero if `v` is `holds`.
+    fn condition(int v, bool holds) -> Result<unit, Error> {
+        if self.plan.mode[self.base + v] == INLINE {
+            match self.node(v) {
+                Some(Node::Apply(op, a, b)) => {
+                    if is_comparison(op) {
+                        if !holds {
+                            op = opposite(op);
+                        }
+                        if op == Binary::Ne && self.width(a) != Width::I64 && self.is_zero(b) {
+                            return self.push(a);
+                        }
+                        return self.comparison(op, a, b);
+                    }
+                },
+                Some(Node::Unary(Unary::Not, a)) => {
+                    return self.condition(a, !holds);
+                },
+                default => {},
+            }
+        }
+        self.push(v)?;
+        if !holds {
+            self.code.emit(0x45);
+        }
+        return Ok(());
     }
 
     fn width(int v) -> Width {
@@ -274,11 +356,11 @@ impl Encoder {
                     return Ok(offset);
                 },
                 Some(Node::StackSlot(_)) => {
-                    get(self.code, self.frame);
+                    self.read(self.frame);
                     return Ok(offset + (self.slots.get(self.base + v) ?? 0));
                 },
                 Some(Node::AlignedSlot(_, _)) => {
-                    get(self.code, self.frame);
+                    self.read(self.frame);
                     return Ok(offset + (self.slots.get(self.base + v) ?? 0));
                 },
                 Some(Node::Address(_)) => {
@@ -332,6 +414,9 @@ impl Encoder {
     }
 
     fn call_result(Width result, int v) -> Result<unit, Error> {
+        if self.leaving == v {
+            return Ok(()); // the caller of this function gets it
+        }
         if result == Width::Void {
             // Nothing is there unless something asks for the usual zero.
             if self.plan.mode[self.base + v] != UNUSED {
@@ -348,14 +433,26 @@ impl Encoder {
     }
 
     fn call_indirect(
+        int v,
         int pointer,
         Vec<Width> params,
         Width result,
         Option<int> site,
     ) -> Result<unit, Error> {
         self.address(pointer)?;
+        if self.leaving == v {
+            self.adjust_stack(false);
+        }
         self.location(site);
-        self.code.emit(0x11);
+        self
+            .code
+            .emit(
+                if self.leaving == v {
+                    0x13
+                } else {
+                    0x11
+                },
+            );
         self.fixup(Fixup::Indirect(params, result));
         self.code.emit(0); // table index
         return Ok(());
@@ -373,7 +470,7 @@ impl Encoder {
             self.push(arg)?;
             params.push(self.width(arg));
         }
-        self.call_indirect(pointer, params, result, site)?;
+        self.call_indirect(v, pointer, params, result, site)?;
         return self.call_result(result, v);
     }
 
@@ -415,7 +512,7 @@ impl Encoder {
             self.code.emit(0x10);
             self.fixup(Fixup::Direct(name));
         } else {
-            self.call_indirect(pointer, params, proto.result, site)?;
+            self.call_indirect(v, pointer, params, proto.result, site)?;
         }
         return self.call_result(proto.result, v);
     }
@@ -439,8 +536,7 @@ impl Encoder {
                 self.push(a)?;
                 self.push(b)?;
             },
-            Node::Word(p, field) => get(
-                self.code,
+            Node::Word(p, field) => self.read(
                 self.numbers[if field == 0 {
                     self.plan.low[self.base + p]
                 } else {
@@ -456,6 +552,7 @@ impl Encoder {
                 },
                 n,
             ),
+            Node::Apply(Binary::Eq, a, b) => self.comparison(Binary::Eq, a, b)?,
             Node::Apply(op, a, b) => {
                 let dest = self.plan.low[self.base + v];
                 if dest >= 0 {
@@ -474,7 +571,7 @@ impl Encoder {
             Node::Select(cond, yes, no) => {
                 self.push(yes)?;
                 self.push(no)?;
-                self.push(cond)?;
+                self.condition(cond, true)?;
                 self.code.emit(0x1b);
             },
             Node::Address(name) => {
@@ -505,7 +602,12 @@ impl Encoder {
                 for arg in args {
                     self.push(arg)?;
                 }
-                self.code.emit(0x10);
+                if self.leaving == v {
+                    self.adjust_stack(false);
+                    self.code.emit(0x12);
+                } else {
+                    self.code.emit(0x10);
+                }
                 self.fixup(Fixup::Direct(name));
                 self.call_result(result, v)?;
             },
@@ -549,9 +651,12 @@ impl Encoder {
     }
 
     fn slot(int v) {
-        get(self.code, self.frame);
-        constant(self.code, Width::I32, self.slots.get(self.base + v) ?? 0);
-        self.code.emit(0x6a);
+        self.read(self.frame);
+        let offset = self.slots.get(self.base + v) ?? 0;
+        if offset > 0 {
+            constant(self.code, Width::I32, offset);
+            self.code.emit(0x6a);
+        }
         self.code.emit(0xad);
     }
 
@@ -621,12 +726,12 @@ impl Encoder {
             self.push(v)?;
             moves.push(self.plan.low[to]);
             if self.plan.high[to] >= 0 {
-                get(self.code, self.numbers[self.plan.high[from]]);
+                self.read(self.numbers[self.plan.high[from]]);
                 moves.push(self.plan.high[to]);
             }
         }
         while let Some(to) = moves.pop() {
-            put(self.code, self.numbers[to]);
+            self.write(self.numbers[to]);
         }
         return Ok(());
     }
@@ -682,7 +787,9 @@ impl Encoder {
             Exit::Branch(cond, yes, no) => {
                 let y = self.shape.position[yes.target];
                 let n = self.shape.position[no.target];
-                self.push(cond)?;
+                // The block behind this one needs no jump.
+                let holds = y != at + 1 || n == at + 1;
+                self.condition(cond, holds)?;
                 if y == at + 1 && n == at + 1 {
                     self.code.emit(0x04);
                     self.code.emit(0x40);
@@ -692,8 +799,7 @@ impl Encoder {
                     self.code.emit(0x0b);
                     return Ok(());
                 }
-                if y == at + 1 {
-                    self.code.emit(0x45);
+                if !holds {
                     let e = yes;
                     yes = no;
                     no = e;
@@ -724,7 +830,7 @@ impl Encoder {
         match exit {
             Exit::Jump(e) => self.select(e)?,
             Exit::Branch(cond, yes, no) => {
-                self.push(cond)?;
+                self.condition(cond, true)?;
                 self.code.emit(0x04);
                 self.code.emit(0x40);
                 self.select(yes)?;
@@ -744,7 +850,7 @@ impl Encoder {
     fn select(Edge e) -> Result<unit, Error> {
         self.transfer(e)?;
         constant(self.code, Width::I32, self.shape.position[e.target]);
-        put(self.code, self.next);
+        self.write(self.next);
         return Ok(());
     }
 
@@ -780,7 +886,10 @@ impl Encoder {
                 releases.push(actions[site]);
                 site += 1;
             }
-            if self.ending(v).is_some() {
+            if self.ends_with(v) {
+                if releases.len() > 0 {
+                    raise Error::Unsupported("a tail call with a cleanup action");
+                }
                 break;
             }
             let mode = self.plan.mode[self.base + v];
@@ -806,9 +915,9 @@ impl Encoder {
             if mode == HELD && !known {
                 let other = self.plan.high[self.base + v];
                 if other >= 0 {
-                    put(self.code, self.numbers[other]);
+                    self.write(self.numbers[other]);
                 }
-                put(self.code, self.numbers[self.plan.low[self.base + v]]);
+                self.write(self.numbers[self.plan.low[self.base + v]]);
             } else if !known {
                 self.forget(node);
             }
@@ -819,20 +928,32 @@ impl Encoder {
         return Ok(site);
     }
 
-    // The name and the arguments of call `v`, if the function ends with it.
-    fn ending(int v) -> Option<(string, Vec<int>)> {
+    // Whether call `v` takes the place of the function: the graph says so, or
+    // its result is returned at once and the producer allows it.
+    fn ends_with(int v) -> bool {
         let block = self.graph.blocks[self.block];
-        if !self.tails || v + 1 != block.params.len() + block.nodes.len() {
-            return None;
-        }
-        if let Exit::Return(r) = block.exit {
-            if let Some(Node::Direct(name, args, w)) = self.node(v) {
-                if r == v && w == self.graph.result && w != Width::Bool {
-                    return Some((name, args));
+        return match block.exit {
+            Exit::Tail(call) => call == v,
+            Exit::Return(r) => {
+                if !self.tails || r != v || v + 1 != block.params.len() + block.nodes.len() {
+                    return false;
                 }
-            }
+                match self.node(v) {
+                    Some(Node::Direct(_, _, w)) => w == self.graph.result && w != Width::Bool,
+                    default => false,
+                }
+            },
+            default => false,
+        };
+    }
+
+    fn last_call(int v) -> Result<unit, Error> {
+        self.leaving = v;
+        if let Some(node) = self.node(v) {
+            self.operate(node, v)?;
         }
-        return None;
+        self.leaving = -1;
+        return Ok(());
     }
 
     // Drops the result of a call that nobody asked for.
@@ -868,26 +989,20 @@ impl Encoder {
     fn finish(Exit exit, int at) -> Result<unit, Error> {
         match exit {
             Exit::Return(v) => {
-                if let Some(call) = self.ending(v) {
-                    let (name, args) = call;
-                    for arg in args {
-                        self.push(arg)?;
-                    }
-                    self.adjust_stack(false);
-                    self.code.emit(0x12); // return_call
-                    self.fixup(Fixup::Direct(name));
-                    return Ok(());
+                if self.ends_with(v) {
+                    return self.last_call(v);
                 }
                 if self.graph.result != Width::Void {
                     self.push(v)?;
                     let other = self.plan.high[self.base + v];
                     if other >= 0 {
-                        get(self.code, self.numbers[other]);
+                        self.read(self.numbers[other]);
                     }
                 }
                 self.adjust_stack(false);
                 self.code.emit(0x0f);
             },
+            Exit::Tail(v) => self.last_call(v)?,
             Exit::TrapAt(_, _, key, _) => {
                 if !self.debug {
                     raise Error::Unsupported("wasm32 trap sites require a source map");
@@ -932,7 +1047,7 @@ impl Encoder {
                 self.code.emit(0x02);
                 self.code.emit(0x40);
             }
-            get(self.code, self.next);
+            self.read(self.next);
             self.code.emit(0x0e);
             uleb(self.code, order.len());
             for i in 0..order.len() {
@@ -985,10 +1100,10 @@ impl Encoder {
         let params = self.graph.blocks[0].params;
         for i in 0..params.len() {
             if params[i] == Width::Bool {
-                get(self.code, i);
+                self.read(i);
                 self.code.emit(0x45);
                 self.code.emit(0x45);
-                put(self.code, i);
+                self.write(i);
             }
         }
         self.blocks(actions)?;
@@ -1100,10 +1215,14 @@ fn encode(
         slots,
         c,
         new Body(Code::reserve(0), Vec::new(), frame > 0, frame, c.offset()),
+        -1,
         0,
         0,
         shape,
         Vec::new(),
+        -1,
+        -1,
+        -1,
     );
     return e.run(cleanup ?? Vec::new());
 }

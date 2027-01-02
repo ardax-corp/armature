@@ -78,7 +78,7 @@ test("x64 large frames probe below an established frame pointer on all object fo
                 assert!(arch == "x86_64" && rules[5] == 0x43 as byte);
                 assert!(rules[6] == 0x0d as byte && rules[7] == 6 as byte);
             },
-            Unwind::CompactCfi(rules) => {
+            Unwind::CompactCfi(_, rules) => {
                 assert!(rules[5] == 0x43 as byte);
                 assert!(arch == "x86_64-macos");
             },

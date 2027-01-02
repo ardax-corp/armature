@@ -16,7 +16,7 @@ use armature::coalesce_params::coalesce_params;
 use armature::compile_unit::compile;
 use armature::compiled::Body;
 use armature::counted_loops::vectorize_counted_loops;
-use armature::cse::reuse_graph_values;
+use armature::load_reuse::reuse_graph_loads;
 use armature::dead::remove_dead_values;
 use armature::dead_stores::remove_dead_graph_stores;
 use armature::division::reduce_graph_divisions;
@@ -27,7 +27,6 @@ use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::graph::validate_graph;
 use armature::graph::verify_graph;
-use armature::graph_forward::forward_graph_loads;
 use armature::image::Module;
 use armature::ir::Error;
 use armature::ir::Width;
@@ -36,12 +35,16 @@ use armature::loops::reorder;
 use armature::merge::merge_blocks;
 use armature::offsets::fold_graph_offsets;
 use armature::pipeline::scalar_graphs;
+use armature::global::hoist_loop_values;
+use armature::global::reuse_across_blocks;
+use armature::rotate::rotate_loops;
 use armature::rv64::float_target as rv_floats;
 use armature::scalar_graph::legalize_ranges;
 use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::plan_blocks;
 use armature::scalarize::promote_graph_slots;
 use armature::simplify::propagate_branches;
+use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
 use armature::targets::TargetSpec;
 use armature::vector_loops::vectorize_loops;
@@ -67,8 +70,7 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("jumps", bypass_jumps),
         ("merge", merge_blocks),
         ("divisions", reduce_graph_divisions),
-        ("loads", forward_graph_loads),
-        ("reuse", reuse_graph_values),
+        ("reuse", reuse_graph_loads),
         ("dead", remove_dead_values),
         ("schedule", reorder),
         ("offsets", fold_graph_offsets),
@@ -78,7 +80,11 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("maps", vectorize_loops),
         ("reductions", vectorize_reductions),
         ("counted", vectorize_counted_loops),
+        ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
+        ("rotate", rotate_loops),
+        ("across", reuse_across_blocks),
+        ("hoist", hoist_loop_values),
     ];
 }
 
@@ -109,7 +115,8 @@ fn select_passes(string names) -> Result<Selection, string> {
     } else if names != "none" {
         for name in names.split(",") {
             labels.push(name);
-            passes.push(find_pass(name)?);
+            // A second run of a pass has a label of its own, like merge:2.
+            passes.push(find_pass(name.split(":")[0])?);
         }
     }
     return Ok(new Selection(labels, passes));

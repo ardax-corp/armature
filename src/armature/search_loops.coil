@@ -33,9 +33,11 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::lanes;
 use armature::ir::signature_only;
 use armature::ir::two_fields;
 use armature::lane_steps::Lanes;
+use armature::lane_steps::Stage;
 use armature::loop_steps::size as steps;
 use armature::loop_trace::Trace;
 use armature::loop_trace::VARIES;
@@ -46,13 +48,14 @@ use armature::places::Places;
 use armature::search_blocks::FARTHEST;
 use armature::search_blocks::Search;
 use armature::search_blocks::Track;
-use armature::search_blocks::WARMUP;
 use armature::search_blocks::advance;
 use armature::search_blocks::assemble;
+use armature::search_blocks::close_guard;
 use armature::search_blocks::element;
 use armature::search_blocks::fill;
 use armature::search_blocks::later;
 use armature::search_blocks::log2;
+use armature::search_blocks::open_guard;
 use armature::search_blocks::passed;
 use armature::search_blocks::plan_state;
 use armature::search_blocks::restore;
@@ -100,12 +103,11 @@ fn find_mask(Trace t, Plan p, int load, int bytes, int groups) -> Option<(Output
                     id,
                     -1,
                     Join::Apply(Binary::Or),
-                    k,
-                    builder.sources,
-                    builder.assumed,
+                    [new Stage(k, builder.sources, builder.assumed)],
+                    lanes(k.shape),
                 );
                 let better = match best {
-                    Some(old) => excess(k) < excess(old.kernel),
+                    Some(old) => excess(k) < excess(old.stages[0].kernel),
                     None => true,
                 };
                 if better {
@@ -188,7 +190,7 @@ fn find_stores(Trace t, Kernel -> bool select) -> Option<Vec<Output>> {
     for id in t.arity()..t.count() {
         if t.stored(id) >= 0 {
             if let Some(out) = build_output(t, id, -1, Join::Apply(Binary::Add), 1) {
-                if !select(out.kernel) {
+                if !select(out.stages[0].kernel) {
                     return None;
                 }
                 stores.push(out);
@@ -255,7 +257,7 @@ fn find_search(Trace t, Kernel -> bool select) -> Option<Search> {
         }
         if let Some(one) = find_mask(t, p, load, bytes, 1) {
             let (near, passing) = one;
-            if !select(near.kernel) {
+            if !select(near.stages[0].kernel) {
                 return None;
             }
             p.require(near);
@@ -265,7 +267,7 @@ fn find_search(Trace t, Kernel -> bool select) -> Option<Search> {
                 if separate_stores(t, apart, stores, bytes, groups) {
                     if let Some(more) = find_mask(t, p, load, bytes, groups) {
                         let (far, same) = more;
-                        if same == passing && select(far.kernel) {
+                        if same == passing && select(far.stages[0].kernel) {
                             return Some(
                                 new Search(
                                     apart,
@@ -300,13 +302,7 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
     let array = s.streams[0];
 
     // Guard. Both successors take the header parameters.
-    let params = t.body.params;
-    let args: Vec<int> = Vec::with_capacity(n + 1);
-    let first = Copy::open(t, keys, place, params);
-    for i in 0..n {
-        first.ids[i] = i;
-        args.push(i);
-    }
+    let first = open_guard(t, keys, place);
     let (count, ok) = guard(first, s.plan, -1);
     let limited = count >= 0;
     if s.bytes > 1 {
@@ -315,26 +311,14 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
         let rest = first.apply(Binary::And, element(first, array), low);
         ok = both(first, ok, first.apply(Binary::Eq, rest, zero));
     }
-    let enter = args;
-    let inner = params;
-    let extras: Vec<Width> = Vec::new();
-    enter.push(first.number(WARMUP));
+    let inner = t.body.params;
     if limited {
-        enter.push(count);
         inner.push(Width::I64);
-        extras.push(Width::I64);
     }
-    first
-        .finish(
-            if ok < 0 {
-                Exit::Jump(new Edge(tail + 1, enter))
-            } else {
-                Exit::Branch(ok, new Edge(tail + 1, enter), new Edge(tail, args))
-            },
-        );
 
-    // New blocks follow the original header in this order.
-    let setup_id = tail + 1 + steps(t);
+    // New blocks follow the original header and the first iterations in
+    // this order.
+    let setup_id = tail + 2 + steps(t);
     let near_id = setup_id + 1;
     let next_id = setup_id + 2;
     let found_id = setup_id + 3;
@@ -347,6 +331,7 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
     };
     let far_id = pick_id + 1;
     let step_id = pick_id + 2;
+    close_guard(first, count, ok, setup_id, tail);
     let state = plan_state(t, s, limited, limited);
     let at = state.at[0];
 
@@ -359,9 +344,7 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
     let front = setup.apply(Binary::And, start, low);
     initial.push(setup.apply(Binary::Sub, start, front));
     if limited {
-        let farthest = setup.number(FARTHEST);
-        let used = setup.number(WARMUP);
-        let limit = least(setup, setup.apply(Binary::Sub, n, used), farthest);
+        let limit = least(setup, n, setup.number(FARTHEST));
         let bytes = shift(setup, Binary::Shl, limit, size);
         initial.push(setup.apply(Binary::Add, bytes, front));
         initial.push(limit);
@@ -371,7 +354,7 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
         .push(Node::Convert(Conversion::Truncate, shift(setup, Binary::ShrU, front, size)));
     let keep = setup.apply(Binary::Shl, every, lane);
     setup.finish(Exit::Jump(new Edge(near_id, with(initial, keep))));
-    let blocks: Vec<Copy> = [setup];
+    let blocks: Vec<Copy> = [first, setup];
 
     // One block of 16 bytes. Bits outside `keep` lie before the array.
     let key = if s.near.id >= n {
@@ -472,7 +455,7 @@ fn rewrite(Graph g, Trace t, Search s, Option<Places> places) -> Graph {
         blocks.push(step);
     }
 
-    return assemble(g, first, extras, blocks, places);
+    return assemble(g, t, keys, place, blocks, places);
 }
 
 fn holds_mask(Graph g, int id) -> bool {
@@ -521,13 +504,13 @@ fn is_finish(Graph g, Vec<int> path) -> bool {
     return false;
 }
 
-// The warm-up of an earlier search leaves for the setup of its masks. They
+// The warm-up of an earlier search leaves for its guard and setup. The masks
 // follow directly or after a test of the bytes left.
 fn is_warmup(Graph g, Vec<int> path) -> bool {
     for id in path {
         let (x, y) = successors(g.blocks[id].exit);
         for exit in [x, y] {
-            if exit >= 0 && !listed(path, exit) && leads_to_mask(g, exit, 2) {
+            if exit >= 0 && !listed(path, exit) && leads_to_mask(g, exit, 3) {
                 return true;
             }
         }

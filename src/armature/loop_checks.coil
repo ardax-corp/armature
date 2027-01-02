@@ -1,0 +1,337 @@
+// Recognize the overflow flags that checked.coil calculates, or equal ones,
+// inside a loop. A check of a counter or a total is always the same for a
+// limited number of iterations, so a test before the loop can replace it.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::loop_trace::Trace;
+use armature::loop_trace::VARIES;
+
+fn opposite(Binary op) -> Binary {
+    return match op {
+        Binary::Eq => Binary::Ne,
+        Binary::Ne => Binary::Eq,
+        Binary::LtS => Binary::GeS,
+        Binary::LtU => Binary::GeU,
+        Binary::LeS => Binary::GtS,
+        Binary::LeU => Binary::GtU,
+        Binary::GtS => Binary::LeS,
+        Binary::GtU => Binary::LeU,
+        Binary::GeS => Binary::LtS,
+        default => Binary::LtU,
+    };
+}
+
+/// The flag of `low`, which is x + y or x - y.
+class Check {
+    pub signed: bool,
+    pub op: Binary,
+    pub x: int,
+    pub y: int,
+    pub low: int,
+}
+
+/// A total that the loop checks. It changes by at most `most` with every
+/// iteration, also in between.
+class Checked {
+    pub param: int,
+    pub signed: bool,
+    pub most: int,
+}
+
+// Whether the operation is `op` with these operands in any order.
+fn joins(Trace t, int id, Binary op, int a, int b) -> bool {
+    return match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(kind, x, y) => kind == op && ((x == a && y == b) || (x == b && y == a)),
+        default => false,
+    };
+}
+
+// The sign of (x ^ low) & (y ^ low) for a sum, of (x ^ low) & (x ^ y) for a
+// difference. `low` is an operand of one side or both.
+fn signed_check(Trace t, int signs) -> Option<Check> {
+    if let Some(Node::Apply(Binary::And, p, q)) = t.node(signs) {
+        for (one, two) in [(p, q), (q, p)] {
+            if let Some(Node::Apply(Binary::Xor, a, b)) = t.node(one) {
+                for low in [a, b] {
+                    if let Some(Node::Apply(op, x, y)) = t.node(low) {
+                        let found = match op {
+                            Binary::Add => joins(t, one, Binary::Xor, x, low) &&
+                                           joins(t, two, Binary::Xor, y, low),
+                            Binary::Sub => joins(t, one, Binary::Xor, x, low) &&
+                                           joins(t, two, Binary::Xor, x, y),
+                            default => false,
+                        };
+                        if found {
+                            return Some(new Check(true, op, x, y, low));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return None;
+}
+
+/// The addition or subtraction that overflows when the condition differs
+/// from `expected`.
+fn find_check(Trace t, int cond, bool expected) -> Option<Check> {
+    if let Some(Node::Apply(op, a, b)) = t.node(cond) {
+        if !is_comparison(op) {
+            return None;
+        }
+        if expected {
+            op = opposite(op);
+        }
+        if op == Binary::GtS || op == Binary::GtU {
+            let other = a;
+            a = b;
+            b = other;
+            op = if op == Binary::GtS {
+                Binary::LtS
+            } else {
+                Binary::LtU
+            };
+        }
+        if op == Binary::LtS && t.literal(b) == Some(0) {
+            return signed_check(t, a);
+        }
+        // A sum without a carry is not below either operand.
+        if op == Binary::LtU {
+            if let Some(Node::Apply(Binary::Add, x, y)) = t.node(a) {
+                if b == x || b == y {
+                    return Some(new Check(false, Binary::Add, x, y, a));
+                }
+            }
+        }
+    }
+    return None;
+}
+
+/// A counter that moves at least as far per iteration as the check looks
+/// ahead, so it stays in range while the next value does.
+fn checked_counter(Trace t, Check check) -> Option<(int, bool)> {
+    let x = check.x;
+    let y = check.y;
+    if t.fixed(x) && check.op == Binary::Add {
+        x = check.y;
+        y = check.x;
+    }
+    let step = t.strides[x];
+    if step == VARIES || step == 0 {
+        return None;
+    }
+    if let Some(n) = t.small(y) {
+        let distance = if check.op == Binary::Sub {
+            -n
+        } else {
+            n
+        };
+        let ahead = if step > 0 {
+            distance > 0 && distance <= step
+        } else {
+            check.signed && distance < 0 && distance >= step
+        };
+        if ahead {
+            return Some((x, check.signed));
+        }
+    }
+    return None;
+}
+
+fn range_of(Trace t, int id) -> Option<(int, int)> {
+    let (low, high) = t.range(id);
+    if low <= high {
+        return Some((low, high));
+    }
+    if let Some(Node::Convert(how, a)) = t.node(id) {
+        if t.widths[a] == Width::I32 {
+            if how == Conversion::SignExtend {
+                return Some((-0x80000000, 0x7fffffff));
+            }
+            if how == Conversion::ZeroExtend {
+                return Some((0, 0xffffffff));
+            }
+        }
+    }
+    return None;
+}
+
+fn joined((int, int) x, (int, int) y) -> (int, int) {
+    let (a, b) = x;
+    let (c, d) = y;
+    return (
+        if a < c {
+            a
+        } else {
+            c
+        },
+        if b > d {
+            b
+        } else {
+            d
+        },
+    );
+}
+
+// How far a value can be from the total that it continues, if it does.
+fn reach(Trace t, int param, int id) -> Option<(int, int)> {
+    if id == param {
+        return Some((0, 0));
+    }
+    match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(op, a, b) => {
+            if op != Binary::Add && op != Binary::Sub {
+                return None;
+            }
+            let so_far = reach(t, param, a);
+            let term = b;
+            if so_far.is_none() && op == Binary::Add {
+                so_far = reach(t, param, b);
+                term = a;
+            }
+            if let Some(distance) = so_far {
+                if let Some(change) = range_of(t, term) {
+                    let (low, high) = distance;
+                    let (least, most) = change;
+                    return Some(
+                        if op == Binary::Add {
+                            (low + least, high + most)
+                        } else {
+                            (low - most, high - least)
+                        },
+                    );
+                }
+            }
+        },
+        Node::Select(_, a, b) => {
+            if let Some(x) = reach(t, param, a) {
+                if let Some(y) = reach(t, param, b) {
+                    return Some(joined(x, y));
+                }
+            }
+        },
+        default => {},
+    }
+    return None;
+}
+
+/// The total that a check belongs to, if every term has a known range.
+fn checked_total(Trace t, Check check) -> Option<Checked> {
+    for param in 0..t.arity() {
+        if t.strides[param] != VARIES {
+            continue;
+        }
+        if let Some(whole) = reach(t, param, t.next[param]) {
+            if let Some(part) = reach(t, param, check.low) {
+                let before = reach(t, param, check.x);
+                let term = check.y;
+                if before.is_none() {
+                    before = reach(t, param, check.y);
+                    term = check.x;
+                }
+                let (low, high) = joined(joined(whole, part), before ?? (0, 0));
+                // Adding a negative value, which is a large unsigned one,
+                // carries even if the total stays above its start.
+                let (least, _) = range_of(t, term) ?? (-1, 0);
+                if !check.signed && (low < 0 || least < 0) {
+                    return None;
+                }
+                return Some(
+                    new Checked(
+                        param,
+                        check.signed,
+                        if high > -low {
+                            high
+                        } else {
+                            -low
+                        },
+                    ),
+                );
+            }
+        }
+    }
+    return None;
+}
+
+/// A total that starts at most this far from zero stays in range for
+/// `Checked::iterations`. Together both are half of the type.
+fn allowance(Width w) -> int {
+    return if w == Width::I32 {
+        1 << 30
+    } else {
+        1 << 62
+    };
+}
+
+impl Checked {
+    pub fn iterations(Width w) -> int {
+        let most = if self.most < 1 {
+            1
+        } else {
+            self.most
+        };
+        return (allowance(w) - 1) / most;
+    }
+}
+
+/// A test whether a product with a literal overflows. It holds for the
+/// values outside both limits if `outside`, or else for those within.
+class Scaled {
+    pub x: int,
+    pub low: int,
+    pub high: int,
+    pub signed: bool,
+    pub outside: bool,
+}
+
+fn find_scaled(Trace t, int cond) -> Option<Scaled> {
+    if let Some(Node::Apply(op, high, rest)) = t.node(cond) {
+        if op != Binary::Ne && op != Binary::Eq {
+            return None;
+        }
+        if let Some(Node::Apply(kind, x, y)) = t.node(high) {
+            if t.literal(x).is_some() {
+                let other = x;
+                x = y;
+                y = other;
+            }
+            let n = t.small(y) ?? 0;
+            let (bits, top) = if t.widths[x] == Width::I32 {
+                (31, 0x7fffffff)
+            } else {
+                (63, 0x7fffffffffffffff)
+            };
+            if kind == Binary::MulHighU && n > 1 && t.literal(rest) == Some(0) {
+                // The quotient of 2 * top + 1, which may not fit an integer.
+                let half = top / n;
+                let most = 2 * half + (2 * (top - half * n) + 1) / n;
+                return Some(new Scaled(x, 0, most, false, op == Binary::Ne));
+            }
+            if kind == Binary::MulHighS && (n > 1 || n < -1) && fills(t, rest, x, y, bits) {
+                let one = top / n;
+                let other = (-top - 1) / n;
+                return Some(
+                    if n > 0 {
+                        new Scaled(x, other, one, true, op == Binary::Ne)
+                    } else {
+                        new Scaled(x, one, other, true, op == Binary::Ne)
+                    },
+                );
+            }
+        }
+    }
+    return None;
+}
+
+// Whether a value repeats the sign of x * y.
+fn fills(Trace t, int id, int x, int y, int bits) -> bool {
+    return match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(Binary::ShrS, low, count) => t.literal(count) == Some(bits) &&
+                                                 joins(t, low, Binary::Mul, x, y),
+        default => false,
+    };
+}

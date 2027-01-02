@@ -1,3 +1,4 @@
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -30,7 +31,7 @@ extern "C" Pair pair_step(Pair input, H token) {
 
 extern "C" void drop_pair_owner(H owner) noexcept {
     assert(calls == 1 && !drops && owner == (seed ^ 123));
-    assert(std::uncaught_exceptions() == (fail ? 1 : 0));
+    assert(releasing(fail));
     ++drops;
 }
 

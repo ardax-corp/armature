@@ -64,7 +64,8 @@ readelf -Ws swaps.o
    at zero. Each `push` returns the next local ID.
 2. Set `block.exit` before inserting the block into the graph. Use
    `Exit::Return(id)` for a result, `Exit::Jump(edge)` for an unconditional
-   transfer or `Exit::Branch(condition, yes, no)` for a choice. The
+   transfer or `Exit::Branch(condition, yes, no)` for a choice. Use
+   [`Exit::Tail(id)`](#tail-calls) to end with a call. The
    condition must be [Bool](typed.md#booleans) or I32. False or zero selects `no`.
    True or any nonzero I32 selects `yes`.
 3. Build each edge with `new Edge(destination, ids)`. The destination is
@@ -333,6 +334,99 @@ Ordinary shifts still mask the count. Keep the guard even when the shift
 result goes unused. A pass can remove a proven unreachable failure path,
 but must preserve the order of reachable traps, calls and stores.
 
+## Tail calls
+
+Use `Exit::Tail(id)` to end a graph with a call that takes the place of
+the current function. Push the call as the last node of its block and
+pass its ID. The function restores its registers, removes its stack frame
+and jumps to the callee, which returns straight to the original caller. A
+chain of such calls runs in constant stack space.
+
+This module defines two functions that call each other. Each returns
+after `n` steps without using more stack than a single call.
+
+```coil
+use armature::graph::{Block, Edge, Exit, Graph};
+use armature::ir::{Binary, Node, Prototype, Width};
+use armature::tail_calls::tail_fits;
+use armature::targets::{PlatformAbi, TargetSpec};
+
+fn parity(string other, int answer) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let zero = entry.push(Node::Const(w, 0));
+    let more = entry.push(Node::Apply(Binary::Ne, 0, zero));
+    entry.exit = Exit::Branch(more, new Edge(1, [0]), new Edge(2, []));
+
+    let next = Block::new([w]);
+    let one = next.push(Node::Const(w, 1));
+    let less = next.push(Node::Apply(Binary::Sub, 0, one));
+    next.exit = Exit::Tail(next.push(Node::Direct(other, [less], w)));
+
+    let done = Block::new(Vec::new());
+    done.exit = Exit::Return(done.push(Node::Const(w, answer)));
+    return new Graph([entry, next, done], w);
+}
+
+fn main() {
+    let spec = TargetSpec::baseline(PlatformAbi::LinuxAapcs64);
+    let sig = new Prototype([Width::I64], Width::I64);
+    if !tail_fits(spec, sig, sig) {
+        raise "use an ordinary call";
+    }
+    let m = spec.open(false)?;
+    for step in [("even", "odd", 1), ("odd", "even", 0)] {
+        let (name, other, answer) = step;
+        if let Err(e) = m.graph(name, parity(other, answer)) {
+            raise e.show();
+        }
+    }
+    let object = m.finish();
+}
+```
+
+- Use `Node::Direct`, `Node::Call`, `Node::Indirect` or `Node::IndirectAt`.
+  Variadic calls and packed vector calls are rejected.
+- The call must have the same result width as the graph. Otherwise
+  validation reports `WrongResult`. A function that returns Void can end
+  with a Void call.
+- The stack arguments of the callee must fit where this function received
+  its own. Ask `armature::tail_calls::tail_fits(spec, caller, callee)` with
+  both prototypes before building the graph. If it returns false, make an
+  ordinary call and return its ID. Emission returns `Error::Unsupported`
+  for a tail call that does not fit.
+- **Never pass the address of a local slot.** The frame is gone when the
+  callee starts. Armature does not check this. On Windows x64, vectors,
+  I128 and two-word records are themselves passed as the address of a copy
+  in the frame, so `tail_fits` returns false for them. Ask with the original
+  types: after `PairPlan.lower_call` such a struct is only an I64, the address
+  of a slot.
+- For an [indirect result](calls.md#indirect-struct-results), pass the
+  result address that this function received as the first argument.
+- A call with a [cleanup action](modules.md#protect-a-direct-graph-call)
+  needs its frame and cannot be a tail call. Other calls of the same graph
+  can have one.
+- The result is exactly what the callee returns. C leaves the upper bits of
+  a returned `_Bool` undefined on x86-64 and AArch64. If your callers read
+  a wider integer, normalize the result after an ordinary call.
+
+WebAssembly needs no room for arguments, so `tail_fits` does not apply
+there: every call with the right result can end a graph. It becomes
+`return_call` or `return_call_indirect`, which
+[need an engine with tail calls](wasm.md#control-flow-and-locals).
+
+Debuggers and profilers see the callee as called by the original caller.
+For `Node::IndirectAt` the log gets the offset of the jump. Passes treat
+the call as an ordinary node and keep it last. [Inlining](#inlining-direct-calls)
+replaces a tail call to the inlined function with its body. Tail calls
+inside the body stay tail calls only in that case, and become ordinary
+calls everywhere else.
+
+`scripts/check-graph-runtime.sh tail_calls --cross` runs chains of ten
+million calls with stack arguments, pairs, floats, buffers and saved
+registers. The [random graphs](differential.md#mixed-types-traps-and-rounding)
+also end with calls and check the unwind information at each instruction.
+
 ## Validation, passes and emission
 
 `verify_graph(g)` returns a width vector for each block. It checks every
@@ -347,6 +441,7 @@ both report the following errors from `armature::ir::Error`.
 | `InvalidLocal(block, id)` | An exit reads an unknown value |
 | `InvalidTrapOperand(block, id)` | A reason or site is not I64 |
 | `InvalidCondition(block)` | The condition has the wrong width |
+| `InvalidTail(block, id)` | The ID is not that of the last node, or that node is not a call that [can end a graph](#tail-calls) |
 | `InvalidTarget(source, destination)` | A destination block is missing |
 | `EdgeArity(source, destination)` | The argument count differs |
 | `EdgeWidth(source, destination, index)` | Argument at this position has the wrong width |
@@ -525,9 +620,9 @@ the same argument several times or permute arguments in a cycle.
 For single-word arguments, edges with at most two actual copies
 [skip the temporary source list](design.md#sparse-block-transfers).
 The number of unchanged parameters does not affect this shortcut.
-In leaf functions, pass loop-invariant values directly as edge arguments.
-The allocator can [keep integer registers consistent across loop blocks](design.md#register-assignments-across-loop-edges)
-even when their parameter positions differ. If the values spill, the
+Pass loop-invariant values directly as edge arguments.
+The allocator [keeps them in one register across blocks](design.md#register-assignments-across-blocks)
+where it can, even when their parameter positions differ. If the values spill, the
 allocator also tries to [match integer spill slots across forward edges](design.md#matching-spill-slots-across-blocks).
 Pass values in the order your destination block needs them. Both
 optimizations run during allocation, including without graph passes.

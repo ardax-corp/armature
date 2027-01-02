@@ -33,11 +33,14 @@ jobs:
           scripts/check-android.sh
           scripts/check-coff.sh
           scripts/check-windows-debug.sh
+          scripts/check-windows-value-trace.sh
+          scripts/export-windows-lifetimes.sh
           scripts/check-macos-jit.sh
           scripts/check-windows-jit.sh
           scripts/check-precision.sh --cross
           scripts/check-cpu-features.sh
           scripts/export-vector-signatures.sh
+          scripts/export-windows-cleanup.sh
           scripts/check-link.sh
           scripts/check-custom-rela.sh
           scripts/check-static-link.sh --cross
@@ -49,10 +52,13 @@ jobs:
           scripts/check-graph-runtime.sh large_frames --cross
           scripts/check-graph-runtime.sh indexed_access --cross
           scripts/check-graph-runtime.sh vector_compare --cross
+          scripts/check-graph-runtime.sh vector_shift --cross
           scripts/check-graph-runtime.sh vector_search --cross
           scripts/check-graph-runtime.sh select --cross
           scripts/check-graph-runtime.sh overflow --cross
           scripts/check-graph-runtime.sh leaf_pressure --cross
+          scripts/check-graph-runtime.sh preserved --cross
+          scripts/check-graph-runtime.sh tail_calls --cross
           CHECKS
       - uses: actions/upload-artifact@v4
         with:
@@ -60,6 +66,7 @@ jobs:
           path: |
             target/win64.dll
             target/windows-jit.bin
+            target/windows-lifetimes.obj
             target/x86_64-windows-data.o
             target/x86_64-windows-precision.o
           if-no-files-found: error
@@ -84,6 +91,8 @@ jobs:
           path: |
             target/armature-debug.dll
             target/armature-debug.pdb
+            target/armature-trace.dll
+            target/armature-trace.pdb
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
@@ -286,6 +295,9 @@ jobs:
       - name: Check Windows graph fixtures
         shell: bash
         run: scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
+      - name: Throw C++ exceptions through generated code
+        shell: bash
+        run: scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
       - uses: actions/download-artifact@v4
         with:
           name: win64-debug
@@ -293,10 +305,17 @@ jobs:
       - name: Check native PDB source lines and inline frames with DbgHelp
         run: clang -O2 tests/windows_debug.c -ldbghelp -o target/windows-debug.exe
       - run: ./target/windows-debug.exe
+      - name: Follow one value through every instruction with DbgHelp
+        run: clang -O2 -funwind-tables tests/windows_value_trace.c -ldbghelp -o target/windows-trace.exe
+      - run: ./target/windows-trace.exe
       - run: clang -O2 -funwind-tables tests/windows.c -o target/windows.exe
       - run: ./target/windows.exe
-      - run: clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -o target/windows-jit.exe
+      - run: clang -O2 -funwind-tables tests/windows_jit.c runtime/windows_jit.c -ldbghelp -o target/windows-jit.exe
       - run: ./target/windows-jit.exe
+      - name: Load, fail and close JIT images with the compiler inside
+        # Coil writes objects for MinGW, which the runner has.
+        run: gcc -static -O2 -Iruntime tests/jit_faults.c target/windows-lifetimes.obj -lntdll -luserenv -lws2_32 -ldbghelp -o target/windows-lifetimes.exe
+      - run: ./target/windows-lifetimes.exe
       - run: clang -O2 -DNATIVE_TEST tests/data.c target/x86_64-windows-data.o -o target/check-data.exe
       - run: ./target/check-data.exe
       - run: clang -O2 tests/precision.c target/x86_64-windows-precision.o -o target/precision.exe

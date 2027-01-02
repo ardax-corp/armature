@@ -77,7 +77,7 @@ An object that parses successfully proves only the first step.
 | Linux AArch64 AAPCS64 | ELF64, NEON, opt-in LSE helpers, Linux JIT | Indirect results, instruction cache synchronization |
 | Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, Zbb, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
 | macOS Intel and Apple Silicon | Two Mach-O ABIs, native loaders, compact unwind and DWARF | Exercise each ABI separately, especially variadics, unwind fallback, debugger visibility and executable memory policy |
-| Windows x64, experimental | COFF, CodeView, dynamic function tables | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks |
+| Windows x64, experimental | COFF, opt-in POPCNT, LZCNT, BMI1 and BMI2, CodeView, termination handlers, native loader | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks. Ordinary signatures reject I128 |
 
 ## Remaining work in suggested order
 
@@ -127,6 +127,12 @@ record layouts and exercise rejection before expanding classification.
 on all six ABIs. Structs that contain a vector and vectors in variadic
 calls are still rejected.
 
+**Covered.** [Tail calls](blocks.md#tail-calls) replace the frame of their
+function on every target. `check-graph-runtime.sh tail_calls --cross` runs
+them against C, and the matrix checks the unwind data of their epilogues.
+**Gaps.** Arguments that Windows x64 passes as the address of a copy need an
+ordinary call. The typed C profile has no record for a tail call yet.
+
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
 addend, count and ELF call limits. They also compare RV64 instructions with
@@ -163,33 +169,35 @@ infer roots from integer width.
 On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
 through folding, inlining, a spill, a call and a join on all three targets.
 LLDB does the same on both macOS architectures and Linux x86-64, in objects
-and JIT images.
+and JIT images. DbgHelp does it on Windows x64.
 
-**Audit.** Repeat that trace in a debugger for Windows. Use
-`codeview_locals.coil` and the platform frame writers. Inspect actual
-breakpoints, parameters, moving locals, unavailable values, inline frames
-and line stepping. Check prologues, epilogues and multiple exits.
+**Audit.** Inspect actual breakpoints, parameters, moving locals,
+unavailable values, inline frames and line stepping. Check prologues,
+epilogues and multiple exits.
 
-**Gap.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
-handle explicit owners on Linux and macOS, in objects and JIT images. Extend
-protected calls to Windows. First prove a native stack walk through the frame.
-Then throw through direct and indirect calls with stack arguments, local
-owners and buffered results. Verify cleanup order, exactly-once release
-and propagation to the original catcher. A normal return must skip the
-exception path. Test explicit traps, runtime error returns, debugger
-walks and system exception cleanup independently.
+**Covered.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
+on Linux and macOS and [termination handlers](modules.md#release-owners-on-windows)
+on Windows release explicit owners, in objects and JIT images.
+
+**Audit.** For every new kind of protected call, throw through
+direct and indirect calls with stack arguments, local owners and buffered
+results. Verify cleanup order, exactly-once release and propagation to the
+original catcher. A normal return must skip the exception path. Test
+explicit traps, runtime error returns, debugger walks and system exception
+cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
 
-The Linux loader has tests for two copies, failed loads, retried removal
-and repeated use. The JIT guide states
+The Linux and Windows loaders have tests for two copies, failed loads,
+retried removal and repeated use. The JIT guide states
 [who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
 
 The macOS loader runs [under the hardened runtime](jit.md#sign-for-the-hardened-runtime)
-and registers images with [LLDB](jit.md#debug-in-lldb).
+and registers images with [LLDB](jit.md#debug-in-lldb). Windows offers
+[no registration for a debugger](jit.md#debug-generated-code-on-windows),
+only names inside the process.
 
-**Gap.** Add native debugger registration
-for Windows. Start with a platform fixture that loads two copies
+**Audit.** For a new platform, start with a fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
@@ -206,21 +214,25 @@ for rebinding, overflow, executable permissions and frame coverage.
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
 [Search loops](search-loops.md) in one or two arrays and copies up to a
-value, without a promise about the memory behind the match.
+value, without a promise about the memory behind the match. Overflow checks
+of elements, indices and totals of smaller elements.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data and keep a total, and an overflow check per
-  element.
-- Totals wider than their elements, floating-point `Select`, and addresses
-  that move backwards or skip elements.
+- Loops that stop on data and keep a total. This includes a total with an
+  overflow check whose elements have its own size. Expect little from that
+  one on SSE2: testing and adding two I64 lanes takes about as long as the
+  two scalar additions with their checks.
+- Floating-point `Select`, and addresses that move backwards or skip
+  elements.
 - Chains of vector operations in a function that takes or returns vectors.
   Each vector lives in two I64 registers between operations, so each
   operation builds its inputs in a stack slot first. Every further F32x4
   addition in a chain takes 11 instructions on x86-64 and AArch64, where
   one would do. Keep such values in one vector register inside a block.
-- Shifts by one count in all lanes. SSE2 has such an instruction, but
-  kernels describe a count per lane.
+- Shifts of 32- and 64-bit lanes by a count that is known only at run time,
+  on x86-64. SSE2 can shift all lanes by a count from a register, but
+  kernels describe only literal counts or a count per lane.
 
 Select one missed loop shape from a measured workload. Prove dependencies
 and memory bounds, then compare scalar and packed output for zero length, partial vectors,
@@ -278,9 +290,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
-are open.
+integer, F32 and vector kernels and compares them with native code on a
+software Vulkan driver. Workgroups can share memory. F64 and a run on a real
+GPU are open.
 
 ## Research issue index
 
@@ -330,10 +342,10 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh`, `check-static-link.sh --cross` |
-| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
+| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-graph-runtime.sh tail_calls --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |
+| Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-lifetimes.sh`, `check-windows-value-trace.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

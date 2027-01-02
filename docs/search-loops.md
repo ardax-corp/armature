@@ -2,7 +2,8 @@
 
 Use `armature::search_loops::vectorize_search_loops` to run loops that stop
 on loaded data with SIMD: find a value or the end of a string, find the
-first difference of two arrays, or copy up to a terminator. Callers need no
+first difference of two arrays, copy up to a terminator, or check every
+element for overflow. Callers need no
 promise about the memory behind the match. The pass changes nothing it
 can't prove. Run it before
 block layout, in any order with [counted loops](counted-loops.md), which
@@ -71,18 +72,19 @@ The packed loop only looks for the iteration that may leave the loop. The
 original loop then runs that iteration, so results, exits and traps are its
 own.
 
-1. A guard checks that at least 24 iterations pass every test that does not
-   depend on data. Without such a test, as in `strlen`, there is no limit
-   to check.
-2. A copy of the loop runs the first eight iterations. Many searches end
-   there, before the setup below would pay off.
+1. A copy of the loop runs the first eight iterations. Many searches end
+   there, for example most attempts of a text search inside another loop.
+   Until then the pass adds no more than a counter.
+2. A guard checks that at least 24 more iterations pass every test that does
+   not depend on data. Without such a test, as in `strlen`, there is no
+   limit to check.
 3. A packed loop tests blocks of 16 bytes, and four blocks at a time as
    soon as it can.
 4. When a lane would leave the loop, its index follows from the position of
    the lowest set bit in the mask. The original loop continues there, and
    also where the limit is reached.
 
-If the guard fails, the original loop runs from the start.
+If the guard fails, the original loop continues from there.
 
 A loop that **stores** writes a block only after its mask has shown that no
 lane leaves. The original loop runs the last block from its beginning and
@@ -129,7 +131,7 @@ The loop must be a single path from its header back to itself, over up to
 
 | Part | Accepted |
 | --- | --- |
-| Tests on data | Any number, each with its own exit. Each compares calculated lanes with constants or unchanging values. Joined tests (`And`, `Or`) and negated ones work |
+| Tests on data | Any number, each with its own exit. Each compares calculated lanes with constants or unchanging values. Joined tests (`And`, `Or`) and negated ones work, and so do [overflow checks](#check-elements-for-overflow) |
 | Other tests | None, or any number of those that counted loops accept |
 | Addresses | Up to three. Each iteration loads or stores the element at each of them and moves forward by one element. Two elements of one array count as two addresses |
 | Elements | 8, 16, 32 and 64-bit integers, F32 and F64 |
@@ -140,6 +142,24 @@ The loop must be a single path from its header back to itself, over up to
 NaN and negative zero behave as in the scalar comparison. A narrow element
 can be compared with a runtime I32. The guard checks that the value fits
 the element, and the original loop runs if it does not.
+
+## Check elements for overflow
+
+A loop can leave, or trap, as soon as an operation on an element overflows.
+Calculate the flag with [checked arithmetic](typed.md#checked-arithmetic)
+and branch on it:
+
+| Operation | Accepted |
+| --- | --- |
+| `Add` and `Sub` | I32 and I64, signed and unsigned, for two elements or an element and an unchanging value. An unsigned I64 `Sub` needs a comparison that SSE2 lacks, so the default policy leaves it |
+| `Mul` | By a literal other than −1, 0 and 1. The lanes compare the element with the limits for which the product fits |
+| An index or counter | Like in [counted loops](counted-loops.md#check-totals-and-indices-for-overflow), if the check looks no further than the next iteration |
+
+Everything in front of the element that overflows is stored, and nothing
+behind it. Two elements multiplied with each other keep the loop scalar,
+since no lane holds the upper half of their product.
+
+## Rejected loops
 
 These loops stay as they are:
 
@@ -194,7 +214,8 @@ See the [measurements](design.md#search-loops) for run time, code size and
 compile time.
 
 Run `scripts/check-graph-runtime.sh vector_find --cross` on Linux x86-64 to
-compare [19 loops](../testing/search_shapes.coil) and 64 random ones with
+compare [19 loops](../testing/search_shapes.coil), seven
+[with overflow checks](../testing/checked_shapes.coil) or I64 order, and 64 random ones with
 their scalar form. The [test](../tests/vector_find.c) puts a match in each
 lane of the first groups at every start offset, surrounds the array with
 elements that match as well, and ends it at a protected page, with limits
@@ -202,7 +223,8 @@ far behind that page. [`scripts/fuzz.py --only searches`](fuzzing.md) tries
 other random loops.
 
 `scripts/check-graph-runtime.sh vector_pairs --cross` does the same for
-[14 loops](../testing/pair_shapes.coil) over two arrays or with stores. Each
+[14 loops](../testing/pair_shapes.coil) over two arrays or with stores, and
+[six more](../testing/checked_shapes.coil) that check for overflow. Each
 array ends at a protected page of its own right behind the last element that
 the scalar loop touches, and destinations overlap the sources at every
 distance up to 100 bytes.

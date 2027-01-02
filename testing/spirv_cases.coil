@@ -10,6 +10,7 @@ use armature::ir::Conversion;
 use armature::ir::Error;
 use armature::ir::FloatCmp;
 use armature::ir::Node;
+use armature::ir::Shape;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::spirv::ComputeShader;
@@ -22,6 +23,8 @@ use io::file::write_bytes;
 use io::stdout;
 use io::sync::write_all;
 use spirv_floats::{floats, mix, ratios};
+use spirv_groups::{MEMBERS, alone, contended, exchange, group_inputs, scan, shared_operations};
+use spirv_lanes::{operations, places, places_mix, quotients, weave};
 use spirv_memory::{bits, narrow, pair, pair_hash, stir};
 use string::to_bytes;
 
@@ -164,6 +167,8 @@ enum Kind {
     Single,
     // They use bytes, halves and bit operations.
     Narrow,
+    // They carry a vector.
+    Lanes,
 }
 
 shared class Random {
@@ -178,16 +183,19 @@ impl Random {
     }
 }
 
-// Row address, steps left, hash, a 32-bit word, a flag and maybe an F32.
+// Row address, steps left, hash, a 32-bit word, a flag and maybe an F32 or a vector.
 fn state(Kind kind) -> Vec<Width> {
     let list: Vec<Width> = [Width::I64, Width::I64, Width::I64, Width::I32, Width::Bool];
     if kind == Kind::Single {
         list.push(Width::F32);
     }
+    if kind == Kind::Lanes {
+        list.push(Width::I32x4);
+    }
     return list;
 }
 
-// Mix the block number into the state and store the hash, so that the
+// Mix the block extra into the state and store the hash, so that the
 // buffer shows which blocks ran and in which order.
 fn step(Block b, int salt, Kind kind) -> Vec<int> {
     let one = b.push(Node::Const(Width::I64, 1));
@@ -195,12 +203,21 @@ fn step(Block b, int salt, Kind kind) -> Vec<int> {
     let prime = b.push(Node::Const(Width::I64, 0x100000001b3));
     let word = b.push(Node::Convert(Conversion::ZeroExtend, 3));
     let mixed = b.push(Node::Apply(Binary::Xor, 2, word));
-    let number = -1;
+    let extra = -1;
     if kind == Kind::Single {
-        number = mix(b, 5, 3, salt);
-        let bits = b.push(Node::Convert(Conversion::Bitcast, number));
+        extra = mix(b, 5, 3, salt);
+        let bits = b.push(Node::Convert(Conversion::Bitcast, extra));
         let high = b.push(Node::Convert(Conversion::ZeroExtend, bits));
         mixed = b.push(Node::Apply(Binary::Add, mixed, high));
+    }
+    if kind == Kind::Lanes {
+        extra = weave(b, 5, mixed, salt);
+        let wide = b.push(Node::Reinterpret(Width::I128, extra));
+        for index in [0, 1] {
+            let half = b.push(Node::Word(wide, index));
+            mixed = b.push(Node::Apply(Binary::Add, mixed, half));
+        }
+        let _ = b.push(Node::StoreAt(0, salt % 31 * 16 + 4, extra));
     }
     if kind == Kind::Narrow {
         mixed = stir(b, 0, mixed, salt);
@@ -217,8 +234,8 @@ fn step(Block b, int salt, Kind kind) -> Vec<int> {
         ),
     );
     let next: Vec<int> = [0, fuel, hash, low, b.push(Node::Apply(Binary::Xor, 4, flag))];
-    if number >= 0 {
-        next.push(number);
+    if extra >= 0 {
+        next.push(extra);
     }
     return next;
 }
@@ -252,6 +269,9 @@ fn start(Kind kind) -> Block {
     let now: Vec<int> = [row, fuel, hash, 2, flag];
     if kind == Kind::Single {
         now.push(b.push(Node::LoadAt(Width::F32, row, 8)));
+    }
+    if kind == Kind::Lanes {
+        now.push(b.push(Node::LoadAt(Width::I32x4, row, 8)));
     }
     b.exit = Exit::Jump(new Edge(1, now));
     return b;
@@ -547,16 +567,34 @@ fn main() {
     let kernel = new ComputeShader((8, 1, 1), kernel_inputs());
     out.write("endless", kernel, endless())?;
     out.write("deep", kernel, deep())?;
+    // Only validated, since the software driver does not promise subnormals.
+    out.write("strict_floats", kernel, floats(kernel_params()))?;
+    out.options.floats.subnormal = false;
     out.random("", Kind::Plain, 150, 1000)?;
     out.calls("", 60)?;
     out.kernel("bits", bits(kernel_params()))?;
     out.kernel("narrow", narrow(kernel_params()))?;
     out.random("narrow_", Kind::Narrow, 50, 100)?;
+    for (name, shape) in [
+        ("lanes_i8", Shape::I8x16),
+        ("lanes_i16", Shape::I16x8),
+        ("lanes_i32", Shape::I32x4),
+        ("lanes_i64", Shape::I64x2),
+        ("float_lanes", Shape::F32x4),
+    ] {
+        out.kernel(name, operations(shape, kernel_params()))?;
+    }
+    out.random("lanes_", Kind::Lanes, 50, 100)?;
+    let _ = m.graph("places_mix", places_mix())?;
+    out.options.define("places_mix", places_mix());
+    out.kernel("places", places(kernel_params()))?;
     // The same kernels with a storage buffer in place of a device address.
     out.inputs[1] = Input::Buffer(0, 0);
     out.kernel("buffer_integers", integers())?;
     out.kernel("buffer_narrow", narrow(kernel_params()))?;
     out.random("buffer_", Kind::Narrow, 50, 100)?;
+    out.random("buffer_lanes_", Kind::Lanes, 50, 50)?;
+    out.kernel("buffer_places", places(kernel_params()))?;
     out.calls("buffer_", 30)?;
     out.inputs = kernel_inputs();
     let both: Vec<Input> = [Input::GlobalId(0), Input::Buffer(0, 0), Input::Buffer(0, 1)];
@@ -564,12 +602,24 @@ fn main() {
     out.options.define("pair_hash", pair_hash());
     out.add("pair", new ComputeShader((8, 1, 1), both), pair())?;
     out.options.functions = Vec::new();
-    // Only validated, since the software driver does not promise subnormals.
-    out.write("strict_floats", kernel, floats(kernel_params()))?;
-    out.options.floats.subnormal = false;
+    out.options.operations = shared_operations();
+    let group = new ComputeShader((MEMBERS, 1, 1), group_inputs());
+    out.add("group_scan", group, scan())?;
+    out.add("group_contended", group, contended())?;
+    out.add("group_alone", group, alone())?;
+    for seed in 0..30 {
+        let callee = "group_body_" + seed.show();
+        let random = new Random(seed, Kind::Plain);
+        let body = new Program([pass()], random, false).finish(Width::I64, None);
+        let _ = m.graph(callee, body)?;
+        out.options.functions = [(callee, body)];
+        out.add("group_exchange_" + seed.show(), group, exchange(callee))?;
+    }
+    out.options.functions = Vec::new();
     out.kernel("float_all", floats(kernel_params()))?;
     out.random("float_", Kind::Single, 100, 300)?;
     out.options.floats.approximate = true;
+    out.kernel("float_quotients", quotients(kernel_params()))?;
     out.kernel("float_ratios", ratios(kernel_params()))?;
     if write_bytes(argv[1] + "/reference.o", m.finish()?).is_err() ||
        write_all(stdout(), to_bytes(out.names)).is_err() {

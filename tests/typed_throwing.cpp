@@ -1,5 +1,6 @@
 // A generated caller must not release a handle already transferred to
 // another generated frame, including when that frame's callback throws.
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -17,7 +18,7 @@ extern "C" Handle observe(Handle borrowed) {
 
 extern "C" void drop_ref(Handle h) noexcept {
     assert(drops < 2 && h == (drops == 0 ? second : first));
-    assert(std::uncaught_exceptions() == static_cast<int>(fail));
+    assert(releasing(fail));
     ++drops;
 }
 

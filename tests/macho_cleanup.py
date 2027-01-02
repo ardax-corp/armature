@@ -52,6 +52,35 @@ def uleb(data, at):
             return value, at
 
 
+def saves(code, arm):
+    """The low bits of the record, from the stores at the start of the code."""
+    bits = words = at = 0
+    while arm:
+        word, at = int.from_bytes(code[at:at + 4], "little"), at + 4
+        if word & 0xFF0003E0 == 0xD10003E0 or at <= 8:
+            continue  # SUB SP, and the frame record
+        kind = {0xA9000000: (19, 0), 0x6D000000: (8, 8)}.get(word & 0xFFC00000)
+        low, high, offset = word & 31, word >> 10 & 31, (word >> 15 & 127) - 128
+        # STP of a pair at the next lower address below X29.
+        if not kind or word >> 5 & 31 != 29 or offset != -words - 2 or low != high + 1:
+            return bits
+        words += 2
+        bits |= 1 << (high - kind[0]) // 2 + kind[1]
+    # MOV [RBP - d], reg for the next lower word below RBP each time. The
+    # record lists the registers from the lowest word up.
+    numbers = {3: 1, 12: 2, 13: 3, 14: 4, 15: 5}
+    at, count = 4, 0
+    if code[at:at + 3] in (b"\x48\x83\xec", b"\x48\x81\xec"):
+        at += 7 if code[at + 1] == 0x81 else 4
+    while code[at] in (0x48, 0x4C) and code[at + 1] == 0x89 and code[at + 2] & 0xC7 == 0x45:
+        reg = code[at + 2] >> 3 & 7 | (8 if code[at] == 0x4C else 0)
+        if reg not in numbers or code[at + 3] != 256 - 8 * (count + 1):
+            break
+        bits = bits << 3 | numbers[reg]
+        count, at = count + 1, at + 4
+    return bits | count << 16
+
+
 def check(path):
     data = Path(path).read_bytes()
     arm, sections, symbols = load(data)
@@ -71,11 +100,12 @@ def check(path):
         assert fixes[32 * i] == (UNSIGNED, 1) and personality == table == 0
         name = functions[start]
         frame = 0x04000000 if arm else 0x01000000
+        frame |= saves(data[text[3] + start:text[3] + start + length], arm)
         if mode == frame:
             assert 32 * i + 16 not in fixes and 32 * i + 24 not in fixes
             continue
         seen += 1
-        assert mode == frame | 0x40000000
+        assert mode == frame | 0x40000000, (name, hex(mode), hex(frame))
         assert fixes[32 * i + 16] == (UNSIGNED, PERSONALITY)
         assert fixes[32 * i + 24] == (UNSIGNED, "_GCC_except_table." + name[1:])
         at = offset + tables["_GCC_except_table." + name[1:]] - address
@@ -111,5 +141,6 @@ def check(path):
     print(f"{path}: {seen} functions with landing pads")
 
 
-for item in sys.argv[1:]:
-    check(item)
+if __name__ == "__main__":
+    for item in sys.argv[1:]:
+        check(item)

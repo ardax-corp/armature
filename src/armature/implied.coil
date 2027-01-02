@@ -1,0 +1,186 @@
+// What one test says about another test of the same values.
+use armature::ir::Binary;
+use armature::simplify::compare;
+
+const LESS = 1;
+
+const SAME = 2;
+
+const MORE = 4;
+
+const LOWEST = -9223372036854775807 - 1;
+
+const HIGHEST = 9223372036854775807;
+
+/// A relation between a value and another value, or a literal if y is -1.
+class Test {
+    pub op: Binary,
+    pub x: int,
+    pub y: int,
+    // Sign-extended from the width of x.
+    pub literal: int,
+}
+
+/// The same relation with its operands exchanged.
+fn mirrored(Binary op) -> Binary {
+    return match op {
+        Binary::LtS => Binary::GtS,
+        Binary::LtU => Binary::GtU,
+        Binary::LeS => Binary::GeS,
+        Binary::LeU => Binary::GeU,
+        Binary::GtS => Binary::LtS,
+        Binary::GtU => Binary::LtU,
+        Binary::GeS => Binary::LeS,
+        Binary::GeU => Binary::LeU,
+        default => op,
+    };
+}
+
+/// The relation that holds when this one does not.
+fn opposite(Binary op) -> Binary {
+    return match op {
+        Binary::Eq => Binary::Ne,
+        Binary::Ne => Binary::Eq,
+        Binary::LtS => Binary::GeS,
+        Binary::LtU => Binary::GeU,
+        Binary::LeS => Binary::GtS,
+        Binary::LeU => Binary::GtU,
+        Binary::GtS => Binary::LeS,
+        Binary::GtU => Binary::LeU,
+        Binary::GeS => Binary::LtS,
+        Binary::GeU => Binary::LtU,
+        default => op,
+    };
+}
+
+// The outcomes of a comparison that a relation accepts.
+fn outcomes(Binary op) -> int {
+    return match op {
+        Binary::Eq => SAME,
+        Binary::Ne => LESS | MORE,
+        Binary::LtS => LESS,
+        Binary::LtU => LESS,
+        Binary::LeS => LESS | SAME,
+        Binary::LeU => LESS | SAME,
+        Binary::GtS => MORE,
+        Binary::GtU => MORE,
+        default => SAME | MORE,
+    };
+}
+
+fn is_signed(Binary op) -> bool {
+    return op == Binary::LtS || op == Binary::LeS || op == Binary::GtS || op == Binary::GeS;
+}
+
+fn is_equality(Binary op) -> bool {
+    return op == Binary::Eq || op == Binary::Ne;
+}
+
+fn same_values(Binary fact, Binary query) -> Option<bool> {
+    let known = outcomes(fact);
+    let asked = outcomes(query);
+    // Signed and unsigned order only agree about equality.
+    if !is_equality(fact) &&
+       !is_equality(query) &&
+       is_signed(fact) != is_signed(query) &&
+       known != SAME {
+        return None;
+    }
+    if (known & asked) == known {
+        return Some(true);
+    }
+    if (known & asked) == 0 {
+        return Some(false);
+    }
+    return None;
+}
+
+// Values that satisfy the fact form an interval in its order. A relation
+// in that same order with one answer at both ends has it everywhere.
+fn same_value(Test fact, Test query) -> Option<bool> {
+    if fact.op == Binary::Eq {
+        return Some(compare(query.op, fact.literal, query.literal));
+    }
+    if fact.op == Binary::Ne {
+        if is_equality(query.op) && fact.literal == query.literal {
+            return Some(query.op == Binary::Ne);
+        }
+        return None;
+    }
+    let signed = is_signed(fact.op);
+    if !is_equality(query.op) && is_signed(query.op) != signed {
+        return None;
+    }
+    // Flipping the sign bit turns unsigned order into signed order.
+    let flip = if signed {
+        0
+    } else {
+        LOWEST
+    };
+    let c = fact.literal ^ flip;
+    let q = query.literal ^ flip;
+    let lo = LOWEST;
+    let hi = HIGHEST;
+    match outcomes(fact.op) {
+        LESS => {
+            if c == LOWEST {
+                return None;
+            }
+            hi = c - 1;
+        },
+        MORE => {
+            if c == HIGHEST {
+                return None;
+            }
+            lo = c + 1;
+        },
+        default => {
+            if (outcomes(fact.op) & LESS) != 0 {
+                hi = c;
+            } else {
+                lo = c;
+            }
+        },
+    }
+    if is_equality(query.op) {
+        if q < lo || q > hi {
+            return Some(query.op == Binary::Ne);
+        }
+        if lo == hi {
+            return Some(query.op == Binary::Eq);
+        }
+        return None;
+    }
+    let asked = outcomes(query.op);
+    let first = accepts(asked, lo, q);
+    return if first == accepts(asked, hi, q) {
+        Some(first)
+    } else {
+        None
+    };
+}
+
+fn accepts(int asked, int x, int y) -> bool {
+    return if x < y {
+        (asked & LESS) != 0
+    } else if x == y {
+        (asked & SAME) != 0
+    } else {
+        (asked & MORE) != 0
+    };
+}
+
+/// The result of a query where the fact holds, if it follows.
+fn implied(Test fact, Test query) -> Option<bool> {
+    if fact.x == query.x && fact.y == query.y {
+        return if fact.y < 0 {
+            same_value(fact, query)
+        } else {
+            same_values(fact.op, query.op)
+        };
+    }
+    if fact.y >= 0 && fact.x == query.y && fact.y == query.x {
+        return same_values(mirrored(fact.op), query.op);
+    }
+    return None;
+}

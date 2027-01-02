@@ -55,6 +55,20 @@ the shared memory by 16 pages at startup. Allow enough space for every
 worker. Startup traps if the allocation fails. Stacks are permanent
 allocations, so reuse worker instances for long-running programs.
 
+A producer that allocates the stacks itself calls `Module.given_stacks()`.
+The first instance then has the static stack of a module without threads,
+and the instance of a thread has none until `wasi_thread_start` calls
+[`wasm_threads::use_stack`](../src/armature/wasm_threads.coil) with the
+bounds of one. A function with a frame traps there before that.
+
+A linked object cannot check this. Until an instance calls `use_stack`, it
+uses the linker's one stack, which all instances share, and has no check for
+its end. Each thread must call it before any function with a frame, and the
+first instance should call it too. The same file has
+the bodies for atomic operations on words and for `memory.atomic.wait32`
+and `notify`, to resolve through an
+[adapter](#optional-runtime-adapters).
+
 The producer supplies `wasi_thread_start(i32, i32) -> void`. The host
 implements `wasi.thread-spawn(i32) -> i32` when requested. A worker
 instantiates the same module with the same shared memory and calls
@@ -188,8 +202,16 @@ Data addresses exported by the linker are i32 globals. Armature code
 zero-extends them to I64. Pair and wide calls still use the Armature
 signatures above, so a C caller may need a wrapper.
 
+A function that is declared and not defined is the linker's to find, also
+where only its address is taken, in code or in data. An adapter that
+binds one to a module other than `env` makes it an import of the linked
+module under that name. All definitions are visible to other objects.
+After `Module.export_only(names)` only those with these names are, and the
+linked module exports them. Each object can then have functions of its
+own with names that a C library also uses.
+
 Run `scripts/check-wasm-object.sh` after building the library to link
-two independently compiled objects and execute the result. Set `WASM_LD`
+independently compiled objects and execute the result. Set `WASM_LD`
 to a specific `wasm-ld` executable if needed. For example, to link
 the test objects after running that script
 
@@ -241,7 +263,7 @@ A bare trap emits `unreachable`. To report its reason and site, call
 a host function before the trap.
 
 Vector kernels operate on 16-byte snapshots. Common arithmetic,
-comparisons, shuffles and sign masks use SIMD128. Kernels with per-lane
+comparisons, shifts by one count, shuffles and sign masks use SIMD128. Kernels with per-lane
 shift counts, byte multiplication or unsigned I64 ordering fall back to
 scalar instructions. A module with packed instructions requires a SIMD
 engine. Use explicit buffers for vector parameters and results.
@@ -280,6 +302,9 @@ without slots get no frame for that.
 at once into a tail call, so a recursion of such calls takes no stack. The
 frame of the function is gone by then, so the callee may not use an address
 of one of its slots. Functions with release actions or source maps keep their calls.
+To choose for one call, or to end with an indirect call, use
+[`Exit::Tail`](blocks.md#tail-calls) in the graph instead. It always becomes
+a tail call and needs no setting of the module.
 
 Pass the same `Choices` to `wasm_key` when bodies are cached.
 

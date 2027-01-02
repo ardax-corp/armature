@@ -1,0 +1,1549 @@
+// Values that are equal in different blocks. A block only sees its own
+// values and its parameters, so first find where each parameter comes
+// from. Then number all values in an order where a block follows those
+// that dominate it. Memory takes part as one more parameter of each block.
+use armature::cse::commutes;
+use armature::flow::Flow;
+use armature::flow::complete_flow;
+use armature::flow::filled;
+use armature::flow::reverse_order;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::exit_inputs;
+use armature::graph::remap_exit;
+use armature::graph_forward::is_load;
+use armature::graph_forward::known_width;
+use armature::implied::Test;
+use armature::implied::implied;
+use armature::implied::mirrored;
+use armature::implied::opposite;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::MAX_ARGUMENTS;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::fixed_inputs;
+use armature::ir::infer;
+use armature::ir::is_comparison;
+use armature::ir::local_slot;
+use armature::ir::narrow_bytes;
+use armature::ir::operands;
+use armature::ir::variable_inputs;
+use armature::ir::width_bytes;
+use armature::loops::Layout;
+use armature::loops::layout;
+use armature::passes::is_store;
+use armature::passes::remap_node;
+use armature::places::Places;
+use armature::reachability::remove_unreachable_tracked;
+use armature::simplify::signed_value;
+
+/// Parameters of a loop, values moved in front of it included.
+const MAX_CARRIED = 10;
+
+const BUCKETS = 256;
+
+const UNKNOWN = -9223372036854775807;
+
+/// Bytes at an address that is a value plus a literal offset.
+class Access {
+    pub root: int,
+    pub off: int,
+    pub bytes: int,
+}
+
+// An operation that goes to the end of the block in front of a loop.
+class Moved {
+    pub node: Node,
+    pub width: Width,
+    pub head: int,
+    pub home: int,
+    // The original, for its source position.
+    pub from: int,
+}
+
+shared class Values {
+    pub g: Graph,
+    pub flow: Flow,
+    pub loops: Layout,
+    // First value of each block, then the number of values.
+    pub base: Vec<int>,
+    pub cyclic: bool,
+    pub owner: Vec<int>,
+    // An equal value whose block dominates this one, or the value itself.
+    pub number: Vec<int>,
+    // What takes the place of a value, or -1.
+    pub stand_in: Vec<int>,
+    // Memory at the start of a block. A state is the value ID of the last
+    // operation that may write, or -1 - b where paths meet in block b.
+    pub memory: Vec<int>,
+    // The state in front of an operation that may write.
+    pub before: Vec<int>,
+    pub last_write: Vec<int>,
+    pub widths: Vec<Option<Vec<Width>>>,
+    // Operations that may write in each loop, by header.
+    pub writes: Vec<Option<Vec<int>>>,
+    pub heads: Vec<int>,
+    pub links: Vec<int>,
+    pub entries: Vec<int>,
+    pub keys: Vec<Node>,
+    pub states: Vec<int>,
+    pub sums: Vec<int>,
+    pub taken: int,
+    pub moved: Vec<Moved>,
+    // The block in front of each loop, or -1.
+    pub front: Vec<int>,
+    pub fronts: Vec<int>,
+    // 1 if a branch always goes to its first edge, 2 for the second.
+    pub decided: Vec<int>,
+    pub changed: bool,
+}
+
+fn may_write(Node node) -> bool {
+    return match node {
+        Node::Apply(_, _, _) => false,
+        Node::Const(_, _) => false,
+        Node::Map(_, _) => false,
+        default => is_store(node) || variable_inputs(node).is_some(),
+    };
+}
+
+// A short summary of a node and the memory it reads. Equal summaries
+// still need a comparison.
+fn digest(Node node, int state) -> int {
+    return match node {
+        Node::Apply(_, a, b) => a * 31 + b * 1009 + 7,
+        Node::Const(_, n) => (n & 0xffffffff) * 17 + ((n >> 32) & 0xffffffff),
+        Node::LoadAt(_, p, off) => p * 31 + off * 5 + state * 4099,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            off,
+        ) => p * 31 + off * 5 + state * 4099 + 1,
+        default => {
+            let (a, b) = operands(node);
+            a * 37 + b * 1013 + 11
+        },
+    };
+}
+
+// The two most common kinds need no general comparison.
+fn same_node(Node a, Node b) -> bool {
+    if let Node::Apply(op, x, y) = a {
+        if let Node::Apply(kind, p, q) = b {
+            return x == p && y == q && op == kind;
+        }
+        return false;
+    }
+    if let Node::Const(w, n) = a {
+        if let Node::Const(t, m) = b {
+            return n == m && w == t;
+        }
+        return false;
+    }
+    return a == b;
+}
+
+fn bucket(int sum) -> int {
+    return (sum ^ (sum >> 7)) & (BUCKETS - 1);
+}
+
+// Operations whose result depends only on their operands and that are
+// worth a comparison. The others keep their own number.
+fn is_pure(Node node) -> bool {
+    return match node {
+        Node::Const(_, _) => true,
+        Node::WideConst(_, _) => true,
+        Node::Address(_) => true,
+        Node::Apply(_, _, _) => true,
+        Node::Float(_, _, _) => true,
+        Node::CompareFloat(_, _, _) => true,
+        Node::Select(_, _, _) => true,
+        Node::Unary(_, _) => true,
+        Node::Convert(kind, _) => kind != Conversion::Spill && kind != Conversion::Reload,
+        default => false,
+    };
+}
+
+fn is_literal(Node node) -> bool {
+    return match node {
+        Node::Const(_, _) => true,
+        Node::WideConst(_, _) => true,
+        default => false,
+    };
+}
+
+// An operation that costs at least one instruction per round. A test
+// belongs next to its branch.
+fn worth_moving(Node node) -> bool {
+    return match node {
+        Node::Apply(op, _, _) => !is_comparison(op),
+        Node::Float(_, _, _) => true,
+        Node::Unary(_, _) => true,
+        Node::Convert(_, _) => true,
+        Node::Address(_) => true,
+        // Most encoders build these in an integer register first.
+        Node::Const(Width::F64, n) => n != 0,
+        Node::Const(Width::F32, n) => n != 0,
+        default => is_load(node),
+    };
+}
+
+fn one_register(Width w) -> bool {
+    return match w {
+        Width::I32 => true,
+        Width::I64 => true,
+        Width::F32 => true,
+        Width::F64 => true,
+        default => false,
+    };
+}
+
+fn overlaps(Access a, Access b) -> bool {
+    return a.off < b.off + b.bytes && b.off < a.off + a.bytes;
+}
+
+fn goes_to(Exit exit, int target) -> int {
+    return match exit {
+        Exit::Jump(e) => if e.target == target {
+            1
+        } else {
+            0
+        },
+        Exit::Branch(_, y, n) => (if y.target == target {
+            1
+        } else {
+            0
+        }) + (if n.target == target {
+            2
+        } else {
+            0
+        }),
+        default => 0,
+    };
+}
+
+fn edges(Exit exit) -> Vec<Edge> {
+    return match exit {
+        Exit::Jump(e) => [e],
+        Exit::Branch(_, y, n) => [y, n],
+        default => [],
+    };
+}
+
+impl Values {
+    pub fn is_constant(int id) -> bool {
+        return if let Some(node) = self.node(id) {
+            is_literal(node)
+        } else {
+            false
+        };
+    }
+
+    pub fn place(Places map, int id) -> int {
+        let b = self.owner[id];
+        return map.rows[b][id - self.base[b] - self.g.blocks[b].params.len()];
+    }
+
+    pub fn count() -> int {
+        return self.owner.len();
+    }
+
+    pub fn node(int id) -> Option<Node> {
+        if id >= self.count() {
+            return Some(self.moved[id - self.count()].node);
+        }
+        let b = self.owner[id];
+        let i = id - self.base[b] - self.g.blocks[b].params.len();
+        return if i < 0 {
+            None
+        } else {
+            Some(self.g.blocks[b].nodes[i])
+        };
+    }
+
+    pub fn width(int id) -> Width {
+        if id >= self.count() {
+            return self.moved[id - self.count()].width;
+        }
+        let b = self.owner[id];
+        if let Some(row) = self.widths[b] {
+            return row[id - self.base[b]];
+        }
+        let block = self.g.blocks[b];
+        if let Some(w) = known_width(block, id - self.base[b]) {
+            return w;
+        }
+        // Passes only see verified blocks.
+        let row = infer(block.params, block.nodes).unwrap_or(Vec::new());
+        self.widths[b] = Some(row);
+        return row[id - self.base[b]];
+    }
+
+    pub fn home(int id) -> int {
+        return if id >= self.count() {
+            self.moved[id - self.count()].home
+        } else {
+            self.owner[id]
+        };
+    }
+
+    // A moved value is ready in front of its loop.
+    pub fn available(int id, int block) -> bool {
+        return self
+            .flow
+            .dominates(
+                if id >= self.count() {
+                    self.moved[id - self.count()].head
+                } else {
+                    self.owner[id]
+                },
+                block,
+            );
+    }
+
+    pub fn within(int block, int head) -> bool {
+        let at = self.loops.position[block];
+        return at >= self.loops.position[head] && at < self.loops.limit[head];
+    }
+
+    pub fn outside(int id, int head) -> bool {
+        if id >= self.count() {
+            let m = self.moved[id - self.count()];
+            return m.head == head || !self.within(m.head, head);
+        }
+        return !self.within(self.owner[id], head);
+    }
+
+    // Give each parameter the one value that all edges pass, if there is
+    // one. Start by assuming it and give up where two values meet.
+    pub fn settle() -> bool {
+        for round in 0..12 {
+            let changed = false;
+            for b in self.flow.order {
+                if b == 0 {
+                    continue;
+                }
+                changed = self.merge_params(b) || changed;
+                let old = self.memory[b];
+                if old == -1 - b {
+                    continue;
+                }
+                let found = self.meet(b, -1);
+                if found != old {
+                    self.memory[b] = found;
+                    changed = true;
+                }
+            }
+            // Only an edge back brings news to a block already seen.
+            if !changed || !self.cyclic {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    pub fn merge_params(int b) -> bool {
+        let first = self.base[b];
+        let count = self.g.blocks[b].params.len();
+        let found: Vec<int> = Vec::with_capacity(count);
+        for _ in 0..count {
+            found.push(UNKNOWN);
+        }
+        for j in self.flow.starts[b]..self.flow.starts[b + 1] {
+            let source = self.flow.predecessors[j];
+            match self.g.blocks[source].exit {
+                Exit::Jump(e) => self.pass_args(self.base[source], e, first, found),
+                Exit::Branch(_, y, n) => {
+                    if y.target == b {
+                        self.pass_args(self.base[source], y, first, found);
+                    }
+                    if n.target == b {
+                        self.pass_args(self.base[source], n, first, found);
+                    }
+                },
+                default => {},
+            }
+        }
+        let changed = false;
+        for p in 0..count {
+            let old = self.number[first + p];
+            if old != first + p && found[p] != old {
+                self.number[first + p] = found[p];
+                changed = true;
+            }
+        }
+        return changed;
+    }
+
+    pub fn pass_args(int base, Edge e, int first, Vec<int> found) {
+        for p in 0..found.len() {
+            let value = self.number[base + e.args[p]];
+            let old = found[p];
+            if value != UNKNOWN && value != old && value != first + p {
+                found[p] = if old == UNKNOWN {
+                    value
+                } else {
+                    first + p
+                };
+            }
+        }
+    }
+
+    // Memory where the edges into a block meet, without those from the
+    // loop of a header.
+    pub fn meet(int b, int head) -> int {
+        let found = UNKNOWN;
+        for j in self.flow.starts[b]..self.flow.starts[b + 1] {
+            let source = self.flow.predecessors[j];
+            if head >= 0 && self.within(source, head) {
+                continue;
+            }
+            let state = if self.last_write[source] >= 0 {
+                self.last_write[source]
+            } else {
+                self.memory[source]
+            };
+            if state == UNKNOWN || state == found || state == -1 - b {
+                continue;
+            }
+            if found != UNKNOWN {
+                return -1 - b;
+            }
+            found = state;
+        }
+        return found;
+    }
+
+    pub fn literal(int id) -> Option<int> {
+        if let Some(Node::Const(w, n)) = self.node(id) {
+            return Some(signed_value(w, n));
+        }
+        return None;
+    }
+
+    pub fn access(int p, int off, int bytes) -> Access {
+        let root = self.number[p];
+        for _ in 0..4 {
+            if let Some(Node::Apply(Binary::Add, a, b)) = self.node(root) {
+                let first = if root >= self.count() {
+                    0
+                } else {
+                    self.base[self.owner[root]]
+                };
+                let x = self.number[first + a];
+                let y = self.number[first + b];
+                if let Some(n) = self.literal(y) {
+                    if n > -2147483648 && n < 2147483648 {
+                        root = x;
+                        off += n;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        return new Access(root, off, bytes);
+    }
+
+    // The bytes that a load or store in a block uses.
+    pub fn accessed(int block, Node node) -> Option<Access> {
+        let base = self.base[block];
+        return match node {
+            Node::Load(w, p) => Some(self.access(base + p, 0, width_bytes(w))),
+            Node::LoadAt(w, p, off) => Some(self.access(base + p, off, width_bytes(w))),
+            Node::LoadNarrow(n, _, _, p) => Some(self.access(base + p, 0, narrow_bytes(n))),
+            Node::LoadNarrowAt(
+                n,
+                _,
+                _,
+                p,
+                off,
+            ) => Some(self.access(base + p, off, narrow_bytes(n))),
+            Node::Store(p, v) => Some(self.access(base + p, 0, width_bytes(self.width(base + v)))),
+            Node::StoreAt(p, off, v) => Some(
+                self.access(base + p, off, width_bytes(self.width(base + v))),
+            ),
+            Node::StoreNarrow(n, p, _) => Some(self.access(base + p, 0, narrow_bytes(n))),
+            Node::StoreNarrowAt(n, p, off, _) => Some(self.access(base + p, off, narrow_bytes(n))),
+            default => None,
+        };
+    }
+
+    // An access within the bounds of its own local slot.
+    pub fn in_slot(Access a) -> bool {
+        if let Some(node) = self.node(a.root) {
+            if let Some(slot) = local_slot(node) {
+                let (bytes, _) = slot;
+                return a.off >= 0 && a.off + a.bytes <= bytes;
+            }
+        }
+        return false;
+    }
+
+    // An argument cannot point to a slot that did not exist at the call.
+    pub fn apart(Access a, Access b) -> bool {
+        if a.root == b.root {
+            return !overlaps(a, b);
+        }
+        let first = self.in_slot(a);
+        let second = self.in_slot(b);
+        let inputs = self.g.blocks[0].params.len();
+        return (first && second) || (first && b.root < inputs) || (second && a.root < inputs);
+    }
+
+    pub fn writes_apart(int id, Access a) -> bool {
+        if let Some(node) = self.node(id) {
+            if let Some(w) = self.accessed(self.owner[id], node) {
+                return self.apart(a, w);
+            }
+        }
+        return false;
+    }
+
+    // Whether no round of a loop can write to these bytes.
+    pub fn steady(int head, Access a) -> bool {
+        let row: Vec<int> = match self.writes[head] {
+            Some(known) => known,
+            None => {
+                let found: Vec<int> = Vec::new();
+                for at in self.loops.position[head]..self.loops.limit[head] {
+                    let b = self.loops.order[at];
+                    if self.last_write[b] < 0 {
+                        continue;
+                    }
+                    let block = self.g.blocks[b];
+                    let first = self.base[b] + block.params.len();
+                    for i in 0..block.nodes.len() {
+                        if may_write(block.nodes[i]) {
+                            found.push(first + i);
+                        }
+                    }
+                }
+                self.writes[head] = Some(found);
+                found
+            },
+        };
+        if row.len() > 16 {
+            return false;
+        }
+        for id in row {
+            if !self.writes_apart(id, a) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Look past writes to other bytes. Return the state that the load
+    // depends on, or the value that the last write left in its place.
+    pub fn origin(int state, Access a, Option<Width> full) -> (int, int) {
+        for _ in 0..8 {
+            if state >= 0 {
+                if self.writes_apart(state, a) {
+                    state = self.before[state];
+                    continue;
+                }
+                if let Some(w) = full {
+                    let block = self.owner[state];
+                    let node = self.node(state) ?? Node::Const(Width::I64, 0);
+                    let value = match node {
+                        Node::Store(_, v) => v,
+                        Node::StoreAt(_, _, v) => v,
+                        default => -1,
+                    };
+                    if value >= 0 && self.width(self.base[block] + value) == w {
+                        if let Some(s) = self.accessed(block, node) {
+                            if s.root == a.root && s.off == a.off {
+                                return (state, self.base[block] + value);
+                            }
+                        }
+                    }
+                }
+                return (state, -1);
+            }
+            let b = -1 - state;
+            if b == 0 ||
+               self.loops.header[b] != b ||
+               self.loops.irreducible[b] ||
+               !self.outside(a.root, b) ||
+               !self.steady(b, a) {
+                break;
+            }
+            let outer = self.meet(b, b);
+            if outer == state || outer == UNKNOWN {
+                break;
+            }
+            state = outer;
+        }
+        return (state, -1);
+    }
+
+    pub fn find(Node key, int state, int sum, int block) -> int {
+        let at = self.heads[bucket(sum)];
+        for _ in 0..16 {
+            if at < 0 {
+                break;
+            }
+            if self.sums[at] == sum && self.states[at] == state && same_node(self.keys[at], key) {
+                let id = self.entries[at];
+                if is_literal(key) || self.available(id, block) {
+                    return id;
+                }
+                // Blocks beside each other repeat an operation more often
+                // than they share it, so the later one takes this entry.
+                self.taken = at;
+                return -1;
+            }
+            at = self.links[at];
+        }
+        self.taken = -1;
+        return -1;
+    }
+
+    // Directly after the search for the same key.
+    pub fn remember(Node key, int state, int sum, int id) {
+        if self.taken >= 0 {
+            self.entries[self.taken] = id;
+            return;
+        }
+        let slot = bucket(sum);
+        self.links.push(self.heads[slot]);
+        self.heads[slot] = self.entries.len();
+        self.entries.push(id);
+        self.keys.push(key);
+        self.states.push(state);
+        self.sums.push(sum);
+    }
+
+    // Blocks that every round runs before anything can end the loop.
+    pub fn always_runs(int head, int block) -> bool {
+        let at = head;
+        for _ in 0..16 {
+            if at == block {
+                return true;
+            }
+            if let Exit::Jump(e) = self.g.blocks[at].exit {
+                if e.target != head && self.within(e.target, head) {
+                    at = e.target;
+                    continue;
+                }
+            }
+            return false;
+        }
+        return false;
+    }
+
+    pub fn every_round(int head, int block) -> bool {
+        for j in self.flow.starts[head]..self.flow.starts[head + 1] {
+            let source = self.flow.predecessors[j];
+            if self.within(source, head) && !self.flow.dominates(block, source) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // The outermost loop that an operation does not depend on, or -1.
+    pub fn leaves(int block, Node key, Option<Access> load) -> int {
+        let found = -1;
+        let inner = self.loops.header[block];
+        let head = inner;
+        let (a, b) = operands(key);
+        // The block whose rounds count. An operation that left a loop runs
+        // once for each start of that loop, even if a test in front of the
+        // loop skips it. Computing it ahead of that test, once for all
+        // rounds of the next loop, is no more work unless the test always
+        // skips it. A load may only be skipped along with the loop.
+        let at = block;
+        while head > 0 {
+            if head != inner && load.is_none() {
+                at = self.flow.parent[found];
+                if let Exit::Jump(_) = self.g.blocks[at].exit {
+                    at = self.flow.parent[at];
+                }
+            }
+            if head != inner && (self.loops.irreducible[head] || !self.every_round(head, at)) {
+                break;
+            }
+            let fixed = true;
+            for id in [a, b] {
+                if id >= 0 && !self.outside(id, head) {
+                    if let Some(node) = self.node(id) {
+                        if is_literal(node) {
+                            continue;
+                        }
+                    }
+                    fixed = false;
+                }
+            }
+            if let Some(access) = load {
+                fixed = fixed && self.always_runs(head, block) && self.steady(head, access);
+            }
+            if !fixed || self.g.blocks[head].params.len() + self.carried(head) >= MAX_CARRIED {
+                break;
+            }
+            found = head;
+            head = self.loops.outer[head];
+        }
+        return found;
+    }
+
+    pub fn carried(int head) -> int {
+        let count = 0;
+        for m in self.moved {
+            if m.head == head {
+                count += 1;
+            }
+        }
+        return count;
+    }
+
+    // Reuse a block that only jumps to the loop, or plan a new one.
+    pub fn front_of(int head) -> int {
+        if self.front[head] >= 0 {
+            return self.front[head];
+        }
+        let only = -1;
+        let count = 0;
+        for j in self.flow.starts[head]..self.flow.starts[head + 1] {
+            let source = self.flow.predecessors[j];
+            if !self.within(source, head) {
+                only = source;
+                count += 1;
+            }
+        }
+        let reuse = false;
+        if count == 1 {
+            if let Exit::Jump(_) = self.g.blocks[only].exit {
+                reuse = true;
+            }
+        }
+        if !reuse {
+            only = self.g.blocks.len() + self.fronts.len();
+            self.fronts.push(head);
+        }
+        self.front[head] = only;
+        return only;
+    }
+
+    pub fn visit(int b, bool hoist) {
+        let block = self.g.blocks[b];
+        let base = self.base[b];
+        let size = block.params.len() + block.nodes.len();
+        let row: Vec<int> = Vec::with_capacity(size);
+        for p in 0..block.params.len() {
+            // The origin has its final number, its block came first.
+            let n = self.number[base + p];
+            if n != base + p {
+                n = self.number[n];
+                self.number[base + p] = n;
+            }
+            row.push(n);
+        }
+        let state = self.memory[b];
+        // The loop that values can leave, if every round runs this block.
+        let inner = if hoist {
+            self.loops.header[b]
+        } else {
+            -1
+        };
+        if inner > 0 && (self.loops.irreducible[inner] || !self.every_round(inner, b)) {
+            inner = -1;
+        }
+        for i in 0..block.nodes.len() {
+            let id = base + block.params.len() + i;
+            let node = block.nodes[i];
+            let load = is_load(node);
+            if !load && !is_pure(node) {
+                if may_write(node) {
+                    self.before[id] = state;
+                    state = id;
+                }
+                row.push(id);
+                continue;
+            }
+            let key = match node {
+                Node::Const(_, _) => node,
+                Node::Apply(op, x, y) => if row[x] > row[y] && commutes(op) {
+                    Node::Apply(op, row[y], row[x])
+                } else {
+                    Node::Apply(op, row[x], row[y])
+                },
+                default => if load {
+                    node
+                } else {
+                    remap_node(node, row)
+                },
+            };
+            let from = 0;
+            let access: Option<Access> = None;
+            let found = -1;
+            if load {
+                let bytes = self.accessed(b, node) ?? new Access(0, 0, 0);
+                access = Some(bytes);
+                key = match node {
+                    Node::Load(w, _) => Node::LoadAt(w, bytes.root, bytes.off),
+                    Node::LoadAt(w, _, _) => Node::LoadAt(w, bytes.root, bytes.off),
+                    Node::LoadNarrow(n, ext, w, _) => Node::LoadNarrowAt(
+                        n,
+                        ext,
+                        w,
+                        bytes.root,
+                        bytes.off,
+                    ),
+                    Node::LoadNarrowAt(
+                        n,
+                        ext,
+                        w,
+                        _,
+                        _,
+                    ) => Node::LoadNarrowAt(n, ext, w, bytes.root, bytes.off),
+                    default => node,
+                };
+                let full: Option<Width> = if let Node::LoadAt(w, _, _) = key {
+                    Some(w)
+                } else {
+                    None
+                };
+                let (origin, value) = self.origin(state, bytes, full);
+                from = origin;
+                if value >= 0 {
+                    found = if self.stand_in[value] >= 0 {
+                        self.stand_in[value]
+                    } else {
+                        value
+                    };
+                    self.replace(id, found);
+                    self.number[id] = self.number[found];
+                    row.push(self.number[id]);
+                    continue;
+                }
+            }
+            let sum = digest(key, from);
+            found = self.find(key, from, sum, b);
+            // All equal constants have one number, also where the block of
+            // the first one does not always run.
+            let same = found;
+            if found >= 0 && worth_moving(node) && !self.available(found, b) {
+                found = self.moved_as(same, b);
+            } else {
+                same = -1;
+            }
+            if found >= 0 {
+                let moves = load;
+                if !load && worth_moving(node) && self.home(found) != b {
+                    // Equal to a value from outside the loop, or not far away.
+                    moves = (inner > 0 && self.outside(found, inner)) || self.undisturbed(found, b);
+                    moves = moves && one_register(self.width(id));
+                }
+                if moves {
+                    self.replace(id, found);
+                }
+                found = self.number[found];
+                self.number[id] = found;
+                row.push(found);
+                continue;
+            }
+            if inner > 0 && worth_moving(node) {
+                let original = match node {
+                    Node::Apply(op, x, y) => Node::Apply(op, row[x], row[y]),
+                    default => remap_node(node, row),
+                };
+                let head = self.leaves(b, original, access);
+                if head >= 0 && one_register(self.width(id)) {
+                    let target = self.count() + self.moved.len();
+                    let home = self.front_of(head);
+                    self.moved.push(new Moved(original, self.width(id), head, home, id));
+                    let number = if same >= 0 {
+                        same
+                    } else {
+                        self.remember(key, from, sum, target);
+                        target
+                    };
+                    self.number.push(number);
+                    self.replace(id, target);
+                    self.number[id] = number;
+                    row.push(number);
+                    continue;
+                }
+            }
+            if same < 0 {
+                same = id;
+                self.remember(key, from, sum, id);
+            }
+            self.number[id] = same;
+            row.push(same);
+        }
+        if let Exit::Branch(c, y, n) = block.exit {
+            if y.target != n.target {
+                self.decide(b, row[c]);
+            }
+        }
+    }
+
+    // The constant with this number that is ready in a block because it
+    // left a loop around it, or -1.
+    pub fn moved_as(int number, int block) -> int {
+        for i in 0..self.moved.len() {
+            let id = self.count() + i;
+            if self.number[id] == number && self.available(id, block) {
+                return id;
+            }
+        }
+        return -1;
+    }
+
+    // Whether nothing writes, and so nothing calls, between the end of the
+    // block of a value and the start of this one.
+    pub fn undisturbed(int id, int block) -> bool {
+        let home = self.home(id);
+        if id >= self.count() {
+            return false;
+        }
+        let end = if self.last_write[home] >= 0 {
+            self.last_write[home]
+        } else {
+            self.memory[home]
+        };
+        return self.memory[block] == end;
+    }
+
+    pub fn replace(int id, int value) {
+        self.stand_in[id] = value;
+        self.changed = true;
+    }
+
+    // Follow a condition to the comparison behind it.
+    pub fn test(int id, bool holds) -> Test {
+        for _ in 0..8 {
+            let first = if id >= self.count() {
+                0
+            } else {
+                self.base[self.owner[id]]
+            };
+            match self.node(id) ?? Node::WideConst(0, 0) {
+                Node::Convert(Conversion::ToBool, v) => {
+                    id = self.number[first + v];
+                },
+                Node::Convert(Conversion::BoolToI32, v) => {
+                    id = self.number[first + v];
+                },
+                Node::Unary(Unary::Not, v) => {
+                    id = self.number[first + v];
+                    holds = !holds;
+                },
+                Node::Apply(op, a, b) => {
+                    if !is_comparison(op) {
+                        break;
+                    }
+                    let x = self.number[first + a];
+                    let y = self.number[first + b];
+                    if self.literal(x).is_some() {
+                        let swap = x;
+                        x = y;
+                        y = swap;
+                        op = mirrored(op);
+                    }
+                    if !holds {
+                        op = opposite(op);
+                    }
+                    return match self.literal(y) {
+                        Some(n) => new Test(op, x, -1, n),
+                        None => new Test(op, x, y, 0),
+                    };
+                },
+                default => {
+                    break;
+                },
+            }
+        }
+        return new Test(
+            if holds {
+                Binary::Ne
+            } else {
+                Binary::Eq
+            },
+            id,
+            -1,
+            0,
+        );
+    }
+
+    // Blocks with a single way in know the outcome of the test before.
+    pub fn decide(int b, int condition) {
+        let query = self.test(condition, true);
+        let at = b;
+        for _ in 0..64 {
+            if at == 0 {
+                return;
+            }
+            let start = self.flow.starts[at];
+            if self.flow.starts[at + 1] - start == 1 {
+                let source = self.flow.predecessors[start];
+                if let Exit::Branch(c, y, n) = self.g.blocks[source].exit {
+                    let fact = self.test(self.number[self.base[source] + c], y.target == at);
+                    if let Some(taken) = implied(fact, query) {
+                        self.decided[b] = if taken {
+                            1
+                        } else {
+                            2
+                        };
+                        self.changed = true;
+                        return;
+                    }
+                }
+            }
+            at = self.flow.parent[at];
+        }
+    }
+
+    pub fn exit(int b) -> Exit {
+        let exit = self.g.blocks[b].exit;
+        if self.decided[b] > 0 {
+            if let Exit::Branch(_, y, n) = exit {
+                return Exit::Jump(
+                    if self.decided[b] == 1 {
+                        y
+                    } else {
+                        n
+                    },
+                );
+            }
+        }
+        return exit;
+    }
+}
+
+// Pass the chosen values to the blocks that use them.
+shared class Threads {
+    pub v: Values,
+    pub extras: Vec<Vec<int>>,
+    pub used: Vec<bool>,
+    // Position of each moved value in its new block.
+    pub at: Vec<int>,
+    pub work: Vec<(int, int)>,
+}
+
+impl Threads {
+    pub fn is_front(int b) -> bool {
+        return b >= self.v.g.blocks.len();
+    }
+
+    // A parameter that already holds the value, or -1. A new block in
+    // front of a loop takes the parameters of the loop.
+    pub fn parameter(int b, int id) -> int {
+        let v = self.v;
+        let number = v.number[id];
+        if !self.is_front(b) {
+            for p in 0..v.g.blocks[b].params.len() {
+                if v.number[v.base[b] + p] == number {
+                    return p;
+                }
+            }
+            return -1;
+        }
+        let head = v.fronts[b - v.g.blocks.len()];
+        for p in 0..v.g.blocks[head].params.len() {
+            let all = true;
+            for j in v.flow.starts[head]..v.flow.starts[head + 1] {
+                let source = v.flow.predecessors[j];
+                if v.within(source, head) {
+                    continue;
+                }
+                for e in edges(v.g.blocks[source].exit) {
+                    if e.target == head && v.number[v.base[source] + e.args[p]] != number {
+                        all = false;
+                    }
+                }
+            }
+            if all {
+                return p;
+            }
+        }
+        return -1;
+    }
+
+    pub fn extra(int b, int id) -> int {
+        for i in 0..self.extras[b].len() {
+            if self.extras[b][i] == id {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    pub fn use_value(int b, int id) {
+        self.work.push((b, id));
+        while let Some(item) = self.work.pop() {
+            let (at, value) = item;
+            self.step(at, value);
+        }
+    }
+
+    pub fn step(int b, int id) {
+        let v = self.v;
+        if id >= v.count() && !self.used[id - v.count()] {
+            self.used[id - v.count()] = true;
+            let m = v.moved[id - v.count()];
+            let (x, y) = operands(m.node);
+            for o in [x, y] {
+                if o >= 0 && !v.is_constant(o) {
+                    self.work.push((m.home, o));
+                }
+            }
+        }
+        if self.reaches(b, id) {
+            return;
+        }
+        self.extras[b].push(id);
+        if self.is_front(b) {
+            let head = v.fronts[b - v.g.blocks.len()];
+            self.sources(head, id, false);
+        } else {
+            let front = v.front[b];
+            if front >= 0 && self.is_front(front) {
+                self.work.push((front, id));
+                self.sources(b, id, true);
+            } else {
+                for j in v.flow.starts[b]..v.flow.starts[b + 1] {
+                    self.source(v.flow.predecessors[j], b, id);
+                }
+            }
+        }
+    }
+
+    pub fn source(int from, int to, int id) {
+        if goes_to(self.v.exit(from), to) != 0 {
+            self.work.push((from, id));
+        }
+    }
+
+    pub fn sources(int head, int id, bool inside) {
+        let v = self.v;
+        for j in v.flow.starts[head]..v.flow.starts[head + 1] {
+            let source = v.flow.predecessors[j];
+            if v.within(source, head) == inside {
+                self.source(source, head, id);
+            }
+        }
+    }
+
+    // The local ID of a value in a block whose own IDs have moved.
+    pub fn local(int b, int id, Vec<int> ids) -> int {
+        let v = self.v;
+        if v.home(id) == b {
+            return if id >= v.count() {
+                self.at[id - v.count()]
+            } else {
+                ids[id - v.base[b]]
+            };
+        }
+        let p = self.parameter(b, id);
+        if p >= 0 {
+            return p;
+        }
+        let params = if self.is_front(b) {
+            v.g.blocks[v.fronts[b - v.g.blocks.len()]].params.len()
+        } else {
+            v.g.blocks[b].params.len()
+        };
+        return params + self.extra(b, id);
+    }
+
+    pub fn edge(int b, Edge e, Vec<int> ids) -> Edge {
+        let v = self.v;
+        let args: Vec<int> = Vec::with_capacity(e.args.len() + self.extras[e.target].len());
+        for a in e.args {
+            args.push(ids[a]);
+        }
+        let target = e.target;
+        let front = v.front[target];
+        if front >= 0 && self.is_front(front) && !v.within(b, target) {
+            target = front;
+        }
+        for id in self.extras[target] {
+            args.push(self.local(b, id, ids));
+        }
+        return new Edge(target, args);
+    }
+
+    pub fn append_moved(Block out, int b, Vec<int> ids, Vec<int> row, Option<Places> places) {
+        let v = self.v;
+        for i in 0..v.moved.len() {
+            let m = v.moved[i];
+            if m.home != b || !self.used[i] {
+                continue;
+            }
+            let (x, y) = operands(m.node);
+            let a = self.input(out, b, x, ids, row, m.from, places);
+            let c = self.input(out, b, y, ids, row, m.from, places);
+            self.at[i] = out.push(with_inputs(m.node, a, c));
+            if let Some(map) = places {
+                row.push(v.place(map, m.from));
+            }
+        }
+    }
+
+    pub fn input(
+        Block out,
+        int b,
+        int id,
+        Vec<int> ids,
+        Vec<int> row,
+        int from,
+        Option<Places> places,
+    ) -> int {
+        let v = self.v;
+        if id < 0 {
+            return -1;
+        }
+        if v.is_constant(id) {
+            if let Some(node) = v.node(id) {
+                if let Some(map) = places {
+                    row.push(v.place(map, from));
+                }
+                return out.push(node);
+            }
+        }
+        return self.local(b, id, ids);
+    }
+
+    // Whether something in the block uses the value.
+    pub fn reaches(int b, int id) -> bool {
+        return self.v.home(id) == b || self.parameter(b, id) >= 0 || self.extra(b, id) >= 0;
+    }
+
+    pub fn touched(int b) -> bool {
+        let v = self.v;
+        if self.extras[b].len() > 0 || v.decided[b] > 0 {
+            return true;
+        }
+        for i in 0..self.used.len() {
+            if self.used[i] && v.moved[i].home == b {
+                return true;
+            }
+        }
+        let first = v.base[b];
+        for id in first..v.base[b + 1] {
+            if v.stand_in[id] >= 0 {
+                return true;
+            }
+        }
+        for e in edges(v.g.blocks[b].exit) {
+            let front = v.front[e.target];
+            if self.extras[e.target].len() > 0 || (front >= 0 && self.is_front(front)) {
+                return true;
+            }
+        }
+        return false;
+    }
+}
+
+// Operands of moved operations are global, so no table maps them.
+fn with_inputs(Node node, int a, int b) -> Node {
+    return match node {
+        Node::Apply(op, _, _) => Node::Apply(op, a, b),
+        Node::Float(op, _, _) => Node::Float(op, a, b),
+        Node::Unary(op, _) => Node::Unary(op, a),
+        Node::Convert(kind, _) => Node::Convert(kind, a),
+        Node::Load(w, _) => Node::Load(w, a),
+        Node::LoadAt(w, _, off) => Node::LoadAt(w, a, off),
+        Node::LoadNarrow(n, ext, w, _) => Node::LoadNarrow(n, ext, w, a),
+        Node::LoadNarrowAt(
+            n,
+            ext,
+            w,
+            _,
+            off,
+        ) => Node::LoadNarrowAt(n, ext, w, a, off),
+        default => node,
+    };
+}
+
+fn number_values(Graph g, Flow flow) -> Values {
+    let base: Vec<int> = Vec::with_capacity(g.blocks.len() + 1);
+    let total = 0;
+    for b in g.blocks {
+        base.push(total);
+        total += b.params.len() + b.nodes.len();
+    }
+    base.push(total);
+    let owner: Vec<int> = Vec::with_capacity(total);
+    let number: Vec<int> = Vec::with_capacity(total);
+    let last_write: Vec<int> = Vec::with_capacity(g.blocks.len());
+    let widths: Vec<Option<Vec<Width>>> = Vec::with_capacity(g.blocks.len());
+    let writes: Vec<Option<Vec<int>>> = Vec::with_capacity(g.blocks.len());
+    let writes_memory = false;
+    for b in 0..g.blocks.len() {
+        let block = g.blocks[b];
+        for _ in block.params {
+            number
+                .push(
+                    if b == 0 {
+                        number.len()
+                    } else {
+                        UNKNOWN
+                    },
+                );
+            owner.push(b);
+        }
+        let last = -1;
+        for node in block.nodes {
+            if may_write(node) {
+                last = number.len();
+                writes_memory = true;
+            }
+            number.push(number.len());
+            owner.push(b);
+        }
+        last_write.push(last);
+        widths.push(None);
+        writes.push(None);
+    }
+    let loops = layout(flow);
+    let cyclic = false;
+    for head in loops.header {
+        cyclic = cyclic || head >= 0;
+    }
+    let memory = filled(g.blocks.len(), UNKNOWN);
+    memory[0] = -1;
+    return new Values(
+        g,
+        flow,
+        loops,
+        base,
+        cyclic,
+        owner,
+        number,
+        filled(total, -1),
+        memory,
+        filled(if writes_memory {
+            total
+        } else {
+            0
+        }, -1),
+        last_write,
+        widths,
+        writes,
+        filled(BUCKETS, -1),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        -1,
+        Vec::new(),
+        filled(g.blocks.len(), -1),
+        Vec::new(),
+        filled(g.blocks.len(), 0),
+        false,
+    );
+}
+
+// Whether any edge closes a loop.
+fn goes_back(Graph g, readonly Vec<int> rank) -> bool {
+    for b in 0..g.blocks.len() {
+        let (x, y) = successors(g.blocks[b].exit);
+        if (x >= 0 && rank[x] <= rank[b]) || (y >= 0 && rank[y] <= rank[b]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn run(Graph g, Option<Places> places, bool hoist) -> Graph {
+    if g.blocks.len() < 2 {
+        return g;
+    }
+    let (order, rank, starts) = match reverse_order(g.blocks) {
+        Ok(parts) => parts,
+        Err(_) => {
+            return g;
+        },
+    };
+    if order.len() != g.blocks.len() {
+        return g;
+    }
+    if hoist && !goes_back(g, rank) {
+        return g;
+    }
+    let v = number_values(g, complete_flow(g.blocks, order, rank, starts));
+    if !v.settle() {
+        return g;
+    }
+    for b in order {
+        v.visit(b, hoist);
+    }
+    if !v.changed {
+        return g;
+    }
+    return rebuild(v, places);
+}
+
+fn rebuild(Values v, Option<Places> places) -> Graph {
+    let g = v.g;
+    let count = g.blocks.len();
+    let extras: Vec<Vec<int>> = Vec::with_capacity(count + v.fronts.len());
+    for _ in 0..(count + v.fronts.len()) {
+        extras.push(Vec::new());
+    }
+    let used: Vec<bool> = Vec::new();
+    for _ in v.moved {
+        used.push(false);
+    }
+    let t = new Threads(v, extras, used, filled(v.moved.len(), -1), Vec::new());
+    for b in 0..count {
+        let first = v.base[b];
+        let block = g.blocks[b];
+        for i in 0..block.nodes.len() {
+            if v.stand_in[first + block.params.len() + i] >= 0 {
+                continue;
+            }
+            for a in inputs(block.nodes[i]) {
+                let value = v.stand_in[first + a];
+                if value >= 0 {
+                    t.use_value(b, value);
+                }
+            }
+        }
+        for a in exit_inputs(v.exit(b)) {
+            let value = v.stand_in[first + a];
+            if value >= 0 {
+                t.use_value(b, value);
+            }
+        }
+    }
+    let blocks: Vec<Block> = Vec::with_capacity(count + v.fronts.len());
+    let rows: Vec<Vec<int>> = Vec::new();
+    for b in 0..count {
+        if !t.touched(b) {
+            blocks.push(g.blocks[b]);
+            if let Some(map) = places {
+                rows.push(map.rows[b]);
+            }
+            continue;
+        }
+        let old = g.blocks[b];
+        let first = v.base[b];
+        let out = Block::new(old.params);
+        for id in t.extras[b] {
+            out.params.push(v.width(id));
+        }
+        let ids: Vec<int> = Vec::with_capacity(old.params.len() + old.nodes.len());
+        for p in 0..old.params.len() {
+            ids.push(p);
+        }
+        let row: Vec<int> = Vec::new();
+        for i in 0..old.nodes.len() {
+            let value = v.stand_in[first + ids.len()];
+            if value >= 0 {
+                ids.push(
+                    if t.reaches(b, value) {
+                        t.local(b, value, ids)
+                    } else {
+                        -1
+                    },
+                );
+                continue;
+            }
+            ids.push(out.push(remap_node(old.nodes[i], ids)));
+            if let Some(map) = places {
+                row.push(map.rows[b][i]);
+            }
+        }
+        t.append_moved(out, b, ids, row, places);
+        out.exit = match v.exit(b) {
+            Exit::Jump(e) => Exit::Jump(t.edge(b, e, ids)),
+            Exit::Branch(c, y, n) => Exit::Branch(ids[c], t.edge(b, y, ids), t.edge(b, n, ids)),
+            default => remap_exit(old.exit, ids),
+        };
+        if let Some(map) = places {
+            row.push(map.rows[b][old.nodes.len()]);
+            rows.push(row);
+        }
+        blocks.push(out);
+    }
+    for i in 0..v.fronts.len() {
+        let head = v.fronts[i];
+        let b = count + i;
+        let out = Block::new(g.blocks[head].params);
+        let args: Vec<int> = Vec::new();
+        for p in 0..out.params.len() {
+            args.push(p);
+        }
+        for id in t.extras[b] {
+            out.params.push(v.width(id));
+        }
+        let row: Vec<int> = Vec::new();
+        t.append_moved(out, b, Vec::new(), row, places);
+        for id in t.extras[head] {
+            args.push(t.local(b, id, Vec::new()));
+        }
+        out.exit = Exit::Jump(new Edge(head, args));
+        if let Some(map) = places {
+            row.push(map.rows[head][0]);
+            rows.push(row);
+        }
+        blocks.push(out);
+    }
+    for b in blocks {
+        if b.params.len() > MAX_ARGUMENTS {
+            return g;
+        }
+    }
+    if let Some(map) = places {
+        map.rows = rows;
+    }
+    return remove_unreachable_tracked(new Graph(blocks, g.result), places);
+}
+
+fn inputs(Node node) -> Vec<int> {
+    if let Some(pair) = variable_inputs(node) {
+        let (pointer, args) = pair;
+        let all: Vec<int> = Vec::with_capacity(args.len() + 1);
+        for a in args {
+            all.push(a);
+        }
+        if pointer >= 0 {
+            all.push(pointer);
+        }
+        return all;
+    }
+    let (a, b, c) = fixed_inputs(node);
+    let all: Vec<int> = Vec::with_capacity(3);
+    for id in [a, b, c] {
+        if id >= 0 {
+            all.push(id);
+        }
+    }
+    return all;
+}
+
+/// Use with transform_graph. Reuse loads from dominating blocks where no
+/// write can come between, and skip tests that an earlier test decided.
+fn reuse_across_blocks(Graph g) -> Graph {
+    return run(g, None, false);
+}
+
+fn reuse_across_blocks_tracked(Graph g, Option<Places> places) -> Graph {
+    return run(g, places, false);
+}
+
+/// The same for functions with a loop, and compute values that do not change
+/// in front of their loop.
+/// Use it after the loops test at the bottom, so that more loads run in
+/// every round. Schedule the blocks afterwards.
+fn hoist_loop_values(Graph g) -> Graph {
+    return run(g, None, true);
+}
+
+fn hoist_loop_values_tracked(Graph g, Option<Places> places) -> Graph {
+    return run(g, places, true);
+}

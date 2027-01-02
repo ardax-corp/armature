@@ -120,10 +120,41 @@ This last revision affects only `define_scalar`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 6 folds constant offsets into accesses before promoting
+slots, and [ignores unused addresses](typed.md#promoting-stack-fields-to-ssa)
+while promoting. Upgrading from scalar revision 4 repopulates
+`define_scalar` entries. This scalar revision alone leaves raw graph keys
+unchanged.
+
+Scalar revision 4 [merges equal values](pipeline.md#choosing-the-order) before
+it forwards loads too, so two loads from an address that was computed twice
+become one. Upgrading from scalar revision 3 repopulates `define_scalar`
+entries and leaves raw graph keys unchanged.
+
 Scalar revision 3 adds [load forwarding](graph-forward.md) before
 common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
+
+Code generation revision 30 keeps more values of a
+[loop of one block](design.md#split-live-ranges) where the next round
+expects them. Upgrading from revision 29 repopulates both raw and scalar
+entries on every target.
+
+Code generation revision 29 [keeps values in one register](design.md#register-assignments-across-blocks)
+from block to block. Upgrading from revision 28 repopulates both raw and
+scalar entries on every target.
+
+Code generation revision 28 keeps values in
+[preserved registers](calls.md#preserved-registers) on Windows x64.
+Upgrading from revision 27 repopulates both raw and scalar entries on every
+target. The record format stays at 2.
+
+Code generation revision 27 keeps values in
+[preserved registers](calls.md#preserved-registers) on Apple Silicon and
+with macOS unwind tables. Upgrading from revision 26 repopulates both raw
+and scalar entries on every target. Record format 2 adds the saved
+registers of the compact unwind record.
 
 Code generation revision 26 reads a vector argument from the stack once
 instead of twice. Upgrading from revision 25 repopulates both raw and

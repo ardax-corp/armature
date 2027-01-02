@@ -1,0 +1,310 @@
+// Kernels whose invocations work together, for testing/spirv_cases.coil.
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::spirv::Input;
+use armature::spirv::Operation;
+use spirv_floats::close;
+
+/// Invocations per workgroup. The software driver runs eight or sixteen in
+/// lockstep, and more of them only take turns at a barrier.
+const MEMBERS = 32;
+
+/// The position in the workgroup, the workgroup, the buffer address, 64 words
+/// of workgroup memory per invocation and 64 of 32 bits.
+fn group_inputs() -> Vec<Input> {
+    return [
+        Input::LocalId(0),
+        Input::GroupId(0),
+        Input::Push,
+        Input::Workgroup(Width::I64, 64 * MEMBERS),
+        Input::Workgroup(Width::I32, 64),
+    ];
+}
+
+fn group_params() -> Vec<Width> {
+    return [Width::I32, Width::I32, Width::I64, Width::I64, Width::I64];
+}
+
+/// The operations with the names that tests/spirv_native.c gives them.
+fn shared_operations() -> Vec<(string, Operation)> {
+    let list: Vec<(string, Operation)> = [("shader_barrier", Operation::Barrier)];
+    for (name, op) in [
+        ("shader_load", Operation::AtomicLoad),
+        ("shader_store", Operation::AtomicStore),
+        ("shader_exchange", Operation::AtomicExchange),
+        ("shader_replace", Operation::AtomicCompareExchange),
+        ("shader_add", Operation::AtomicAdd),
+        ("shader_and", Operation::AtomicAnd),
+        ("shader_or", Operation::AtomicOr),
+        ("shader_xor", Operation::AtomicXor),
+        ("shader_min_s", Operation::AtomicMinS),
+        ("shader_min_u", Operation::AtomicMinU),
+        ("shader_max_s", Operation::AtomicMaxS),
+        ("shader_max_u", Operation::AtomicMaxU),
+    ] {
+        list.push((name + "_32", op));
+        list.push((name + "_64", op));
+    }
+    return list;
+}
+
+// The operations with one value, in any order of the invocations.
+fn combining() -> Vec<string> {
+    return [
+        "shader_add",
+        "shader_and",
+        "shader_or",
+        "shader_xor",
+        "shader_min_s",
+        "shader_min_u",
+        "shader_max_s",
+        "shader_max_u",
+    ];
+}
+
+fn constant(Block b, int n) -> int {
+    return b.push(Node::Const(Width::I64, n));
+}
+
+fn barrier(Block b) {
+    let _ = b.push(Node::Direct("shader_barrier", Vec::new(), Width::Void));
+}
+
+// base + index * bytes, with an I32 index.
+fn at(Block b, int base, int index, int bytes) -> int {
+    let wide = b.push(Node::Convert(Conversion::ZeroExtend, index));
+    let offset = b.push(Node::Apply(Binary::Mul, wide, constant(b, bytes)));
+    return b.push(Node::Apply(Binary::Add, base, offset));
+}
+
+// The row of 64 words that belongs to an invocation.
+fn own_row(Block b) -> int {
+    let first = b.push(Node::Apply(Binary::Mul, 1, b.push(Node::Const(Width::I32, MEMBERS))));
+    return at(b, 2, b.push(Node::Apply(Binary::Add, first, 0)), 512);
+}
+
+fn suffix(Width w) -> string {
+    return if w == Width::I32 {
+        "_32"
+    } else {
+        "_64"
+    };
+}
+
+/// Store the sum of the first words of this and all earlier rows of the
+/// group. Each round doubles the distance and swaps two arrays.
+fn scan() -> Graph {
+    let b = Block::new(group_params());
+    let row = own_row(b);
+    let _ = b.push(Node::Store(at(b, 3, 0, 8), b.push(Node::Load(Width::I64, row))));
+    let one = b.push(Node::Const(Width::I32, 1));
+    let second = b.push(Node::Apply(Binary::Add, 3, constant(b, 8 * MEMBERS)));
+    b.exit = Exit::Jump(new Edge(1, [0, row, one, 3, second]));
+    // Position, row, distance, source and destination.
+    let state: Vec<Width> = [Width::I32, Width::I64, Width::I32, Width::I64, Width::I64];
+    let all: Vec<int> = [0, 1, 2, 3, 4];
+    let head = Block::new(state);
+    barrier(head);
+    let more = head.push(Node::Apply(Binary::LtU, 2, head.push(Node::Const(Width::I32, MEMBERS))));
+    head.exit = Exit::Branch(more, new Edge(2, all), new Edge(5, all));
+    let round = Block::new(state);
+    let mine = round.push(Node::Load(Width::I64, at(round, 3, 0, 8)));
+    let early = round.push(Node::Apply(Binary::LtU, 0, 2));
+    round.exit = Exit::Branch(
+        early,
+        new Edge(4, [0, 1, 2, 3, 4, mine]),
+        new Edge(3, [0, 1, 2, 3, 4, mine]),
+    );
+    let add = Block::new([Width::I32, Width::I64, Width::I32, Width::I64, Width::I64, Width::I64]);
+    let before = add.push(Node::Apply(Binary::Sub, 0, 2));
+    let other = add.push(Node::Load(Width::I64, at(add, 3, before, 8)));
+    let sum = add.push(Node::Apply(Binary::Add, 5, other));
+    add.exit = Exit::Jump(new Edge(4, [0, 1, 2, 3, 4, sum]));
+    let store = Block::new(add.params);
+    let _ = store.push(Node::Store(at(store, 4, 0, 8), 5));
+    let doubled = store.push(Node::Apply(Binary::Add, 2, 2));
+    store.exit = Exit::Jump(new Edge(1, [0, 1, doubled, 4, 3]));
+    let last = Block::new(state);
+    let result = last.push(Node::Load(Width::I64, at(last, 3, 0, 8)));
+    let _ = last.push(Node::StoreAt(1, 8, result));
+    last.exit = Exit::Return(constant(last, 0));
+    return new Graph([b, head, round, add, store, last], Width::Void);
+}
+
+/// All invocations change the same words, in the buffer and in the workgroup.
+/// Each one also takes a ticket.
+fn contended() -> Graph {
+    let b = Block::new(group_params());
+    let row = own_row(b);
+    let value = b.push(Node::LoadAt(Width::I64, row, 320));
+    let low = b.push(Node::Convert(Conversion::Truncate, value));
+    let names = combining();
+    let zero = b.push(Node::Const(Width::I32, 0));
+    let start: Vec<int> = [3, 4];
+    for i in 0..16 {
+        let wide = b.push(Node::Apply(Binary::Add, 3, constant(b, 8 * i)));
+        let _ = b.push(Node::Direct("shader_store_64", [wide, constant(b, i * 77)], Width::Void));
+        let narrow = b.push(Node::Apply(Binary::Add, 4, constant(b, 4 * i)));
+        let _ = b.push(Node::Direct("shader_store_32", [narrow, zero], Width::Void));
+    }
+    barrier(b);
+    for i in 0..names.len() {
+        // The counters of the buffer are in the first row.
+        let _ = b.push(
+            Node::Direct(
+                names[i] + "_64",
+                [b.push(Node::Apply(Binary::Add, 2, constant(b, 8 * i))), value],
+                Width::I64,
+            ),
+        );
+        let _ = b.push(
+            Node::Direct(
+                names[i] + "_32",
+                [b.push(Node::Apply(Binary::Add, 2, constant(b, 128 + 4 * i))), low],
+                Width::I32,
+            ),
+        );
+        let _ = b.push(
+            Node::Direct(
+                names[i] + "_64",
+                [b.push(Node::Apply(Binary::Add, start[0], constant(b, 8 * i))), value],
+                Width::I64,
+            ),
+        );
+        let _ = b.push(
+            Node::Direct(
+                names[i] + "_32",
+                [b.push(Node::Apply(Binary::Add, start[1], constant(b, 4 * i))), low],
+                Width::I32,
+            ),
+        );
+    }
+    let counter = b.push(Node::Apply(Binary::Add, 4, constant(b, 60)));
+    let one = b.push(Node::Const(Width::I32, 1));
+    let ticket = b.push(Node::Direct("shader_add_32", [counter, one], Width::I32));
+    let first = b.push(Node::Apply(Binary::Mul, 1, b.push(Node::Const(Width::I32, MEMBERS))));
+    let chosen = at(b, 2, b.push(Node::Apply(Binary::Add, first, ticket)), 512);
+    let _ = b.push(Node::StoreAt(chosen, 328, ticket));
+    barrier(b);
+    for i in 0..names.len() {
+        let wide = b.push(Node::Apply(Binary::Add, 3, constant(b, 8 * i)));
+        let _ = b.push(
+            Node::StoreAt(
+                row,
+                336 + 8 * i,
+                b.push(Node::Direct("shader_load_64", [wide], Width::I64)),
+            ),
+        );
+        let _ = b.push(Node::StoreAt(row, 400 + 4 * i, b.push(Node::LoadAt(Width::I32, 4, 4 * i))));
+    }
+    return close(b);
+}
+
+/// Each invocation applies every operation to words of its own and stores
+/// what it returns.
+fn alone() -> Graph {
+    let b = Block::new(group_params());
+    let row = own_row(b);
+    let slot = 2;
+    for w in [Width::I32, Width::I64] {
+        let bytes = if w == Width::I32 {
+            4
+        } else {
+            8
+        };
+        let x = b.push(Node::Load(w, row));
+        let y = b.push(Node::LoadAt(w, row, 8));
+        let memory = if w == Width::I32 {
+            4
+        } else {
+            3
+        };
+        let end = suffix(w);
+        for place in [
+            at(b, memory, 0, bytes),
+            b.push(Node::Apply(Binary::Add, row, constant(b, 496))),
+        ] {
+            let _ = b.push(Node::Direct("shader_store" + end, [place, x], Width::Void));
+            let results: Vec<int> = Vec::new();
+            // The first one finds x and stores y. The second finds y again.
+            for expected in [x, x] {
+                results.push(b.push(Node::Direct("shader_replace" + end, [place, expected, y], w)));
+            }
+            for name in combining() {
+                results.push(b.push(Node::Direct(name + end, [place, x], w)));
+                results.push(b.push(Node::Direct("shader_exchange" + end, [place, y], w)));
+            }
+            results.push(b.push(Node::Direct("shader_load" + end, [place], w)));
+            for id in results {
+                let _ = b.push(Node::StoreAt(row, slot * 4, id));
+                slot += bytes / 4;
+            }
+            slot = (slot + 1) / 2 * 2;
+        }
+    }
+    return close(b);
+}
+
+// A loop that copies 64 words. after is the block behind it, and its first
+// five parameters are those of the kernel.
+fn copy(int index, int after) -> Block {
+    let b = Block::new(
+        [
+            Width::I32,
+            Width::I32,
+            Width::I64,
+            Width::I64,
+            Width::I64,
+            Width::I64,
+            Width::I64,
+            Width::I64,
+        ],
+    );
+    let offset = b.push(Node::Apply(Binary::Mul, 7, constant(b, 8)));
+    let from = b.push(Node::Apply(Binary::Add, 5, offset));
+    let to = b.push(Node::Apply(Binary::Add, 6, offset));
+    let _ = b.push(Node::Store(to, b.push(Node::Load(Width::I64, from))));
+    let next = b.push(Node::Apply(Binary::Add, 7, constant(b, 1)));
+    let more = b.push(Node::Apply(Binary::LtU, next, constant(b, 64)));
+    b.exit = Exit::Branch(
+        more,
+        new Edge(index, [0, 1, 2, 3, 4, 5, 6, next]),
+        new Edge(after, [0, 1, 2, 3, 4]),
+    );
+    return b;
+}
+
+/// Run a function of random programs on a copy of the row in workgroup
+/// memory. Then store the copy of the next invocation.
+fn exchange(string callee) -> Graph {
+    let b = Block::new(group_params());
+    let begin = constant(b, 0);
+    b.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3, 4, own_row(b), at(b, 3, 0, 512), begin]));
+    let work = Block::new(group_params());
+    let copied = at(work, 3, 0, 512);
+    let fuel = constant(work, 60);
+    let seed = work.push(Node::Load(Width::I64, copied));
+    let flag = work.push(Node::Const(Width::Bool, 1));
+    let hash = work.push(Node::Direct(callee, [copied, fuel, seed, 0, flag], Width::I64));
+    let _ = work.push(Node::StoreAt(copied, 504, hash));
+    barrier(work);
+    let one = work.push(Node::Const(Width::I32, 1));
+    let next = work.push(
+        Node::Apply(
+            Binary::And,
+            work.push(Node::Apply(Binary::Add, 0, one)),
+            work.push(Node::Const(Width::I32, MEMBERS - 1)),
+        ),
+    );
+    let from = at(work, 3, next, 512);
+    work.exit = Exit::Jump(new Edge(3, [0, 1, 2, 3, 4, from, own_row(work), constant(work, 0)]));
+    let end = Block::new(group_params());
+    end.exit = Exit::Return(constant(end, 0));
+    return new Graph([b, copy(1, 2), work, copy(3, 4), end], Width::Void);
+}

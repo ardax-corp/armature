@@ -32,12 +32,17 @@ PLACEMENTS = range(1, 5)
 LIMITS = Path(__file__).with_name("costs.txt")
 BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/run-costs"
 
-STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "loads", "reuse", "dead", "schedule")
+STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
 # Loop vectorization first needs the loop's original shape. Offset folding
-# exposes private fields to slot promotion and dead-store elimination.
-FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "divisions",
-        "loads", "reuse", "stores", "coalesce", "slp", "dead", "schedule")
-OPTIONAL = tuple(name for name in FULL if name not in STANDARD)
+# exposes private fields to slot promotion and dead-store elimination. Slot
+# promotion leaves empty blocks, and a rotated loop needs its blocks merged.
+FULL = ("fold", "branches", "jumps", "merge", "maps", "reductions", "offsets", "slots", "jumps:2",
+        "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions", "reuse",
+        "stores", "coalesce", "slp", "dead", "schedule")
+OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
+# What an optional pass needs to have an effect.
+NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
+         "across": {"merge:2"}, "hoist": {"rotate", "merge:3", "merge:4"}}
 COLUMNS = ("object", "text", "unwind", "relocations", "stack_sites", "stack_accesses",
            "stack_depth", "instructions", "allocations", "allocated_bytes")
 # The runtime written in Coil also allocates, and the toolkit can move.
@@ -50,8 +55,7 @@ def configurations():
     for name in STANDARD:
         result["-" + name] = tuple(p for p in STANDARD if p != name)
     for name in OPTIONAL:
-        # Slots and dead stores see nothing behind unfolded addresses.
-        extra = {name, "offsets"} if name in ("slots", "stores") else {name}
+        extra = {name} | NEEDS.get(name, set())
         result["+" + name] = tuple(p for p in FULL if p in STANDARD or p in extra)
     result["full"] = FULL
     return result

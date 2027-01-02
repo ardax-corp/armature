@@ -1,5 +1,6 @@
 // Exercise guard snapshots on both sides of a by-value pair call. The
 // lowered call inserts ABI slot projections, shifting later SSA numbers.
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 using H = std::int64_t;
@@ -94,7 +95,7 @@ extern "C" void release_ref(H owner) noexcept {
     // drops its own owners before reporting, even in a nested call.
     char event = *events++;
     const bool unwinding = event >= 'A' && event <= 'C';
-    assert(std::uncaught_exceptions() == int(unwinding));
+    assert(releasing(unwinding));
     if (unwinding) event += 'a' - 'A';
     assert(event >= 'a' && event <= 'c');
     assert(owner == (event == 'a' ? input.first : event == 'b' ? input.second : extra));

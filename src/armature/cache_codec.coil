@@ -23,7 +23,7 @@ use armature::signatures::Signatures;
 use string::from_bytes;
 use text::Searchable;
 
-const FORMAT_VERSION = 1;
+const FORMAT_VERSION = 2;
 
 // Keep tags independent of compiler enum representation and declaration order.
 fn width_tag(Width w) -> int {
@@ -230,6 +230,13 @@ fn write_kind(Code out, RelocKind kind) {
     }
 }
 
+// The low 24 bits of a compact unwind record.
+fn write_saved(Code out, int saved) {
+    for shift in [0, 8, 16] {
+        out.emit(saved >> shift);
+    }
+}
+
 // Counts, byte lengths and function-relative offsets use u32. Addends and
 // frontend keys are signed i64. Preserve the insertion order for diagnostics.
 fn encode(Body body) -> Vec<byte> {
@@ -240,9 +247,13 @@ fn encode(Body body) -> Vec<byte> {
     write_target(out, body.platform());
     match body.unwind() {
         Unwind::Plain => out.emit(0),
-        Unwind::Compact => out.emit(1),
-        Unwind::CompactCfi(rules) => {
+        Unwind::Compact(saved) => {
+            out.emit(1);
+            write_saved(out, saved);
+        },
+        Unwind::CompactCfi(saved, rules) => {
             out.emit(4);
+            write_saved(out, saved);
             write_blob(out, rules);
         },
         Unwind::Win64 => out.emit(2),
@@ -442,10 +453,11 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
         return Some(Unwind::Plain);
     }
     if tag == 1 && target.is_darwin() {
-        return Some(Unwind::Compact);
+        return Some(Unwind::Compact(r.number(3)?));
     }
     if tag == 4 && target.is_darwin() {
-        return Some(Unwind::CompactCfi(r.blob()?));
+        let saved = r.number(3)?;
+        return Some(Unwind::CompactCfi(saved, r.blob()?));
     }
     if tag == 2 && target.is_windows() {
         return Some(Unwind::Win64);

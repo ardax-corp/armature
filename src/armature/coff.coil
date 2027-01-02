@@ -24,6 +24,18 @@ use armature::object::module_layout;
 use armature::features::Features;
 use armature::win64::tuned_function;
 use armature::win64::tuned_graph;
+use armature::win64_cleanup::Field;
+use armature::win64_cleanup::Guard;
+use armature::win64_cleanup::HANDLER;
+use string::to_bytes;
+use armature::win64_cleanup::Target;
+use armature::win64_cleanup::define_guarded;
+use armature::win64_cleanup::windows_tables;
+use armature::win64_saves::prologue_info;
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_plan::first_arguments;
+use armature::cleanup_values::ReleaseValue;
 use armature::graph::Graph;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -56,17 +68,20 @@ fn windows_unit(Features features) -> Unit {
 }
 
 fn check_frame(Artifact output) -> Result<(), Error> {
-    let b = output.bytes;
-    if b.len() <= 4 || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5 {
-        raise Error::BadBody;
+    if let Some(record) = prologue_info(output.bytes, 0) {
+        // At least one instruction follows the prologue.
+        if output.bytes.len() > record[0] >> 8 {
+            return Ok(());
+        }
     }
-    return Ok(());
+    raise Error::BadBody;
 }
 
 class Module {
     platform: Platform,
     unit: Unit,
     framed: Vec<int>,
+    guards: Vec<Guard>,
 }
 
 impl Module {
@@ -77,7 +92,7 @@ impl Module {
     /// Used by TargetSpec, which checks that the features fit the machine.
     pub static fn tuned(Features features) -> Module {
         let platform = desktop_platform(Desktop::WindowsX64, features);
-        return new Module(platform, windows_unit(features), Vec::new());
+        return new Module(platform, windows_unit(features), Vec::new(), Vec::new());
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -157,6 +172,47 @@ impl Module {
         return Ok(self.record(id));
     }
 
+    /// Attach cleanup actions to calls in the final graph, except packed calls.
+    /// Release callbacks consume the first I64 argument only during unwind.
+    pub fn graph_cleanup(string name, Graph g, Vec<OnUnwind> actions) -> Result<int, Error> {
+        if actions.len() == 0 {
+            return self.graph(name, g);
+        }
+        return self.graph_cleanup_args(name, g, first_arguments(actions));
+    }
+
+    /// Release selected I64 call arguments in the order listed for each
+    /// call. Argument positions are zero-based and must be distinct per call.
+    /// A result buffer takes position zero and cannot be released.
+    pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, actions, Vec::new());
+    }
+
+    /// Release earlier I64 values from the same block, including values
+    /// which have no other use and are not passed to the callee.
+    pub fn graph_cleanup_values(
+        string name,
+        Graph g,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, Vec::new(), values);
+    }
+
+    fn cleanup_calls(
+        string name,
+        Graph g,
+        Vec<ReleaseArg> actions,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        if actions.len() == 0 && values.len() == 0 {
+            return self.graph(name, g);
+        }
+        let features = self.platform.features();
+        let guard = define_guarded(self.unit, features, name, g, actions, values)?;
+        self.guards.push(guard);
+        return Ok(self.record(guard.id));
+    }
+
     pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
         return self.unit.call_sites(id);
     }
@@ -213,7 +269,13 @@ impl Module {
         Vec<Signature> inline_signatures,
     ) -> Result<Vec<byte>, string> {
         let debug = codeview(self.unit.functions, info, signatures, inline_signatures)?;
-        return match emit_object(self.unit.functions, self.framed, self.unit.segments, Some(debug)) {
+        return match emit_object(
+            self.unit.functions,
+            self.framed,
+            self.guards,
+            self.unit.segments,
+            Some(debug),
+        ) {
             Ok(bytes) => Ok(bytes),
             Err(_) => {
                 raise "cannot assemble COFF debug object";
@@ -222,7 +284,7 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return assemble(self.unit.functions, self.framed, self.unit.segments);
+        return emit_object(self.unit.functions, self.framed, self.guards, self.unit.segments, None);
     }
 }
 
@@ -307,26 +369,19 @@ fn rva(Code out, int offset, int index) {
     short(out, ADDR32NB);
 }
 
-fn unwind_info(Code out) {
-    // UNWIND_INFO v1. Reverse prologue order, offsets after each instruction.
-    out.word(0x05020401); // RBP, two codes, prologue length four
-    out.word(0x50010304); // SET_FPREG at 4, PUSH_NONVOL RBP at 1
-}
-
-fn unwind(Code out, Vec<Definition> functions, Vec<int> framed, int index) {
-    unwind_info(out);
-    for id in framed {
-        out.word(0);
-        out.word(functions[id].body.len());
-        out.word(0);
+// The implicit addend is the offset from the symbol of the target.
+fn table(Code out, Code data, Vec<Field> fields, int handler, int info) {
+    for b in data.finish() {
+        out.emit(b as int);
     }
-    overflow(out, framed.len() * 3);
-    let offset = 0;
-    for id in framed {
-        rva(out, offset, id);
-        rva(out, offset + 4, id);
-        rva(out, offset + 8, index);
-        offset = offset + 12;
+    overflow(out, fields.len());
+    for field in fields {
+        let index = match field.target {
+            Target::Function(id) => id,
+            Target::Handler => handler,
+            Target::Info => info,
+        };
+        rva(out, field.at, index);
     }
 }
 
@@ -363,16 +418,23 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    return emit_object(functions, framed, segments, None);
+    return emit_object(functions, framed, [], segments, None);
 }
 
 fn emit_object(
     Vec<Definition> functions,
     Vec<int> framed,
+    Vec<Guard> guards,
     Vec<Segment> segments,
     Option<Symbols> debug,
 ) -> Result<Vec<byte>, Error> {
     let text = module_layout(functions, segments);
+    if guards.len() > 0 && !text.indices.contains(HANDLER) {
+        // Only unwind tables refer to the handler.
+        let _ = text.indices.insert(HANDLER, text.indices.len());
+        text.imports.push(to_bytes(HANDLER));
+        text.called.push(true);
+    }
     let strings = 4;
     for f in functions {
         if f.name.len() > 8 {
@@ -400,11 +462,14 @@ fn emit_object(
     }
     let start = 20 + 40 * sections;
     let xdata = start + text.size + reloc_bytes(text.count);
-    let pdata = xdata + 8;
+    let tables = windows_tables(functions, framed, guards);
+    let (info, rows) = (tables.info.offset(), tables.rows.offset());
+    let (info_count, row_count) = (tables.info_fields.len(), tables.row_fields.len());
+    let pdata = xdata + info + reloc_bytes(info_count);
     let symbols = xdata;
     let total = text.indices.len();
     if n > 0 {
-        symbols = pdata + 12 * n + reloc_bytes(3 * n);
+        symbols = pdata + rows + reloc_bytes(row_count);
         total = total + 1;
     }
     let storage_start = symbols;
@@ -437,8 +502,8 @@ fn emit_object(
     out.word(0);
     section(out, 0x7865742e, 0x74, text.size, start, text.count, 0x60500020);
     if n > 0 {
-        section(out, 0x6164782e, 0x6174, 8, xdata, 0, READ_DATA); // .xdata
-        section(out, 0x6164702e, 0x6174, 12 * n, pdata, n * 3, READ_DATA); // .pdata
+        section(out, 0x6164782e, 0x6174, info, xdata, info_count, READ_DATA); // .xdata
+        section(out, 0x6164702e, 0x6174, rows, pdata, row_count, READ_DATA); // .pdata
     }
     let raw = storage_start;
     for segment in segments {
@@ -480,7 +545,10 @@ fn emit_object(
     }
     i = 0;
     if n > 0 {
-        unwind(out, functions, framed, text.indices.len());
+        let handler = text.indices.get_or(HANDLER, 0);
+        let index = text.indices.len();
+        table(out, tables.info, tables.info_fields, handler, index);
+        table(out, tables.rows, tables.row_fields, handler, index);
     }
     for segment in segments {
         if segment.kind != Storage::Zero {

@@ -67,6 +67,7 @@ impl Marks {
             let at = self.base[i];
             match b.exit {
                 Exit::Return(id) => self.mark(at + id),
+                Exit::Tail(id) => self.mark(at + id),
                 Exit::Trap(reason, site) => {
                     self.mark(at + reason);
                     self.mark(at + site);
@@ -319,6 +320,7 @@ fn remove_dead_values_tracked(Graph g, Option<Places> places) -> Graph {
         }
         let exit = match block.exit {
             Exit::Return(v) => Exit::Return(ids[v]),
+            Exit::Tail(v) => Exit::Tail(ids[v]),
             Exit::Trap(r, s) => Exit::Trap(ids[r], ids[s]),
             Exit::TrapAt(r, s, key, log) => Exit::TrapAt(ids[r], ids[s], key, log),
             Exit::Jump(e) => Exit::Jump(marks.edge(ids, e)),

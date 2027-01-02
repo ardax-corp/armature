@@ -81,12 +81,14 @@ class CallUses {
 /// local uses, since their vector words have no scalar ABI slots. Reserve returns a
 /// word count (zero skips prepare and record). Pointer calls use "".
 /// Prepare runs after argument placement, with the first reserved slot
-/// above the outgoing stack arguments. Record gets the half-open range
-/// of the actual call instruction sequence.
+/// above the outgoing stack arguments. Record runs right after the call
+/// with the offset where its instruction sequence starts and the words that
+/// this call reserved below the frame. Open gets the bytes of that frame.
 class CallHooks {
+    pub open: fn(int) -> unit,
     pub reserve: fn(string) -> int,
     pub prepare: fn(Code, Machine, Signature, int) -> unit,
-    pub record: fn(int, int) -> unit,
+    pub record: fn(Code, int, int) -> unit,
     pub uses: Option<CallUses>,
 }
 
@@ -123,6 +125,19 @@ class FloatTarget {
     // in the order to save them. Leave it empty if the unwinder cannot
     // restore them.
     pub preserved: Vec<int>,
+    // Keep the saved registers right below the frame record, which the
+    // setup must create. Without it, they sit above the spilled values.
+    pub framed: Option<FramedSaves>,
+}
+
+/// Saved registers at fixed distances below the frame record. The integer
+/// registers come first, in the order of the convention, and then the
+/// floating ones, each 8 bytes below the one before.
+class FramedSaves {
+    // Both counts are rounded up to a multiple of this.
+    pub multiple: int,
+    // Store or reload this many integer and floating registers.
+    pub move_all: fn(Code, int, int, bool) -> unit,
 }
 
 fn read(Code code, FloatTarget t, bool wide, int loc, int scratch) -> int {
@@ -477,6 +492,7 @@ fn plan_rows(
                 hints.floats,
                 hints.wanted_floats,
                 hints.lasting,
+                true,
             ),
         ),
         None => None,
@@ -497,6 +513,7 @@ fn plan_rows(
                     hints.integers,
                     shifted(hints.wanted, fp_frame / 8),
                     hints.lasting,
+                    true,
                 ),
             );
         }
@@ -758,7 +775,7 @@ fn emit_classified(
         plan,
         frame,
         0,
-        new FloatArea(0, 0),
+        new FloatArea(0, frame),
         false,
         false,
         None,
@@ -847,12 +864,15 @@ fn join_vector(Code code, Machine m, FloatTarget t, int reg, int low) {
 // Optional target notification at the first instruction after all saves.
 // The first preserved register is stored 'distance' bytes below the
 // caller's pre-call SP. Subsequent words have increasing addresses.
+// Saves of a 'fixed' map hold for the whole body instead of from one
+// instruction on, so no call may run without them.
 // The second callback says that the registers hold the caller's values
 // again from this instruction on.
 class SaveMap {
     pub record: fn(int, Vec<int>, int, int) -> unit,
     pub record_floats: fn(int, Vec<int>, int, int) -> unit,
     pub forget: fn(int) -> unit,
+    pub fixed: bool,
 }
 
 /// Floating registers that a function saves, starting at an offset from
@@ -860,6 +880,13 @@ class SaveMap {
 class FloatArea {
     pub count: int,
     pub offset: int,
+}
+
+fn rounded(FloatTarget t, int count) -> int {
+    return match t.framed {
+        Some(saves) => (count + saves.multiple - 1) / saves.multiple * saves.multiple,
+        None => count,
+    };
 }
 
 fn move_area(Code code, FloatTarget t, FloatArea area, bool store) {
@@ -879,6 +906,20 @@ fn record_saves(
 ) {
     if let Some(map) = saves {
         let top = m.abi.entry_bytes + m.abi.aligned(frame + kept * 8);
+        if t.framed.is_some() {
+            if kept > 0 {
+                let regs: Vec<int> = Vec::with_capacity(kept);
+                for i in 0..kept {
+                    regs.push(m.abi.preserved[kept - 1 - i]);
+                }
+                map.record(code.offset(), regs, kept, m.abi.entry_bytes + 8 * kept);
+            }
+            let first = m.abi.entry_bytes + 8 * (kept + 1);
+            for i in 0..area.count {
+                map.record_floats(code.offset(), [t.preserved[i]], 1, first + 8 * i);
+            }
+            return;
+        }
         if kept > 0 {
             map.record(code.offset(), m.abi.preserved, kept, top - frame);
         }
@@ -898,8 +939,12 @@ fn save_all(
     FloatArea area,
     Option<SaveMap> saves,
 ) {
-    save_kept(code, m, frame, kept);
-    move_area(code, t, area, true);
+    if let Some(framed) = t.framed {
+        (framed.move_all)(code, kept, area.count, true);
+    } else {
+        save_kept(code, m, frame, kept);
+        move_area(code, t, area, true);
+    }
     record_saves(code, m, t, frame, kept, area, saves);
 }
 
@@ -930,13 +975,21 @@ fn scalar_entry(
         begin(code);
     }
     let total = open_frame(code, m, frame, kept);
+    if let Some(hooks) = t.hooks {
+        hooks.open(total);
+    }
     if held {
         save_all(code, m, t, frame, kept, area, saves);
     }
     let bytes = result_bytes(sig);
     if bytes > 0 && gp[0] >= 0 {
         if let Location::Integer(reg) = sig.args[0] {
-            t.local_address(code, reg, frame - bytes);
+            let end = if t.framed.is_some() {
+                area.offset
+            } else {
+                frame
+            };
+            t.local_address(code, reg, end - bytes);
         }
     }
     let id = 0;
@@ -1828,6 +1881,7 @@ fn float_saves(Code code, FloatTarget t, int off, int mask, bool store) {
     }
 }
 
+// Stack arguments go above the given byte offset from the stack pointer.
 fn arrange_mixed(
     Code code,
     Machine m,
@@ -1839,6 +1893,7 @@ fn arrange_mixed(
     Vec<int> inputs,
     Signature sig,
     int words,
+    int base,
     bool variadic,
 ) {
     let dsts: Vec<int> = Vec::new();
@@ -1858,7 +1913,8 @@ fn arrange_mixed(
             Location::FloatPair(_, _) => {},
             Location::Void => {},
             Location::IntegerPair(_, _) => {}, // Results only.
-            Location::Stack(off) => {
+            Location::Stack(at) => {
+                let off = base + at;
                 if is_vector(w) {
                     let low = reload(code, m, source(gp[v], words), m.abi.temporary);
                     argument_access(code, m, t, Width::I64, low, off, true);
@@ -2113,7 +2169,7 @@ fn mixed_call(
             }
         }
     }
-    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words, fixed >= 0);
+    arrange_mixed(code, m, t, widths, gp, regs, pointer, inputs, sig, words, 0, fixed >= 0);
     if saved_buffer >= 0 {
         if let Location::Integer(r) = sig.args[0] {
             m.stack(code, r, saved_buffer, true);
@@ -2153,7 +2209,7 @@ fn mixed_call(
     }
     if extra > 0 {
         if let Some(hooks) = t.hooks {
-            hooks.record(start, code.offset());
+            hooks.record(code, start, words);
         }
     }
     // Capture the result before restoring any live ABI result register.
@@ -2491,7 +2547,7 @@ fn packed_call(
     }
     if extra > 0 {
         if let Some(hooks) = t.hooks {
-            hooks.record(start, code.offset());
+            hooks.record(code, start, words);
         }
     }
     if regs[id] >= 0 {

@@ -1,5 +1,5 @@
-// Time loops from testing/pair_shapes.coil against their scalar form, with
-// equal arrays or a copy of the whole array.
+// Time loops from testing/pair_shapes.coil and testing/checked_shapes.coil
+// against their scalar form, with equal arrays or a copy of a whole array.
 #define _POSIX_C_SOURCE 199309L
 #include <stdint.h>
 #include <stdio.h>
@@ -10,7 +10,8 @@
 typedef uint64_t loop(void *, const void *, const void *, uint64_t, uint64_t, uint64_t);
 #define LOOPS(X)                                                                  \
     X(mismatch8, 1) X(mismatch32, 4) X(mismatch64, 8) X(compare, 1) X(strings, 1)  \
-    X(copy_string, 1) X(copy_until32, 4) X(copy_until64, 8) X(combine, 1) X(in_place, 4)
+    X(copy_string, 1) X(copy_until32, 4) X(copy_until64, 8) X(combine, 1) X(in_place, 4) \
+    X(add32, 4) X(subtract64, 8) X(carry64, 8) X(borrow32, 4) X(times10, 4)
 #define DECLARE(name, size) extern loop name, name##_readable, name##_scalar;
 LOOPS(DECLARE)
 #define ROW(name, size) {#name, {name##_scalar, name, name##_readable}, size},

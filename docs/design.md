@@ -1485,25 +1485,60 @@ uses its edge arguments directly as liveness roots. A conditional reserves
 room for both outgoing lists and up to two comparison operands, or the
 two inputs and wrapped result of a fused overflow test.
 
-### Register assignments across loop edges
+### Register assignments across blocks
 
-For [#35](https://github.com/ardax-corp/armature/issues/35), the final
-leaf graph plan aligns integer registers across blocks in natural loops.
-It visits reachable blocks in reverse postorder. At each join it prefers
-an already visited predecessor with the greatest loop depth. This gives
-both arms of a branch a common starting assignment even when one arm is
-far away in the emitted layout.
+The allocator assigns registers one block at a time. `align_homes` then
+renames the integer registers of each block, so that a value which several
+blocks pass on unchanged stays in one register. It started with loops in
+leaf functions ([#35](https://github.com/ardax-corp/armature/issues/35))
+and now covers every graph
+([#108](https://github.com/ardax-corp/armature/issues/108)).
 
-An incoming register can supply at most one parameter. The allocator
-keeps unclaimed registers where possible and assigns the remaining
+It visits the blocks in reverse postorder, which the passes already
+number them in, and gives each block the registers of the last block in
+front of it. Behind an inner loop that is a block of the loop, whose edge
+runs most often.
+
+An incoming register can supply at most one parameter. The renaming keeps
+unclaimed registers where possible and assigns the remaining
 values distinct free registers. It applies the same rename to all uses
 of each physical register in that block. Reusing the original live ranges
-avoids another allocation pass. It uses a scratch table of 32 register
-numbers across the graph. Only registers already available to the
-function can be selected, including registers saved during spill
-promotion. Neither the external entry nor the floating-point bank changes.
-When the mapping cannot fit, the original assignments stand. Parallel
-copies still handle conflicting join inputs and changing recurrences.
+avoids another allocation pass. Only registers already available to the
+function can be selected, including registers that it saves for values
+that live across calls or that had been spilled. Neither the external
+entry nor the floating-point bank changes. Parallel copies still handle
+conflicting join inputs and changing recurrences.
+
+One kind of parameter does not follow the block in front. In a search for
+the largest element, a branch picks the new element or the largest so far,
+and the block behind it passes the choice back to the header. This block
+takes the register of the header, if one of the two values is in it already.
+Otherwise the result would move in every round instead of only when a larger
+element turns up. That halves the instructions of `argmax_f32` in the
+[kernels](kernels.md) and saves 14% in `utf8_sequences`.
+
+Calls limit the choice:
+
+- A block with a call keeps its volatile registers, because the arguments,
+  the result and the saves around the call depend on them. It only exchanges
+  preserved registers with each other.
+- Blocks that run before the preserved registers are saved don't use those.
+- In a loop with a call, the values that live across the call are in
+  preserved registers in its block. The blocks between the header and the
+  call take the registers of the block behind them instead. Otherwise these
+  values would move to the preserved registers and back in every round.
+
+Instructions executed per call before and after, with the standard passes
+(`scripts/bench-costs.sh`):
+
+| Workload | x86-64 | AArch64 | RV64 |
+| --- | ---: | ---: | ---: |
+| `sort`, two nested loops | 4,298 → 3,359 | 4,505 → 3,566 | 4,567 → 3,599 |
+| `probe`, a hash table | 1,572 → 1,165 | 1,758 → 1,345 | 1,843 → 1,459 |
+| `tagged`, a loop with a call | 615 → 565 | 461 → 459 | 503 → 429 |
+| `calls`, calls in a loop | 530 → 520 | 495 → 485 | 635 → 625 |
+
+No other workload of the scorecard executes more instructions than before.
 
 The `mixed` benchmark forwards five invariant arguments through a loop
 with a branch and a join. None of these arguments changes register on
@@ -1894,7 +1929,10 @@ The second plan also treats the callee-saved registers as ordinary
 registers that survive calls. Values that cross a call get them first, and
 what does not fit goes to a slot once instead of being saved around every
 call. Around a loop, values try to return to the register or slot where the
-loop header expects them.
+loop header expects them. A loop of one block is its own header: once its
+parameters have homes, the values for the next round try to reuse them. A
+parameter that is stored before the first call needs no preserved register
+either.
 
 Armature then [estimates both plans](../src/armature/split_homes.coil). A
 memory access costs four times as much as a register copy, and each loop
@@ -1971,6 +2009,26 @@ Saves stay on entry when the two paths join again after the calls, in
 code compiled with value ranges or hooks that capture values, and for
 registers that hold loop inputs in functions without calls.
 
+### Saves in the Windows prologue
+
+Windows x64 finds saved registers through unwind codes, and each code names
+one instruction of the prologue. Saves therefore can't move to a later block
+there. Armature pushes the integer registers, sets RBP and then stores the
+XMM registers ([#83](https://github.com/ardax-corp/armature/issues/83)).
+Windows requires this order for stores at an offset.
+
+- RBP stays below the saves, so the offset of every slot from RBP is the same
+  with and without them. Termination handlers rely on that.
+- The frame needs no room for the saves and keeps its alignment rules.
+- The estimate for a plan already counts one store and one load for each
+  register, so a function with one call outside a loop still saves the
+  values around the call.
+
+The callback loop of [the differential checks](differential.md) keeps four
+values live across a call with ten arguments. Each iteration made 16 stack
+accesses, eight of them for these values. Now it makes eight, all of them
+for arguments and the return address.
+
 ### Registers around internal calls
 
 The [`tuples` and `tiny` workloads](costs.md) call small internal functions.
@@ -2032,8 +2090,8 @@ The rules at the start of the table then hold for the whole function, so
 its entry is also shorter. On x86-64, division, high halves of products and
 bit counts can push a register for a few instructions. Functions with these
 operations keep the record, because the distance from the stack pointer to
-the caller's frame would change. Framed macOS functions and Windows
-functions are unchanged.
+the caller's frame would change. macOS functions with unwind tables and
+Windows functions always keep their record.
 
 ### A private convention for internal calls
 
@@ -2329,7 +2387,33 @@ do not establish execution speed for longer kernels.
 
 ## Packed integer shifts
 
-SSE2 immediate shifts use one amount across the register. For
+SSE2 immediate shifts use one amount across the register, which is what
+[`Step::Shift`](vectors.md#shift-all-lanes-by-one-count) asks for. Bytes
+have no shift of their own. For a logical shift, move the words and clear
+the bits that come from the other byte, with a mask built from ones by
+`PCMPEQD`, `PSRLW` and `PACKUSWB`. For an arithmetic right shift, duplicate
+each byte into a word, shift the words by eight more and pack them again.
+A left shift of bytes by one is `PADDB`. SSE2 has no arithmetic right shift
+of 64-bit lanes, so complement negative lanes before and after the logical
+one. NEON and RISC-V V have every shift. RISC-V V takes five bits of count,
+so 64-bit lanes need up to three.
+
+[Counted loops](counted-loops.md) use this form for literal counts. Before
+it, each count was a vector, and on x86-64 a packed loop ran more
+instructions than the scalar one. Executed instructions for 1,024 elements:
+
+| Loop on x86-64 | Scalar | Packed before | Packed now |
+| --- | ---: | ---: | ---: |
+| Bit counts with masks | 26,636 | 37,454 | 18,489 |
+| Byte order reversal | 19,477 | 30,790 | 5,681 |
+| Parity by folding | 26,636 | 39,493 | 15,399 |
+
+Shifts by a different count in each lane stay packed as well. They execute
+more instructions than the scalar loop, but each scalar shift by a register
+takes several cycles. On a shared Xeon at 2.1 GHz, `d[i] = a[i] >> b[i]`
+over 1,024 I32 elements took 1.2 µs instead of 1.9 µs.
+
+For
 [`I16x8` per-lane shifts](vectors.md#per-lane-integer-shifts), first
 copy the count lanes and shift them left by 12. This discards the high
 bits and preserves the original counts when data and counts share a
@@ -2550,12 +2634,41 @@ figures, so treat small differences as noise.
 | `dot32`, I32 sum of products | 5.3 → 6.2 | 19 → 14 | 71 → 27 | 1093 → 315 |
 | `dot64`, I64 sum of products | 6.2 → 7.2 | 20 → 17 | 74 → 47 | 1113 → 691 |
 | `conditional_sum`, ordered I64 | 6.3 → 7.1 | 21 → 39 | 89 → 124 | 1522 → 1814 |
+| `sum_u8_64`, I64 sum of bytes | 6.6 → 7.7 | 28 → 23 | 58 → 17 | 651 → 105 |
+| `matches`, I64 count of equal bytes | 9.0 → 8.0 | 36 → 21 | 86 → 21 | 1174 → 134 |
+| `distance`, I64 sum of byte differences | 8.1 → 9.3 | 39 → 20 | 114 → 32 | 1615 → 354 |
+| `dot_s8_32`, I32 sum of byte products | 7.0 → 8.6 | 28 → 16 | 86 → 27 | 1077 → 235 |
+| `sum_s32_64`, I64 sum of I32 | 8.2 → 7.6 | 33 → 16 | 75 → 29 | 912 → 329 |
+| `dot_s32_64`, I64 sum of I32 products | 8.2 → 8.2 | 36 → 29 | 95 → 79 | 1291 → 1103 |
+| `checked_s32_64`, sum with overflow checks | 3.9 → 3.8 | 25 → 14 | 37 → 20 | 399 → 191 |
+| `checked_u8_64`, the same over bytes | 3.9 → 4.9 | 14 → 11 | 40 → 12 | 396 → 56 |
+| `indexed`, I64 with a checked index | 3.4 → 4.0 | 9.8 → 10 | 40 → 25 | 503 → 218 |
 
 A call too short for the packed loop paid up to 3.4 ns for the guard.
 Requiring eight iterations keeps most other calls at or below their scalar
-time. The last row shows why the default policy rejects ordered
+time. The row `conditional_sum` shows why the default policy rejects ordered
 comparisons of I64 elements. Totals take up to eight elements per
 iteration, because each iteration waits for the previous total to reload.
+
+**Wide totals.** A kernel has one lane size, so a total of small elements
+needs another way to widen them than unpacking. An I64 lane holds eight
+bytes. Masking every other byte, shifting the rest down and adding both
+gives four 16-bit sums, and two more rounds give one 64-bit sum. Since the
+order of a sum does not matter, no lane has to move. Signed elements get
+their sign bit flipped first, and the sum of the flipped bits is subtracted
+at the end, because SSE2 has no right shift of I64 lanes with sign fill.
+Terms that need arithmetic take a kernel of their own, which writes to a
+slot on the stack. A term that occupies more bits than its elements repeats
+the calculation for each element inside a lane.
+
+A stored byte or halfword whose calculation needs more bits works the same
+way. The results of the elements inside a lane are shifted back to their
+places and joined with OR, so SSE2's saturating packs are not needed.
+
+The ranges come from [one pass over the loop](../src/armature/loop_trace.coil)
+that runs only when a kernel asks for one. They also let the pass accept
+more right shifts and comparisons of narrow elements than the loads alone
+would.
 
 Code grows by a guard, a setup block and the packed loop. These sizes in
 bytes exclude padding:
@@ -2613,15 +2726,25 @@ Without the eight scalar iterations in front, an early match cost 10 to
 leaves little of the gain. The hand-written `find_byte`, which reads only
 below its length, takes 22 ns for 1,024 bytes.
 
+**Short searches.** The guard ran before the scalar iterations when these
+times were taken. It now runs after them, so a search that ends early pays
+for a counter only. In a later run on the same kind of host, `find8` took
+3.6 ns for three elements with either form, against 5.7 ns with the guard in
+front. The times for 64 and more elements did not change. The
+[`search` workload](costs.md) looks for six bytes at every position of a text
+and never reaches the packed loop. `standard` executes 1,607 instructions on
+x86-64. The pass made that 3,086 with the guard in front and makes it 1,827
+now. On AArch64 1,598 became 2,196 and is now 1,741.
+
 Code size in bytes, excluding padding, from scalar to packed:
 
 | Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
 | --- | ---: | ---: | ---: | ---: |
-| `find8` | 31 → 905 | 44 → 656 | 48 → 4740 | 48 → 724 |
-| `find8` with the promise | 31 → 525 | 44 → 636 | 48 → 4648 | 48 → 720 |
+| `find8` | 31 → 900 | 44 → 652 | 48 → 4736 | 48 → 720 |
+| `find8` with the promise | 31 → 517 | 44 → 616 | 48 → 4648 | 48 → 700 |
 | `length` | 33 → 379 | 32 → 388 | 40 → 4252 | 40 → 464 |
-| `letters` | 67 → 1216 | 68 → 812 | 80 → 10768 | 80 → 924 |
-| `less_f32` | 49 → 998 | 52 → 684 | 56 → 1220 | 56 → 752 |
+| `letters` | 67 → 1212 | 68 → 808 | 80 → 10764 | 80 → 920 |
+| `less_f32` | 49 → 993 | 52 → 676 | 56 → 1216 | 56 → 744 |
 
 Loops over [two arrays or with stores](../testing/pair_shapes.coil) read
 blocks at any alignment and stop in front of each page. In this run the
@@ -2637,13 +2760,29 @@ arrays had different alignments and were equal, or were copied whole. Build
 | `mismatch32`, I32 | 3.3 → 4.2 | 10 → 12 | 40 → 17 | 684 → 190 | 2801 → 727 |
 | `copy_until32`, I32 | 3.9 → 4.5 | 12 → 12 | 43 → 21 | 622 → 173 | 2533 → 673 |
 | `in_place`, I32 | 3.3 → 4.5 | 11 → 12 | 47 → 22 | 490 → 197 | 1877 → 757 |
+| `add32`, signed overflow check | 4.5 → 5.8 | 20 → 19 | 91 → 26 | 1364 → 301 | 5589 → 1171 |
+| `borrow32`, unsigned | 2.6 → 3.6 | 8.3 → 9.9 | 36 → 19 | 489 → 210 | 1997 → 809 |
+| `times10`, I32 by a literal | 3.1 → 3.8 | 12 → 13 | 47 → 27 | 734 → 256 | 3021 → 1004 |
+| `subtract64`, signed I64 | 4.2 → 6.1 | 20 → 19 | 89 → 40 | 1385 → 586 | 5536 → 2322 |
+| `carry64`, unsigned I64 | 3.9 → 5.9 | 16 → 18 | 66 → 43 | 938 → 616 | 3023 → 1983 |
 
 | Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
 | --- | ---: | ---: | ---: | ---: |
-| `compare` | 53 → 728 | 68 → 652 | 68 → 5196 | 68 → 776 |
+| `compare` | 53 → 697 | 68 → 632 | 68 → 5144 | 68 → 744 |
 | `strings` | 65 → 775 | 76 → 656 | 92 → 8256 | 92 → 792 |
-| `copy_string` | 40 → 578 | 52 → 544 | 36 → 5164 | 36 → 612 |
-| `combine` | 82 → 1246 | 76 → 936 | 76 → 8320 | 76 → 1060 |
+| `copy_string` | 40 → 578 | 52 → 544 | 36 → 5188 | 36 → 612 |
+| `combine` | 82 → 1166 | 76 → 904 | 76 → 8252 | 76 → 1028 |
+
+**Overflow checks.** The flag of a signed sum is the sign of a bitwise
+expression, and a mask reads only the sign bit of each lane. So the packed
+check needs no comparison, which also makes it fast for I64 lanes on SSE2.
+A carry out of an I64 lane is the sign of `d ^ ((x ^ y) & (d ^ y))` with
+`d = x - y`, for the wrapped sum `x` and one operand `y`. The same sequence
+can order any two I64 lanes, but a plain search with it took 650 ns where
+the scalar loop took 620, so those stay scalar. A product with a literal
+overflows outside two limits. Both are at most half of the type away from
+zero, so the signs of two differences decide, and the pass needs no upper
+half of the product.
 
 The pass takes up to 2% of the compile time of the
 [cost workloads](costs.md) without a loop, and 10 to 23 µs per function for

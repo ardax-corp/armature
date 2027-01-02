@@ -213,8 +213,9 @@ preserve malformed inputs for ordinary compiler diagnostics.
 ELF, Mach-O, COFF and `image::Module` also expose
 `define_compiled(name, body)` directly. Match the ABI, features and
 unwind mode at both ends. Windows always emits unwind records. Darwin
-workers return `Unwind::CompactCfi(rules)` for framed bodies. Mach-O uses
-the fixed compact frame and the JIT uses the per-instruction DWARF rules.
+workers return `Unwind::CompactCfi(saved, rules)` for framed bodies. Mach-O
+uses the compact frame with the saved registers, and the JIT uses the
+per-instruction DWARF rules.
 Linux flat images support the RV64 V profile with explicit opt-in.
 An incompatible body, duplicate
 definition or signature conflict does not consume an ID. The module checks
@@ -547,8 +548,8 @@ Other consumers can process the same records independently.
 
 | Kind | Patch site | ELF relocation | Addend emitted |
 | --- | --- | --- | --- |
-| `X86Call32` | Four bytes after the call opcode | `R_X86_64_PLT32` | −4 |
-| `ArmCall26` | BL instruction | `R_AARCH64_CALL26` | 0 |
+| `X86Call32` | Four bytes after the CALL or JMP opcode | `R_X86_64_PLT32` | −4 |
+| `ArmCall26` | BL or B instruction | `R_AARCH64_CALL26`, or `R_AARCH64_JUMP26` for B | 0 |
 | `RvCallPair` | AUIPC followed by JALR | `R_RISCV_CALL_PLT` | 0 |
 | `X86Got32` | RIP-relative MOV displacement | `R_X86_64_GOTPCREL` | −4 |
 | `X86Address32` | RIP-relative LEA displacement | `R_X86_64_PC32` for raw artifacts | −4 |
@@ -1451,6 +1452,14 @@ The cross targets run under QEMU with `gdb-multiarch`.
 `scripts/check-value-trace-lldb.sh` makes the same checks in LLDB on a
 Linux or macOS host, with an object and two images on each.
 
+On Windows the same graph becomes a DLL with a PDB.
+`scripts/check-windows-value-trace.sh` links it, and a
+[native program](../tests/windows_value_trace.c) stops before each instruction
+of the function and reads the variables with DbgHelp, the library behind
+Microsoft's debuggers. It also unwinds to the caller from every address and
+compares all preserved registers, including XMM6 to XMM15. Wine does not
+show the constant, so only the native run checks that home.
+
 ## macOS source maps
 
 Use `armature::macho::Module` with `finish_debug(rows)?` on Intel or
@@ -1649,6 +1658,11 @@ linked program with `readelf -wf`. Some versions of `readelf` cannot
 resolve the indirect personality reference in a relocatable object.
 
 ### Protect a direct graph call
+
+The graph methods below exist for Linux, macOS and
+[Windows x64](#release-owners-on-windows). To open a module
+from a target name, use [`open_cleanup`](../src/armature/cleanup_writer.coil)
+as the [graph example](../examples/graph_cleanup.coil) does.
 
 Use `Module.graph_cleanup` to release an owner if a particular call throws.
 Import `Module` and `OnUnwind` from `armature::elf` for objects or
@@ -1850,7 +1864,7 @@ targets.
 
 All three action types accept an
 [ordinary call with vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux targets, direct or through a pointer. This function
+on the three Linux targets and Windows, direct or through a pointer. This function
 releases its handle if `blend` throws.
 
 ```coil
@@ -1886,8 +1900,9 @@ through its direct and indirect calls on Linux, and
 
 ### Protect a packed SIMD call
 
-On x86-64 and AArch64, both Linux and macOS, use `graph_cleanup_values` with
-`Node::PackedDirect`, `Node::PackedCall` or `Node::PackedCallAt`.
+On x86-64 and AArch64, on Linux, macOS and Windows, use
+`graph_cleanup_values` with `Node::PackedDirect`, `Node::PackedCall` or
+`Node::PackedCallAt`.
 Use the last form to [record the callback location](calls.md#record-callback-locations)
 even when the owner is used only during unwinding. Keep each resource handle
 in an I64 local. Pass the call ID and that local's ID to `ReleaseValue`.
@@ -1955,6 +1970,74 @@ fail in turn, once with an error result and once with an exception. It
 compares the order of acquires, reads and releases with a C++ version that
 uses destructors. Each graph runs from an object file and from two copies
 of a [JIT image](jit.md#release-owners-during-native-unwinding).
+
+### Release owners on Windows
+
+Use `armature::coff::Module::x86_64()` or the
+[Windows image](jit.md#windows-x64). Both have `graph_cleanup`,
+`graph_cleanup_args` and `graph_cleanup_values` with the rules above, for
+the same calls and results. A C++ exception that passes the function
+releases the listed owners in order and reaches its original catcher.
+
+```coil
+use armature::cleanup_plan::ReleaseArg;
+use armature::coff::Module;
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Node, Width};
+
+fn main() {
+    let m = Module::x86_64();
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let call = b.push(Node::Direct("read_row", [0, 1], w));
+    b.exit = Exit::Return(call);
+    let id = m.graph_cleanup_args("read", new Graph([b], w), [
+        new ReleaseArg(0, call, 0, "release_row"),
+    ])?;
+    let object = m.finish()?;
+}
+```
+
+These differ from Linux.
+
+- The object imports `__C_specific_handler` from the C runtime. It needs
+  neither `_Unwind_Resume` nor a C++ personality function.
+- Windows has one unwinder for everything. The owners are also released
+  when `longjmp` or a structured exception that someone handles passes
+  the function. An exception that nobody handles ends the process
+  without unwinding, as in C++ code.
+- With Microsoft's C++ runtime `std::uncaught_exceptions()` is zero in a
+  release function. That runtime counts an exception only while it runs
+  C++ destructors.
+- A pair returned through a hidden buffer doesn't shift the positions of
+  `ReleaseArg`. They count the arguments of the call in your graph.
+
+Windows has no landing pad that resumes an exception. It calls a
+termination handler, a small function that receives the frame pointer of
+the interrupted function, and continues by itself. Armature places these
+handlers behind the body, in the same definition. Calls with the same
+owners share one. The unwind record of the function names the system
+handler and lists the range of every protected call with its handler.
+A `NOP` follows each of these calls. Without it a return address could
+lie in an epilogue, where the unwinder skips the handler.
+
+`scripts/export-windows-cleanup.sh` builds the examples of this section
+for Windows and [checks their records](../tests/coff_cleanup.py).
+After `scripts/build-library.sh`, `scripts/export-windows-unwind.sh` adds
+[typed groups](handoff.md#handle-cleanup-on-unwind-122) and random programs.
+Throw through all of them on Windows with Clang, from Git Bash.
+
+```sh
+scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
+```
+
+To run them on Linux with Wine, set the compilers and the launcher.
+
+```sh
+CC="x86_64-w64-mingw32-gcc -static" CXX="x86_64-w64-mingw32-g++-posix -static" \
+RUNNER=scripts/run-wine.sh \
+    scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
+```
 
 ### Supply a landing pad in machine code
 
@@ -2280,7 +2363,9 @@ The [Mach-O example](../examples/macho.coil) uses these constructors.
 Each typed function gets a 32-byte entry in `__LD,__compact_unwind`
 and an eight-byte relocation. The linker converts the records into
 `__TEXT,__unwind_info`. Intel frames save RBP and Apple Silicon frames
-save X29 and X30. As with ELF, raw bodies supplied via `define` and
+save X29 and X30. The record also names the
+[preserved registers](calls.md#preserved-registers) in the frame: RBX and
+R12 to R15, or pairs from X19 to X28 and D8 to D15. As with ELF, raw bodies supplied via `define` and
 `define_artifact` get no inferred metadata.
 Terminal traps retain the frame record so a debugger can walk the stack.
 
@@ -2288,9 +2373,16 @@ To release owners when an exception passes, use `graph_cleanup`,
 `graph_cleanup_args` or `graph_cleanup_values` as
 [on Linux](#protect-a-direct-graph-call). Those functions add
 `__gcc_personality_v0` and a table in `__TEXT,__gcc_except_tab` to their
-record. A record describes one frame for the whole body, so a protected
-function keeps values that cross a call in that frame and never in
-preserved registers. No DWARF fallback is needed. Link with `clang++`.
+record. No DWARF fallback is needed. Link with `clang++`.
+
+A compact record describes one frame for the whole body. Every call and
+trap therefore runs after the saves, or in a function without any. Between
+the frame record and the last save, and after the first reload, the record
+doesn't hold. A profiler that stops there still finds the callers, but not
+the values of their preserved registers. Clang's code has the same limit.
+Armature stores the registers relative to the frame pointer, which lets
+LLDB find them on its own when it stops there. JIT images use
+[DWARF rules](jit.md#walk-the-stack), which are exact at every instruction.
 
 To try the native test on macOS, copy the corresponding object from
 `scripts/check-macho.sh` into `target/` and run
@@ -2761,6 +2853,12 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   indices for `info.inline_parameters`. Both accept [register and memory
   ranges](#windows-x64-arguments-and-moving-locals). A lexical block
   matching an inline interval belongs to its innermost call.
+- Windows debuggers show the variables of a lexical block inside an inline
+  call in the frame of the physical function. The writer therefore writes
+  them directly in the call and uses the block only to limit their ranges.
+  A debugger lists such a variable during the whole call and gives it no
+  value outside its block. A constant that does not hold throughout the
+  call has no value at all, because CodeView cannot limit its range.
 - Leave `info.metadata` and `info.subprograms` at their defaults.
   Use `info.types` for [pointers](#windows-x64-data-and-function-pointers).
   Each inline annotation record must fit in 61,440 bytes.
@@ -2824,16 +2922,36 @@ established before locals and outgoing argument space. Each typed
 function currently spends one stack word on the saved RBP, including
 leaf functions. A terminal trap keeps the saved RBP for stack walking.
 
+A function that keeps values in [preserved registers](calls.md#preserved-registers)
+saves all of them in the prologue, because the system can only describe
+saves there.
+
+```asm
+push rbp
+push rbx                     ; RBX, RSI, RDI, R12 to R15
+push rsi
+sub  rsp, 16                 ; only with XMM registers
+mov  rbp, rsp
+movaps [rsp], xmm6           ; after RBP is set, as Windows requires
+```
+
+Its record has one unwind code for each instruction. Functions with the same
+saves share a record. Armature pushes an even number of registers where it
+can, which keeps the stack aligned without padding. The writers
+[read the codes](../src/armature/win64_saves.coil) from the prologue, so
+cached and separately compiled bodies need no extra data.
+
 For an inspection compiled for `x86_64-windows`, use
 `armature::coff::Module::x86_64()` and call
 `m.define_frame_artifact(name, inspected.artifact)`. This keeps relocations
 and writes the same unwind record as a typed definition. It checks for
-the four-byte Armature prologue (push RBP followed by mov RBP, RSP).
+an Armature prologue: `push rbp`, `mov rbp, rsp` and only the register
+saves above.
 The caller must ensure the frame remains valid and all exits follow the
 Win64 frame convention. The generic `define` and `define_artifact` methods
 accept opaque machine code and omit unwind records. For dynamically loaded bytes the host still
-has to register function tables. Stack walking does not install language
-exception handlers or perform Coil resource cleanup.
+has to register function tables. These records install no exception
+handlers. [Protected calls](#release-owners-on-windows) have their own.
 
 ### Windows x64 C structs
 

@@ -1,0 +1,319 @@
+// Loops that leave when an operation overflows, for both loop passes. Every
+// function has the signature from loop_shapes.coil.
+use loop_shapes::{A, B, DST, K, N, SEED, at, block, branch, c, element, jump, low, op, open, sext, small, up, zext};
+use search_shapes::{finish, load, until};
+use armature::checked::Arithmetic;
+use armature::checked::checked_arithmetic;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::ssa::Builder;
+
+/// The wrapped result and a flag that is one if it overflowed.
+fn checked(Builder b, Width w, Extension sign, Arithmetic kind, int x, int y) -> (int, int) {
+    return checked_arithmetic(b, w, sign, kind, x, y);
+}
+
+// Return the index from block 3 and store in block 4, which ends the
+// function.
+fn store_or_leave(Builder b, Width w, int i, (int, int) result) -> Result<Graph, Error> {
+    let (value, overflow) = result;
+    b.end(branch(overflow, 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    let _ = b.push(Node::Store(at(b, DST, i, width_bytes(w)), value));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// for (i = 0; i < n && !overflow(a[i] op b[i]); i++) d[i] = a[i] op b[i];
+fn combine(Width w, Extension sign, Arithmetic kind) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    let y = element(b, w, B, i);
+    return store_or_leave(b, w, i, checked(b, w, sign, kind, x, y));
+}
+
+// The same with an unchanging operand, or a literal factor.
+fn adjust(Extension sign, Arithmetic kind, int factor) -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    let y = if factor == 0 {
+        k
+    } else {
+        small(b, factor)
+    };
+    return store_or_leave(b, w, i, checked(b, w, sign, kind, x, y));
+}
+
+/// Loops over two arrays or with stores.
+fn copies() -> Result<Vec<(string, Graph)>, Error> {
+    let s = Extension::Signed;
+    let u = Extension::Unsigned;
+    let list: Vec<(string, Graph)> = [
+        ("add32", combine(Width::I32, s, Arithmetic::Add)?),
+        ("subtract64", combine(Width::I64, s, Arithmetic::Sub)?),
+        ("carry64", combine(Width::I64, u, Arithmetic::Add)?),
+        ("carry32", adjust(u, Arithmetic::Add, 0)?),
+        ("borrow32", adjust(u, Arithmetic::Sub, 0)?),
+        ("times10", adjust(s, Arithmetic::Mul, 10)?),
+    ];
+    return Ok(list);
+}
+
+// Return the index of the first I64 that is above or below k.
+fn ordered(Binary order) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    return until(b, op(b, order, element(b, Width::I64, A, i), K), i);
+}
+
+// Return the index of the first element that does not fit after scaling.
+fn product(Width w, Extension sign, int factor) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    let y = b.push(Node::Const(w, factor));
+    let (_, overflow) = checked(b, w, sign, Arithmetic::Mul, x, y);
+    return until(b, overflow, i);
+}
+
+// Find k with an I32 index whose increment is checked as well. The index
+// starts at the limit minus the count, so it can be anywhere.
+fn steps() -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let k = low(b, K);
+    let end = low(b, op(b, Binary::Mul, SEED, c(b, 0x20000003)));
+    let first = op(b, Binary::Sub, end, low(b, N));
+    b.end(jump(1, [first, A]));
+    let i = b.begin([w, Width::I64]);
+    b.end(branch(op(b, Binary::Ne, i, end), 2, 3));
+    block(b);
+    let x = load(b, 2, Extension::Unsigned, i + 1);
+    b.end(branch(op(b, Binary::Eq, x, k), 3, 4));
+    block(b);
+    b.end(Exit::Return(zext(b, i)));
+    block(b);
+    let (next, overflow) = checked(b, w, Extension::Signed, Arithmetic::Add, i, small(b, 1));
+    b.end(branch(overflow, 5, 6));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, c(b, -1), zext(b, i))));
+    block(b);
+    b.end(jump(1, [next, op(b, Binary::Add, i + 1, c(b, 2))]));
+    return finish(b);
+}
+
+/// Loops over one array.
+fn searches() -> Result<Vec<(string, Graph)>, Error> {
+    let s = Extension::Signed;
+    let u = Extension::Unsigned;
+    let list: Vec<(string, Graph)> = [
+        ("above64", ordered(Binary::GtS)?),
+        ("not_above64", ordered(Binary::LeU)?),
+        ("product64", product(Width::I64, s, 1000)?),
+        ("product_u64", product(Width::I64, u, 7)?),
+        ("product_u32", product(Width::I32, u, 3)?),
+        ("negated", product(Width::I32, s, -3)?),
+        ("steps", steps()?),
+    ];
+    return Ok(list);
+}
+
+// Leave with the index when the flag is set. Otherwise go on with the new
+// total. Block 3 returns the last one, which follows the index.
+fn tally(Builder b, Width w, int i, int next, int overflow) -> Result<Graph, Error> {
+    b.end(branch(overflow, 4, 5));
+    block(b);
+    b.end(
+        Exit::Return(
+            if w == Width::I32 {
+                zext(b, i + 1)
+            } else {
+                i + 1
+            },
+        ),
+    );
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, c(b, -1), i)));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1)), next]));
+    return finish(b);
+}
+
+// for (i = 0; i < n; i++) total += a[i], checked
+fn sum(Width w, int bytes, Extension kind, Extension sign, Arithmetic how) -> Result<Graph, Error> {
+    let b = open();
+    let start = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [start]);
+    let x = load(b, bytes, kind, at(b, A, i, bytes));
+    if w == Width::I64 {
+        x = if kind == Extension::Signed {
+            sext(b, x)
+        } else {
+            zext(b, x)
+        };
+    }
+    let (next, overflow) = checked(b, w, sign, how, i + 1, x);
+    return tally(b, w, i, next, overflow);
+}
+
+// before = total + a[i] + 2, total = before + more, where only the last
+// addition is checked for a carry. It has one unless `before` is zero if
+// `more` is -1, although the total never falls.
+fn stepped(Width w, int more, bool swapped) -> Result<Graph, Error> {
+    let b = open();
+    let start = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [start]);
+    let x = load(b, 2, Extension::Unsigned, at(b, A, i, 2));
+    if w == Width::I64 {
+        x = zext(b, x);
+    }
+    let before = op(b, Binary::Add, op(b, Binary::Add, i + 1, x), b.push(Node::Const(w, 2)));
+    let last = b.push(Node::Const(w, more));
+    let (next, overflow) = if swapped {
+        checked(b, w, Extension::Unsigned, Arithmetic::Add, last, before)
+    } else {
+        checked(b, w, Extension::Unsigned, Arithmetic::Add, before, last)
+    };
+    return tally(b, w, i, next, overflow);
+}
+
+// total = total + a[i] - b[i], both checked
+fn balance() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let sign = Extension::Signed;
+    let b = open();
+    let i = up(b, [w], [SEED]);
+    let x = sext(b, element(b, Width::I32, A, i));
+    let y = zext(b, element(b, Width::I32, B, i));
+    let (more, first) = checked(b, w, sign, Arithmetic::Add, x, i + 1);
+    let (less, second) = checked(b, w, sign, Arithmetic::Sub, more, y);
+    return tally(b, w, i, less, op(b, Binary::Or, first, second));
+}
+
+// Only elements below k count, but the sum is checked for all of them.
+fn part() -> Result<Graph, Error> {
+    let w = Width::I32;
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, [w], [low(b, SEED)]);
+    let x = load(b, 2, Extension::Signed, at(b, A, i, 2));
+    let (more, overflow) = checked(b, w, Extension::Signed, Arithmetic::Add, i + 1, x);
+    let next = b.push(Node::Select(op(b, Binary::LtS, x, k), more, i + 1));
+    return tally(b, w, i, next, overflow);
+}
+
+// d[i] = a[i] + k with a signed index whose increment is checked
+fn indexed() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = op(b, Binary::Add, element(b, Width::I64, A, i), K);
+    let _ = b.push(Node::Store(at(b, DST, i, 8), x));
+    let (next, overflow) = checked(b, Width::I64, Extension::Signed, Arithmetic::Add, i, c(b, 1));
+    b.end(branch(overflow, 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(jump(1, [next]));
+    return finish(b);
+}
+
+// d[i] = a[i] + k, and leave after that if the test of `stop` holds.
+fn stopping(fn(Builder, int) -> int stop) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = op(b, Binary::Add, element(b, Width::I64, A, i), K);
+    let _ = b.push(Node::Store(at(b, DST, i, 8), x));
+    b.end(branch(stop(b, i), 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// The low half of i - 1 wraps in the second iteration. Its extension minus
+// one is then the largest value, so adding one carries.
+fn wrapped_carry(Builder b, int i) -> int {
+    let x = op(b, Binary::Sub, zext(b, low(b, op(b, Binary::Sub, i, c(b, 1)))), c(b, 1));
+    let (_, overflow) = checked(b, Width::I64, Extension::Unsigned, Arithmetic::Add, x, c(b, 1));
+    return overflow;
+}
+
+// The same at the limit of a signed half.
+fn wrapped_sign(Builder b, int i) -> int {
+    let half = sext(b, low(b, op(b, Binary::Add, i, c(b, 0x7fffffff))));
+    let x = op(b, Binary::Add, half, c(b, -0x7fffffff80000001));
+    let (_, overflow) = checked(b, Width::I64, Extension::Signed, Arithmetic::Add, x, c(b, 1));
+    return overflow;
+}
+
+// i >= n + the extension of i + 0x7ffffff8 - (i + 0x7ffffff8), which is n
+// for eight iterations and then negative.
+fn wrapped_limit(Builder b, int i) -> int {
+    let far = op(b, Binary::Add, i, c(b, 0x7ffffff8));
+    let gap = op(b, Binary::Sub, sext(b, low(b, far)), far);
+    return op(b, Binary::GeS, i, op(b, Binary::Add, N, gap));
+}
+
+/// Loops over I64 elements in which the low half of a counter wraps. Only
+/// the scalar loop can run these iterations.
+fn wraps() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("wrapped_carry", stopping(wrapped_carry)?),
+        ("wrapped_sign", stopping(wrapped_sign)?),
+        ("wrapped_limit", stopping(wrapped_limit)?),
+    ];
+    return Ok(list);
+}
+
+/// Loops for the counted loop pass.
+fn totals() -> Result<Vec<(string, Graph)>, Error> {
+    let s = Extension::Signed;
+    let u = Extension::Unsigned;
+    let w = Width::I64;
+    let list: Vec<(string, Graph)> = [
+        ("checked_s32_64", sum(w, 4, s, s, Arithmetic::Add)?),
+        ("checked_u8_64", sum(w, 1, u, u, Arithmetic::Add)?),
+        ("checked_s8_64", sum(w, 1, s, s, Arithmetic::Sub)?),
+        ("checked_u16_32", sum(Width::I32, 2, u, s, Arithmetic::Add)?),
+        ("carried_u16_32", sum(Width::I32, 2, u, u, Arithmetic::Add)?),
+        ("stepped32", stepped(Width::I32, 1, false)?),
+        ("stepped64", stepped(Width::I64, 1, true)?),
+        ("balance", balance()?),
+        ("part", part()?),
+        ("indexed", indexed()?),
+    ];
+    return Ok(list);
+}
+
+/// Loops with a carry in almost every iteration, which no limit on the
+/// number of iterations rules out. They may stay scalar.
+fn carries() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("carries32", stepped(Width::I32, -1, false)?),
+        ("carries32_swapped", stepped(Width::I32, -1, true)?),
+        ("carries64", stepped(Width::I64, -1, false)?),
+        ("carries64_swapped", stepped(Width::I64, -1, true)?),
+    ];
+    return Ok(list);
+}

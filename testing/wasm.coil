@@ -17,6 +17,7 @@ use armature::ir::Narrow;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::Width;
+use armature::ir::lanes;
 
 use armature::targets::open_object;
 use armature::targets::ObjectWriter;
@@ -139,6 +140,16 @@ fn build(ObjectWriter writer) -> Result<Vec<byte>, Error> {
     let signs = Function::new(mask.signature(), w);
     signs.output = signs.push(Node::Vector(mask, [0, 1, 2]));
     let _ = m.function("signs", signs)?;
+    for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {
+        for (name, op) in [("Shl", Binary::Shl), ("ShrU", Binary::ShrU), ("ShrS", Binary::ShrS)] {
+            let bits = 128 / lanes(shape);
+            let shift = Kernel::new(shape, 1);
+            shift.output = shift.push(Step::Shift(op, 0, bits - 3));
+            let f = Function::new(shift.signature(), w);
+            f.output = f.push(Node::Vector(shift, [0, 1]));
+            let _ = m.function("shift" + bits.show() + name, f)?;
+        }
+    }
     let fail = Block::new([w, w]);
     fail.exit = Exit::Trap(0, 1);
     let _ = m.graph("fail", new Graph([fail], w))?;

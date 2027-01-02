@@ -4,6 +4,8 @@ use armature::wasm_binary::append;
 use armature::wasm_binary::blob;
 use armature::wasm_binary::section;
 use armature::wasm_choices::Choices;
+use armature::wasm_object::EXPORTED;
+use armature::wasm_object::LOCAL;
 use armature::wasm_object::relocatable;
 use collections::set::HashSet;
 use armature::wasm_runtime::start_body;
@@ -33,6 +35,7 @@ use armature::graph::verify_graph;
 use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Error;
+use armature::jumps::bypass_jumps;
 use armature::ir::check_signature;
 use armature::ir::verify;
 use armature::object::symbol_bytes;
@@ -99,6 +102,8 @@ class Module {
     choices: Choices,
     // The names it exports, nothing for all.
     exported: Option<HashMap<string, bool>>,
+    // Whether the producer gives each thread its stack.
+    gives_stacks: bool,
 }
 
 impl Module {
@@ -124,6 +129,7 @@ impl Module {
             arch,
             Choices::new(),
             None,
+            false,
         );
     }
 
@@ -150,8 +156,23 @@ impl Module {
         self.choices.tails = true;
     }
 
+    /// Leaves the stacks of threads to the producer. The first instance has the static one of
+    /// a module without threads. Any other one has none until `wasi_thread_start` has called
+    /// `armature::wasm_threads::use_stack`, and a function with a frame traps before that. A
+    /// thread then takes no memory that stays when it ends.
+    ///
+    /// In an object nothing checks this: until an instance has called `use_stack`, its frames
+    /// are on the one stack that the linker made, which all instances share, without a check
+    /// for its end. So each thread must call it before any function with a frame, and the
+    /// first instance calls it to have that check.
+    pub fn given_stacks() {
+        self.gives_stacks = true;
+    }
+
     /// Exports only the definitions, data and table with these names, and the memory
-    /// of a module that has one. `finish` fails where a name is not there.
+    /// of a module that has one. `finish` fails where a name is not there. Of an object
+    /// these definitions and data are exports of the module it is linked into, and no
+    /// other object sees the rest.
     pub fn export_only(Vec<string> names) {
         let all: HashMap<string, bool> = HashMap::new();
         for name in names {
@@ -375,12 +396,20 @@ impl Module {
         return linked.link(visible, aliases, Some(adapter));
     }
 
+    // A function that another object has.
+    fn undefined(string name) -> bool {
+        return self.signatures.contains(name) &&
+               !self.bodies.contains(name) &&
+               !self.offsets.contains(name);
+    }
+
     fn link(
         int visible,
         HashMap<string, string> aliases,
         Option<Adapter> adapter,
     ) -> Result<Vec<byte>, Error> {
         let web = self.arch == "wasm32-unknown-emscripten";
+        let object = web || self.arch == "wasm32-object";
         let threads = self.arch == "wasm32-wasip1-threads";
         let wasi = threads || self.arch == "wasm32-wasip1";
         let out = Code::reserve(128);
@@ -394,6 +423,10 @@ impl Module {
         let callbacks = false;
         for fix in self.storage.pointers {
             if self.bodies.contains(fix.symbol) {
+                table = true;
+            } else if object && self.undefined(fix.symbol) && !indices.contains(fix.symbol) {
+                let _ = indices.insert(fix.symbol, imports.len());
+                imports.push(fix.symbol);
                 table = true;
             }
         }
@@ -426,7 +459,13 @@ impl Module {
                             continue;
                         }
                         if !self.bodies.contains(target) {
-                            raise Error::UnresolvedRelocations;
+                            if !object || !self.undefined(target) {
+                                raise Error::UnresolvedRelocations;
+                            }
+                            if !indices.contains(target) {
+                                let _ = indices.insert(target, imports.len());
+                                imports.push(target);
+                            }
                         }
                         table = true;
                     },
@@ -448,7 +487,10 @@ impl Module {
                 params.push(Width::I32);
             }
             if indices.contains(name) {
-                let binding = if let Some(runtime) = adapter {
+                let binding = if web {
+                    // All that is not here is emcc's to find.
+                    ("env", aliases.get(name) ?? name)
+                } else if let Some(runtime) = adapter {
                     runtime
                         .bind(
                             self.arch,
@@ -482,15 +524,59 @@ impl Module {
         if self.storage.size > 0xffffffff {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
-        if web || self.arch == "wasm32-object" {
+        if object {
+            // What other objects and a host see of each definition.
+            let flags: HashMap<string, int> = HashMap::new();
+            let found = 0;
+            let shared = 0;
+            if self.exported.is_some() {
+                shared = EXPORTED;
+            }
+            let all: Vec<string> = [];
+            for i in 0..visible {
+                all.push(self.names[i]);
+            }
+            for item in self.storage.items {
+                all.push(item.symbol);
+            }
+            for name in all {
+                let shown = self.exports(name);
+                if shown {
+                    found += 1;
+                }
+                let _ = flags
+                    .insert(
+                        name,
+                        if shown {
+                            shared
+                        } else {
+                            LOCAL
+                        },
+                    );
+            }
+            if let Some(names) = self.exported {
+                if found != names.len() {
+                    raise Error::BadSymbol;
+                }
+            }
             if self.trace.is_some() {
                 raise Error::Unsupported("source maps require a linked Wasm module");
             }
+            // What a linker, and a tool behind it, lets a module have only if an object says so.
+            let features: Vec<string> = [];
+            if self.choices.tails {
+                features.push("tail-call");
+            }
+            if self.gives_stacks {
+                features.push("atomics");
+                features.push("bulk-memory");
+            }
             return relocatable(
                 imports,
-                aliases,
+                bindings,
                 self.names,
                 visible,
+                flags,
                 types,
                 self.bodies,
                 self.storage,
@@ -498,6 +584,8 @@ impl Module {
                 sites,
                 table,
                 stack,
+                self.gives_stacks,
+                features,
             );
         }
         // Zeroed storage consumes address space but no bytes in the file.
@@ -507,13 +595,16 @@ impl Module {
                 initialized += 1;
             }
         }
-        let pages = if stack && !threads {
+        let grows = threads && !self.gives_stacks;
+        let pages = if stack && !grows {
             1 + STACK_PAGES
         } else {
             1
         };
         let base = pages * 65536;
-        let guard = if threads && initialized > 0 {
+        // The first instance has to be known where only it has a stack.
+        let given = stack && threads && self.gives_stacks;
+        let guard = if threads && initialized > 0 || given {
             (base + self.storage.size + 3) & -4
         } else {
             0
@@ -527,7 +618,7 @@ impl Module {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
         let minimum = (end + 65535) >> 16;
-        let start = threads && (stack || guard > 0);
+        let start = threads && (stack && grows || guard > 0);
         let count = self.names.len();
         let definitions = if start {
             count + 1
@@ -764,7 +855,7 @@ impl Module {
             }
         }
         if start {
-            blob(code, start_body(self.storage, base, guard, stack));
+            blob(code, start_body(self.storage, base, guard, stack && grows, given));
         }
         section(out, 10, code);
         if let Some(layout) = self.trace {
@@ -865,8 +956,8 @@ fn lower(
         g = lowered;
         types = verify_graph(g)?;
     }
-    let lean = remove_dead_values(g);
-    if size_of(lean) < size_of(g) {
+    let lean = remove_dead_values(bypass_jumps(g));
+    if lean.blocks.len() < g.blocks.len() || size_of(lean) < size_of(g) {
         g = lean;
         types = verify_graph(g)?;
     }
