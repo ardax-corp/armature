@@ -63,22 +63,26 @@ fn build(
     let called = reachable(g, options.functions)?;
     let m = Module::new(options.floats);
     m.declare();
-    for (name, body) in called {
+    for (name, body, _) in called {
         m.functions.insert(name, new Callee(m.fresh(), body.blocks[0].params, body.result));
     }
     let entry = m.label();
     let args = m.read_inputs(shader.inputs, g.blocks[0].params)?;
     write_body(m, g, types, entry, args)?;
-    for (name, body) in called {
+    for (name, body, verified) in called {
         let (label, params) = m.open_function(name)?;
-        write_body(m, body, verify_graph(body)?, label, params)?;
+        write_body(m, body, verified, label, params)?;
     }
     return Ok(new Shader(m.assemble(shader.size), m.features()));
 }
 
 // The functions that a shader calls, directly or through others, in order
-// of discovery. SPIR-V has no recursion.
-fn reachable(Graph g, Vec<(string, Graph)> functions) -> Result<Vec<(string, Graph)>, Error> {
+// of discovery. Each is verified, unlike those that it does not reach.
+// SPIR-V has no recursion.
+fn reachable(
+    Graph g,
+    Vec<(string, Graph)> functions,
+) -> Result<Vec<(string, Graph, Vec<Vec<Width>>)>, Error> {
     let known: HashMap<string, int> = HashMap::new();
     for i in 0..functions.len() {
         let (name, _) = functions[i];
@@ -87,7 +91,7 @@ fn reachable(Graph g, Vec<(string, Graph)> functions) -> Result<Vec<(string, Gra
         }
         known.insert(name, i);
     }
-    let found: Vec<(string, Graph)> = Vec::new();
+    let found: Vec<(string, Graph, Vec<Vec<Width>>)> = Vec::new();
     // Callees that are still to be visited, per open function. A function is
     // unseen, open or done: 0, 1 or 2.
     let state = filled(functions.len(), 0);
@@ -101,8 +105,8 @@ fn reachable(Graph g, Vec<(string, Graph)> functions) -> Result<Vec<(string, Gra
             }
             if state[next] == 0 {
                 state[next] = 1;
-                found.push(functions[next]);
-                let (_, body) = functions[next];
+                let (name, body) = functions[next];
+                found.push((name, body, verify_graph(body)?));
                 open.push((next, callees(body, known)?));
             }
         } else if id >= 0 {

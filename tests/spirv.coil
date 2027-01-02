@@ -386,6 +386,8 @@ test("reject calls that a shader cannot make") {
     assert!(unsupported(g, options, "a compute shader calls a function without a body"));
     options.functions = [("first", helper("")), ("first", helper(""))];
     assert!(matches!(Err(Error::DuplicateSymbol), shader().compile(g, options)));
+    options.functions = [("first", new Graph(Vec::new(), Width::I32))];
+    assert!(matches!(Err(Error::EmptyGraph), shader().compile(g, options)));
     options.functions = [("first", helper(""))];
     for node in [
         Node::Direct("first", [0], Width::I64),
