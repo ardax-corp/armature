@@ -14,12 +14,6 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: |
-          sw_vers; clang -O1 probe/jit.c -o plain
-          cp plain hard; codesign -f -s - -o runtime hard
-          cp plain jit; codesign -f -s - -o runtime --entitlements probe/allow-jit.plist jit
-          cp plain unsigned; codesign -f -s - -o runtime --entitlements probe/allow-unsigned-executable-memory.plist unsigned
-          for p in plain hard jit unsigned; do echo "=== $p"; codesign -d -v $p 2>&1 | grep flags || true; ./$p || true; done
       - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
       - uses: actions/checkout@v4
         with:
@@ -27,3 +21,13 @@ jobs:
           ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
           path: .tools/.deps/stdlib
       - run: COIL_STDLIB=$PWD/.tools/.deps/stdlib/src scripts/check-jit-lldb.sh
+      - run: |
+          arch=x86_64-macos; if [[ $(uname -m) == arm64 ]]; then arch=aarch64-macos; fi
+          mkdir -p target; coil --root src --root .tools/.deps/stdlib/src --fold-calls off examples/macos_jit.coil -- $arch > target/$arch-jit.bin
+          clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
+          target/check-macos-jit
+          codesign -f -s - -o runtime target/check-macos-jit
+          target/check-macos-jit unentitled
+          codesign -f -s - -o runtime --entitlements runtime/macos_jit.entitlements target/check-macos-jit
+          codesign -d --entitlements - target/check-macos-jit
+          target/check-macos-jit

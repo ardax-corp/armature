@@ -36,8 +36,13 @@ int64_t armature_jit_reserve(int64_t size) {
     int64_t page = armature_jit_page();
     if (page < 0) return page;
     if (size <= 0 || size % page) return -EINVAL;
+    /* The hardened runtime kills a process that executes an ordinary
+     * page without a signature. It refuses MAP_JIT with an error instead
+     * if the allow-jit entitlement is missing. Other processes need no
+     * entitlement. No page here is ever writable and executable, so the
+     * per-thread switch of pthread_jit_write_protect_np does not apply. */
     void *mem = mmap(NULL, (size_t)size, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANON, -1, 0);
+                     MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
     if (mem == MAP_FAILED) return -errno;
     if (!mem || (uintptr_t)mem > (uint64_t)(INT64_MAX - size)) {
         munmap(mem, (size_t)size);
@@ -59,8 +64,8 @@ int64_t armature_jit_publish(int64_t base, int64_t ro, int64_t rw, int64_t size)
     if (page < 0) return page;
     if (ro <= 0 || ro > rw || rw > size || ro % page || rw % page) return -EINVAL;
     void *mem = (void *)(uintptr_t)base;
-    /* Honor host code-signing policy. Never retry with writable executable
-     * pages or switch write permissions on unrelated JIT mappings. */
+    /* Never retry with writable executable pages or switch write
+     * permissions on unrelated JIT mappings. */
     if (mprotect(mem, (size_t)rw, PROT_READ) != 0) return -errno;
     sys_icache_invalidate(mem, (size_t)ro);
     if (mprotect(mem, (size_t)ro, PROT_READ | PROT_EXEC) != 0) return -errno;

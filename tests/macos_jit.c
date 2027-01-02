@@ -73,7 +73,16 @@ __attribute__((noinline)) static int64_t callback(int64_t x) {
     return 2 * x + 1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
+    if (argc > 1) {
+        // Signed with the hardened runtime but without the entitlement. A
+        // refusal must come from reserve, before the process runs the code.
+        int64_t base = armature_jit_reserve(armature_jit_page());
+        puts(base < 0 ? "the host refused JIT memory without the entitlement"
+                      : "this host does not enforce the hardened runtime");
+        return base > 0 && armature_jit_release(base, armature_jit_page()) != 0;
+    }
     CHECK(armature_jit_machine() == CPU);
     CHECK(armature_jit_has_rvv() == 0);
     int64_t page = armature_jit_page();
