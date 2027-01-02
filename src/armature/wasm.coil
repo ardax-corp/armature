@@ -159,7 +159,8 @@ impl Module {
     /// Leaves the stacks of threads to the producer. The first instance has the static one of
     /// a module without threads. Any other one has none until `wasi_thread_start` has called
     /// `armature::wasm_threads::use_stack`, before anything that needs a frame. A thread then
-    /// takes no memory that stays when it ends.
+    /// takes no memory that stays when it ends. In an object the first instance has no check
+    /// for the end of its stack until it has called `use_stack` too.
     pub fn given_stacks() {
         self.gives_stacks = true;
     }
@@ -570,6 +571,7 @@ impl Module {
                 sites,
                 table,
                 stack,
+                self.gives_stacks,
             );
         }
         // Zeroed storage consumes address space but no bytes in the file.

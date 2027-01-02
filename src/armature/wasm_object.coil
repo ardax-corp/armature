@@ -30,13 +30,21 @@ const TYPE_INDEX = 6;
 const GLOBAL_INDEX = 7;
 
 // Flags of a symbol.
+const WEAK = 1;
+
 const LOCAL = 2;
+
+const HIDDEN = 4;
 
 const UNDEFINED = 16;
 
 const EXPORTED = 32;
 
 const NAMED = 64;
+
+// Where the stack of an instance ends, if the producer gives the stacks. All such objects in
+// a module share it.
+const FLOOR = "armature_stack_floor";
 
 class Patch {
     pub kind: int,
@@ -96,6 +104,7 @@ fn relocatable(
     int sites,
     bool table,
     bool stack,
+    bool floor,
 ) -> Result<Vec<byte>, Error> {
     let out = Code::reserve(128);
     out.word(0x6d736100);
@@ -193,6 +202,14 @@ fn relocatable(
     section(out, 2, hosts);
     section(out, 3, decls);
     let code_id = 3;
+    if stack && floor {
+        let globals = Code::reserve(8);
+        for b in [1, 0x7f, 1, 0x41, 0, 11] {
+            globals.emit(b);
+        }
+        section(out, 6, globals);
+        code_id += 1;
+    }
     if table {
         let elems = Code::reserve(16);
         elems.emit(1);
@@ -225,9 +242,16 @@ fn relocatable(
         symbols.emit(2);
         symbols.emit(16);
         symbols.emit(0);
-        symbols.emit(1);
-        symbols.emit(16);
-        name(symbols, "__stack_low");
+        if floor {
+            symbols.emit(2);
+            symbols.emit(WEAK | HIDDEN);
+            symbols.emit(1);
+            name(symbols, FLOOR);
+        } else {
+            symbols.emit(1);
+            symbols.emit(16);
+            name(symbols, "__stack_low");
+        }
     }
     let code = Code::reserve(64);
     uleb(code, definitions.len());
@@ -242,7 +266,11 @@ fn relocatable(
         for (offset, fix) in body.calls {
             let stop = match fix {
                 Fixup::Address(_) => offset - 1,
-                Fixup::Global(1) => offset - 1,
+                Fixup::Global(1) => if floor {
+                    offset
+                } else {
+                    offset - 1
+                },
                 default => offset,
             };
             for i in start..stop {
@@ -282,7 +310,9 @@ fn relocatable(
                 },
                 Fixup::Global(index) => {
                     start += 1;
-                    if index == 1 {
+                    if index == 1 && floor {
+                        patches.push(new Patch(GLOBAL_INDEX, linked.offset(), sp + 1, 0));
+                    } else if index == 1 {
                         linked.emit(0x41);
                         patches.push(new Patch(MEMORY_SLEB, linked.offset(), sp + 1, 0));
                     } else {
@@ -362,5 +392,16 @@ fn relocatable(
     section(out, 0, linking);
     relocations(out, "reloc.CODE", code_id, patches);
     relocations(out, "reloc.DATA", code_id + 1, pointers);
+    if floor {
+        // A linker shares the memory only if an object says that it uses these.
+        let features = Code::reserve(48);
+        name(features, "target_features");
+        features.emit(2);
+        for feature in ["atomics", "bulk-memory"] {
+            features.emit(0x2b);
+            name(features, feature);
+        }
+        section(out, 0, features);
+    }
     return Ok(out.finish());
 }

@@ -59,8 +59,10 @@ A producer that allocates the stacks itself calls `Module.given_stacks()`.
 The first instance then has the static stack of a module without threads,
 and the instance of a thread has none until `wasi_thread_start` calls
 [`wasm_threads::use_stack`](../src/armature/wasm_threads.coil) with the
-bounds of one. The same file has the bodies for atomic operations on
-words and for `memory.atomic.wait32` and `notify`, to resolve through an
+bounds of one. In an object every instance calls it, also the first, which
+otherwise runs without a check for the end of its stack. The same file has
+the bodies for atomic operations on words and for `memory.atomic.wait32`
+and `notify`, to resolve through an
 [adapter](#optional-runtime-adapters).
 
 The producer supplies `wasi_thread_start(i32, i32) -> void`. The host

@@ -1,4 +1,5 @@
-// Writes a module whose producer gives its threads their stacks, for tests/wasm_threads.mjs.
+// Writes a module whose producer gives its threads their stacks, for tests/wasm_threads.mjs,
+// or an object for one with the argument `object`.
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Error;
@@ -15,6 +16,7 @@ use armature::wasm_threads::fetch_add;
 use armature::wasm_threads::notify;
 use armature::wasm_threads::use_stack;
 use armature::wasm_threads::wait;
+use env::args;
 use io::stdout;
 use io::sync::write_all;
 
@@ -52,7 +54,15 @@ fn shown(Module m, string name, string helper, int n) -> Result<unit, Error> {
 }
 
 fn main() -> Result<unit, Error> {
-    let m = Module::with_target(None, "wasm32-wasip1-threads");
+    let object = args().unwrap_or(Vec::new()).len() > 1;
+    let m = Module::with_target(
+        None,
+        if object {
+            "wasm32-object"
+        } else {
+            "wasm32-wasip1-threads"
+        },
+    );
     m.given_stacks();
     let five: Vec<byte> = [5 as byte];
     while five.len() < 8 {
@@ -82,6 +92,14 @@ fn main() -> Result<unit, Error> {
     shown(m, "compare_exchange", "exchange", 3)?;
     shown(m, "wait", "sleep", 3)?;
     shown(m, "notify", "wake", 2)?;
+    shown(m, "stack", "use_stack", 2)?;
+    if object {
+        let names: Vec<string> = ["work", "wasi_thread_start", "count", "place"];
+        for name in ["fetch_add", "compare_exchange", "wait", "notify", "stack"] {
+            names.push(name);
+        }
+        m.export_only(names);
+    }
     let made = m.finish_with(
         new Adapter(
             resolve,

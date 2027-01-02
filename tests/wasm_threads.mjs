@@ -11,11 +11,11 @@ const { exports: api } = new WebAssembly.Instance(module, { env: { memory } });
 if (isMainThread) {
   const words = new BigInt64Array(memory.buffer);
   const at = (address) => words[Number(address) / 8];
-  const count = api.count.value;
-  const place = api.place.value;
+  const count = BigInt(api.count.value);
+  const place = BigInt(api.place.value);
   const frame = api.work(1n);
-  // The static stack is between the first page and the data.
-  assert.ok(frame > 65536n && frame < count);
+  // The static stack is between the first page and the data. A linker has it first.
+  assert.ok(frame > 0n && frame < count);
   assert.equal(at(count), 6n);
   // No instance takes memory for a stack.
   const size = memory.buffer.byteLength;
@@ -39,6 +39,11 @@ if (isMainThread) {
   assert.equal(api.wait(count, 9n, 1000n), 2n);
   assert.equal(api.notify(count, 1n), 0n);
   assert.throws(() => api.fetch_add(1n << 32n, 1n), WebAssembly.RuntimeError);
+  // A frame of 64 bytes fits between these, and not between the next ones.
+  api.stack(floor, floor + 64n);
+  assert.equal(api.work(0n), floor);
+  api.stack(floor, floor + 48n);
+  assert.throws(() => api.work(0n), WebAssembly.RuntimeError);
 } else {
   api.wasi_thread_start(1, Number(workerData.floor));
 }
