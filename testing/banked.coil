@@ -1,3 +1,4 @@
+use armature::loongarch64::float_target as la_float;
 use splits::check_split;
 use armature::addressing::FOLDED;
 use armature::addressing::match_address;
@@ -112,6 +113,7 @@ fn scalar(Native t, Machine m) -> FloatTarget {
     return match t {
         Native::SystemV64 => x_scalar(m),
         Native::Aapcs64 => arm_scalar(m),
+        Native::LoongArch64 => la_float(m),
         Native::Lp64d => rv_scalar(m),
     };
 }
@@ -120,6 +122,7 @@ fn pair_rule(Native t) -> PairRule {
     return match t {
         Native::SystemV64 => PairRule::Consecutive,
         Native::Aapcs64 => PairRule::Even,
+        Native::LoongArch64 => PairRule::Split,
         Native::Lp64d => PairRule::Split,
     };
 }
@@ -131,6 +134,7 @@ fn volatile(Native t) -> (int, int) {
     return match t {
         Native::SystemV64 => (0x3c7, 0x3fff),
         Native::Aapcs64 => (0xffff, 0x3fff00ff),
+        Native::LoongArch64 => (0x3cff0, 0x7ffff),
         Native::Lp64d => (0x7003fc80, 0x3003fcff),
     };
 }
@@ -139,6 +143,7 @@ fn preserved(Native t) -> Vec<int> {
     return match t {
         Native::SystemV64 => [3, 12, 13, 14, 15],
         Native::Aapcs64 => [19, 20, 21, 22, 23, 24, 25, 26, 27, 28],
+        Native::LoongArch64 => [23, 24, 25, 26, 27, 28, 29, 30, 31],
         Native::Lp64d => [9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
     };
 }
@@ -148,6 +153,7 @@ fn preserved_floats(Native t) -> Vec<int> {
     return match t {
         Native::SystemV64 => [],
         Native::Aapcs64 => [8, 9, 10, 11, 12, 13, 14, 15],
+        Native::LoongArch64 => [24, 25, 26, 27, 28, 29, 30, 31],
         Native::Lp64d => [8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
     };
 }
@@ -185,6 +191,7 @@ fn plan_mixed(Native t, Graph g) -> Result<(Graph, Option<Mixed>), Error> {
     let unshared = match t {
         Native::SystemV64 => Some(x_range),
         Native::Aapcs64 => Some(arm_range),
+        Native::LoongArch64 => None,
         Native::Lp64d => None,
     };
     let mixed = needs_scalar_graph(g, types);

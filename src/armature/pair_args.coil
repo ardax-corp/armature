@@ -151,6 +151,7 @@ fn plan_signature(
         PlatformAbi::MacX86_64 => word_plan(Native::SystemV64, args)?,
         PlatformAbi::WindowsArm64 => word_plan(Native::Aapcs64, args)?,
         PlatformAbi::LinuxAapcs64 => word_plan(Native::Aapcs64, args)?,
+        PlatformAbi::LinuxLoongArch64 => word_plan(Native::LoongArch64, args)?,
         PlatformAbi::LinuxLp64d => word_plan(Native::Lp64d, args)?,
         PlatformAbi::AppleArm64 => apple_plan(args)?,
         PlatformAbi::WindowsX64 => {

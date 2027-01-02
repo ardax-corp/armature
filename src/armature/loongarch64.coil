@@ -1,0 +1,1152 @@
+use armature::ir::is_division;
+use armature::scalar_graph::lower_packed_for;
+use armature::vector_packed::Packing;
+use armature::convention::Buffer;
+use armature::convention::MixedReturn;
+use armature::wide_div::as_graph;
+use armature::wide_args::PairRule;
+use armature::stack::relocate;
+use armature::ir::moves_home;
+use armature::ir::FloatCmp;
+use armature::ir::Unary;
+use armature::ir::FloatOp;
+use armature::convention::Variadic;
+use armature::convention::VectorRule;
+use armature::convention::ArgumentStack;
+use armature::convention::Convention;
+use armature::fp::FloatTarget;
+use armature::stack::REMATERIALIZE;
+use armature::indexed::FOLDED;
+use armature::stack::input as read_input;
+use armature::calls::integer_call;
+use armature::RelocKind;
+use armature::Artifact;
+use armature::ir::is_extremum;
+use armature::machine::Condition;
+use armature::Code;
+use armature::machine::Abi;
+use armature::machine::BUILTIN_FRAME_LIMIT;
+use armature::machine::Machine;
+use armature::machine::TailJump;
+use armature::machine::leave_bare;
+use armature::ir::Backend;
+use armature::ir::Function;
+use armature::ir::Width;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::is_flag_word;
+use armature::ir::Binary;
+use armature::ir::width_bytes;
+use armature::ir::narrow_bytes;
+use armature::ir::Extension;
+use armature::ir::Conversion;
+use armature::features::Features;
+use armature::graph::Graph;
+use armature::graph::GraphBackend;
+use armature::registers::EFFECT_ONLY;
+use armature::stack::FIRST_SLOT;
+use armature::stack::access;
+use armature::stack::reload;
+use armature::branches::copy_reg as move_value;
+use armature::immediates::literal;
+
+// Linux LoongArch64 LP64D. I32 values are always sign extended.
+// Reserve r18-r20 for expansion, r21 for the platform and r22 for frames.
+class LoongArch64 {}
+
+fn machine() -> Machine {
+    let abi = new Abi(
+        [4, 5, 6, 7, 8, 9, 10, 11],
+        4,
+        0x3fff0,
+        12,
+        13,
+        16,
+        0,
+        1,
+        [23, 24, 25, 26, 27, 28, 29, 30, 31],
+        BUILTIN_FRAME_LIMIT,
+    );
+    return new Machine(
+        abi,
+        copy_reg,
+        stack_word,
+        frame_change,
+        jump,
+        patch,
+        ret,
+        call_reg,
+        fits,
+        branch_fits,
+        branch,
+        resolve,
+        trap,
+        import_bool,
+        symbol_address,
+        None,
+        Some(overflow_branch),
+        Features::none(),
+        Some(new TailJump(leave_bare, jump_reg, direct_jump)),
+    );
+}
+
+fn trap(Code c) {
+    c.word(0x002a0000);
+}
+
+fn import_bool(Code c, int reg) {}
+
+// Three-register format with rd, rj and rk starting at bits 0, 5 and 10.
+fn rr(Code c, int op, int d, int j, int k) {
+    c.word(op | d | (j << 5) | (k << 10));
+}
+
+fn imm(Code c, int op, int d, int j, int n) {
+    rr(c, op, d, j, n & 4095);
+}
+
+fn copy_reg(Code c, int d, int j) {
+    if d != j {
+        rr(c, 0x150000, d, j, 0);
+    }
+}
+
+// LU12I.W and ORI establish the low word. LU32I.D and LU52I.D replace the upper bits.
+fn constant(Code c, int d, int n) {
+    if n >= -2048 && n <= 2047 {
+        imm(c, 0x2c00000, d, 0, n);
+        return;
+    }
+    c.word(0x14000000 | (((n >> 12) & 0xfffff) << 5) | d);
+    if (n & 4095) != 0 {
+        imm(c, 0x3800000, d, d, n);
+    }
+    if n < -2147483648 || n > 2147483647 {
+        c.word(0x16000000 | (((n >> 32) & 0xfffff) << 5) | d);
+        imm(c, 0x3000000, d, d, n >> 52);
+    }
+}
+
+fn address_parts(Code c, int base, int off) -> (int, int) {
+    if off >= -2048 && off <= 2047 {
+        return (base, off);
+    }
+    constant(c, 20, off);
+    rr(c, 0x108000, 20, base, 20);
+    return (20, 0);
+}
+
+fn local_address(Code c, int dst, int offset) {
+    let (b, n) = address_parts(c, 3, offset);
+    imm(c, 0x2c00000, dst, b, n);
+}
+
+fn stack_word(Code c, int reg, int slot, bool write) {
+    let (b, n) = address_parts(c, 3, slot * 8);
+    imm(c, if write {
+        0x29c00000
+    } else {
+        0x28c00000
+    }, reg, b, n);
+}
+
+fn frame_change(Code c, int size, bool enter) {
+    let base = 3;
+    if enter {
+        while size > 2048 {
+            imm(c, 0x2c00000, 20, base, -2048);
+            imm(c, 0x28c00000, 19, 20, 0);
+            base = 20;
+            size -= 2048;
+        }
+        imm(c, 0x2c00000, 3, base, -size);
+    } else if size < 2048 {
+        imm(c, 0x2c00000, 3, 3, size);
+    } else {
+        constant(c, 20, size);
+        rr(c, 0x108000, 3, 3, 20);
+    }
+}
+
+fn ret(Code c) {
+    jump_reg(c, 1);
+}
+
+fn jump_reg(Code c, int reg) {
+    rr(c, 0x4c000000, 0, reg, 0);
+}
+
+fn call_reg(Code c, int reg) {
+    rr(c, 0x4c000000, 1, reg, 0);
+}
+
+fn direct_call(Code c, readonly Machine m, string name) {
+    c.relocate(RelocKind::LaCall26, name, 0);
+    c.word(0x54000000);
+}
+
+fn direct_jump(Code c, string name) {
+    c.relocate(RelocKind::LaCall26, name, 0);
+    c.word(0x50000000);
+}
+
+fn symbol_address(Code c, int dst, string name) {
+    c.relocate(RelocKind::LaGotPair, name, 0);
+    c.word(0x1a000000 | dst);
+    imm(c, 0x28c00000, dst, dst, 0);
+}
+
+fn jump(Code c, int cond) -> int {
+    if cond >= 0 {
+        rr(c, 0x5c000000, 0, cond, 2);
+    }
+    let site = c.offset();
+    c.word(0x50000000);
+    return site;
+}
+
+// B and BL split the signed word displacement across bits 25:10 and 9:0.
+fn patch(Code c, int site, int dest) -> bool {
+    let n = dest - site;
+    if ((site | dest) & 3) != 0 || n < -134217728 || n >= 134217728 {
+        return false;
+    }
+    c.replace_word(
+        site,
+        (c.read_word(site) & 0xfc000000) | (((n >> 2) & 65535) << 10) | ((n >> 18) & 1023),
+    );
+    return true;
+}
+
+fn fits(readonly Binary op, int n) -> bool {
+    return false;
+}
+
+fn branch_fits(readonly Binary op, int n) -> bool {
+    return n == 0;
+}
+
+fn branch(Code c, readonly Condition cond, bool invert, bool far) -> int {
+    let op = cond.op;
+    let ins = match op {
+        Binary::Eq => 0x58000000,
+        Binary::Ne => 0x5c000000,
+        Binary::LtS => 0x60000000,
+        Binary::GtS => 0x60000000,
+        Binary::GeS => 0x64000000,
+        Binary::LeS => 0x64000000,
+        Binary::LtU => 0x68000000,
+        Binary::GtU => 0x68000000,
+        default => 0x6c000000,
+    };
+    if invert != far {
+        ins = ins ^ 0x4000000;
+    }
+    let (j, d) = if reversed(op) {
+        (cond.rhs, cond.lhs)
+    } else {
+        (cond.lhs, cond.rhs)
+    };
+    let site = c.offset();
+    rr(c, ins, d, j, if far {
+        2
+    } else {
+        0
+    });
+    if far {
+        return jump(c, -1);
+    }
+    return site;
+}
+
+fn resolve(Code c, int site, int dest) -> bool {
+    let n = dest - site;
+    if ((site | dest) & 3) != 0 || n < -131072 || n >= 131072 {
+        return false;
+    }
+    c.replace_word(site, (c.read_word(site) & 0xfc0003ff) | (((n >> 2) & 65535) << 10));
+    return true;
+}
+
+fn reversed(Binary op) -> bool {
+    return op == Binary::GtS || op == Binary::GtU || op == Binary::LeS || op == Binary::LeU;
+}
+
+fn overflow_branch(
+    Code c,
+    readonly Binary op,
+    bool wide,
+    int dst,
+    int a,
+    int b,
+    bool invert,
+    bool far,
+) -> int {
+    let compare = 19;
+    if !wide {
+        arithmetic(c, op, false, 18, a, b);
+        imm(c, 0x2800000, dst, 18, 0);
+        compare = dst;
+    } else if op == Binary::Mul {
+        rr(c, 0x1e0000, 18, a, b);
+        rr(c, 0x1d8000, dst, a, b);
+        rr(c, 0x490000, 19, dst, 63);
+    } else {
+        arithmetic(c, op, false, dst, a, b);
+        if op == Binary::Add {
+            rr(c, 0x120000, 18, dst, a);
+        } else {
+            rr(c, 0x120000, 18, a, dst);
+        }
+        rr(c, 0x120000, 19, b, 0);
+    }
+    return branch(c, new Condition(Binary::Ne, true, 18, compare, false), invert, far);
+}
+
+fn arithmetic(Code c, readonly Binary op, bool word, int dst, int a, int b) {
+    let ins = match op {
+        Binary::Add => if word {
+            0x100000
+        } else {
+            0x108000
+        },
+        Binary::Sub => if word {
+            0x110000
+        } else {
+            0x118000
+        },
+        Binary::Mul => if word {
+            0x1c0000
+        } else {
+            0x1d8000
+        },
+        Binary::MulHighS => if word {
+            0x1c8000
+        } else {
+            0x1e0000
+        },
+        Binary::MulHighU => if word {
+            0x1d0000
+        } else {
+            0x1e8000
+        },
+        Binary::DivS => if word {
+            0x200000
+        } else {
+            0x220000
+        },
+        Binary::DivU => if word {
+            0x210000
+        } else {
+            0x230000
+        },
+        Binary::RemS => if word {
+            0x208000
+        } else {
+            0x228000
+        },
+        Binary::RemU => if word {
+            0x218000
+        } else {
+            0x238000
+        },
+        Binary::Shl => if word {
+            0x170000
+        } else {
+            0x188000
+        },
+        Binary::ShrS => if word {
+            0x180000
+        } else {
+            0x198000
+        },
+        Binary::ShrU => if word {
+            0x178000
+        } else {
+            0x190000
+        },
+        Binary::RotR => if word {
+            0x1b0000
+        } else {
+            0x1b8000
+        },
+        Binary::RotL => if word {
+            0x1b0000
+        } else {
+            0x1b8000
+        },
+
+        Binary::And => 0x148000,
+        Binary::Or => 0x150000,
+        Binary::Xor => 0x158000,
+        Binary::AndNot => 0x168000,
+        Binary::Eq => 0x158000,
+        Binary::Ne => 0x158000,
+        Binary::LtS => 0x120000,
+        Binary::GtS => 0x120000,
+        Binary::LeS => 0x120000,
+        Binary::GeS => 0x120000,
+        Binary::LtU => 0x128000,
+        Binary::GtU => 0x128000,
+        Binary::LeU => 0x128000,
+        Binary::GeU => 0x128000,
+        Binary::MaxS => 0x120000,
+        Binary::MaxU => 0x128000,
+        Binary::MinS => 0x120000,
+        Binary::MinU => 0x128000,
+    };
+    if is_division(op) {
+        // Armature defines both outputs for a zero divisor.
+        rr(c, 0x5c000000, 0, b, 3);
+        if op == Binary::DivS || op == Binary::DivU {
+            imm(c, 0x2c00000, dst, 0, -1);
+        } else {
+            rr(c, 0x150000, dst, a, 0);
+        }
+        c.word(0x50000800);
+        rr(c, ins, dst, a, b);
+        return;
+    }
+    if is_extremum(op) {
+        rr(c, ins, 18, a, b);
+        if op == Binary::MinS || op == Binary::MinU {
+            choose(c, dst, 18, a, b);
+        } else {
+            choose(c, dst, 18, b, a);
+        }
+        return;
+    }
+    if op == Binary::RotL {
+        rr(c, 0x118000, 18, 0, b);
+        b = 18;
+    }
+    if reversed(op) {
+        rr(c, ins, dst, b, a);
+    } else {
+        rr(c, ins, dst, a, b);
+    }
+    if op == Binary::Eq {
+        imm(c, 0x2400000, dst, dst, 1);
+    } else if op == Binary::Ne {
+        normalize_bool(c, dst, dst, false);
+    } else if op == Binary::LeS || op == Binary::LeU || op == Binary::GeS || op == Binary::GeU {
+        imm(c, 0x3c00000, dst, dst, 1);
+    }
+}
+
+fn normalize_bool(Code c, int dst, int src, bool wide) {
+    rr(c, 0x128000, dst, 0, src);
+}
+
+fn choose(Code c, int dst, int cond, int a, int b) {
+    rr(c, 0x58000000, 0, cond, 3);
+    rr(c, 0x150000, dst, a, 0);
+    c.word(0x50000800);
+    rr(c, 0x150000, dst, b, 0);
+}
+
+fn choose_integer(Code c, readonly Machine m, int dst, int cond, int yes, int no) {
+    let test = reload(c, m, cond, 18);
+    let other = c.offset();
+    rr(c, 0x58000000, 0, test, 0);
+    move_value(c, m, dst, yes);
+    let end = jump(c, -1);
+    let _ = resolve(c, other, c.offset());
+    move_value(c, m, dst, no);
+    let _ = patch(c, end, c.offset());
+}
+
+fn unary(Code c, readonly Unary op, bool wide, int dst, int src) {
+    match op {
+        Unary::Not => imm(c, 0x3c00000, dst, src, 1),
+        Unary::Clz => rr(
+            c,
+            if wide {
+                0x2400
+            } else {
+                0x1400
+            },
+            dst,
+            src,
+            0,
+        ),
+        Unary::Ctz => rr(
+            c,
+            if wide {
+                0x2c00
+            } else {
+                0x1c00
+            },
+            dst,
+            src,
+            0,
+        ),
+        Unary::ByteSwap => {
+            rr(
+                c,
+                if wide {
+                    0x3c00
+                } else {
+                    0x3800
+                },
+                dst,
+                src,
+                0,
+            );
+            if !wide {
+                imm(c, 0x2800000, dst, dst, 0);
+            }
+        },
+        Unary::PopCount => {
+            copy_reg(c, 18, src);
+            if !wide {
+                zero_extend(c, 18, 18);
+            }
+            constant(c, dst, 0);
+            rr(c, 0x58000000, 0, 18, 5);
+            imm(c, 0x2c00000, 19, 18, -1);
+            rr(c, 0x148000, 18, 18, 19);
+            imm(c, 0x2c00000, dst, dst, 1);
+            rr(c, 0x5c000000, 0, 18, 65533);
+        },
+        default => {},
+    }
+}
+
+fn zero_extend(Code c, int d, int j) {
+    rr(c, 0x410000, d, j, 32);
+    rr(c, 0x450000, d, d, 32);
+}
+
+fn memory_kind(int bytes) -> int {
+    return match bytes {
+        8 => 3,
+        4 => 2,
+        2 => 1,
+        default => 0,
+    };
+}
+
+fn read_value(
+    Code code,
+    readonly Machine t,
+    int dst,
+    int loc,
+    int off,
+    readonly Width w,
+    int bytes,
+    bool signed,
+) {
+    let reg = reload(code, t, loc, 12);
+    let (base, low) = address_parts(code, reg, off);
+    let op = 0x28000000 | (memory_kind(bytes) << 22);
+    if !signed && (bytes < 4 || (bytes == 4 && w == Width::I64)) {
+        op = op | 0x2000000;
+    }
+    imm(code, op, dst, base, low);
+    if w == Width::Bool {
+        normalize_bool(code, dst, dst, false);
+    }
+}
+
+fn write_value(
+    Code code,
+    readonly Machine t,
+    int dst,
+    int loc,
+    int off,
+    int value,
+    readonly Width w,
+    int bytes,
+) {
+    let src = reload(code, t, value, 12);
+    let reg = reload(code, t, loc, 13);
+    // Either reload may itself need t6 for a large frame displacement.
+    let (base, low) = address_parts(code, reg, off);
+    imm(code, 0x29000000 | (memory_kind(bytes) << 22), src, base, low);
+    if dst != EFFECT_ONLY {
+        copy_reg(code, dst, src);
+    }
+}
+
+fn emit_constant(Code code, int dst, readonly Node node) {
+    constant(code, dst, literal(node));
+}
+
+fn emit_nodes(
+    Code code,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+) {
+    emit_range(
+        code,
+        target,
+        nodes,
+        widths,
+        regs,
+        saved,
+        widths.len() - nodes.len(),
+        widths.len(),
+        -1,
+    );
+}
+
+fn emit_range(
+    Code code,
+    readonly Machine target,
+    readonly Vec<Node> nodes,
+    readonly Vec<Width> widths,
+    readonly Vec<int> regs,
+    readonly Vec<int> saved,
+    int start,
+    int end,
+    int occupied_mask,
+) {
+    let params = widths.len() - nodes.len();
+    let id = start;
+    let calls = 0;
+    while id < end {
+        let node = nodes[id - params];
+        let loc = regs[id];
+        id = id + 1;
+        if loc == -1 || loc == REMATERIALIZE || loc == FOLDED {
+            continue;
+        }
+        let dst = if loc >= FIRST_SLOT {
+            12
+        } else {
+            loc
+        };
+        let is_call = false;
+        match node {
+            Node::Select(cond, yes, no) => choose_integer(
+                code,
+                target,
+                dst,
+                regs[cond],
+                regs[yes],
+                regs[no],
+            ),
+            Node::Const(_, _) => emit_constant(code, dst, node),
+            Node::Apply(op, a, b) => {
+                let lhs = read_input(code, target, nodes, params, a, regs[a], 12, emit_constant);
+                let rhs = read_input(code, target, nodes, params, b, regs[b], 13, emit_constant);
+                arithmetic(code, op, widths[a] == Width::I32, dst, lhs, rhs);
+            },
+            // The public entry points dispatch floating-point IR separately.
+            Node::Word(_, _) => {},
+            Node::Address(name) => target.address(code, dst, name),
+            Node::StackSlot(_) => {},
+            Node::AlignedSlot(_, _) => {},
+            Node::WideConst(_, _) => {},
+            Node::Join(_, _) => {},
+            Node::Words(_, _) => {},
+            Node::CompareFloat(_, _, _) => {},
+            Node::Float(_, _, _) => {},
+            Node::Unary(op, value) => {
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    12,
+                    emit_constant,
+                );
+                let wide = widths[value] == Width::I64;
+                unary(code, op, wide, dst, src);
+            },
+            Node::Convert(kind, value) => {
+                if moves_home(kind) {
+                    if loc >= 0 {
+                        relocate(code, target, loc, regs[value]);
+                    }
+                    continue;
+                }
+                let src = read_input(
+                    code,
+                    target,
+                    nodes,
+                    params,
+                    value,
+                    regs[value],
+                    12,
+                    emit_constant,
+                );
+                match kind {
+                    Conversion::Extend128(_) => {},
+                    Conversion::SaturateI32(_) => {},
+                    Conversion::SaturateI128(_) => {},
+                    Conversion::SaturateI64(_) => {},
+                    Conversion::ToF32(_) => {},
+                    Conversion::ToF64(_) => {},
+                    Conversion::Bitcast => {},
+                    Conversion::PairBits => {},
+                    Conversion::MixedBits(_) => {},
+                    Conversion::Promote => {},
+                    Conversion::Demote => {},
+                    Conversion::Spill => {},
+                    Conversion::Reload => {},
+                    Conversion::ToBool => {
+                        if is_flag_word(nodes, params, value) {
+                            if dst != src {
+                                copy_reg(code, dst, src);
+                            }
+                        } else {
+                            normalize_bool(code, dst, src, widths[value] == Width::I64);
+                        }
+                    },
+                    Conversion::BoolToI32 => {
+                        if dst != src {
+                            copy_reg(code, dst, src);
+                        }
+                    },
+                    Conversion::SignExtend => copy_reg(code, dst, src),
+                    Conversion::Truncate => imm(code, 0x2800000, dst, src, 0),
+                    Conversion::ZeroExtend => zero_extend(code, dst, src),
+                }
+            },
+            Node::Load(w, p) => read_value(code, target, dst, regs[p], 0, w, width_bytes(w), false),
+            Node::LoadAt(w, p, off) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                width_bytes(w),
+                false,
+            ),
+            Node::LoadNarrow(size, ext, w, p) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::LoadNarrowAt(
+                size,
+                ext,
+                w,
+                p,
+                off,
+            ) => read_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                w,
+                narrow_bytes(size),
+                ext == Extension::Signed,
+            ),
+            Node::Store(p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreAt(p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                width_bytes(widths[v]),
+            ),
+            Node::StoreNarrow(size, p, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                0,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
+            Node::StoreNarrowAt(size, p, off, v) => write_value(
+                code,
+                target,
+                dst,
+                regs[p],
+                off,
+                regs[v],
+                widths[v],
+                narrow_bytes(size),
+            ),
+            // Value vectors are legalized before register allocation.
+            Node::PackedCallAt(_, _, _, _) => {},
+            Node::PackedCall(_, _) => {},
+            Node::PackedDirect(_, _, _) => {},
+            Node::Map(_, _) => {},
+            Node::Reinterpret(_, _) => {},
+            Node::Vector(_, _) => {},
+            // The scalar emitter handles all variadic calls.
+            Node::VariadicAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
+            Node::Variadic(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {},
+            Node::Direct(_, _, _) => {
+                is_call = true;
+            },
+            Node::Call(_, _, _) => {
+                is_call = true;
+            },
+            Node::Indirect(_, _, _) => {
+                is_call = true;
+            },
+            Node::IndirectAt(
+                _,
+                _,
+                _,
+                _,
+                _,
+            ) => {
+                is_call = true;
+            },
+        }
+        if is_call {
+            integer_call(code, target, regs, node, saved[calls], dst, direct_call, emit_constant);
+            calls += 1;
+        }
+        if loc >= FIRST_SLOT {
+            access(code, target, dst, loc, true);
+        }
+    }
+}
+
+impl Backend for LoongArch64 {
+    pub fn emit_function(
+        LoongArch64 backend,
+        Function f,
+        Vec<Width> widths,
+    ) -> Result<Artifact, Error> {
+        return emit_graph_for(machine(), as_graph(f), [widths]);
+    }
+}
+
+impl GraphBackend for LoongArch64 {
+    pub fn emit_graph(
+        LoongArch64 backend,
+        Graph g,
+        Vec<Vec<Width>> widths,
+    ) -> Result<Artifact, Error> {
+        return emit_graph_for(machine(), g, widths);
+    }
+}
+
+fn emit_graph_for(Machine m, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+    return lower_packed_for(
+        m,
+        g,
+        types,
+        float_target,
+        emit_nodes,
+        Some(PairRule::Split),
+        Packing::Scalar,
+    );
+}
+
+// Keep f19 and f20 for spill reloads, f21 and f22 for conversions.
+// The two result registers are fa0 and fa1. The first preserved register is f24.
+fn float_target(Machine m) -> FloatTarget {
+    let abi = new Convention(
+        m.abi,
+        [0, 1, 2, 3, 4, 5, 6, 7],
+        0,
+        true,
+        5,
+        1,
+        Buffer::First,
+        MixedReturn::Separate,
+        ArgumentStack::Words,
+        None,
+        None,
+        Variadic::RiscV,
+        VectorRule::Words,
+        None,
+    );
+    return new FloatTarget(
+        abi,
+        0x7ffff,
+        19,
+        20,
+        3,
+        fp_copy,
+        fp_bits,
+        fp_to_bits,
+        fp_saturate,
+        fp_from_int,
+        fp_const,
+        fp_convert,
+        fp_unary,
+        fp_binary,
+        fp_memory,
+        fp_compare,
+        direct_call,
+        record_result,
+        local_address,
+        None,
+        emit_range,
+        None,
+        fp_choose,
+        [24, 25, 26, 27, 28, 29, 30, 31],
+        None,
+    );
+}
+
+fn record_result(Code c, readonly Width w, bool incoming) {
+    if incoming {
+        if w == Width::I32F32 {
+            copy_reg(c, 12, 4);
+            fp_to_bits(c, false, 13, 0);
+        } else {
+            fp_to_bits(c, false, 12, 0);
+            if w == Width::F32Pair {
+                fp_to_bits(c, false, 13, 1);
+            } else {
+                copy_reg(c, 13, 4);
+            }
+        }
+        zero_extend(c, 12, 12);
+        rr(c, 0x410000, 13, 13, 32);
+        rr(c, 0x150000, 12, 12, 13);
+        fp_bits(c, true, 0, 12);
+    } else {
+        fp_to_bits(c, true, 12, 0);
+        rr(c, 0x450000, 13, 12, 32);
+        if w == Width::I32F32 {
+            imm(c, 0x2800000, 4, 12, 0);
+            fp_bits(c, false, 0, 13);
+        } else {
+            fp_bits(c, false, 0, 12);
+            if w == Width::F32Pair {
+                fp_bits(c, false, 1, 13);
+            } else {
+                imm(c, 0x2800000, 4, 13, 0);
+            }
+        }
+    }
+}
+
+fn fp_choose(Code c, bool wide, int dst, int cond, int yes, int no) {
+    rr(c, 0x58000000, 0, cond, 3);
+    fp_copy(c, wide, dst, yes);
+    c.word(0x50000800);
+    fp_copy(c, wide, dst, no);
+}
+
+fn fp_copy(Code c, bool wide, int d, int j) {
+    rr(c, if wide {
+        0x1149800
+    } else {
+        0x1149400
+    }, d, j, 0);
+}
+
+fn fp_bits(Code c, bool wide, int d, int j) {
+    rr(c, if wide {
+        0x114a800
+    } else {
+        0x114a400
+    }, d, j, 0);
+}
+
+fn fp_to_bits(Code c, bool wide, int d, int j) {
+    rr(c, if wide {
+        0x114b800
+    } else {
+        0x114b400
+    }, d, j, 0);
+}
+
+fn fp_const(Code c, bool wide, int d, int bits) {
+    constant(c, 18, bits);
+    fp_bits(c, wide, d, 18);
+}
+
+fn fp_convert(Code c, bool wide, int d, int j) {
+    rr(c, if wide {
+        0x1192400
+    } else {
+        0x1191800
+    }, d, j, 0);
+}
+
+fn fp_unary(Code c, readonly Unary op, bool wide, int d, int j) {
+    let ins = match op {
+        Unary::FloatNeg => 0x1141400,
+        Unary::FloatAbs => 0x1140400,
+        default => 0x1144400,
+    };
+    rr(c, ins + (if wide {
+        1024
+    } else {
+        0
+    }), d, j, 0);
+}
+
+fn fp_binary(Code c, readonly FloatOp op, bool wide, int d, int a, int b) {
+    let ins = match op {
+        FloatOp::Add => 0x1008000,
+        FloatOp::Sub => 0x1028000,
+        FloatOp::Mul => 0x1048000,
+        FloatOp::Div => 0x1068000,
+    };
+    rr(c, ins + (if wide {
+        32768
+    } else {
+        0
+    }), d, a, b);
+}
+
+fn fp_memory(Code c, bool wide, int reg, int base, int off, bool write) {
+    let (ptr, n) = address_parts(c, base, off);
+    let op = if wide {
+        0x2b800000
+    } else {
+        0x2b000000
+    };
+    imm(c, if write {
+        op | 0x400000
+    } else {
+        op
+    }, reg, ptr, n);
+}
+
+fn fp_compare(Code c, readonly FloatCmp op, bool wide, int dst, int a, int b) {
+    let ins = match op {
+        FloatCmp::Eq => 0xc120000,
+        FloatCmp::Ne => 0xc120000,
+        FloatCmp::Lt => 0xc110000,
+        FloatCmp::Gt => 0xc110000,
+        FloatCmp::Le => 0xc130000,
+        FloatCmp::Ge => 0xc130000,
+        default => 0xc140000,
+    };
+    if wide {
+        ins += 0x100000;
+    }
+    if op == FloatCmp::Gt || op == FloatCmp::Ge {
+        rr(c, ins, 0, b, a);
+    } else {
+        rr(c, ins, 0, a, b);
+    }
+    rr(c, 0x114dc00, dst, 0, 0);
+    if op == FloatCmp::Ne || op == FloatCmp::Ordered {
+        imm(c, 0x3c00000, dst, dst, 1);
+    }
+}
+
+fn fp_from_int(Code c, bool wide, bool long, readonly Extension ext, int dst, int src) {
+    let op = if wide {
+        0x11d2000
+    } else {
+        0x11d1000
+    };
+    if ext == Extension::Unsigned && !long {
+        zero_extend(c, 18, src);
+        src = 18;
+        long = true;
+    }
+    if long {
+        op += 2048;
+    }
+    if ext == Extension::Unsigned {
+        // For the upper half use a sticky low bit before doubling the rounded result.
+        rr(c, 0x64000000, 0, src, 8);
+        rr(c, 0x450000, 18, src, 1);
+        imm(c, 0x3400000, 19, src, 1);
+        rr(c, 0x150000, 18, 18, 19);
+        fp_bits(c, true, 21, 18);
+        rr(c, op, dst, 21, 0);
+        fp_binary(c, FloatOp::Add, wide, dst, dst, dst);
+        c.word(0x50000c00);
+    }
+    fp_bits(c, long, 21, src);
+    rr(c, op, dst, 21, 0);
+}
+
+fn fp_saturate(Code c, bool wide, bool long, readonly Extension ext, int dst, int src) {
+    let op = if wide {
+        0x11a8800
+    } else {
+        0x11a8400
+    };
+    if long {
+        op += 8192;
+    }
+    if ext == Extension::Unsigned {
+        fp_bits(c, wide, 22, 0);
+        fp_compare(c, FloatCmp::Gt, wide, dst, src, 22);
+        let done = c.offset();
+        rr(c, 0x58000000, 0, dst, 0);
+        // Subtract 2^(N-1) before converting values beyond the signed range.
+        let bias = if long {
+            63
+        } else {
+            31
+        };
+        fp_const(
+            c,
+            wide,
+            22,
+            if wide {
+                (1023 + bias) << 52
+            } else {
+                (127 + bias) << 23
+            },
+        );
+        fp_compare(c, FloatCmp::Ge, wide, 18, src, 22);
+        rr(c, 0x58000000, 0, 18, 7);
+        fp_binary(c, FloatOp::Sub, wide, 21, src, 22);
+        rr(c, op, 21, 21, 0);
+        fp_to_bits(c, long, dst, 21);
+        rr(c, 0x410000, 18, 18, bias);
+        rr(
+            c,
+            if long {
+                0x108000
+            } else {
+                0x100000
+            },
+            dst,
+            dst,
+            18,
+        );
+        let skip = jump(c, -1);
+        rr(c, op, 21, src, 0);
+        fp_to_bits(c, long, dst, 21);
+        let _ = patch(c, skip, c.offset());
+        let _ = resolve(c, done, c.offset());
+        return;
+    }
+    fp_compare(c, FloatCmp::Eq, wide, dst, src, src);
+    rr(c, 0x58000000, 0, dst, 3);
+    rr(c, op, 21, src, 0);
+    fp_to_bits(c, long, dst, 21);
+}

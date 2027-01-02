@@ -184,7 +184,7 @@ fn emit(FramedWriter writer, string name, Prototype sig) -> Result<int, Error> {
     checked(sig)?;
     let abi = writer.abi;
     let w = Width::I64;
-    if abi == PlatformAbi::LinuxLp64d {
+    if abi == PlatformAbi::LinuxLp64d || abi == PlatformAbi::LinuxLoongArch64 {
         return writer.object.code.function(name, rv_body(sig));
     }
     let win = abi == PlatformAbi::WindowsX64;
@@ -303,7 +303,7 @@ fn plan(FramedWriter writer, string fallback, Prototype sig) -> Result<CallPlan,
             slots += 1;
         }
     }
-    if writer.abi != PlatformAbi::LinuxLp64d {
+    if writer.abi != PlatformAbi::LinuxLp64d && writer.abi != PlatformAbi::LinuxLoongArch64 {
         if slots <= MAX_ARGUMENTS {
             return Ok(new CallPlan(Route::Packed, snapshot(sig)));
         }

@@ -75,6 +75,7 @@ fn build(TargetSpec spec, int page) -> Result<(Plan, int, DebugInfo), Error> {
     let (step, input, address, callback_reg, saved) = match spec.isa() {
         Isa::X86_64 => (1, 5, 4, 1, Location::Relative(7, 0)), // RDI, RSI, RDX, [RSP]
         Isa::Aarch64 => (4, 0, 1, 2, Location::Register(30)), // X0, X1, X2, LR
+        Isa::LoongArch64 => (4, 4, 5, 6, Location::Register(1)), // A0, A1, A2, RA
         Isa::Riscv64 => (4, 10, 11, 12, Location::Register(1)), // A0, A1, A2, RA
     };
     let info = DebugInfo::new(rows);

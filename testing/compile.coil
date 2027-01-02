@@ -1,3 +1,4 @@
+use armature::loongarch64::LoongArch64;
 use armature::coalesce_params::coalesce_params;
 use armature::pipeline::scalar_graphs;
 use armature::graph::transform_graph_many;
@@ -168,6 +169,7 @@ fn compile(Graph g, PlatformAbi abi) -> Result<Vec<byte>, Error> {
         if let Exit::Return(id) = b.exit {
             let f = new Function(b.params, Width::I64, b.nodes, id);
             return match abi {
+                PlatformAbi::LinuxLoongArch64 => generate(new LoongArch64(), f),
                 PlatformAbi::LinuxLp64d => generate(new Lp64d(), f),
                 PlatformAbi::LinuxAapcs64 => generate(new Aapcs(), f),
                 PlatformAbi::AppleArm64 => generate(new Arm64(), f),
@@ -177,6 +179,7 @@ fn compile(Graph g, PlatformAbi abi) -> Result<Vec<byte>, Error> {
         }
     }
     return match abi {
+        PlatformAbi::LinuxLoongArch64 => generate_graph(new LoongArch64(), g),
         PlatformAbi::LinuxLp64d => generate_graph(new Lp64d(), g),
         PlatformAbi::LinuxAapcs64 => generate_graph(new Aapcs(), g),
         PlatformAbi::AppleArm64 => generate_graph(new Arm64(), g),

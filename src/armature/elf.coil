@@ -58,6 +58,8 @@ fn encoding(RelocKind kind) -> (int, int, int) {
     return match kind {
         RelocKind::X86Call32 => (62, 4, 4),
         RelocKind::ArmCall26 => (183, 283, 4),
+        RelocKind::LaCall26 => (258, 66, 4),
+        RelocKind::LaGotPair => (258, 75, 8),
         RelocKind::RvCallPair => (243, 19, 8),
         RelocKind::X86Got32 => (62, 9, 4),
         RelocKind::X86Address32 => (62, 2, 4),
@@ -75,6 +77,9 @@ fn absolute64(int machine) -> int {
     if machine == 183 {
         return 257;
     } // R_AARCH64_ABS64
+    if machine == 258 {
+        return 2;
+    }
     if machine == 243 {
         return 2;
     } // R_RISCV_64
@@ -82,7 +87,10 @@ fn absolute64(int machine) -> int {
 }
 
 fn patch_size(int machine, Relocation r) -> int {
-    if (r.kind == RelocKind::ArmGotPair || r.kind == RelocKind::RvGotPair) && r.addend != 0 {
+    if (r.kind == RelocKind::LaGotPair ||
+        r.kind == RelocKind::ArmGotPair ||
+        r.kind == RelocKind::RvGotPair) &&
+       r.addend != 0 {
         return 0;
     }
     let (arch, number, width) = encoding(r.kind);
@@ -285,13 +293,13 @@ impl Writer {
             }
             // Each pair becomes two ELF records. RISC-V low relocations
             // refer to the AUIPC instruction, not the destination symbol.
-            if machine == 183 || machine == 243 {
+            if machine == 258 || machine == 183 || machine == 243 {
                 for i in 0..functions.len() {
                     for r in functions[i].relocations {
                         if r.kind == RelocKind::RvGotPair {
                             anchors.push(layout.starts[i] + r.offset);
                             count += 1;
-                        } else if r.kind == RelocKind::ArmGotPair {
+                        } else if r.kind == RelocKind::ArmGotPair || r.kind == RelocKind::LaGotPair {
                             count += 1;
                         }
                     }
@@ -535,7 +543,10 @@ impl Writer {
                     let symbol = indices.get_or(r.symbol, 0) + local;
                     record(out, at, offset + r.offset, number | symbol << 32, r.addend);
                     at += 24;
-                    if r.kind == RelocKind::ArmGotPair {
+                    if r.kind == RelocKind::LaGotPair {
+                        record(out, at, offset + r.offset + 4, 76 | symbol << 32, 0);
+                        at += 24;
+                    } else if r.kind == RelocKind::ArmGotPair {
                         // R_AARCH64_LD64_GOT_LO12_NC
                         record(out, at, offset + r.offset + 4, 312 | symbol << 32, 0);
                         at += 24;
@@ -909,7 +920,7 @@ impl Module {
         if api < ANDROID_MIN || api > 0x7fffffff {
             raise "invalid Android API level";
         }
-        if cpu == Native::Lp64d {
+        if cpu == Native::Lp64d || cpu == Native::LoongArch64 {
             raise "unsupported Android architecture";
         }
         let m = if tables {
@@ -954,7 +965,7 @@ impl Module {
     }
 
     pub static fn freebsd(Native cpu, Features features, bool tables) -> Result<Module, string> {
-        if cpu == Native::Lp64d {
+        if cpu == Native::Lp64d || cpu == Native::LoongArch64 {
             raise "FreeBSD requires x86-64 or ARM64";
         }
         return Ok(
@@ -1093,6 +1104,7 @@ impl Module {
             let cpu = self.target.machine;
             if (cpu == 62 && frames.relocation == 2) ||
                (cpu == 183 && frames.relocation == 261) ||
+               (cpu == 258 && frames.relocation == 99) ||
                (cpu == 243 && frames.relocation == 57) {
                 return cpu;
             }

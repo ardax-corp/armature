@@ -1,3 +1,4 @@
+use armature::loongarch64::float_target as la_float;
 use armature::fp::FloatTarget;
 use armature::fp::ScalarPlan;
 use armature::machine::Machine;
@@ -375,6 +376,7 @@ test("void returns reserve no integer or floating result location") {
         let abi = match target {
             Native::SystemV64 => x86(machine).abi,
             Native::Aapcs64 => arm(machine).abi,
+            Native::LoongArch64 => la_float(machine).abi,
             Native::Lp64d => rv(machine).abi,
         };
         let sig = abi.classify([Width::F64, Width::I64], Width::Void)?;

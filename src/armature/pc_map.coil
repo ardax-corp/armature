@@ -69,6 +69,7 @@ impl PcMap {
         };
         let machine = plan.machine();
         let stride = if machine == 183 ||
+                        machine == 258 ||
                         machine == 243 ||
                         machine == CPU_ARM64 ||
                         machine == FREEBSD_ARM64 ||

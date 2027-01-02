@@ -72,6 +72,7 @@ test("adjacent statements stop at the next marker, with unmarked gaps and block-
         let nop: Vec<byte> = match spec.isa() {
             Isa::X86_64 => [0x90],
             Isa::Aarch64 => [0x1f, 0x20, 0x03, 0xd5],
+            Isa::LoongArch64 => [0, 0, 0x40, 3],
             Isa::Riscv64 => [0x13, 0, 0, 0],
         };
         assert!(rows.len() == 5 && scopes.len() == 5);
@@ -223,6 +224,7 @@ test("live spills keep their distinct stack slots for an extended statement") {
         let sp = match spec.isa() {
             Isa::X86_64 => 7,
             Isa::Aarch64 => 31,
+            Isa::LoongArch64 => 3,
             Isa::Riscv64 => 2,
         };
         let plan = compile_statements(spec, g, [span, next])?;

@@ -1,8 +1,7 @@
+use armature::loongarch64::machine as la_machine;
+use armature::loongarch64::float_target as la_scalar;
 use armature::targets::CallingConvention;
 use armature::machine::RangeEncoder;
-
-// Scalar ABI and physical-to-DWARF register mapping for inspection points.
-// Markers are single, flag-preserving instructions with no memory accesses.
 use armature::Code;
 use armature::wide_args::PairRule;
 use armature::vector_packed::Packing;
@@ -29,6 +28,13 @@ use armature::a64::trap_frame;
 use armature::rv64::tuned_machine as rv_machine;
 use armature::rv64::float_target as rv_scalar;
 
+fn la_marker(Code code) {
+    code.word(0x03400000);
+}
+
+// Scalar ABI and physical-to-DWARF register mapping for inspection points.
+// Markers are single, flag-preserving instructions with no memory accesses.
+
 class Profile {
     pub machine: Machine,
     pub scalar: FloatTarget,
@@ -51,6 +57,7 @@ fn pair_rule(TargetSpec spec) -> Option<PairRule> {
         CallingConvention::WinArm64 => Some(PairRule::Even),
         CallingConvention::Aapcs64 => Some(PairRule::Even),
         CallingConvention::AppleArm64 => Some(PairRule::Whole),
+        CallingConvention::LoongArchLp64d => Some(PairRule::Split),
         CallingConvention::Lp64d => Some(PairRule::Split),
         CallingConvention::Win64 => Some(PairRule::Unsupported),
     };
@@ -60,6 +67,7 @@ fn kernels(TargetSpec spec) -> Kernels {
     return match spec.isa() {
         Isa::X86_64 => new Kernels(Packing::Sse2, Some(x_range)),
         Isa::Aarch64 => new Kernels(Packing::Neon, Some(arm_range)),
+        Isa::LoongArch64 => new Kernels(Packing::Scalar, None),
         Isa::Riscv64 => {
             let cpu = if spec.riscv_v {
                 Rv64::with_v()
@@ -116,12 +124,17 @@ fn linux_profile(Native cpu, Machine m, FloatTarget t) -> Profile {
     return match cpu {
         Native::SystemV64 => new Profile(m, t, x86_integer, xmm, 7, x86_marker),
         Native::Aapcs64 => new Profile(m, t, identity, neon, 31, arm_marker),
+        Native::LoongArch64 => new Profile(m, t, identity, rv_float, 3, la_marker),
         Native::Lp64d => new Profile(m, t, identity, rv_float, 2, rv_marker),
     };
 }
 
 fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     spec.check()?;
+    if spec.isa() == Isa::LoongArch64 {
+        let m = la_machine();
+        return Ok(linux_profile(Native::LoongArch64, m, la_scalar(m)));
+    }
     if spec.isa() == Isa::Riscv64 {
         let m = rv_machine(spec.features);
         return Ok(linux_profile(Native::Lp64d, m, rv_scalar(m)));

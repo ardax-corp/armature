@@ -85,6 +85,7 @@ fn encoder_tag(Native cpu) -> int {
     return match cpu {
         Native::SystemV64 => 0,
         Native::Aapcs64 => 1,
+        Native::LoongArch64 => 12,
         Native::Lp64d => 2,
     };
 }

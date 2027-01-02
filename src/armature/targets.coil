@@ -213,6 +213,7 @@ fn coff_object(Session<Coff> m) -> ObjectWriter {
 enum Isa {
     X86_64,
     Aarch64,
+    LoongArch64,
     Riscv64,
 }
 
@@ -227,6 +228,7 @@ enum ObjectFormat {
 enum PlatformAbi {
     LinuxSystemV,
     LinuxAapcs64,
+    LinuxLoongArch64,
     LinuxLp64d,
     MacX86_64,
     AppleArm64,
@@ -241,6 +243,7 @@ fn available(Native cpu) -> Features {
             [Feature::Popcnt, Feature::Lzcnt, Feature::Bmi1, Feature::Bmi2],
         ),
         Native::Aapcs64 => Features::of([Feature::Lse]),
+        Native::LoongArch64 => Features::none(),
         Native::Lp64d => Features::of([Feature::Zba, Feature::Zbb]),
     };
 }
@@ -282,6 +285,7 @@ enum Deployment {
 enum CallingConvention {
     SystemV,
     Aapcs64,
+    LoongArchLp64d,
     Lp64d,
     AppleArm64,
     Win64,
@@ -415,6 +419,7 @@ fn catalog() -> Vec<(string, Isa, OperatingSystem, Environment, Minimum)> {
     return [
         ("x86_64", Isa::X86_64, OperatingSystem::Linux, native, none),
         ("aarch64", Isa::Aarch64, OperatingSystem::Linux, native, none),
+        ("loongarch64", Isa::LoongArch64, OperatingSystem::Linux, native, none),
         ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
         ("x86_64-freebsd", Isa::X86_64, OperatingSystem::FreeBsd, native, none),
         ("aarch64-freebsd", Isa::Aarch64, OperatingSystem::FreeBsd, native, none),
@@ -449,7 +454,9 @@ impl TargetSpec {
             raise "simulator requires iOS";
         }
         if os == OperatingSystem::MacOS {
-            if minimum != Minimum::Apple(MACOS_MIN) || isa == Isa::Riscv64 {
+            if minimum != Minimum::Apple(MACOS_MIN) ||
+               isa == Isa::LoongArch64 ||
+               isa == Isa::Riscv64 {
                 raise "macOS requires x86-64 or ARM64 and a minimum of 11.0";
             }
             return Ok(
@@ -467,6 +474,9 @@ impl TargetSpec {
                 let abi = match isa {
                     Isa::X86_64 => PlatformAbi::LinuxSystemV,
                     Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                    Isa::LoongArch64 => {
+                        raise "unsupported architecture";
+                    },
                     Isa::Riscv64 => {
                         raise "unsupported Android architecture";
                     },
@@ -495,6 +505,9 @@ impl TargetSpec {
             let abi = match isa {
                 Isa::X86_64 => PlatformAbi::LinuxSystemV,
                 Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                Isa::LoongArch64 => {
+                    raise "unsupported architecture";
+                },
                 Isa::Riscv64 => {
                     raise "unsupported FreeBSD architecture";
                 },
@@ -507,6 +520,7 @@ impl TargetSpec {
                     match isa {
                         Isa::X86_64 => PlatformAbi::LinuxSystemV,
                         Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                        Isa::LoongArch64 => PlatformAbi::LinuxLoongArch64,
                         Isa::Riscv64 => PlatformAbi::LinuxLp64d,
                     },
                 ),
@@ -520,6 +534,7 @@ impl TargetSpec {
             PlatformAbi::LinuxSystemV => CallingConvention::SystemV,
             PlatformAbi::MacX86_64 => CallingConvention::SystemV,
             PlatformAbi::LinuxAapcs64 => CallingConvention::Aapcs64,
+            PlatformAbi::LinuxLoongArch64 => CallingConvention::LoongArchLp64d,
             PlatformAbi::LinuxLp64d => CallingConvention::Lp64d,
             PlatformAbi::AppleArm64 => CallingConvention::AppleArm64,
             PlatformAbi::WindowsArm64 => CallingConvention::WinArm64,
@@ -596,6 +611,7 @@ impl TargetSpec {
                 caps.simd = true;
                 caps
             },
+            Isa::LoongArch64 => Capabilities::scalar(self.unwind_format(), host),
             Isa::Riscv64 => {
                 let caps = Capabilities::scalar(self.unwind_format(), host);
                 // A is a separate helper profile.
@@ -781,6 +797,7 @@ impl TargetSpec {
             PlatformAbi::LinuxAapcs64 => Isa::Aarch64,
             PlatformAbi::AppleArm64 => Isa::Aarch64,
             PlatformAbi::WindowsArm64 => Isa::Aarch64,
+            PlatformAbi::LinuxLoongArch64 => Isa::LoongArch64,
             PlatformAbi::LinuxLp64d => Isa::Riscv64,
         };
     }
@@ -790,6 +807,7 @@ impl TargetSpec {
         return match self.isa() {
             Isa::X86_64 => Native::SystemV64,
             Isa::Aarch64 => Native::Aapcs64,
+            Isa::LoongArch64 => Native::LoongArch64,
             Isa::Riscv64 => Native::Lp64d,
         };
     }
@@ -828,6 +846,7 @@ impl TargetSpec {
         return match self.abi {
             PlatformAbi::LinuxSystemV => Some(Native::SystemV64),
             PlatformAbi::LinuxAapcs64 => Some(Native::Aapcs64),
+            PlatformAbi::LinuxLoongArch64 => Some(Native::LoongArch64),
             PlatformAbi::LinuxLp64d => Some(Native::Lp64d),
             default => None,
         };
@@ -849,6 +868,7 @@ impl TargetSpec {
         return match self.isa() {
             Isa::X86_64 => true,
             Isa::Aarch64 => true,
+            Isa::LoongArch64 => false,
             Isa::Riscv64 => false,
         };
     }

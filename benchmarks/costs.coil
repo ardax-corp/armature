@@ -1,3 +1,5 @@
+use armature::loongarch64::float_target as la_float;
+
 // Compile one workload from testing/cost_cases.coil, or one kernel from
 // testing/kernels, in a fresh process. benchmarks/costs.py chooses the
 // passes, repeats samples and checks output.
@@ -164,6 +166,7 @@ fn plan(Native cpu, Graph g) -> Result<int, Error> {
     let (t, packing) = match cpu {
         Native::SystemV64 => (x86_floats(m), Packing::Sse2),
         Native::Aapcs64 => (arm_floats(m), Packing::Neon),
+        Native::LoongArch64 => (la_float(m), Packing::Scalar),
         Native::Lp64d => (rv_floats(m), Packing::Scalar),
     };
     let (legal, widths, _) = legalize_ranges(g, types, packing)?;

@@ -1,3 +1,5 @@
+use armature::loongarch64::patch as la_branch;
+
 // Patch the exact zero-immediate instruction templates emitted by the
 // built-in backends. Validate a whole pair before writing either word.
 use armature::Code;
@@ -125,6 +127,7 @@ fn linux_isa(Native cpu) -> Isa {
     return match cpu {
         Native::SystemV64 => Isa::X86_64,
         Native::Aapcs64 => Isa::Aarch64,
+        Native::LoongArch64 => Isa::LoongArch64,
         Native::Lp64d => Isa::Riscv64,
     };
 }
@@ -166,6 +169,40 @@ fn patch_isa(
     return match isa {
         Isa::X86_64 => x86(out, offset, kind, target),
         Isa::Aarch64 => arm(out, offset, kind, target),
+        Isa::LoongArch64 => la(out, offset, kind, target),
         Isa::Riscv64 => rv(out, offset, kind, target),
     };
+}
+
+// PCALAU12I rounds the PC down to a page. LD.D sign extends its low 12 bits.
+fn la_parts(int site, int slot) -> Result<(int, int), Error> {
+    let hi = ((slot + 2048) >> 12) - (site >> 12);
+    if hi < -524288 || hi >= 524288 || (slot & 7) != 0 {
+        raise Error::BadRelocation;
+    }
+    return Ok(((hi & 0xfffff) << 5, (slot & 4095) << 10));
+}
+
+fn la(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
+    if (at & 3) != 0 {
+        raise Error::BadRelocation;
+    }
+    let word = out.read_word(at);
+    if kind == RelocKind::LaCall26 &&
+       (word == 0x54000000 || word == 0x50000000) &&
+       la_branch(out, at, target) {
+        return Ok(());
+    }
+    if kind != RelocKind::LaGotPair || at > out.offset() - 8 || (word & 0xffffffe0) != 0x1a000000 {
+        raise Error::BadRelocation;
+    }
+    let reg = word & 31;
+    let load = 0x28c00000 | reg | (reg << 5);
+    if reg == 0 || out.read_word(at + 4) != load {
+        raise Error::BadRelocation;
+    }
+    let (hi, lo) = la_parts(at, target)?;
+    out.replace_word(at, word | hi);
+    out.replace_word(at + 4, load | lo);
+    return Ok(());
 }

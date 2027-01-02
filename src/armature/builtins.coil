@@ -41,6 +41,9 @@ use armature::x64::SystemV;
 use armature::a64::Aapcs;
 use armature::x64::machine as x86_machine;
 use armature::a64::machine as arm_machine;
+use armature::loongarch64::machine as la_machine;
+use armature::loongarch64::emit_graph_for as la_graph;
+use armature::wide_div::as_graph;
 
 fn machine(Target t) -> Machine {
     return match t {
@@ -121,7 +124,20 @@ fn riscv64_elf(Rv64 cpu) -> ElfTarget {
     return target;
 }
 
+fn loongarch_elf() -> ElfTarget {
+    return ElfTarget::new(258, 0x43, 4, la_function, la_body);
+}
+
+fn la_function(Function f) -> Result<Artifact, Error> {
+    return la_graph(la_machine(), as_graph(f), [verify(f)?]);
+}
+
+fn la_body(Graph g) -> Result<Artifact, Error> {
+    return la_graph(la_machine(), g, verify_graph(g)?);
+}
+
 enum Native {
+    LoongArch64,
     SystemV64,
     Aapcs64,
     Lp64d,
@@ -132,6 +148,7 @@ fn instruction_bytes(Native cpu) -> int {
     return match cpu {
         Native::SystemV64 => 1,
         Native::Aapcs64 => 4,
+        Native::LoongArch64 => 4,
         Native::Lp64d => 4,
     };
 }
@@ -141,6 +158,7 @@ fn linux_machine(Native cpu) -> int {
     return match cpu {
         Native::SystemV64 => 62,
         Native::Aapcs64 => 183,
+        Native::LoongArch64 => 258,
         Native::Lp64d => 243,
     };
 }
@@ -149,6 +167,7 @@ fn native_machine(Native t) -> Machine {
     return match t {
         Native::SystemV64 => x86_machine(),
         Native::Aapcs64 => arm_machine(),
+        Native::LoongArch64 => la_machine(),
         Native::Lp64d => rv_machine(),
     };
 }
@@ -176,6 +195,7 @@ fn tuned_function(
     return match cpu {
         Native::SystemV64 => x86_emit_function(m, f, widths),
         Native::Aapcs64 => arm_emit_function(m, f, widths),
+        Native::LoongArch64 => la_graph(m, as_graph(f), [widths]),
         Native::Lp64d => rv_emit_function(m, new Rv64(vector).packing(), f, widths),
     };
 }
@@ -187,6 +207,7 @@ fn tuned_graph(Native cpu, bool vector, Features features, Graph g) -> Result<Ar
     return match cpu {
         Native::SystemV64 => x86_emit_graph(m, body, types),
         Native::Aapcs64 => arm_emit_graph(m, body, types),
+        Native::LoongArch64 => la_graph(m, body, types),
         Native::Lp64d => rv_emit_graph(m, new Rv64(vector).packing(), body, types),
     };
 }
@@ -198,6 +219,7 @@ fn tuned_elf(Native cpu, bool vector, Features features) -> ElfTarget {
     let target = match cpu {
         Native::SystemV64 => elf_target(Target::SystemV64),
         Native::Aapcs64 => elf_target(Target::Aapcs64),
+        Native::LoongArch64 => loongarch_elf(),
         Native::Lp64d => riscv64_elf(new Rv64(vector)),
     };
     if features.is_empty() {
@@ -220,6 +242,9 @@ fn tuned_elf(Native cpu, bool vector, Features features) -> ElfTarget {
 }
 
 fn linux_target(string arch) -> Result<Native, string> {
+    if arch == "loongarch64" {
+        return Ok(Native::LoongArch64);
+    }
     if arch == "x86_64" {
         return Ok(Native::SystemV64);
     }
@@ -236,6 +261,7 @@ fn linux_elf(string arch) -> Result<ElfTarget, string> {
     return match linux_target(arch)? {
         Native::SystemV64 => Ok(elf_target(Target::SystemV64)),
         Native::Aapcs64 => Ok(elf_target(Target::Aapcs64)),
+        Native::LoongArch64 => Ok(loongarch_elf()),
         Native::Lp64d => Ok(riscv64_elf(Rv64::baseline())),
     };
 }
@@ -247,14 +273,14 @@ fn f32_pair_argument(Native target, Vec<Width> prefix) -> F32Pair {
     }
     let used = 0;
     for w in prefix {
-        if floating(w) || (is_vector(w) && target != Native::Lp64d) {
+        if floating(w) || (is_vector(w) && target != Native::Lp64d && target != Native::LoongArch64) {
             used = used + 1;
         }
     }
     if used <= 6 {
         return F32Pair::Separate;
     }
-    if target == Native::Lp64d {
+    if target == Native::Lp64d || target == Native::LoongArch64 {
         return F32Pair::PackedInteger;
     }
     if used == 7 {
@@ -265,7 +291,7 @@ fn f32_pair_argument(Native target, Vec<Width> prefix) -> F32Pair {
 
 /// LP64D requires a free register in each bank, otherwise pass one word.
 fn mixed_argument(Native target, Vec<Width> prefix, MixedOrder order) -> Mixed32 {
-    if target == Native::Lp64d {
+    if target == Native::Lp64d || target == Native::LoongArch64 {
         let fp = 0;
         let gp = 0;
         for w in prefix {
@@ -289,6 +315,7 @@ fn word_plan(Native target, Vec<Argument> args) -> Result<WordPlan, PlanError> {
     return match target {
         Native::SystemV64 => WordPlan::new(6, LastRegister::Reuse, args),
         Native::Aapcs64 => WordPlan::new(8, LastRegister::Skip, args),
+        Native::LoongArch64 => WordPlan::new(8, LastRegister::Split, args),
         Native::Lp64d => WordPlan::new(8, LastRegister::Split, args),
     };
 }
@@ -352,6 +379,7 @@ fn float_result(Native target, int count) -> Result<FloatResult, PlanError> {
     let policy = match target {
         Native::SystemV64 => FloatReturn::FloatingWords,
         Native::Aapcs64 => FloatReturn::Individual,
+        Native::LoongArch64 => FloatReturn::IntegerWords,
         Native::Lp64d => FloatReturn::IntegerWords,
     };
     return FloatResult::new(count, policy);
@@ -362,6 +390,7 @@ fn unwind_relocation(Native cpu) -> int {
     return match cpu {
         Native::SystemV64 => 2,
         Native::Aapcs64 => 261,
+        Native::LoongArch64 => 99,
         Native::Lp64d => 57,
     };
 }

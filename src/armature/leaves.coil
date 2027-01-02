@@ -1,3 +1,5 @@
+use armature::loongarch64::emit_graph_for as la_graph;
+
 // Track actual stack reservations after spill planning, loop promotion
 // and alignment, including any branch-layout retries.
 use armature::Artifact;
@@ -108,6 +110,7 @@ fn emit(Native cpu, bool vector, Graph g, bool group) -> Result<(Artifact, int),
     let body = match cpu {
         Native::SystemV64 => x86_graph(m, g, types),
         Native::Aapcs64 => arm_graph(m, g, types),
+        Native::LoongArch64 => la_graph(m, g, types),
         Native::Lp64d => rv_graph(m, (new Rv64(vector)).packing(), g, types),
     };
     let artifact = match body {
@@ -131,6 +134,7 @@ fn emit(Native cpu, bool vector, Graph g, bool group) -> Result<(Artifact, int),
         // Large stack-to-stack transfers may save X16 below SP.
         Native::Aapcs64 => 16,
         // The return address stays in ra. Large stack offsets use t6.
+        Native::LoongArch64 => 0,
         Native::Lp64d => 0,
     };
     return Ok((artifact, depth.initial + depth.outgoing + extra));

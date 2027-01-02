@@ -214,7 +214,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 
 | Input | Contract |
 | --- | --- |
-| `target` | [FreeBSD](jit.md#freebsd) `x86_64-freebsd` or `aarch64-freebsd`, Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
+| `target` | [FreeBSD](jit.md#freebsd) `x86_64-freebsd` or `aarch64-freebsd`, Linux `x86_64`, `aarch64`, `loongarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
 | `symbols` | Comma-separated definition and import names in signature order, followed by any table names. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
@@ -281,7 +281,7 @@ when a host will place a whole group of functions in a single code region.
 It takes the same typed input and returns the same kind of compilation
 handle as [the object interface](#build-a-host). FreeBSD targets are
 `x86_64-freebsd` and `aarch64-freebsd`. Linux targets are
-`x86_64`, `aarch64`, `riscv64` and `riscv64+v`. Both RISC-V profiles
+`x86_64`, `aarch64`, `loongarch64`, `riscv64` and `riscv64+v`. Both RISC-V profiles
 use LP64D. The last profile enables
 [RVV 1.0](riscv64.md) for vector kernels. Choose it only when the destination
 supports V with VLEN of at least 128 bits. The byte buffer has no CPU

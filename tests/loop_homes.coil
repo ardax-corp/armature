@@ -1,3 +1,4 @@
+use armature::loongarch64::float_target as la_float;
 use armature::loop_homes::align_homes;
 use armature::loop_homes::edge_to;
 use armature::loop_homes::reclaim;
@@ -371,6 +372,7 @@ test("integer homes align in a mixed loop without extra saves or changes to the 
         let t = match cpu {
             Native::SystemV64 => x86(m),
             Native::Aapcs64 => arm(m),
+            Native::LoongArch64 => la_float(m),
             Native::Lp64d => rv(m),
         };
 
@@ -576,6 +578,7 @@ test("mixed acyclic blocks reclaim GP slots only when repeated calls pay for sav
             let t = match cpu {
                 Native::SystemV64 => x86(m),
                 Native::Aapcs64 => arm(m),
+                Native::LoongArch64 => la_float(m),
                 Native::Lp64d => rv(m),
             };
             let sig = t.abi.classify(g.blocks[0].params, g.result)?;

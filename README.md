@@ -25,6 +25,7 @@ work, research issues and verification steps for contributors.
 | --- | --- | --- | --- |
 | `Target::SystemV64` (x86-64 System V) | RDI, RSI | RAX | ELF64 LE |
 | `Target::Aapcs64` (AArch64 AAPCS64) | X0, X1 | X0 | ELF64 LE |
+| [LoongArch64 Linux LP64D](docs/modules.md#loongarch64-linux) (typed APIs) | a0, a1 | a0 | ELF64 LE |
 | [RV64 Linux lp64d](docs/riscv64.md) (typed APIs) | a0, a1 | a0 | ELF64 LE |
 | [Windows ARM64](docs/modules.md#windows-arm64) (experimental typed APIs) | X0, X1 | X0 | COFF ARM64 |
 | [Windows x64](docs/modules.md#windows-x64) (experimental typed APIs) | RCX, RDX | RAX | COFF AMD64 |

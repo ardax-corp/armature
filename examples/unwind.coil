@@ -62,6 +62,7 @@ fn main() {
     let raw: Vec<byte> = match cpu {
         Native::SystemV64 => [0xc3],
         Native::Aapcs64 => [0xc0, 3, 0x5f, 0xd6],
+        Native::LoongArch64 => [0x20, 0, 0, 0x4c],
         Native::Lp64d => [0x67, 0x80, 0, 0],
     };
     let _ = m.define("empty_leaf", raw)?;
