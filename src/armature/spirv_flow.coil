@@ -14,6 +14,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_vector;
+use armature::ir::two_fields;
 use armature::loops::Cycles;
 use armature::loops::Layout;
 use armature::loops::cycles;
@@ -433,9 +434,16 @@ fn redirect(Block b, Edge e, Vec<int> list, Slots slots, int start) -> (Block, E
 }
 
 fn zero(Block b, Width w) -> int {
-    if w == Width::I64Pair {
-        let word = b.push(Node::Const(Width::I64, 0));
-        return b.push(Node::Words(word, word));
+    if two_fields(w) {
+        let fields = match w {
+            Width::I64Pair => (Width::I64, Width::I64),
+            Width::I64F64 => (Width::I64, Width::F64),
+            Width::F64I64 => (Width::F64, Width::I64),
+            default => (Width::F64, Width::F64),
+        };
+        let (low, high) = fields;
+        let first = b.push(Node::Const(low, 0));
+        return b.push(Node::Words(first, b.push(Node::Const(high, 0))));
     }
     if w == Width::I128 || is_vector(w) {
         let all = b.push(Node::WideConst(0, 0));

@@ -75,8 +75,8 @@ static void open_device(void) {
                                                .pNext = &have16};
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have12};
     vkGetPhysicalDeviceFeatures2(physical, &have);
-    if (!have.features.shaderInt64 || !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess ||
-        !have.features.shaderInt16 || !have12.shaderInt8 ||
+    if (!have.features.shaderInt64 || !have.features.shaderInt16 || !have.features.shaderFloat64 ||
+        !have12.bufferDeviceAddress || !have12.storageBuffer8BitAccess || !have12.shaderInt8 ||
         !have16.storageBuffer16BitAccess || !have12.shaderBufferInt64Atomics || !have12.shaderSharedInt64Atomics) {
         fprintf(stderr, "%s lacks a feature that the shaders use\n", props.deviceName);
         exit(1);
@@ -95,7 +95,7 @@ static void open_device(void) {
                                                .pNext = &want16, .bufferDeviceAddress = VK_TRUE,
                                                .storageBuffer8BitAccess = VK_TRUE, .shaderInt8 = VK_TRUE,
                                                .shaderBufferInt64Atomics = VK_TRUE, .shaderSharedInt64Atomics = VK_TRUE};
-    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE};
+    VkPhysicalDeviceFeatures want = {.shaderInt64 = VK_TRUE, .shaderInt16 = VK_TRUE, .shaderFloat64 = VK_TRUE};
     VkDeviceCreateInfo d = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &want12,
                             .queueCreateInfoCount = 1, .pQueueCreateInfos = &q, .pEnabledFeatures = &want};
     check(vkCreateDevice(physical, &d, NULL, &device), "vkCreateDevice");
@@ -218,8 +218,14 @@ static const uint32_t singles[16] = {
     0x00000000, 0x80000000, 0x3f800000, 0x4f000000, 0x7f800000, 0xff800000, 0x7fc01234, 0xffa00001,
     0x00000001, 0x807fffff, 0x7f7fffff, 0x4effffff, 0xcf000001, 0x4f800000, 0x5f000000, 0x5f800000};
 
-/* Round 0 gives each row one pair of boundary values. Kernels on F32 have
- * four such rounds, and two with numbers of similar size. */
+/* The same for F64. */
+static const uint64_t doubles[16] = {
+    0, 1ull << 63, 0x3ff0000000000000, 0x41e0000000000000, 0x7ff0000000000000, 0xfff0000000000000,
+    0x7ff8000000001234, 0xfff4000000000001, 1, 0x800fffffffffffff, 0x7fefffffffffffff, 0x41dfffffffffffff,
+    0xc1e0000000200000, 0x41f0000000000000, 0x43e0000000000000, 0x43f0000000000000};
+
+/* Round 0 gives each row one pair of boundary values. Kernels on floats of
+ * 32 or 64 bits have four such rounds, and two with numbers of similar size. */
 static void prepare(int round, int floats) {
     static const uint64_t edges[8] = {0, 1, UINT64_MAX, INT64_MIN, INT64_MAX, 0x80000000, 37, 0xffffffff80000001};
     for (size_t i = 0; i < BYTES / 8; i++) initial[i] = random_word();
@@ -233,8 +239,10 @@ static void prepare(int round, int floats) {
         word[3] = edges[row / 8];
         for (int i = 0; i < 2; i++) {
             int place = i ? row / 8 + round / 2 * 8 : row % 8 + round % 2 * 8;
-            if (round < 4) word[i] = singles[place];
-            if (round == 5) word[i] = (word[i] & 0x80ffffff) | (0x3c000000 + (row % 7 << 24));
+            if (round < 4) word[i] = floats == 64 ? doubles[place] : singles[place];
+            if (round == 5 && floats == 64)
+                word[i] = (word[i] & 0x800fffffffffffff) | (1020 + (uint64_t)(row % 7)) << 52;
+            if (round == 5 && floats == 32) word[i] = (word[i] & 0x80ffffff) | (0x3c000000 + (row % 7 << 24));
         }
     }
     memcpy(expected, initial, BYTES);
@@ -253,16 +261,17 @@ static void compare(const char *name, int round) {
 
 /* Vulkan lets a device keep subnormal numbers or treat them as zero, unless
  * it promises one. Versions of Mesa's driver differ. The first result that
- * tells decides what every later one has to match. */
-static void choose_subnormals(void) {
-    static int known, zero;
+ * tells decides what every later one of the same width has to match. */
+static void choose_subnormals(int bits) {
+    static int known[2], zero[2];
+    int i = bits == 64;
     if (!memcmp(expected, flushed, BYTES)) return;
-    if (!known) {
-        zero = !memcmp(mapped, flushed, BYTES);
-        known = 1;
-        printf("the driver %s subnormal numbers\n", zero ? "flushes" : "keeps");
+    if (!known[i]) {
+        zero[i] = !memcmp(mapped, flushed, BYTES);
+        known[i] = 1;
+        printf("the driver %s subnormal numbers of %d bits\n", zero[i] ? "flushes" : "keeps", bits);
     }
-    if (zero) memcpy(expected, flushed, BYTES);
+    if (zero[i]) memcpy(expected, flushed, BYTES);
 }
 
 /* The fill kernel in C, so that one case does not rely on Armature at all. */
@@ -399,7 +408,7 @@ int main(int argc, char **argv) {
             run_group(name, pipeline, (Member)symbol);
             changed++;
         } else {
-            int floats = !strncmp(name, "float_", 6);
+            int floats = !strncmp(name, "float_", 6) ? 32 : !strncmp(name, "double_", 7) ? 64 : 0;
             for (int round = 0; round < (floats ? 6 : 3); round++) {
                 prepare(round, floats);
                 struct Push push = {address + GUARD * 8, COUNT, random_word()};
@@ -413,7 +422,7 @@ int main(int argc, char **argv) {
                 struct BufferPush rest = {push.count, push.seed};
                 int buffer = !strncmp(name, "buffer_", 7);
                 dispatch(pipeline, buffer ? (void *)&rest : &push, buffer ? sizeof rest : sizeof push, ROWS / 8, 1, 1);
-                choose_subnormals();
+                choose_subnormals(floats == 64 ? 64 : 32);
                 compare(name, round);
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
             }
