@@ -19,6 +19,9 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::targets::Environment;
+use armature::targets::UnwindFormat;
+use armature::targets::Minimum;
+use armature::compiled::ANDROID_MIN;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::wasm_choices::Choices;
@@ -579,8 +582,13 @@ fn scalar_key(
 fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
-    if spec.android() {
-        out.emit(8);
+    if let Minimum::AndroidApi(api) = spec.minimum() {
+        if api == ANDROID_MIN {
+            out.emit(8);
+        } else {
+            out.emit(9);
+            number(out, api);
+        }
         out.emit(abi_tag(spec.abi));
     } else if let Some(ios) = spec.ios() {
         out.emit(
@@ -605,7 +613,7 @@ fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) 
     );
     // Older compact-only Darwin bodies cannot supply JIT unwind rules.
     out.emit(
-        if tables && (spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64) {
+        if tables && spec.unwind_format() == UnwindFormat::Compact {
             2
         } else if tables {
             1

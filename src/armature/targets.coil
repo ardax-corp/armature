@@ -7,6 +7,9 @@ use armature::wasm::Module as Wasm;
 use armature::compiled::Body;
 use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::ANDROID_MIN;
+use armature::compiled::android_platform;
+use armature::compiled::MACOS_MIN;
 use armature::compiled::desktop_platform;
 use armature::compiled::linux_platform;
 use armature::cfi::Trace;
@@ -214,8 +217,8 @@ enum ObjectFormat {
     Coff,
 }
 
-// Platform-specific calling conventions determine the instruction set
-// and object format. Derive both so they cannot disagree with the ABI.
+// Compatibility selector for existing backend APIs. TargetModel separates
+// the calling convention from the OS and object format.
 enum PlatformAbi {
     LinuxSystemV,
     LinuxAapcs64,
@@ -242,17 +245,6 @@ enum Destination {
     Windows(Coff),
 }
 
-fn names() -> Vec<(string, PlatformAbi)> {
-    return [
-        ("x86_64", PlatformAbi::LinuxSystemV),
-        ("aarch64", PlatformAbi::LinuxAapcs64),
-        ("riscv64", PlatformAbi::LinuxLp64d),
-        ("x86_64-macos", PlatformAbi::MacX86_64),
-        ("aarch64-macos", PlatformAbi::AppleArm64),
-        ("x86_64-windows", PlatformAbi::WindowsX64),
-    ];
-}
-
 enum OperatingSystem {
     Android,
     Linux,
@@ -273,8 +265,82 @@ class IosDeployment {
 }
 
 enum Deployment {
+    AndroidApi(int),
     Ios(IosDeployment),
     Android,
+}
+
+/// Calling conventions are shared by targets with different object formats.
+enum CallingConvention {
+    SystemV,
+    Aapcs64,
+    Lp64d,
+    AppleArm64,
+    Win64,
+}
+
+enum ByteOrder {
+    Little,
+    Big,
+}
+
+enum Minimum {
+    Unspecified,
+    Apple(int),
+    AndroidApi(int),
+}
+
+enum UnwindFormat {
+    Dwarf,
+    Compact,
+    Win64,
+}
+
+/// Backend support for a valid native target, independent of the current host.
+class Capabilities {
+    pub jit: bool,
+    pub unwind: UnwindFormat,
+    pub cleanup: bool,
+    pub atomics: bool,
+    pub simd: bool,
+    pub tls: bool,
+    pub pic: bool,
+}
+
+/// An editable description. Resolve it before passing it to a backend.
+/// Widths are in bits. Apple versions use Mach-O's packed 16/8/8 encoding.
+class TargetModel {
+    pub isa: Isa,
+    pub os: OperatingSystem,
+    pub environment: Environment,
+    pub convention: CallingConvention,
+    pub format: ObjectFormat,
+    pub pointer_bits: int,
+    pub byte_order: ByteOrder,
+    pub minimum: Minimum,
+    pub features: Features,
+    pub riscv_v: bool,
+}
+
+impl TargetModel {
+    pub static fn parse(string name) -> Result<TargetModel, string> {
+        let spec = TargetSpec::parse(name)?;
+        return spec.model();
+    }
+
+    /// Convert to the legacy backend selector only after checking the whole profile.
+    pub fn resolve() -> Result<TargetSpec, string> {
+        if self.pointer_bits != 64 || self.byte_order != ByteOrder::Little {
+            raise "native encoders require 64-bit little-endian pointers";
+        }
+        let base = TargetSpec::native(self.isa, self.os, self.environment, self.minimum)?;
+        if self.convention != base.convention() || self.format != base.format() {
+            raise "calling convention or object format does not match the target";
+        }
+        let spec = new TargetSpec(base.abi, self.riscv_v, self.features, base.deployment);
+        spec.check()?;
+        return Ok(spec);
+    }
 }
 
 class TargetSpec {
@@ -286,6 +352,143 @@ class TargetSpec {
 }
 
 impl TargetSpec {
+    /// Resolve OS and ISA explicitly. Never infer the OS from a file format.
+    pub static fn native(
+        Isa isa,
+        OperatingSystem os,
+        Environment env,
+        Minimum minimum,
+    ) -> Result<TargetSpec, string> {
+        if os == OperatingSystem::Ios {
+            if let Minimum::Apple(version) = minimum {
+                if isa == Isa::Aarch64 {
+                    return TargetSpec::ios_arm64(env, version);
+                }
+            }
+            raise "iOS requires ARM64 and an Apple deployment version";
+        }
+        if env != Environment::Native {
+            raise "simulator requires iOS";
+        }
+        if os == OperatingSystem::MacOS {
+            if minimum != Minimum::Apple(MACOS_MIN) || isa == Isa::Riscv64 {
+                raise "macOS requires x86-64 or ARM64 and a minimum of 11.0";
+            }
+            return Ok(
+                TargetSpec::baseline(
+                    if isa == Isa::Aarch64 {
+                        PlatformAbi::AppleArm64
+                    } else {
+                        PlatformAbi::MacX86_64
+                    },
+                ),
+            );
+        }
+        if os == OperatingSystem::Android {
+            if let Minimum::AndroidApi(api) = minimum {
+                let abi = match isa {
+                    Isa::X86_64 => PlatformAbi::LinuxSystemV,
+                    Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                    Isa::Riscv64 => {
+                        raise "unsupported Android architecture";
+                    },
+                };
+                let deployment = if api == ANDROID_MIN {
+                    Deployment::Android
+                } else {
+                    Deployment::AndroidApi(api)
+                };
+                let spec = new TargetSpec(abi, false, Features::none(), Some(deployment));
+                spec.check()?;
+                return Ok(spec);
+            }
+            raise "Android requires a minimum API level";
+        }
+        if minimum != Minimum::Unspecified {
+            raise "unexpected deployment minimum";
+        }
+        if os == OperatingSystem::Windows && isa == Isa::X86_64 {
+            return Ok(TargetSpec::baseline(PlatformAbi::WindowsX64));
+        }
+        if os == OperatingSystem::Linux {
+            return Ok(
+                TargetSpec::baseline(
+                    match isa {
+                        Isa::X86_64 => PlatformAbi::LinuxSystemV,
+                        Isa::Aarch64 => PlatformAbi::LinuxAapcs64,
+                        Isa::Riscv64 => PlatformAbi::LinuxLp64d,
+                    },
+                ),
+            );
+        }
+        raise "unsupported architecture for this operating system";
+    }
+
+    pub fn convention() -> CallingConvention {
+        return match self.abi {
+            PlatformAbi::LinuxSystemV => CallingConvention::SystemV,
+            PlatformAbi::MacX86_64 => CallingConvention::SystemV,
+            PlatformAbi::LinuxAapcs64 => CallingConvention::Aapcs64,
+            PlatformAbi::LinuxLp64d => CallingConvention::Lp64d,
+            PlatformAbi::AppleArm64 => CallingConvention::AppleArm64,
+            PlatformAbi::WindowsX64 => CallingConvention::Win64,
+        };
+    }
+
+    pub fn minimum() -> Minimum {
+        if let Some(ios) = self.ios() {
+            return Minimum::Apple(ios.minimum);
+        }
+        if let Some(Deployment::AndroidApi(api)) = self.deployment {
+            return Minimum::AndroidApi(api);
+        }
+        if self.android() {
+            return Minimum::AndroidApi(ANDROID_MIN);
+        }
+        if self.os() == OperatingSystem::MacOS {
+            return Minimum::Apple(MACOS_MIN);
+        }
+        return Minimum::Unspecified;
+    }
+
+    pub fn model() -> Result<TargetModel, string> {
+        self.check()?;
+        return Ok(
+            new TargetModel(
+                self.isa(),
+                self.os(),
+                self.environment(),
+                self.convention(),
+                self.format(),
+                64,
+                ByteOrder::Little,
+                self.minimum(),
+                self.features,
+                self.riscv_v,
+            ),
+        );
+    }
+
+    pub fn unwind_format() -> UnwindFormat {
+        return match self.format() {
+            ObjectFormat::Elf64 => UnwindFormat::Dwarf,
+            ObjectFormat::MachO => UnwindFormat::Compact,
+            ObjectFormat::Coff => UnwindFormat::Win64,
+        };
+    }
+
+    pub fn capabilities() -> Capabilities {
+        let os = self.os();
+        let desktop = os == OperatingSystem::Linux ||
+                      os == OperatingSystem::MacOS ||
+                      os == OperatingSystem::Windows;
+        let unwind = self.unwind_format();
+        // RV64 A is a separate atomic-helper profile. Scalar vector fallback
+        // does not imply a hardware SIMD instruction set.
+        let rv = self.isa() == Isa::Riscv64;
+        return new Capabilities(desktop, unwind, desktop, !rv, !rv || self.riscv_v, false, true);
+    }
+
     pub static fn baseline(PlatformAbi abi) -> TargetSpec {
         return new TargetSpec(abi, false, Features::none(), None);
     }
@@ -311,6 +514,9 @@ impl TargetSpec {
     }
 
     pub fn android() -> bool {
+        if let Some(Deployment::AndroidApi(_)) = self.deployment {
+            return true;
+        }
         if let Some(Deployment::Android) = self.deployment {
             return true;
         }
@@ -324,10 +530,11 @@ impl TargetSpec {
         if self.ios().is_some() {
             return OperatingSystem::Ios;
         }
-        return match self.format() {
-            ObjectFormat::MachO => OperatingSystem::MacOS,
-            ObjectFormat::Coff => OperatingSystem::Windows,
-            ObjectFormat::Elf64 => OperatingSystem::Linux,
+        return match self.abi {
+            PlatformAbi::MacX86_64 => OperatingSystem::MacOS,
+            PlatformAbi::AppleArm64 => OperatingSystem::MacOS,
+            PlatformAbi::WindowsX64 => OperatingSystem::Windows,
+            default => OperatingSystem::Linux,
         };
     }
 
@@ -341,36 +548,40 @@ impl TargetSpec {
     /// A target name, optionally followed by CPU features in any order,
     /// such as "riscv64+v+zba+zbb" or "x86_64-windows+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
-        if name == "aarch64-linux-android" || name == "x86_64-linux-android" {
-            let abi = if name == "aarch64-linux-android" {
-                PlatformAbi::LinuxAapcs64
-            } else {
-                PlatformAbi::LinuxSystemV
-            };
-            return Ok(new TargetSpec(abi, false, Features::none(), Some(Deployment::Android)));
-        }
-        if name == "aarch64-apple-ios" {
-            return TargetSpec::ios_arm64(Environment::Native, 0x000e0000);
-        }
-        if name == "aarch64-apple-ios-sim" {
-            return TargetSpec::ios_arm64(Environment::Simulator, 0x000e0000);
-        }
         let (base, vector, features) = parse_target(name)?;
-        let found: Option<PlatformAbi> = None;
-        for (label, abi) in names() {
+        let native = Environment::Native;
+        let none = Minimum::Unspecified;
+        let mac = Minimum::Apple(MACOS_MIN);
+        let ios = Minimum::Apple(0x000e0000);
+        let android = Minimum::AndroidApi(ANDROID_MIN);
+        let profiles = [
+            ("x86_64", Isa::X86_64, OperatingSystem::Linux, native, none),
+            ("aarch64", Isa::Aarch64, OperatingSystem::Linux, native, none),
+            ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
+            ("x86_64-macos", Isa::X86_64, OperatingSystem::MacOS, native, mac),
+            ("aarch64-macos", Isa::Aarch64, OperatingSystem::MacOS, native, mac),
+            ("x86_64-windows", Isa::X86_64, OperatingSystem::Windows, native, none),
+            ("aarch64-linux-android", Isa::Aarch64, OperatingSystem::Android, native, android),
+            ("x86_64-linux-android", Isa::X86_64, OperatingSystem::Android, native, android),
+            ("aarch64-apple-ios", Isa::Aarch64, OperatingSystem::Ios, native, ios),
+            (
+                "aarch64-apple-ios-sim",
+                Isa::Aarch64,
+                OperatingSystem::Ios,
+                Environment::Simulator,
+                ios,
+            ),
+        ];
+        for (label, isa, os, env, minimum) in profiles {
             if label == base {
-                found = Some(abi);
+                let spec = TargetSpec::native(isa, os, env, minimum)?;
+                spec.riscv_v = vector;
+                spec.features = features;
+                spec.check()?;
+                return Ok(spec);
             }
         }
-        let abi = match found {
-            Some(value) => value,
-            None => {
-                raise "unknown architecture";
-            },
-        };
-        let spec = new TargetSpec(abi, vector, features, None);
-        spec.check()?;
-        return Ok(spec);
+        raise "unknown architecture";
     }
 
     pub fn with(Feature item) -> TargetSpec {
@@ -380,6 +591,11 @@ impl TargetSpec {
     /// Reject instructions which the selected target cannot have. Every
     /// writer, image, worker and inspection entry point applies this rule.
     pub fn check() -> Result<unit, string> {
+        if let Some(Deployment::AndroidApi(api)) = self.deployment {
+            if api < ANDROID_MIN || api > 0x7fffffff {
+                raise "Android requires API 28 or later";
+            }
+        }
         if self.android() &&
            (!self.features.is_empty() ||
             (self.abi != PlatformAbi::LinuxAapcs64 && self.abi != PlatformAbi::LinuxSystemV)) {
@@ -446,8 +662,8 @@ impl TargetSpec {
             );
         }
         if let Some(cpu) = self.elf_abi() {
-            if self.android() {
-                return Platform::Android(cpu);
+            if let Minimum::AndroidApi(api) = self.minimum() {
+                return android_platform(cpu, api);
             }
             return linux_platform(cpu, self.riscv_v, self.features);
         }
@@ -460,13 +676,12 @@ impl TargetSpec {
     }
 
     pub fn isa() -> Isa {
-        return match self.abi {
-            PlatformAbi::LinuxSystemV => Isa::X86_64,
-            PlatformAbi::LinuxAapcs64 => Isa::Aarch64,
-            PlatformAbi::LinuxLp64d => Isa::Riscv64,
-            PlatformAbi::MacX86_64 => Isa::X86_64,
-            PlatformAbi::AppleArm64 => Isa::Aarch64,
-            PlatformAbi::WindowsX64 => Isa::X86_64,
+        return match self.convention() {
+            CallingConvention::SystemV => Isa::X86_64,
+            CallingConvention::Aapcs64 => Isa::Aarch64,
+            CallingConvention::Lp64d => Isa::Riscv64,
+            CallingConvention::AppleArm64 => Isa::Aarch64,
+            CallingConvention::Win64 => Isa::X86_64,
         };
     }
 
@@ -502,11 +717,12 @@ impl TargetSpec {
     }
 
     pub fn format() -> ObjectFormat {
-        return match self.abi {
-            PlatformAbi::MacX86_64 => ObjectFormat::MachO,
-            PlatformAbi::AppleArm64 => ObjectFormat::MachO,
-            PlatformAbi::WindowsX64 => ObjectFormat::Coff,
-            default => ObjectFormat::Elf64,
+        return match self.os() {
+            OperatingSystem::MacOS => ObjectFormat::MachO,
+            OperatingSystem::Ios => ObjectFormat::MachO,
+            OperatingSystem::Windows => ObjectFormat::Coff,
+            OperatingSystem::Android => ObjectFormat::Elf64,
+            OperatingSystem::Linux => ObjectFormat::Elf64,
         };
     }
 
@@ -651,15 +867,15 @@ impl TargetSpec {
 
     fn destination(bool tables) -> Result<Destination, string> {
         self.check()?;
-        if self.abi == PlatformAbi::WindowsX64 {
+        if self.format() == ObjectFormat::Coff {
             return Ok(Destination::Windows(Coff::tuned(self.features)));
         }
         if let Some(deployment) = self.ios() {
             let simulator = deployment.environment == Environment::Simulator;
             return Ok(Destination::Apple(Mach::ios(simulator, deployment.minimum, tables)?));
         }
-        if self.abi == PlatformAbi::MacX86_64 || self.abi == PlatformAbi::AppleArm64 {
-            let arm = self.abi == PlatformAbi::AppleArm64;
+        if self.format() == ObjectFormat::MachO {
+            let arm = self.isa() == Isa::Aarch64;
             return Ok(Destination::Apple(Mach::tuned(arm, tables, self.features)));
         }
         let native = match self.elf_abi() {
@@ -668,8 +884,8 @@ impl TargetSpec {
                 raise "unsupported target";
             },
         };
-        if self.android() {
-            return Ok(Destination::Elf(Elf::android(native, tables)?));
+        if let Minimum::AndroidApi(api) = self.minimum() {
+            return Ok(Destination::Elf(Elf::android_api(native, api, tables)?));
         }
         if tables {
             return Ok(Destination::Elf(Elf::tuned_unwind(native, self.riscv_v, self.features)));
