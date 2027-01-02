@@ -103,6 +103,18 @@ shared class CallLog {
     pub sites: Vec<(int, int)>,
 }
 
+/// Whether an x86 instruction names the low byte of a register: SETcc,
+/// MOVZX and MOVSX from a byte, and the byte forms of OR, AND and MOV.
+fn x86_byte(int opcode) -> bool {
+    return (opcode & ~15) == 0x0f90 ||
+           opcode == 0x0fb6 ||
+           opcode == 0x0fbe ||
+           opcode == 0x0a ||
+           opcode == 0x22 ||
+           opcode == 0x88 ||
+           opcode == 0x8a;
+}
+
 class Code {
     // Nonnegative block offset, -1 for unknown or -2 to try short.
     // Keep Code within Coil's four inline fields.
@@ -171,13 +183,16 @@ impl Code {
         return self.bytes;
     }
 
-    // Always use REX to address the low byte of registers 4 through 7.
+    // An empty REX prefix is only needed for the low byte of registers 4
+    // through 7. Without it these numbers name AH, CH, DH and BH.
     pub fn x86_rr(int opcode, int reg, int rm, bool wide) {
         let rex = 0x40 | ((reg >> 3) << 2) | (rm >> 3);
         if wide {
             rex = rex | 8;
         }
-        self.emit(rex);
+        if rex != 0x40 || (((reg | rm) & 4) != 0 && x86_byte(opcode)) {
+            self.emit(rex);
+        }
         if opcode > 255 {
             self.emit(opcode >> 8);
         }

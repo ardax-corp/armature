@@ -1082,6 +1082,19 @@ fn fix(Code code, Machine t, int site, int dest, bool short) -> bool {
     return t.patch(code, site, dest);
 }
 
+// A branch over the moves of the other edge reaches its destination in the
+// shortest form if there are few of them. A move takes at most 18 bytes on
+// x86-64, and a cycle needs one more.
+fn short_moves(Edge edge, Vec<int> regs, Vec<int> homes) -> bool {
+    let count = 0;
+    for i in 0..edge.args.len() {
+        if homes[i] >= 0 && regs[edge.args[i]] != homes[i] {
+            count += 1;
+        }
+    }
+    return count <= 4;
+}
+
 // On a mixed retry keep compact forward forms that reached their labels.
 // Recheck them after widening because another edge may span the same gap.
 fn forward_hint(bool far, Vec<bool> missed, int index) -> int {
@@ -1506,6 +1519,8 @@ fn emit_labeled_body<T: GraphBody>(
                     code.branch_destination = labels[taken.target];
                 } else if direct {
                     code.branch_destination = forward_hint(far, missed, fixes.len());
+                } else if short_moves(fall, regs, targets[fall.target]) {
+                    code.branch_destination = -2;
                 }
                 let site = conditional(
                     code,
@@ -1518,13 +1533,12 @@ fn emit_labeled_body<T: GraphBody>(
                     take_yes,
                     far,
                 );
+                code.branch_destination = -1;
                 if bound {
-                    code.branch_destination = -1;
                     if !fix(code, target, site, labels[taken.target], !far) {
                         raise Error::JumpRange(taken.target);
                     }
                 } else if direct {
-                    code.branch_destination = -1;
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {

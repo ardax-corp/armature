@@ -67,7 +67,7 @@ test("x64 forward jumps include +127 but exclude +128 from the short range") {
             let bytes = generate_graph(compiler, new Graph([entry, gap, end], w))?;
             // The conditional starts after TEST on the input register.
             let start = if conditional {
-                3
+                2
             } else {
                 0
             };
@@ -111,7 +111,7 @@ test("a widening forward jump can push an enclosing condition beyond +127") {
     done.exit = Exit::Return(done.push(Node::Const(w, 0)));
     let compiler = GraphCompiler::new(native_machine(Native::SystemV64), pad);
     let bytes = generate_graph(compiler, new Graph([entry, inner, gap, done], w))?;
-    let branch = 3; // TEST
+    let branch = 2; // TEST
     let jump = branch + 6 + 125;
     assert!(bytes[branch] == 0x0f as byte && bytes[branch + 1] == 0x85 as byte);
     assert!(bytes[jump] == 0xe9 as byte);

@@ -4,6 +4,7 @@ use armature::ir::Node;
 use armature::ir::Binary;
 use armature::graph::Block;
 use armature::graph::Graph;
+use armature::immediates::negates;
 use armature::immediates::select;
 use armature::immediates::literal;
 
@@ -59,7 +60,7 @@ fn fold_access(int params, Vec<Node> nodes, Node node) -> Option<Node> {
     }
     if let Node::Apply(op, a, b) = nodes[ptr - params] {
         let (base, id) = select(address_delta, nodes, params, op, a, b);
-        if id < 0 {
+        if id < 0 || negates(op, id, b) {
             return None;
         }
         let delta = literal(nodes[id - params]);

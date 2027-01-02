@@ -11,11 +11,29 @@ fn literal(Node node) -> int {
     return 0;
 }
 
+// A logical operation on 32 bits can also take a literal that the encoder
+// reads as the same word in both halves.
 fn fits(fn(Binary, int) -> bool accepts, Binary op, Node node) -> bool {
-    if let Node::Const(_, _) = node {
-        return accepts(op, literal(node));
+    if let Node::Const(w, _) = node {
+        let n = literal(node);
+        return accepts(op, n) ||
+               (w == Width::I32 && n > 0 && is_logical(op) && accepts(op, n | (n << 32)));
     }
     return false;
+}
+
+fn is_logical(Binary op) -> bool {
+    return match op {
+        Binary::And => true,
+        Binary::Or => true,
+        Binary::Xor => true,
+        default => false,
+    };
+}
+
+/// A subtraction from zero, which select() returns with its right operand.
+fn negates(Binary op, int imm, int b) -> bool {
+    return op == Binary::Sub && imm >= 0 && imm != b;
 }
 
 // Only move a literal across an operation with symmetric operands.
@@ -34,6 +52,7 @@ fn commutes(Binary op) -> bool {
 
 // Return the register operand and the literal ID, or -1 for no immediate.
 // The same rule drives physical liveness, allocation and instruction emission.
+// A subtraction from literal zero needs only its right operand, see negates().
 fn select(
     fn(Binary, int) -> bool accepts,
     Vec<Node> nodes,
@@ -47,6 +66,13 @@ fn select(
     }
     if a >= params && commutes(op) && fits(accepts, op, nodes[a - params]) {
         return (b, a);
+    }
+    if a >= params && op == Binary::Sub && accepts(op, 0) {
+        if let Node::Const(_, _) = nodes[a - params] {
+            if literal(nodes[a - params]) == 0 {
+                return (b, a);
+            }
+        }
     }
     return (a, -1);
 }
