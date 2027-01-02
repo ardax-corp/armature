@@ -481,7 +481,9 @@ class Guide {
     pub stable: int,
     // Registers that the inputs arrive in, or -1.
     pub inputs: Vec<int>,
-    // The home where an edge expects each value, or -1.
+    // The home where an edge expects each value, or -1. An edge back to
+    // the block itself expects the home of its parameter p, which is not
+    // known yet and stands as -2 - p.
     pub wants: Vec<int>,
     // Values that cross a call in a later block.
     lasting: Vec<bool>,
@@ -503,6 +505,7 @@ fn guide(
     Vec<int> inputs,
     Vec<int> wants,
     Vec<bool> lasting,
+    bool hinted,
 ) -> Guide {
     if stable == 0 {
         return new Guide(0, inputs, wants, lasting, Vec::new());
@@ -516,8 +519,17 @@ fn guide(
         }
     }
     let kept: Vec<int> = Vec::with_capacity(inputs.len());
+    let cold = 0;
     for reg in inputs {
         let id = kept.len();
+        // An input that waits in memory for its first use needs no register.
+        // Those of hints are free for the others, unlike those of the ABI.
+        if hinted && cold < nodes.len() && spilled_input(nodes[cold]) == id {
+            cold += 1;
+            if last[id] == params + cold - 1 {
+                reg = -1;
+            }
+        }
         if id < params && reg >= 0 && (stable & (1 << reg)) != 0 && !result.crosses(id, last[id]) {
             if room <= 0 {
                 reg = -1;
@@ -537,10 +549,22 @@ fn crosses(Option<Guide> guide, int id, int end) -> bool {
     };
 }
 
-fn wanted(Option<Guide> guide, int id) -> int {
+/// The home that the edges prefer for a value, or -1. The homes of the
+/// parameters can be unknown.
+fn wanted(Option<Guide> guide, int id, Vec<int> homes) -> int {
     return match guide {
-        Some(g) => g.wants[id],
+        Some(g) => resolved(g.wants[id], homes),
         None => -1,
+    };
+}
+
+fn resolved(int want, Vec<int> homes) -> int {
+    return if want > -2 {
+        want
+    } else if -2 - want < homes.len() {
+        homes[-2 - want]
+    } else {
+        -1
     };
 }
 
@@ -552,11 +576,14 @@ fn spilled_input(Node node) -> int {
 }
 
 // The first slots that an edge expects, as a mask.
-fn claims(Vec<int> wants) -> int {
+fn claims(Option<Guide> guide, Vec<int> homes) -> int {
     let mask = 0;
-    for loc in wants {
-        if loc >= FIRST_SLOT && loc < FIRST_SLOT + 62 {
-            mask |= 1 << (loc - FIRST_SLOT);
+    if let Some(g) = guide {
+        for want in g.wants {
+            let loc = resolved(want, homes);
+            if loc >= FIRST_SLOT && loc < FIRST_SLOT + 62 {
+                mask |= 1 << (loc - FIRST_SLOT);
+            }
         }
     }
     return mask;
@@ -654,7 +681,6 @@ fn place(
     if let Some(g) = guide {
         split = true;
         stable = g.stable;
-        claim = claims(g.wants);
     }
     // Splitting lists the inputs that wait in memory for their first use
     // ahead of all other instructions, in increasing order.
@@ -667,6 +693,9 @@ fn place(
     } else {
         params
     };
+    if split {
+        claim = claims(guide, regs);
+    }
     for id in 0..params {
         let incoming = if id < fixed {
             args[id]
@@ -676,7 +705,13 @@ fn place(
         if split && cold < nodes.len() && spilled_input(nodes[cold]) == id {
             cold = cold + 1;
             if last[id] == params + cold - 1 {
-                let (loc, size) = take_slot(recycled, slots, wanted(guide, id), claim, slot_limit);
+                let (loc, size) = take_slot(
+                    recycled,
+                    slots,
+                    wanted(guide, id, regs),
+                    claim,
+                    slot_limit,
+                );
                 slots = size;
                 if slots > slot_limit {
                     raise Error::FrameLimit(id);
@@ -746,6 +781,9 @@ fn place(
         }
     }
     free = free | parked;
+    if split {
+        claim = claims(guide, regs);
+    }
     for node in nodes {
         let id = regs.len();
         let end = last[id];
@@ -795,7 +833,13 @@ fn place(
                 if last[a] == id && from >= 0 {
                     free = free | (1 << from);
                 }
-                let (loc, size) = take_slot(recycled, slots, wanted(guide, id), claim, slot_limit);
+                let (loc, size) = take_slot(
+                    recycled,
+                    slots,
+                    wanted(guide, id, regs),
+                    claim,
+                    slot_limit,
+                );
                 dst = loc;
                 slots = size;
                 if slots > slot_limit {
@@ -975,7 +1019,7 @@ fn place(
                     };
                 }
                 let want = if split {
-                    wanted(guide, id)
+                    wanted(guide, id, regs)
                 } else {
                     -1
                 };

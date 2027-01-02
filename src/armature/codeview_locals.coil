@@ -304,6 +304,22 @@ fn emit_value(
     return emit_typed_value(out, sites, id, variable, lo, hi, parameter, primitive(variable.kind)?);
 }
 
+fn local_record(Code out, Variable variable, int type_id, int flags) -> Result<(), string> {
+    let name = to_bytes(variable.name);
+    let start = out.offset();
+    header(out, 0x113e, 6, name.len())?; // S_LOCAL
+    out.word(type_id);
+    half(out, flags);
+    finish_name(out, start, name);
+    return Ok(());
+}
+
+/// A local whose value no record can describe, so a debugger lists only
+/// its name and type.
+fn emit_unavailable(Code out, Variable variable, int type_id) -> Result<(), string> {
+    return local_record(out, variable, type_id, 0x100); // fIsOptimizedOut
+}
+
 fn emit_typed_value(
     Code out,
     Vec<(int, int)> sites,
@@ -323,16 +339,11 @@ fn emit_typed_value(
             },
         }
     }
-    let name = to_bytes(variable.name);
-    let start = out.offset();
-    header(out, 0x113e, 6, name.len())?; // S_LOCAL
-    out.word(type_id);
-    half(out, if parameter {
+    local_record(out, variable, type_id, if parameter {
         1
     } else {
         0
-    }); // fIsParam
-    finish_name(out, start, name);
+    })?; // fIsParam
     if let Location::Ranges(ranges) = variable.location {
         if ranges.len() == 0 {
             raise "empty CodeView location list";

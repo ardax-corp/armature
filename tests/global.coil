@@ -1,0 +1,367 @@
+use armature::global::MAX_CARRIED;
+use armature::global::hoist_loop_values;
+use armature::global::hoist_loop_values_tracked;
+use armature::global::reuse_across_blocks;
+use armature::global::reuse_across_blocks_tracked;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph_forward::is_load;
+use armature::ir::Binary;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::places::transform;
+use tests::assert;
+
+const W = Width::I64;
+
+fn loads(Block b) -> int {
+    let count = 0;
+    for node in b.nodes {
+        if is_load(node) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn all_loads(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        count += loads(b);
+    }
+    return count;
+}
+
+// Reads the word at p + 8, branches on q, and reads it again in a third
+// block. Something can happen before the branch or in one of its arms.
+fn again(Option<Node> first, Option<Node> second) -> Graph {
+    let entry = Block::new([W, W]);
+    let x = entry.push(Node::LoadAt(W, 0, 8));
+    if let Some(node) = first {
+        let _ = entry.push(node);
+    }
+    let zero = entry.push(Node::Const(W, 0));
+    let flag = entry.push(Node::Apply(Binary::Eq, 1, zero));
+    entry.exit = Exit::Branch(flag, new Edge(1, [0, 1]), new Edge(2, [1, 0]));
+    let arm = Block::new([W, W]);
+    if let Some(node) = second {
+        let _ = arm.push(node);
+    }
+    arm.exit = Exit::Jump(new Edge(2, [1, 0]));
+    let last = Block::new([W, W]);
+    let y = last.push(Node::LoadAt(W, 1, 8));
+    last.exit = Exit::Return(last.push(Node::Apply(Binary::Add, 0, y)));
+    return new Graph([entry, arm, last], W);
+}
+
+test("a load of an earlier block is passed along when nothing writes between") {
+    assert!(all_loads(transform_graph(again(None, None), reuse_across_blocks)?) == 1);
+    // Other bytes of the same object, in either block.
+    let other = Some(Node::StoreAt(0, 16, 1));
+    assert!(all_loads(transform_graph(again(other, other), reuse_across_blocks)?) == 2);
+    assert!(all_loads(transform_graph(again(other, None), reuse_across_blocks)?) == 1);
+}
+
+test("a write that may reach the bytes keeps the second load") {
+    for node in [Node::StoreAt(0, 12, 1), Node::StoreAt(1, 8, 1), Node::Call(1, [0], W)] {
+        assert!(all_loads(transform_graph(again(Some(node), None), reuse_across_blocks)?) == 2);
+        assert!(all_loads(transform_graph(again(None, Some(node)), reuse_across_blocks)?) == 2);
+    }
+}
+
+test("a stored value replaces a load of the same bytes") {
+    let out = transform_graph(again(Some(Node::StoreAt(0, 8, 1)), None), reuse_across_blocks)?;
+    assert!(all_loads(out) == 1);
+    if let Node::Apply(Binary::Add, a, b) = out.blocks[2].nodes[0] {
+        assert!(a == 0 && b == 0);
+    } else {
+        raise "expected the stored value";
+    }
+}
+
+// Test x < n, then run a second test of the same values in the next block.
+fn twice(Binary op, bool constant, int right) -> Graph {
+    let entry = Block::new([W, W]);
+    let limit = if constant {
+        entry.push(Node::Const(W, 5))
+    } else {
+        1
+    };
+    let small = entry.push(Node::Apply(Binary::LtU, 0, limit));
+    entry.exit = Exit::Branch(small, new Edge(1, [1, 0]), new Edge(2, [0]));
+    let next = Block::new([W, W]);
+    let n = if constant {
+        next.push(Node::Const(W, right))
+    } else {
+        0
+    };
+    let test = next.push(Node::Apply(op, 1, n));
+    next.exit = Exit::Branch(test, new Edge(2, [0]), new Edge(3, []));
+    let yes = Block::new([W]);
+    yes.exit = Exit::Return(0);
+    let none: Vec<Width> = Vec::new();
+    let no = Block::new(none);
+    no.exit = Exit::Return(no.push(Node::Const(W, 7)));
+    return new Graph([entry, next, yes, no], W);
+}
+
+// The block that the second test goes to, or -1 if it still tests.
+fn taken(Graph g) -> int {
+    let out = reuse_across_blocks(g);
+    if let Exit::Jump(e) = out.blocks[1].exit {
+        // Blocks that nothing reaches are gone.
+        return if out.blocks.len() == 4 {
+            e.target
+        } else if out.blocks[e.target].params.len() == 1 {
+            2
+        } else {
+            3
+        };
+    }
+    return -1;
+}
+
+test("a test that an earlier block decided goes away") {
+    assert!(taken(twice(Binary::LtU, false, 0)) == 2);
+    assert!(taken(twice(Binary::Ne, false, 0)) == 2);
+    assert!(taken(twice(Binary::GeU, false, 0)) == 3);
+    assert!(taken(twice(Binary::LtS, false, 0)) == -1);
+    assert!(taken(twice(Binary::LtU, true, 9)) == 2);
+    assert!(taken(twice(Binary::GtU, true, 4)) == 3);
+    assert!(taken(twice(Binary::GtU, true, 3)) == -1);
+    assert!(taken(twice(Binary::Eq, true, -1)) == 3);
+}
+
+// Adds the word at p + 8 in each of n rounds, tested at the bottom. An
+// extra operation can use p, the word, the sum or n.
+fn rounds(Option<Node> extra, bool guarded) -> Graph {
+    let entry = Block::new([W, W]);
+    let none = entry.push(Node::Const(W, 0));
+    let some = entry.push(Node::Apply(Binary::GtS, 1, none));
+    entry.exit = Exit::Branch(some, new Edge(1, [0, 1, none]), new Edge(2, [none]));
+    let body = Block::new([W, W, W]); // p, n, sum
+    let first = 1;
+    let done = Block::new([W]);
+    done.exit = Exit::Return(0);
+    let blocks: Vec<Block> = [entry];
+    let inside = body;
+    if guarded {
+        // A way out in front of the load.
+        let odd = body.push(Node::Apply(Binary::Eq, 2, 1));
+        body.exit = Exit::Branch(odd, new Edge(2, [2]), new Edge(3, [0, 1, 2]));
+        inside = Block::new([W, W, W]);
+    }
+    let x = inside.push(Node::LoadAt(W, 0, 8));
+    let sum = inside.push(Node::Apply(Binary::Add, 2, x));
+    if let Some(node) = extra {
+        sum = inside.push(Node::Apply(Binary::Xor, sum, inside.push(node)));
+    }
+    let one = inside.push(Node::Const(W, 1));
+    let left = inside.push(Node::Apply(Binary::Sub, 1, one));
+    let zero = inside.push(Node::Const(W, 0));
+    let more = inside.push(Node::Apply(Binary::GtS, left, zero));
+    inside.exit = Exit::Branch(more, new Edge(first, [0, left, sum]), new Edge(2, [sum]));
+    if guarded {
+        blocks.push(body);
+    } else {
+        blocks.push(inside);
+    }
+    blocks.push(done);
+    if guarded {
+        blocks.push(inside);
+    }
+    return new Graph(blocks, W);
+}
+
+test("a load with the same result in every round runs in front of the loop") {
+    let out = transform_graph(rounds(None, false), hoist_loop_values)?;
+    assert!(loads(out.blocks[1]) == 0 && all_loads(out) == 1);
+    // A new block between the guard and the loop.
+    assert!(out.blocks.len() == 4 && loads(out.blocks[3]) == 1);
+    let apart = transform_graph(rounds(Some(Node::StoreAt(0, 16, 1)), false), hoist_loop_values)?;
+    assert!(loads(apart.blocks[1]) == 0);
+}
+
+test("a load stays in a loop that writes or that may not reach it") {
+    for node in [Node::StoreAt(0, 8, 1), Node::StoreAt(2, 64, 1), Node::Call(1, [0], W)] {
+        let out = transform_graph(rounds(Some(node), false), hoist_loop_values)?;
+        assert!(loads(out.blocks[1]) == 1);
+    }
+    let late = transform_graph(rounds(None, true), hoist_loop_values)?;
+    assert!(loads(late.blocks[3]) == 1);
+}
+
+test("an operation on values from outside moves, a test and a literal stay") {
+    let product = Some(Node::Apply(Binary::Mul, 0, 0));
+    let out = transform_graph(rounds(product, false), hoist_loop_values)?;
+    assert!(out.blocks[3].nodes.len() == 2);
+    for node in [Node::Apply(Binary::LtS, 0, 0), Node::Const(W, 77)] {
+        let same = transform_graph(rounds(None, false), hoist_loop_values)?;
+        let g = rounds(None, false);
+        let b = g.blocks[1];
+        let _ = b.push(node);
+        g.blocks[1] = b;
+        let kept = transform_graph(g, hoist_loop_values)?;
+        assert!(kept.blocks[3].nodes.len() == same.blocks[3].nodes.len());
+    }
+}
+
+test("a repeated operation is passed along unless a call comes between") {
+    let sum = Node::Apply(Binary::Add, 0, 1);
+    for (between, count) in [(None, 0), (Some(Node::Call(1, [0], W)), 1)] {
+        let g = again(Some(sum), between);
+        let last = g.blocks[2];
+        // The same operands, in the other order.
+        let twice = last.push(sum);
+        last.exit = Exit::Return(twice);
+        g.blocks[2] = last;
+        let found = 0;
+        let out = transform_graph(g, reuse_across_blocks)?;
+        for node in out.blocks[2].nodes {
+            if node == sum {
+                found += 1;
+            }
+        }
+        assert!(found == count);
+    }
+}
+
+test("a floating literal other than zero moves in front of the loop") {
+    for (bits, count) in [(4607182418800017408, 2), (0, 1)] {
+        let g = rounds(None, false);
+        let b = g.blocks[1];
+        let x = b.push(Node::Const(Width::F64, bits));
+        let _ = b.push(Node::Store(0, x));
+        g.blocks[1] = b;
+        let out = transform_graph(g, hoist_loop_values)?;
+        // The load of other bytes moves in both cases.
+        assert!(out.blocks[3].nodes.len() == count);
+    }
+}
+
+test("only so many values live through a loop") {
+    let g = rounds(None, false);
+    let b = Block::new([W, W, W]);
+    let sum = 2;
+    for i in 0..(2 * MAX_CARRIED) {
+        sum = b.push(Node::Apply(Binary::Add, sum, b.push(Node::LoadAt(W, 0, 8 * i))));
+    }
+    b.exit = Exit::Branch(
+        b.push(Node::Apply(Binary::GtS, sum, 1)),
+        new Edge(1, [0, 1, sum]),
+        new Edge(2, [sum]),
+    );
+    g.blocks[1] = b;
+    let out = transform_graph(g, hoist_loop_values)?;
+    assert!(out.blocks[1].params.len() == MAX_CARRIED);
+    assert!(loads(out.blocks[1]) == MAX_CARRIED + 3);
+}
+
+test("a moved load keeps its source key and a replaced one loses its own") {
+    let rows: Vec<Vec<int>> = [[1, 2, 3], [4, 5, 6, 7, 8, 9, 10], [11]];
+    let (_, out) = transform(rounds(None, false), rows, [hoist_loop_values_tracked])?;
+    let moved: Vec<Vec<int>> = [[1, 2, 3], [5, 6, 7, 8, 9, 10], [11], [4, 4]];
+    assert!(out == moved);
+    let plain: Vec<Vec<int>> = [[1, 2, 3, 4], [5], [6, 7, 8]];
+    let (_, kept) = transform(again(None, None), plain, [reuse_across_blocks_tracked])?;
+    let expected: Vec<Vec<int>> = [[1, 2, 3, 4], [5], [7, 8]];
+    assert!(kept == expected);
+}
+
+test("a graph without repetition comes back unchanged") {
+    let g = again(Some(Node::StoreAt(1, 8, 0)), None);
+    let out = reuse_across_blocks(g);
+    assert!(out.blocks.len() == 3 && all_loads(out) == 2);
+}
+
+// Adds 1.5 in the one arm of a branch, and again where the arms meet, in a
+// loop if asked.
+fn constants(bool loop_) -> Graph {
+    let f = Width::F64;
+    let bits = 4609434218613702656;
+    let entry = Block::new([W, f]);
+    entry.exit = Exit::Branch(
+        entry.push(Node::Apply(Binary::Ne, 0, entry.push(Node::Const(W, 0)))),
+        new Edge(1, [0, 1]),
+        new Edge(2, [0, 1]),
+    );
+    let arm = Block::new([W, f]);
+    let more = arm.push(Node::Float(FloatOp::Add, 1, arm.push(Node::Const(f, bits))));
+    arm.exit = Exit::Jump(new Edge(2, [0, more]));
+    let meet = Block::new([W, f]);
+    let sum = meet.push(Node::Float(FloatOp::Add, 1, meet.push(Node::Const(f, bits))));
+    let n = meet.push(Node::Apply(Binary::Sub, 0, meet.push(Node::Const(W, 1))));
+    let again = meet.push(Node::Apply(Binary::GtS, n, meet.push(Node::Const(W, 0))));
+    meet.exit = Exit::Branch(
+        again,
+        new Edge(if loop_ {
+            2
+        } else {
+            3
+        }, [n, sum]),
+        new Edge(3, [n, sum]),
+    );
+    let last = Block::new([W, f]);
+    last.exit = Exit::Return(1);
+    return new Graph([entry, arm, meet, last], f);
+}
+
+fn floats(Block b) -> int {
+    let count = 0;
+    for node in b.nodes {
+        if let Node::Const(Width::F64, _) = node {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+test("a constant of a block that may not run is not reused") {
+    let once = transform_graph(constants(false), reuse_across_blocks)?;
+    assert!(floats(once.blocks[2]) == 1);
+    // The constant leaves the loop, but not from the arm.
+    let kept = transform_graph(constants(true), reuse_across_blocks)?;
+    assert!(floats(kept.blocks[1]) == 1 && floats(kept.blocks[2]) == 1);
+    let moved = transform_graph(constants(true), hoist_loop_values)?;
+    assert!(floats(moved.blocks[1]) == 1 && floats(moved.blocks[2]) == 0);
+}
+
+// Counts x down in rounds of an outer loop. Each round starts an inner loop
+// behind a test, and that loop runs an operation of two fixed values.
+fn nested(Node work) -> Graph {
+    let entry = Block::new([W, W, W]);
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, 2]));
+    let outer = Block::new([W, W, W]);
+    let some = outer.push(Node::Apply(Binary::GtS, 0, 1));
+    outer.exit = Exit::Branch(some, new Edge(2, [0, 1, 2, 1]), new Edge(3, [0, 1, 2]));
+    let inner = Block::new([W, W, W, W]);
+    let x = inner.push(work);
+    let n = inner.push(Node::Apply(Binary::Sub, 3, x));
+    let more = inner.push(Node::Apply(Binary::GtS, n, inner.push(Node::Const(W, 0))));
+    inner.exit = Exit::Branch(more, new Edge(2, [0, 1, 2, n]), new Edge(3, [n, 1, 2]));
+    let latch = Block::new([W, W, W]);
+    let next = latch.push(Node::Apply(Binary::Sub, 0, latch.push(Node::Const(W, 1))));
+    let again = latch.push(Node::Apply(Binary::GtS, next, latch.push(Node::Const(W, 0))));
+    latch.exit = Exit::Branch(again, new Edge(1, [next, 1, 2]), new Edge(4, [next]));
+    let last = Block::new([W]);
+    last.exit = Exit::Return(0);
+    return new Graph([entry, outer, inner, latch, last], W);
+}
+
+test("an operation leaves both loops although a test can skip the inner one") {
+    let out = transform_graph(nested(Node::Apply(Binary::Mul, 1, 2)), hoist_loop_values)?;
+    if let Node::Apply(Binary::Mul, _, _) = out.blocks[0].nodes[0] {
+        assert!(out.blocks.len() == 5);
+    } else {
+        raise "expected the product in front of the loops";
+    }
+}
+
+test("a load in a loop that a test can skip stays behind the test") {
+    let out = transform_graph(nested(Node::Load(W, 2)), hoist_loop_values)?;
+    assert!(all_loads(out) == 1 && loads(out.blocks[0]) == 0 && loads(out.blocks[2]) == 0);
+}

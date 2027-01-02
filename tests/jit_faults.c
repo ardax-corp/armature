@@ -1,4 +1,4 @@
-// The real Linux runtime with a counter and an optional failure in front
+// The real runtime of this system with a counter and an optional failure in front
 // of every operation. testing/jit_lifetimes.coil drives both sides.
 #define _GNU_SOURCE
 #include <assert.h>
@@ -9,21 +9,32 @@
 #define armature_jit_reserve real_reserve
 #define armature_jit_publish real_publish
 #define armature_jit_release real_release
+#define armature_jit_register_frames real_register
+#define armature_jit_deregister_frames real_deregister
+#ifdef _WIN32
+#include "../runtime/windows_jit.c"
+#else
 #include "../runtime/linux_jit.c"
+#include "../runtime/linux_frames.c"
+#endif
 #undef armature_jit_reserve
 #undef armature_jit_publish
 #undef armature_jit_release
-
-#define armature_jit_register_frames real_register
-#define armature_jit_deregister_frames real_deregister
-#include "../runtime/linux_frames.c"
 #undef armature_jit_register_frames
 #undef armature_jit_deregister_frames
 
 #define armature_jit_debug_alloc real_alloc
 #define armature_jit_debug_add real_add
 #define armature_jit_debug_remove real_remove
+#ifdef _WIN32
+/* Windows has no debugger interface for these images. Hold the buffer, so
+ * that the loader's own steps and their order stay the same. */
+static int64_t real_alloc(int64_t length) { return (int64_t)(uintptr_t)malloc((size_t)length); }
+static int64_t real_add(int64_t address, int64_t length) { (void)length; return address; }
+static int64_t real_remove(int64_t handle) { free((void *)(uintptr_t)handle); return 0; }
+#else
 #include "../runtime/linux_debug.c"
+#endif
 #undef armature_jit_debug_alloc
 #undef armature_jit_debug_add
 #undef armature_jit_debug_remove
@@ -105,6 +116,13 @@ int64_t invoke_word(int64_t address, int64_t x) {
 }
 
 /* The start of the function that the unwinder finds for an address. */
+#ifdef _WIN32
+int64_t unwind_owner(int64_t address) {
+    DWORD64 image;
+    PRUNTIME_FUNCTION row = RtlLookupFunctionEntry((DWORD64)address, &image, NULL);
+    return row ? (int64_t)(image + row->BeginAddress) : 0;
+}
+#else
 struct dwarf_eh_bases { void *tbase, *dbase, *func; };
 extern const void *_Unwind_Find_FDE(const void *, struct dwarf_eh_bases *);
 int64_t unwind_owner(int64_t address) {
@@ -112,3 +130,4 @@ int64_t unwind_owner(int64_t address) {
     if (!_Unwind_Find_FDE((const void *)(intptr_t)address, &bases)) return 0;
     return (int64_t)(intptr_t)bases.func;
 }
+#endif

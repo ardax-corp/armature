@@ -185,8 +185,9 @@ shared class Encoder {
     slots: HashMap<int, int>,
     code: Code,
     body: Body,
-    // Whether the call at hand takes the place of the function.
-    leaving: bool,
+    // The call at hand that takes the place of the function, or -1. Calls
+    // among its arguments are ordinary ones.
+    leaving: int,
     // The block at hand and its first value in the plan.
     block: int,
     base: int,
@@ -413,7 +414,7 @@ impl Encoder {
     }
 
     fn call_result(Width result, int v) -> Result<unit, Error> {
-        if self.leaving {
+        if self.leaving == v {
             return Ok(()); // the caller of this function gets it
         }
         if result == Width::Void {
@@ -432,21 +433,26 @@ impl Encoder {
     }
 
     fn call_indirect(
+        int v,
         int pointer,
         Vec<Width> params,
         Width result,
         Option<int> site,
     ) -> Result<unit, Error> {
         self.address(pointer)?;
-        if self.leaving {
+        if self.leaving == v {
             self.adjust_stack(false);
         }
         self.location(site);
-        self.code.emit(if self.leaving {
-            0x13
-        } else {
-            0x11
-        });
+        self
+            .code
+            .emit(
+                if self.leaving == v {
+                    0x13
+                } else {
+                    0x11
+                },
+            );
         self.fixup(Fixup::Indirect(params, result));
         self.code.emit(0); // table index
         return Ok(());
@@ -464,7 +470,7 @@ impl Encoder {
             self.push(arg)?;
             params.push(self.width(arg));
         }
-        self.call_indirect(pointer, params, result, site)?;
+        self.call_indirect(v, pointer, params, result, site)?;
         return self.call_result(result, v);
     }
 
@@ -506,7 +512,7 @@ impl Encoder {
             self.code.emit(0x10);
             self.fixup(Fixup::Direct(name));
         } else {
-            self.call_indirect(pointer, params, proto.result, site)?;
+            self.call_indirect(v, pointer, params, proto.result, site)?;
         }
         return self.call_result(proto.result, v);
     }
@@ -596,7 +602,7 @@ impl Encoder {
                 for arg in args {
                     self.push(arg)?;
                 }
-                if self.leaving {
+                if self.leaving == v {
                     self.adjust_stack(false);
                     self.code.emit(0x12);
                 } else {
@@ -942,11 +948,11 @@ impl Encoder {
     }
 
     fn last_call(int v) -> Result<unit, Error> {
-        self.leaving = true;
+        self.leaving = v;
         if let Some(node) = self.node(v) {
             self.operate(node, v)?;
         }
-        self.leaving = false;
+        self.leaving = -1;
         return Ok(());
     }
 
@@ -1209,7 +1215,7 @@ fn encode(
         slots,
         c,
         new Body(Code::reserve(0), Vec::new(), frame > 0, frame, c.offset()),
-        false,
+        -1,
         0,
         0,
         shape,

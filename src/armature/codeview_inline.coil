@@ -5,11 +5,16 @@ use armature::codeview_types::Types;
 use armature::codeview_types::Signature;
 use armature::codeview_annotations::emit_site_from;
 use armature::codeview_locals::emit_typed_value;
+use armature::codeview_locals::emit_unavailable;
 use armature::codeview_locals::primitive;
 use armature::dwarf::Line;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::InlineSite;
+use armature::dwarf::Location;
+use armature::dwarf::LocationRange;
 use armature::dwarf::Parameters;
+use armature::dwarf::Scope;
+use armature::dwarf::Variable;
 use armature::dwarf::check_row;
 use armature::dwarf::validate_values;
 use armature::object::Definition;
@@ -52,6 +57,91 @@ impl Files {
             }
             self.names.emit(0);
         }
+        return Ok(());
+    }
+}
+
+class SiteLocal {
+    pub variable: Variable,
+    pub ranges: Vec<LocationRange>,
+}
+
+/// The locals of an open inline site. DbgHelp gives the variables of a
+/// lexical block there to the physical function around it. So no block is
+/// written, and its range limits the locations of its variables instead.
+class SiteLocals {
+    pub site: InlineSite,
+    pub values: Vec<SiteLocal>,
+    pub latest: HashMap<string, int>,
+}
+
+impl SiteLocals {
+    pub static fn new(InlineSite site) -> SiteLocals {
+        return new SiteLocals(site, [], HashMap::new());
+    }
+
+    // A variable that moves between blocks keeps one record.
+    pub fn add(Scope scope, Variable variable) -> Result<(), string> {
+        let parts: Vec<LocationRange> = [];
+        match variable.location {
+            Location::Ranges(ranges) => {
+                if ranges.len() == 0 {
+                    raise "empty CodeView location list";
+                }
+                let previous = scope.start;
+                for span in ranges {
+                    if span.start < previous || span.start >= span.end || span.end > scope.end {
+                        raise "invalid or unordered CodeView location range";
+                    }
+                    parts.push(span);
+                    previous = span.end;
+                }
+            },
+            // CodeView has no constant with a range. One that does not
+            // hold throughout the call would show a wrong value.
+            Location::Constant(_) => {
+                if scope.start == self.site.start && scope.end == self.site.end {
+                    parts.push(new LocationRange(scope.start, scope.end, variable.location));
+                }
+            },
+            default => {
+                parts.push(new LocationRange(scope.start, scope.end, variable.location));
+            },
+        }
+        let at = self.latest.get_or(variable.name, -1);
+        if at >= 0 && self.values[at].variable.kind == variable.kind {
+            let known = self.values[at].ranges;
+            if known.len() == 0 || parts.len() == 0 || known[known.len() - 1].end <= parts[0].start {
+                for span in parts {
+                    self.values[at].ranges.push(span);
+                }
+                return Ok(());
+            }
+        }
+        let _ = self.latest.insert(variable.name, self.values.len());
+        self.values.push(new SiteLocal(variable, parts));
+        return Ok(());
+    }
+
+    pub fn close(Code out, Vec<(int, int)> sites, Types types) -> Result<(), string> {
+        let site = self.site;
+        for local in self.values {
+            let variable = local.variable;
+            let type_id = types.resolve_value(variable)?;
+            if local.ranges.len() == 0 {
+                emit_unavailable(out, variable, type_id)?;
+                continue;
+            }
+            // A constant here covers the whole site, so it has one range.
+            let location = if let Location::Constant(_) = local.ranges[0].location {
+                local.ranges[0].location
+            } else {
+                Location::Ranges(local.ranges)
+            };
+            let stored = types.storage_value(new Variable(variable.name, variable.kind, location))?;
+            emit_typed_value(out, sites, site.id, stored, site.start, site.end, false, type_id)?;
+        }
+        out.word(0x114e0002); // S_INLINESITE_END
         return Ok(());
     }
 }

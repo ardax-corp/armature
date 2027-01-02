@@ -1929,7 +1929,10 @@ The second plan also treats the callee-saved registers as ordinary
 registers that survive calls. Values that cross a call get them first, and
 what does not fit goes to a slot once instead of being saved around every
 call. Around a loop, values try to return to the register or slot where the
-loop header expects them.
+loop header expects them. A loop of one block is its own header: once its
+parameters have homes, the values for the next round try to reuse them. A
+parameter that is stored before the first call needs no preserved register
+either.
 
 Armature then [estimates both plans](../src/armature/split_homes.coil). A
 memory access costs four times as much as a register copy, and each loop
@@ -2723,15 +2726,25 @@ Without the eight scalar iterations in front, an early match cost 10 to
 leaves little of the gain. The hand-written `find_byte`, which reads only
 below its length, takes 22 ns for 1,024 bytes.
 
+**Short searches.** The guard ran before the scalar iterations when these
+times were taken. It now runs after them, so a search that ends early pays
+for a counter only. In a later run on the same kind of host, `find8` took
+3.6 ns for three elements with either form, against 5.7 ns with the guard in
+front. The times for 64 and more elements did not change. The
+[`search` workload](costs.md) looks for six bytes at every position of a text
+and never reaches the packed loop. `standard` executes 1,607 instructions on
+x86-64. The pass made that 3,086 with the guard in front and makes it 1,827
+now. On AArch64 1,598 became 2,196 and is now 1,741.
+
 Code size in bytes, excluding padding, from scalar to packed:
 
 | Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
 | --- | ---: | ---: | ---: | ---: |
-| `find8` | 31 → 905 | 44 → 656 | 48 → 4740 | 48 → 724 |
-| `find8` with the promise | 31 → 525 | 44 → 636 | 48 → 4648 | 48 → 720 |
+| `find8` | 31 → 900 | 44 → 652 | 48 → 4736 | 48 → 720 |
+| `find8` with the promise | 31 → 517 | 44 → 616 | 48 → 4648 | 48 → 700 |
 | `length` | 33 → 379 | 32 → 388 | 40 → 4252 | 40 → 464 |
-| `letters` | 67 → 1216 | 68 → 812 | 80 → 10768 | 80 → 924 |
-| `less_f32` | 49 → 998 | 52 → 684 | 56 → 1220 | 56 → 752 |
+| `letters` | 67 → 1212 | 68 → 808 | 80 → 10764 | 80 → 920 |
+| `less_f32` | 49 → 993 | 52 → 676 | 56 → 1216 | 56 → 744 |
 
 Loops over [two arrays or with stores](../testing/pair_shapes.coil) read
 blocks at any alignment and stop in front of each page. In this run the
@@ -2755,10 +2768,10 @@ arrays had different alignments and were equal, or were copied whole. Build
 
 | Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
 | --- | ---: | ---: | ---: | ---: |
-| `compare` | 53 → 728 | 68 → 652 | 68 → 5196 | 68 → 776 |
+| `compare` | 53 → 697 | 68 → 632 | 68 → 5144 | 68 → 744 |
 | `strings` | 65 → 775 | 76 → 656 | 92 → 8256 | 92 → 792 |
-| `copy_string` | 40 → 578 | 52 → 544 | 36 → 5164 | 36 → 612 |
-| `combine` | 82 → 1246 | 76 → 936 | 76 → 8320 | 76 → 1060 |
+| `copy_string` | 40 → 578 | 52 → 544 | 36 → 5188 | 36 → 612 |
+| `combine` | 82 → 1166 | 76 → 904 | 76 → 8252 | 76 → 1028 |
 
 **Overflow checks.** The flag of a signed sum is the sign of a bitwise
 expression, and a mask reads only the sign bit of each lane. So the packed

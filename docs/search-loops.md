@@ -72,18 +72,19 @@ The packed loop only looks for the iteration that may leave the loop. The
 original loop then runs that iteration, so results, exits and traps are its
 own.
 
-1. A guard checks that at least 24 iterations pass every test that does not
-   depend on data. Without such a test, as in `strlen`, there is no limit
-   to check.
-2. A copy of the loop runs the first eight iterations. Many searches end
-   there, before the setup below would pay off.
+1. A copy of the loop runs the first eight iterations. Many searches end
+   there, for example most attempts of a text search inside another loop.
+   Until then the pass adds no more than a counter.
+2. A guard checks that at least 24 more iterations pass every test that does
+   not depend on data. Without such a test, as in `strlen`, there is no
+   limit to check.
 3. A packed loop tests blocks of 16 bytes, and four blocks at a time as
    soon as it can.
 4. When a lane would leave the loop, its index follows from the position of
    the lowest set bit in the mask. The original loop continues there, and
    also where the limit is reached.
 
-If the guard fails, the original loop runs from the start.
+If the guard fails, the original loop continues from there.
 
 A loop that **stores** writes a block only after its mask has shown that no
 lane leaves. The original loop runs the last block from its beginning and

@@ -12,9 +12,10 @@ use armature::ir::Width;
 use armature::spirv_body::write_body;
 use armature::spirv_module::Module;
 use armature::spirv_places::PLAIN;
+use armature::spirv_places::Place;
 use armature::spirv_places::trace;
 use collections::map::HashMap;
-pub use armature::spirv_interface::{Feature, FloatRules, Input};
+pub use armature::spirv_interface::{Feature, FloatRules, Input, Operation};
 
 /// Compile a graph as the compute entry point "main". The graph returns
 /// Void and works through addresses it receives as I64 inputs.
@@ -29,16 +30,23 @@ class Options {
     pub floats: FloatRules,
     // The graphs that Node::Direct can call, by name.
     pub functions: Vec<(string, Graph)>,
+    // The operations of shaders that it can call, by name.
+    pub operations: Vec<(string, Operation)>,
 }
 
 impl Options {
     pub static fn new() -> Options {
-        return new Options(FloatRules::strict(), Vec::new());
+        return new Options(FloatRules::strict(), Vec::new(), Vec::new());
     }
 
     /// Let the shader and its other functions call a graph by name.
     pub fn define(string name, Graph g) {
         self.functions.push((name, g));
+    }
+
+    /// The same for an operation that only shaders have.
+    pub fn provide(string name, Operation op) {
+        self.operations.push((name, op));
     }
 }
 
@@ -61,12 +69,12 @@ fn build(
     Options options,
 ) -> Result<Shader, Error> {
     check_shader(shader, g)?;
-    let called = reachable(g, options.functions)?;
+    let called = reachable(g, options)?;
     let (places, origins) = memory(shader.inputs);
-    let program = trace(g, types, origins, called)?;
+    let program = trace(g, types, origins, called, options.operations)?;
     // A shader with storage buffers may not need device addresses.
     let addressed = program.addressed || places.len() == 0;
-    let m = Module::new(options.floats, program.bodies, places, addressed);
+    let m = Module::new(options.floats, program.bodies, options.operations, places, addressed);
     m.declare();
     let entry = m.label();
     let args = m.read_inputs(shader.inputs, g.blocks[0].params)?;
@@ -78,33 +86,50 @@ fn build(
     return Ok(new Shader(m.assemble(shader.size), m.features()));
 }
 
-// The distinct storage buffers, and which of them each parameter points to.
-fn memory(Vec<Input> inputs) -> (Vec<(int, int)>, Vec<int>) {
-    let places: Vec<(int, int)> = Vec::new();
+// The memory behind the inputs, and which of it each parameter points to.
+fn memory(Vec<Input> inputs) -> (Vec<Place>, Vec<int>) {
+    let places: Vec<Place> = Vec::new();
     let origins: Vec<int> = Vec::new();
     for input in inputs {
         let from = PLAIN;
-        if let Input::Buffer(set, binding) = input {
-            from = 0;
-            while from < places.len() && places[from] != (set, binding) {
-                from += 1;
-            }
-            if from == places.len() {
-                places.push((set, binding));
-            }
+        match input {
+            Input::Buffer(set, binding) => {
+                from = 0;
+                while from < places.len() && places[from] != Place::Buffer(set, binding) {
+                    from += 1;
+                }
+                if from == places.len() {
+                    places.push(Place::Buffer(set, binding));
+                }
+            },
+            // Each of these inputs is memory of its own.
+            Input::Workgroup(w, count) => {
+                from = places.len();
+                places.push(Place::Workgroup(element_bytes(w), count));
+            },
+            default => {},
         }
         origins.push(from);
     }
     return (places, origins);
 }
 
+fn element_bytes(Width w) -> int {
+    return if w == Width::I64 {
+        8
+    } else {
+        4
+    };
+}
+
+// Stands for a callee that is no graph.
+const OPERATION = -1;
+
 // The functions that a shader calls, directly or through others, in order
 // of discovery. Each is verified, unlike those that it does not reach.
 // SPIR-V has no recursion.
-fn reachable(
-    Graph g,
-    Vec<(string, Graph)> functions,
-) -> Result<Vec<(string, Graph, Vec<Vec<Width>>)>, Error> {
+fn reachable(Graph g, Options options) -> Result<Vec<(string, Graph, Vec<Vec<Width>>)>, Error> {
+    let functions = options.functions;
     let known: HashMap<string, int> = HashMap::new();
     for i in 0..functions.len() {
         let (name, _) = functions[i];
@@ -112,6 +137,12 @@ fn reachable(
             raise Error::DuplicateSymbol;
         }
         known.insert(name, i);
+    }
+    for (name, _) in options.operations {
+        if let Some(_) = known.get(name) {
+            raise Error::DuplicateSymbol;
+        }
+        known.insert(name, OPERATION);
     }
     let found: Vec<(string, Graph, Vec<Vec<Width>>)> = Vec::new();
     // Callees that are still to be visited, per open function. A function is
@@ -144,7 +175,11 @@ fn callees(Graph g, HashMap<string, int> known) -> Result<Vec<int>, Error> {
         for node in b.nodes {
             if let Node::Direct(name, _, _) = node {
                 match known.get(name) {
-                    Some(i) => list.push(i),
+                    Some(i) => {
+                        if i != OPERATION {
+                            list.push(i);
+                        }
+                    },
                     None => {
                         raise Error::Unsupported(
                             "a compute shader calls a function without a body",
@@ -203,9 +238,17 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
                     },
                 }
             },
-            Input::GlobalId(axis) => {
-                if params[i] != Width::I32 || axis < 0 || axis > 2 {
-                    raise Error::Unsupported("an invocation ID is I32 along axis 0, 1 or 2");
+            Input::GlobalId(axis) => check_axis(params[i], axis)?,
+            Input::LocalId(axis) => check_axis(params[i], axis)?,
+            Input::GroupId(axis) => check_axis(params[i], axis)?,
+            Input::Workgroup(w, count) => {
+                if params[i] != Width::I64 ||
+                   count < 1 ||
+                   count > 0xffffffff / element_bytes(w) ||
+                   (w != Width::I32 && w != Width::I64 && w != Width::F32) {
+                    raise Error::Unsupported(
+                        "workgroup memory is I64, and holds I32, I64 or F32 in less than 4 GiB",
+                    );
                 }
             },
             Input::Buffer(set, binding) => {
@@ -218,6 +261,13 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
                 }
             },
         }
+    }
+    return Ok(());
+}
+
+fn check_axis(Width w, int axis) -> Result<unit, Error> {
+    if w != Width::I32 || axis < 0 || axis > 2 {
+        raise Error::Unsupported("an invocation ID is I32 along axis 0, 1 or 2");
     }
     return Ok(());
 }

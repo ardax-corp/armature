@@ -511,6 +511,7 @@ fn plan_rows(
                 hints.floats,
                 hints.wanted_floats,
                 hints.lasting,
+                true,
             ),
         ),
         None => None,
@@ -552,6 +553,7 @@ fn integer_guide(Function f, Vec<int> last, Option<Hints> near, int slots) -> Op
                 hints.integers,
                 shifted(hints.wanted, slots),
                 hints.lasting,
+                true,
             ),
         );
     }

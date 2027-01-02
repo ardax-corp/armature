@@ -1,0 +1,153 @@
+// Test a loop at the bottom. A frontend writes `while` as a header that
+// tests, a body and a jump back, which costs two jumps per round. Copy the
+// test to the end of each block that jumps back. The header stays in front
+// as a guard, so the work of every round is unchanged.
+use armature::flow::complete_flow;
+use armature::flow::reverse_order;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::remap_exit;
+use armature::ir::Node;
+use armature::ir::local_slot;
+use armature::ir::variable_inputs;
+use armature::loops::Layout;
+use armature::loops::layout;
+use armature::passes::remap_node;
+use armature::places::Places;
+
+/// Operations that all copies of one test may add together.
+const MAX_COPIED = 12;
+
+// A copied constant usually becomes part of another instruction.
+fn copied_size(Block b) -> int {
+    let size = 0;
+    for node in b.nodes {
+        match node {
+            Node::Const(_, _) => {},
+            Node::Address(_) => {},
+            default => {
+                // A slot is one object per definition, and a call may have
+                // a cleanup site or a source position of its own.
+                if local_slot(node).is_some() || variable_inputs(node).is_some() {
+                    return MAX_COPIED + 1;
+                }
+                size += 1;
+            },
+        }
+    }
+    return size;
+}
+
+fn tests(Block b) -> bool {
+    return if let Exit::Branch(_, _, _) = b.exit {
+        copied_size(b) <= MAX_COPIED
+    } else {
+        false
+    };
+}
+
+// Regions are contiguous in the layout, inner loops included.
+fn leaves_loop(Layout loops, int head, Exit exit) -> bool {
+    if let Exit::Branch(_, yes, no) = exit {
+        let first = loops.position[head];
+        let end = loops.limit[head];
+        let a = loops.position[yes.target];
+        let b = loops.position[no.target];
+        return (a > first && a < end) != (b > first && b < end);
+    }
+    return false;
+}
+
+fn append(Block last, Block test) -> Block {
+    let out = new Block(last.params, last.nodes, last.exit);
+    if let Exit::Jump(e) = last.exit {
+        let ids: Vec<int> = Vec::with_capacity(test.params.len() + test.nodes.len());
+        for id in e.args {
+            ids.push(id);
+        }
+        for node in test.nodes {
+            ids.push(out.push(remap_node(node, ids)));
+        }
+        out.exit = remap_exit(test.exit, ids);
+    }
+    return out;
+}
+
+/// Use with transform_graph after passes that expect the test at the top,
+/// such as loop vectorization. Merge blocks and schedule them afterwards.
+fn rotate_loops(Graph g) -> Graph {
+    return rotate_loops_tracked(g, None);
+}
+
+/// A copied operation keeps its position. The jump back loses its own.
+fn rotate_loops_tracked(Graph g, Option<Places> places) -> Graph {
+    let (order, rank, starts) = match reverse_order(g.blocks) {
+        Ok(parts) => parts,
+        Err(_) => {
+            return g;
+        },
+    };
+    let found = false;
+    for id in order {
+        if let Exit::Jump(e) = g.blocks[id].exit {
+            if rank[e.target] <= rank[id] && tests(g.blocks[e.target]) {
+                found = true;
+                break;
+            }
+        }
+    }
+    if !found {
+        return g;
+    }
+    let flow = complete_flow(g.blocks, order, rank, starts);
+    let loops = layout(flow);
+    // Pairs of a block that jumps back and its header.
+    let turns: Vec<(int, int)> = Vec::new();
+    for head in order {
+        let test = g.blocks[head];
+        if loops.header[head] != head ||
+           loops.irreducible[head] ||
+           !tests(test) ||
+           !leaves_loop(loops, head, test.exit) {
+            continue;
+        }
+        let first = turns.len();
+        let only_jumps = true;
+        for j in flow.starts[head]..flow.starts[head + 1] {
+            let source = flow.predecessors[j];
+            if rank[source] >= rank[head] {
+                match g.blocks[source].exit {
+                    Exit::Jump(_) => turns.push((source, head)),
+                    default => {
+                        only_jumps = false;
+                    },
+                }
+            }
+        }
+        if !only_jumps || (turns.len() - first) * copied_size(test) > MAX_COPIED {
+            while turns.len() > first {
+                let _ = turns.pop();
+            }
+        }
+    }
+    if turns.len() == 0 {
+        return g;
+    }
+    let blocks = g.blocks;
+    for (source, head) in turns {
+        blocks[source] = append(g.blocks[source], g.blocks[head]);
+        if let Some(map) = places {
+            let row: Vec<int> = Vec::new();
+            for i in 0..g.blocks[source].nodes.len() {
+                row.push(map.rows[source][i]);
+            }
+            for place in map.rows[head] {
+                row.push(place);
+            }
+            map.rows[source] = row;
+        }
+    }
+    return new Graph(blocks, g.result);
+}
