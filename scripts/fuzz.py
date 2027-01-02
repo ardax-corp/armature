@@ -23,6 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = Path("target/fuzz-bin")
 CFLAGS = ["-O2", "-fasynchronous-unwind-tables", "-fomit-frame-pointer"]
 LINUX = ("x86_64", "aarch64", "riscv64")
+# Only for generators that run the code in Unicorn and need no C compiler.
+DESKTOP = ("x86_64-windows", "x86_64-macos", "aarch64-macos")
 # A failure line of testing/matrix.py or testing/differential.py.
 REPORT = re.compile(r"(\S+) seed (\d+)(?: input \d+, ([^,]+),)? (\w+): (.*)")
 LABEL = "fuzzing"
@@ -202,9 +204,11 @@ class Ranges(Generator):
 
 GENERATORS = {
     "matrix": Graphs("testing/matrix.py", "testing/matrix.coil", "target/test-matrix", "--release", "--allow-read",
-                     targets=(*LINUX, "x86_64+popcnt+lzcnt+bmi1+bmi2", "riscv64+zba+zbb"), batch=100, weight=5),
+                     targets=(*LINUX, *DESKTOP, "x86_64+popcnt+lzcnt+bmi1+bmi2", "riscv64+zba+zbb",
+                              "x86_64-windows+popcnt+lzcnt+bmi1+bmi2"),
+                     batch=100, weight=5),
     "integers": Graphs("testing/differential.py", "testing/compile.coil", "target/test-compile",
-                       "--release", "--allow-read", batch=50),
+                       "--release", "--allow-read", targets=(*LINUX, *DESKTOP), batch=50),
     "loops": Loops("vector_counted"),
     "searches": Loops("vector_find"),
     "signatures": Signatures(),
