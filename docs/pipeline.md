@@ -43,7 +43,9 @@ fn main() {
 `level_graphs(level, target)` returns a complete list for graphs, including the
 final [block order](blocks.md). Use it instead of `scalar_graphs` unless you
 need your own order. The level depends on the target in a few places. Pass
-`Some(spec)`, or `None` for WebAssembly.
+`Some(spec)`, or `None` for WebAssembly. Like `scalar_graphs`, the list holds
+one combined pass, and the graph is checked once after it. If the result is
+wrong, run the passes of `tracked_level` one at a time to find the cause.
 
 ```coil
 use armature::graph::{Block, Exit, Graph, transform_graph_many};
@@ -74,9 +76,9 @@ Compile work counts the host instructions of a whole build for x86-64.
 
 | Level | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| no passes | 0.82 | 1.10 | 1.14 | 1.13 | 1.11 |
-| `Level::Fast` | 1.18 | 0.88 | 0.88 | 0.90 | 0.96 |
-| `Level::Full` | 1.96 | 0.83 | 0.84 | 0.85 | 1.18 |
+| no passes | 0.77 | 1.10 | 1.14 | 1.13 | 1.11 |
+| `Level::Fast` | 1.12 | 0.88 | 0.88 | 0.90 | 0.96 |
+| `Level::Full` | 1.88 | 0.83 | 0.84 | 0.85 | 1.18 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
   [loop tests at the bottom](rotate-loops.md), [one base for neighbouring

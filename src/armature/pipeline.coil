@@ -227,13 +227,23 @@ fn tracked_level(
     return passes;
 }
 
-/// The passes of tracked_level for graphs without source positions.
+/// The passes of tracked_level as one pass for graphs without source
+/// positions, so that transform_graph_many checks their result once. To check
+/// the graph after each of them, run tracked_level one pass at a time.
 fn level_graphs(Level level, Option<TargetSpec> target) -> Vec<Graph -> Graph> {
-    let passes: Vec<Graph -> Graph> = Vec::new();
-    for pass in tracked_level(level, target) {
-        passes.push(fn (Graph g) use (pass) => pass(g, None));
+    let passes = new Steps(tracked_level(level, target));
+    return [fn (Graph g) use (passes) => run_steps(passes, g)];
+}
+
+shared class Steps {
+    pub passes: Vec<fn(Graph, Option<Places>) -> Graph>,
+}
+
+fn run_steps(Steps steps, Graph g) -> Graph {
+    for pass in steps.passes {
+        g = pass(g, None);
     }
-    return passes;
+    return g;
 }
 
 shared class Chain<T> {
