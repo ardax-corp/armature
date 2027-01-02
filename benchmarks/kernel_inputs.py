@@ -28,8 +28,10 @@ FAMILIES = {
 FAMILY = {name: family for family, names in FAMILIES.items() for name in names}
 KERNELS = tuple(FAMILY)
 # Nobody designs an optimization against every fifth kernel. Their ratios show
-# whether the gains on the others are general.
-HELD_BACK = KERNELS[4::5]
+# whether the gains on the others are general. Names stay here for good.
+HELD_BACK = ("rmsnorm_f32", "quantize_f32", "first_difference", "fill_u32", "rotate_mix",
+             "sha256_blocks", "stencil_f32", "mix_i16", "partition_i32", "merge_i32",
+             "leading_zeros_loop", "bit_reverse_masks")
 # 1,024 elements where nothing else is given.
 COUNTS = {"matvec_f32": 64, "matmul_f32": 48, "table_rows_f32": 16, "hex_decode": 512, "xxhash32_lanes": 256,
           "crc32_bits": 256, "sha256_blocks": 4, "chacha20_blocks": 4, "fir_f32": 1016, "hash_probe": 512,
