@@ -18,6 +18,7 @@ use armature::ir::Shape;
 use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
+use armature::targets::Environment;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use string::to_bytes;
@@ -567,7 +568,18 @@ fn scalar_key(
 fn finish_key(Code out, TargetSpec spec, bool tables, string pipeline, Graph g) -> string {
     number(out, FORMAT_VERSION);
     number(out, CODEGEN_VERSION);
-    out.emit(abi_tag(spec.abi));
+    if let Some(ios) = spec.ios {
+        out.emit(
+            if ios.environment == Environment::Simulator {
+                7
+            } else {
+                6
+            },
+        );
+        number(out, ios.minimum);
+    } else {
+        out.emit(abi_tag(spec.abi));
+    }
     // One byte for a baseline or V profile, as before the other features.
     number(
         out,

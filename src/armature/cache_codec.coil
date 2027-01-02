@@ -9,6 +9,7 @@ use armature::Relocation;
 use armature::instruction_prefix;
 use armature::builtins::Native;
 use armature::compiled::Body;
+use armature::compiled::darwin_platform;
 use armature::compiled::Platform;
 use armature::builtins::linux_machine;
 use armature::features::Features;
@@ -167,6 +168,16 @@ fn write_target(Code out, Platform platform) {
         },
         Platform::MacX86_64 => out.emit(4),
         Platform::AppleArm64 => out.emit(5),
+        Platform::IosArm64(simulator, minimum) => {
+            out.emit(
+                if simulator {
+                    10
+                } else {
+                    9
+                },
+            );
+            out.word(minimum);
+        },
         Platform::WindowsX64 => out.emit(6),
         Platform::Custom(key) => {
             out.emit(7);
@@ -355,6 +366,14 @@ fn read_tuned(Reader r) -> Option<Platform> {
     return Some(Platform::Tuned(cpu, vector, features));
 }
 
+fn read_ios(Reader r, bool simulator) -> Option<Platform> {
+    let minimum = r.number(4)?;
+    if minimum < 0x000e0000 {
+        return None;
+    }
+    return Some(Platform::IosArm64(simulator, minimum));
+}
+
 fn read_target(Reader r) -> Option<Platform> {
     let tag = r.number(1)?;
     return match tag {
@@ -367,6 +386,8 @@ fn read_target(Reader r) -> Option<Platform> {
         6 => Some(Platform::WindowsX64),
         7 => Some(Platform::Custom(r.name(false)?)),
         8 => read_tuned(r),
+        9 => read_ios(r, false),
+        10 => read_ios(r, true),
         default => None,
     };
 }
@@ -385,10 +406,10 @@ fn read_frame(Reader r, Platform target) -> Option<Unwind> {
     if tag == 0 && target != Platform::WindowsX64 {
         return Some(Unwind::Plain);
     }
-    if tag == 1 && (target == Platform::MacX86_64 || target == Platform::AppleArm64) {
+    if tag == 1 && darwin_platform(target) {
         return Some(Unwind::Compact);
     }
-    if tag == 4 && (target == Platform::MacX86_64 || target == Platform::AppleArm64) {
+    if tag == 4 && darwin_platform(target) {
         return Some(Unwind::CompactCfi(r.blob()?));
     }
     if tag == 2 && target == Platform::WindowsX64 {
@@ -463,6 +484,7 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
         Platform::Linux(cpu, _) => linux_machine(cpu),
         Platform::Tuned(cpu, _, _) => linux_machine(cpu),
         Platform::AppleArm64 => 183,
+        Platform::IosArm64(_, _) => 183,
         Platform::Custom(_) => 0,
         default => 62,
     };

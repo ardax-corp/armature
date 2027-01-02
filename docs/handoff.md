@@ -40,6 +40,14 @@ also supports [managed vector reads](coil.md#read-managed-elements-directly). Th
 covers additional operations. Coil's default compiler
 and its archive format are unchanged.
 
+## iOS object output
+
+Pass `"aarch64-apple-ios"` or `"aarch64-apple-ios-sim"` to the ordinary,
+cached or debug typed entry points. Both produce [ARM64 Mach-O objects](modules.md#ios-device-and-simulator)
+for iOS 14.0. Use the same target for every object in a static library.
+The device and simulator use separate cache entries. Image and closed
+text output are unavailable on iOS.
+
 ## WebAssembly output
 
 Pass `"wasm32"`, `"wasm32-unknown-unknown"`, `"wasm32-wasip1"` or

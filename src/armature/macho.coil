@@ -68,6 +68,7 @@ fn plain_unit(bool arm) -> Unit {
 
 class Module {
     cpu: int,
+    platform: Platform,
     unit: Unit,
     compact: bool,
     framed: Vec<int>,
@@ -75,16 +76,17 @@ class Module {
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(CPU_X86_64, plain_unit(false), false, Vec::new());
+        return new Module(CPU_X86_64, Platform::MacX86_64, plain_unit(false), false, Vec::new());
     }
 
     pub static fn arm64() -> Module {
-        return new Module(CPU_ARM64, plain_unit(true), false, Vec::new());
+        return new Module(CPU_ARM64, Platform::AppleArm64, plain_unit(true), false, Vec::new());
     }
 
     pub static fn unwind_x86_64() -> Module {
         return new Module(
             CPU_X86_64,
+            Platform::MacX86_64,
             Unit::new(1, CPU_X86_64, framed_x86, framed_x86_graph, patch_size),
             true,
             Vec::new(),
@@ -94,10 +96,24 @@ impl Module {
     pub static fn unwind_arm64() -> Module {
         return new Module(
             CPU_ARM64,
+            Platform::AppleArm64,
             Unit::new(4, CPU_ARM64, framed_arm, framed_arm_graph, patch_size),
             true,
             Vec::new(),
         );
+    }
+
+    pub static fn ios(bool simulator, int minimum, bool tables) -> Result<Module, string> {
+        if minimum < 0x000e0000 || minimum > 0xffffffff {
+            raise "invalid iOS deployment version";
+        }
+        let m = if tables {
+            Module::unwind_arm64()
+        } else {
+            Module::arm64()
+        };
+        m.platform = Platform::IosArm64(simulator, minimum);
+        return Ok(m);
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -138,12 +154,7 @@ impl Module {
 
     /// Install a typed body compiled separately for this module's ABI.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        let platform = if self.cpu == CPU_ARM64 {
-            Platform::AppleArm64
-        } else {
-            Platform::MacX86_64
-        };
-        let id = body.install(self.unit, name, platform, self.compact)?;
+        let id = body.install(self.unit, name, self.platform, self.compact)?;
         return Ok(self.record(id));
     }
 
@@ -251,6 +262,7 @@ impl Module {
         }
         return match emit_object(
             self.cpu,
+            self.platform,
             self.unit.functions,
             self.framed,
             self.unit.segments,
@@ -264,7 +276,14 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return assemble(self.cpu, self.unit.functions, self.framed, self.unit.segments);
+        return emit_object(
+            self.cpu,
+            self.platform,
+            self.unit.functions,
+            self.framed,
+            self.unit.segments,
+            Vec::new(),
+        );
     }
 }
 
@@ -382,6 +401,7 @@ fn debug_header(Code out, DebugPart part, int address, int start, int fixes) {
 
 fn header(
     Code out,
+    Platform platform,
     int cpu,
     int size,
     int reloc,
@@ -494,8 +514,17 @@ fn header(
 
     out.word(0x32); // LC_BUILD_VERSION
     out.word(24);
-    out.word(1); // macOS
-    out.word(0x000b0000); // minimum 11.0
+    if let Platform::IosArm64(simulator, minimum) = platform {
+        out.word(if simulator {
+            7
+        } else {
+            2
+        }); // PLATFORM_IOSSIMULATOR or PLATFORM_IOS
+        out.word(minimum);
+    } else {
+        out.word(1); // macOS
+        out.word(0x000b0000); // minimum 11.0
+    }
     zeros(out, start);
 }
 
@@ -517,11 +546,17 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    return emit_object(cpu, functions, framed, segments, Vec::new());
+    let platform = if cpu == CPU_ARM64 {
+        Platform::AppleArm64
+    } else {
+        Platform::MacX86_64
+    };
+    return emit_object(cpu, platform, functions, framed, segments, Vec::new());
 }
 
 fn emit_object(
     int cpu,
+    Platform platform,
     Vec<Definition> functions,
     Vec<int> framed,
     Vec<Segment> segments,
@@ -601,6 +636,7 @@ fn emit_object(
     let out = Code::reserve(end);
     header(
         out,
+        platform,
         cpu,
         size,
         reloc,

@@ -8,13 +8,30 @@ if ! command -v "$linker" >/dev/null && [[ -z ${LD64_LLD:-} ]] && command -v rus
     linker="$(rustc --print target-libdir)/../bin/gcc-ld/ld64.lld"
 fi
 roots=(--fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}")
-for arch in x86_64 arm64; do
-    prefix="target/macho-$arch"
-    flags=(-target "$arch-apple-macos11" -ffreestanding -fno-stack-protector -O2)
-    coil "${roots[@]}" examples/macho.coil -- "$arch" >"$prefix.o"
-    target=x86_64-macos
-    if [[ $arch == arm64 ]]; then target=aarch64-macos; fi
-    coil "${roots[@]}" testing/platform_vectors.coil -- "$target" >"$prefix-vectors.o"
+# Compile each driver once for every Darwin destination.
+coil package "${roots[@]}" examples/macho.coil -o target/emit-macho
+coil package "${roots[@]}" testing/platform_vectors.coil -o target/emit-macho-vectors
+coil package "${roots[@]}" testing/darwin.coil -o target/emit-darwin-abi
+profiles=(x86_64 arm64)
+if [[ ${1:-} != --adapter ]]; then
+    profiles+=(aarch64-apple-ios aarch64-apple-ios-sim)
+fi
+for profile in "${profiles[@]}"; do
+    arch=arm64
+    platform=macos
+    minimum=11.0
+    triple="$profile-apple-macos11"
+    target=$profile
+    case $profile in
+        x86_64) arch=x86_64; target=x86_64-macos ;;
+        arm64) target=aarch64-macos ;;
+        aarch64-apple-ios) platform=ios; minimum=14.0; triple=arm64-apple-ios14.0 ;;
+        aarch64-apple-ios-sim) platform=ios-simulator; minimum=14.0; triple=arm64-apple-ios14.0-simulator ;;
+    esac
+    prefix="target/macho-$profile"
+    flags=(-target "$triple" -ffreestanding -fno-stack-protector -O2)
+    target/emit-macho "$profile" >"$prefix.o"
+    target/emit-macho-vectors "$target" >"$prefix-vectors.o"
     imports=()
     if [[ ${1:-} == --adapter ]]; then
         bash scripts/platform-imports.sh "$target" "$prefix"
@@ -25,11 +42,21 @@ for arch in x86_64 arm64; do
     clang "${flags[@]}" -c tests/macho.c -o "$prefix-c.o"
     extra=()
     if [[ $arch == arm64 ]]; then
-        coil "${roots[@]}" testing/darwin.coil >target/darwin-abi.o
-        clang "${flags[@]}" -c tests/darwin.c -o target/darwin-arm64-c.o
-        extra=(target/darwin-abi.o target/darwin-arm64-c.o)
+        target/emit-darwin-abi "$target" >"$prefix-abi.o"
+        clang "${flags[@]}" -c tests/darwin.c -o "$prefix-abi-c.o"
+        extra=("$prefix-abi.o" "$prefix-abi-c.o")
     fi
-    "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -e _run_macho \
-        -o "$prefix-linked" "$prefix-c.o" "$prefix.o" "$prefix-vectors.o" "${extra[@]}" "${imports[@]}"
-    python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch"
+    link_flags=()
+    objects=("$prefix.o" "$prefix-vectors.o")
+    if [[ $platform != macos ]]; then
+        # Unicorn maps segments at their linked addresses without running dyld.
+        # Leave static pointers usable without decoding chained rebases.
+        link_flags=(-no_fixup_chains)
+        llvm-ar rcs --format=darwin "$prefix.a" "${objects[@]}" "$prefix-abi.o"
+        objects=("$prefix.a")
+        extra=("$prefix-abi-c.o")
+    fi
+    "$linker" "${link_flags[@]}" -arch "$arch" -platform_version "$platform" "$minimum" "$minimum" -e _run_macho \
+        -o "$prefix-linked" "$prefix-c.o" "${objects[@]}" "${extra[@]}" "${imports[@]}"
+    python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch" "$platform"
 done

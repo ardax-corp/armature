@@ -251,21 +251,77 @@ fn names() -> Vec<(string, PlatformAbi)> {
     ];
 }
 
+enum OperatingSystem {
+    Linux,
+    MacOS,
+    Ios,
+    Windows,
+}
+
+enum Environment {
+    Native,
+    Simulator,
+}
+
+class IosDeployment {
+    pub environment: Environment,
+    // Mach-O packs the major, minor and patch numbers into 16/8/8 bits.
+    pub minimum: int,
+}
+
 class TargetSpec {
     pub abi: PlatformAbi,
     pub riscv_v: bool,
     // Optional scalar instructions, never inferred from the build host.
     pub features: Features,
+    pub ios: Option<IosDeployment>,
 }
 
 impl TargetSpec {
     pub static fn baseline(PlatformAbi abi) -> TargetSpec {
-        return new TargetSpec(abi, false, Features::none());
+        return new TargetSpec(abi, false, Features::none(), None);
+    }
+
+    /// ARMv8.0 baseline for both device and Apple Silicon simulator.
+    pub static fn ios_arm64(Environment environment, int minimum) -> Result<TargetSpec, string> {
+        let deployment = new IosDeployment(environment, minimum);
+        let spec = new TargetSpec(
+            PlatformAbi::AppleArm64,
+            false,
+            Features::none(),
+            Some(deployment),
+        );
+        spec.check()?;
+        return Ok(spec);
+    }
+
+    pub fn os() -> OperatingSystem {
+        if self.ios.is_some() {
+            return OperatingSystem::Ios;
+        }
+        return match self.format() {
+            ObjectFormat::MachO => OperatingSystem::MacOS,
+            ObjectFormat::Coff => OperatingSystem::Windows,
+            ObjectFormat::Elf64 => OperatingSystem::Linux,
+        };
+    }
+
+    pub fn environment() -> Environment {
+        if let Some(deployment) = self.ios {
+            return deployment.environment;
+        }
+        return Environment::Native;
     }
 
     /// A target name, or a Linux name followed by CPU features in any
     /// order, such as "riscv64+v+zba+zbb" or "x86_64+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
+        if name == "aarch64-apple-ios" {
+            return TargetSpec::ios_arm64(Environment::Native, 0x000e0000);
+        }
+        if name == "aarch64-apple-ios-sim" {
+            return TargetSpec::ios_arm64(Environment::Simulator, 0x000e0000);
+        }
         let (base, vector, features) = parse_target(name)?;
         let found: Option<PlatformAbi> = None;
         for (label, abi) in names() {
@@ -279,18 +335,25 @@ impl TargetSpec {
                 raise "unknown architecture";
             },
         };
-        let spec = new TargetSpec(abi, vector, features);
+        let spec = new TargetSpec(abi, vector, features, None);
         spec.check()?;
         return Ok(spec);
     }
 
     pub fn with(Feature item) -> TargetSpec {
-        return new TargetSpec(self.abi, self.riscv_v, self.features.with(item));
+        return new TargetSpec(self.abi, self.riscv_v, self.features.with(item), self.ios);
     }
 
     /// Reject instructions which the selected target cannot have. Every
     /// writer, image, worker and inspection entry point applies this rule.
     pub fn check() -> Result<unit, string> {
+        if let Some(deployment) = self.ios {
+            if self.abi != PlatformAbi::AppleArm64 ||
+               deployment.minimum < 0x000e0000 ||
+               deployment.minimum > 0xffffffff {
+                raise "iOS requires Apple ARM64 and a packed deployment version of 14.0 or later";
+            }
+        }
         if self.riscv_v && self.abi != PlatformAbi::LinuxLp64d {
             raise "V requires a RISC-V target";
         }
@@ -336,6 +399,12 @@ impl TargetSpec {
 
     /// Compare with Body::platform() before installing or reusing a body.
     pub fn platform() -> Platform {
+        if let Some(deployment) = self.ios {
+            return Platform::IosArm64(
+                deployment.environment == Environment::Simulator,
+                deployment.minimum,
+            );
+        }
         if let Some(cpu) = self.linux_abi() {
             return linux_platform(cpu, self.riscv_v, self.features);
         }
@@ -542,6 +611,10 @@ impl TargetSpec {
             return Ok(Destination::Apple(writer));
         }
         if self.abi == PlatformAbi::AppleArm64 {
+            if let Some(deployment) = self.ios {
+                let simulator = deployment.environment == Environment::Simulator;
+                return Ok(Destination::Apple(Mach::ios(simulator, deployment.minimum, tables)?));
+            }
             let writer = if tables {
                 Mach::unwind_arm64()
             } else {
