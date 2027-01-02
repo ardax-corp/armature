@@ -239,7 +239,11 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
         } else {
             aapcs
         },
-        PlatformAbi::AppleArm64 => aapcs,
+        PlatformAbi::AppleArm64 => if spec.features.has(Feature::Lse) {
+            aapcs_lse
+        } else {
+            aapcs
+        },
         PlatformAbi::LinuxLp64d => lp64d_a,
     };
     // These are stackless leaves. Use raw definitions without frame records.

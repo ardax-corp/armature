@@ -1,15 +1,15 @@
 // Little-endian MH_OBJECT, one executable section. All file positions,
 // section-relative relocation offsets and symbol indices are checked
 // before reserving the output.
-use armature::darwin_unwind::arm_function as framed_arm;
-use armature::darwin_unwind::arm_graph as framed_arm_graph;
-use armature::darwin_unwind::x86_function as framed_x86;
-use armature::darwin_unwind::x86_graph as framed_x86_graph;
+use armature::darwin_unwind::tuned_function as framed_function;
+use armature::darwin_unwind::tuned_graph as framed_graph;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
 use armature::compiled::Body;
+use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::desktop_platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;
@@ -26,8 +26,9 @@ use armature::Relocation;
 use armature::RelocKind;
 use armature::object::Unit;
 use armature::object::Definition;
-use armature::builtins::x86_function;
-use armature::builtins::x86_graph;
+use armature::builtins::Native;
+use armature::builtins::tuned_elf;
+use armature::features::Features;
 use armature::graph::Graph;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -59,14 +60,18 @@ fn patch_size(int cpu, Relocation r) -> int {
     return 0;
 }
 
-fn plain_unit(bool arm) -> Unit {
+// The optional A64 instructions appear only in the atomic helpers. Intel
+// bodies without frames are those of System V.
+fn plain_unit(bool arm, Features features) -> Unit {
     if arm {
         return Unit::new(4, CPU_ARM64, arm_function, arm_graph, patch_size);
     }
-    return Unit::new(1, CPU_X86_64, x86_function, x86_graph, patch_size);
+    let bodies = tuned_elf(Native::SystemV64, false, features);
+    return Unit::new(1, CPU_X86_64, bodies.function, bodies.graph, patch_size);
 }
 
 class Module {
+    platform: Platform,
     cpu: int,
     unit: Unit,
     compact: bool,
@@ -75,29 +80,40 @@ class Module {
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(CPU_X86_64, plain_unit(false), false, Vec::new());
+        return Module::tuned(false, false, Features::none());
     }
 
     pub static fn arm64() -> Module {
-        return new Module(CPU_ARM64, plain_unit(true), false, Vec::new());
+        return Module::tuned(true, false, Features::none());
     }
 
     pub static fn unwind_x86_64() -> Module {
-        return new Module(
-            CPU_X86_64,
-            Unit::new(1, CPU_X86_64, framed_x86, framed_x86_graph, patch_size),
-            true,
-            Vec::new(),
-        );
+        return Module::tuned(false, true, Features::none());
     }
 
     pub static fn unwind_arm64() -> Module {
-        return new Module(
-            CPU_ARM64,
-            Unit::new(4, CPU_ARM64, framed_arm, framed_arm_graph, patch_size),
-            true,
-            Vec::new(),
-        );
+        return Module::tuned(true, true, Features::none());
+    }
+
+    /// Used by TargetSpec, which checks that the features fit the machine.
+    pub static fn tuned(bool arm, bool tables, Features features) -> Module {
+        let (system, cpu, stride) = if arm {
+            (Desktop::AppleArm64, CPU_ARM64, 4)
+        } else {
+            (Desktop::MacX86_64, CPU_X86_64, 1)
+        };
+        let unit = if tables {
+            Unit::new(
+                stride,
+                cpu,
+                fn (Function f) use (arm, features) => framed_function(arm, features, f),
+                fn (Graph g) use (arm, features) => framed_graph(arm, features, g),
+                patch_size,
+            )
+        } else {
+            plain_unit(arm, features)
+        };
+        return new Module(desktop_platform(system, features), cpu, unit, tables, Vec::new());
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -138,12 +154,7 @@ impl Module {
 
     /// Install a typed body compiled separately for this module's ABI.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
-        let platform = if self.cpu == CPU_ARM64 {
-            Platform::AppleArm64
-        } else {
-            Platform::MacX86_64
-        };
-        let id = body.install(self.unit, name, platform, self.compact)?;
+        let id = body.install(self.unit, name, self.platform, self.compact)?;
         return Ok(self.record(id));
     }
 

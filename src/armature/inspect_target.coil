@@ -147,6 +147,7 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     }
     if spec.abi == PlatformAbi::WindowsX64 {
         let m = win_machine();
+        m.features = spec.features;
         return Ok(new Profile(m, win_scalar(m), x86_integer, xmm, 7, x86_marker));
     }
     // Both System V and Darwin x86-64 use the same scalar ABI.

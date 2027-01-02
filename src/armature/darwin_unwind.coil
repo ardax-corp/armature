@@ -2,6 +2,7 @@
 // allocator so no additional nonvolatile registers require save rules.
 use armature::Artifact;
 use armature::darwin_frames::lower;
+use armature::features::Features;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Error;
@@ -9,18 +10,14 @@ use armature::ir::Function;
 use armature::ir::verify;
 use armature::wide_div::as_graph;
 
-fn x86_function(Function f) -> Result<Artifact, Error> {
-    return lower(None, false, as_graph(f), [verify(f)?]);
+fn tuned_function(bool arm, Features features, Function f) -> Result<Artifact, Error> {
+    return lower(None, arm, features, as_graph(f), [verify(f)?]);
 }
 
-fn x86_graph(Graph g) -> Result<Artifact, Error> {
-    return lower(None, false, g, verify_graph(g)?);
+fn tuned_graph(bool arm, Features features, Graph g) -> Result<Artifact, Error> {
+    return lower(None, arm, features, g, verify_graph(g)?);
 }
 
 fn arm_function(Function f) -> Result<Artifact, Error> {
-    return lower(None, true, as_graph(f), [verify(f)?]);
-}
-
-fn arm_graph(Graph g) -> Result<Artifact, Error> {
-    return lower(None, true, g, verify_graph(g)?);
+    return tuned_function(true, Features::none(), f);
 }

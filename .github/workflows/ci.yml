@@ -33,6 +33,7 @@ jobs:
           scripts/check-macos-jit.sh
           scripts/check-windows-jit.sh
           scripts/check-precision.sh --cross
+          scripts/check-cpu-features.sh
           scripts/check-link.sh
           scripts/check-custom-rela.sh
           scripts/check-static-link.sh --cross
@@ -116,7 +117,6 @@ jobs:
           scripts/check-encodings.sh
           scripts/check-branch-limits.sh
           scripts/check-object-limits.sh
-          scripts/check-cpu-features.sh
           scripts/differential.sh --seed 0 --count 48
           scripts/check-identities.sh --cross
           scripts/check-acyclic-homes.sh --cross

@@ -35,7 +35,22 @@ declare -A tuned=(
     [x86_64]=x86_64+popcnt+lzcnt+bmi1+bmi2
     [aarch64]=aarch64+lse
     [riscv64]=riscv64+zba+zbb
+    [x86_64-windows]=x86_64-windows+popcnt+lzcnt+bmi1+bmi2
+    [x86_64-macos]=x86_64-macos+popcnt+lzcnt+bmi1+bmi2
+    [aarch64-macos]=aarch64-macos+lse
 )
+# Objects for the native jobs and Wine, see scripts/run-graph-fixtures.sh.
+if [[ -n ${ARMATURE_GRAPH_FIXTURES:-} ]]; then
+    mkdir -p "$ARMATURE_GRAPH_FIXTURES"
+    for arch in x86_64-windows x86_64-macos aarch64-macos; do
+        fixture=$ARMATURE_GRAPH_FIXTURES/$arch-cpu
+        "$work/emit" "$arch" functions base_ >"$fixture-base.o"
+        "$work/emit" "${tuned[$arch]}" functions tuned_ >"$fixture-tuned.o"
+        if [[ $arch == aarch64-macos ]]; then
+            "$work/emit" "${tuned[$arch]}" atomics tuned_ >"$fixture-atomics.o"
+        fi
+    done
+fi
 host=$(uname -m)
 for arch in x86_64 aarch64 riscv64; do
     "$work/emit" "$arch" functions base_ >"$work/$arch-base.o"
@@ -80,6 +95,18 @@ riscv64) run "$work/riscv64" -1 3 ;;
 esac
 qemu-aarch64 -cpu max "$work/aarch64" 64 64
 run qemu-aarch64 -cpu cortex-a53 "$work/aarch64" 0 64
+# The framed macOS bodies take scalars where Linux does, so run them here too.
+for arch in x86_64 aarch64; do
+    target=$arch-macos
+    "$work/emit" "$target" carried base_ >"$work/$target-base.o"
+    "$work/emit" "${tuned[$target]}" carried tuned_ >"$work/$target-tuned.o"
+    cc=$arch-linux-gnu-gcc
+    if [[ $arch == "$host" ]]; then cc=cc; fi
+    "$cc" -static "${flags[@]}" "${sources[@]}" "$work/$target-base.o" "$work/$target-tuned.o" \
+        -o "$work/$target"
+done
+if [[ $host == x86_64 ]]; then run "$work/x86_64-macos" -1 60; fi
+qemu-aarch64 -cpu max "$work/aarch64-macos" 64 64
 qemu-riscv64 -cpu rv64,zba=true,zbb=true "$work/riscv64-bare" 3 3
 run qemu-riscv64 -cpu rv64,zba=true,zbb=false "$work/riscv64-bare" 1 3
 run qemu-riscv64 -cpu rv64,zba=false,zbb=true "$work/riscv64-bare" 2 3
