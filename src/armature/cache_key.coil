@@ -91,6 +91,7 @@ fn abi_tag(PlatformAbi value) -> int {
         PlatformAbi::MacX86_64 => 3,
         PlatformAbi::AppleArm64 => 4,
         PlatformAbi::WindowsX64 => 5,
+        PlatformAbi::WindowsArm64 => 10,
     };
 }
 

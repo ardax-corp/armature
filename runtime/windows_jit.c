@@ -5,12 +5,18 @@
 #include <intrin.h>
 #include <string.h>
 
-#if !defined(_WIN64) || (!defined(_M_X64) && !defined(__x86_64__))
-#error "The Windows JIT runtime requires an x64 target"
+#if defined(_M_ARM64) || defined(__aarch64__)
+#define ARMATURE_WIN_ARM64 1
+#elif !defined(_WIN64) || (!defined(_M_X64) && !defined(__x86_64__))
+#error "The Windows JIT runtime requires x64 or ARM64"
 #endif
 
 int64_t armature_jit_machine(void) {
+#ifdef ARMATURE_WIN_ARM64
+    return IMAGE_FILE_MACHINE_ARM64;
+#else
     return IMAGE_FILE_MACHINE_AMD64;
+#endif
 }
 
 int64_t armature_jit_has_rvv(void) {
@@ -18,6 +24,13 @@ int64_t armature_jit_has_rvv(void) {
 }
 
 int64_t armature_jit_features(void) {
+#ifdef ARMATURE_WIN_ARM64
+#ifdef PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE
+    return IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE) ? 64 : 0;
+#else
+    return 0;
+#endif
+#else
     enum { POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32 };
     int64_t found = 0;
     /* EAX, EBX, ECX, EDX. Leaf zero and 0x80000000 hold the last leaf.
@@ -40,6 +53,7 @@ int64_t armature_jit_features(void) {
         if (word[2] >> 5 & 1) found |= LZCNT;
     }
     return found;
+#endif
 }
 
 int64_t armature_jit_page(void) {

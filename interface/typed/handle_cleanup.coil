@@ -16,6 +16,7 @@ use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectWriter;
 use armature::targets::PlatformAbi;
+use armature::targets::Isa;
 use armature::targets::coff_object;
 use armature::targets::elf_object;
 use armature::targets::macho_object;
@@ -126,7 +127,9 @@ impl CleanupCalls {
         } else if spec.abi == PlatformAbi::MacX86_64 {
             Destination::Apple(new Session(Mach::unwind_x86_64()))
         } else {
-            Destination::Windows(new Session(Coff::tuned(spec.features)))
+            Destination::Windows(
+                new Session(Coff::for_windows(spec.isa() == Isa::Aarch64, spec.features)),
+            )
         };
         return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
     }

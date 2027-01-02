@@ -237,6 +237,11 @@ fn atomic_helpers(string arch, Vec<(Operation, string)> helpers) -> Result<Vec<b
         } else {
             aapcs
         },
+        CallingConvention::WinArm64 => if spec.features.has(Feature::Lse) {
+            aapcs_lse
+        } else {
+            aapcs
+        },
         CallingConvention::AppleArm64 => if spec.features.has(Feature::Lse) {
             aapcs_lse
         } else {

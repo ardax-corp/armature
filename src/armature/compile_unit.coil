@@ -21,6 +21,7 @@ use armature::targets::ObjectFormat;
 use armature::targets::Isa;
 use armature::targets::TargetSpec;
 use armature::win64::tuned_graph;
+use armature::win_arm64::windows_graph;
 
 /// Compile one independent graph. The Windows ABI always records unwind
 /// data. Other targets require the same tables flag at module creation.
@@ -62,6 +63,10 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
     }
     if spec.format() == ObjectFormat::Coff {
         let features = spec.features;
+        if spec.isa() == Isa::Aarch64 {
+            let arm = fn (Graph g) use (features) => windows_graph(features, g);
+            return emit(platform, arm, Unwind::Win64, None, input);
+        }
         let lower = fn (Graph g) use (features) => tuned_graph(features, g);
         return emit(platform, lower, Unwind::Win64, None, input);
     }

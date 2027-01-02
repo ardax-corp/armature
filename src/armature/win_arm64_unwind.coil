@@ -1,0 +1,97 @@
+// ARM64 PE/COFF uses two DWORDs per RUNTIME_FUNCTION. The length,
+// epilogue scopes and unwind operations are in .xdata.
+use armature::Code;
+use armature::ir::Error;
+use armature::object::Definition;
+use armature::win_arm64::framed_arm;
+use armature::win_arm64::instruction;
+use armature::win64_cleanup::Tables;
+use armature::win64_cleanup::Target;
+use armature::win64_cleanup::Field;
+use armature::win64_cleanup::Guard;
+
+fn range_arm(
+    Tables out,
+    int id,
+    readonly Vec<byte> body,
+    int start,
+    int end,
+    bool guarded,
+) -> Result<(), Error> {
+    if !framed_arm(body, start, end) {
+        raise Error::BadBody;
+    }
+    let words = (end - start) / 4;
+    if words > 0x3ffff {
+        raise Error::Unsupported("Windows ARM64 unwind function length");
+    }
+    let scopes: Vec<int> = [];
+    for i in 2..words {
+        // LDP FP, LR, [SP], #16 followed by RET, a tail jump or a trap.
+        if instruction(body, start + 4 * i) == 0xa8c17bfd {
+            scopes.push(i);
+        }
+    }
+    let count = scopes.len();
+    if count > 0xffff {
+        raise Error::Unsupported("Windows ARM64 epilogue count");
+    }
+    out.row_fields.push(new Field(out.rows.offset(), Target::Function(id), start));
+    out.rows.word(start);
+    let at = out.info.offset();
+    out.row_fields.push(new Field(out.rows.offset(), Target::Info, at));
+    out.rows.word(at);
+    let header = words;
+    if guarded {
+        header |= 1 << 20;
+    }
+    if count > 31 {
+        out.info.word(header);
+        out.info.word(count | (1 << 16));
+    } else {
+        out.info.word(header | (count << 22) | (1 << 27));
+    }
+    for offset in scopes {
+        // The epilogue starts at byte 1 of the unwind stream.
+        out.info.word(offset | (1 << 22));
+    }
+    // set_fp, save_fplr_x 16, end, nop. FP is stable across dynamic
+    // stack adjustments, including outgoing argument areas and probes.
+    out.info.word(0xe3e481e1);
+    return Ok(());
+}
+
+fn arm_tables(
+    Vec<Definition> functions,
+    Vec<int> framed,
+    Vec<Guard> guards,
+) -> Result<Tables, Error> {
+    let out = new Tables(
+        Code::reserve(12 * framed.len()),
+        [],
+        Code::reserve(8 * framed.len()),
+        [],
+        [],
+    );
+    let next = 0;
+    for id in framed {
+        let body = functions[id].body;
+        if next < guards.len() && guards[next].id == id {
+            let guard = guards[next];
+            next += 1;
+            let last = guard.size();
+            range_arm(out, id, body, 0, last, true)?;
+            out.scope_data(guard);
+            for region in guard.regions {
+                if region.landing > last {
+                    range_arm(out, id, body, last, region.landing, false)?;
+                    last = region.landing;
+                }
+            }
+            range_arm(out, id, body, last, body.len(), false)?;
+        } else {
+            range_arm(out, id, body, 0, body.len(), false)?;
+        }
+    }
+    return Ok(out);
+}

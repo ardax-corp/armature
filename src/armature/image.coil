@@ -20,6 +20,9 @@ use armature::compiled::Desktop;
 use armature::compiled::Platform;
 use armature::compiled::desktop_platform;
 use armature::coff::windows_unit;
+use armature::coff::windows_arm_unit;
+use armature::win_arm64::framed_arm;
+use armature::win_arm64_unwind::arm_tables;
 use armature::coff::check_frame;
 use armature::win64_cleanup::Field;
 use armature::win64_cleanup::Guard;
@@ -186,7 +189,7 @@ impl Plan {
         return Some((self.unwind_at, bytes));
     }
 
-    /// ELF e_machine, Mach CPU type or Windows IMAGE_FILE_MACHINE_AMD64.
+    /// ELF e_machine, Mach CPU type or Windows IMAGE_FILE_MACHINE value.
     /// The loader must distinguish both x86-64 calling conventions.
     pub fn machine() -> int {
         return self.machine_id;
@@ -311,7 +314,10 @@ impl Plan {
                 raise Error::InvalidAddress(address);
             }
             if self.calls.contains(fix.symbol) {
-                if ((self.machine_id == 183 || self.machine_id == CPU_ARM64) && (address & 3) != 0) ||
+                if ((self.machine_id == 0xaa64 ||
+                     self.machine_id == 183 ||
+                     self.machine_id == CPU_ARM64) &&
+                    (address & 3) != 0) ||
                    (self.machine_id == 243 && (address & 1) != 0) {
                     raise Error::InvalidAddress(address);
                 }
@@ -434,6 +440,11 @@ impl Module {
             return Ok(Module::macos(arm, unwind, spec.features));
         }
         if spec.format() == ObjectFormat::Coff {
+            if spec.isa() == Isa::Aarch64 {
+                return Ok(
+                    new Module(spec.platform(), windows_arm_unit(spec.features), [], [], None, None),
+                );
+            }
             return Ok(Module::windows(spec.features));
         }
         if let Some(cpu) = spec.linux_abi() {
@@ -545,7 +556,15 @@ impl Module {
         }
         if self.platform.is_windows() {
             let features = self.platform.features();
-            let guard = define_guarded(self.unit, features, name, g, actions, values)?;
+            let guard = define_guarded(
+                self.unit,
+                self.platform.baseline() == Platform::WindowsArm64,
+                features,
+                name,
+                g,
+                actions,
+                values,
+            )?;
             self.win_guards.push(guard);
             return Ok(self.record(guard.id));
         }
@@ -566,6 +585,9 @@ impl Module {
 
     /// Supply only the named C parameters before the ellipsis.
     pub fn declare_variadic(string name, Vec<Width> params, Width result) -> Result<bool, Error> {
+        if self.platform.baseline() == Platform::WindowsArm64 {
+            raise Error::Unsupported("Windows ARM64 variadic calls");
+        }
         return self.unit.declare_variadic(name, params, result);
     }
 
@@ -617,9 +639,15 @@ impl Module {
     /// The caller guarantees the Win64 frame contract for the entire body.
     pub fn define_frame_artifact(string name, Artifact artifact) -> Result<int, Error> {
         if !self.platform.is_windows() {
-            raise Error::Unsupported("expected a Windows x64 image");
+            raise Error::Unsupported("expected a Windows image");
         }
-        check_frame(artifact)?;
+        if self.platform.baseline() == Platform::WindowsArm64 {
+            if !framed_arm(artifact.bytes, 0, artifact.bytes.len()) {
+                raise Error::BadBody;
+            }
+        } else {
+            check_frame(artifact)?;
+        }
         let id = self.unit.define_artifact(name, artifact)?;
         return Ok(self.record(id));
     }
@@ -707,6 +735,7 @@ impl Module {
         let (encoding, machine_id, vector) = match self.platform.baseline() {
             Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
             Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
+            Platform::WindowsArm64 => (Isa::Aarch64, 0xaa64, false),
             Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
             Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv),
             default => {
@@ -789,7 +818,19 @@ impl Module {
         let unwind_at = 0;
         let unwind_size = 0;
         let table: Vec<byte> = Vec::new();
-        let windows = windows_tables(self.unit.functions, self.win_frames, self.win_guards);
+        let arm_windows = machine_id == 0xaa64;
+        let windows = if arm_windows {
+            arm_tables(self.unit.functions, self.win_frames, self.win_guards)?
+        } else {
+            windows_tables(self.unit.functions, self.win_frames, self.win_guards)
+        };
+        // AMD64 embeds its first eight bytes of shared unwind data in
+        // the registration header. ARM64 stores all xdata after the rows.
+        let prefix = if arm_windows {
+            16
+        } else {
+            8
+        };
         let rows = windows.rows.offset();
         if rows > 0 {
             // The runtime receives one address. Store the count and the
@@ -797,7 +838,7 @@ impl Module {
             // The records of functions with termination handlers come last.
             // Windows accepts image-relative offsets, so rebasing costs nothing.
             unwind_at = cursor;
-            cursor = advance(cursor, 8 + windows.info.offset() + rows, 1)?;
+            cursor = advance(cursor, prefix + windows.info.offset() + rows, 1)?;
             initialized = cursor;
         }
         let debug_info: Option<(Vec<string>, Vec<int>, Vec<int>)> = None;
@@ -911,30 +952,52 @@ impl Module {
         if unwind_at != 0 {
             pad(out, unwind_at);
             if rows > 0 {
-                let info_at = unwind_at + 8;
+                let info_at = unwind_at + prefix;
                 let functions = self.unit.functions;
                 windows
                     .resolve(
-                        fn (Field field) use (functions, symbols, handler, info_at, rows) => match field
-                            .target {
+                        fn (Field field) use (
+                            functions,
+                            symbols,
+                            handler,
+                            info_at,
+                            rows,
+                            arm_windows,
+                        ) => match field.target {
                             Anchor::Function(id) => symbols.get_or(functions[id].symbol, 0) +
                                                     field.offset,
                             Anchor::Handler => handler,
-                            Anchor::Info => if field.offset < 8 {
+                            Anchor::Info => if !arm_windows && field.offset < 8 {
                                 info_at + field.offset
                             } else {
                                 info_at + rows + field.offset
                             },
                         },
                     );
-                out.word(rows / 12);
+                out.word(
+                    if arm_windows {
+                        rows / 8
+                    } else {
+                        rows / 12
+                    },
+                );
                 out.word(unwind_at);
                 let info = windows.info.finish();
-                for i in 0..8 {
-                    out.emit(info[i] as int);
+                if arm_windows {
+                    out.word(0);
+                    out.word(0);
+                } else {
+                    for i in 0..8 {
+                        out.emit(info[i] as int);
+                    }
                 }
                 append(out, windows.rows.finish());
-                for i in 8..info.len() {
+                let skip = if arm_windows {
+                    0
+                } else {
+                    8
+                };
+                for i in skip..info.len() {
                     out.emit(info[i] as int);
                 }
             } else {

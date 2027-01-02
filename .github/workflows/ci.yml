@@ -32,6 +32,7 @@ jobs:
           scripts/check-macho.sh
           scripts/check-android.sh
           scripts/check-coff.sh
+          scripts/check-windows-arm64.sh
           scripts/check-windows-debug.sh
           scripts/check-windows-value-trace.sh
           scripts/export-windows-lifetimes.sh
@@ -64,6 +65,8 @@ jobs:
         with:
           name: win64-fixture
           path: |
+            target/windows-arm64.obj
+            target/windows-arm64.bin
             target/win64.dll
             target/windows-jit.bin
             target/windows-lifetimes.obj
@@ -273,6 +276,23 @@ jobs:
       - env:
           RESULTS: ${{ toJSON(needs) }}
         run: jq -e 'map_values(.result) | ., all(. == "success")' <<< "$RESULTS"
+  windows-arm64:
+    needs: fixtures
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: win64-fixture
+          path: target
+      - name: Throw through ARM64 COFF and registered JIT frames
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath`) do set "VS=%%i"
+          call "%VS%\Common7\Tools\VsDevCmd.bat" -arch=arm64 -host_arch=arm64 || exit /b 1
+          cl /nologo /O2 /DNATIVE_SEH tests\windows_arm64.c runtime\windows_jit.c target\windows-arm64.obj /Fe:target\windows-arm64-native.exe || exit /b 1
+          target\windows-arm64-native.exe
   windows:
     needs: [fixtures, typed]
     runs-on: windows-latest

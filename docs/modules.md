@@ -1,7 +1,7 @@
 # Export several functions from one object
 
 For [macOS x86-64](#macos-x86-64) or [Apple Silicon](#apple-silicon), select the Mach-O module below.
-For [Windows x64](#windows-x64), select the COFF module.
+For [Windows x64](#windows-x64) and [ARM64](#windows-arm64), select the COFF module.
 Use `armature::elf::Module` when a translation unit contains several
 C-callable functions. Choose the target once. The result is a little-endian
 ELF64 relocatable object for that target, independent of the host.
@@ -50,6 +50,7 @@ for typed definitions.
 | [`aarch64-apple-ios`](#ios-device-and-simulator) | Apple arm64 device | Mach-O |
 | [`aarch64-apple-ios-sim`](#ios-device-and-simulator) | Apple arm64 simulator | Mach-O |
 | `x86_64-windows` | Windows x64 | COFF |
+| [`aarch64-windows`](#windows-arm64) | Windows ARM64 | COFF |
 
 Add [optional CPU features](cpu-features.md) to a Linux name, as in `x86_64+popcnt`.
 
@@ -2400,6 +2401,43 @@ to check propagation and cleanup in the surrounding C++ frames.
 calls with stack arguments, several owners, pairs, vectors and result
 buffers.
 Its objects come from the same script.
+
+## Windows ARM64
+
+Select `TargetSpec::parse("aarch64-windows")?` or use
+`armature::coff::Module::arm64()` for baseline code. The optional
+`+lse` profile enables ARMv8.1 atomic instructions. This experimental
+target implements the native Windows ARM64 ABI for fixed signatures.
+Use a fixed-signature wrapper for variadic C calls. ARM64EC and ARM64
+CodeView output are unsupported.
+
+Integer arguments use X0–X7 and floating-point arguments use V0–V7.
+X18 is reserved. The frame pointer and link register are saved as a pair,
+and the stack stays 16-byte aligned. The emitter spills values across
+calls instead of using additional nonvolatile registers. Raw leaf
+definitions must preserve SP, LR and all nonvolatile registers. A raw
+framed definition must start with `stp x29, x30, [sp, #-16]!` and
+`mov x29, sp`, and restore the pair with `ldp x29, x30, [sp], #16`
+immediately before each return or tail branch.
+
+Typed definitions always emit ARM64 `.pdata` and `.xdata`, including
+when the optional DWARF flag is off. A single unwind range can cover
+up to 262143 instructions. Split larger functions before emission.
+Calls use BRANCH26. Symbol addresses use ADRP and ADD with
+PAGEBASE_REL21 and PAGEOFFSET_12A relocations. For DLL imports, use
+linker thunks or supply explicit address slots.
+
+Use `open_cleanup(spec)?` for protected calls. The generated scope
+table references `__C_specific_handler`. Link against the Windows
+runtime when using cleanup. Each termination function has its own
+unwind record and receives the interrupted frame pointer in X1.
+See [JIT registration](jit.md#windows-arm64) for in-memory code.
+
+Run `scripts/check-windows-arm64.sh` with Coil, Clang, LLD and Unicorn.
+The [fixture](../examples/windows_arm64.coil) emits an object and a JIT
+image. The check links a freestanding C caller and callback, then runs
+both paths at two addresses. The Windows ARM64 CI job uses the same
+fixture to test exception dispatch on Windows.
 
 ## Windows x64
 
