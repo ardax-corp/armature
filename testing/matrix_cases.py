@@ -678,7 +678,8 @@ class Builder:
             self.push(f, "load", f, rng.choice((p, got)), 8 * i, exact=True)
         return own
 
-    def call(self):
+    def call(self, last=None):
+        """Call with random arguments. A last call returns the given type."""
         rng, b = self.rng, self.b
         index = rng.randrange(8)
         pointer = b.roles["callback"]
@@ -687,7 +688,9 @@ class Builder:
         params = [rng.choice(self.passed) for _ in range(rng.choice((0, 1, 3, 7, 10, 14)))]
         result = rng.choice([*self.passed, VOID])
         named = -1
-        if rng.randrange(4) == 0:
+        if last is not None:
+            result = last
+        elif rng.randrange(4) == 0:
             # C promotes unnamed arguments. The IR takes scalars up to 64 bits.
             named = rng.randint(0, len(params))
             plain = [t for t in self.allowed if t != I128 and t not in FIELDS]
@@ -700,7 +703,7 @@ class Builder:
         if result == VOID:
             b.push(*node)
         else:
-            self.push(result, *node, exact=True)
+            return self.push(result, *node, exact=True)
 
     def step(self):
         rng = self.rng
@@ -947,7 +950,8 @@ def graph(rng, types, stages, steps, pressure, banned, inner=None, slots=True):
             b.exit = ("return", p)
             continue
         if i == stages - 1:
-            b.exit = ("return", g.value(result))
+            # The compiler turns a returned call into a tail call where it fits.
+            b.exit = ("return", g.value(result) if rng.randrange(4) else g.call(result))
             continue
         if rng.randrange(4) == 0:
             # The remaining count bounds every cycle through any back edge.

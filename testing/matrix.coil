@@ -37,6 +37,7 @@ use armature::slp::vectorize_graph;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::lower_many;
+use armature::tail_calls::tail_fits;
 use armature::targets::Emitter;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
@@ -396,6 +397,26 @@ impl Reader {
     }
 }
 
+// End with a call instead of returning its result, where the ABI allows it.
+fn with_tail_calls(TargetSpec spec, Graph g) -> Graph {
+    let own = new Prototype(g.blocks[0].params, g.result);
+    let blocks: Vec<Block> = Vec::new();
+    for b in g.blocks {
+        let n = b.nodes.len() - 1;
+        if let Exit::Return(id) = b.exit {
+            if n >= 0 && id == b.params.len() + n {
+                if let Node::Indirect(_, _, sig) = b.nodes[n] {
+                    if tail_fits(spec, own, sig) {
+                        b = new Block(b.params, b.nodes, Exit::Tail(id));
+                    }
+                }
+            }
+        }
+        blocks.push(b);
+    }
+    return new Graph(blocks, g.result);
+}
+
 fn variant(Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
@@ -453,7 +474,7 @@ fn main() {
             tokens.push(parse_int(token)?);
         }
         let g = match new Reader(tokens, 0, abi).graph() {
-            Ok(graph) => graph,
+            Ok(graph) => with_tail_calls(spec, graph),
             Err(e) => {
                 raise "case " + at.show() + " " + e.show();
             },

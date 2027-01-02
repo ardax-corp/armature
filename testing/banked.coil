@@ -1083,6 +1083,8 @@ fn check_block(Native t, Mixed all, int index, int base) {
                 read(s, x)?;
             }
         },
+        // The last call read its arguments. Its result goes to the caller.
+        Exit::Tail(_) => {},
         Exit::Trap(r, site) => {
             read(s, r)?;
             read(s, site)?;

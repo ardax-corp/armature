@@ -6,9 +6,12 @@ use armature::image_fixups::arm_pages;
 use armature::image_fixups::patch;
 use armature::image_fixups::rv_parts;
 use armature::x64::direct_call as x86_call;
+use armature::x64::direct_jump as x86_jump;
 use armature::x64::rip_address;
 use armature::a64::direct_call as arm_call;
+use armature::a64::direct_jump as arm_jump;
 use armature::rv64::direct_call as rv_call;
+use armature::rv64::direct_jump as rv_jump;
 use armature::ir::Error;
 use tests::{assert, matches};
 
@@ -84,6 +87,22 @@ test("RV64 rounds the upper immediate when the signed low displacement changes s
     assert!(out.read_word(16) == 0x97 && out.read_word(20) == 0xff4080e7);
 }
 
+test("the jump of a tail call keeps its opcode") {
+    let x = Code::reserve(5);
+    x86_jump(x, "next");
+    patch(x, Native::SystemV64, 1, RelocKind::X86Call32, -4, 64)?;
+    assert!(x.read_word(0) == 0x3be9);
+    let a = Code::reserve(4);
+    arm_jump(a, "next");
+    patch(a, Native::Aapcs64, 0, RelocKind::ArmCall26, 0, 64)?;
+    assert!(a.read_word(0) == 0x14000010);
+    let r = Code::reserve(8);
+    rv_jump(r, "next");
+    patch(r, Native::Lp64d, 0, RelocKind::RvCallPair, 0, 64)?;
+    assert!(r.read_word(0) == 0x317 && r.read_word(4) == 0x04030067);
+    reject(pair(0x317, 0x80e7), Native::Lp64d, 0, RelocKind::RvCallPair, 0, 8)?;
+}
+
 test("signed relocation limits reject overflow before rounding or indexing") {
     let x = Native::SystemV64;
     let a = Native::Aapcs64;
@@ -142,7 +161,7 @@ test("invalid placeholders, opcode pairs, alignment and addends leave both words
     reject(bl, a, 0, RelocKind::ArmCall26, MAX, 8)?;
     reject(bl, a, 4, RelocKind::ArmGotPair, 0, 8)?;
     reject(bl, r, 0, RelocKind::ArmCall26, 0, 8)?;
-    reject(pair(0x14000000, 0), a, 0, RelocKind::ArmCall26, 0, 8)?;
+    reject(pair(0x14000001, 0), a, 0, RelocKind::ArmCall26, 0, 8)?;
     let page = 0x90000010;
     for load in [0xf9400211, 0xf9400610, 0xf9000210] {
         reject(pair(page, load), a, 0, RelocKind::ArmGotPair, 0, 8192)?;
