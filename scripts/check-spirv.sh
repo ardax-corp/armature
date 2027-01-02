@@ -14,7 +14,7 @@ mkdir "$work/shaders"
 find "$work/shaders" -name '*.spv' -print0 |
     xargs -0 -P "$(nproc)" -n 1 spirv-val --target-env vulkan1.2
 echo "$(find "$work/shaders" -name '*.spv' | wc -l) modules are valid"
-cc -shared "$work/shaders/reference.o" -o "$work/shaders/reference.so"
+cc -shared -O2 -fPIC -fvisibility=hidden "$work/shaders/reference.o" tests/spirv_native.c -o "$work/shaders/reference.so"
 cc -std=c11 -O2 -Wall -Wextra -Werror tests/spirv_run.c -lvulkan -ldl -o "$work/run"
 jobs=()
 parts=$(nproc)
