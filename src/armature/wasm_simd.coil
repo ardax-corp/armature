@@ -1,11 +1,12 @@
-// Fixed-width SIMD kernels. Variable per-lane shifts cannot use Wasm's
-// uniform shifts. The existing scalar legalizer handles those kernels.
+// Fixed-width SIMD kernels. Wasm shifts all lanes by one count. It has no
+// instruction for a count per lane. The existing scalar legalizer handles those kernels.
 use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
 use armature::ir::Kernel;
 use armature::ir::Step;
+use armature::ir::Width;
 use armature::ir::lanes;
 use armature::ir::verify_kernel;
 use armature::wasm_ops::Stack;
@@ -164,6 +165,19 @@ fn kernel<T: Stack>(T s, Kernel k, Vec<int> args, int scratch) -> Result<unit, E
                 );
             },
             Step::CompareFloat(op, a, b) => compare(s, n, op, scratch + a, scratch + b),
+            Step::Shift(op, a, count) => {
+                s.local(0x20, scratch + a);
+                s.literal(Width::I32, count);
+                // The shifts stand before the addition of the same lanes.
+                simd(
+                    s,
+                    opcode(Binary::Add, n) - match op {
+                        Binary::Shl => 3,
+                        Binary::ShrS => 2,
+                        default => 1,
+                    },
+                );
+            },
             Step::Permute(a, order) => {
                 s.local(0x20, scratch + a);
                 s.local(0x20, scratch + a);

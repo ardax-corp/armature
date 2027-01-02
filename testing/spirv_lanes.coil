@@ -120,6 +120,11 @@ fn operations(Shape shape, Vec<Width> params) -> Graph {
         for op in arithmetic() {
             results.push(map(b, shape, inputs, Step::Apply(op, 0, 1)));
         }
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            for count in [1, 128 / lanes(shape) - 1] {
+                results.push(map(b, shape, [inputs[0]], Step::Shift(op, 0, count)));
+            }
+        }
     }
     for kind in 0..3 {
         results.push(map(b, shape, [inputs[0]], Step::Permute(0, order(shape, kind))));
@@ -208,6 +213,8 @@ fn weave(Block b, int state, int word, int salt) -> int {
                 Step::CompareFloat(relations()[n % 8], last, n % 2)
             } else if i == 3 {
                 Step::Apply(comparisons()[n % 10], last, 1)
+            } else if i == 4 && salt % 2 == 0 {
+                Step::Shift(arithmetic()[6 + n % 3], last, n % (128 / lanes(shape)))
             } else {
                 Step::Apply(arithmetic()[n % 9], last, n % 2)
             },

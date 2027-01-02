@@ -171,7 +171,8 @@ Prefer it to a vector of equal counts. NEON shifts any lanes with one
 instruction, RISC-V V with one for each 31 bits, and SSE2 with one for 16-,
 32- and 64-bit lanes. On SSE2, bytes need up to six instructions and a
 64-bit right shift with sign fill needs five. Those two also need one
-scratch register. Kernels with this step stay packed in `Mode::Auto`.
+scratch register. WebAssembly has one instruction for every width. Kernels
+with this step stay packed in `Mode::Auto`.
 
 [This test](../tests/vector_shift.c) compares every count at every width
 with C. The [lowering](design.md#packed-integer-shifts) has the sequences.

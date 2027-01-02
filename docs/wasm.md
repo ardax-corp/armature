@@ -241,7 +241,7 @@ A bare trap emits `unreachable`. To report its reason and site, call
 a host function before the trap.
 
 Vector kernels operate on 16-byte snapshots. Common arithmetic,
-comparisons, shuffles and sign masks use SIMD128. Kernels with per-lane
+comparisons, shifts by one count, shuffles and sign masks use SIMD128. Kernels with per-lane
 shift counts, byte multiplication or unsigned I64 ordering fall back to
 scalar instructions. A module with packed instructions requires a SIMD
 engine. Use explicit buffers for vector parameters and results.

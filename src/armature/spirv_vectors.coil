@@ -88,12 +88,21 @@ fn apply_kernel(Module m, Kernel k, Vec<int> inputs) -> Result<int, Error> {
             values.push(permute(m, f, left, order));
             continue;
         }
-        let right = values[b];
+        let right = if b < 0 {
+            left
+        } else {
+            values[b]
+        };
         let out: Vec<int> = Vec::with_capacity(f.parts);
         for i in 0..f.parts {
             out.push(
                 match step {
                     Step::Apply(op, _, _) => integer(m, f, op, left[i], right[i]),
+                    Step::Shift(op, _, count) => m.value(
+                        shift(op),
+                        f.kind,
+                        [left[i], splat(m, f, count)],
+                    ),
                     Step::Float(op, _, _) => single(m, f, op, left[i], right[i])?,
                     Step::CompareFloat(op, _, _) => relation(m, f, op, left[i], right[i])?,
                     default => -1,
@@ -187,6 +196,14 @@ fn lane_mask(Module m, Form f, int flags) -> int {
     return m.value(Op::Select, f.kind, [flags, splat(m, f, -1), splat(m, f, 0)]);
 }
 
+fn shift(Binary op) -> Op {
+    return match op {
+        Binary::Shl => Op::ShiftLeft,
+        Binary::ShrU => Op::ShiftRight,
+        default => Op::ShiftRightSigned,
+    };
+}
+
 fn integer(Module m, Form f, Binary op, int a, int b) -> int {
     if is_comparison(op) {
         return lane_mask(m, f, m.value(comparison(op), f.flags, [a, b]));
@@ -194,6 +211,7 @@ fn integer(Module m, Form f, Binary op, int a, int b) -> int {
     if is_shift(op) {
         // SPIR-V leaves a count of the lane width or more undefined.
         b = m.value(Op::BitwiseAnd, f.kind, [b, splat(m, f, f.bytes * 8 - 1)]);
+        return m.value(shift(op), f.kind, [a, b]);
     }
     let opcode = match op {
         Binary::Add => Op::IAdd,
@@ -201,10 +219,7 @@ fn integer(Module m, Form f, Binary op, int a, int b) -> int {
         Binary::Mul => Op::IMul,
         Binary::And => Op::BitwiseAnd,
         Binary::Or => Op::BitwiseOr,
-        Binary::Xor => Op::BitwiseXor,
-        Binary::Shl => Op::ShiftLeft,
-        Binary::ShrU => Op::ShiftRight,
-        default => Op::ShiftRightSigned,
+        default => Op::BitwiseXor,
     };
     return m.value(opcode, f.kind, [a, b]);
 }
