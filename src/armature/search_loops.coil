@@ -33,9 +33,11 @@ use armature::ir::Step;
 use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::lanes;
 use armature::ir::signature_only;
 use armature::ir::two_fields;
 use armature::lane_steps::Lanes;
+use armature::lane_steps::Stage;
 use armature::loop_steps::size as steps;
 use armature::loop_trace::Trace;
 use armature::loop_trace::VARIES;
@@ -100,12 +102,11 @@ fn find_mask(Trace t, Plan p, int load, int bytes, int groups) -> Option<(Output
                     id,
                     -1,
                     Join::Apply(Binary::Or),
-                    k,
-                    builder.sources,
-                    builder.assumed,
+                    [new Stage(k, builder.sources, builder.assumed)],
+                    lanes(k.shape),
                 );
                 let better = match best {
-                    Some(old) => excess(k) < excess(old.kernel),
+                    Some(old) => excess(k) < excess(old.stages[0].kernel),
                     None => true,
                 };
                 if better {
@@ -188,7 +189,7 @@ fn find_stores(Trace t, Kernel -> bool select) -> Option<Vec<Output>> {
     for id in t.arity()..t.count() {
         if t.stored(id) >= 0 {
             if let Some(out) = build_output(t, id, -1, Join::Apply(Binary::Add), 1) {
-                if !select(out.kernel) {
+                if !select(out.stages[0].kernel) {
                     return None;
                 }
                 stores.push(out);
@@ -255,7 +256,7 @@ fn find_search(Trace t, Kernel -> bool select) -> Option<Search> {
         }
         if let Some(one) = find_mask(t, p, load, bytes, 1) {
             let (near, passing) = one;
-            if !select(near.kernel) {
+            if !select(near.stages[0].kernel) {
                 return None;
             }
             p.require(near);
@@ -265,7 +266,7 @@ fn find_search(Trace t, Kernel -> bool select) -> Option<Search> {
                 if separate_stores(t, apart, stores, bytes, groups) {
                     if let Some(more) = find_mask(t, p, load, bytes, groups) {
                         let (far, same) = more;
-                        if same == passing && select(far.kernel) {
+                        if same == passing && select(far.stages[0].kernel) {
                             return Some(
                                 new Search(
                                     apart,

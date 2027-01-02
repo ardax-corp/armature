@@ -518,6 +518,227 @@ fn varied(Width w) -> Result<Graph, Error> {
     return done(b, i);
 }
 
+fn narrow(Builder b, Narrow size, Extension kind, Width w, int base, int i, int bytes) -> int {
+    return b.push(Node::LoadNarrow(size, kind, w, at(b, base, i, bytes)));
+}
+
+// A 64-bit or 32-bit sum of small elements
+fn small_sum(Narrow size, Extension kind, Width w) -> Result<Graph, Error> {
+    let bytes = if size == Narrow::Byte {
+        1
+    } else {
+        2
+    };
+    let b = open();
+    let start = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [start]);
+    let sum = op(b, Binary::Add, i + 1, narrow(b, size, kind, w, A, i, bytes));
+    step(b, i, [sum]);
+    return done(b, if w == Width::I32 {
+        zext(b, i + 1)
+    } else {
+        i + 1
+    });
+}
+
+// A 64-bit total minus 32-bit elements
+fn word_sum(bool signed) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let x = element(b, Width::I32, A, i);
+    let wide = if signed {
+        sext(b, x)
+    } else {
+        zext(b, x)
+    };
+    step(b, i, [op(b, Binary::Sub, i + 1, wide)]);
+    return done(b, i + 1);
+}
+
+// 64-bit sum of the 32-bit differences a[i] - b[i]
+fn gap_sum() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let gap = op(b, Binary::Sub, element(b, Width::I32, A, i), element(b, Width::I32, B, i));
+    step(b, i, [op(b, Binary::Add, i + 1, sext(b, gap))]);
+    return done(b, i + 1);
+}
+
+// 64-bit number of bytes equal to k
+fn matches() -> Result<Graph, Error> {
+    let b = open();
+    let k = op(b, Binary::And, low(b, K), small(b, 255));
+    let i = up(b, [Width::I64], [SEED]);
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let hit = zext(b, op(b, Binary::Eq, x, k));
+    step(b, i, [op(b, Binary::Add, i + 1, hit)]);
+    return done(b, i + 1);
+}
+
+// 64-bit sum of the low 20 bits of the words whose low byte is k. The sum
+// fits lanes of four bytes, and so does any k.
+fn keyed_sum() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, [Width::I64], [SEED]);
+    let x = element(b, Width::I32, A, i);
+    let hit = op(b, Binary::Eq, op(b, Binary::And, x, small(b, 255)), k);
+    let term = op(b, Binary::And, zext(b, x), c(b, 0xfffff));
+    step(b, i, [b.push(Node::Select(hit, op(b, Binary::Add, i + 1, term), i + 1))]);
+    return done(b, i + 1);
+}
+
+// 64-bit sum of the bytes of a above those of b, as a conditional update
+fn larger_bytes() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let y = byte(b, Extension::Unsigned, op(b, Binary::Add, B, i));
+    let sum = op(b, Binary::Add, i + 1, zext(b, x));
+    step(b, i, [b.push(Node::Select(op(b, Binary::GtU, x, y), sum, i + 1))]);
+    return done(b, i + 1);
+}
+
+// 64-bit sum of |a[i] - b[i]| over bytes
+fn distance() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let y = byte(b, Extension::Unsigned, op(b, Binary::Add, B, i));
+    let d = op(b, Binary::Sub, x, y);
+    let negative = op(b, Binary::LtS, d, small(b, 0));
+    let size = b.push(Node::Select(negative, op(b, Binary::Sub, small(b, 0), d), d));
+    step(b, i, [op(b, Binary::Add, i + 1, sext(b, size))]);
+    return done(b, i + 1);
+}
+
+// Sum of products of small elements in the total's type
+fn small_dot(Narrow size, Width w) -> Result<Graph, Error> {
+    let bytes = if size == Narrow::Byte {
+        1
+    } else {
+        2
+    };
+    let b = open();
+    let start = if w == Width::I32 {
+        low(b, SEED)
+    } else {
+        SEED
+    };
+    let i = up(b, [w], [start]);
+    let x = narrow(b, size, Extension::Signed, w, A, i, bytes);
+    let y = narrow(b, size, Extension::Signed, w, B, i, bytes);
+    step(b, i, [op(b, Binary::Add, i + 1, op(b, Binary::Mul, x, y))]);
+    return done(b, if w == Width::I32 {
+        zext(b, i + 1)
+    } else {
+        i + 1
+    });
+}
+
+// 64-bit sum of products of 32-bit elements
+fn word_dot() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let x = sext(b, element(b, Width::I32, A, i));
+    let y = sext(b, element(b, Width::I32, B, i));
+    step(b, i, [op(b, Binary::Add, i + 1, op(b, Binary::Mul, x, y))]);
+    return done(b, i + 1);
+}
+
+// The largest byte, as an I32
+fn top_byte() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I32], [low(b, SEED)]);
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    step(b, i, [b.push(Node::Select(op(b, Binary::GtS, x, i + 1), x, i + 1))]);
+    return done(b, zext(b, i + 1));
+}
+
+// Store bytes and add them up in the same loop
+fn copy_sum() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, [Width::I64], [SEED]);
+    let x = byte(b, Extension::Signed, op(b, Binary::Add, A, i));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), x));
+    step(b, i, [op(b, Binary::Add, i + 1, sext(b, x))]);
+    return done(b, i + 1);
+}
+
+// d[i] = (a[i] * k + b[i] * (256 - k)) >> 8 over bytes. A literal k fits
+// halfwords.
+fn blend(bool literal) -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let rest = op(b, Binary::Sub, small(b, 256), k);
+    let i = up(b, Vec::new(), Vec::new());
+    if literal {
+        k = small(b, 77);
+        rest = small(b, 179);
+    }
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let y = byte(b, Extension::Unsigned, op(b, Binary::Add, B, i));
+    let sum = op(b, Binary::Add, op(b, Binary::Mul, x, k), op(b, Binary::Mul, y, rest));
+    let z = op(b, Binary::ShrU, sum, small(b, 8));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = (a[i - 1] + 2 * a[i] + a[i + 1] + 2) >> 2 over bytes
+fn blur() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let p = op(b, Binary::Add, A, i);
+    let xs: Vec<int> = Vec::with_capacity(3);
+    for n in [-1, 0, 1] {
+        xs.push(b.push(Node::LoadNarrowAt(Narrow::Byte, Extension::Unsigned, Width::I32, p, n)));
+    }
+    let twice = op(b, Binary::Shl, xs[1], small(b, 1));
+    let sum = op(b, Binary::Add, op(b, Binary::Add, xs[0], twice), xs[2]);
+    let z = op(b, Binary::ShrU, op(b, Binary::Add, sum, small(b, 2)), small(b, 2));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// d[i] = ((a[i] * b[i] & 8191) * 16 + 5) >> count over bytes. The sum needs
+// 17 bits. A count of 9 stores the highest one, and a count of 7 stores only
+// a part of the result.
+fn masked(int count) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = byte(b, Extension::Unsigned, op(b, Binary::Add, A, i));
+    let y = byte(b, Extension::Unsigned, op(b, Binary::Add, B, i));
+    let part = op(b, Binary::And, op(b, Binary::Mul, x, y), small(b, 8191));
+    let sum = op(b, Binary::Add, op(b, Binary::Mul, part, small(b, 16)), small(b, 5));
+    let z = op(b, Binary::ShrU, sum, small(b, count));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, i), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
+// Add signed halfwords and stop at the ends of their range.
+fn saturate() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let w = Width::I32;
+    let x = narrow(b, Narrow::Half, Extension::Signed, w, A, i, 2);
+    let y = narrow(b, Narrow::Half, Extension::Signed, w, B, i, 2);
+    let sum = op(b, Binary::Add, x, y);
+    let top = small(b, 32767);
+    let least = small(b, -32768);
+    let high = b.push(Node::Select(op(b, Binary::GtS, sum, top), top, sum));
+    let z = b.push(Node::Select(op(b, Binary::LtS, high, least), least, high));
+    let _ = b.push(Node::StoreNarrow(Narrow::Half, at(b, DST, i, 2), z));
+    step(b, i, Vec::new());
+    return done(b, i);
+}
+
 fn shapes() -> Result<Vec<(string, Graph)>, Error> {
     let list: Vec<(string, Graph)> = [
         ("scale32", scale(Width::I32)?),
@@ -552,6 +773,34 @@ fn shapes() -> Result<Vec<(string, Graph)>, Error> {
         ("folded64", folded(Width::I64)?),
         ("varied32", varied(Width::I32)?),
         ("varied64", varied(Width::I64)?),
+        ("sum_u8_64", small_sum(Narrow::Byte, Extension::Unsigned, Width::I64)?),
+        ("sum_s8_64", small_sum(Narrow::Byte, Extension::Signed, Width::I64)?),
+        ("sum_u8_32", small_sum(Narrow::Byte, Extension::Unsigned, Width::I32)?),
+        ("sum_s8_32", small_sum(Narrow::Byte, Extension::Signed, Width::I32)?),
+        ("sum_u16_64", small_sum(Narrow::Half, Extension::Unsigned, Width::I64)?),
+        ("sum_s16_64", small_sum(Narrow::Half, Extension::Signed, Width::I64)?),
+        ("sum_u16_32", small_sum(Narrow::Half, Extension::Unsigned, Width::I32)?),
+        ("sum_s16_32", small_sum(Narrow::Half, Extension::Signed, Width::I32)?),
+        ("sum_u32_64", word_sum(false)?),
+        ("sum_s32_64", word_sum(true)?),
+        ("gap_sum", gap_sum()?),
+        ("matches", matches()?),
+        ("keyed_sum", keyed_sum()?),
+        ("larger_bytes", larger_bytes()?),
+        ("distance", distance()?),
+        ("dot_s8_32", small_dot(Narrow::Byte, Width::I32)?),
+        ("dot_s8_64", small_dot(Narrow::Byte, Width::I64)?),
+        ("dot_s16_32", small_dot(Narrow::Half, Width::I32)?),
+        ("dot_s16_64", small_dot(Narrow::Half, Width::I64)?),
+        ("dot_s32_64", word_dot()?),
+        ("top_byte", top_byte()?),
+        ("copy_sum", copy_sum()?),
+        ("blend", blend(false)?),
+        ("blend_literal", blend(true)?),
+        ("blur", blur()?),
+        ("saturate", saturate()?),
+        ("masked7", masked(7)?),
+        ("masked9", masked(9)?),
     ];
     return Ok(list);
 }

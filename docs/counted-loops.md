@@ -100,17 +100,20 @@ predecessor. Inner loops qualify.
 | --- | --- |
 | Exit tests | Any number, at the top, in the middle or at the bottom. Each compares an I32 or I64 value that moves by a constant per iteration with an unchanging value, signed or unsigned. Joined tests (`And`, `Or`) and unchanging conditions also work |
 | Addresses | Pointers that advance by the element size, or a base plus a scaled index. An I32 index can be sign- or zero-extended. The guard ends the packed loop before it wraps |
-| Elements | 8, 16, 32 and 64-bit integers, F32 and F64. All results must use the same element size |
+| Elements | 8, 16, 32 and 64-bit integers, F32 and F64. All loads and stores of a loop must use the same element size |
 | Results | Several stores and running totals in one loop |
 | Integer operations | `Add`, `Sub`, `Mul`, `And`, `Or`, `Xor`, shifts, `Select` and comparisons |
 | Floating-point operations | The `Float` operations of a [vector kernel](vectors.md) |
-| Totals | I32 and I64 `Add`, `Sub`, `Mul`, `And`, `Or` and `Xor`, minimum and maximum, each also under a condition |
+| Totals | I32 and I64 `Add`, `Sub`, `Mul`, `And`, `Or` and `Xor`, minimum and maximum, each also under a condition. The elements can be [smaller than the total](#add-small-elements-to-a-wide-total) |
 | Other operands | Constants and values that do not change in the loop |
 
 Narrow elements are calculated in I32 or I64 in the input graph. The pass
-uses lanes of the element size only if their low bits are the same. A
-comparison or right shift needs an operand that is extended from the
-element.
+uses lanes of the element size if their low bits are the same. A comparison
+or right shift also needs the bits above the element. The pass then
+calculates in lanes of 16 or 32 bits, one element of each lane after the
+other, and puts the results together again. `(a[i] * 77 + b[i] * 179) >> 8`
+over bytes takes 16-bit lanes, because the pass knows that the sum fits.
+With an unknown factor it takes 32-bit lanes.
 
 The pass leaves these loops alone:
 
@@ -121,9 +124,35 @@ The pass leaves these loops alone:
   keep no total. An overflow check per element also keeps
   a loop scalar.
 - Floating-point totals, since their result depends on the order.
-- Floating-point `Select`, division and remainder of integers, and totals
-  wider than the elements.
+- Floating-point `Select`, division and remainder of integers.
 - Addresses that move backwards or skip elements.
+
+## Add small elements to a wide total
+
+A total can be wider than the elements that it adds, such as a 64-bit sum
+of bytes, a 64-bit count of matches or an I32 sum of products of bytes. All
+elements that the total uses must have the same size.
+
+For `Add` and `Sub`, the pass calculates each term in the narrowest lanes
+that hold it exactly. It knows this from the types of the loads and from
+literals: the product of two signed bytes fits 16 bits, and a comparison
+fits eight. A sign- or zero-extended I32 always fits 32 bits. A last kernel
+then adds neighbors until they fill a lane of the total. Other operations,
+and terms without a known range, use lanes of the total's size throughout.
+
+| Total | Term | Lanes of the term |
+| --- | --- | --- |
+| I64 or I32 | An extended byte or halfword | None, the elements are added directly |
+| I64 | `a[i] == k` over bytes, extended | 8 bits |
+| I64 or I32 | `a[i] * b[i]` over bytes, or their absolute difference | 16 bits |
+| I64 | `a[i] * b[i]` over signed halfwords | 32 bits |
+| I64 | A 32-bit difference, sign-extended | 32 bits |
+| I32 | `a[i] * b[i]` over halfwords | 32 bits, the total's own |
+
+A single total without stores takes 32 bytes per iteration if the kernels
+fit the registers, so it needs at least 32 bytes of elements to run packed.
+The calculation can have at most 64 steps per kernel. A longer one stays
+scalar.
 
 ## Choosing loops for a target
 

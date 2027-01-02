@@ -406,6 +406,77 @@ fn random_search(int seed, int arrays) -> Result<Graph, Error> {
     return localize(l.b.finish(w));
 }
 
+/// Add up terms of elements 1 to n in a total that is wider than they are,
+/// in every iteration or under a condition. Some loops also store.
+fn random_total(int seed) -> Result<Graph, Error> {
+    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
+    for _ in 0..3 {
+        let _ = r.next(2);
+    }
+    let w = Width::I64;
+    let bytes = [1, 1, 2, 4][r.next(4)];
+    let wide = bytes == 4 || r.next(3) > 0;
+    let b = open();
+    let lane = repeated(b, Width::I32);
+    let bounds = Bounds::open(b, r.next(6));
+    let (acc, acc_width) = if wide {
+        (SEED, w)
+    } else {
+        (low(b, SEED), Width::I32)
+    };
+    b.end(jump(1, [bounds.start, acc, c(b, 0)]));
+    let i = b.begin([bounds.width, acc_width, w]);
+    b.end(branch(bounds.test(b, i), 2, 3));
+    block(b);
+    let kind = if r.next(2) == 0 {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+    let index = bounds.index(b, i, i + 2);
+    let l = new Loop(b, r, Width::I32, bytes, index, lane, kind, 0);
+    let value = expression(l, r.next(3));
+    let term = value;
+    if wide {
+        term = if r.next(2) == 0 {
+            sext(l.b, value)
+        } else {
+            zext(l.b, value)
+        };
+    }
+    let result = apply(
+        l,
+        [Binary::Add, Binary::Add, Binary::Sub, Binary::Xor][r.next(4)],
+        i + 1,
+        term,
+    );
+    if r.next(3) == 0 {
+        let test = comparison(l, load(l, A), leaf(l));
+        result = put(
+            l,
+            if r.next(2) == 0 {
+                Node::Select(test, result, i + 1)
+            } else {
+                Node::Select(test, i + 1, result)
+            },
+        );
+    }
+    if r.next(4) == 0 {
+        store(l, DST, expression(l, 1));
+    }
+    let count = apply(l, Binary::Add, i + 2, number(l, 1));
+    l.b.end(jump(1, [bounds.next(l, i), result, count]));
+    block(l.b);
+    let answer = if wide {
+        i + 1
+    } else {
+        zext(l.b, i + 1)
+    };
+    answer = apply(l, Binary::Xor, answer, apply(l, Binary::Mul, i + 2, number(l, 0x9e3779b1)));
+    l.b.end(Exit::Return(answer));
+    return localize(l.b.finish(w));
+}
+
 /// Loop over elements 1 to n, so that neighbors on both sides exist.
 fn random_loop(int seed) -> Result<Graph, Error> {
     let r = new Random((seed * 7919 + 17) & 0x7fffffff);
