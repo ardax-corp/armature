@@ -29,8 +29,9 @@ class Target:
             self.link = None
             # x86 distances start at the end of the instruction.
             self.limits = {(shape, kind, 2, end) for shape, kind, end in (
-                (0, "jcc", 127), (1, "jmp", 127), (2, "jcc", -128), (3, "jmp", -128),
-                (4, "jcc", 127), (5, "jcc", 127), (6, "jmp", -128), (7, "jcc", 127))}
+                (0, "jcc", 127), (1, "jmp", 127), (1, "jcc", 127), (2, "jcc", -128),
+                (3, "jmp", -128), (4, "jcc", 127), (5, "jcc", 127), (6, "jmp", -128),
+                (7, "jcc", 127))}
         elif arch == "aarch64":
             self.cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
             self.decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)

@@ -9,6 +9,7 @@ use armature::branches::plan_for;
 use armature::branches::Locations;
 use tests::assert;
 use armature::Code;
+use armature::Moves;
 use armature::ir::Node;
 use armature::ir::Binary;
 use armature::ir::Width;
@@ -20,7 +21,10 @@ use armature::graph::TrapLog;
 use armature::graph::generate_graph;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
+use armature::branches::GraphBody;
 use armature::branches::GraphCompiler;
+use armature::branches::emit_graph_body;
+use armature::ir::Error;
 use armature::branches::LocalAllocator;
 use armature::machine::Machine;
 use armature::machine::Condition;
@@ -469,5 +473,91 @@ test("checked branches keep the portable predicate when no result register is fr
         let alloc = new LocalAllocator(m);
         let (regs, frame, _) = alloc.allocate(b)?;
         assert!(frame > 0 && regs[bad] >= 0);
+    }
+}
+
+// The order in which a function body asks for blocks and for the moves of
+// an edge. Blocks are numbered from 0 and edges are -1 - their target.
+class Order {
+    pub events: Vec<int>,
+}
+
+impl GraphBody for Order {
+    pub fn fixed(Order body) -> bool {
+        return false;
+    }
+
+    pub fn moved(Order body, Moves moves) {}
+
+    pub fn prologue(Order body, Code code, Machine m, Block entry, int frame, bool held) {}
+    pub fn save(Order body, Code code, Machine m, int frame) {}
+    pub fn resume(Order body, Code code, Machine m, int frame, bool held) {}
+    pub fn tail(
+        Order body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {
+        return Ok(());
+    }
+    pub fn instructions(
+        Order body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int low,
+    ) -> Result<unit, Error> {
+        body.events.push(index);
+        return Ok(());
+    }
+    pub fn result(
+        Order body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) {}
+    pub fn moves(Order body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
+        body.events.push(-1 - edge.target);
+    }
+}
+
+// Two tests in a row leave for the last block, which expects its value in
+// another register.
+test("moves to a later block do not stand between a test and the next block") {
+    let w = Width::I64;
+    let first = new Block([w], [], Exit::Trap(0, 0));
+    first.exit = Exit::Branch(
+        first.push(Node::Apply(Binary::LtS, 0, 0)),
+        new Edge(3, [0]),
+        new Edge(1, [0]),
+    );
+    let second = new Block([w], [], Exit::Trap(0, 0));
+    second.exit = Exit::Branch(
+        second.push(Node::Apply(Binary::LeS, 0, 0)),
+        new Edge(2, [0]),
+        new Edge(3, [0]),
+    );
+    let fast = new Block([w], [], Exit::Return(0));
+    let slow = new Block([w], [], Exit::Return(0));
+    let g = new Graph([first, second, fast, slow], w);
+    let types = verify_graph(g)?;
+    let m = native_machine(Native::SystemV64);
+    let body = new Order([]);
+    let homes: Vec<Vec<int>> = [[1, 0], [1, 0], [1], [2]];
+    emit_graph_body(body, m, g, types, homes, 0, 0, true)?;
+    let wanted = [0, 1, 2, 3, -4, -4];
+    assert!(body.events.len() == 6);
+    for at in 0..6 {
+        assert!(body.events[at] == wanted[at]);
     }
 }

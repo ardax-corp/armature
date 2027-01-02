@@ -32,7 +32,7 @@ use armature::pair_args::plan_signature;
 use armature::passes::remap_node;
 use armature::pipeline::scalar_functions;
 use armature::pipeline::Level;
-use armature::pipeline::level_graphs;
+use armature::pipeline::tracked_level;
 use armature::pipeline::scalar_graphs;
 use armature::records::compact_bits;
 use armature::switches::Case;
@@ -457,7 +457,12 @@ fn variant(Option<TargetSpec> target, Graph g, int kind) -> Result<Graph, Error>
         return Ok(g);
     }
     if kind == 2 {
-        return transform_graph_many(g, level_graphs(Level::Full, target));
+        // One at a time, so that the graph is checked after each pass.
+        let steps: Vec<Graph -> Graph> = Vec::new();
+        for pass in tracked_level(Level::Full, target) {
+            steps.push(fn (Graph g) use (pass) => pass(g, None));
+        }
+        return transform_graph_many(g, steps);
     }
     let passes = scalar_graphs(false);
     passes.push(coalesce_params);
