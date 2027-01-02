@@ -31,6 +31,7 @@ use string::to_bytes;
 use armature::win64_cleanup::Target;
 use armature::win64_cleanup::define_guarded;
 use armature::win64_cleanup::windows_tables;
+use armature::win64_saves::prologue_info;
 use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_plan::first_arguments;
@@ -67,11 +68,13 @@ fn windows_unit(Features features) -> Unit {
 }
 
 fn check_frame(Artifact output) -> Result<(), Error> {
-    let b = output.bytes;
-    if b.len() <= 4 || b[0] != 0x55 || b[1] != 0x48 || b[2] != 0x89 || b[3] != 0xe5 {
-        raise Error::BadBody;
+    if let Some(record) = prologue_info(output.bytes, 0) {
+        // At least one instruction follows the prologue.
+        if output.bytes.len() > record[0] >> 8 {
+            return Ok(());
+        }
     }
-    return Ok(());
+    raise Error::BadBody;
 }
 
 class Module {

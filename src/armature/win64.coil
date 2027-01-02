@@ -1,5 +1,6 @@
-// Windows x64. Only the volatile registers are allocatable.
-// R10/R11 and XMM4/XMM5 are scratch. Keep XMM6-XMM15 untouched.
+// Windows x64. Values use the volatile registers first.
+// R10/R11 and XMM4/XMM5 are scratch. Values that stay live across calls can
+// use the preserved registers, which win64_saves.coil saves and describes.
 pub use armature::win64_record::Record;
 pub use armature::x64::frame_change as checked_frame;
 use armature::Artifact;
@@ -32,6 +33,9 @@ use armature::machine::Machine;
 use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::vector_packed::win_inline;
+use armature::win64_saves::preserved_floats;
+use armature::win64_saves::preserved_integers;
+use armature::win64_saves::entry_saves;
 use armature::x64::win_range;
 use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
@@ -54,7 +58,18 @@ fn target() -> Machine {
     let m = machine();
     m.address = symbol_address;
     m.ret = return_frame;
-    m.abi = new Abi([1, 2, 8, 9], 0, 0xf07, 11, 10, 16, 16, -1, [], BUILTIN_FRAME_LIMIT);
+    m.abi = new Abi(
+        [1, 2, 8, 9],
+        0,
+        0xf07,
+        11,
+        10,
+        16,
+        16,
+        -1,
+        preserved_integers(),
+        BUILTIN_FRAME_LIMIT,
+    );
     return m;
 }
 
@@ -69,6 +84,8 @@ fn unary(Code code, Unary op, bool wide, int dst, int src) {
 fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
+    t.abi.saves = Some(entry_saves());
+    t.preserved = preserved_floats();
     t.abi.variadic = Variadic::Windows;
     t.abi.vectors = VectorRule::References;
     t.abi.stack = ArgumentStack::Positional;

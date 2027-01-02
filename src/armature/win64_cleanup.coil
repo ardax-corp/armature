@@ -16,6 +16,7 @@ use armature::cleanup_plan::plan;
 use armature::cleanup_sites::Sites;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_values::plan_values;
+use armature::convention::EntrySaves;
 use armature::features::Features;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
@@ -34,6 +35,8 @@ use armature::win64::scalar_target;
 use armature::win64::tuned_target;
 use armature::win64_record::LoweredPairs;
 use armature::win64_record::map_pairs;
+use armature::win64_saves::entry_saves;
+use armature::win64_saves::prologue_info;
 use armature::x64::return_frame;
 use armature::x64::setup_frame;
 use armature::x64::win_full_range;
@@ -57,6 +60,26 @@ impl Guard {
 fn begin(Sites sites, Code code) {
     sites.begin();
     setup_frame(code);
+}
+
+// Registers saved on entry don't change what handlers see, so a protected
+// function can keep values in them too.
+fn guarded_saves(Sites sites) -> EntrySaves {
+    let saves = entry_saves();
+    let enter = saves.enter;
+    saves.enter = fn (Code code, int integers, int floats) use (sites, enter) => begin_saved(
+        sites,
+        enter,
+        code,
+        integers,
+        floats,
+    );
+    return saves;
+}
+
+fn begin_saved(Sites sites, fn(Code, int, int) -> unit enter, Code code, int integers, int floats) {
+    sites.begin();
+    enter(code, integers, floats);
 }
 
 // A call can be the last instruction before the epilogue. The unwinder takes
@@ -144,6 +167,7 @@ fn protected_graph(
     let body = protect(g, types, t, PairRule::Unsupported, packing, actions, values)?;
     let sites = body.sites;
     t.abi.setup = Some(fn (Code code) use (sites) => begin(sites, code));
+    t.abi.saves = Some(guarded_saves(sites));
     t.hooks = Some(call_hooks(body, close));
     let output = emit_scalar_graph(m, t, body.graph, body.types, None, Some(win_full_range))?;
     return sites
@@ -191,12 +215,25 @@ class Field {
     pub offset: int,
 }
 
+/// UNW_FLAG_UHANDLER
+const HAS_HANDLER = 2;
+
+// Raw bodies come without a check. Their callers promise the plain frame.
+fn frame_info(Vec<byte> body, int flags) -> Vec<int> {
+    if let Some(record) = prologue_info(body, flags) {
+        return record;
+    }
+    return [0x0401 | flags << 3, 0x0502, 0x0304, 0x5001];
+}
+
 /// UNWIND_INFO records, and the RUNTIME_FUNCTION rows in address order.
 class Tables {
     pub info: Code,
     pub info_fields: Vec<Field>,
     pub rows: Code,
     pub row_fields: Vec<Field>,
+    // Functions that save the same registers share a record.
+    known: Vec<(Vec<int>, int)>,
 }
 
 impl Tables {
@@ -216,11 +253,32 @@ impl Tables {
         self.rows.word(info);
     }
 
-    pub fn scopes(Guard guard) -> int {
+    fn append(Vec<int> record) -> int {
         let at = self.info.offset();
-        self.info.word(0x05020411); // UNW_FLAG_UHANDLER
-        self.info.word(0x50010304);
-        self.info_fields.push(new Field(at + 8, Target::Handler, 0));
+        for half in record {
+            self.info.emit(half);
+            self.info.emit(half >> 8);
+        }
+        return at;
+    }
+
+    /// The record of a function without handlers.
+    pub fn frame(Vec<byte> body) -> int {
+        let record = frame_info(body, 0);
+        for entry in self.known {
+            let (words, at) = entry;
+            if words == record {
+                return at;
+            }
+        }
+        let at = self.append(record);
+        self.known.push((record, at));
+        return at;
+    }
+
+    pub fn scopes(Guard guard, Vec<byte> body) -> int {
+        let at = self.append(frame_info(body, HAS_HANDLER));
+        self.info_fields.push(new Field(self.info.offset(), Target::Handler, 0));
         self.info.word(0);
         self.info.word(guard.regions.len());
         for region in guard.regions {
@@ -263,20 +321,21 @@ fn windows_tables(Vec<Definition> functions, Vec<int> framed, Vec<Guard> guards)
         [],
         Code::reserve(12 * count),
         Vec::with_capacity(3 * count),
+        [],
     );
-    // UNWIND_INFO v1. Reverse prologue order, offsets after each instruction.
-    out.info.word(0x05020401); // RBP, two codes, prologue length four
-    out.info.word(0x50010304); // SET_FPREG at 4, PUSH_NONVOL RBP at 1
+    // The first record serves handlers and functions without saves.
+    let _ = out.frame(Vec::new());
     let next = 0;
     for id in framed {
-        let size = functions[id].body.len();
+        let body = functions[id].body;
+        let size = body.len();
         if next < guards.len() && guards[next].id == id {
             let guard = guards[next];
             next += 1;
-            out.range(id, 0, guard.size(), out.scopes(guard));
+            out.range(id, 0, guard.size(), out.scopes(guard, body));
             out.handlers(guard, size);
         } else {
-            out.range(id, 0, size, 0);
+            out.range(id, 0, size, out.frame(body));
         }
     }
     return out;

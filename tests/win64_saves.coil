@@ -1,0 +1,223 @@
+use armature::coff::Module;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::image::Module as Image;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::win64::graph_body;
+use armature::win64_cleanup::windows_tables;
+use armature::win64_saves::entry_saves;
+use armature::win64_saves::prologue_info;
+use armature::object::Definition;
+use armature::Artifact;
+use armature::Code;
+use collections::map::HashMap;
+use tests::assert;
+
+const I = Width::I64;
+
+const F = Width::F64;
+
+fn hex(Vec<int> values) -> Vec<byte> {
+    let out: Vec<byte> = Vec::with_capacity(values.len());
+    for v in values {
+        out.push(v as byte);
+    }
+    return out;
+}
+
+// The prologue of a function that saves these registers, and one instruction.
+fn prologue(int integers, int floats) -> Vec<byte> {
+    let code = Code::reserve(128);
+    let saves = entry_saves();
+    (saves.enter)(code, integers, floats);
+    code.emit(0x90);
+    return code.finish();
+}
+
+fn word(Vec<byte> bytes, int offset) -> int {
+    let value = 0;
+    for i in 0..4 {
+        value |= (bytes[offset + i] as int) << (8 * i);
+    }
+    return value;
+}
+
+fn codes(Vec<byte> body) -> Result<Vec<int>, string> {
+    if let Some(info) = prologue_info(body, 0) {
+        return Ok(info);
+    }
+    raise "no unwind codes";
+}
+
+fn emitted(Graph g) -> Result<Vec<byte>, Error> {
+    let out = graph_body(g)?;
+    return Ok(out.bytes);
+}
+
+// do { total = f(n, p); sum += x } while (--n > 0). The pointer, the count
+// and both doubles stay live across the call.
+fn rolling() -> Graph {
+    let head = Block::new([I, I, F]);
+    head.exit = Exit::Jump(new Edge(1, [0, 1, 2, 2]));
+    let body = Block::new([I, I, F, F]);
+    let got = body.push(Node::Direct("f", [0, 1], F));
+    let sum = body.push(Node::Float(FloatOp::Add, 3, got));
+    let next = body.push(Node::Float(FloatOp::Mul, sum, 2));
+    let one = body.push(Node::Const(I, 1));
+    let left = body.push(Node::Apply(Binary::Sub, 0, one));
+    let more = body.push(Node::Apply(Binary::GtS, left, one));
+    body.exit = Exit::Branch(more, new Edge(1, [left, 1, 2, next]), new Edge(2, [next]));
+    let done = Block::new([F]);
+    done.exit = Exit::Return(0);
+    return new Graph([head, body, done], F);
+}
+
+fn leaf() -> Graph {
+    let b = Block::new([I]);
+    b.exit = Exit::Return(0);
+    return new Graph([b], I);
+}
+
+test("unwind codes describe every prologue that saves registers") {
+    let saves = entry_saves();
+    for integers in 0..8 {
+        for floats in 0..11 {
+            let code = prologue(integers, floats);
+            let info = codes(code)?;
+            let size = info[0] >> 8;
+            assert!((info[0] & 255) == 1 && size == code.len() - 1);
+            let count = info[1] & 255;
+            assert!(info[1] >> 8 == 5 && info.len() == 2 + ((count + 1) & -2));
+            // Undo the prologue. Only the return address may be left.
+            let depth = 0;
+            let pushes = 0;
+            let stored = 0;
+            let last = size + 1;
+            let i = 2;
+            while i < 2 + count {
+                let (at, op, operand) = (info[i] & 255, (info[i] >> 8) & 15, info[i] >> 12);
+                assert!(at < last);
+                last = at;
+                i += 1;
+                if op == 0 {
+                    depth += 8;
+                    pushes += 1;
+                } else if op == 2 {
+                    depth += 8 * operand + 8;
+                } else if op == 1 {
+                    assert!(operand == 0 && info[i] > 16);
+                    depth += 8 * info[i];
+                    i += 1;
+                } else if op == 8 {
+                    stored += 1;
+                    assert!(operand == 6 + floats - stored && info[i] == floats - stored);
+                    i += 1;
+                } else {
+                    assert!(op == 3 && operand == 0 && at == size);
+                }
+            }
+            assert!(stored == floats && pushes > integers && pushes <= integers + 2);
+            assert!(depth == 8 + (saves.bytes)(integers, floats) && depth % 16 == 8);
+        }
+    }
+}
+
+test("other prologues have no unwind codes") {
+    for bytes in [
+        [0x90, 0x48, 0x89, 0xe5, 0xc3],
+        [0x55, 0x48, 0x89, 0xe4, 0xc3],
+        [0x55, 0x53, 0x50, 0x48, 0x89], // push rax
+        [0x55, 0x54, 0x48, 0x89, 0xe5], // push rsp
+        [0x55, 0x41, 0x53, 0x48, 0x89], // push r11
+        [0x55, 0x48, 0x83, 0xec, 0x0c], // sub rsp, 12
+        [0x55, 0x48, 0x83, 0xec, 0x00],
+    ] {
+        let code = hex([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], 0x48, 0x89, 0xe5, 0xc3]);
+        if bytes[0] == 0x55 {
+            assert!(prologue_info(code, 0).is_none());
+        }
+        let m = Module::x86_64();
+        assert!(m.define_frame_artifact("f", new Artifact(code, [])).is_err());
+    }
+    // A prologue without a body is damaged too.
+    let m = Module::x86_64();
+    let short = hex([0x55, 0x53, 0x56, 0x48, 0x89, 0xe5]);
+    assert!(m.define_frame_artifact("f", new Artifact(short, [])).is_err());
+    let _ = m.define_frame_artifact("f", new Artifact(prologue(3, 2), []))?;
+}
+
+test("live values of a loop stay in registers that the prologue saves") {
+    let body = emitted(rolling())?;
+    let info = codes(body)?;
+    let pushes = 0;
+    let stored = 0;
+    let i = 2;
+    while i < 2 + (info[1] & 255) {
+        let op = (info[i] >> 8) & 15;
+        pushes += if op == 0 {
+            1
+        } else {
+            0
+        };
+        if op == 8 {
+            stored += 1;
+            i += 1;
+        }
+        i += 1;
+    }
+    // RBP, the count and the pointer. An unused push keeps the alignment.
+    assert!(pushes == 3 && stored == 2);
+    let plain = emitted(leaf())?;
+    assert!(plain[0] == 0x55 && plain[1] == 0x48 && plain[2] == 0x89 && plain[3] == 0xe5);
+}
+
+test("functions with equal saves share one record") {
+    let define = fn (int integers, int floats) => new Definition(
+        "f",
+        [],
+        [0x66 as byte],
+        prologue(integers, floats),
+    );
+    let functions: Vec<Definition> = [
+        define(0, 0),
+        define(2, 1),
+        define(1, 1),
+        define(2, 0),
+        define(2, 1),
+    ];
+    let tables = windows_tables(functions, [0, 1, 2, 3, 4], []);
+    let rows = tables.rows.finish();
+    let at = [word(rows, 8), word(rows, 20), word(rows, 32), word(rows, 44), word(rows, 56)];
+    // An odd count rounds up, so one register needs the record of two.
+    assert!(at[0] == 0 && at[1] == 8 && at[2] == 8 && at[3] > 8 && at[4] == 8);
+    let info = tables.info.finish();
+    assert!(word(info, 0) == 0x05020401 && word(info, 4) == 0x50010304);
+    assert!(info.len() % 4 == 0 && info.len() > at[3]);
+}
+
+test("images and objects refer to the records of their functions") {
+    let m = Image::windows_x64();
+    let _ = m.graph("leaf", leaf())?;
+    let _ = m.graph("rolling", rolling())?;
+    let _ = m.graph("again", rolling())?;
+    let plan = m.plan(4096)?;
+    let imports: HashMap<string, int> = HashMap::new();
+    let _ = imports.insert("f", 0x200000000);
+    let image = plan.link(0x10000000, imports)?;
+    let at = plan.frame_offset();
+    assert!(word(image, at) == 3);
+    assert!(word(image, at + 16 + 8) == at + 8);
+    let record = word(image, at + 28 + 8);
+    assert!(record == at + 16 + 36 && word(image, at + 40 + 8) == record);
+    let body = emitted(rolling())?;
+    let info = codes(body)?;
+    for i in 0..info.len() {
+        assert!((word(image, record + (2 * i & -4)) >> (16 * (i & 1)) & 0xffff) == info[i]);
+    }
+}

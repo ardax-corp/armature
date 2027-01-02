@@ -1294,6 +1294,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         Variadic::RiscV,
         VectorRule::Words,
+        None,
     );
     return new FloatTarget(
         abi,

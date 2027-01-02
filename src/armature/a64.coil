@@ -1323,6 +1323,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         Variadic::Aapcs,
         VectorRule::Registers,
+        None,
     );
     return new FloatTarget(
         abi,

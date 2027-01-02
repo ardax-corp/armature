@@ -627,6 +627,17 @@ A target can reject these functions with `Error::Unsupported` or call
    Pass `None` or use `lower_classified` to keep fixed-frame targets on
    per-call saves.
 
+   Some systems describe saved registers only in a fixed prologue. Set
+   `t.abi.saves` to an `armature::convention::EntrySaves` for them and use
+   `lower_classified`. `enter(code, integers, floats)` replaces `setup` in a
+   function that saves registers. It stores the first `integers` registers of
+   `m.abi.preserved` and the first `floats` of `t.preserved`. `leave` restores
+   them after the frame is released, before `m.ret` runs. `bytes` returns the
+   stack space of `enter` that `m.abi.entry_bytes` does not include. It must
+   keep the stack aligned. These saves are never in the frame, and they are
+   not delayed on paths without calls. Traps don't restore them. See
+   [the Windows prologue](../src/armature/win64_saves.coil).
+
    Targets with a separate integer fast path can use
    `scalar_graph::lower_banked`. Pass the arguments to `lower_packed_with`
    followed by `Some(unshared)`. With `scalar = false`, the dispatcher

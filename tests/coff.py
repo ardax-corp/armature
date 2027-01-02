@@ -8,13 +8,38 @@ from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, Uc, UC_ARCH_X86, UC_MODE_64
 from unicorn import x86_const as x86
 
 
+def saved_bytes(info):
+    """The size of the register saves above RBP, or None for a leaf."""
+    version, prologue, count, frame = info[:4]
+    if version != 1 or frame != 5:
+        return None
+    # Codes come in reverse. The prologue starts with a push of RBP and ends
+    # with the instruction that sets it, below the saved registers.
+    codes = [(info[i], info[i + 1]) for i in range(4, 4 + 2 * count, 2)]
+    assert codes[-1] == (1, 0x50) and (prologue, 3) in codes, codes
+    depth, i = 0, 0
+    while i < len(codes) - 1:
+        operation, operand = codes[i][1] & 15, codes[i][1] >> 4
+        if operation == 0:
+            depth += 8
+        elif operation == 2:
+            depth += 8 * operand + 8
+        elif operation == 8:
+            i += 1  # The offset of a saved XMM register.
+        else:
+            assert operation == 3, codes
+        i += 1
+    return depth
+
+
 def inspect(data):
     machine, sections, stamp, symbols, count, opt, flags = struct.unpack_from("<HHIIIHH", data)
     assert (machine, sections, stamp, count, opt, flags) == (0x8664, 3, 0, 4, 0, 0)
     name, _, _, size, text, reloc, _, n, _, attr = struct.unpack_from("<8s6I2HI", data, 20)
     assert name == b".text\0\0\0" and attr == 0x60500020
     assert n == 3 and text == 140 and reloc == text + size
-    for offset, label, length, fields in [(60, b".xdata", 8, 0), (100, b".pdata", 24, 6)]:
+    # The first function saves two registers, so it has a record of its own.
+    for offset, label, length, fields in [(60, b".xdata", 20, 0), (100, b".pdata", 24, 6)]:
         name, _, _, raw, start, fixes, _, total, _, flags = struct.unpack_from("<8s6I2HI", data, offset)
         assert name.rstrip(b"\0") == label and flags == 0x40300040
         assert (raw, total) == (length, fields)
@@ -89,10 +114,12 @@ def execute(data):
     for begin, end, info in struct.iter_unpack("<III", cpu.mem_read(base + table, length)):
         assert last <= begin < end
         last = end
-        if cpu.mem_read(base + info, 8) == bytes([1, 4, 2, 5, 4, 3, 1, 0x50]):
-            assert cpu.mem_read(base + begin, 4) == bytes.fromhex("55 48 89 e5")
+        saved = saved_bytes(cpu.mem_read(base + info, 64))
+        if saved is not None:
+            start = cpu.mem_read(base + begin, 4)
+            assert start[0] == 0x55 and (saved or start == bytes.fromhex("55 48 89 e5"))
             assert cpu.mem_read(base + end - 2, 2) == bytes.fromhex("5d c3")
-            frames.append((base + begin, base + end))
+            frames.append((base + begin, base + end, saved))
     # The adapters add three group definitions, series, two memory,
     # three atomic callers and eighteen functions exercising pair results.
     # Four inline kernels, three callback adapters and five typed vector
@@ -108,7 +135,7 @@ def execute(data):
         # Resolve the suspended caller's direct call independently.
         assert cpu.mem_read(pc - 5, 1) == bytes([0xe8])
         assert pc + struct.unpack("<i", cpu.mem_read(pc - 4, 4))[0] == inner[0]
-        _, caller = struct.unpack("<QQ", cpu.mem_read(parent, 16))
+        _, caller = struct.unpack("<QQ", cpu.mem_read(parent + outer[2], 16))
         assert base <= caller < base + image_size
         walked.append(pc)
 

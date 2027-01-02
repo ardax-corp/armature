@@ -60,8 +60,8 @@ private test data and have no compatibility guarantee.
 - A callback loop runs once and eight times. The difference in stack
   accesses isolates the work per additional call. It may include
   outgoing stack arguments and return-address traffic. Saving loop inputs
-  on every iteration fails the test. Windows and macOS arm64 have a higher
-  limit, because code with a frame stores live values around each call there.
+  on every iteration fails the test. macOS arm64 has a higher limit,
+  because code with a frame stores live values around each call there.
 - Constant-pressure cases force both operands into scratch registers
   with a spilled result. They cover I32 and I64 arithmetic, conversions,
   AArch64 remainder and a constant kept across a callback. Ordered stores

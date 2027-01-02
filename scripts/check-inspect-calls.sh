@@ -113,17 +113,16 @@ for file in sorted(work.glob("*.meta")):
     # Each call is one source row and several contiguous scopes. Saved
     # values must be described relative to the temporary stack pointer.
     parts = text.split("Kind: S_BLOCK32" if file.stem.endswith("-windows") else "DW_TAG_lexical_block")[1:]
-    saved = "S_REGREL32" if file.stem.endswith("-windows") else "DW_OP_bregx"
+    saved, register = ("S_REGREL32", "S_REGISTER") if file.stem.endswith("-windows") else ("DW_OP_bregx", "DW_OP_regx")
     assert len(parts) == len(scopes), text
     for i in range(2):
         first, end = starts[i:i+2]
         live = [(a, b, part) for (a, b), part in zip(scopes, parts) if first <= a < end]
-        # The two integer inputs cross both calls. Fixed prologues retain
-        # per-call saves, while the other profiles keep both in registers.
-        fixed = file.stem in ("aarch64-macos", "x86_64-windows")
-        kept = 0 if fixed else 2
+        # The two integer inputs cross both calls. Apple arm64 saves them
+        # around each call, while the other profiles keep both in registers.
+        kept = 0 if file.stem == "aarch64-macos" else 2
         assert len(live) >= 2 and any(
-            part.count(saved) == 4 + i - kept and part.count("DW_OP_regx") == kept
+            part.count(saved) == 4 + i - kept and part.count(register) == kept
             for _, _, part in live
         ), live
         cursor = first

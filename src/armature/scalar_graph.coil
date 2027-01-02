@@ -51,6 +51,7 @@ use armature::fp::scalar_entry;
 use armature::fp::marked_nodes;
 use armature::fp::Markers;
 use armature::fp::scalar_result;
+use armature::convention::EntrySaves;
 use armature::convention::Signature;
 use armature::machine::Machine;
 use armature::flow::analyze_flow;
@@ -812,6 +813,11 @@ fn has_gp_moves(Graph g, Vec<ScalarPlan> plans) -> bool {
     return false;
 }
 
+// Whether the unwinder of the target can restore preserved registers.
+fn describes_saves(FloatTarget t, bool tracked) -> bool {
+    return t.abi.setup.is_none() || t.abi.saves.is_some() || tracked;
+}
+
 // A target-specific prologue must describe any new callee saves, but
 // leaf register permutations need no change to the frame or unwind data.
 fn preserve_loop_inputs(
@@ -823,7 +829,7 @@ fn preserve_loop_inputs(
     bool tracked,
     bool movable,
 ) -> Result<(int, Option<Region>), Error> {
-    let can_save = (t.abi.setup.is_none() || tracked) &&
+    let can_save = describes_saves(t, tracked) &&
                    m.abi.preserved.len() != 0 &&
                    frame < m.abi.frame_limit;
     let backward = false;
@@ -1223,7 +1229,15 @@ fn plan_graph(
         },
         Ok(plan) => plan,
     };
-    let (kept, region) = preserve_loop_inputs(m, t, g, plans, frame, tracked, movable)?;
+    let (kept, region) = preserve_loop_inputs(
+        m,
+        t,
+        g,
+        plans,
+        frame,
+        tracked,
+        movable && t.abi.saves.is_none(),
+    )?;
     if kept > 0 && cursor > 0 {
         let spills = 0;
         for plan in plans {
@@ -1322,12 +1336,13 @@ fn improve_mixed(
     let loops = layout(flow);
     let best = plan_cost(m, g, first, loops.depth);
     let result: Option<(GraphPlan, SplitGraph)> = None;
-    let most = if t.abi.setup.is_none() || tracked {
+    let most = if describes_saves(t, tracked) {
         capacity(m.abi, 0)
     } else {
         0
     };
-    let region = if most > 0 {
+    // A fixed prologue cannot save registers on only some of the paths.
+    let region = if most > 0 && t.abi.saves.is_none() {
         call_region(g, flow)
     } else {
         None
@@ -1539,7 +1554,11 @@ fn place_mixed(
     }
     let (frame, aligned) = frame_size(
         m,
-        spills + floats * 8,
+        spills + (if t.abi.saves.is_some() {
+            0
+        } else {
+            floats * 8
+        }),
         locals,
         wide + result_bytes(sig),
         n - 1,
@@ -1647,6 +1666,38 @@ fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
     return new GraphMarkers(blocks, Vec::new());
 }
 
+// Move the registers of one function into its entry and return sequences.
+fn save_on_entry(
+    Machine m,
+    FloatTarget t,
+    EntrySaves saves,
+    int kept,
+    int floats,
+) -> (Machine, FloatTarget) {
+    let (enter, leave, ret) = (saves.enter, saves.leave, m.ret);
+    t.abi.setup = Some(fn (Code code) use (enter, kept, floats) => enter(code, kept, floats));
+    m.ret = fn (Code code) use (leave, ret, kept, floats) => restore_and_return(
+        leave,
+        ret,
+        code,
+        kept,
+        floats,
+    );
+    m.abi.entry_bytes += (saves.bytes)(kept, floats);
+    return (m, t);
+}
+
+fn restore_and_return(
+    fn(Code, int, int) -> unit leave,
+    fn(Code) -> unit ret,
+    Code code,
+    int kept,
+    int floats,
+) {
+    leave(code, kept, floats);
+    ret(code);
+}
+
 fn emit_with_layout(
     Machine m,
     FloatTarget t,
@@ -1714,12 +1765,18 @@ fn emit_with_layout(
         }
     }
     let plans = plan.blocks;
-    let (cursor, aligned, frame, kept) = (
-        plan.spills + plan.floats * 8,
-        plan.aligned,
-        plan.frame,
-        plan.kept,
-    );
+    let (kept, floats) = (plan.kept, plan.floats);
+    if let Some(saves) = t.abi.saves {
+        // The entry sequence has them, so the frame holds no other saves.
+        if kept + floats > 0 {
+            let (framed, entered) = save_on_entry(m, t, saves, kept, floats);
+            m = framed;
+            t = entered;
+        }
+        kept = 0;
+        floats = 0;
+    }
+    let (cursor, aligned, frame) = (plan.spills + floats * 8, plan.aligned, plan.frame);
     let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
@@ -1761,7 +1818,7 @@ fn emit_with_layout(
         base,
         local_bases,
         kept,
-        new FloatArea(plan.floats, plan.spills),
+        new FloatArea(floats, plan.spills),
         needs_no_setup(t, g, plans),
         saves,
         active,
