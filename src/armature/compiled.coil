@@ -23,15 +23,56 @@ enum Platform {
     AppleArm64,
     IosArm64(bool, int), // simulator flag and packed deployment version
     WindowsX64,
+    TunedDesktop(Desktop, Features),
     Custom(string),
 }
 
-fn darwin_platform(Platform platform) -> bool {
-    return match platform {
-        Platform::AppleArm64 => true,
-        Platform::MacX86_64 => true,
-        Platform::IosArm64(_, _) => true,
-        default => false,
+enum Desktop {
+    MacX86_64,
+    AppleArm64,
+    WindowsX64,
+}
+
+impl Platform {
+    /// The same ABI without optional instructions.
+    pub fn baseline() -> Platform {
+        return match self {
+            Platform::Tuned(cpu, vector, _) => Platform::Linux(cpu, vector),
+            Platform::TunedDesktop(system, _) => desktop_platform(system, Features::none()),
+            default => self,
+        };
+    }
+
+    /// Optional scalar instructions that a body for this platform may contain.
+    pub fn features() -> Features {
+        return match self {
+            Platform::Tuned(_, _, selected) => selected,
+            Platform::TunedDesktop(_, selected) => selected,
+            default => Features::none(),
+        };
+    }
+
+    pub fn is_windows() -> bool {
+        return self.baseline() == Platform::WindowsX64;
+    }
+
+    pub fn is_darwin() -> bool {
+        let plain = self.baseline();
+        if let Platform::IosArm64(_, _) = plain {
+            return true;
+        }
+        return plain == Platform::MacX86_64 || plain == Platform::AppleArm64;
+    }
+}
+
+fn desktop_platform(Desktop system, Features features) -> Platform {
+    if !features.is_empty() {
+        return Platform::TunedDesktop(system, features);
+    }
+    return match system {
+        Desktop::MacX86_64 => Platform::MacX86_64,
+        Desktop::AppleArm64 => Platform::AppleArm64,
+        Desktop::WindowsX64 => Platform::WindowsX64,
     };
 }
 
@@ -148,10 +189,10 @@ impl Body {
             raise Error::Unsupported("compiled target mismatch");
         }
         let valid = match self.frame {
-            Unwind::Plain => !tables && platform != Platform::WindowsX64,
-            Unwind::Compact => tables && darwin_platform(platform),
-            Unwind::CompactCfi(_) => tables && darwin_platform(platform),
-            Unwind::Win64 => tables && platform == Platform::WindowsX64,
+            Unwind::Plain => !tables && !platform.is_windows(),
+            Unwind::Compact => tables && platform.is_darwin(),
+            Unwind::CompactCfi(_) => tables && platform.is_darwin(),
+            Unwind::Win64 => tables && platform.is_windows(),
             Unwind::Dwarf(_, _) => false,
         };
         if !valid {
@@ -170,8 +211,9 @@ impl Body {
             raise Error::Unsupported("compiled target mismatch");
         }
         if let Unwind::CompactCfi(rules) = self.frame {
-            if !((platform == Platform::MacX86_64 && frames.relocation == 2) ||
-                 (platform == Platform::AppleArm64 && frames.relocation == 261)) {
+            let plain = platform.baseline();
+            if !((plain == Platform::MacX86_64 && frames.relocation == 2) ||
+                 (plain == Platform::AppleArm64 && frames.relocation == 261)) {
                 raise Error::Unsupported("compiled Darwin unwind target mismatch");
             }
             let id = self.commit(unit, name)?;

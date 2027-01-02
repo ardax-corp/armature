@@ -1,7 +1,9 @@
 // AMD64 COFF object with shared unwind info for typed definitions.
 use armature::Artifact;
 use armature::compiled::Body;
+use armature::compiled::Desktop;
 use armature::compiled::Platform;
+use armature::compiled::desktop_platform;
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::codeview::Symbols;
@@ -19,8 +21,9 @@ use armature::RelocKind;
 use armature::object::Unit;
 use armature::object::Definition;
 use armature::object::module_layout;
-use armature::win64::function_body;
-use armature::win64::graph_body;
+use armature::features::Features;
+use armature::win64::tuned_function;
+use armature::win64::tuned_graph;
 use armature::graph::Graph;
 use armature::ir::Function;
 use armature::ir::Error;
@@ -42,8 +45,14 @@ fn patch_size(int cpu, Relocation r) -> int {
 }
 
 // Object and in-memory Windows writers use the same ABI and relocation checks.
-fn windows_unit() -> Unit {
-    return Unit::new(1, AMD64, function_body, graph_body, patch_size);
+fn windows_unit(Features features) -> Unit {
+    return Unit::new(
+        1,
+        AMD64,
+        fn (Function f) use (features) => tuned_function(features, f),
+        fn (Graph g) use (features) => tuned_graph(features, g),
+        patch_size,
+    );
 }
 
 fn check_frame(Artifact output) -> Result<(), Error> {
@@ -55,13 +64,20 @@ fn check_frame(Artifact output) -> Result<(), Error> {
 }
 
 class Module {
+    platform: Platform,
     unit: Unit,
     framed: Vec<int>,
 }
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(windows_unit(), Vec::new());
+        return Module::tuned(Features::none());
+    }
+
+    /// Used by TargetSpec, which checks that the features fit the machine.
+    pub static fn tuned(Features features) -> Module {
+        let platform = desktop_platform(Desktop::WindowsX64, features);
+        return new Module(platform, windows_unit(features), Vec::new());
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -101,7 +117,7 @@ impl Module {
     /// Install a typed body compiled separately for this module's ABI.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
         // Win64 always describes the RBP frame in .pdata and .xdata.
-        let id = body.install(self.unit, name, Platform::WindowsX64, true)?;
+        let id = body.install(self.unit, name, self.platform, true)?;
         return Ok(self.record(id));
     }
 
