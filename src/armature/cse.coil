@@ -1,5 +1,6 @@
 // Local common subexpression elimination for verified IR. The table stores
-// output value IDs only. Collisions evict a candidate, never establish equality.
+// output value IDs only. Values in the same slot form a chain, and only a
+// comparison of the whole instruction establishes equality.
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Width;
@@ -11,6 +12,7 @@ use armature::identities::identity;
 use armature::simplify::select_operand;
 use armature::graph::Block;
 use armature::graph::Exit;
+use armature::flow::filled;
 use armature::graph::Graph;
 use armature::places::Places;
 use armature::places::rewrite_row;
@@ -29,30 +31,50 @@ fn commutes(Binary op) -> bool {
            op == Binary::MulHighS;
 }
 
+// Spread keys that differ by any step, such as a product with one common
+// operand or multiples of a page size. Folding to 31 bits first takes in the
+// high bits of large and floating-point literals and prevents an overflow.
+// The caller keeps the low bits.
+fn spread(int n) -> int {
+    let x = ((n ^ (n >> 31)) & 0x7fffffff) * 0x6c8e9cf5;
+    return x ^ (x >> 15) ^ (x >> 31);
+}
+
+// The same for either operand order.
+fn pair(int a, int b) -> int {
+    return spread((a + 5) * (b + 5));
+}
+
+// Distinct for operands below 65,599.
+fn ordered(int a, int b) -> int {
+    return a * 65599 + b;
+}
+
 // Binary operations and scalar literals are handled inline in rewrite.
+// -1 stands for a value that is never shared, -2 for a call.
 fn key(Node node) -> int {
     return match node {
-        Node::WideConst(lo, hi) => ((lo ^ hi) & 63) | 64,
+        Node::WideConst(lo, hi) => spread(spread(lo) ^ hi),
         Node::Unary(op, x) => if op == Unary::Sqrt {
             -1
         } else {
-            (x + 17) & 63
+            x + 17
         },
         Node::Convert(kind, x) => match kind {
-            Conversion::Bitcast => (x + 23) & 63,
-            Conversion::PairBits => (x + 29) & 63,
-            Conversion::MixedBits(_) => (x + 29) & 63,
-            Conversion::Truncate => (x + 37) & 63,
-            Conversion::ZeroExtend => (x + 41) & 63,
-            Conversion::SignExtend => (x + 43) & 63,
-            Conversion::BoolToI32 => (x + 47) & 63,
-            Conversion::ToBool => (x + 53) & 63,
+            Conversion::Bitcast => x + 23,
+            Conversion::PairBits => x + 29,
+            Conversion::MixedBits(_) => x + 29,
+            Conversion::Truncate => x + 37,
+            Conversion::ZeroExtend => x + 41,
+            Conversion::SignExtend => x + 43,
+            Conversion::BoolToI32 => x + 47,
+            Conversion::ToBool => x + 53,
             default => -1,
         },
-        Node::Word(x, index) => (x + index + 31) & 63,
-        Node::Join(x, y) => (x + 13 * y) & 63,
-        Node::Select(c, x, y) => (c + 7 * x + 13 * y) & 63,
-        Node::Words(x, y) => (x + 13 * y) & 63,
+        Node::Word(x, index) => x + index + 31,
+        Node::Join(x, y) => ordered(x, y),
+        Node::Select(c, x, y) => ordered(ordered(c, x) & 0xffffffff, y),
+        Node::Words(x, y) => ordered(x, y),
         Node::Variadic(
             _,
             _,
@@ -206,7 +228,10 @@ fn repeated_unary(Vec<Node> nodes, int params, int start, Unary op, int x) -> in
 
 // The table survives across blocks, the other fields describe one block.
 shared class Candidates {
+    // The latest value of each slot, then for each instruction of a block the
+    // value that was in its slot before. One vector costs one allocation.
     pub slots: Vec<int>,
+    pub size: int,
     // Added to local IDs so that entries of earlier blocks never match.
     pub base: int,
     // First value since the last call.
@@ -216,18 +241,32 @@ shared class Candidates {
     pub literals: int,
 }
 
-fn scratch() -> Candidates {
-    // A literal is copied at once, which is far cheaper than 64 pushes.
-    return new Candidates(
-        [
-            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-            -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
-        ],
-        0,
-        0,
-        0,
-    );
+// At least as many slots as the largest block has instructions keep the
+// chains short.
+fn candidates(int largest) -> Candidates {
+    // A literal is copied at once, which is far cheaper than pushes.
+    if largest <= 64 {
+        return new Candidates(
+            [
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1,
+                -1, -1,
+            ],
+            64,
+            0,
+            0,
+            0,
+        );
+    }
+    let size = 128;
+    while size < largest {
+        size *= 2;
+    }
+    return new Candidates(filled(size + largest, -1), size, 0, 0, 0);
 }
 
 impl Candidates {
@@ -257,15 +296,15 @@ impl Candidates {
             if found >= 0 {
                 return found;
             }
-            // Use the same slot for either operand order.
-            slot = ((a ^ c) * 7 + (a & c)) & 63;
+            slot = pair(a, c) & (self.size - 1);
             let previous = self.slots[slot] - self.base;
-            if previous >= start {
+            while previous >= start {
                 if let Node::Apply(kind, p, q) = nodes[previous - params] {
                     if ((a == p && c == q) || (a == q && c == p && commutes(op))) && kind == op {
                         return previous;
                     }
                 }
+                previous = self.slots[self.size + previous - params] - self.base;
             }
         } else if let Node::Const(w, n) = node {
             // Only zero, one, all ones or multiples of the operand
@@ -273,14 +312,15 @@ impl Candidates {
             if (n & 31) <= 1 || (n & 31) == 31 {
                 self.literals = self.literals | (1 << (id & 63));
             }
-            slot = n & 63;
+            slot = spread(n) & (self.size - 1);
             let previous = self.slots[slot] - self.base;
-            if previous >= start {
+            while previous >= start {
                 if let Node::Const(t, v) = nodes[previous - params] {
                     if v == n && t == w {
                         return previous;
                     }
                 }
+                previous = self.slots[self.size + previous - params] - self.base;
             }
         } else {
             slot = key(node);
@@ -291,9 +331,9 @@ impl Candidates {
                 }
                 return -1;
             }
-            if slot >= 64 {
+            slot = spread(slot) & (self.size - 1);
+            if let Node::WideConst(_, _) = node {
                 self.literals = self.literals | (1 << (id & 63));
-                slot = slot & 63;
             }
             found = match node {
                 Node::Convert(kind, x) => original_bits(nodes, params, start, kind, x),
@@ -310,10 +350,14 @@ impl Candidates {
                 return found;
             }
             let previous = self.slots[slot] - self.base;
-            if previous >= start && nodes[previous - params] == node {
-                return previous;
+            while previous >= start {
+                if nodes[previous - params] == node {
+                    return previous;
+                }
+                previous = self.slots[self.size + previous - params] - self.base;
             }
         }
+        self.slots[self.size + id - params] = self.slots[slot];
         self.slots[slot] = self.base + id;
         return -1;
     }
@@ -357,7 +401,7 @@ fn can_rewrite(Vec<Node> nodes, int params) -> bool {
                identity(nodes, params, params, op, a, b) >= 0 {
                 return true;
             }
-            let bit = 1 << (((a ^ b) * 7 + (a & b)) & 63);
+            let bit = 1 << (pair(a, b) & 63);
             if (operations & bit) != 0 {
                 return true;
             }
@@ -432,7 +476,10 @@ fn reuse_values(Function f) -> Function {
     if !can_rewrite(f.nodes, f.params.len()) {
         return f;
     }
-    if let Some(b) = rewrite(new Block(f.params, f.nodes, Exit::Return(f.output)), scratch()) {
+    if let Some(b) = rewrite(
+        new Block(f.params, f.nodes, Exit::Return(f.output)),
+        candidates(f.nodes.len()),
+    ) {
         if let Exit::Return(id) = b.exit {
             return new Function(f.params, f.result, b.nodes, id);
         }
@@ -457,7 +504,13 @@ fn reuse_graph_values_tracked(Graph g, Option<Places> places) -> Graph {
         return g;
     }
     // Disjoint ID ranges invalidate old entries without clearing the table.
-    let table = scratch();
+    let largest = 0;
+    for i in first..g.blocks.len() {
+        if g.blocks[i].nodes.len() > largest {
+            largest = g.blocks[i].nodes.len();
+        }
+    }
+    let table = candidates(largest);
     for i in first..g.blocks.len() {
         if i != first && !can_rewrite(g.blocks[i].nodes, g.blocks[i].params.len()) {
             continue;
