@@ -183,4 +183,5 @@ def main():
     print(f"GDB followed one value through {len(paths[0])} and {len(paths[1])} instructions ({arch} {mode})")
 
 
-main()
+if __name__ == "__main__":
+    main()

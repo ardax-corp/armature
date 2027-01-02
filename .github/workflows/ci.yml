@@ -73,6 +73,7 @@ jobs:
             target/x86_64-macos-data.o
             target/macho-x86_64.o
             target/macho-*-vectors.o
+            target/macho-*-cleanup.o
           if-no-files-found: error
           retention-days: 1
       - uses: actions/upload-artifact@v4
@@ -174,6 +175,8 @@ jobs:
           scripts/check-windows-records.sh
           scripts/check-windows-variants.sh
           scripts/check-jit-debug.sh
+          scripts/check-jit-lldb.sh
+          scripts/check-value-trace-lldb.sh
           scripts/check-jit-inspect.sh
           scripts/check-jit-unwind.sh
           scripts/check-jit-lifetimes.sh
@@ -331,8 +334,22 @@ jobs:
           scripts/run-typed-records.sh "$arch" target/typed-fixtures
       - run: clang++ -std=c++17 -O2 tests/macos.cpp "target/macho-$(uname -m).o" -o target/check-macos
       - run: target/check-macos
+      - name: Throw through protected calls
+        run: scripts/run-macos-cleanup.sh
       - run: clang -O2 -funwind-tables tests/macos_jit.c runtime/macos_jit.c -o target/check-macos-jit
       - run: target/check-macos-jit
+      - name: Register frames without the lookup of macOS 14
+        run: |
+          for reason in NO_LOOKUP NO_CALLBACK; do
+            clang -O2 -Wall -Wextra -Werror "-D$reason" tests/macos_frames.c runtime/macos_jit.c -o target/check-macos-frames
+            target/check-macos-frames
+          done
+      - name: Run the loader under the hardened runtime
+        run: |
+          codesign --force --sign - --options runtime target/check-macos-jit
+          target/check-macos-jit unentitled
+          codesign --force --sign - --options runtime --entitlements runtime/macos_jit.entitlements target/check-macos-jit
+          target/check-macos-jit
       - name: Check fixed vector calls with native Clang
         run: |
           clang -O2 -DVECTOR_MAIN -x c tests/platform_vectors.h -x none "target/macho-$(uname -m)-vectors.o" -o target/check-vectors
@@ -352,3 +369,10 @@ jobs:
           clang++ -std=c++17 -O2 tests/platform_atomics.cpp \
             "target/graph-fixtures/$arch-atomic-calls.o" "target/graph-fixtures/$arch-atomics.o" -o target/atomic-threads
           target/atomic-threads
+      # The rest needs Coil itself, which loads and debugs its own images.
+      - uses: ./.github/actions/setup
+        with:
+          cross: 'false'
+      - run: scripts/check-jit-cleanup.sh
+      - run: scripts/check-jit-lldb.sh
+      - run: scripts/check-value-trace-lldb.sh

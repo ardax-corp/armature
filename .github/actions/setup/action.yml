@@ -25,5 +25,5 @@ runs:
       shell: bash
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch valgrind \
+        sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch lldb python3-lldb valgrind \
           g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross

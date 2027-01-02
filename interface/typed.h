@@ -138,7 +138,7 @@ enum arm_shape {
 #define ARM_SWITCH_HEADER(defs, imports) \
     0x41524d54, 1, 21, (ARM_FEATURE_SCALARS | ARM_FEATURE_FFI | ARM_FEATURE_SWITCH), \
     0, (defs), (imports)
-/* v1.22: owner cleanup on Linux and Windows. Requires compile flag 2 (unwind tables).
+/* v1.22: owner cleanup. Requires compile flag 2 (unwind tables).
  * release is the absolute symbol index of a nonthrowing void(owner) import. */
 #define ARM_FEATURE_CLEANUP 2097152
 #define ARM_CLEANUP_HEADER(defs, imports, release) \

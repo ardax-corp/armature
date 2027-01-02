@@ -797,7 +797,6 @@ impl Input {
             if let Some(h) = self.handles {
                 let hooks = match image {
                     Some(session) => CleanupCalls::open_image(
-                        spec,
                         release,
                         self.names,
                         self.signatures,

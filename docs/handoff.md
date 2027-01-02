@@ -1977,8 +1977,9 @@ host permission, runtime symbol or jump table is required.
 
 ## Handle cleanup on unwind (1.22)
 
-On Linux `x86_64`, `aarch64`, `riscv64` and `riscv64+v` and on
-`x86_64-windows`, use `ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
+On `x86_64`, `aarch64`, `riscv64`, `riscv64+v`, `x86_64-macos`,
+`aarch64-macos` and `x86_64-windows`, use
+`ARM_CLEANUP_HEADER(defs, imports, release)` and set compile flag 2
 (unwind tables). The release index counts from zero across all definitions
 and imports. It must name a nonthrowing imported `void release(int64_t)`
 with the typed signature `ARM_VOID, 1, ARM_OWNER`. When combining extensions,

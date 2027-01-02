@@ -164,19 +164,22 @@ infer roots from integer width.
 
 On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
 through folding, inlining, a spill, a call and a join on all three targets.
+LLDB does the same on both macOS architectures and Linux x86-64, in objects
+and JIT images.
 
-**Audit.** Repeat that trace in the debuggers for macOS and Windows. Use
+**Audit.** Repeat that trace in a debugger for Windows. Use
 `codeview_locals.coil` and the platform frame writers. Inspect actual
 breakpoints, parameters, moving locals, unavailable values, inline frames
 and line stepping. Check prologues, epilogues and multiple exits.
 
-**Gap.** [Linux landing pads](modules.md#release-a-resource-during-linux-unwinding)
-and [Windows termination handlers](modules.md#release-owners-on-windows)
-release explicit owners. Extend protected calls to macOS. First prove a native stack walk through the frame.
-Then throw through direct and indirect calls with stack arguments, local
-owners and buffered results. Verify cleanup order, exactly-once release
-and propagation to the original catcher. A normal return must skip the
-exception path. Test explicit traps, runtime error returns, debugger
+**Covered.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
+on Linux and macOS and [termination handlers](modules.md#release-owners-on-windows)
+on Windows release explicit owners, in objects and JIT images.
+
+**Audit.** For every new kind of protected call, throw through
+direct and indirect calls with stack arguments, local owners and buffered
+results. Verify cleanup order, exactly-once release and propagation to the
+original catcher. A normal return must skip the exception path. Test explicit traps, runtime error returns, debugger
 walks and system exception cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
@@ -185,8 +188,11 @@ The Linux loader has tests for two copies, failed loads, retried removal
 and repeated use. The JIT guide states
 [who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
 
-**Gaps.** Add macOS hardened-runtime support and native debugger registration
-for macOS and Windows. Start with a platform fixture that loads two copies
+The macOS loader runs [under the hardened runtime](jit.md#sign-for-the-hardened-runtime)
+and registers images with [LLDB](jit.md#debug-in-lldb).
+
+**Gap.** Add native debugger registration
+for Windows. Start with a platform fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
@@ -273,9 +279,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-structured integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Helper calls, narrow memory, vectors, workgroup
-memory and a run on a real GPU are open.
+integer and F32 kernels and compares them with native code on a
+software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
+on a real GPU are open.
 
 ## Research issue index
 

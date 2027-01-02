@@ -507,7 +507,7 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    [local owners](docs/modules.md#release-a-local-owner-outside-the-argument-list),
    [pair returns](docs/modules.md#protect-a-call-that-returns-a-pair) and
    [result buffers](docs/modules.md#protect-a-call-with-a-result-buffer).
-   Extend cleanup to other target ABIs. Test native
+   Cleanup covers Linux and macOS. Extend it to Windows. Test native
    debugger integration alongside [macOS compact unwind](docs/modules.md#macos-compact-unwind). Keep runtime panic cleanup tests separate
    from system stack walking.
 6. **JIT.** The [flat image linker](docs/images.md) resolves local and imported
@@ -527,8 +527,8 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    The [Windows x64 loader](docs/jit.md#windows-x64) publishes protected
    mappings and registers dynamic function tables for native stack walks.
    The [macOS loader](docs/jit.md#macos) registers DWARF entries individually
-   on Intel and Apple Silicon. Add hardened-runtime support and debugger
-   registration for macOS and Windows JIT images.
+   on Intel and Apple Silicon, runs under the hardened runtime and shows
+   its images to LLDB. Add debugger registration for Windows JIT images.
 7. **Managed objects and runtime.** The [typed JIT](docs/handoff.md#exercise-managed-calls)
    runs borrowed and retained handles through Coil's public embedding API.
    [Local projections](docs/handoff.md#local-projections-130) track nested

@@ -1301,6 +1301,10 @@ added. The frame rules support [stack walking](#linux-stack-walking).
 For cleanup actions during exceptions, use the dedicated
 [cleanup APIs](#release-a-resource-during-linux-unwinding).
 
+For a macOS or Linux target by name, call
+`inspect::compile_unwind_for(spec, graph, points)?` with a `TargetSpec`.
+Define the body in the matching `macho`, `elf` or `image` module.
+
 ## Inspect local variables
 
 Call `finish_debug_locals(rows, scopes)?` on an ELF, Mach-O or AMD64
@@ -1434,6 +1438,8 @@ each reading with a separate model and checks these points.
 - An object and two JIT images report equal offsets on x86-64.
 
 The cross targets run under QEMU with `gdb-multiarch`.
+`scripts/check-value-trace-lldb.sh` makes the same checks in LLDB on a
+Linux or macOS host, with an object and two images on each.
 
 ## macOS source maps
 
@@ -1452,8 +1458,11 @@ until `dsymutil` has built the dSYM bundle. Run it before stripping the
 executable. Distribute the matching dSYM to the debugger.
 
 For a Coil archive, see [the cross-link example](coil.md#debug-a-macos-archive).
-The current maps describe function names and source locations. They do
-not track variable values or inline scopes.
+For variables and inlined calls use `finish_debug_inline(rows, scopes, sites)?`.
+[`inspect::compile_unwind_for(spec, graph, points)`](#inspect-a-suspended-caller)
+and [`inline_debug::compile_unwind_for(spec, input)`](blocks.md#unwind-an-expanded-graph)
+accept the macOS targets and return a body for `define_framed`. See the
+[complete object](../testing/emit_value_trace.coil).
 
 ## Linux stack walking
 
@@ -1631,14 +1640,17 @@ resolve the indirect personality reference in a relocatable object.
 
 ### Protect a direct graph call
 
-The graph methods below exist on Linux and on
-[Windows x64](#release-owners-on-windows). To open a module for either
+The graph methods below exist for Linux, macOS and
+[Windows x64](#release-owners-on-windows). To open a module
 from a target name, use [`open_cleanup`](../src/armature/cleanup_writer.coil)
 as the [graph example](../examples/graph_cleanup.coil) does.
 
 Use `Module.graph_cleanup` to release an owner if a particular call throws.
 Import `Module` and `OnUnwind` from `armature::elf` for objects or
-`armature::image` for [JIT cleanup](jit.md#release-owners-during-native-unwinding). Build the final graph
+`armature::image` for [JIT cleanup](jit.md#release-owners-during-native-unwinding).
+`armature::macho::Module` has the same methods. To choose the platform at
+run time, use the callbacks of `armature::cleanup_writer::open_cleanup(spec)?`,
+as [the complete example](../examples/graph_cleanup.coil) does. Build the final graph
 first, including any optimizations that renumber blocks or values. Use the
 zero-based block index and the local ID returned by `Block.push` (which
 counts block parameters). The entry block below takes
@@ -2258,9 +2270,16 @@ Each typed function gets a 32-byte entry in `__LD,__compact_unwind`
 and an eight-byte relocation. The linker converts the records into
 `__TEXT,__unwind_info`. Intel frames save RBP and Apple Silicon frames
 save X29 and X30. As with ELF, raw bodies supplied via `define` and
-`define_artifact` get no inferred metadata. The records describe
-ordinary frames without a personality function or cleanup handlers.
+`define_artifact` get no inferred metadata.
 Terminal traps retain the frame record so a debugger can walk the stack.
+
+To release owners when an exception passes, use `graph_cleanup`,
+`graph_cleanup_args` or `graph_cleanup_values` as
+[on Linux](#protect-a-direct-graph-call). Those functions add
+`__gcc_personality_v0` and a table in `__TEXT,__gcc_except_tab` to their
+record. A record describes one frame for the whole body, so a protected
+function keeps values that cross a call in that frame and never in
+preserved registers. No DWARF fallback is needed. Link with `clang++`.
 
 To try the native test on macOS, copy the corresponding object from
 `scripts/check-macho.sh` into `target/` and run
@@ -2272,6 +2291,9 @@ target/check-macos
 
 The test calls the generated code from C++ and throws from a callback
 to check propagation and cleanup in the surrounding C++ frames.
+`scripts/run-macos-cleanup.sh` throws through protected direct and indirect
+calls with stack arguments, several owners, pairs and result buffers.
+Its objects come from the same script.
 
 ## Windows x64
 
