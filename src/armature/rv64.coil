@@ -82,6 +82,7 @@ use armature::preserve::leave;
 use armature::preserve::function_plan;
 use armature::stack::reload;
 use armature::branches::copy_reg as move_value;
+use armature::immediates::negates;
 use armature::immediates::select;
 use armature::immediates::literal;
 
@@ -812,7 +813,12 @@ fn emit_range(
                     5,
                     emit_constant,
                 );
-                let rhs = if imm >= 0 {
+                let rhs = if negates(op, imm, b) {
+                    let value = lhs;
+                    lhs = 0; // x0
+                    imm = -1;
+                    value
+                } else if imm >= 0 {
                     literal(nodes[imm - params])
                 } else {
                     read_input(code, target, nodes, params, b, regs[b], 6, emit_constant)
@@ -1513,12 +1519,15 @@ fn fp_from_int(Code code, bool wide, bool long, readonly Extension ext, int dst,
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {
-    constant(code, 5, if wide {
-        bits
-    } else {
-        bits & 0xffffffff
-    });
-    fp_bits(code, wide, dst, 5);
+    if !wide {
+        bits = bits & 0xffffffff;
+    }
+    let src = 0; // x0
+    if bits != 0 {
+        src = 5;
+        constant(code, src, bits);
+    }
+    fp_bits(code, wide, dst, src);
 }
 
 fn fp_convert(Code code, bool wide, int dst, int src) {

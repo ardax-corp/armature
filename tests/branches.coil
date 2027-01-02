@@ -131,9 +131,9 @@ test("x64 loop edges use rel8 through -128 and fall back to rel32 at -129") {
     for conditional in [false, true] {
         for start in [126, 127] {
             let entry = Block::new([w]);
-            // A register test occupies three bytes before the branch.
+            // A register test occupies two bytes before the branch.
             let padding = if conditional {
-                start - 3
+                start - 2
             } else {
                 start
             };

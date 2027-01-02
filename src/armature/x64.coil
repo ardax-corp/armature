@@ -45,7 +45,9 @@ use armature::x64_features::extremum;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
 use armature::machine::Condition;
+use armature::immediates::negates;
 use armature::immediates::select;
+use armature::ir::is_comparison;
 use armature::flags::tests_wrap;
 use armature::flags::selects_flags;
 use armature::flags::next_limb;
@@ -207,7 +209,10 @@ fn scaled_address(
     if wide {
         rex = rex | 8;
     }
-    code.emit(rex);
+    // MOV stores the low byte of registers 4 through 7 only with a prefix.
+    if rex != 0x40 || (opcode == 0x88 && reg >= 4) {
+        code.emit(rex);
+    }
     if opcode > 255 {
         code.emit(opcode >> 8);
     }
@@ -239,12 +244,30 @@ fn scaled_address(
     }
 }
 
+// Two to the returned power is the factor of an index: 2, 4 or 8.
+fn scale(int factor) -> int {
+    return match factor {
+        2 => 1,
+        4 => 2,
+        default => 3,
+    };
+}
+
 // Group 1 immediate instructions use a ModRM opcode extension.
 // IMUL instead encodes a separate destination and source register.
 fn immediate(Code code, readonly Binary op, bool wide, int dst, int src, int n) {
+    let group = match op {
+        Binary::Add => 0,
+        Binary::Or => 1,
+        Binary::And => 4,
+        Binary::Sub => 5,
+        Binary::Xor => 6,
+        Binary::Mul => 8,
+        default => 7,
+    };
     // LEA writes an independent destination and leaves flags unchanged.
-    if dst != src && (op == Binary::Add || (op == Binary::Sub && n != -2147483648)) {
-        let displacement = if op == Binary::Sub {
+    if dst != src && (group == 0 || (group == 5 && n != -2147483648)) {
+        let displacement = if group == 5 {
             -n
         } else {
             n
@@ -252,8 +275,33 @@ fn immediate(Code code, readonly Binary op, bool wide, int dst, int src, int n) 
         address(code, 0x8d, wide, src, dst, -1, displacement);
         return;
     }
+    if n == 0 && group == 7 {
+        // TEST clears carry and overflow, as a comparison with zero does.
+        code.x86_rr(0x85, src, src, wide);
+        return;
+    }
+    if group == 4 && (n >= 0 || (n == -1 && !wide)) {
+        // Writing 32 bits clears the rest, which the mask would do as well.
+        wide = false;
+        n = n & 0xffffffff;
+        let move = match n {
+            0xff => 0x0fb6,
+            0xffff => 0x0fb7,
+            0xffffffff => 0x8b,
+            default => 0,
+        };
+        if move != 0 {
+            code.x86_rr(move, dst, src, false);
+            return;
+        }
+        n = (n ^ 0x80000000) - 0x80000000;
+    }
     let short = n >= -128 && n <= 127;
-    if op == Binary::Mul {
+    if group == 8 {
+        if n == 3 || n == 5 || n == 9 {
+            scaled_address(code, 0x8d, wide, src, dst, src, scale(n - 1), 0);
+            return;
+        }
         let opcode = if short {
             0x6b
         } else {
@@ -261,14 +309,6 @@ fn immediate(Code code, readonly Binary op, bool wide, int dst, int src, int n) 
         };
         code.x86_rr(opcode, dst, src, wide);
     } else {
-        let group = match op {
-            Binary::Add => 0,
-            Binary::Or => 1,
-            Binary::And => 4,
-            Binary::Sub => 5,
-            Binary::Xor => 6,
-            default => 7,
-        };
         let reg = if group == 7 {
             src
         } else {
@@ -729,7 +769,12 @@ fn emit_constant(Code code, int dst, readonly Node node) {
         if w == Width::I32 {
             value = n & 0xffffffff;
         }
-        code.x86_constant(dst, value);
+        if value == 0 {
+            // No flags are live between two nodes.
+            code.x86_rr(0x33, dst, dst, false);
+        } else {
+            code.x86_constant(dst, value);
+        }
     }
 }
 
@@ -1282,6 +1327,22 @@ fn emit_body(
                 let wide = widths[a] == Width::I64;
                 let opcode = operation_code(op);
                 let compare = opcode >= 0x90 && opcode <= 0x9f;
+                // A shared home proves the predicate dies at the select,
+                // including when the block has live outgoing edge values.
+                // Only whole functions can supply roots for a full scan.
+                let fuse = false;
+                if compare && id < end && regs[id] >= 0 && selects_flags(nodes[id - params], id - 1) {
+                    fuse = location == regs[id];
+                    if !fuse && output >= 0 {
+                        if last.len() == 0 {
+                            last = live_until(params, nodes, [output]);
+                        }
+                        fuse = last[id - 1] == id;
+                    }
+                }
+                // SETcc writes one byte. Clear the rest before the comparison
+                // unless it still reads the register.
+                let clear = false;
                 if is_shift(op) {
                     let count = if imm >= 0 {
                         literal(nodes[imm - params])
@@ -1292,7 +1353,18 @@ fn emit_body(
                         shift(code, opcode, wide, dst, lhs, count, imm >= 0);
                     }
                 } else if imm >= 0 {
-                    immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
+                    if negates(op, imm, b) {
+                        if dst != lhs {
+                            code.x86_rr(0x8b, dst, lhs, wide);
+                        }
+                        code.x86_rr(0xf7, 3, dst, wide); // NEG
+                    } else {
+                        clear = compare && !fuse && dst != lhs;
+                        if clear {
+                            code.x86_rr(0x33, dst, dst, false);
+                        }
+                        immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
+                    }
                 } else {
                     let rhs = read_input(
                         code,
@@ -1347,6 +1419,10 @@ fn emit_body(
                     } else if is_extremum(op) {
                         extremum(code, op, wide, dst, lhs, rhs);
                     } else if compare {
+                        clear = !fuse && dst != lhs && dst != rhs;
+                        if clear {
+                            code.x86_rr(0x33, dst, dst, false);
+                        }
                         code.x86_rr(0x3b, lhs, rhs, wide);
                     } else if op == Binary::Add && dst != lhs {
                         address(code, 0x8d, wide, lhs, dst, rhs, 0);
@@ -1354,22 +1430,15 @@ fn emit_body(
                         two_address(code, opcode, wide, dst, lhs, rhs);
                     }
                 }
+                if fuse {
+                    select_cc = opcode & 15;
+                    continue; // no SETcc or spill of the condition
+                }
                 if compare {
-                    // A shared home proves the predicate dies at the select,
-                    // including when the block has live outgoing edge values.
-                    // Only whole functions can supply roots for a full scan.
-                    if id < end && regs[id] >= 0 && selects_flags(nodes[id - params], id - 1) {
-                        let reused = location == regs[id];
-                        if !reused && output >= 0 && last.len() == 0 {
-                            last = live_until(params, nodes, [output]);
-                        }
-                        if reused || (output >= 0 && last[id - 1] == id) {
-                            select_cc = opcode & 15;
-                            continue; // no SETcc or spill of the condition
-                        }
-                    }
                     code.x86_rr(0x0f00 | opcode, 0, dst, false);
-                    code.x86_rr(0x0fb6, dst, dst, false);
+                    if !clear {
+                        code.x86_rr(0x0fb6, dst, dst, false);
+                    }
                 }
             },
         }
@@ -1637,7 +1706,9 @@ fn ret(Code code) {
 }
 
 fn call_reg(Code code, int reg) {
-    code.emit(0x40 | (reg >> 3));
+    if reg >= 8 {
+        code.emit(0x41);
+    }
     code.emit(0xff);
     code.emit(0xd0 | (reg & 7));
 }
@@ -1666,7 +1737,14 @@ fn fits(readonly Binary op, int n) -> bool {
     if is_shift(op) {
         return true;
     }
-    return n >= -2147483648 && n <= 2147483647;
+    if n >= -2147483648 && n <= 2147483647 {
+        return true;
+    }
+    // A mask of the low 32 bits leaves the high half clear.
+    return match op {
+        Binary::And => n >= 0 && n <= 0xffffffff,
+        default => false,
+    };
 }
 
 // SETcc and near Jcc share a low nibble. Their high nibbles are 9 and 8.
@@ -1728,9 +1806,7 @@ fn overflow_branch(
 }
 
 fn branch(Code code, readonly Condition c, bool invert, bool far) -> int {
-    if c.literal && c.rhs == 0 && (c.op == Binary::Eq || c.op == Binary::Ne) {
-        code.x86_rr(0x85, c.lhs, c.lhs, c.wide);
-    } else if c.literal {
+    if c.literal {
         immediate(code, c.op, c.wide, c.lhs, c.lhs, c.rhs);
     } else {
         code.x86_rr(0x3b, c.lhs, c.rhs, c.wide);
@@ -1862,9 +1938,14 @@ fn unary(Code code, readonly Unary op, bool wide, int dst, int src, int used) {
 }
 
 fn normalize_bool(Code code, int dst, int src, bool wide) {
+    if dst != src {
+        code.x86_rr(0x33, dst, dst, false);
+    }
     code.x86_rr(0x85, src, src, wide);
     code.x86_rr(0x0f95, 0, dst, false);
-    code.x86_rr(0x0fb6, dst, dst, false);
+    if dst == src {
+        code.x86_rr(0x0fb6, dst, dst, false);
+    }
 }
 
 // SysV requires an upper bound on the number of XMM arguments in AL.
@@ -2134,11 +2215,14 @@ fn fp_from_int(Code code, bool wide, bool long, readonly Extension ext, int dst,
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {
-    code.x86_constant(11, if wide {
-        bits
-    } else {
-        bits & 0xffffffff
-    });
+    if !wide {
+        bits = bits & 0xffffffff;
+    }
+    if bits == 0 {
+        sse_rr(code, 0x57, dst, dst); // XORPS
+        return;
+    }
+    code.x86_constant(11, bits);
     fp_bits(code, wide, dst, 11);
 }
 
@@ -2245,6 +2329,8 @@ fn fp_at(Code code, bool wide, int reg, int base, int index, int shift, int off,
 // UCOMI sets ZF, PF and CF on unordered inputs. Reverse the ordered
 // less-than tests so SETA/SETAE reject unordered inputs automatically.
 fn fp_compare(Code code, readonly FloatCmp op, bool wide, int dst, int a, int b) {
+    // SETcc writes one byte of a register that no operand can share.
+    code.x86_rr(0x33, dst, dst, false);
     if wide {
         code.emit(0x66);
     }
@@ -2287,7 +2373,6 @@ fn fp_compare(Code code, readonly FloatCmp op, bool wide, int dst, int a, int b)
             false,
         );
     }
-    code.x86_rr(0x0fb6, dst, dst, false);
 }
 
 fn vector_high(Code code, int dst, int src, bool insert) {

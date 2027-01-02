@@ -16,7 +16,7 @@ test("x86-64 tests the low word before overwriting the condition") {
     let c = Code::reserve(16);
     choose(c, true, 7, 7, 6, 2, -1);
     // TEST EDI,EDI then MOV RDI,RDX and CMOVNE RDI,RSI.
-    let expected: Vec<byte> = [0x40, 0x85, 0xff, 0x48, 0x8b, 0xfa, 0x48, 0x0f, 0x45, 0xfe];
+    let expected: Vec<byte> = [0x85, 0xff, 0x48, 0x8b, 0xfa, 0x48, 0x0f, 0x45, 0xfe];
     assert!(c.finish() == expected);
 }
 
@@ -25,7 +25,7 @@ test("x86-64 inverts CMOV if the true arm already occupies the destination") {
     choose(c, false, 9, 7, 9, 8, -1);
     choose(c, false, 9, 9, 9, 9, -1);
     // TEST EDI,EDI then CMOVE R9D,R8D. The identical-arm select emits nothing.
-    let expected: Vec<byte> = [0x40, 0x85, 0xff, 0x45, 0x0f, 0x44, 0xc8];
+    let expected: Vec<byte> = [0x85, 0xff, 0x45, 0x0f, 0x44, 0xc8];
     assert!(c.finish() == expected);
 }
 
@@ -35,7 +35,7 @@ test("three spilled inputs use memory CMP and CMOV with no extra scratch") {
     choose(c, true, 10, s, s + 16, s + 1, -1);
     // CMP dword [RSP],0 then MOV R10,[RSP+8] and CMOVNE R10,[RSP+128].
     let expected: Vec<byte> = [
-        0x40, 0x83, 0x3c, 0x24, 0, 0x4c, 0x8b, 0x54, 0x24, 8, 0x4c, 0x0f, 0x45, 0x94, 0x24, 0x80, 0, 0, 0,
+        0x83, 0x3c, 0x24, 0, 0x4c, 0x8b, 0x54, 0x24, 8, 0x4c, 0x0f, 0x45, 0x94, 0x24, 0x80, 0, 0, 0,
     ];
     assert!(c.finish() == expected);
 }

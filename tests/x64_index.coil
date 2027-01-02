@@ -38,7 +38,6 @@ test("SIB addresses preserve R12 as index, force RBP/R13 displacements and encod
         0x4c,
         0xe5,
         0, // MOV R9, [R13 + R12*8]
-        0x40,
         0x0f,
         0xbf,
         0x44,

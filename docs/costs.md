@@ -379,7 +379,7 @@ higher cost in the pull request.
 linear algebra and models, bytes, hashes, images, data structures and bits.
 See [the kernels](kernels.md) for the list, the options and the rules.
 
-Taken on 2 January 2027 from revision `3f00254` with the tools of the
+Taken on 2 January 2027 from revision `0f0e420` with the tools of the
 baseline and Clang 18.1.3, on a shared 2.10 GHz Xeon. Ratios are geometric means, and lower is
 better.
 *Scalar* is GCC `-O2` without vectorizing. *Strict* is the better of GCC and
@@ -387,15 +387,15 @@ Clang at `-O3`, and *relaxed* the same with `-ffast-math`.
 
 | Family | x86-64 time, `standard` / scalar | x86-64 time, `full` / strict | x86-64 time, `full` / relaxed | AArch64 executed, `standard` / scalar | AArch64 executed, `full` / strict |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Models | 1.58 | 2.61 | 3.90 | 1.45 | 2.92 |
-| Bytes and text | 1.39 | 1.07 | 1.11 | 1.46 | 1.33 |
-| Hashes and ciphers | 1.27 | 1.41 | 1.43 | 1.91 | 2.01 |
-| Images and signals | 1.99 | 2.91 | 2.92 | 1.56 | 4.51 |
-| Data structures | 1.35 | 1.58 | 1.57 | 1.29 | 1.32 |
-| Bits | 1.91 | 1.91 | 1.91 | 3.01 | 3.86 |
-| Held back | 2.34 | 2.61 | 2.90 | 1.89 | 2.47 |
-| Not held back | 1.43 | 1.70 | 1.83 | 1.63 | 2.39 |
-| All | 1.57 | 1.84 | 2.00 | 1.68 | 2.41 |
+| Models | 1.44 | 2.47 | 3.81 | 1.42 | 2.88 |
+| Bytes and text | 1.32 | 1.03 | 1.03 | 1.45 | 1.32 |
+| Hashes and ciphers | 1.22 | 1.32 | 1.32 | 1.83 | 1.92 |
+| Images and signals | 1.78 | 2.73 | 2.74 | 1.53 | 4.51 |
+| Data structures | 1.35 | 1.60 | 1.59 | 1.28 | 1.31 |
+| Bits | 1.99 | 1.87 | 1.84 | 2.67 | 3.86 |
+| Held back | 2.08 | 2.30 | 2.60 | 1.82 | 2.44 |
+| Not held back | 1.39 | 1.66 | 1.79 | 1.58 | 2.36 |
+| All | 1.50 | 1.77 | 1.92 | 1.63 | 2.38 |
 
 ### Largest gaps
 
@@ -405,15 +405,15 @@ of the run time.
 
 | Kernel | x86-64 time | x86-64 executed | AArch64 executed | What is missing |
 | --- | ---: | ---: | ---: | --- |
-| `clip_f32` | 41.6 | 11.0 | 7.3 | Float minimum and maximum. A float `Select` goes through integer registers |
-| `relu_f32` | 16.7 | 13.1 | 10.8 | As `clip_f32` |
-| `hex_decode` | 14.3 | 14.6 | 29.0 | Packed `Select`, every second element, narrow results |
-| `fir_f32` | 7.7 | 9.5 | 9.5 | Inner loops of a fixed short length are neither unrolled nor packed |
-| `intersect_u64` | 5.5 | 2.8 | 3.0 | A packed total in a register. It is in memory here, so every iteration waits for the one before |
-| `blend_u8` | 5.0 | 4.4 | 3.5 | Products in 16-bit lanes. SSE2 has no product of 32-bit lanes, so each takes two instructions and shuffles |
-| `table_rows_f32` | 4.1 | 4.8 | 4.5 | Inner loops of a fixed length without a test for the remainder |
-| `dequantize_i8` | 3.5 | 3.9 | 5.5 | Packed conversions of integers to floats |
-| `power_f32` | 2.9 | 3.4 | 6.2 | Loads of interleaved pairs |
+| `clip_f32` | 28.3 | 11.0 | 7.3 | Float minimum and maximum. A float `Select` goes through integer registers |
+| `relu_f32` | 16.5 | 12.2 | 9.8 | As `clip_f32` |
+| `hex_decode` | 11.9 | 14.6 | 27.9 | Packed `Select`, every second element, narrow results |
+| `fir_f32` | 8.0 | 9.4 | 9.4 | Inner loops of a fixed short length are neither unrolled nor packed |
+| `intersect_u64` | 5.7 | 2.8 | 3.0 | A packed total in a register. It is in memory here, so every iteration waits for the one before |
+| `blend_u8` | 5.3 | 4.4 | 3.5 | Products in 16-bit lanes. SSE2 has no product of 32-bit lanes, so each takes two instructions and shuffles |
+| `table_rows_f32` | 4.3 | 4.8 | 4.5 | Inner loops of a fixed length without a test for the remainder |
+| `dequantize_i8` | 3.6 | 3.9 | 5.5 | Packed conversions of integers to floats |
+| `power_f32` | 3.1 | 3.4 | 6.2 | Loads of interleaved pairs |
 
 Some gaps show on one target or under one rule only:
 

@@ -265,6 +265,29 @@ fn build(int shape, int op, Width w, int bytes) -> Graph {
         end.exit = Exit::Return(end.push(Node::Const(w, 77)));
         return new Graph([entry, near, end], w);
     }
+    if shape == 7 {
+        // A test of the sign, which AArch64 reads from one bit.
+        let zero = entry.push(Node::Const(w, 0));
+        let sign = entry
+            .push(
+                Node::Apply(
+                    if op == 0 {
+                        Binary::LtS
+                    } else {
+                        Binary::GeS
+                    },
+                    0,
+                    zero,
+                ),
+            );
+        entry.exit = Exit::Branch(sign, new Edge(2, [0, 1]), new Edge(1, [0, 1]));
+        let near = Block::new([w, w]);
+        let _ = near.push(space);
+        near.exit = Exit::Return(add(near, 0, 1));
+        let end = Block::new([w, w]);
+        end.exit = Exit::Return(sub(end, 0, 1));
+        return new Graph([entry, near, end], w);
+    }
     // Repeat a checked operation until it overflows. Either arm can be the
     // backward one, depending on the block order.
     entry.exit = jump(1, [0, 1]);

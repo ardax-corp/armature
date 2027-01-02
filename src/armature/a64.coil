@@ -29,6 +29,7 @@ use armature::stack::REMATERIALIZE;
 use armature::indexed::FOLDED;
 use armature::indexed::emit_integer;
 use armature::stack::input as read_input;
+use arith::Wrapping;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
 use armature::ir::is_high_product;
@@ -39,6 +40,8 @@ use armature::Artifact;
 use armature::ir::is_shift;
 use armature::ir::is_extremum;
 use armature::machine::Condition;
+use armature::immediates::is_logical;
+use armature::immediates::negates;
 use armature::immediates::select;
 use armature::flags::tests_wrap;
 use armature::flags::selects_flags;
@@ -175,9 +178,94 @@ fn emit_function_for(Machine target, Function f, Vec<Width> widths) -> Result<Ar
     return Ok(code.artifact());
 }
 
+// A logical immediate repeats a rotated run of ones in elements of 2 to 64
+// bits. Return the size of an element, its zeros or ones, whichever do not
+// wrap around, and whether these are the zeros. Any other value gives size 0.
+fn mask_element(int n) -> (int, int, bool) {
+    if n == 0 || n == -1 {
+        return (0, 0, false);
+    }
+    let size = 64;
+    let mask = -1;
+    while size > 2 {
+        let half = size / 2;
+        let low = (1 << half) - 1;
+        if ((n >> half) & low) != (n & low) {
+            break;
+        }
+        size = half;
+        mask = low;
+    }
+    let zeros = (n & 1) != 0;
+    let run = if zeros {
+        ~n & mask
+    } else {
+        n & mask
+    };
+    let low = run & (~run).wrapping_add(1);
+    if (run.wrapping_add(low) & run) != 0 {
+        size = 0;
+    }
+    return (size, run, zeros);
+}
+
+// The N, immr and imms fields of a value that mask_element accepts.
+fn mask_fields(int n) -> int {
+    let (size, run, zeros) = mask_element(n);
+    let start = 0;
+    while (run & 1) == 0 {
+        run = (run >> 1) & 0x7fffffffffffffff;
+        start += 1;
+    }
+    let ones = 0;
+    while run != 0 {
+        run = (run >> 1) & 0x7fffffffffffffff;
+        ones += 1;
+    }
+    if zeros {
+        start = (start + ones) % size;
+        ones = size - ones;
+    }
+    let element = if size == 64 {
+        1 << 12
+    } else {
+        (-2 * size) & 63
+    };
+    return element | (((size - start) % size) << 6) | (ones - 1);
+}
+
+fn logical(Code code, Binary op, int size, int dst, int src, int n) {
+    if op == Binary::Xor && n == -1 {
+        code.word(size | 0x2a2003e0 | (src << 16) | dst); // MVN
+        return;
+    }
+    if size == 0 {
+        n = (n & 0xffffffff) | (n << 32);
+    }
+    let opcode = match op {
+        Binary::And => 0x12000000,
+        Binary::Or => 0x32000000,
+        default => 0x52000000,
+    };
+    code.word(size | opcode | (mask_fields(n) << 10) | (src << 5) | dst);
+}
+
 // The selector has already checked the magnitude and shift. Comparing
 // against a negative literal uses CMN, which sets the same NZCV flags.
 fn immediate(Code code, readonly Binary op, int size, int dst, int src, int n, bool compare) {
+    if is_logical(op) {
+        logical(code, op, size, dst, src, n);
+        return;
+    }
+    if op == Binary::Mul {
+        // n is a power of two plus one.
+        let shift = 1;
+        while (1 << shift) != n - 1 {
+            shift += 1;
+        }
+        code.word(size | 0x0b000000 | (src << 16) | (shift << 10) | (src << 5) | dst);
+        return;
+    }
     let magnitude = n;
     let subtract = op == Binary::Sub || compare;
     if n < 0 {
@@ -870,6 +958,8 @@ fn emit_body(
                 let opcode = operation_code(op);
                 if imm >= 0 && is_shift(op) {
                     shift_literal(code, op, size, dst, lhs, literal(nodes[imm - params]));
+                } else if negates(op, imm, b) {
+                    code.word(size | 0x4b0003e0 | (lhs << 16) | dst); // NEG
                 } else if imm >= 0 {
                     immediate(code, op, size, dst, lhs, literal(nodes[imm - params]), opcode < 16);
                 } else {
@@ -1146,7 +1236,12 @@ fn jump(Code code, int condition) -> int {
     return site;
 }
 
+// A long layout keeps the conditional branches that reach their label.
+// An unresolved B is still zero.
 fn patch(Code code, int site, int dest) -> bool {
+    if code.read_word(site) != 0 {
+        return resolve(code, site, dest);
+    }
     return code.patch_arm(site, dest);
 }
 
@@ -1165,6 +1260,13 @@ fn jump_reg(Code code, int reg) {
 fn fits(readonly Binary op, int n) -> bool {
     if is_shift(op) {
         return true;
+    }
+    if is_logical(op) {
+        let (size, _, _) = mask_element(n);
+        return size > 0 || (op == Binary::Xor && n == -1);
+    }
+    if op == Binary::Mul {
+        return n > 2 && n <= 0x40000001 && ((n - 1) & (n - 2)) == 0;
     }
     if op != Binary::Add && op != Binary::Sub && !is_comparison(op) {
         return false;
@@ -1248,6 +1350,13 @@ fn overflow_branch(
     return conditional_jump(code, 0x54000000 | cc, far);
 }
 
+// Whether a branch from here to its known destination, or one that is
+// first tried in its short form, can use a displacement of that size.
+fn reaches(Code code, int limit) -> bool {
+    let dest = code.branch_destination;
+    return code.short_forward() || (dest >= 0 && dest - code.offset() >= -limit);
+}
+
 fn branch(Code code, readonly Condition c, bool invert, bool far) -> int {
     let size = if c.wide {
         0x80000000
@@ -1255,6 +1364,19 @@ fn branch(Code code, readonly Condition c, bool invert, bool far) -> int {
         0
     };
     let bits = 0;
+    if c.literal &&
+       c.rhs == 0 &&
+       (c.op == Binary::LtS || c.op == Binary::GeS) &&
+       reaches(code, 32768) {
+        // Test the sign bit. TBZ and TBNZ reach 32 KiB.
+        bits = size | 0x36f80000 | c.lhs;
+        if invert != (c.op == Binary::LtS) {
+            bits = bits | (1 << 24);
+        }
+        return conditional_jump(code, bits, false);
+    }
+    // The compact forms below reach 1 MiB in either direction.
+    far = far && !reaches(code, 1048572);
     if c.literal && c.rhs == 0 && (c.op == Binary::Eq || c.op == Binary::Ne) {
         bits = size | 0x34000000 | c.lhs;
         if (invert != far) != (c.op == Binary::Ne) {
@@ -1287,6 +1409,15 @@ fn conditional_jump(Code code, int bits, bool far) -> int {
 
 fn resolve(Code code, int site, int dest) -> bool {
     let d = dest - site;
+    if (code.read_word(site) & 0x7e000000) == 0x36000000 {
+        // TBZ and TBNZ have an imm14 field.
+        if ((site | dest) & 3) != 0 || d < -32768 || d >= 32768 {
+            return false;
+        }
+        let word = code.read_word(site) & 0xfff8001f;
+        code.replace_word(site, word | (((d >> 2) & 0x3fff) << 5));
+        return true;
+    }
     if ((site | dest) & 3) != 0 || d < -1048576 || d >= 1048576 {
         return false;
     }
@@ -1467,12 +1598,55 @@ fn fp_from_int(Code code, bool wide, bool long, readonly Extension ext, int dst,
 }
 
 fn fp_const(Code code, bool wide, int dst, int bits) {
-    code.arm_constant(16, if wide {
-        bits
-    } else {
-        bits & 0xffffffff
-    });
+    if !wide {
+        bits = bits & 0xffffffff;
+    }
+    if bits == 0 {
+        code.word(0x2f00e400 | dst); // MOVI Dd, #0
+        return;
+    }
+    let short = float_immediate(wide, bits);
+    if short >= 0 {
+        let op = if wide {
+            0x1e601000
+        } else {
+            0x1e201000
+        };
+        code.word(op | (short << 13) | dst);
+        return;
+    }
+    code.arm_constant(16, bits);
     fp_bits(code, wide, dst, 16);
+}
+
+/// The eight bits of FMOV: a sign, three bits of exponent and four of
+/// fraction, for values such as 0.125, 1.5 and -31. Otherwise -1.
+fn float_immediate(bool wide, int bits) -> int {
+    let (tail, run) = if wide {
+        (48, 0xff)
+    } else {
+        (19, 0x1f)
+    };
+    if (bits & ((1 << tail) - 1)) != 0 {
+        return -1;
+    }
+    // Both formats repeat the inverse of the exponent's top bit.
+    let high = bits >> tail;
+    let repeated = (high >> 6) & run;
+    let top = if wide {
+        bits >> 62
+    } else {
+        bits >> 30
+    };
+    let expected = if (top & 1) == 0 {
+        run
+    } else {
+        0
+    };
+    if repeated != expected {
+        return -1;
+    }
+    return (((top >> 1) & 1) << 7) | (high & 127);
 }
 
 fn fp_convert(Code code, bool wide, int dst, int src) {

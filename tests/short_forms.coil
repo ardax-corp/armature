@@ -1,0 +1,192 @@
+use armature::Code;
+use armature::a64::Aapcs;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::generate_graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::generate;
+use armature::rv64::Lp64d;
+use armature::x64::SystemV;
+use tests::assert;
+
+fn x86(Function f) -> Vec<byte> {
+    return generate(new SystemV(), f).unwrap_or(Vec::new());
+}
+
+fn words(Vec<byte> body) -> Vec<int> {
+    let out: Vec<int> = [];
+    let i = 0;
+    while i + 3 < body.len() {
+        out.push(
+            (body[i] as int) | (body[i + 1] as int) << 8 | (body[i + 2] as int) << 16 |
+            (body[i + 3] as int) << 24,
+        );
+        i = i + 4;
+    }
+    return out;
+}
+
+fn arm(Function f) -> Vec<int> {
+    return words(generate(new Aapcs(), f).unwrap_or(Vec::new()));
+}
+
+fn riscv(Function f) -> Vec<int> {
+    return words(generate(new Lp64d(), f).unwrap_or(Vec::new()));
+}
+
+fn same(Vec<byte> body, Vec<int> expected) -> bool {
+    if body.len() != expected.len() {
+        return false;
+    }
+    for i in 0..expected.len() {
+        if body[i] as int != expected[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn equal(Vec<int> a, Vec<int> b) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// x op n, or n op x.
+fn literal(Width w, Binary op, int n, bool left) -> Function {
+    let f = Function::new(
+        [w],
+        if op == Binary::LtS || op == Binary::GtU {
+            Width::I32
+        } else {
+            w
+        },
+    );
+    let k = f.push(Node::Const(w, n));
+    f.output = f.push(
+        if left {
+            Node::Apply(op, k, 0)
+        } else {
+            Node::Apply(op, 0, k)
+        },
+    );
+    return f;
+}
+
+test("x86-64 writes an empty prefix only for the low byte of four registers") {
+    let code = Code::reserve(32);
+    code.x86_rr(0x03, 0, 7, false);
+    code.x86_rr(0x0f92, 0, 1, false);
+    code.x86_rr(0x0f92, 0, 6, false);
+    code.x86_rr(0x0fb6, 1, 7, false);
+    code.x86_rr(0x0fb7, 1, 7, false);
+    code.x86_rr(0x03, 0, 7, true);
+    let expected: Vec<int> = [
+        0x03, 0xc7, 0x0f, 0x92, 0xc1, 0x40, 0x0f, 0x92, 0xc6, 0x40, 0x0f, 0xb6, 0xcf, 0x0f, 0xb7, 0xcf, 0x48, 0x03, 0xc7,
+    ];
+    assert!(same(code.finish(), expected));
+}
+
+test("x86-64 masks, negates, scales and tests without a literal") {
+    let w = Width::I64;
+    assert!(same(x86(literal(w, Binary::And, 255, false)), [0x40, 0x0f, 0xb6, 0xc7, 0xc3]));
+    assert!(same(x86(literal(w, Binary::And, 65535, true)), [0x0f, 0xb7, 0xc7, 0xc3]));
+    assert!(same(x86(literal(w, Binary::And, 0xffffffff, false)), [0x8b, 0xc7, 0xc3]));
+    assert!(same(x86(literal(w, Binary::Sub, 0, true)), [0x48, 0x8b, 0xc7, 0x48, 0xf7, 0xd8, 0xc3]));
+    assert!(same(x86(literal(w, Binary::Mul, 9, false)), [0x48, 0x8d, 0x04, 0xff, 0xc3]));
+    // xor eax, eax; test rdi, rdi; setl al
+    assert!(
+        same(x86(literal(w, Binary::LtS, 0, false)), [0x33, 0xc0, 0x48, 0x85, 0xff, 0x0f, 0x9c, 0xc0, 0xc3]),
+    );
+    let zero = Function::new([w], w);
+    zero.output = zero.push(Node::Const(w, 0));
+    assert!(same(x86(zero), [0x33, 0xc0, 0xc3]));
+}
+
+test("AArch64 encodes masks, negation and small factors in one instruction") {
+    let ret = 0xd65f03c0;
+    let w = Width::I64;
+    assert!(equal(arm(literal(w, Binary::And, 255, false)), [0x92401c00, ret]));
+    assert!(equal(arm(literal(w, Binary::And, -256, true)), [0x9278dc00, ret]));
+    assert!(equal(arm(literal(w, Binary::Or, 0x5555555555555555, false)), [0xb200f000, ret]));
+    assert!(equal(arm(literal(Width::I32, Binary::Xor, 0x55555555, false)), [0x5200f000, ret]));
+    assert!(equal(arm(literal(Width::I32, Binary::And, 0x80000001, false)), [0x12010400, ret]));
+    assert!(equal(arm(literal(w, Binary::Xor, -1, false)), [0xaa2003e0, ret]));
+    assert!(equal(arm(literal(w, Binary::Sub, 0, true)), [0xcb0003e0, ret]));
+    assert!(equal(arm(literal(w, Binary::Mul, 5, false)), [0x8b000800, ret]));
+    // No run of ones: the literal needs a register.
+    assert!(arm(literal(w, Binary::And, 0x12345678, false)).len() == 4);
+    assert!(arm(literal(w, Binary::And, 0x55555555, false)).len() == 4);
+}
+
+test("RV64 subtracts from the zero register") {
+    assert!(equal(riscv(literal(Width::I64, Binary::Sub, 0, true)), [0x40a00533, 0x8067]));
+    assert!(equal(riscv(literal(Width::I32, Binary::Sub, 0, true)), [0x40a0053b, 0x8067]));
+}
+
+fn float(Width w, int bits) -> Function {
+    let none: Vec<Width> = [];
+    let f = Function::new(none, w);
+    f.output = f.push(Node::Const(w, bits));
+    return f;
+}
+
+test("small floating-point constants need no integer register") {
+    let ret = 0xd65f03c0;
+    let d = Width::F64;
+    let s = Width::F32;
+    assert!(same(x86(float(d, 0)), [0x0f, 0x57, 0xc0, 0xc3]));
+    assert!(same(x86(float(s, 0)), [0x0f, 0x57, 0xc0, 0xc3]));
+    assert!(equal(arm(float(d, 0)), [0x2f00e400, ret]));
+    assert!(equal(arm(float(d, 0x3ff0000000000000)), [0x1e6e1000, ret])); // 1.0
+    assert!(equal(arm(float(d, -0x4040000000000000)), [0x1e781000, ret])); // -0.125
+    assert!(equal(arm(float(s, 0x41f80000)), [0x1e27f000, ret])); // 31.0
+    // 32.0 and 0.1 have no short form, and neither has negative zero.
+    assert!(arm(float(s, 0x42000000)).len() > 2);
+    assert!(arm(float(d, 0x3fb999999999999a)).len() > 2);
+    assert!(arm(float(d, 1 << 63)).len() > 2);
+    assert!(equal(riscv(float(d, 0)), [0xf2000553, 0x8067]));
+}
+
+// Count a value up to zero, or leave at once.
+fn sign_loop() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    entry.exit = Exit::Jump(new Edge(1, [0]));
+    let body = Block::new([w]);
+    let one = body.push(Node::Const(w, 1));
+    let next = body.push(Node::Apply(Binary::Add, 0, one));
+    let zero = body.push(Node::Const(w, 0));
+    let again = body.push(Node::Apply(Binary::LtS, next, zero));
+    body.exit = Exit::Branch(again, new Edge(1, [next]), new Edge(2, [next]));
+    let end = Block::new([w]);
+    end.exit = Exit::Return(0);
+    return new Graph([entry, body, end], w);
+}
+
+test("AArch64 branches on the sign bit") {
+    let code = words(generate_graph(new Aapcs(), sign_loop()).unwrap_or(Vec::new()));
+    // ADD x0, x0, #1; TBNZ x0, #63, -4; RET
+    assert!(equal(code, [0x91000400, 0xb7ffffe0, 0xd65f03c0]));
+}
+
+test("x86-64 clears a boolean before a floating-point comparison") {
+    let d = Width::F64;
+    let f = Function::new([d, d], Width::Bool);
+    f.output = f.push(Node::CompareFloat(FloatCmp::Gt, 0, 1));
+    // xor eax, eax; ucomisd xmm0, xmm1; seta al
+    assert!(same(x86(f), [0x33, 0xc0, 0x66, 0x0f, 0x2e, 0xc1, 0x0f, 0x97, 0xc0, 0xc3]));
+}

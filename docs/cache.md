@@ -148,6 +148,10 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 35 writes masks, tests of zero, zero constants and
+comparisons in fewer bytes. Upgrading from revision 34 repopulates both raw
+and scalar entries on every target.
+
 Code generation revision 34 emits the moves of an edge to a later block after
 the last block, so that the way to the next block doesn't jump over them.
 Jumps to a block that only jumps on go to its target. Upgrading from revision

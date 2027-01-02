@@ -21,6 +21,52 @@ fn fits<T>(fn(readonly T, int) -> bool accepts, readonly T op, readonly Node nod
     return false;
 }
 
+// A 32-bit literal as the same word in both halves, see accepted.
+fn fits_twice<T>(fn(readonly T, int) -> bool accepts, readonly T op, readonly Node node) -> bool {
+    if let Node::Const(w, n) = node {
+        return w == Width::I32 && accepts(op, (n & 0xffffffff) | (n << 32));
+    }
+    return false;
+}
+
+/// Whether an operation has a form for this literal. A logical operation
+/// on 32 bits can also take one that the encoder reads as the same word in
+/// both halves.
+fn accepted(
+    fn(readonly Binary, int) -> bool accepts,
+    readonly Binary op,
+    readonly Node node,
+) -> bool {
+    return fits(accepts, op, node) || (is_logical(op) && fits_twice(accepts, op, node));
+}
+
+fn is_zero(readonly Node node) -> bool {
+    return match node {
+        Node::Const(Width::I32, n) => (n & 0xffffffff) == 0,
+        Node::Const(_, n) => n == 0,
+        default => false,
+    };
+}
+
+fn is_logical(readonly Binary op) -> bool {
+    return match op {
+        Binary::And => true,
+        Binary::Or => true,
+        Binary::Xor => true,
+        default => false,
+    };
+}
+
+/// A subtraction from zero, which select() returns with its right operand.
+fn negates(Binary op, int imm, int b) -> bool {
+    if imm >= 0 && imm != b {
+        if let Binary::Sub = op {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Only move a literal across an operation with symmetric operands.
 fn commutes(Binary op) -> bool {
     return match op {
@@ -37,6 +83,7 @@ fn commutes(Binary op) -> bool {
 
 // Return the register operand and the literal ID, or -1 for no immediate.
 // The same rule drives physical liveness, allocation and instruction emission.
+// A subtraction from literal zero needs only its right operand, see negates().
 fn select(
     fn(readonly Binary, int) -> bool accepts,
     readonly Vec<Node> nodes,
@@ -45,11 +92,16 @@ fn select(
     int a,
     int b,
 ) -> (int, int) {
-    if b >= params && fits(accepts, op, nodes[b - params]) {
+    if b >= params && accepted(accepts, op, nodes[b - params]) {
         return (a, b);
     }
-    if a >= params && commutes(op) && fits(accepts, op, nodes[a - params]) {
+    if a >= params && commutes(op) && accepted(accepts, op, nodes[a - params]) {
         return (b, a);
+    }
+    if let Binary::Sub = op {
+        if a >= params && is_zero(nodes[a - params]) && fits(accepts, op, nodes[a - params]) {
+            return (b, a);
+        }
     }
     return (a, -1);
 }
