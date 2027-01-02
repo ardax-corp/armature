@@ -29,7 +29,7 @@ GCC = ("-O2", "-ffp-contract=off", "-fno-tree-vectorize", "-fno-tree-loop-distri
        "-fno-ipa-cp", "-fno-ipa-sra", "-fno-ipa-ra", "-fno-stack-protector",
        "-fno-optimize-sibling-calls")
 COMPILERS = {
-    ("x86_64", "gcc"): ("gcc", *GCC, "-fcf-protection=none"),
+    ("x86_64", "gcc"): ("gcc", *GCC, "-march=x86-64", "-fcf-protection=none"),
     ("x86_64", "clang"): ("clang", "-O2", "-ffp-contract=off", "-fno-vectorize", "-fno-slp-vectorize",
                           "-fno-optimize-sibling-calls", "-mllvm", "-disable-loop-idiom-all"),
     ("aarch64", "gcc"): ("aarch64-linux-gnu-gcc", *GCC, "-mbranch-protection=none"),
@@ -67,13 +67,13 @@ def sizes(data):
     return {"bytes": code, "unwind": unwind}
 
 
-def link(driver, source, placement, path):
+def link(driver, source, placement, path, symbol="run"):
     subprocess.run([driver, "-nostdlib", "-static", "-Wl,--build-id=none", "-Wl,-z,noexecstack",
                     f"-Wl,--defsym=placement={placement * 16}", "-Wl,-T,benchmarks/image.ld",
-                    source, "-o", path], check=True)
+                    f"-Wl,--gc-sections,-e,{symbol}", source, "-o", path], check=True)
     found, symbols = parse(path.read_bytes())
     (address, body), = ((address, body) for name, _, address, body in found if name == ".image")
-    return bytes(address - costs.BASE) + body, symbols["run"] - costs.BASE
+    return bytes(address - costs.BASE) + body, symbols[symbol] - costs.BASE
 
 
 def compile_other(arch, compiler, case, path):

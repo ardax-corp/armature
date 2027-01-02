@@ -1,7 +1,6 @@
-// Native Linux C++ exceptions cross generated frames only. The C++ caller
+// Native C++ exceptions cross generated frames only. The C++ caller
 // catches them before returning to the Coil loader's entry borrow.
 use cleanup_image::build;
-use armature::builtins::Native;
 use armature::cleanup_values::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -16,9 +15,11 @@ use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::Loaded;
-use armature::jit::host;
+use armature::jit::host_target;
 use armature::jit::load;
 use armature::jit::page_size;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -46,8 +47,13 @@ fn check(Loaded code, int seed, int bias) -> Result<unit, LoadError> {
 
 // The owner in argument zero has no ordinary uses. The F64 parameter
 // survives the call and needs a separate home from the cleanup slots.
-fn packed_image(Native cpu, int page) -> Result<Plan, Error> {
-    let m = Module::unwind(cpu);
+fn packed_image(TargetSpec spec, int page) -> Result<Plan, Error> {
+    let m = match Module::for_target(spec, true) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
     let w = Width::I64;
     let b = Block::new([w, w, w, Width::F64]);
     let sig = new Prototype([Width::I64x2, Width::F64], Width::I64x2);
@@ -64,9 +70,9 @@ fn packed_image(Native cpu, int page) -> Result<Plan, Error> {
 }
 
 fn main() {
-    let cpu = host()?;
+    let spec = host_target()?;
     let page = page_size()?;
-    let plan = match build(cpu, page) {
+    let plan = match build(spec, page) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);
@@ -88,8 +94,8 @@ fn main() {
         check(b, -1 - i, 23)?;
         b.close()?;
     }
-    if cpu != Native::Lp64d {
-        let packed = match packed_image(cpu, page) {
+    if spec.abi != PlatformAbi::LinuxLp64d {
+        let packed = match packed_image(spec, page) {
             Ok(layout) => layout,
             Err(error) => {
                 raise LoadError::Link(error);

@@ -8,9 +8,11 @@ use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Error;
 use armature::ir::Extension;
+use armature::ir::FloatCmp;
 use armature::ir::FloatOp;
 use armature::ir::Narrow;
 use armature::ir::Node;
+use armature::ir::Unary;
 use armature::ir::Width;
 use armature::ssa::Builder;
 use armature::ssa::localize;
@@ -35,7 +37,8 @@ shared class Loop {
     pub index: int,
     pub lane: int,
     pub kind: Extension,
-    pub depth: int,
+    // Read only element i of the first array, so that the loop is a search.
+    pub single: bool,
 }
 
 fn put(Loop l, Node node) -> int {
@@ -55,9 +58,15 @@ fn place(Loop l, int base) -> int {
 }
 
 fn load(Loop l, int base) -> int {
-    let p = place(l, base);
+    let p = place(l, if l.single {
+        A
+    } else {
+        base
+    });
     let offset = l.r.next(5);
-    if offset == 1 {
+    if l.single {
+        offset = 0;
+    } else if offset == 1 {
         offset = l.bytes;
     } else if offset == 2 {
         offset = -l.bytes;
@@ -207,14 +216,8 @@ fn total(Loop l, int acc) -> int {
     };
 }
 
-/// Loop over elements 1 to n, so that neighbors on both sides exist.
-fn random_loop(int seed) -> Result<Graph, Error> {
-    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
-    for _ in 0..3 {
-        let _ = r.next(2);
-    }
-    let w = Width::I64;
-    let (width, bytes) = [
+fn element_type(Random r) -> (Width, int) {
+    return [
         (Width::I32, 1),
         (Width::I32, 2),
         (Width::I32, 4),
@@ -223,14 +226,182 @@ fn random_loop(int seed) -> Result<Graph, Error> {
         (Width::F32, 4),
         (Width::F64, 8),
     ][r.next(7)];
-    let b = open();
-    let whole = bytes >= 4 && (width == Width::I32 || width == Width::I64);
-    let lane = match width {
+}
+
+fn repeated(Builder b, Width width) -> int {
+    return match width {
         Width::I32 => low(b, K),
         Width::I64 => K,
         Width::F32 => b.push(Node::Convert(Conversion::Bitcast, low(b, K))),
         default => b.push(Node::Convert(Conversion::Bitcast, K)),
     };
+}
+
+// Signed, unsigned and I32 indices, and two kinds of counting down.
+class Bounds {
+    pub style: int,
+    pub start: int,
+    pub width: Width,
+    pub end: int,
+    pub short: int,
+}
+
+impl Bounds {
+    pub static fn open(Builder b, int style) -> Bounds {
+        let narrow = style == 2 || style == 3;
+        let start = if narrow {
+            small(b, 1)
+        } else if style == 4 {
+            N
+        } else {
+            c(b, 1)
+        };
+        let end = op(b, Binary::Add, N, c(b, 1));
+        let width = if narrow {
+            Width::I32
+        } else {
+            Width::I64
+        };
+        return new Bounds(style, start, width, end, low(b, end));
+    }
+
+    pub fn test(Builder b, int i) -> int {
+        return match self.style {
+            0 => op(b, Binary::LtU, i, self.end),
+            1 => op(b, Binary::LeS, i, N),
+            2 => op(b, Binary::LtS, i, self.short),
+            3 => op(b, Binary::LtU, i, self.short),
+            4 => op(b, Binary::GtS, i, c(b, 0)),
+            default => op(b, Binary::Ne, i, self.end),
+        };
+    }
+
+    // `count` is the number of elements before this one.
+    pub fn index(Builder b, int i, int count) -> int {
+        return match self.style {
+            2 => sext(b, i),
+            3 => zext(b, i),
+            4 => op(b, Binary::Add, count, c(b, 1)),
+            default => i,
+        };
+    }
+
+    pub fn next(Loop l, int i) -> int {
+        let one = put(l, Node::Const(self.width, 1));
+        let change = if self.style == 4 {
+            Binary::Sub
+        } else {
+            Binary::Add
+        };
+        return apply(l, change, i, one);
+    }
+}
+
+// A condition on element i, sometimes joined from two comparisons.
+fn stop(Loop l) -> int {
+    let float = l.width == Width::F32 || l.width == Width::F64;
+    let result = -1;
+    for _ in 0..(1 + l.r.next(2)) {
+        let x = if l.bytes < 4 && l.r.next(6) > 0 {
+            load(l, A)
+        } else {
+            expression(l, 1)
+        };
+        let test = if float {
+            let order = [
+                FloatCmp::Eq,
+                FloatCmp::Ne,
+                FloatCmp::Lt,
+                FloatCmp::Le,
+                FloatCmp::Gt,
+                FloatCmp::Ge,
+                FloatCmp::Ordered,
+                FloatCmp::Unordered,
+            ][l.r.next(8)];
+            let flag = put(l, Node::CompareFloat(order, x, leaf(l)));
+            if l.r.next(3) == 0 {
+                flag = put(l, Node::Unary(Unary::Not, flag));
+            }
+            put(l, Node::Convert(Conversion::BoolToI32, flag))
+        } else {
+            comparison(l, x, leaf(l))
+        };
+        result = if result < 0 {
+            test
+        } else {
+            apply(l, [Binary::And, Binary::Or, Binary::Xor][l.r.next(3)], result, test)
+        };
+    }
+    return result;
+}
+
+/// Search elements 1 to n with one or two stop conditions, each with its
+/// own exit.
+fn random_search(int seed) -> Result<Graph, Error> {
+    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
+    for _ in 0..3 {
+        let _ = r.next(2);
+    }
+    let w = Width::I64;
+    let (width, bytes) = element_type(r);
+    let b = open();
+    let lane = repeated(b, width);
+    let bounds = Bounds::open(b, r.next(6));
+    b.end(jump(1, [bounds.start, c(b, 0)]));
+    let i = b.begin([bounds.width, w]);
+    b.end(branch(bounds.test(b, i), 2, 3));
+    block(b);
+    let kind = if r.next(2) == 0 {
+        Extension::Signed
+    } else {
+        Extension::Unsigned
+    };
+    let index = bounds.index(b, i, i + 1);
+    let l = new Loop(b, r, width, bytes, index, lane, kind, true);
+    let first = stop(l);
+    let flipped = r.next(2) == 0;
+    l
+        .b
+        .end(
+            if flipped {
+                branch(first, 5, 4)
+            } else {
+                branch(first, 4, 5)
+            },
+        );
+    for exit in 1..3 {
+        block(l.b);
+        let code = op(
+            l.b,
+            Binary::Mul,
+            op(l.b, Binary::Add, i + 1, c(l.b, exit * 4096)),
+            c(l.b, 7),
+        );
+        l.b.end(Exit::Return(code));
+    }
+    block(l.b);
+    let twice = r.next(2) == 0;
+    if twice {
+        let second = stop(l);
+        l.b.end(branch(second, 4, 6));
+        block(l.b);
+    }
+    let count = apply(l, Binary::Add, i + 1, number(l, 1));
+    l.b.end(jump(1, [bounds.next(l, i), count]));
+    return localize(l.b.finish(w));
+}
+
+/// Loop over elements 1 to n, so that neighbors on both sides exist.
+fn random_loop(int seed) -> Result<Graph, Error> {
+    let r = new Random((seed * 7919 + 17) & 0x7fffffff);
+    for _ in 0..3 {
+        let _ = r.next(2);
+    }
+    let w = Width::I64;
+    let (width, bytes) = element_type(r);
+    let b = open();
+    let whole = bytes >= 4 && (width == Width::I32 || width == Width::I64);
+    let lane = repeated(b, width);
     let acc = if width == Width::I32 {
         low(b, SEED)
     } else {
@@ -241,45 +412,19 @@ fn random_loop(int seed) -> Result<Graph, Error> {
     } else {
         w
     };
-    // Signed, unsigned and I32 indices, and two kinds of counting down.
     let style = r.next(6);
-    let start = match style {
-        2 => small(b, 1),
-        3 => small(b, 1),
-        4 => N,
-        default => c(b, 1),
-    };
-    let index_width = if style == 2 || style == 3 {
-        Width::I32
-    } else {
-        w
-    };
-    let end = op(b, Binary::Add, N, c(b, 1));
-    let short = low(b, end);
-    b.end(jump(1, [start, acc, c(b, 0)]));
-    let i = b.begin([index_width, acc_width, w]);
-    let test = match style {
-        0 => op(b, Binary::LtU, i, end),
-        1 => op(b, Binary::LeS, i, N),
-        2 => op(b, Binary::LtS, i, short),
-        3 => op(b, Binary::LtU, i, short),
-        4 => op(b, Binary::GtS, i, c(b, 0)),
-        default => op(b, Binary::Ne, i, end),
-    };
-    b.end(branch(test, 2, 3));
+    let bounds = Bounds::open(b, style);
+    b.end(jump(1, [bounds.start, acc, c(b, 0)]));
+    let i = b.begin([bounds.width, acc_width, w]);
+    b.end(branch(bounds.test(b, i), 2, 3));
     block(b);
-    let index = match style {
-        2 => sext(b, i),
-        3 => zext(b, i),
-        4 => op(b, Binary::Add, i + 2, c(b, 1)),
-        default => i,
-    };
+    let index = bounds.index(b, i, i + 2);
     let kind = if r.next(2) == 0 {
         Extension::Signed
     } else {
         Extension::Unsigned
     };
-    let l = new Loop(b, r, width, bytes, index, lane, kind, 0);
+    let l = new Loop(b, r, width, bytes, index, lane, kind, false);
     let result = i + 1;
     let form = r.next(8);
     let sums = whole && form < 4;
@@ -295,13 +440,7 @@ fn random_loop(int seed) -> Result<Graph, Error> {
     if sums && form >= 2 {
         result = total(l, result);
     }
-    let one = put(l, Node::Const(index_width, 1));
-    let change = if style == 4 {
-        Binary::Sub
-    } else {
-        Binary::Add
-    };
-    let next = apply(l, change, i, one);
+    let next = bounds.next(l, i);
     let count = apply(l, Binary::Add, i + 2, number(l, 1));
     l.b.end(jump(1, [next, result, count]));
     block(l.b);

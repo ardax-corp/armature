@@ -1,5 +1,5 @@
-// Optional Linux GDB JIT interface. The symbol image has its own stable
-// storage so no Coil buffer or pointer into the plan escapes registration.
+// Optional GDB JIT interface on Linux and macOS, which LLDB reads as well.
+// The symbol image has its own stable storage so no Coil buffer or pointer into the plan escapes registration.
 use armature::dwarf::Line;
 use armature::dwarf::Scope;
 use armature::dwarf::InlineSite;

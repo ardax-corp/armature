@@ -76,7 +76,10 @@ test("a policy sees each kernel and can keep the scalar loop") {
             g,
             fn (Graph x) => vectorize_counted_loops_if(x, fn (Kernel k) => k.shape == Shape::I8x16),
         )?;
-        let bytes = name == "cipher" || name == "upper" || name == "upper_signed";
+        let bytes = name == "cipher" ||
+                    name == "marks" ||
+                    name == "upper" ||
+                    name == "upper_signed";
         assert!((kernels(out).len() > 0) == bytes);
     }
 }

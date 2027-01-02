@@ -1,8 +1,8 @@
 // Time one flat image from benchmarks/costs.coil on the build host.
-// Arguments are IMAGE ENTRY DATA COUNT ROUNDS. DATA is the initial 4 KiB
-// buffer. Print the result and nanoseconds per call, then replace DATA with
-// the final buffer. Every workload is idempotent, so later rounds must
-// reproduce the first result and buffer.
+// Arguments are IMAGE ENTRY DATA COUNT ROUNDS. DATA is the initial buffer
+// of BUFFER bytes. Print the result and nanoseconds per call, then replace
+// DATA with the final buffer. Every workload is idempotent, so later rounds
+// must reproduce the first result and buffer.
 #define _GNU_SOURCE
 #include <inttypes.h>
 #include <stdio.h>
@@ -11,7 +11,10 @@
 #include <sys/mman.h>
 #include <time.h>
 
-enum { limit = 4096 };
+#ifndef BUFFER
+#define BUFFER 4096
+#endif
+enum { limit = BUFFER };
 static _Alignas(64) unsigned char data[limit], first[limit];
 
 static void fail(const char *what) {

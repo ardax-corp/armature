@@ -89,8 +89,8 @@ Each numbered item can be owned independently unless it names a dependency.
 ### 1. Establish a correctness baseline
 
 **Covered.** [Two harnesses](differential.md) compare compiled graphs with
-Python interpreters on all three Linux ISAs, with passes off and on. Run
-both after any change to IR, passes, allocation or encoding.
+Python interpreters on all three Linux ISAs, Windows x64 and both macOS
+targets, with passes off and on. Run both after any change to IR, passes, allocation or encoding.
 
 | Harness | Covers |
 | --- | --- |
@@ -164,15 +164,17 @@ infer roots from integer width.
 
 On Linux GDB [follows one source value](modules.md#follow-one-value-to-every-instruction)
 through folding, inlining, a spill, a call and a join on all three targets.
+LLDB does the same on both macOS architectures and Linux x86-64, in objects
+and JIT images.
 
-**Audit.** Repeat that trace in the debuggers for macOS and Windows. Use
+**Audit.** Repeat that trace in a debugger for Windows. Use
 `codeview_locals.coil` and the platform frame writers. Inspect actual
 breakpoints, parameters, moving locals, unavailable values, inline frames
 and line stepping. Check prologues, epilogues and multiple exits.
 
-**Gap.** [Linux cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
-already handle explicit owners. Extend protected calls to other ABIs one
-platform at a time. First prove a native stack walk through the frame.
+**Gap.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
+handle explicit owners on Linux and macOS, in objects and JIT images. Extend
+protected calls to Windows. First prove a native stack walk through the frame.
 Then throw through direct and indirect calls with stack arguments, local
 owners and buffered results. Verify cleanup order, exactly-once release
 and propagation to the original catcher. A normal return must skip the
@@ -185,8 +187,11 @@ The Linux loader has tests for two copies, failed loads, retried removal
 and repeated use. The JIT guide states
 [who synchronizes entry, execution and close](jit.md#synchronize-entry-execution-and-close).
 
-**Gaps.** Add macOS hardened-runtime support and native debugger registration
-for macOS and Windows. Start with a platform fixture that loads two copies
+The macOS loader runs [under the hardened runtime](jit.md#sign-for-the-hardened-runtime)
+and registers images with [LLDB](jit.md#debug-in-lldb).
+
+**Gap.** Add native debugger registration
+for Windows. Start with a platform fixture that loads two copies
 of the same symbol at different addresses, invokes each, unloads one and
 looks up the other. Verify page permissions, cache synchronization, unwind
 visibility and deregistration. Use the existing [observer API](jit.md)
@@ -202,12 +207,15 @@ for rebinding, overflow, executable permissions and frame coverage.
 
 **Covered.** [Counted loops](counted-loops.md) with indices, bounds
 checks, narrow elements, several results, totals, minima and maxima.
+[Search loops](search-loops.md) in one array, without a promise about the
+memory behind the match.
 
 **Extensions.** These shapes still run scalar.
 
-- Loops that stop on data, such as a search or an overflow check per
-  element. The pass needs a promise from the client that every element
-  below the index limit is readable, because the packed loop reads ahead.
+- Loops that stop on data and read two arrays or store, such as a
+  comparison of strings or a copy up to a terminator, and an overflow check
+  per element. Two arrays cross a page at different elements, so the packed
+  loop has to step around those.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
 - Chains of vector operations in a function that takes or returns vectors.
@@ -238,7 +246,8 @@ before and after a change. The [cost baseline](costs.md) covers each stage,
 each graph pass on and off, memory, code size, stack traffic and run time
 for fifteen workloads, and `scripts/bench-compare.sh`
 [compares them](costs.md#compare-with-other-compilers) with Cranelift, GCC
-and Clang. Then consult the [design measurements](design.md),
+and Clang. The [largest gaps](costs.md#largest-gaps) come from 62
+[kernels](kernels.md). Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
 and [precision costs](precision.md).
 
@@ -274,8 +283,8 @@ metadata independently versioned.
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
 integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
-on a real GPU are open.
+software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
+are open.
 
 ## Research issue index
 

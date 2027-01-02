@@ -75,20 +75,47 @@ Use `host_platform()?` to distinguish `Platform::MacX86_64` and
 use `Module::for_target(spec, true)?` for native stack walks, then
 `module.plan(page_size()?)?` and `load(plan, imports, exports)?`.
 Supply Apple ABI functions for imports. Use `close()?` after the last
-call and stack walk. The Linux cleanup and GDB APIs remain Linux-only.
+call and stack walk. [Cleanup](#release-owners-during-native-unwinding)
+works as on Linux. So does [debugging](#debug-in-lldb), in LLDB.
 
-The [C API](../runtime/macos_jit.h) requires a process permitted to change
-anonymous writable pages to executable pages. Publication removes write
-access, synchronizes the instruction cache and enables execution only for
-text. A host policy that denies this transition causes publication to fail.
-Hosts requiring hardened-runtime `MAP_JIT` or arm64e are unsupported.
+The [C API](../runtime/macos_jit.h) maps writable pages and later removes
+write access, synchronizes the instruction cache and enables execution only
+for text. No page is ever writable and executable, for any thread.
+arm64e processes are unsupported.
+
+### Sign for the hardened runtime
+
+An application signed with the hardened runtime, as notarization demands,
+needs the `com.apple.security.cs.allow-jit` entitlement. Sign the program
+that hosts the loader with [this file](../runtime/macos_jit.entitlements)
+or add its key to your own.
+
+```sh
+codesign --force --sign - --options runtime \
+    --entitlements runtime/macos_jit.entitlements target/check-macos-jit
+```
+
+The loader maps its pages with `MAP_JIT`. Without the entitlement the
+system refuses that mapping and `armature_jit_reserve` returns the error.
+An ordinary mapping would succeed there, and the process would be killed
+at the first call. Programs without the hardened runtime need no entitlement.
+
+CI runs the signed program on both architectures. GitHub's Macs do not
+enforce the hardened runtime, so the refusal itself is
+[not tested there yet](https://github.com/ardax-corp/armature/issues/88).
+Run `target/check-macos-jit unentitled` after signing without entitlements
+to check it on your Mac.
 
 For a custom loader, publish before registering frames. If
 `plan.frame_offset()` is nonzero, pass `base + plan.frame_offset()` to
-`armature_jit_register_frames`. Darwin registers each function description
-entry separately, using the shared common information entry for initial
-rules. Keep the whole mapping live through deregistration at the same
-address. Release it only after deregistration succeeds.
+`armature_jit_register_frames`. From macOS 14 the loader answers the
+system unwinder's own question for the tables of an address, with a Mach
+header for each image. Cleanup on Apple Silicon needs that header: the
+unwinder crashes when a landing pad belongs to a function from
+`__register_frame`. Older systems get each function description entry that
+way, which is enough for stack walks. On Apple Silicon they return
+`-ENOTSUP` for an image with cleanup, so it never loads. Keep the whole mapping live through
+deregistration at the same address, and release it only afterwards.
 
 ## Windows x64
 
@@ -130,7 +157,7 @@ the mapping. Keep the mapping alive if deregistration fails.
 The Coil loader manages this lifetime through `close()?`.
 
 Windows supports native stack walking. The cleanup landing pads and
-GDB registration described below are Linux features.
+debugger registration described below are for Linux and macOS.
 
 ## Embed the loader
 
@@ -371,7 +398,8 @@ call. Maps without sites skip this index.
 
 ## Release owners during native unwinding
 
-On Linux, start with `armature::image::Module::unwind(host()?)`. The
+On Linux and macOS, start with
+`armature::image::Module::for_target(host_target()?, true)`. The
 [example graph](../examples/cleanup_image.coil) protects two nested
 calls and a second call in the outer function. The
 [Coil host](../examples/jit_cleanup.coil) loads two copies with different
@@ -399,7 +427,7 @@ original exception and checks the owner values and release order.
    then resumes the original exception. Keep the image live throughout.
    Keep catch clauses and panic recovery in the host.
 
-Run `scripts/check-jit-cleanup.sh` with a C++17 compiler and libgcc.
+Run `scripts/check-jit-cleanup.sh` on Linux or macOS with a C++17 compiler.
 On an x86-64 Linux host add `--cross` to run the same graph under QEMU
 for AArch64 and RV64 using their Linux cross compilers.
 `scripts/check-owner-paths.sh --cross` fails
@@ -439,6 +467,26 @@ addresses remain valid across independent loads. This copy excludes
 exception tables and user data.
 Use ordinary `plan` and `load` to skip debugger metadata and omit the
 debug runtime entirely.
+
+### Debug in LLDB
+
+LLDB reads the same registry on Linux and macOS. On macOS turn its reader
+on first, in the session or in `~/.lldbinit`.
+
+```text
+settings set plugin.jit-loader.gdb.enable on
+```
+
+Build [macos_debug.c](../runtime/macos_debug.c) instead of `linux_debug.c`
+into the `armature_jit` archive. Everything else in this section and the
+next ones applies. `breakpoint set --name FUNCTION` waits for images that
+load later, `image lookup --address ADDRESS` finds a function and its source
+line, and `frame variable` reads locals and named parameters.
+
+- `scripts/check-jit-lldb.sh` checks symbols, lines, scoped locals, caller
+  frames and removal for two loads of one plan.
+- `scripts/check-value-trace-lldb.sh` [follows one value](modules.md#follow-one-value-to-every-instruction)
+  through every instruction of an object and two images.
 
 ### Inspect named data in GDB
 

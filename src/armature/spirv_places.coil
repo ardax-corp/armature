@@ -1,0 +1,233 @@
+// Which memory an address points into. A graph treats every address as I64,
+// but a shader reaches a storage buffer through a variable of its own. The
+// value of such an address is the offset in that buffer.
+use armature::flow::analyze_flow;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use collections::map::HashMap;
+
+// An ordinary number or a device address. Other values index the places.
+const PLAIN = -1;
+
+// A block that no path reaches.
+const UNKNOWN = -2;
+
+fn plain(int n) -> Vec<int> {
+    let row: Vec<int> = Vec::with_capacity(n);
+    for _ in 0..n {
+        row.push(PLAIN);
+    }
+    return row;
+}
+
+/// One function of the module. A graph that gets addresses into different
+/// buffers from different callers appears once for each combination.
+class Body {
+    pub name: string,
+    pub graph: Graph,
+    pub types: Vec<Vec<Width>>,
+    // The place of each block parameter.
+    pub origins: Vec<Vec<int>>,
+}
+
+/// All functions of a module. The first is the entry point.
+class Program {
+    pub bodies: Vec<Body>,
+    // Whether some access uses a device address.
+    pub addressed: bool,
+}
+
+// Operations on an address that keep or drop its place.
+fn origin(Node node, Vec<int> row) -> Result<int, Error> {
+    let inputs: Vec<int> = match node {
+        Node::Apply(op, a, b) => {
+            let x = row[a];
+            let y = row[b];
+            if op == Binary::Add && (x == PLAIN || y == PLAIN) {
+                return Ok(
+                    if x == PLAIN {
+                        y
+                    } else {
+                        x
+                    },
+                );
+            }
+            if op == Binary::Sub && y == PLAIN {
+                return Ok(x);
+            }
+            // Offsets into one buffer have a distance and an order.
+            if x == y && (op == Binary::Sub || is_comparison(op)) {
+                return Ok(PLAIN);
+            }
+            [a, b]
+        },
+        Node::Select(_, a, b) => {
+            if row[a] == row[b] {
+                return Ok(row[a]);
+            }
+            [a, b]
+        },
+        Node::Convert(op, a) => {
+            if op == Conversion::Spill || op == Conversion::Reload {
+                return Ok(row[a]);
+            }
+            [a]
+        },
+        Node::Unary(_, a) => [a],
+        // Writing an address to memory would lose its place.
+        Node::Store(_, a) => [a],
+        Node::StoreAt(_, _, a) => [a],
+        Node::StoreNarrow(_, _, a) => [a],
+        Node::StoreNarrowAt(_, _, _, a) => [a],
+        default => Vec::new(),
+    };
+    for id in inputs {
+        if row[id] != PLAIN {
+            raise Error::Unsupported("the address of a storage buffer only takes an offset");
+        }
+    }
+    return Ok(PLAIN);
+}
+
+/// The place of each value in a block, from those of its parameters.
+fn places_in(Vec<Node> nodes, Vec<int> params) -> Result<Vec<int>, Error> {
+    let row = params;
+    for node in nodes {
+        row.push(origin(node, row)?);
+    }
+    return Ok(row);
+}
+
+fn address_of(Node node) -> int {
+    return match node {
+        Node::Load(_, p) => p,
+        Node::LoadAt(_, p, _) => p,
+        Node::LoadNarrow(_, _, _, p) => p,
+        Node::LoadNarrowAt(
+            _,
+            _,
+            _,
+            p,
+            _,
+        ) => p,
+        Node::Store(p, _) => p,
+        Node::StoreAt(p, _, _) => p,
+        Node::StoreNarrow(_, p, _) => p,
+        Node::StoreNarrowAt(_, p, _, _) => p,
+        default => -1,
+    };
+}
+
+// The places of the block parameters while they are being found. It is
+// shared, because a copy per edge would take quadratic time.
+shared class Rows {
+    pub of: Vec<Vec<int>>,
+}
+
+impl Rows {
+    pub fn pass(Edge e, Vec<int> row) -> Result<unit, Error> {
+        for i in 0..e.args.len() {
+            let from = row[e.args[i]];
+            let known = self.of[e.target][i];
+            if known == UNKNOWN {
+                self.of[e.target][i] = from;
+            } else if known != from {
+                raise Error::Unsupported("an address points into one storage buffer or another");
+            }
+        }
+        return Ok(());
+    }
+}
+
+/// Follow the places of the inputs through the entry point and every
+/// function it calls. functions holds verified names without recursion.
+fn trace(
+    Graph g,
+    Vec<Vec<Width>> types,
+    Vec<int> inputs,
+    Vec<(string, Graph, Vec<Vec<Width>>)> functions,
+) -> Result<Program, Error> {
+    let known: HashMap<string, (Graph, Vec<Vec<Width>>)> = HashMap::new();
+    for (name, body, verified) in functions {
+        known.insert(name, (body, verified));
+    }
+    let program = new Program([new Body("", g, types, [inputs])], false);
+    let next = 0;
+    while next < program.bodies.len() {
+        let body = program.bodies[next];
+        let blocks = body.graph.blocks;
+        let origins = new Rows([body.origins[0]]);
+        for i in 1..blocks.len() {
+            let row: Vec<int> = Vec::new();
+            for _ in blocks[i].params {
+                row.push(UNKNOWN);
+            }
+            origins.of.push(row);
+        }
+        // Each block comes after a block that leads to it.
+        let flow = analyze_flow(blocks)?;
+        for index in flow.order {
+            let b = blocks[index];
+            let row = places_in(b.nodes, origins.of[index])?;
+            for node in b.nodes {
+                let address = address_of(node);
+                if address >= 0 && row[address] == PLAIN {
+                    program.addressed = true;
+                }
+                if let Node::Direct(name, args, _) = node {
+                    let passed: Vec<int> = Vec::new();
+                    for id in args {
+                        passed.push(row[id]);
+                    }
+                    if find(program.bodies, name, passed) < 0 {
+                        if let Some(found) = known.get(name) {
+                            let (callee, verified) = found;
+                            if callee.blocks[0].params.len() != passed.len() {
+                                raise Error::SignatureMismatch(name);
+                            }
+                            program.bodies.push(new Body(name, callee, verified, [passed]));
+                        }
+                    }
+                }
+            }
+            match b.exit {
+                Exit::Jump(e) => {
+                    origins.pass(e, row)?;
+                },
+                Exit::Branch(_, yes, no) => {
+                    origins.pass(yes, row)?;
+                    origins.pass(no, row)?;
+                },
+                Exit::Return(v) => {
+                    if row[v] != PLAIN {
+                        raise Error::Unsupported(
+                            "a function returns the address of a storage buffer",
+                        );
+                    }
+                },
+                default => {},
+            }
+        }
+        body.origins = origins.of;
+        program.bodies[next] = body;
+        next += 1;
+    }
+    return Ok(program);
+}
+
+/// The function that a call with these places reaches, or -1.
+fn find(Vec<Body> bodies, string name, Vec<int> passed) -> int {
+    for i in 1..bodies.len() {
+        if bodies[i].name == name && bodies[i].origins[0] == passed {
+            return i;
+        }
+    }
+    return -1;
+}

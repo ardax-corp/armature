@@ -1,0 +1,163 @@
+// Images, sound and other signals. The C form of each kernel is in
+// benchmarks/kernels/images.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+const H = Width::I32;
+
+const S = Width::F32;
+
+fn differences() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // a, b, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 2);
+    let d = b.sub(b.byte(0, i), b.byte(1, i));
+    let size = b.pick(b.op(Binary::LtS, d, b.k(0)), b.sub(b.k(0), d), d);
+    b.again([b.next(i), b.add(i + 1, b.wide_signed(size))]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn blend() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, H, W]); // out, a, b, weight, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 4);
+    let left = b.mul(b.byte(1, i), 3);
+    let right = b.mul(b.byte(2, i), b.sub(b.k(256), 3));
+    b.store_byte(0, i, b.op(Binary::ShrU, b.add(left, right), b.k(8)));
+    b.again([b.next(i)]);
+    return called(
+        b,
+        i,
+        false,
+        [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Word(H, 77), Arg::Count],
+    );
+}
+
+fn gray() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, rgb, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let red = b.mul(b.k(77), b.byte(1, b.mul(i, b.c(3))));
+    let green = b.mul(b.k(150), b.byte(1, b.add(b.mul(i, b.c(3)), b.c(1))));
+    let blue = b.mul(b.k(29), b.byte(1, b.add(b.mul(i, b.c(3)), b.c(2))));
+    b.store_byte(0, i, b.op(Binary::ShrU, b.add(b.add(red, green), blue), b.k(8)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn stencil() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, x, n
+    let i = b.repeat([b.c(1)]);
+    b.below(i, b.sub(2, b.c(1)));
+    let sum = b.float(FloatOp::Add, b.load(S, 1, b.sub(i, b.c(1))), b.load(S, 1, i));
+    sum = b.float(FloatOp::Add, sum, b.load(S, 1, b.next(i)));
+    b.store(0, i, b.float(FloatOp::Mul, sum, b.f(0x3e800000)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn blur() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let i = b.repeat([b.c(1)]);
+    b.below(i, b.sub(2, b.c(1)));
+    let sum = b.add(b.byte(1, b.sub(i, b.c(1))), b.mul(b.byte(1, i), b.k(2)));
+    sum = b.add(b.add(sum, b.byte(1, b.next(i))), b.k(2));
+    b.store_byte(0, i, b.op(Binary::ShrU, sum, b.k(2)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn fir() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // y, x, h, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let j = b.repeat([b.c(0), b.f(0)]);
+    b.below(j, b.c(8));
+    let product = b.float(FloatOp::Mul, b.load(S, 1, b.add(i, j)), b.load(S, 2, j));
+    b.again([b.next(j), b.float(FloatOp::Add, j + 1, product)]);
+    b.store(0, i, j + 1);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn saturating_add() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, a, b, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let sum = b.add(b.byte(1, i), b.byte(2, i));
+    b.store_byte(0, i, b.pick(b.op(Binary::GtU, sum, b.k(255)), b.k(255), sum));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn clip() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, S, S, W]); // out, x, low, high, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 4);
+    let low = b.compare(FloatCmp::Lt, b.load(S, 1, i), 2);
+    let v = b.pick(low, 2, b.load(S, 1, i));
+    b.store(0, i, b.pick(b.compare(FloatCmp::Gt, v, 3), 3, v));
+    b.again([b.next(i)]);
+    return called(
+        b,
+        i,
+        false,
+        [Arg::At(4096), Arg::At(0), Arg::Word(S, 0xbf800000), Arg::Word(S, 0x3f800000), Arg::Count],
+    );
+}
+
+fn mix() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, a, b, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 3);
+    let sum = b.add(b.signed_half(1, i), b.signed_half(2, i));
+    sum = b.pick(b.op(Binary::LtS, sum, b.k(-32768)), b.k(-32768), sum);
+    sum = b.pick(b.op(Binary::GtS, sum, b.k(32767)), b.k(32767), sum);
+    b.store_half(0, i, sum);
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn maximum() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(1), b.load(H, 0, b.c(0))]);
+    b.below(i, 1);
+    let more = b.op(Binary::GtS, b.load(H, 0, i), i + 1);
+    b.again([b.next(i), b.pick(more, b.load(H, 0, i), i + 1)]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn power() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, z, n
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let re = b.load(S, 1, b.mul(i, b.c(2)));
+    let im = b.load(S, 1, b.next(b.mul(i, b.c(2))));
+    let squares = b.float(FloatOp::Mul, re, re);
+    b.store(0, i, b.float(FloatOp::Add, squares, b.float(FloatOp::Mul, im, im)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(8192), Arg::At(0), Arg::Count]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("sad_u8", differences),
+        ("blend_u8", blend),
+        ("gray_u8", gray),
+        ("stencil_f32", stencil),
+        ("blur_u8", blur),
+        ("fir_f32", fir),
+        ("saturating_add_u8", saturating_add),
+        ("clip_f32", clip),
+        ("mix_i16", mix),
+        ("max_i32", maximum),
+        ("power_f32", power),
+    ];
+}

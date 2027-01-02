@@ -156,6 +156,11 @@ fn expand(Kernel k, Vec<int> last) -> Function {
                                 }
                                 let predicate = f.push(Node::Apply(op, x, y));
                                 comparison_bits(f, predicate, zero, stride == 8)
+                            } else if w == Width::F32 || w == Width::F64 {
+                                x = f.push(Node::Convert(Conversion::Bitcast, x));
+                                y = f.push(Node::Convert(Conversion::Bitcast, y));
+                                let bits = f.push(Node::Apply(op, x, y));
+                                f.push(Node::Convert(Conversion::Bitcast, bits))
                             } else {
                                 f.push(Node::Apply(op, x, y))
                             }
