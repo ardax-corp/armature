@@ -87,7 +87,8 @@ Compile work counts the host instructions of a whole build for x86-64.
 - `Level::Full` adds every other pass of this library that needs no
   decision from you: vector versions of [counted loops](counted-loops.md)
   and [searches](search-loops.md) (not on RV64 without the V extension), [values across blocks and out of
-  loops](values-across-blocks.md), [overwritten stores](dead-stores.md),
+  loops](values-across-blocks.md), [pointers in place of index
+  arithmetic](rotate-loops.md#replace-index-arithmetic), [overwritten stores](dead-stores.md),
   [repeated parameters](coalesce-params.md) and [neighbouring
   operations](vectors.md#automatic-straight-line-vectorization). On the
   [62 kernels](kernels.md) it executes 24% fewer instructions than the
@@ -202,6 +203,7 @@ you pass to `optimize` or `places::transform`.
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
+| [`strides::simplify_indices_tracked`](rotate-loops.md#replace-index-arithmetic) | Operations in front of a loop take the position of its first one. |
 | [`masks::remove_masks_tracked`](values-across-blocks.md#remove-masks-that-change-nothing) | A removed mask loses its position. |
 | [`reciprocal::multiply_divisions_tracked`](typed.md#reducing-scalar-division-by-constants) | The last operation in place of a division keeps its position. |
 | [`updates::delay_updates_tracked`](rotate-loops.md#update-a-counter-after-its-last-use) | Each operation keeps its position. |

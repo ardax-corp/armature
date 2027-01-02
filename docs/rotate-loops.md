@@ -110,3 +110,40 @@ survive the call.
 Run it after all passes that merge values, such as value reuse and
 [addresses inside accesses](memory.md#share-an-index-between-accesses).
 `updates::delay_updates_tracked` keeps the source position of each operation.
+
+## Replace index arithmetic
+
+A frontend computes each element address from the counter. In a loop of one
+block, `armature::strides::simplify_indices` replaces that work in two ways:
+
+- A product such as `i * columns` grows by the same amount in every round. It
+  becomes a value of its own that the loop adds to, together with the sums and
+  shifts around it. A whole address becomes a moving pointer.
+- An address with several fixed parts, as in `p + (row + i) * 8`, gets their
+  sum `p + row * 8` from in front of the loop, and adds only the counter.
+
+```text
+x = load(p + (i * n + j) * 8)   →   x = load(at)
+i = i + 1                           at = at + n * 8
+                                    i = i + 1
+```
+
+Pass the [`address_form`](memory.md#share-an-index-between-accesses) of the
+target. x86-64 and AArch64 keep `p + i * 8` as it is, because their loads
+contain it. With `Form::Plain`, for RV64 and WebAssembly, it becomes a pointer.
+
+The pass leaves a product alone if its high half is read too, as in a check
+for overflow. A loop carries at most twelve integers, as more would not stay in
+registers. All arithmetic wraps as before, and no load moves.
+
+Run it after [values have left the loop](values-across-blocks.md), and
+`merge_blocks` after it. Instructions executed in the full level:
+
+| | x86-64 | AArch64 | RV64 |
+| --- | ---: | ---: | ---: |
+| `matrix` | 1,835 → 1,589 | 1,721 → 1,596 | 2,112 → 1,586 |
+| `matmul_f32` in the [kernels](kernels.md) | −26% | −19% | −37% |
+| All 62 kernels, geometric mean | −1.4% | −1.3% | −4.5% |
+
+`strides::simplify_indices_tracked` gives the operations in front of the loop
+the source position of its first operation.
