@@ -1,5 +1,4 @@
 // Shared by the native host and the cross-compiled cleanup test.
-use armature::builtins::Native;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
 use armature::graph::Block;
@@ -11,9 +10,15 @@ use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::targets::TargetSpec;
 
-fn build(Native cpu, int page) -> Result<Plan, Error> {
-    let m = Module::unwind(cpu);
+fn build(TargetSpec spec, int page) -> Result<Plan, Error> {
+    let m = match Module::for_target(spec, true) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
     let w = Width::I64;
     let inner = Block::new([w, w]);
     let call = inner.push(Node::Direct("probe", [0, 1], w));

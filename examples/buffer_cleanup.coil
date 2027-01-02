@@ -1,8 +1,8 @@
 // Protect C calls returning a three-word struct through a hidden buffer.
-use armature::builtins::Native;
-use armature::elf::Module;
-use armature::elf::ReleaseArg;
-use armature::elf::ReleaseValue;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
+use armature::cleanup_writer::open_cleanup;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -11,6 +11,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
+use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
@@ -19,7 +20,7 @@ use io::sync::write_all;
 // AAPCS64 returns these fields in FP registers. Armature writes them
 // to the explicit destination only on normal return. Use the call's
 // address result for triples and leave it unused for quads.
-fn hfa_calls(Module m) -> Result<unit, Error> {
+fn hfa_calls(CleanupWriter m) -> Result<unit, Error> {
     let w = Width::I64;
     for item in [
         ("f3", Width::F32TripleResult),
@@ -37,7 +38,7 @@ fn hfa_calls(Module m) -> Result<unit, Error> {
                 0
             },
         );
-        let _ = m.graph_cleanup_args(
+        let _ = (m.graph_args)(
             "receive_" + suffix,
             new Graph([b], w),
             [new ReleaseArg(0, call, 1, "drop_hfa")],
@@ -46,24 +47,25 @@ fn hfa_calls(Module m) -> Result<unit, Error> {
     return Ok(());
 }
 
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
+    };
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
         raise Error::BadBody;
     }
-    let target = match TargetSpec::parse(argv[1]) {
-        Ok(t) => t,
-        Err(message) => {
-            raise Error::Unsupported(message);
-        },
-    };
-    let cpu = match target.linux_abi() {
-        Some(cpu) => cpu,
-        None => {
-            raise Error::BadBody;
-        },
-    };
-    let m = Module::unwind(cpu);
+    let m = open(argv[1])?;
     let w = Width::I64;
     let result = Width::IndirectResult;
     for indirect in [false, true] {
@@ -97,7 +99,7 @@ fn main() {
                 let _ = b.push(Node::StoreAt(0, (2 - i) * 8, field));
             }
             b.exit = Exit::Return(0);
-            let _ = m.graph_cleanup_values(
+            let _ = (m.graph_values)(
                 "buffer_indirect",
                 new Graph([b], result),
                 [new ReleaseValue(0, call, owner, "drop_buffer_owner")],
@@ -107,7 +109,7 @@ fn main() {
             // register limits. The ninth is stacked on every Linux ABI.
             let call = b.push(Node::Direct("buffer_step", args, result));
             b.exit = Exit::Return(call);
-            let _ = m.graph_cleanup_args(
+            let _ = (m.graph_args)(
                 "buffer_direct",
                 new Graph([b], result),
                 [
@@ -119,10 +121,10 @@ fn main() {
             )?;
         }
     }
-    if cpu == Native::Aapcs64 {
+    if m.abi == PlatformAbi::LinuxAapcs64 || m.abi == PlatformAbi::AppleArm64 {
         hfa_calls(m)?;
     }
-    if write_all(stdout(), m.finish()).is_err() {
+    if write_all(stdout(), (m.object.code.finish)()?).is_err() {
         raise Error::Unsupported("write failed");
     }
 }
