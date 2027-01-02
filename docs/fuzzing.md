@@ -26,10 +26,14 @@ scripts/fuzz.py --only matrix --only integers --seed 5000000 --count 200
 | `owners` | Typed programs over owned handles, with every host call failing in turn | Interpreter in the test host |
 | `ranges` | Chains of checked arithmetic, on x86-64 only | Interpreter in the test host |
 
+The first two also generate code for Windows and both macOS targets, which
+[the emulator](differential.md#windows-and-macos) runs on Linux. The others need
+a C compiler for the target and cover Linux only.
+
 The time is shared between them, with half of it for `matrix`. Each batch
 runs on one target and the next batch on another. With `--count` every seed runs
 on every target. The first two also run the
-[allocation checker](differential.md#symbolic-allocation-checks) on each program.
+[allocation checker](differential.md#symbolic-allocation-checks) on each Linux program.
 
 ## Findings
 

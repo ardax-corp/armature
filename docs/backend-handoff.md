@@ -89,8 +89,8 @@ Each numbered item can be owned independently unless it names a dependency.
 ### 1. Establish a correctness baseline
 
 **Covered.** [Two harnesses](differential.md) compare compiled graphs with
-Python interpreters on all three Linux ISAs, with passes off and on. Run
-both after any change to IR, passes, allocation or encoding.
+Python interpreters on all three Linux ISAs, Windows x64 and both macOS
+targets, with passes off and on. Run both after any change to IR, passes, allocation or encoding.
 
 | Harness | Covers |
 | --- | --- |
