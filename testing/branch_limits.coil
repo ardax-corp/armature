@@ -171,24 +171,22 @@ fn build(int shape, int op, Width w, int bytes) -> Graph {
         return new Graph([entry, near, end], w);
     }
     if shape == 1 {
-        // Both edges permute their arguments, so the condition skips moves
-        // and a separate jump leads to the distant block.
+        // The first condition leads to the distant block through moves that
+        // stand after it. Another way there jumps over the gap.
         let c = entry.push(Node::Apply(comparison(op), 0, 1));
-        entry.exit = Exit::Branch(c, new Edge(3, [1, 0]), new Edge(1, [1, 0]));
+        entry.exit = Exit::Branch(c, new Edge(4, [1, 0]), new Edge(1, [1, 0]));
         let first = Block::new([w, w]);
-        first.exit = jump(3, [0, add(first, 0, 1)]);
-        let second = Block::new([w, w]);
-        let _ = second.push(space);
-        second.exit = jump(3, [0, 1]);
-        let end = Block::new([w, w]);
-        end.exit = Exit::Return(sub(end, 0, 1));
-        // Keep the padded block reachable through a second condition.
         let k = first.push(Node::Const(w, 5));
         let odd = first.push(Node::Apply(Binary::LtU, 1, k));
-        if let Exit::Jump(edge) = first.exit {
-            first.exit = Exit::Branch(odd, new Edge(2, [1, 0]), edge);
-        }
-        return new Graph([entry, first, second, end], w);
+        first.exit = Exit::Branch(odd, new Edge(3, [1, 0]), new Edge(2, [0, 1]));
+        let over = Block::new([w, w]);
+        over.exit = jump(4, [0, add(over, 0, 1)]);
+        let near = Block::new([w, w]);
+        let _ = near.push(space);
+        near.exit = jump(4, [0, 1]);
+        let end = Block::new([w, w]);
+        end.exit = Exit::Return(sub(end, 0, 1));
+        return new Graph([entry, first, over, near, end], w);
     }
     if shape == 2 {
         // A condition closes the loop: add the first input count times.
