@@ -4,6 +4,7 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
 use armature::ir::Binary;
 use armature::ir::Function;
 use armature::ir::Node;
@@ -11,6 +12,8 @@ use armature::ir::Width;
 use armature::ir::FloatOp;
 use armature::ir::Narrow;
 use armature::ir::transform;
+use armature::offsets::fold_graph_offsets;
+use armature::pipeline::scalar_graphs;
 use armature::scalarize::promote_slots;
 use armature::scalarize::promote_graph_slots;
 
@@ -53,7 +56,8 @@ test("late escapes, aliasing and unknown fields cancel promotion") {
         Node::StoreAt(p, 16, 0),
     ] {
         let copy = f;
-        let _ = copy.push(n);
+        let added = copy.push(n);
+        let _ = copy.push(Node::Direct("keep", [added], w));
         assert!((transform(copy, promote_slots)?).nodes == copy.nodes);
     }
     f.output = p;
@@ -158,9 +162,10 @@ test("conflicting inputs, duplicate aliases and late field accesses preserve sto
         Node::Load(Width::F64, 0),
     ] {
         let copy = end;
-        let _ = copy.push(node);
+        let added = copy.push(node);
+        let _ = copy.push(Node::Direct("keep", [added], w));
         let kept = transform_graph(new Graph([entry, copy], w), promote_graph_slots)?;
-        assert!(kept.blocks[0].nodes.len() == 2 && kept.blocks[1].nodes.len() == 2);
+        assert!(kept.blocks[0].nodes.len() == 2 && kept.blocks[1].nodes.len() == 3);
     }
 }
 
@@ -244,4 +249,84 @@ test("slot promotion respects the remaining block parameter budget") {
             assert!(g.blocks[0].nodes.len() == 3 && g.blocks[1].nodes.len() == 1);
         }
     }
+}
+
+/// Keep a sum and a count in a private record and compute each address anew.
+fn record_loop() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w]);
+    let record = entry.push(Node::StackSlot(16));
+    let zero = entry.push(Node::Const(w, 0));
+    let _ = entry.push(Node::Store(record, zero));
+    let eight = entry.push(Node::Const(w, 8));
+    let count = entry.push(Node::Apply(Binary::Add, record, eight));
+    let _ = entry.push(Node::Store(count, 0));
+    entry.exit = Exit::Jump(new Edge(1, [record]));
+    let head = Block::new([w]);
+    let step = head.push(Node::Const(w, 8));
+    let at = head.push(Node::Apply(Binary::Add, 0, step));
+    let left = head.push(Node::Load(w, at));
+    let none = head.push(Node::Const(w, 0));
+    let more = head.push(Node::Apply(Binary::GtS, left, none));
+    head.exit = Exit::Branch(more, new Edge(2, [0]), new Edge(3, [0]));
+    let body = Block::new([w]);
+    let to = body.push(Node::Apply(Binary::Add, 0, body.push(Node::Const(w, 8))));
+    let n = body.push(Node::Load(w, to));
+    let sum = body.push(Node::Load(w, 0));
+    let _ = body.push(Node::Store(0, body.push(Node::Apply(Binary::Add, sum, n))));
+    let less = body.push(Node::Apply(Binary::Sub, n, body.push(Node::Const(w, 1))));
+    let _ = body.push(Node::Store(to, less));
+    body.exit = Exit::Jump(new Edge(1, [0]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(done.push(Node::Load(w, 0)));
+    return new Graph([entry, head, body, done], w);
+}
+
+fn touches_memory(Graph g) -> bool {
+    for b in g.blocks {
+        for node in b.nodes {
+            match node {
+                Node::StackSlot(_) => {
+                    return true;
+                },
+                Node::Load(_, _) => {
+                    return true;
+                },
+                Node::LoadAt(_, _, _) => {
+                    return true;
+                },
+                Node::Store(_, _) => {
+                    return true;
+                },
+                Node::StoreAt(_, _, _) => {
+                    return true;
+                },
+                default => {},
+            }
+        }
+    }
+    return false;
+}
+
+test("an address that nothing reads after folding does not keep its slot in memory") {
+    let g = transform_graph_many(record_loop(), [fold_graph_offsets, promote_graph_slots])?;
+    assert!(!touches_memory(g));
+    assert!(g.blocks[1].params.len() == 2);
+    // The built-in list folds offsets itself when slots are requested.
+    assert!(!touches_memory(transform_graph_many(record_loop(), scalar_graphs(true))?));
+    assert!(touches_memory(transform_graph_many(record_loop(), scalar_graphs(false))?));
+}
+
+test("a use behind unused arithmetic is no escape, and one that an effect reads is") {
+    let w = Width::I64;
+    let f = Function::new([w], w);
+    let p = f.push(Node::StackSlot(8));
+    let _ = f.push(Node::Store(p, 0));
+    let next = f.push(Node::Apply(Binary::Add, p, 0));
+    let _ = f.push(Node::Load(w, next));
+    f.output = f.push(Node::Load(w, p));
+    let out = transform(f, promote_slots)?;
+    assert!(out.nodes.len() == 0 && out.output == 0);
+    let _ = f.push(Node::Store(next, 0));
+    assert!((transform(f, promote_slots)?).nodes == f.nodes);
 }

@@ -26,6 +26,7 @@ use armature::ir::local_slot;
 use armature::ir::fixed_inputs;
 use armature::ir::variable_inputs;
 use armature::ir::width_bytes;
+use armature::passes::live_until;
 use armature::passes::remap_node;
 use armature::places::Places;
 use armature::places::rewrite_row;
@@ -45,6 +46,9 @@ shared class Plan {
     // stores record the value that replaces their result.
     pub replacement: Vec<int>,
     pub widths: Vec<Width>,
+    // Last use of each value, or -1. Folding an address into its accesses
+    // leaves unused arithmetic behind, which is no escape.
+    pub last: Vec<int>,
 }
 
 impl Plan {
@@ -163,14 +167,18 @@ fn start_plan(Block b, Vec<Option<Vec<Width>>> saved, int index) -> Option<Plan>
         }
     };
     let count = widths.len();
-    let plan = new Plan(Vec::new(), filled(count, -1), filled(count, -1), widths);
+    let last = live_until(b.params.len(), b.nodes, exit_inputs(b.exit));
+    let plan = new Plan(Vec::new(), filled(count, -1), filled(count, -1), widths, last);
     return Some(plan);
 }
 
 impl Plan {
     pub fn scan(Block b) {
         for i in 0..b.nodes.len() {
-            self.visit(b.params.len() + i, b.nodes[i]);
+            let id = b.params.len() + i;
+            if self.last[id] >= 0 {
+                self.visit(id, b.nodes[i]);
+            }
         }
         // Edges are handled separately so a private address can become
         // a sequence of typed arguments. Other exits expose their inputs.
@@ -282,7 +290,7 @@ fn rebuild_tracked(Block b, Plan plan, int index, Option<Places> places) -> Opti
     }
     for id in first..count {
         let node = b.nodes[id - params];
-        if plan.index[id] >= 0 {
+        if plan.index[id] >= 0 || plan.last[id] < 0 {
             continue;
         }
         if plan.replacement[id] >= 0 {
