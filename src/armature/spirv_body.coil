@@ -1,0 +1,225 @@
+// Writes the blocks of one graph as nested SPIR-V constructs.
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::passes::remap_args;
+use armature::spirv_flow::Shape;
+use armature::spirv_flow::shape;
+use armature::spirv_flow::structured;
+use armature::spirv_flow::unstructured;
+use armature::spirv_module::Module;
+use armature::spirv_module::Op;
+
+fn write_body(
+    Module m,
+    Graph g,
+    Vec<Vec<Width>> types,
+    int entry,
+    Vec<int> args,
+) -> Result<unit, Error> {
+    if let Some(next) = structured(g)? {
+        g = next;
+        types = verify_graph(g)?;
+    }
+    let top = new Scope(None, None, None);
+    let body = new Structure(g, types, shape(g)?, m, entry);
+    body.walk(new Tail(0, args, 1), top, 0)?;
+    m.emit(Op::FunctionEnd, Vec::new());
+    return Ok(());
+}
+
+// Control on its way to a block, standing for some of its incoming edges.
+class Tail {
+    pub block: int,
+    pub args: Vec<int>,
+    pub edges: int,
+}
+
+// A label that gathers edges to one block and joins their arguments.
+shared class Join {
+    pub block: int,
+    pub label: int,
+    pub params: Vec<int>,
+    pub edges: int,
+    pub sources: Vec<(int, Vec<int>)>,
+}
+
+// The labels that the current construct may branch to.
+class Scope {
+    pub merge: Option<Join>,
+    pub repeat: Option<Join>,
+    pub leave: Option<Join>,
+}
+
+// A SPIR-V consumer may limit nested constructs to this depth.
+const MAX_NESTING = 1023;
+
+// Emit each block once, directly after the construct that reaches it. A
+// block with a single way in needs no label or phi of its own.
+shared class Structure {
+    graph: Graph,
+    types: Vec<Vec<Width>>,
+    shape: Shape,
+    out: Module,
+    // The block being written.
+    label: int,
+}
+
+impl Structure {
+    fn start(int label) {
+        self.out.emit(Op::Label, [label]);
+        self.label = label;
+    }
+
+    // -1 makes a label that gathers nothing.
+    fn join(int block) -> Join {
+        let params: Vec<int> = Vec::new();
+        if block >= 0 {
+            for _ in self.graph.blocks[block].params {
+                params.push(self.out.fresh());
+            }
+        }
+        return new Join(block, self.out.fresh(), params, 0, Vec::new());
+    }
+
+    fn phis(Join j) -> Result<unit, Error> {
+        // Two words per source must fit the 16-bit length of the instruction.
+        if j.sources.len() > 30000 {
+            raise Error::Unsupported("too many branches to one shader block");
+        }
+        for i in 0..j.params.len() {
+            let kind = self.out.kind(self.graph.blocks[j.block].params[i])?;
+            let operands: Vec<int> = [kind, j.params[i]];
+            for (from, args) in j.sources {
+                operands.push(args[i]);
+                operands.push(from);
+            }
+            self.out.emit(Op::Phi, operands);
+        }
+        return Ok(());
+    }
+
+    // Continue after a merge label, unless no path arrives there.
+    fn resume_at(Join j) -> Result<Option<Tail>, Error> {
+        self.start(j.label);
+        if j.sources.len() == 0 {
+            self.out.emit(Op::Unreachable, Vec::new());
+            return Ok(None);
+        }
+        self.phis(j)?;
+        return Ok(Some(new Tail(j.block, j.params, j.edges)));
+    }
+
+    fn arrive(Tail t, Scope scope) -> bool {
+        for slot in [scope.repeat, scope.leave, scope.merge] {
+            if let Some(j) = slot {
+                if j.block == t.block {
+                    j.sources.push((self.label, t.args));
+                    j.edges += t.edges;
+                    self.out.emit(Op::Branch, [j.label]);
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    pub fn walk(Tail first, Scope scope, int depth) -> Result<unit, Error> {
+        if depth > MAX_NESTING {
+            raise Error::Unsupported("a compute shader nests control flow too deeply");
+        }
+        let next = Some(first);
+        while let Some(t) = next {
+            if self.arrive(t, scope) {
+                return Ok(());
+            }
+            // Another way in would bypass the constructs open here.
+            if t.edges != self.shape.incoming[t.block] {
+                raise unstructured();
+            }
+            next = if self.shape.header[t.block] {
+                self.repeat(t, depth)?
+            } else {
+                self.block(t.block, t.args, scope, depth)?
+            };
+        }
+        return Ok(());
+    }
+
+    fn repeat(Tail t, int depth) -> Result<Option<Tail>, Error> {
+        let again = self.join(t.block);
+        let leave = self.join(self.shape.exits[t.block]);
+        let head = self.join(t.block);
+        head.sources.push((self.label, t.args));
+        head.sources.push((again.label, again.params));
+        self.out.emit(Op::Branch, [head.label]);
+        self.start(head.label);
+        self.phis(head)?;
+        self.out.emit(Op::LoopMerge, [leave.label, again.label, 0]);
+        let body = self.out.fresh();
+        self.out.emit(Op::Branch, [body]);
+        self.start(body);
+        let inner = new Scope(None, Some(again), Some(leave));
+        if let Some(rest) = self.block(t.block, head.params, inner, depth + 1)? {
+            self.walk(rest, inner, depth + 1)?;
+        }
+        self.start(again.label);
+        self.phis(again)?;
+        self.out.emit(Op::Branch, [head.label]);
+        return self.resume_at(leave);
+    }
+
+    fn arguments(Edge e, Vec<int> ids) -> Tail {
+        return new Tail(e.target, remap_args(e.args, ids), 1);
+    }
+
+    // Emit the nodes and the exit. Return where control continues.
+    fn block(int index, Vec<int> params, Scope scope, int depth) -> Result<Option<Tail>, Error> {
+        let b = self.graph.blocks[index];
+        let types = self.types[index];
+        let ids: Vec<int> = Vec::with_capacity(types.len());
+        for i in 0..params.len() {
+            let _ = self.out.kind(types[i])?;
+            ids.push(params[i]);
+        }
+        for node in b.nodes {
+            ids.push(self.out.node(node, ids, types)?);
+        }
+        return match b.exit {
+            Exit::Return(v) => {
+                if self.graph.result == Width::Void {
+                    self.out.emit(Op::Return, Vec::new());
+                } else {
+                    self.out.emit(Op::ReturnValue, [ids[v]]);
+                }
+                Ok(None)
+            },
+            Exit::Jump(e) => Ok(Some(self.arguments(e, ids))),
+            Exit::Branch(c, yes, no) => {
+                let flag = self.out.truth(self.out.kind(types[c])?, ids[c]);
+                // Arms that only meet further out still pass through here.
+                let target = self.shape.meets[index];
+                if target < 0 {
+                    if let Some(outer) = scope.merge {
+                        target = outer.block;
+                    }
+                }
+                let merge = self.join(target);
+                let taken = self.out.fresh();
+                let other = self.out.fresh();
+                self.out.emit(Op::SelectionMerge, [merge.label, 0]);
+                self.out.emit(Op::BranchConditional, [flag, taken, other]);
+                let inner = new Scope(Some(merge), scope.repeat, scope.leave);
+                self.start(taken);
+                self.walk(self.arguments(yes, ids), inner, depth + 1)?;
+                self.start(other);
+                self.walk(self.arguments(no, ids), inner, depth + 1)?;
+                self.resume_at(merge)
+            },
+            default => Err(Error::Unsupported("a compute shader cannot trap")),
+        };
+    }
+}
