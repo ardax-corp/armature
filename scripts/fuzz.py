@@ -199,7 +199,8 @@ class Ranges(Generator):
 
 GENERATORS = {
     "matrix": Graphs("testing/matrix.py", "testing/matrix.coil", "target/test-matrix", "--release", "--allow-read",
-                     targets=(*LINUX, "x86_64+popcnt+lzcnt+bmi1+bmi2", "riscv64+zba+zbb"), batch=100, weight=5),
+                     targets=(*LINUX, "x86_64+popcnt+lzcnt+bmi1+bmi2", "riscv64+zba+zbb",
+                              "wasm32", "wasm32+pointers"), batch=100, weight=5),
     "integers": Graphs("testing/differential.py", "testing/compile.coil", "target/test-compile",
                        "--release", "--allow-read", batch=50),
     "loops": Loops(),
