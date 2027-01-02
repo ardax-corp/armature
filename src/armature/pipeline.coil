@@ -45,6 +45,7 @@ use armature::global::hoist_loop_values_tracked;
 use armature::global::reuse_across_blocks_tracked;
 use armature::loops::reorder_tracked;
 use armature::rotate::rotate_loops_tracked;
+use armature::reciprocal::multiply_divisions_tracked;
 use armature::search_loops::vectorize_search_loops_tracked;
 use armature::slp::vectorize_graph_tracked;
 
@@ -153,6 +154,10 @@ fn tracked_level(
         passes.push(remove_masks_tracked);
     }
     passes.push(reduce_graph_divisions_tracked);
+    if target.is_some() {
+        // The engines of WebAssembly do this, and it has no high product.
+        passes.push(multiply_divisions_tracked);
+    }
     passes.push(reuse_graph_loads_tracked);
     if full {
         passes.push(remove_dead_graph_stores_tracked);

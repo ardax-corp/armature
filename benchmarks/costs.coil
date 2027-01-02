@@ -51,6 +51,7 @@ use armature::scalar_graph::needs_scalar_graph;
 use armature::scalar_graph::plan_blocks;
 use armature::scalarize::promote_graph_slots;
 use armature::simplify::propagate_branches;
+use armature::reciprocal::multiply_divisions;
 use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
 use armature::targets::TargetSpec;
@@ -97,6 +98,7 @@ fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
         ("slp", vectorize_graph),
         ("updates", delay_updates),
         ("masks", remove_masks),
+        ("reciprocals", multiply_divisions),
         ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),
         ("across", reuse_across_blocks),

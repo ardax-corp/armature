@@ -82,7 +82,8 @@ Compile work counts the host instructions of a whole build for x86-64.
   [loop tests at the bottom](rotate-loops.md), [addresses inside
   accesses](memory.md#share-an-index-between-accesses) and [later counter
   updates](rotate-loops.md#update-a-counter-after-its-last-use) to the scalar
-  passes. Use it while developing, and for code that runs once.
+  passes, and [divides by any constant](typed.md#reducing-scalar-division-by-constants)
+  without a division. Use it while developing, and for code that runs once.
 - `Level::Full` adds every other pass of this library that needs no
   decision from you: vector versions of [counted loops](counted-loops.md)
   and [searches](search-loops.md) (not on RV64 without the V extension), [values across blocks and out of
@@ -202,6 +203,7 @@ you pass to `optimize` or `places::transform`.
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
 | [`masks::remove_masks_tracked`](values-across-blocks.md#remove-masks-that-change-nothing) | A removed mask loses its position. |
+| [`reciprocal::multiply_divisions_tracked`](typed.md#reducing-scalar-division-by-constants) | The last operation in place of a division keeps its position. |
 | [`updates::delay_updates_tracked`](rotate-loops.md#update-a-counter-after-its-last-use) | Each operation keeps its position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 

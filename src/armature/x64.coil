@@ -477,9 +477,9 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
 fn product(Code code, Binary op, bool wide, int lhs, int rhs, int low, int high, int used) {
     let save_a = low != 0 && high != 0 && (used & 1) != 0;
     let save_d = low != 2 && high != 2 && (used & 4) != 0;
-    // Keep the common RAX pair stack-free if R11 is unused in the block.
-    // R11 may hold a transient reload even when it has no assigned value.
-    let scratch = low == 0 && lhs != 11 && rhs != 11 && (used & (1 << 11)) == 0;
+    // Keep the common pair and a lone high half stack-free if R11 is unused
+    // in the block. It may hold a transient reload without an assigned value.
+    let scratch = low <= 0 && lhs != 11 && rhs != 11 && (used & (1 << 11)) == 0;
     let pushed = 0;
     if save_a {
         code.emit(0x50);

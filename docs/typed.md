@@ -596,6 +596,20 @@ especially on AArch64 and RV64, where the CPU can compute a quotient
 with a single instruction. Measure your workload before enabling it
 for size-sensitive code.
 
+For other literals, run `armature::reciprocal::multiply_divisions` after it,
+and value reuse after both. The
+quotient is a product with a scaled reciprocal and a few shifts. The remainder
+subtracts quotient times divisor, and shares the quotient with a division of
+the same values. I32 needs one 64-bit product, I64 a high product. Unsigned
+I64 divisors with the top bit set stay a division.
+
+The result is two to ten instructions longer than a division, and RV64 needs
+up to eight more to load a 64-bit reciprocal. In exchange it takes a few
+cycles: on x86-64, a loop with `x / 10` and `x % 10` of I64 values went from
+6.1 to 1.7 ns per round. Both [optimization
+levels](pipeline.md#start-from-an-optimization-level) contain this pass,
+except for WebAssembly, whose engines do the same and which has no high product.
+
 ### I128 division
 
 For a literal power of two in the same block, the built-in targets use

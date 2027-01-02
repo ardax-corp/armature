@@ -1,0 +1,156 @@
+use armature::fold::fold_graph_constants;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::is_division;
+use armature::reciprocal::multiply_divisions;
+use tests::assert;
+
+const LEAST = -9223372036854775807 - 1;
+
+// Divides every value with every operation. One sum tells the results apart.
+fn quotients(Width w, Vec<int> values, int d) -> Graph {
+    let none: Vec<Width> = Vec::new();
+    let b = Block::new(none);
+    let k = b.push(Node::Const(w, d));
+    let sum = b.push(Node::Const(w, 0));
+    for x in values {
+        let value = b.push(Node::Const(w, x));
+        for op in [Binary::DivS, Binary::RemS, Binary::DivU, Binary::RemU] {
+            let result = b.push(Node::Apply(op, value, k));
+            let turned = b.push(Node::Apply(Binary::Mul, sum, b.push(Node::Const(w, 31))));
+            sum = b.push(Node::Apply(Binary::Add, turned, result));
+        }
+    }
+    b.exit = Exit::Return(sum);
+    return new Graph([b], w);
+}
+
+fn divisions(Graph g) -> int {
+    let count = 0;
+    for node in g.blocks[0].nodes {
+        if let Node::Apply(op, _, _) = node {
+            if is_division(op) {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+fn result(Graph g) -> Option<int> {
+    let b = fold_graph_constants(g).blocks[0];
+    if let Exit::Return(id) = b.exit {
+        if let Node::Const(_, n) = b.nodes[id] {
+            return Some(n);
+        }
+    }
+    return None;
+}
+
+// Dividends where a quotient changes, next to the limits of the width.
+fn dividends(Width w, int d) -> Vec<int> {
+    let (least, most) = if w == Width::I32 {
+        (-2147483648, 2147483647)
+    } else {
+        (LEAST, 9223372036854775807)
+    };
+    // The remainder of the largest unsigned value, which is 2 * most + 1.
+    let m = if d < 0 {
+        -d
+    } else {
+        d
+    };
+    let half = most % m;
+    let rest = if half >= m - half {
+        half - (m - half)
+    } else {
+        half + half
+    };
+    rest = if rest + 1 == m {
+        0
+    } else {
+        rest + 1
+    };
+    let out: Vec<int> = Vec::new();
+    for (limit, near) in [
+        (0, 0),
+        (most, most - most % m),
+        (least, least - least % m),
+        (-1, -1 - rest),
+        (m, m),
+        (least, most / m / 2 * m),
+    ] {
+        out.push(limit);
+        out.push(near);
+        if near > least {
+            out.push(near - 1);
+        }
+        if near < most {
+            out.push(near + 1);
+        }
+    }
+    return out;
+}
+
+// Whether all quotients stay the same and how many divisions are left.
+fn left(Width w, int d) -> int {
+    let g = quotients(w, dividends(w, d), d);
+    let out = match transform_graph(g, multiply_divisions) {
+        Ok(changed) => changed,
+        Err(_) => {
+            return -1;
+        },
+    };
+    let expected = result(g);
+    return if expected.is_some() && result(out) == expected {
+        divisions(out)
+    } else {
+        -1
+    };
+}
+
+test("every divisor up to a thousand") {
+    for d in 3..1001 {
+        if (d & (d - 1)) != 0 {
+            assert!(left(Width::I32, d) == 0);
+            assert!(left(Width::I64, d) == 0);
+        }
+    }
+}
+
+test("large, negative and random divisors") {
+    let seed = 88172645463325252;
+    for i in 0..600 {
+        seed = seed ^ (seed << 13);
+        seed = seed ^ ((seed >> 7) & 144115188075855871);
+        seed = seed ^ (seed << 17);
+        // All sizes are equally likely.
+        let d = seed >> (i % 62);
+        let short = ((d & 4294967295) ^ 2147483648) - 2147483648;
+        // As an unsigned number, a negative divisor is a large one.
+        let size = if short < 0 {
+            -short
+        } else {
+            short
+        };
+        if size > 2 && (size & (size - 1)) != 0 {
+            assert!(left(Width::I32, short) == 0);
+        }
+        if d > 2 && (d & (d - 1)) != 0 {
+            assert!(left(Width::I64, d) == 0);
+            // As an unsigned number this one has the top bit.
+            assert!(left(Width::I64, -d) == 2 * dividends(Width::I64, d).len());
+        }
+    }
+    for d in [
+        9223372036854775807, 9223372036854775806, 4611686018427387905, 4611686018427387903, 6700417,
+        641,
+    ] {
+        assert!(left(Width::I64, d) == 0);
+    }
+}
