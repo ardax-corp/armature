@@ -340,7 +340,7 @@ inline in Coil. Ignore it for fixed-width jumps. On x86-64 a two-byte
 jump reserves a displacement byte at `site` and returns `-2 - site`.
 Both patch callbacks decode that token and accept distances from 0
 through 127 bytes after the instruction. Outside that range they return
-false. A local branch over edge moves does not receive this hint.
+false. A local branch over at most four edge moves receives this hint too.
 
 For conditional branches with `far` false, return a site for `resolve`.
 With `far` true, return a site for `patch`. A target can emit an inverted
@@ -380,6 +380,11 @@ boundary between them preserves the materialized comparison.
 The node emitter takes `(code, target, nodes, widths, regs, saved)`.
 It emits one block without the exit. Use `immediates::select(target.fits,
 nodes, parameter_count, op, a, b)` so physical uses agree with allocation.
+It returns the register operand and the ID of the literal. For `0 - b` it
+returns `b` and the zero if `target.fits(Binary::Sub, 0)`, and
+`immediates::negates(op, literal, b)` then tells the emitter to negate `b`.
+For an I32 mask it may return a literal that `fits` only accepts with its
+32 bits repeated in both halves, as the logical immediates of AArch64 need.
 A location of -1 has no code to emit. A location of -2 still requires
 the effect. Locations 32 and above are stack slots starting at 32.
 Use `stack::reload` and `stack::access` for those locations.

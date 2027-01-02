@@ -65,8 +65,9 @@ fn check(Vec<(int, int)> sites, Vec<byte> bytes, int base, bool arm) {
             // BLR Xn
             assert!((pc & 3) == 0 && (read(bytes, at, 4) & 0xfffffc1f) == 0xd63f0000);
         } else {
-            // CALL r64 starts at its REX prefix, including for low registers.
-            assert!((read(bytes, at, 3) & 0xf8fffe) == 0xd0ff40);
+            // CALL r64 needs a REX prefix only for the high registers.
+            let low = (read(bytes, at, 2) & 0xf8ff) == 0xd0ff;
+            assert!(low || (read(bytes, at, 3) & 0xf8ffff) == 0xd0ff41);
         }
     }
 }

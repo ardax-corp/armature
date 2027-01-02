@@ -253,9 +253,18 @@ fn scale(int factor) -> int {
 // Group 1 immediate instructions use a ModRM opcode extension.
 // IMUL instead encodes a separate destination and source register.
 fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
+    let group = match op {
+        Binary::Add => 0,
+        Binary::Or => 1,
+        Binary::And => 4,
+        Binary::Sub => 5,
+        Binary::Xor => 6,
+        Binary::Mul => 8,
+        default => 7,
+    };
     // LEA writes an independent destination and leaves flags unchanged.
-    if dst != src && (op == Binary::Add || (op == Binary::Sub && n != -2147483648)) {
-        let displacement = if op == Binary::Sub {
+    if dst != src && (group == 0 || (group == 5 && n != -2147483648)) {
+        let displacement = if group == 5 {
             -n
         } else {
             n
@@ -263,12 +272,12 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
         address(code, 0x8d, wide, src, dst, -1, displacement);
         return;
     }
-    if n == 0 && is_comparison(op) {
+    if n == 0 && group == 7 {
         // TEST clears carry and overflow, as a comparison with zero does.
         code.x86_rr(0x85, src, src, wide);
         return;
     }
-    if op == Binary::And && (n >= 0 || (n == -1 && !wide)) {
+    if group == 4 && (n >= 0 || (n == -1 && !wide)) {
         // Writing 32 bits clears the rest, which the mask would do as well.
         wide = false;
         n = n & 0xffffffff;
@@ -284,12 +293,12 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
         }
         n = (n ^ 0x80000000) - 0x80000000;
     }
-    if op == Binary::Mul && (n == 3 || n == 5 || n == 9) {
-        scaled_address(code, 0x8d, wide, src, dst, src, scale(n - 1), 0);
-        return;
-    }
     let short = n >= -128 && n <= 127;
-    if op == Binary::Mul {
+    if group == 8 {
+        if n == 3 || n == 5 || n == 9 {
+            scaled_address(code, 0x8d, wide, src, dst, src, scale(n - 1), 0);
+            return;
+        }
         let opcode = if short {
             0x6b
         } else {
@@ -297,14 +306,6 @@ fn immediate(Code code, Binary op, bool wide, int dst, int src, int n) {
         };
         code.x86_rr(opcode, dst, src, wide);
     } else {
-        let group = match op {
-            Binary::Add => 0,
-            Binary::Or => 1,
-            Binary::And => 4,
-            Binary::Sub => 5,
-            Binary::Xor => 6,
-            default => 7,
-        };
         let reg = if group == 7 {
             src
         } else {
@@ -1321,17 +1322,19 @@ fn emit_body(
                     if !native_shift(code, target.features, op, wide, dst, lhs, count, imm >= 0) {
                         shift(code, opcode, wide, dst, lhs, count, imm >= 0);
                     }
-                } else if negates(op, imm, b) {
-                    if dst != lhs {
-                        code.x86_rr(0x8b, dst, lhs, wide);
-                    }
-                    code.x86_rr(0xf7, 3, dst, wide); // NEG
                 } else if imm >= 0 {
-                    clear = compare && !fuse && dst != lhs;
-                    if clear {
-                        code.x86_rr(0x33, dst, dst, false);
+                    if negates(op, imm, b) {
+                        if dst != lhs {
+                            code.x86_rr(0x8b, dst, lhs, wide);
+                        }
+                        code.x86_rr(0xf7, 3, dst, wide); // NEG
+                    } else {
+                        clear = compare && !fuse && dst != lhs;
+                        if clear {
+                            code.x86_rr(0x33, dst, dst, false);
+                        }
+                        immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                     }
-                    immediate(code, op, wide, dst, lhs, literal(nodes[imm - params]));
                 } else {
                     let rhs = read_input(
                         code,
@@ -1704,8 +1707,14 @@ fn fits(Binary op, int n) -> bool {
     if is_shift(op) {
         return true;
     }
+    if n >= -2147483648 && n <= 2147483647 {
+        return true;
+    }
     // A mask of the low 32 bits leaves the high half clear.
-    return n >= -2147483648 && (n <= 2147483647 || (op == Binary::And && n <= 0xffffffff));
+    return match op {
+        Binary::And => n >= 0 && n <= 0xffffffff,
+        default => false,
+    };
 }
 
 // SETcc and near Jcc share a low nibble. Their high nibbles are 9 and 8.

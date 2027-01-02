@@ -143,6 +143,10 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 34 writes masks, tests of zero, zero constants and
+comparisons in fewer bytes. Upgrading from revision 33 repopulates both raw
+and scalar entries on every target.
+
 Code generation revision 33 gives the block after a loop the registers of the
 loop, also where another block leads to it. Upgrading from revision 32
 repopulates both raw and scalar entries on every target.

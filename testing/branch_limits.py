@@ -11,11 +11,11 @@ import capstone as cs
 import unicorn as u
 from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
-MIB = 1 << 20
+MIB, BIT = 1 << 20, 1 << 15
 BASE, STOP, TOP = 0x1000000, 0x4000000, 0x5000000
 COMPARE, CHECKED = range(10), range(3)
 SHAPES = ((0, COMPARE), (1, COMPARE), (2, range(2)), (3, range(1)), (4, range(1)),
-          (5, CHECKED), (6, CHECKED))
+          (5, CHECKED), (6, CHECKED), (7, range(2)))
 
 
 class Target:
@@ -30,7 +30,7 @@ class Target:
             # x86 distances start at the end of the instruction.
             self.limits = {(shape, kind, 2, end) for shape, kind, end in (
                 (0, "jcc", 127), (1, "jmp", 127), (2, "jcc", -128), (3, "jmp", -128),
-                (4, "jcc", 127), (5, "jcc", 127), (6, "jmp", -128))}
+                (4, "jcc", 127), (5, "jcc", 127), (6, "jmp", -128), (7, "jcc", 127))}
         elif arch == "aarch64":
             self.cpu = u.Uc(u.UC_ARCH_ARM64, u.UC_MODE_ARM)
             self.decoder = cs.Cs(cs.CS_ARCH_ARM64, cs.CS_MODE_ARM)
@@ -39,6 +39,8 @@ class Target:
             self.link = arm.UC_ARM64_REG_LR
             self.limits = {(shape, "jcc", 4, end) for shape, end in (
                 (0, MIB - 4), (2, -MIB), (4, MIB - 4), (5, MIB - 4))}
+            # A test of one bit reaches 32 KiB. Beyond it, one skips a jump.
+            self.limits |= {(2, "bit", 4, -BIT), (7, "bit", 4, BIT - 4)}
         else:
             self.cpu = u.Uc(u.UC_ARCH_RISCV, u.UC_MODE_RISCV64)
             self.decoder = cs.Cs(cs.CS_ARCH_RISCV, cs.CS_MODE_RISCV64)
@@ -46,11 +48,11 @@ class Target:
             self.result, self.sp, self.pc = self.args[0], rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC
             self.link = rv.UC_RISCV_REG_RA
             self.limits = {(shape, "jcc", 4, end) for shape, end in (
-                (0, 4092), (2, -4096), (4, 4092), (5, 4092))}
+                (0, 4092), (2, -4096), (4, 4092), (5, 4092), (7, 4092))}
             # Conditions become JAL beyond 4 KiB, so every shape can reach its limit.
             self.limits |= {(shape, "jmp", 4, end) for shape, end in (
                 (0, MIB - 4), (1, MIB - 4), (2, -MIB), (3, MIB - 4), (3, -MIB),
-                (4, MIB - 4), (5, MIB - 4), (6, -MIB))}
+                (4, MIB - 4), (5, MIB - 4), (6, -MIB), (7, MIB - 4))}
         self.cpu.mem_map(BASE, 0x200000, u.UC_PROT_READ | u.UC_PROT_EXEC)
         self.cpu.mem_map(STOP, 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
         self.cpu.mem_map(TOP - 65536, 65536, u.UC_PROT_READ | u.UC_PROT_WRITE)
@@ -63,6 +65,8 @@ class Target:
             near, far = range(56, 140), ()
         elif self.arch == "riscv64":
             near = range(4096 - 96, 4096 + 8, 4)
+        else:
+            yield from product((2, 7), range(2), (32, 64), range(BIT - 64, BIT + 8, 4))
         for shape, ops in SHAPES:
             yield from product([shape], ops, (32, 64), near)
             # A megabyte per graph. Sweep one operation, rotate the others.
@@ -136,7 +140,7 @@ class Target:
                 else:
                     origin = ins.address + (ins.size if self.arch == "x86_64" else 0)
                     displacement = ins.operands[-1].imm - origin
-                kind = "jmp" if name in ("j", "jal", "jmp", "b") else "jcc"
+                kind = "jmp" if name in ("j", "jal", "jmp", "b") else "bit" if name.startswith("tb") else "jcc"
                 yield kind, ins.size, displacement
             assert size == len(part), "undecoded instruction"
 
@@ -167,6 +171,8 @@ def reference(shape, op, bits, a, b):
         return a * (n if shape == 3 else max(n, 1) if op == 0 else n + 1)
     if shape == 4:
         return a - b if a < b else 11 if a == b else a + b
+    if shape == 7:
+        return a - b if (a < 0) == (op == 0) else a + b
     step = (lambda x: x + b, lambda x: x - b, lambda x: x * b)[op]
     if shape == 5:
         value = step(a)

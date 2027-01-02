@@ -1,25 +1,36 @@
 use armature::ir::{Node, Binary, Width};
 
 // Interpret the low word as signed for sign-extending immediate fields.
-fn literal(Node node) -> int {
-    if let Node::Const(w, n) = node {
-        if w == Width::I32 {
-            return ((n & 0xffffffff) ^ 0x80000000) - 0x80000000;
-        }
-        return n;
+fn literal(readonly Node node) -> int {
+    return match node {
+        Node::Const(Width::I32, n) => ((n & 0xffffffff) ^ 0x80000000) - 0x80000000,
+        Node::Const(_, n) => n,
+        default => 0,
+    };
+}
+
+fn fits(fn(Binary, int) -> bool accepts, Binary op, readonly Node node) -> bool {
+    if let Node::Const(_, _) = node {
+        return accepts(op, literal(node)) || fits_twice(accepts, op, node);
     }
-    return 0;
+    return false;
 }
 
 // A logical operation on 32 bits can also take a literal that the encoder
 // reads as the same word in both halves.
-fn fits(fn(Binary, int) -> bool accepts, Binary op, Node node) -> bool {
-    if let Node::Const(w, _) = node {
-        let n = literal(node);
-        return accepts(op, n) ||
-               (w == Width::I32 && n > 0 && is_logical(op) && accepts(op, n | (n << 32)));
+fn fits_twice(fn(Binary, int) -> bool accepts, Binary op, readonly Node node) -> bool {
+    if let Node::Const(Width::I32, n) = node {
+        return is_logical(op) && accepts(op, (n & 0xffffffff) | (n << 32));
     }
     return false;
+}
+
+fn is_zero(readonly Node node) -> bool {
+    return match node {
+        Node::Const(Width::I32, n) => (n & 0xffffffff) == 0,
+        Node::Const(_, n) => n == 0,
+        default => false,
+    };
 }
 
 fn is_logical(Binary op) -> bool {
@@ -33,7 +44,12 @@ fn is_logical(Binary op) -> bool {
 
 /// A subtraction from zero, which select() returns with its right operand.
 fn negates(Binary op, int imm, int b) -> bool {
-    return op == Binary::Sub && imm >= 0 && imm != b;
+    if imm >= 0 && imm != b {
+        if let Binary::Sub = op {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Only move a literal across an operation with symmetric operands.
@@ -67,11 +83,9 @@ fn select(
     if a >= params && commutes(op) && fits(accepts, op, nodes[a - params]) {
         return (b, a);
     }
-    if a >= params && op == Binary::Sub && accepts(op, 0) {
-        if let Node::Const(_, _) = nodes[a - params] {
-            if literal(nodes[a - params]) == 0 {
-                return (b, a);
-            }
+    if let Binary::Sub = op {
+        if a >= params && is_zero(nodes[a - params]) && accepts(op, 0) {
+            return (b, a);
         }
     }
     return (a, -1);
