@@ -2,7 +2,7 @@
 // section-relative relocation offsets and symbol indices are checked
 // before reserving the output.
 use armature::cfi::Frames;
-use armature::darwin_cleanup::apple_profile;
+use armature::darwin_frames::apple_profile;
 use armature::elf_unwind::Framed;
 use armature::cleanup_plan::OnUnwind;
 use armature::elf_unwind::Profile;
@@ -10,8 +10,8 @@ use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
 use armature::elf_unwind::emit_cleanup;
 use armature::cleanup_plan::first_arguments;
-use armature::darwin_unwind::tuned_function as framed_function;
-use armature::darwin_unwind::tuned_graph as framed_graph;
+use armature::darwin_frames::function_body;
+use armature::darwin_frames::graph_body;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
@@ -85,7 +85,8 @@ class Module {
     cpu: int,
     unit: Unit,
     compact: bool,
-    framed: Vec<int>,
+    // Functions with a compact unwind record, and the saves in it.
+    framed: Vec<(int, int)>,
     // Landing pads, absent without unwind tables. The DWARF rules in
     // these frames stay unused because every body fits a compact record.
     frames: Option<Frames>,
@@ -117,23 +118,20 @@ impl Module {
         } else {
             (Desktop::MacX86_64, CPU_X86_64, 1)
         };
-        let unit = if tables {
-            Unit::new(
-                stride,
-                cpu,
-                fn (Function f) use (arm, features) => framed_function(arm, features, f),
-                fn (Graph g) use (arm, features) => framed_graph(arm, features, g),
-                patch_size,
-            )
-        } else {
-            plain_unit(arm, features)
-        };
+        let unit = plain_unit(arm, features);
         let frames: Option<Frames> = None;
         let profile: Option<Profile> = None;
         if tables {
             let (table, rules) = apple_profile(arm, features);
             frames = Some(table);
             profile = Some(rules);
+            unit = Unit::new(
+                stride,
+                cpu,
+                fn (Function f) use (rules, features) => function_body(rules, features, f),
+                fn (Graph g) use (rules, features) => graph_body(rules, features, g),
+                patch_size,
+            );
         }
         let platform = desktop_platform(system, features);
         return new Module(platform, cpu, unit, tables, Vec::new(), frames, profile, Vec::new());
@@ -181,17 +179,27 @@ impl Module {
         return self.unit.define(name, body);
     }
 
-    fn record(int id) -> int {
+    fn record(int id, int saved) -> int {
         if self.compact {
-            self.framed.push(id);
+            self.framed.push((id, saved));
         }
         return id;
+    }
+
+    // The registers that the last body saves.
+    fn saved() -> int {
+        if let Some(frames) = self.frames {
+            if let Some(record) = frames.apple {
+                return record.saved;
+            }
+        }
+        return 0;
     }
 
     /// Install a typed body compiled separately for this module's ABI.
     pub fn define_compiled(string name, Body body) -> Result<int, Error> {
         let id = body.install(self.unit, name, self.platform, self.compact)?;
-        return Ok(self.record(id));
+        return Ok(self.record(id, body.unwind().saved()));
     }
 
     /// Install a body from inspect::compile_unwind_for for this target.
@@ -200,7 +208,8 @@ impl Module {
             self.frames = None;
             let result = body.define(self.unit, frames, name);
             self.frames = Some(frames);
-            return Ok(self.record(result?));
+            let id = result?;
+            return Ok(self.record(id, self.saved()));
         }
         raise Error::Unsupported("framed bodies require an unwind module");
     }
@@ -244,7 +253,7 @@ impl Module {
             self.frames = Some(frames);
             let id = result?;
             self.handlers.push((id, table));
-            return Ok(self.record(id));
+            return Ok(self.record(id, self.saved()));
         }
         raise Error::Unsupported("graph cleanup requires an unwind module");
     }
@@ -260,7 +269,7 @@ impl Module {
 
     pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
         let id = self.unit.define(name, body)?;
-        return Ok(self.record(id));
+        return Ok(self.record(id, 0));
     }
 
     pub fn define_artifact(string name, Artifact output) -> Result<int, Error> {
@@ -278,12 +287,12 @@ impl Module {
 
     pub fn function(string name, Function f) -> Result<int, Error> {
         let id = self.unit.function(name, f)?;
-        return Ok(self.record(id));
+        return Ok(self.record(id, self.saved()));
     }
 
     pub fn graph(string name, Graph g) -> Result<int, Error> {
         let id = self.unit.graph(name, g)?;
-        return Ok(self.record(id));
+        return Ok(self.record(id, self.saved()));
     }
 
     pub fn call_sites(int id) -> Result<Vec<(int, string)>, string> {
@@ -693,14 +702,14 @@ fn put_name(Code out, Vec<byte> name) {
     out.emit(0);
 }
 
-fn encode(int cpu, Vec<Definition> functions, Vec<int> framed) -> Result<Vec<byte>, Error> {
+fn encode(int cpu, Vec<Definition> functions, Vec<(int, int)> framed) -> Result<Vec<byte>, Error> {
     return assemble(cpu, functions, framed, Vec::new());
 }
 
 fn assemble(
     int cpu,
     Vec<Definition> functions,
-    Vec<int> framed,
+    Vec<(int, int)> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
     let platform = if cpu == CPU_ARM64 {
@@ -716,7 +725,7 @@ fn emit_object(
     int cpu,
     Platform platform,
     Vec<Definition> functions,
-    Vec<int> framed,
+    Vec<(int, int)> framed,
     Handlers handlers,
     Vec<Segment> segments,
     Vec<DebugPart> debug,
@@ -844,7 +853,7 @@ fn emit_object(
     }
     let owner: Vec<int> = Vec::new(); // record to handler, or -1
     let next = 0;
-    for id in framed {
+    for (id, saved) in framed {
         let handler = -1;
         if next < landing {
             let (function, _) = handlers.sites[next];
@@ -866,7 +875,7 @@ fn emit_object(
         if handler >= 0 {
             mode |= 0x40000000; // UNWIND_HAS_LSDA
         }
-        out.word(mode);
+        out.word(mode | saved);
         // Relocations name the personality routine and LSDA, if any.
         zeros(out, out.offset() + 16);
     }

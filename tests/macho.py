@@ -8,6 +8,8 @@ from unicorn import Uc, UC_ARCH_X86, UC_MODE_64, UC_ARCH_ARM64, UC_MODE_ARM
 from unicorn import arm64_const as arm
 from unicorn import x86_const as x86
 
+from macho_cleanup import saves
+
 
 ARCH = sys.argv[3]
 PLATFORM = sys.argv[4] if len(sys.argv) > 4 else "macos"
@@ -78,7 +80,9 @@ def inspect(data):
         (size + 7) & -8, 96, text + addr, 3, reloc + count * 8, 3, 0x02000000)
     for i, (_, start) in enumerate(symbols[:3]):
         record = struct.unpack_from("<QIIQQ", data, off + i * 32)
-        assert record == (start, record[1], 0x04000000 if ARM else 0x01000000, 0, 0)
+        mode = 0x04000000 if ARM else 0x01000000
+        mode |= saves(data[text + start:text + start + record[1]], ARM)
+        assert record == (start, record[1], mode, 0, 0)
         assert struct.unpack_from("<II", data, fixes + (2-i) * 8) == (32*i, 0x06000001)
         end = start + record[1]
         assert start < end <= (symbols[i + 1][1] if i < 2 else size)

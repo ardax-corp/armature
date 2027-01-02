@@ -1299,9 +1299,9 @@ For example, a pointer can stay in a register through two calls taking
 and returning F32. In mixed graphs, two saves of the same register must
 occur on a common reachable path, or one save must occur in a loop.
 Two calls on mutually exclusive arms alone do not qualify.
-The unwind tables of [Linux](modules.md#linux-stack-walking) and
+The unwind tables of [Linux](modules.md#linux-stack-walking),
+[macOS](modules.md#macos-compact-unwind) and
 [Windows](modules.md#windows-x64-stack-walking) describe the saves.
-Framed macOS functions keep per-call saves for both banks.
 
 F32 and F64 values can use the preserved floating registers of AArch64,
 RV64 and Windows x64 in the same way. System V x86-64 has none, so its
@@ -1311,7 +1311,7 @@ AArch64 preserves only their low 64 bits.
 
 When the backend selects a preserved register, it saves the original
 contents once at function entry and restores them on returns and trap
-exits. Back edges to block zero skip this setup. A leaf loop can also
+exits. With macOS unwind tables a trap keeps them in the frame. Back edges to block zero skip this setup. A leaf loop can also
 use preserved registers for spills. An isolated call outside a loop
 keeps the usual caller saves.
 
@@ -1324,7 +1324,8 @@ keeps the usual caller saves.
 
 These registers share the 96 KiB fixed frame limit with spill slots.
 Spills take priority. If the saves would exceed the limit, the remaining
-values use caller saves. The choice is an optimization and may change
+values use caller saves. Apple Silicon saves registers in pairs, one
+instruction for two, right below the frame record. The choice is an optimization and may change
 between releases. See the measurements for [integer](design.md#callee-saved-registers)
 and [floating](design.md#registers-around-internal-calls) registers.
 

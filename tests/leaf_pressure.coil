@@ -134,6 +134,7 @@ test("SysV mixed leaf loops promote GP spills and record the preserved prefix on
         },
         fn (int pc, Vec<int> regs, int count, int distance) => (),
         fn (int pc) => (),
+        false,
     );
     let artifact = emit_scalar_graph(m, t, g, types, Some(map), None)?;
     assert!(saves.events.len() == 1);

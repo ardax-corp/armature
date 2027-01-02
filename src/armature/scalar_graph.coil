@@ -49,6 +49,7 @@ use armature::fp::scalar_plan;
 use armature::fp::frame_size;
 use armature::fp::place_local;
 use armature::ir::local_slot;
+use armature::fp::rounded;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
@@ -580,13 +581,7 @@ impl MoveSink for EdgeMoves {
 fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
     if let Some(bare) = t.abi.bare {
         for i in 0..plans.len() {
-            // A tail call needs no frame of its own.
-            let calls = if let Exit::Tail(_) = g.blocks[i].exit {
-                1
-            } else {
-                0
-            };
-            if plans[i].fp_live.len() > calls || plans[i].gp_live.len() > calls {
+            if calls_inside(g.blocks[i], plans[i]) {
                 return false;
             }
         }
@@ -695,8 +690,19 @@ impl GraphBody for ScalarBody {
             map.forget(code.offset());
         }
     }
-    pub fn restore(ScalarBody body, Code code) {
+    pub fn traps_inside(ScalarBody body) -> bool {
+        return match body.saves {
+            Some(map) => map.fixed,
+            None => false,
+        };
+    }
+    pub fn restore(ScalarBody body, Code code) -> bool {
+        if let Some(framed) = body.target.framed {
+            (framed.move_all)(code, body.kept, body.floats.count, false);
+            return true;
+        }
         move_area(code, body.target, body.floats, false);
+        return false;
     }
     pub fn tail(
         ScalarBody body,
@@ -745,10 +751,8 @@ impl GraphBody for ScalarBody {
         // its own. All of those are in their homes since the entry.
         let base = m.abi.aligned(frame + body.kept * 8) + m.abi.entry_bytes;
         arrange_mixed(code, m, t, widths, plan.gp, plan.regs, pointer, inputs, sig, 0, base, false);
-        if held {
-            body.restore(code);
-        }
-        leave_held(code, m, frame, body.kept, held);
+        let reload = held && !body.restore(code);
+        leave_held(code, m, frame, body.kept, reload);
         let reg = m.abi.pointer;
         jump.leave(
             code,
@@ -1361,6 +1365,7 @@ fn plan_graph(
         cursor = spills;
     }
     align_spills(g, plans, cursor);
+    kept = rounded(t, kept);
     let late = late_saves(m, g, region, plans, kept);
     return Ok(new GraphPlan(plans, cursor, aligned, frame, has_locals, kept, 0, late));
 }
@@ -1660,17 +1665,21 @@ fn place_mixed(
     while floats > 0 && (used_floats & (1 << t.preserved[floats - 1])) == 0 {
         floats -= 1;
     }
-    let (frame, aligned) = frame_size(
-        m,
-        spills + (if t.abi.saves.is_some() {
-            0
-        } else {
-            floats * 8
-        }),
-        locals,
-        wide + result_bytes(sig),
-        n - 1,
-    )?;
+    kept = rounded(t, kept);
+    floats = rounded(t, floats);
+    let bytes = if t.abi.saves.is_some() {
+        // The entry sequence saves them outside the frame.
+        0
+    } else {
+        floats * 8
+    };
+    let (frame, aligned) = if t.framed.is_some() {
+        // The floating registers end the frame, next to the integers.
+        let (size, start) = frame_size(m, spills, locals, wide + result_bytes(sig), n - 1)?;
+        (size + bytes, start)
+    } else {
+        frame_size(m, spills + bytes, locals, wide + result_bytes(sig), n - 1)?
+    };
     if kept > capacity(m.abi, frame) {
         raise Error::FrameLimit(0);
     }
@@ -1878,7 +1887,12 @@ fn emit_with_layout(
         kept = 0;
         floats = 0;
     }
-    let (cursor, aligned, frame) = (plan.spills + floats * 8, plan.aligned, plan.frame);
+    let (area, cursor) = if t.framed.is_some() {
+        (plan.frame - floats * 8, plan.spills)
+    } else {
+        (plan.spills, plan.spills + floats * 8)
+    };
+    let (aligned, frame) = (plan.aligned, plan.frame);
     let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
@@ -1898,6 +1912,14 @@ fn emit_with_layout(
         homes.push(combined(types[homes.len()], plan.gp, plan.regs, base));
     }
     let late = plan.late;
+    if let Some(next) = late {
+        if let Some(map) = saves {
+            if map.fixed && calls_outside(g, plans, next.inside) {
+                // Save on entry instead.
+                late = None;
+            }
+        }
+    }
     if let Some(next) = late {
         let params = g.blocks[next.block].params;
         let row = combined(
@@ -1920,7 +1942,7 @@ fn emit_with_layout(
         base,
         local_bases,
         kept,
-        new FloatArea(floats, plan.spills),
+        new FloatArea(floats, area),
         needs_no_setup(t, g, plans),
         saves,
         active,
@@ -1941,6 +1963,27 @@ fn emit_with_layout(
     let artifact = emit_layout(body, m, g, types, homes, frame, kept, late)?;
     copy_ranges(active, markers);
     return Ok(artifact);
+}
+
+// Whether the block calls while the function has its frame.
+fn calls_inside(Block block, ScalarPlan plan) -> bool {
+    // A tail call needs no frame of its own.
+    let calls = if let Exit::Tail(_) = block.exit {
+        1
+    } else {
+        0
+    };
+    // A call has an entry even if it keeps no register alive.
+    return plan.fp_live.len() > calls || plan.gp_live.len() > calls;
+}
+
+fn calls_outside(Graph g, Vec<ScalarPlan> plans, Vec<bool> inside) -> bool {
+    for i in 0..plans.len() {
+        if !inside[i] && calls_inside(g.blocks[i], plans[i]) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // Give the results to the markers of the caller.

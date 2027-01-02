@@ -136,10 +136,16 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
-Code generation revision 27 keeps values in
+Code generation revision 28 keeps values in
 [preserved registers](calls.md#preserved-registers) on Windows x64.
-Upgrading from revision 26 repopulates both raw and scalar entries on every
-target. The record format stays at 1.
+Upgrading from revision 27 repopulates both raw and scalar entries on every
+target. The record format stays at 2.
+
+Code generation revision 27 keeps values in
+[preserved registers](calls.md#preserved-registers) on Apple Silicon and
+with macOS unwind tables. Upgrading from revision 26 repopulates both raw
+and scalar entries on every target. Record format 2 adds the saved
+registers of the compact unwind record.
 
 Code generation revision 26 reads a vector argument from the stack once
 instead of twice. Upgrading from revision 25 repopulates both raw and

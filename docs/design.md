@@ -2052,8 +2052,8 @@ The rules at the start of the table then hold for the whole function, so
 its entry is also shorter. On x86-64, division, high halves of products and
 bit counts can push a register for a few instructions. Functions with these
 operations keep the record, because the distance from the stack pointer to
-the caller's frame would change. Framed macOS functions and Windows
-functions are unchanged.
+the caller's frame would change. macOS functions with unwind tables and
+Windows functions always keep their record.
 
 ### A private convention for internal calls
 
