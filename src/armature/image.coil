@@ -1,3 +1,5 @@
+use armature::backend::image_identity;
+
 // Link ordinary target artifacts without a host loader or an object parser.
 // Layout fixes all PC-relative references once. Only address slots change
 // when the same plan is bound at a different base.
@@ -18,7 +20,6 @@ use armature::macho::plain_unit;
 use armature::macho::patch_size as mac_patch_size;
 use armature::compiled::Desktop;
 use armature::compiled::Platform;
-use armature::compiled::FREEBSD_AMD64;
 use armature::compiled::FREEBSD_ARM64;
 use armature::compiled::desktop_platform;
 use armature::coff::windows_unit;
@@ -40,7 +41,6 @@ use armature::cfi::Step;
 use armature::elf_unwind::install_frame;
 use armature::elf_unwind::tuned_profile;
 use armature::builtins::tuned_elf;
-use armature::builtins::linux_machine;
 use armature::compiled::linux_platform;
 use armature::features::Features;
 use armature::elf_unwind::Profile;
@@ -60,7 +60,6 @@ use armature::data::Storage;
 use armature::elf::patch_size;
 use armature::graph::Graph;
 use armature::image_fixups::patch_isa;
-use armature::image_fixups::linux_isa;
 use armature::targets::Isa;
 use armature::image_stubs::stub_isa;
 use armature::ir::Error;
@@ -739,18 +738,15 @@ impl Module {
         // Fixups and tail stubs depend only on instruction encoding. Keep
         // their shared x86 selector separate from ABI and loader identity.
         let features = self.platform.features();
-        let (encoding, machine_id, vector) = match self.platform.baseline() {
-            Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
-            Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
-            Platform::WindowsArm64 => (Isa::Aarch64, 0xaa64, false),
-            Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
-            Platform::FreeBsd(Native::Aapcs64, _) => (Isa::Aarch64, FREEBSD_ARM64, false),
-            Platform::FreeBsd(Native::SystemV64, _) => (Isa::X86_64, FREEBSD_AMD64, false),
-            Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv),
-            default => {
+        let id = match image_identity(self.platform) {
+            Some(value) => value,
+            None => {
                 raise Error::Unsupported("unsupported image platform");
             },
         };
+        let encoding = id.isa;
+        let machine_id = id.machine;
+        let vector = id.vector;
         let symbols: HashMap<string, int> = HashMap::new();
         let cursor = 0;
         for f in self.unit.functions {

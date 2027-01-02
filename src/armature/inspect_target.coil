@@ -1,3 +1,4 @@
+use armature::targets::CallingConvention;
 use armature::machine::RangeEncoder;
 
 // Scalar ABI and physical-to-DWARF register mapping for inspection points.
@@ -12,7 +13,6 @@ use armature::rv64::Rv64;
 use armature::builtins::Native;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
-use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::win_arm64::windows_machine;
 use armature::win_arm64::windows_scalar;
@@ -46,14 +46,13 @@ class Kernels {
 }
 
 fn pair_rule(TargetSpec spec) -> Option<PairRule> {
-    return match spec.abi {
-        PlatformAbi::LinuxSystemV => Some(PairRule::Consecutive),
-        PlatformAbi::MacX86_64 => Some(PairRule::Consecutive),
-        PlatformAbi::WindowsArm64 => Some(PairRule::Even),
-        PlatformAbi::LinuxAapcs64 => Some(PairRule::Even),
-        PlatformAbi::AppleArm64 => Some(PairRule::Whole),
-        PlatformAbi::LinuxLp64d => Some(PairRule::Split),
-        PlatformAbi::WindowsX64 => Some(PairRule::Unsupported),
+    return match spec.convention() {
+        CallingConvention::SystemV => Some(PairRule::Consecutive),
+        CallingConvention::WinArm64 => Some(PairRule::Even),
+        CallingConvention::Aapcs64 => Some(PairRule::Even),
+        CallingConvention::AppleArm64 => Some(PairRule::Whole),
+        CallingConvention::Lp64d => Some(PairRule::Split),
+        CallingConvention::Win64 => Some(PairRule::Unsupported),
     };
 }
 
@@ -123,18 +122,18 @@ fn linux_profile(Native cpu, Machine m, FloatTarget t) -> Profile {
 
 fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
     spec.check()?;
-    if spec.abi == PlatformAbi::LinuxLp64d {
+    if spec.isa() == Isa::Riscv64 {
         let m = rv_machine(spec.features);
         return Ok(linux_profile(Native::Lp64d, m, rv_scalar(m)));
     }
-    if spec.abi == PlatformAbi::WindowsArm64 {
+    if spec.convention() == CallingConvention::WinArm64 {
         let m = windows_machine(spec.features);
         return Ok(new Profile(m, windows_scalar(m), identity, neon, 31, arm_marker));
     }
-    if spec.abi == PlatformAbi::AppleArm64 || spec.abi == PlatformAbi::LinuxAapcs64 {
+    if spec.isa() == Isa::Aarch64 {
         let m = arm_machine();
         m.features = spec.features;
-        if spec.abi == PlatformAbi::LinuxAapcs64 {
+        if spec.convention() == CallingConvention::Aapcs64 {
             return Ok(linux_profile(Native::Aapcs64, m, arm_scalar(m)));
         }
         // Apple non-leaves save LR once in the frame record. Disable
@@ -150,7 +149,7 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
         };
         return Ok(new Profile(m, t, identity, neon, 31, arm_marker));
     }
-    if spec.abi == PlatformAbi::WindowsX64 {
+    if spec.convention() == CallingConvention::Win64 {
         let m = win_machine();
         m.features = spec.features;
         return Ok(new Profile(m, win_scalar(m), x86_integer, xmm, 7, x86_marker));

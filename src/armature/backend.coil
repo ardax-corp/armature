@@ -1,0 +1,146 @@
+use armature::image_fixups::linux_isa;
+use armature::builtins::instruction_bytes as width_of_instruction;
+
+// Compile one graph in isolation. Assign its final name, symbol index and
+// position only when the destination module accepts the complete body.
+use armature::Artifact;
+use armature::builtins::tuned_elf;
+use armature::builtins::Native;
+use armature::cfi::Frames;
+use armature::compiled::Platform;
+use armature::compiled::Unwind;
+use armature::darwin::arm_graph;
+use armature::darwin_frames::apple_profile;
+use armature::darwin_frames::graph_body;
+use armature::elf_unwind::ready;
+use armature::elf_unwind::tuned_profile;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::targets::ObjectFormat;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
+use armature::win64::tuned_graph;
+use armature::win_arm64::windows_graph;
+
+use armature::targets::TargetModel;
+use armature::targets::Capabilities;
+use armature::targets::catalog;
+use armature::inspect_target::Profile;
+use armature::inspect_target::profile;
+use armature::inspect_target::pair_rule;
+use armature::wide_args::PairRule;
+use armature::macho::CPU_ARM64;
+use armature::macho::CPU_X86_64;
+use armature::compiled::FREEBSD_AMD64;
+use armature::compiled::FREEBSD_ARM64;
+use armature::builtins::linux_machine;
+
+/// A fresh emitter and its own trace for one isolated compilation.
+class Lowering {
+    pub graph: fn(Graph) -> Result<Artifact, Error>,
+    pub mode: Unwind,
+    pub frames: Option<Frames>,
+}
+
+class Descriptor {
+    spec: TargetSpec,
+    pub model: TargetModel,
+    pub platform: Platform,
+    pub capabilities: Capabilities,
+}
+
+impl Descriptor {
+    pub static fn resolve(TargetSpec spec) -> Result<Descriptor, string> {
+        let model = spec.model()?;
+        return Ok(new Descriptor(spec, model, spec.platform(), spec.capabilities()));
+    }
+
+    pub fn instruction_bytes() -> int {
+        return width_of_instruction(self.spec.encoder());
+    }
+
+    /// Physical register banks, stack ABI, scalar encoder and DWARF numbering.
+    pub fn registers(bool calls) -> Result<Profile, string> {
+        return profile(self.spec, calls);
+    }
+
+    pub fn pairs() -> Option<PairRule> {
+        return pair_rule(self.spec);
+    }
+
+    pub fn lowering(bool tables) -> Result<Lowering, Error> {
+        let spec = self.spec;
+        if let Some(cpu) = spec.elf_abi() {
+            if tables {
+                let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
+                return Ok(new Lowering(format.graph, Unwind::Plain, Some(frames)));
+            }
+            let format = tuned_elf(cpu, spec.riscv_v, spec.features);
+            return Ok(new Lowering(format.graph, Unwind::Plain, None));
+        }
+        if self.model.format == ObjectFormat::MachO {
+            let arm = self.model.isa == Isa::Aarch64;
+            let features = spec.features;
+            if tables {
+                // Workers need only the per-function rule stream. The final
+                // destination owns the CIE and all record placement.
+                let (frames, profile) = apple_profile(arm, features);
+                let r = ready(profile);
+                let lower = fn (Graph g) use (r, features) => graph_body(r, features, g);
+                return Ok(new Lowering(lower, Unwind::Plain, Some(frames)));
+            }
+            let lower = if arm {
+                arm_graph
+            } else {
+                tuned_elf(Native::SystemV64, false, features).graph
+            };
+            return Ok(new Lowering(lower, Unwind::Plain, None));
+        }
+        if self.model.format == ObjectFormat::Coff {
+            let features = spec.features;
+            if self.model.isa == Isa::Aarch64 {
+                let arm = fn (Graph g) use (features) => windows_graph(features, g);
+                return Ok(new Lowering(arm, Unwind::Win64, None));
+            }
+            let lower = fn (Graph g) use (features) => tuned_graph(features, g);
+            return Ok(new Lowering(lower, Unwind::Win64, None));
+        }
+        raise Error::Unsupported("unknown compilation target");
+    }
+}
+
+class ImageIdentity {
+    pub isa: Isa,
+    pub machine: int,
+    pub vector: bool,
+}
+
+/// Only platforms with a loader have a host identity.
+fn image_identity(Platform platform) -> Option<ImageIdentity> {
+    let (isa, machine, vector) = match platform.baseline() {
+        Platform::AppleArm64 => (Isa::Aarch64, CPU_ARM64, false),
+        Platform::MacX86_64 => (Isa::X86_64, CPU_X86_64, false),
+        Platform::WindowsArm64 => (Isa::Aarch64, 0xaa64, false),
+        Platform::WindowsX64 => (Isa::X86_64, 0x8664, false),
+        Platform::FreeBsd(Native::Aapcs64, _) => (Isa::Aarch64, FREEBSD_ARM64, false),
+        Platform::FreeBsd(Native::SystemV64, _) => (Isa::X86_64, FREEBSD_AMD64, false),
+        Platform::Linux(cpu, rvv) => (linux_isa(cpu), linux_machine(cpu), rvv),
+        default => {
+            return None;
+        },
+    };
+    return Some(new ImageIdentity(isa, machine, vector));
+}
+
+fn host_spec(int machine) -> Option<TargetSpec> {
+    for (_, isa, os, env, minimum) in catalog() {
+        if let Ok(spec) = TargetSpec::native(isa, os, env, minimum) {
+            if let Some(id) = image_identity(spec.platform()) {
+                if id.machine == machine {
+                    return Some(spec);
+                }
+            }
+        }
+    }
+    return None;
+}

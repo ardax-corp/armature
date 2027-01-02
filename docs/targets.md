@@ -94,6 +94,36 @@ address relocations.
 
 [WebAssembly](wasm.md) and [SPIR-V](spirv.md) use their own target APIs.
 
+## Built-in backend descriptor
+
+Resolve a validated native spec with `armature::backend::Descriptor::resolve(spec)?`.
+The descriptor keeps the editable target model, compiled platform identity and
+capabilities together. Treat the resolved descriptor as immutable. To change
+a feature, edit the model, resolve it and create another descriptor.
+
+- Use `registers(calls)` for the register banks, scalar ABI, stack conventions
+  and physical-to-DWARF register mapping. Use `pairs()` for I128 placement.
+- Use `instruction_bytes()` for code boundaries. Use `lowering(tables)` once
+  per graph so its encoder and unwind trace share only that graph's state.
+- Compare the full `platform` for cached bodies. The instruction encoder alone
+  cannot distinguish operating systems, deployment minima or optional features.
+  Graph keys and serialized bodies retain their existing wire encodings.
+- Use `image_identity(platform)` to select a loader. The reverse lookup
+  `host_spec(machine)` returns a baseline spec. Check optional CPU features
+  separately before loading an image.
+
+Add each built-in profile to `targets::catalog()`. Start with
+`Capabilities::disabled` and enable the operations the backend implements.
+The shared scalar profile covers integer and floating-point operations,
+I128 lowering, variadic calls, aggregate handling, objects and debug output.
+Individual ABI restrictions still apply, including the supported aggregate
+shapes and whether an I128 can cross a C boundary.
+
+[Backend conformance tests](../tests/backend_model.coil) enumerate the catalog.
+They check compilation, cache round trips, object installation and the loader
+identity in both frame modes. Add architecture-specific execution and C ABI
+fixtures alongside this common coverage.
+
 ## Registering a target by name
 
 Use `armature::registry::TargetRegistry` when a driver needs to select

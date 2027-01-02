@@ -1,3 +1,5 @@
+use armature::builtins::{unwind_relocation, instruction_bytes};
+
 // Versioned little-endian cache records. The caller checks the
 // record and its cache key before decoding executable bytes.
 use armature::ir::check_variadic;
@@ -483,15 +485,6 @@ fn read_target(Reader r) -> Option<Platform> {
     };
 }
 
-// PC-relative relocation of an FDE. It identifies the unwind profile.
-fn unwind_relocation(Native cpu) -> int {
-    return match cpu {
-        Native::SystemV64 => 2,
-        Native::Aapcs64 => 261,
-        Native::Lp64d => 57,
-    };
-}
-
 fn read_frame(Reader r, Platform target) -> Option<Unwind> {
     let tag = r.number(1)?;
     if tag == 0 && !target.is_windows() {
@@ -575,24 +568,9 @@ fn decode_prefix(Vec<byte> bytes, int size) -> Option<Body> {
     let mode = read_frame(r, target)?;
     let (proto, _) = r.signature(false)?;
     let code = r.blob()?;
-    let machine = match target {
-        Platform::FreeBsd(cpu, _) => linux_machine(cpu),
-        Platform::Linux(cpu, _) => linux_machine(cpu),
-        Platform::Android(cpu) => linux_machine(cpu),
-        Platform::AndroidApi(cpu, _) => linux_machine(cpu),
-        Platform::Tuned(cpu, _, _) => linux_machine(cpu),
-        Platform::AppleArm64 => 183,
-        Platform::WindowsArm64 => 183,
-        Platform::TunedDesktop(Desktop::WindowsArm64, _) => 183,
-        Platform::IosArm64(_, _) => 183,
-        Platform::TunedDesktop(Desktop::AppleArm64, _) => 183,
-        Platform::Custom(_) => 0,
-        default => 62,
-    };
-    let stride = if machine == 183 || machine == 243 {
-        4
-    } else {
-        1
+    let (machine, stride) = match target.encoding() {
+        Some(cpu) => (linux_machine(cpu), instruction_bytes(cpu)),
+        None => (0, 1),
     };
     if code.len() == 0 || code.len() % stride != 0 {
         return None;

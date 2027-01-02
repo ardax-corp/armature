@@ -127,6 +127,15 @@ enum Native {
     Lp64d,
 }
 
+/// Width of instruction boundaries in generated text.
+fn instruction_bytes(Native cpu) -> int {
+    return match cpu {
+        Native::SystemV64 => 1,
+        Native::Aapcs64 => 4,
+        Native::Lp64d => 4,
+    };
+}
+
 /// ELF e_machine.
 fn linux_machine(Native cpu) -> int {
     return match cpu {
@@ -346,4 +355,13 @@ fn float_result(Native target, int count) -> Result<FloatResult, PlanError> {
         Native::Lp64d => FloatReturn::IntegerWords,
     };
     return FloatResult::new(count, policy);
+}
+
+/// PC-relative relocation of an FDE.
+fn unwind_relocation(Native cpu) -> int {
+    return match cpu {
+        Native::SystemV64 => 2,
+        Native::Aapcs64 => 261,
+        Native::Lp64d => 57,
+    };
 }

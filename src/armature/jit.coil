@@ -1,16 +1,12 @@
+use armature::backend::host_spec;
+
 // Native host integration. Cross compilation and image planning remain
 // independent of this module, its memory grant and the native library.
 use armature::builtins::Native;
 use armature::image::Plan;
 use armature::compiled::Platform;
-use armature::compiled::FREEBSD_AMD64;
-use armature::compiled::FREEBSD_ARM64;
-use armature::targets::Deployment;
 use armature::features::Features;
-use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
-use armature::macho::CPU_X86_64;
-use armature::macho::CPU_ARM64;
 use armature::image::data_symbol;
 use armature::image::unpack_data;
 use armature::image_memory::link_into;
@@ -54,26 +50,12 @@ enum LoadError {
 /// Baseline target for Module::for_target, parallel jobs and the cache.
 /// Do not silently enable optional extensions on the compilation thread.
 fn host_target() -> Result<TargetSpec, LoadError> {
-    let machine = armature_jit_machine();
-    let abi = match machine {
-        FREEBSD_AMD64 => PlatformAbi::LinuxSystemV,
-        FREEBSD_ARM64 => PlatformAbi::LinuxAapcs64,
-        62 => PlatformAbi::LinuxSystemV,
-        183 => PlatformAbi::LinuxAapcs64,
-        243 => PlatformAbi::LinuxLp64d,
-        0x8664 => PlatformAbi::WindowsX64,
-        0xaa64 => PlatformAbi::WindowsArm64,
-        CPU_X86_64 => PlatformAbi::MacX86_64,
-        CPU_ARM64 => PlatformAbi::AppleArm64,
-        default => {
+    return match host_spec(armature_jit_machine()) {
+        Some(spec) => Ok(spec),
+        None => {
             raise LoadError::UnsupportedHost;
         },
     };
-    let spec = TargetSpec::baseline(abi);
-    if machine == FREEBSD_AMD64 || machine == FREEBSD_ARM64 {
-        spec.deployment = Some(Deployment::FreeBsd);
-    }
-    return Ok(spec);
 }
 
 /// Baseline code generation platform for this process, including its ABI.

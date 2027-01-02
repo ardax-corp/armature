@@ -1,27 +1,18 @@
+use armature::backend::Descriptor;
+
 // Compile one graph in isolation. Assign its final name, symbol index and
 // position only when the destination module accepts the complete body.
 use armature::Artifact;
-use armature::builtins::tuned_elf;
-use armature::builtins::Native;
 use armature::cfi::Frames;
 use armature::compiled::Body;
 use armature::compiled::Platform;
 use armature::compiled::Unwind;
 use armature::compile_sites::Isolated;
 use armature::compile_sites::isolate;
-use armature::darwin::arm_graph;
-use armature::darwin_frames::apple_profile;
-use armature::darwin_frames::graph_body;
-use armature::elf_unwind::ready;
-use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::signatures::Signatures;
-use armature::targets::ObjectFormat;
-use armature::targets::Isa;
 use armature::targets::TargetSpec;
-use armature::win64::tuned_graph;
-use armature::win_arm64::windows_graph;
 
 /// Compile one independent graph. The Windows ABI always records unwind
 /// data. Other targets require the same tables flag at module creation.
@@ -31,46 +22,14 @@ fn compile(TargetSpec spec, bool tables, Graph g) -> Result<Body, Error> {
 
 // Workers can supply fresh sinks directly while reconstructing the graph.
 fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body, Error> {
-    if let Err(reason) = spec.check() {
-        raise Error::Unsupported(reason);
-    }
-    let platform = spec.platform();
-    if let Some(cpu) = spec.elf_abi() {
-        if tables {
-            let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
-            return emit(platform, format.graph, Unwind::Plain, Some(frames), input);
-        }
-        let format = tuned_elf(cpu, spec.riscv_v, spec.features);
-        return emit(platform, format.graph, Unwind::Plain, None, input);
-    }
-    if spec.format() == ObjectFormat::MachO {
-        let arm = spec.isa() == Isa::Aarch64;
-        let features = spec.features;
-        if tables {
-            // Workers need only the per-function rule stream. The final
-            // destination owns the CIE and all record placement.
-            let (frames, profile) = apple_profile(arm, features);
-            let r = ready(profile);
-            let lower = fn (Graph g) use (r, features) => graph_body(r, features, g);
-            return emit(platform, lower, Unwind::Plain, Some(frames), input);
-        }
-        let lower = if arm {
-            arm_graph
-        } else {
-            tuned_elf(Native::SystemV64, false, features).graph
-        };
-        return emit(platform, lower, Unwind::Plain, None, input);
-    }
-    if spec.format() == ObjectFormat::Coff {
-        let features = spec.features;
-        if spec.isa() == Isa::Aarch64 {
-            let arm = fn (Graph g) use (features) => windows_graph(features, g);
-            return emit(platform, arm, Unwind::Win64, None, input);
-        }
-        let lower = fn (Graph g) use (features) => tuned_graph(features, g);
-        return emit(platform, lower, Unwind::Win64, None, input);
-    }
-    raise Error::Unsupported("unknown compilation target");
+    let backend = match Descriptor::resolve(spec) {
+        Ok(value) => value,
+        Err(reason) => {
+            raise Error::Unsupported(reason);
+        },
+    };
+    let lower = backend.lowering(tables)?;
+    return emit(backend.platform, lower.graph, lower.mode, lower.frames, input);
 }
 
 /// A custom backend supplies its own stable ABI and feature identifier.
