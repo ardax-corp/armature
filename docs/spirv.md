@@ -1,7 +1,7 @@
 # Compute shaders
 
-`armature::spirv` is an experiment. It compiles an integer
-[graph](blocks.md) to a SPIR-V compute shader for Vulkan 1.2. It is a
+`armature::spirv` is an experiment. It compiles a [graph](blocks.md) of
+integers and F32 to a SPIR-V compute shader for Vulkan 1.2. It is a
 separate backend and does not affect native code. It has run on Mesa's CPU
 driver (lavapipe) only, not on a GPU.
 
@@ -56,7 +56,7 @@ The second names the source of each graph parameter, in order.
 | Input | Width | Value |
 | --- | --- | --- |
 | `Input::GlobalId(axis)` | I32 | `gl_GlobalInvocationID` along axis 0, 1 or 2 |
-| `Input::Push` | I32 or I64 | The next field of the push constants |
+| `Input::Push` | I32, I64 or F32 | The next field of the push constants |
 
 Push constants have the layout of a C struct with the same fields. For the
 example this is
@@ -73,34 +73,131 @@ more than 16383 push constants, the limit of SPIR-V itself.
 
 ## What a shader can contain
 
-- I32, I64 and Bool values, block parameters and constants.
+- I32, I64, F32 and Bool values, block parameters and constants.
 - Integer arithmetic, comparisons, shifts, rotations, division, `Select`
   and integer conversions. Results match the native targets, including
   division by zero and shift counts beyond the width.
-- Loads and stores of I32 and I64 at naturally aligned addresses.
+- F32 addition, subtraction, multiplication, comparisons, sign changes
+  and conversions. See [floating point](#floating-point).
+- Loads and stores of I32, I64 and F32 at naturally aligned addresses.
+- [Calls](#calls) of other graphs.
 - A `Void` result.
 
-Everything else returns `Error::Unsupported`. This includes calls, traps,
-symbols, stack slots, floats, vectors, I128, 8- and 16-bit memory, high
+Everything else returns `Error::Unsupported`. This includes traps,
+symbols, stack slots, F64, vectors, I128, 8- and 16-bit memory, high
 products and bit counts.
 
 Accesses are neither atomic nor ordered between invocations. Let each
 invocation write its own elements.
 
+## Floating point
+
+By default Vulkan lets a device round F32 results to nearest or toward
+zero, replace subnormal numbers by zero and ignore NaN, infinities and the
+sign of zero. Armature asks for the results of the native targets instead.
+A device that cannot guarantee them rejects the shader, so compile with
+`compile` and turn off what yours does not support.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{FloatOp, Node, Width};
+use armature::spirv::{ComputeShader, Input, Options};
+
+fn main() {
+    let b = Block::new([Width::I64, Width::F32]);
+    let x = b.push(Node::Load(Width::F32, 0));
+    let ratio = b.push(Node::Float(FloatOp::Div, x, 1));
+    let _ = b.push(Node::Store(0, ratio));
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+
+    let options = Options::new();
+    options.floats.subnormal = false;
+    options.floats.approximate = true;
+    let shader = new ComputeShader((1, 1, 1), [Input::Push, Input::Push]);
+    let module = shader.compile(new Graph([b], Width::Void), options)?;
+    for feature in module.features {
+        let name = feature.vulkan();
+    }
+}
+```
+
+`module.bytes` is the SPIR-V module. `module.features` lists what the
+device must support, here `shaderInt64`, `bufferDeviceAddress`,
+`shaderRoundingModeRTEFloat32` and `shaderSignedZeroInfNanPreserveFloat32`.
+The first two are features to enable. The others are members of
+`VkPhysicalDeviceFloatControlsProperties` to check.
+
+| Field of `options.floats` | Default | Without it |
+| --- | --- | --- |
+| `nearest` | on | The last bit may differ from native code, and between devices |
+| `special` | on | A shader that meets NaN or infinity has undefined results, and zeros may change sign |
+| `subnormal` | on | The device may treat numbers below 2⁻¹²⁶ as zero |
+| `approximate` | off | Division and square root return `Error::Unsupported` |
+
+Vulkan does not round division and square root correctly. A quotient may be
+off by 2.5 units in the last place, and a square root by slightly more. Set
+`approximate` if the client can live with that. Some devices need the same
+controls for all float widths. Armature declares them for 32 bits only, so
+check that `denormBehaviorIndependence` and `roundingModeIndependence` are
+not `VK_SHADER_FLOAT_CONTROLS_INDEPENDENCE_NONE`.
+
+These hold with any of the options:
+
+- No multiplication and addition are fused.
+- Loads, stores, `FloatNeg` and `FloatAbs` work on the bits.
+- `Ordered` and `Unordered` recognize every NaN.
+- Conversions to I32 and I64 saturate, and NaN becomes zero.
+
+A NaN produced by arithmetic may have any payload. An integer shader has no
+float controls and needs only the first two features.
+
 ## Control flow
 
-SPIR-V requires each branch and loop to declare where its paths meet.
-Armature finds that block and does not restructure the graph. A graph is
-accepted when
+SPIR-V requires each branch to declare one block where its paths meet, and
+each loop one block where it continues. Armature finds that block. Where a
+graph has none, it adds one. The paths meet there with a number that says
+where each of them goes next. This covers early returns inside loops,
+`break` and `continue` across nested loops, and short-circuit conditions
+with a shared `else`. Graphs that do not need it get no extra blocks.
 
-- each loop has one entry and leaves to one block, from any number of places
-- the arms of a branch meet in one block, return, or go to the next
-  iteration or the exit of the innermost loop
-- no path leaves two nested branches at once, or two nested loops
-- at most 1023 constructs are nested.
+A graph is rejected when
 
-An early return inside a loop is a second way out, so it is rejected. Carry
-a flag to the loop's exit and branch on it there.
+- a loop has several entries
+- more than 1023 constructs are nested. Each of a long row of early returns
+  nests the rest of the shader one level deeper.
+
+## Calls
+
+`Node::Direct` calls another graph. Give each one a name before compiling.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Binary, Node, Width};
+use armature::spirv::{ComputeShader, Input, Options};
+
+fn square() -> Graph {
+    let b = Block::new([Width::I32]);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, 0, 0)));
+    return new Graph([b], Width::I32);
+}
+
+fn main() {
+    let b = Block::new([Width::I64]);
+    let x = b.push(Node::Load(Width::I32, 0));
+    let _ = b.push(Node::Store(0, b.push(Node::Direct("square", [x], Width::I32))));
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+
+    let options = Options::new();
+    options.define("square", square());
+    let shader = new ComputeShader((1, 1, 1), [Input::Push]);
+    let module = shader.compile(new Graph([b], Width::Void), options)?;
+}
+```
+
+The module contains each function that the shader reaches, once. Functions
+can call each other, but not themselves, because SPIR-V has no recursion.
+Parameters and results are I32, I64, F32 or Bool, and a result can be
+`Void`. Calls by address and calls of unknown names are rejected.
 
 ## Checks
 
@@ -112,5 +209,10 @@ This needs the packages `spirv-tools`, `libvulkan-dev` and
 `mesa-vulkan-drivers`, but no GPU. It validates each module, runs it from
 the [C host](../tests/spirv_run.c) and compares the whole buffer with a
 native x86-64 function compiled from the same graph. The fill kernel is also
-compared with plain C. The cases are every integer operation on boundary
-values, 150 nested programs and several hundred random graphs.
+compared with plain C. The cases are every integer and F32 operation on
+boundary values, 250 nested programs, 60 with calls, and several hundred
+random graphs with any control flow that has single-entry loops.
+Arithmetic NaNs are replaced before the comparison. The driver does not
+promise to keep subnormals, so modules that ask for it are only validated.
+The others must match native code that either keeps all subnormals or
+treats them all as zero.

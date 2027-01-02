@@ -33,6 +33,8 @@ jobs:
           scripts/check-macos-jit.sh
           scripts/check-windows-jit.sh
           scripts/check-precision.sh --cross
+          scripts/check-cpu-features.sh
+          scripts/export-vector-signatures.sh
           scripts/check-link.sh
           scripts/check-custom-rela.sh
           scripts/check-static-link.sh --cross
@@ -83,7 +85,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: graph-fixtures
-          path: target/graph-fixtures/*.o
+          path: |
+            target/graph-fixtures/*.o
+            target/graph-fixtures/*/vector_signature.h
           if-no-files-found: error
           retention-days: 1
   units:
@@ -116,7 +120,6 @@ jobs:
           scripts/check-encodings.sh
           scripts/check-branch-limits.sh
           scripts/check-object-limits.sh
-          scripts/check-cpu-features.sh
           scripts/differential.sh --seed 0 --count 48
           scripts/check-identities.sh --cross
           scripts/check-acyclic-homes.sh --cross

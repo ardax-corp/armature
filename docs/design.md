@@ -2869,6 +2869,15 @@ returns an error for any such signature.
   still two I64 values. Two `Node::Word` nodes split each incoming
   vector or call result, and `Node::Reinterpret` of a `Node::Words` pair
   rebuilds one in front of a call, a return or an edge to the entry block.
+- `VectorRule::References` turns each vector parameter into an I64 address
+  and keeps the width of the result. A call stores the two words into a
+  16-byte slot of the caller and passes its address. Calls in one block
+  share these slots, because nothing reads them after the call. The two
+  edges of a branch to the entry block store before the branch, so they use
+  separate slots. The first nodes of the entry block load both words.
+
+These rules are independent of I128. A target that has a vector rule but
+passes no I128 by value selects `PairRule::Unsupported`.
 
 A whole vector therefore only lives next to a call boundary. It uses the
 home of an `I64Pair`: the low word in an integer register and the high

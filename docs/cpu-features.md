@@ -1,6 +1,6 @@
 # Optional scalar CPU features
 
-Linux targets emit code for the baseline CPU of their ABI. When you know
+Every target emits code for the baseline CPU of its ABI. When you know
 that the destination has more, add the feature to the target name. The
 functions you compile and their results stay the same.
 
@@ -17,8 +17,10 @@ functions you compile and their results stay the same.
 Join names with `+` in any order, for example `x86_64+popcnt+bmi1` or
 `riscv64+v+zba+zbb`. An unknown or repeated name, or a feature of another
 architecture, is an error. To build the set in code, start from
-`TargetSpec::baseline(abi)` and call `.with(Feature::Popcnt)`. macOS
-and Windows targets accept no features yet.
+`TargetSpec::baseline(abi)` and call `.with(Feature::Popcnt)`.
+
+`x86_64-windows` and `x86_64-macos` accept the names of `x86_64`, and
+`aarch64-macos` accepts `lse`. Every Apple Silicon Mac has LSE.
 
 This function counts the bits that `mask` leaves set. It compiles to
 ANDN and POPCNT.
@@ -111,6 +113,7 @@ indirect call in your measurements.
 `scripts/check-cpu-features.sh` needs Clang, LLVM, QEMU user mode and the
 Linux cross compilers. It compares every encoding with LLVM, disassembles
 the baseline objects to show that they contain no optional instruction,
-and runs each set on a CPU with and without it.
+and runs each set on a CPU with and without it. The same functions run
+under Wine and in the native Windows and macOS jobs.
 `scripts/check-matrix.sh --arch riscv64+zbb` runs the
 [random graphs](differential.md#mixed-types-traps-and-rounding) on one set.

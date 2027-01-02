@@ -11,7 +11,10 @@ extern "C" {
  * The caller owns each mapping and serializes publication and retirement. */
 int64_t armature_jit_machine(void); /* IMAGE_FILE_MACHINE_AMD64 (0x8664) */
 int64_t armature_jit_has_rvv(void); /* zero */
-int64_t armature_jit_features(void); /* zero, baseline code only */
+/* Optional scalar instructions this process can execute, as the bits of
+ * armature::features::Features: 4 POPCNT, 8 LZCNT, 16 BMI1,
+ * 32 BMI2. Zero when unknown. */
+int64_t armature_jit_features(void);
 int64_t armature_jit_page(void);
 
 /* Return the address of a private, zero-filled RW reservation. Size must

@@ -14,7 +14,11 @@ use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::win64_record::lower_pairs;
 use armature::graph::GraphBackend;
+use armature::features::Features;
 use armature::graph::generate_graph_artifact;
+use armature::ir::verify;
+use armature::native_forms::native_graph;
+use armature::native_forms::native_nodes;
 use armature::ir::Backend;
 use armature::ir::Error;
 use armature::ir::Extension;
@@ -29,6 +33,7 @@ use armature::scalar_graph::lower_classified;
 use armature::vector_packed::Packing;
 use armature::vector_packed::win_inline;
 use armature::x64::win_range;
+use armature::wide_args::PairRule;
 use armature::wide_div::as_graph;
 use armature::x64::win_full_range;
 use armature::x64::rip_address;
@@ -65,7 +70,7 @@ fn scalar_target(Machine m) -> FloatTarget {
     let t = float_target(m);
     t.abi.setup = Some(setup_frame);
     t.abi.variadic = Variadic::Windows;
-    t.abi.vectors = VectorRule::Unsupported;
+    t.abi.vectors = VectorRule::References;
     t.abi.stack = ArgumentStack::Positional;
     t.abi.floats = [0, 1, 2, 3];
     t.abi.buffer = Buffer::FirstAndReturn;
@@ -81,32 +86,31 @@ fn scalar_target(Machine m) -> FloatTarget {
     return t;
 }
 
-fn lower(Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
+fn lower(Machine m, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
     if let Some(adapted) = lower_pairs(g)? {
         g = adapted;
         types = verify_graph(g)?;
     }
-    let m = target();
     return lower_classified(
         m,
         g,
         types,
         scalar_target(m),
         win_full_range,
-        None,
+        Some(PairRule::Unsupported),
         Packing::Custom(win_inline),
     );
 }
 
 impl Backend for Win64 {
     pub fn emit_function(Win64 backend, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
-        return lower(as_graph(f), [widths]);
+        return lower(target(), as_graph(f), [widths]);
     }
 }
 
 impl GraphBackend for Win64 {
     pub fn emit_graph(Win64 backend, Graph g, Vec<Vec<Width>> types) -> Result<Artifact, Error> {
-        return lower(g, types);
+        return lower(target(), g, types);
     }
 }
 
@@ -116,4 +120,21 @@ fn function_body(Function f) -> Result<Artifact, Error> {
 
 fn graph_body(Graph g) -> Result<Artifact, Error> {
     return generate_graph_artifact(new Win64(), g);
+}
+
+fn tuned_target(Features features) -> Machine {
+    let m = target();
+    m.features = features;
+    return m;
+}
+
+fn tuned_function(Features features, Function f) -> Result<Artifact, Error> {
+    let widths = verify(f)?;
+    f.nodes = native_nodes(f.nodes, f.params.len(), widths, features);
+    return lower(tuned_target(features), as_graph(f), [widths]);
+}
+
+fn tuned_graph(Features features, Graph g) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    return lower(tuned_target(features), native_graph(g, types, features), types);
 }

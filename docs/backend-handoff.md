@@ -124,10 +124,10 @@ Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
 **Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
-guide lists both mappings. Extend `VectorRule` with private copies for
-Windows, enable register vectors with natural stack packing for Apple
-Arm64, and run the same C fixture natively.
+on the three Linux ABIs, Windows x64 and Intel macOS. Apple Arm64 rejects
+them. Select `VectorRule::Registers` there with natural stack packing, add
+both macOS targets to `scripts/export-vector-signatures.sh`, and run the
+same C fixture natively.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -226,8 +226,8 @@ order when required by scalar semantics. The suspended Coil adapter has
 [loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
 against plain graphs, such as stopping before a failing element.
 
-[Optional scalar instructions](cpu-features.md) are available on the three
-Linux targets. macOS and Windows do not accept them yet. Give any further
+[Optional scalar instructions](cpu-features.md) are available on all six
+targets. Give any further
 feature the same flag, fallback, forced-mode error, cache identity and load
 check, and add it to `scripts/check-cpu-features.sh`.
 
@@ -274,9 +274,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-structured integer kernels and compares them with native code on a software
-Vulkan driver. Floats, vectors and a run on a real GPU are open. Start them
-only when a client needs them.
+integer and F32 kernels and compares them with native code on a
+software Vulkan driver. Narrow memory, vectors, workgroup memory and a run
+on a real GPU are open.
 
 ## Research issue index
 

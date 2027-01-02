@@ -77,6 +77,9 @@ enum VectorRule {
     Registers,
     // The same two integer words as I128, for arguments and results.
     Words,
+    // An integer argument that points to the caller's private copy, aligned
+    // to 16 bytes. The first FP result register holds a returned vector.
+    References,
 }
 
 /// Entry of a function without calls, frame, saves or stack arguments.
@@ -181,7 +184,7 @@ impl Convention {
         }
         check_signature(params, result)?;
         let vectors = self.vectors == VectorRule::Registers;
-        if is_vector(result) && !vectors {
+        if is_vector(result) && !vectors && self.vectors != VectorRule::References {
             raise Error::Unsupported("vector results in this calling convention");
         }
         let args: Vec<Location> = Vec::with_capacity(params.len());

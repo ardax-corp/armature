@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <vulkan/vulkan.h>
+#include <xmmintrin.h>
 
 enum { ROWS = 64, WORDS = 64, GUARD = 64, COUNT = 50 };
 #define BYTES ((ROWS * WORDS + 2 * GUARD) * sizeof(uint64_t))
@@ -29,7 +30,7 @@ static VkCommandPool pool;
 static VkCommandBuffer commands;
 static VkPipelineLayout layout;
 static uint64_t *mapped, address;
-static uint64_t initial[BYTES / 8], expected[BYTES / 8];
+static uint64_t initial[BYTES / 8], expected[BYTES / 8], flushed[BYTES / 8];
 
 static void check(VkResult r, const char *what) {
     if (r != VK_SUCCESS) {
@@ -166,15 +167,33 @@ static uint64_t random_word(void) {
     return s;
 }
 
-/* Round 0 gives each row one pair of boundary values. */
-static void prepare(int round) {
+/* Zeros, infinities, both kinds of NaN, subnormals, the largest number and
+ * the limits of the integer types. */
+static const uint32_t singles[16] = {
+    0x00000000, 0x80000000, 0x3f800000, 0x4f000000, 0x7f800000, 0xff800000, 0x7fc01234, 0xffa00001,
+    0x00000001, 0x807fffff, 0x7f7fffff, 0x4effffff, 0xcf000001, 0x4f800000, 0x5f000000, 0x5f800000};
+
+/* Round 0 gives each row one pair of boundary values. Kernels on F32 have
+ * four such rounds, and two with numbers of similar size. */
+static void prepare(int round, int floats) {
     static const uint64_t edges[8] = {0, 1, UINT64_MAX, INT64_MIN, INT64_MAX, 0x80000000, 37, 0xffffffff80000001};
     for (size_t i = 0; i < BYTES / 8; i++) initial[i] = random_word();
     for (int row = 0; row < ROWS && round == 0; row++) {
         initial[GUARD + row * WORDS] = edges[row % 8];
         initial[GUARD + row * WORDS + 1] = edges[row / 8];
     }
+    for (int row = 0; row < ROWS && floats; row++) {
+        uint64_t *word = initial + GUARD + row * WORDS;
+        word[2] = edges[row % 8];
+        word[3] = edges[row / 8];
+        for (int i = 0; i < 2; i++) {
+            int place = i ? row / 8 + round / 2 * 8 : row % 8 + round % 2 * 8;
+            if (round < 4) word[i] = singles[place];
+            if (round == 5) word[i] = (word[i] & 0x80ffffff) | (0x3c000000 + (row % 7 << 24));
+        }
+    }
     memcpy(expected, initial, BYTES);
+    memcpy(flushed, initial, BYTES);
     memcpy(mapped, initial, BYTES);
 }
 
@@ -187,13 +206,27 @@ static void compare(const char *name, int round) {
     }
 }
 
+/* Vulkan lets a device keep subnormal numbers or treat them as zero, unless
+ * it promises one. Versions of Mesa's driver differ. The first result that
+ * tells decides what every later one has to match. */
+static void choose_subnormals(void) {
+    static int known, zero;
+    if (!memcmp(expected, flushed, BYTES)) return;
+    if (!known) {
+        zero = !memcmp(mapped, flushed, BYTES);
+        known = 1;
+        printf("the driver %s subnormal numbers\n", zero ? "flushes" : "keeps");
+    }
+    if (zero) memcpy(expected, flushed, BYTES);
+}
+
 /* The fill kernel in C, so that one case does not rely on Armature at all. */
 static void plain_fill(uint32_t id, uint64_t *data, uint32_t count, uint64_t seed) {
     if (id < count) ((uint32_t *)data)[id] = id * 3 + (uint32_t)seed;
 }
 
 static void run_grid(VkPipeline pipeline, Grid native) {
-    prepare(1);
+    prepare(1, 0);
     uint32_t *out = (uint32_t *)(expected + GUARD);
     for (uint32_t z = 0; z < 3; z++)
         for (uint32_t y = 0; y < 4; y++)
@@ -235,12 +268,19 @@ int main(int argc, char **argv) {
             run_grid(pipeline, (Grid)symbol);
             changed++;
         } else {
-            for (int round = 0; round < 3; round++) {
-                prepare(round);
+            int floats = !strncmp(name, "float_", 6);
+            for (int round = 0; round < (floats ? 6 : 3); round++) {
+                prepare(round, floats);
                 struct Push push = {address + GUARD * 8, COUNT, random_word()};
                 Kernel native = strcmp(name, "fill") ? (Kernel)symbol : plain_fill;
                 for (uint32_t id = 0; id < ROWS; id++) native(id, expected + GUARD, push.count, push.seed);
+                /* Flush results and inputs to zero. */
+                unsigned mode = _mm_getcsr();
+                _mm_setcsr(mode | 0x8040);
+                for (uint32_t id = 0; id < ROWS; id++) native(id, flushed + GUARD, push.count, push.seed);
+                _mm_setcsr(mode);
                 dispatch(pipeline, &push, sizeof push, ROWS / 8, 1, 1);
+                choose_subnormals();
                 compare(name, round);
                 if (round == 0) changed += memcmp(mapped, initial, BYTES) != 0;
             }

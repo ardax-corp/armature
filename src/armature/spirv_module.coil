@@ -1,0 +1,920 @@
+// The SPIR-V module writer of the compute shader backend: types, constants,
+// inputs and the instructions of each graph node.
+use armature::Code;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use armature::ir::is_comparison;
+use armature::ir::is_division;
+use armature::ir::is_shift;
+use armature::spirv_interface::Feature;
+use armature::spirv_interface::FloatRules;
+use armature::spirv_interface::Input;
+use collections::map::HashMap;
+
+// Fixed IDs, declared by every module.
+const VOID = 1;
+
+const BOOL = 2;
+
+const UINT = 3;
+
+const ULONG = 4;
+
+const SIGNATURE = 5;
+
+const UINT_POINTER = 6;
+
+const ULONG_POINTER = 7;
+
+const PUSHED_UINT = 8;
+
+const PUSHED_ULONG = 9;
+
+const MAIN = 10;
+
+const FIRST_FREE = 11;
+
+// Storage classes.
+const INPUT = 1;
+
+const PUSH_CONSTANT = 9;
+
+const PHYSICAL = 5349;
+
+// Decorations.
+const NO_CONTRACTION = 42;
+
+// Execution modes of the float controls. The capability is five higher.
+const KEEP_SUBNORMAL = 4459;
+
+const KEEP_SPECIAL = 4461;
+
+const ROUND_NEAREST = 4462;
+
+// Instructions, by their number in the SPIR-V specification.
+enum Op {
+    ExtInstImport = 11,
+    ExtInst = 12,
+    MemoryModel = 14,
+    EntryPoint = 15,
+    ExecutionMode = 16,
+    Capability = 17,
+    TypeVoid = 19,
+    TypeBool = 20,
+    TypeInt = 21,
+    TypeFloat = 22,
+    TypeVector = 23,
+    TypeStruct = 30,
+    TypePointer = 32,
+    TypeFunction = 33,
+    ConstantTrue = 41,
+    ConstantFalse = 42,
+    Constant = 43,
+    Function = 54,
+    FunctionParameter = 55,
+    FunctionEnd = 56,
+    FunctionCall = 57,
+    Variable = 59,
+    Load = 61,
+    Store = 62,
+    AccessChain = 65,
+    Decorate = 71,
+    MemberDecorate = 72,
+    CompositeExtract = 81,
+    ConvertFToU = 109,
+    ConvertFToS = 110,
+    ConvertSToF = 111,
+    ConvertUToF = 112,
+    UConvert = 113,
+    SConvert = 114,
+    ConvertToPointer = 120,
+    Bitcast = 124,
+    IAdd = 128,
+    FAdd = 129,
+    ISub = 130,
+    FSub = 131,
+    IMul = 132,
+    FMul = 133,
+    UDiv = 134,
+    SDiv = 135,
+    FDiv = 136,
+    LogicalEqual = 164,
+    LogicalNotEqual = 165,
+    LogicalOr = 166,
+    LogicalAnd = 167,
+    LogicalNot = 168,
+    Select = 169,
+    IEqual = 170,
+    INotEqual = 171,
+    UGreater = 172,
+    SGreater = 173,
+    UGreaterEqual = 174,
+    SGreaterEqual = 175,
+    ULess = 176,
+    SLess = 177,
+    ULessEqual = 178,
+    SLessEqual = 179,
+    FEqual = 180,
+    FNotEqual = 183, // Also true for unordered operands.
+    FLess = 184,
+    FGreater = 186,
+    FLessEqual = 188,
+    FGreaterEqual = 190,
+    ShiftRight = 194,
+    ShiftRightSigned = 195,
+    ShiftLeft = 196,
+    BitwiseOr = 197,
+    BitwiseXor = 198,
+    BitwiseAnd = 199,
+    Phi = 245,
+    LoopMerge = 246,
+    SelectionMerge = 247,
+    Label = 248,
+    Branch = 249,
+    BranchConditional = 250,
+    Return = 253,
+    ReturnValue = 254,
+    Unreachable = 255,
+}
+
+fn comparison(Binary op) -> Op {
+    return match op {
+        Binary::Eq => Op::IEqual,
+        Binary::Ne => Op::INotEqual,
+        Binary::GtU => Op::UGreater,
+        Binary::GtS => Op::SGreater,
+        Binary::GeU => Op::UGreaterEqual,
+        Binary::GeS => Op::SGreaterEqual,
+        Binary::LtU => Op::ULess,
+        Binary::LtS => Op::SLess,
+        Binary::LeU => Op::ULessEqual,
+        default => Op::SLessEqual,
+    };
+}
+
+// The bits of positive infinity. A larger magnitude is NaN.
+const INFINITY = 0x7f800000;
+
+// A function besides the entry point.
+class Callee {
+    pub id: int,
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
+// The module sections that depend on the graph. Everything else is fixed.
+shared class Module {
+    bound: int,
+    decorations: Vec<int>,
+    globals: Vec<int>,
+    code: Vec<int>,
+    interface: Vec<int>,
+    words: HashMap<int, int>,
+    longs: HashMap<int, int>,
+    singles: HashMap<int, int>,
+    pub functions: HashMap<string, Callee>,
+    // Function types by their operands, since SPIR-V wants each only once.
+    signatures: Vec<(Vec<int>, int)>,
+    floats: FloatRules,
+    // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
+    float: int,
+    library: int,
+}
+
+fn append(Vec<int> out, int opcode, Vec<int> operands) {
+    out.push(((operands.len() + 1) << 16) | opcode);
+    for word in operands {
+        out.push(word);
+    }
+}
+
+// The list is a fresh literal at every call.
+fn extend(Vec<int> list, Vec<int> rest) -> Vec<int> {
+    for n in rest {
+        list.push(n);
+    }
+    return list;
+}
+
+impl Module {
+    pub static fn new(FloatRules floats) -> Module {
+        return new Module(
+            FIRST_FREE,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            floats,
+            0,
+            0,
+        );
+    }
+
+    pub fn fresh() -> int {
+        self.bound += 1;
+        return self.bound - 1;
+    }
+
+    pub fn emit(int opcode, Vec<int> operands) {
+        append(self.code, opcode, operands);
+    }
+
+    fn define(int opcode, Vec<int> operands) {
+        append(self.globals, opcode, operands);
+    }
+
+    fn decorate(int opcode, Vec<int> operands) {
+        append(self.decorations, opcode, operands);
+    }
+
+    pub fn label() -> int {
+        let id = self.fresh();
+        self.emit(Op::Label, [id]);
+        return id;
+    }
+
+    /// One instruction with a result type and a result.
+    pub fn value(int opcode, int kind, Vec<int> operands) -> int {
+        let id = self.fresh();
+        self.emit(opcode, extend([kind, id], operands));
+        return id;
+    }
+
+    pub fn declare() {
+        self.define(Op::TypeVoid, [VOID]);
+        self.define(Op::TypeBool, [BOOL]);
+        self.define(Op::TypeInt, [UINT, 32, 0]);
+        self.define(Op::TypeInt, [ULONG, 64, 0]);
+        self.define(Op::TypeFunction, [SIGNATURE, VOID]);
+        self.define(Op::TypePointer, [UINT_POINTER, PHYSICAL, UINT]);
+        self.define(Op::TypePointer, [ULONG_POINTER, PHYSICAL, ULONG]);
+        self.define(Op::TypePointer, [PUSHED_UINT, PUSH_CONSTANT, UINT]);
+        self.define(Op::TypePointer, [PUSHED_ULONG, PUSH_CONSTANT, ULONG]);
+        self.emit(Op::Function, [VOID, MAIN, 0, SIGNATURE]);
+    }
+
+    pub fn kind(Width w) -> Result<int, Error> {
+        return match w {
+            Width::I32 => Ok(UINT),
+            Width::I64 => Ok(ULONG),
+            Width::Bool => Ok(BOOL),
+            Width::F32 => {
+                if self.float == 0 {
+                    self.float = self.fresh();
+                    self.define(Op::TypeFloat, [self.float, 32]);
+                }
+                Ok(self.float)
+            },
+            default => Err(
+                Error::Unsupported("a compute shader has I32, I64, F32 and Bool values only"),
+            ),
+        };
+    }
+
+    // The result of a Void call is never read, so any type does.
+    fn result_kind(Width w) -> Result<int, Error> {
+        return if w == Width::Void {
+            Ok(VOID)
+        } else {
+            self.kind(w)
+        };
+    }
+
+    fn signature(Callee f) -> Result<int, Error> {
+        let operands: Vec<int> = [self.result_kind(f.result)?];
+        for w in f.params {
+            operands.push(self.kind(w)?);
+        }
+        for (known, id) in self.signatures {
+            if known == operands {
+                return Ok(id);
+            }
+        }
+        let id = if operands.len() == 1 && f.result == Width::Void {
+            SIGNATURE
+        } else {
+            let id = self.fresh();
+            self.define(Op::TypeFunction, extend([id], operands));
+            id
+        };
+        self.signatures.push((operands, id));
+        return Ok(id);
+    }
+
+    fn callee(string name) -> Result<Callee, Error> {
+        return match self.functions.get(name) {
+            Some(f) => Ok(f),
+            None => Err(Error::BadSymbol),
+        };
+    }
+
+    /// Start a function. Return the label of its first block and its parameters.
+    pub fn open_function(string name) -> Result<(int, Vec<int>), Error> {
+        let f = self.callee(name)?;
+        self.emit(Op::Function, [self.result_kind(f.result)?, f.id, 0, self.signature(f)?]);
+        let params: Vec<int> = Vec::with_capacity(f.params.len());
+        for w in f.params {
+            params.push(self.value(Op::FunctionParameter, self.kind(w)?, Vec::new()));
+        }
+        return Ok((self.label(), params));
+    }
+
+    fn call(
+        string name,
+        Vec<int> args,
+        Width result,
+        Vec<int> ids,
+        Vec<Width> types,
+    ) -> Result<int, Error> {
+        let f = self.callee(name)?;
+        let same = args.len() == f.params.len() && result == f.result;
+        let operands: Vec<int> = [f.id];
+        for i in 0..args.len() {
+            same = same && types[args[i]] == f.params[i];
+            operands.push(ids[args[i]]);
+        }
+        if !same {
+            raise Error::SignatureMismatch(name);
+        }
+        let id = self.value(Op::FunctionCall, self.result_kind(result)?, operands);
+        return Ok(
+            if result == Width::Void {
+                self.constant(ULONG, 0)
+            } else {
+                id
+            },
+        );
+    }
+
+    /// Constants are declared once, in order of first use.
+    pub fn constant(int kind, int n) -> int {
+        let known = if kind == ULONG {
+            self.longs
+        } else if kind == self.float {
+            self.singles
+        } else {
+            self.words
+        };
+        // Bool shares the table of 32-bit numbers below zero.
+        let key = if kind == BOOL {
+            -1 - n
+        } else if kind == ULONG {
+            n
+        } else {
+            n & 0xffffffff
+        };
+        if let Some(id) = known.get(key) {
+            return id;
+        }
+        let id = self.fresh();
+        if kind == BOOL {
+            self.define(
+                if n == 0 {
+                    Op::ConstantFalse
+                } else {
+                    Op::ConstantTrue
+                },
+                [BOOL, id],
+            );
+            self.words.insert(key, id);
+        } else if kind == UINT {
+            self.define(Op::Constant, [UINT, id, key]);
+            self.words.insert(key, id);
+        } else if kind == self.float {
+            self.define(Op::Constant, [kind, id, key]);
+            self.singles.insert(key, id);
+        } else {
+            self.define(Op::Constant, [ULONG, id, n & 0xffffffff, (n >> 32) & 0xffffffff]);
+            self.longs.insert(key, id);
+        }
+        return id;
+    }
+
+    fn variable(int storage, int pointee) -> int {
+        let pointer = self.fresh();
+        let id = self.fresh();
+        self.define(Op::TypePointer, [pointer, storage, pointee]);
+        self.define(Op::Variable, [pointer, id, storage]);
+        self.interface.push(id);
+        return id;
+    }
+
+    // Lay out the pushed parameters like a C struct with the same fields.
+    fn push_block(Vec<int> fields) -> int {
+        let record = self.fresh();
+        self.define(Op::TypeStruct, extend([record], fields));
+        self.decorate(Op::Decorate, [record, 2]); // Block
+        let offset = 0;
+        for i in 0..fields.len() {
+            let bytes = if fields[i] == ULONG {
+                8
+            } else {
+                4
+            };
+            offset = (offset + bytes - 1) & -bytes;
+            self.decorate(Op::MemberDecorate, [record, i, 35, offset]); // Offset
+            offset += bytes;
+        }
+        return self.variable(PUSH_CONSTANT, record);
+    }
+
+    pub fn read_inputs(Vec<Input> inputs, Vec<Width> params) -> Result<Vec<int>, Error> {
+        let fields: Vec<int> = Vec::new();
+        let indexed = false;
+        for i in 0..inputs.len() {
+            if inputs[i] == Input::Push {
+                fields
+                    .push(
+                        if params[i] == Width::I64 {
+                            ULONG
+                        } else {
+                            UINT
+                        },
+                    );
+            } else {
+                indexed = true;
+            }
+        }
+        let record = 0;
+        if fields.len() > 0 {
+            record = self.push_block(fields);
+        }
+        let position = 0;
+        if indexed {
+            let vector = self.fresh();
+            self.define(Op::TypeVector, [vector, UINT, 3]);
+            let id = self.variable(INPUT, vector);
+            self.decorate(Op::Decorate, [id, 11, 28]); // BuiltIn GlobalInvocationId
+            position = self.value(Op::Load, vector, [id]);
+        }
+        let args: Vec<int> = Vec::with_capacity(inputs.len());
+        let next = 0;
+        for i in 0..inputs.len() {
+            args.push(
+                match inputs[i] {
+                    Input::GlobalId(axis) => self.value(
+                        Op::CompositeExtract,
+                        UINT,
+                        [position, axis],
+                    ),
+                    Input::Push => {
+                        let kind = fields[next];
+                        let pointer = if kind == ULONG {
+                            PUSHED_ULONG
+                        } else {
+                            PUSHED_UINT
+                        };
+                        let index = self.constant(UINT, next);
+                        next += 1;
+                        let field = self.value(Op::AccessChain, pointer, [record, index]);
+                        self.from_bits(self.kind(params[i])?, self.value(Op::Load, kind, [field]))
+                    },
+                },
+            );
+        }
+        return Ok(args);
+    }
+
+    fn binary(Binary op, int kind, int a, int b) -> Result<int, Error> {
+        if is_comparison(op) {
+            let opcode = comparison(op);
+            if kind == BOOL {
+                opcode = if op == Binary::Eq {
+                    Op::LogicalEqual
+                } else {
+                    Op::LogicalNotEqual
+                };
+            }
+            return Ok(self.widen(self.value(opcode, BOOL, [a, b])));
+        }
+        if is_division(op) {
+            return Ok(self.divide(op, kind, a, b));
+        }
+        if is_shift(op) {
+            return Ok(self.shift(op, kind, a, b));
+        }
+        let logical = kind == BOOL;
+        let opcode = match op {
+            Binary::Add => Op::IAdd,
+            Binary::Sub => Op::ISub,
+            Binary::Mul => Op::IMul,
+            Binary::And => if logical {
+                Op::LogicalAnd
+            } else {
+                Op::BitwiseAnd
+            },
+            Binary::Or => if logical {
+                Op::LogicalOr
+            } else {
+                Op::BitwiseOr
+            },
+            Binary::Xor => if logical {
+                Op::LogicalNotEqual
+            } else {
+                Op::BitwiseXor
+            },
+            default => {
+                raise Error::Unsupported("a compute shader has no high product");
+            },
+        };
+        return Ok(self.value(opcode, kind, [a, b]));
+    }
+
+    // A Bool as I32 zero or one.
+    fn widen(int flag) -> int {
+        return self.value(Op::Select, UINT, [flag, self.constant(UINT, 1), self.constant(UINT, 0)]);
+    }
+
+    pub fn truth(int kind, int id) -> int {
+        return if kind == BOOL {
+            id
+        } else {
+            self.value(Op::INotEqual, BOOL, [id, self.constant(kind, 0)])
+        };
+    }
+
+    // SPIR-V leaves a count of the operand width or more undefined.
+    fn shift(Binary op, int kind, int a, int count) -> int {
+        let mask = self.constant(
+            kind,
+            if kind == ULONG {
+                63
+            } else {
+                31
+            },
+        );
+        let near = self.value(Op::BitwiseAnd, kind, [count, mask]);
+        let opcode = match op {
+            Binary::ShrU => Op::ShiftRight,
+            Binary::RotR => Op::ShiftRight,
+            Binary::ShrS => Op::ShiftRightSigned,
+            default => Op::ShiftLeft,
+        };
+        let shifted = self.value(opcode, kind, [a, near]);
+        if op != Binary::RotL && op != Binary::RotR {
+            return shifted;
+        }
+        let back = self.value(Op::ISub, kind, [self.constant(kind, 0), count]);
+        let far = self.value(Op::BitwiseAnd, kind, [back, mask]);
+        let other = if opcode == Op::ShiftLeft {
+            Op::ShiftRight
+        } else {
+            Op::ShiftLeft
+        };
+        let rest = self.value(other, kind, [a, far]);
+        return self.value(Op::BitwiseOr, kind, [shifted, rest]);
+    }
+
+    // Division by zero and the signed overflow are undefined in SPIR-V, and
+    // Vulkan leaves a signed remainder of a negative operand undefined too.
+    // Divide by one in those cases and derive the remainder by hand.
+    fn divide(Binary op, int kind, int a, int b) -> int {
+        let signed = op == Binary::DivS || op == Binary::RemS;
+        let zero = self.constant(kind, 0);
+        let one = self.constant(kind, 1);
+        let by_zero = self.value(Op::IEqual, BOOL, [b, zero]);
+        let unsafe_divisor = by_zero;
+        if signed {
+            let above = self.value(Op::IAdd, kind, [b, one]);
+            unsafe_divisor = self.value(Op::ULess, BOOL, [above, self.constant(kind, 2)]);
+        }
+        let divisor = self.value(Op::Select, kind, [unsafe_divisor, one, b]);
+        let opcode = if signed {
+            Op::SDiv
+        } else {
+            Op::UDiv
+        };
+        let quotient = self.value(opcode, kind, [a, divisor]);
+        if op == Binary::RemS || op == Binary::RemU {
+            let product = self.value(Op::IMul, kind, [quotient, divisor]);
+            let rest = self.value(Op::ISub, kind, [a, product]);
+            return self.value(Op::Select, kind, [by_zero, a, rest]);
+        }
+        if signed {
+            // The divisor is zero or -1 here. Zero is replaced below.
+            let negated = self.value(Op::ISub, kind, [zero, a]);
+            quotient = self.value(Op::Select, kind, [unsafe_divisor, negated, quotient]);
+        }
+        return self.value(Op::Select, kind, [by_zero, self.constant(kind, -1), quotient]);
+    }
+
+    // Memory holds an F32 as I32, so that loads and stores keep every bit.
+    fn from_bits(int kind, int id) -> int {
+        return if kind == self.float {
+            self.value(Op::Bitcast, kind, [id])
+        } else {
+            id
+        };
+    }
+
+    fn to_bits(int id) -> int {
+        return self.value(Op::Bitcast, UINT, [id]);
+    }
+
+    // One rounding per operation, as on the native targets.
+    fn rounded(int opcode, int a, int b) -> int {
+        let id = self.value(opcode, self.float, [a, b]);
+        self.decorate(Op::Decorate, [id, NO_CONTRACTION]);
+        return id;
+    }
+
+    fn check_approximate() -> Result<unit, Error> {
+        if !self.floats.approximate {
+            raise Error::Unsupported("Vulkan does not round a division or square root correctly");
+        }
+        return Ok(());
+    }
+
+    fn arithmetic(FloatOp op, int a, int b) -> Result<int, Error> {
+        let opcode = match op {
+            FloatOp::Add => Op::FAdd,
+            FloatOp::Sub => Op::FSub,
+            FloatOp::Mul => Op::FMul,
+            FloatOp::Div => {
+                self.check_approximate()?;
+                Op::FDiv
+            },
+        };
+        return Ok(self.rounded(opcode, a, b));
+    }
+
+    // Test for NaN on the bits. That works without any float control.
+    fn not_a_number(int id) -> int {
+        let size = self.value(
+            Op::BitwiseAnd,
+            UINT,
+            [self.to_bits(id), self.constant(UINT, 0x7fffffff)],
+        );
+        return self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+    }
+
+    fn relation(FloatCmp op, int a, int b) -> int {
+        let opcode = match op {
+            FloatCmp::Eq => Op::FEqual,
+            FloatCmp::Ne => Op::FNotEqual,
+            FloatCmp::Lt => Op::FLess,
+            FloatCmp::Le => Op::FLessEqual,
+            FloatCmp::Gt => Op::FGreater,
+            FloatCmp::Ge => Op::FGreaterEqual,
+            default => {
+                let either = self.value(
+                    Op::LogicalOr,
+                    BOOL,
+                    [self.not_a_number(a), self.not_a_number(b)],
+                );
+                return if op == FloatCmp::Unordered {
+                    either
+                } else {
+                    self.value(Op::LogicalNot, BOOL, [either])
+                };
+            },
+        };
+        return self.value(opcode, BOOL, [a, b]);
+    }
+
+    // Signs are bits, so that NaN and subnormal operands keep the others.
+    fn sign(int opcode, int mask, int a) -> int {
+        let bits = self.value(opcode, UINT, [self.to_bits(a), self.constant(UINT, mask)]);
+        return self.value(Op::Bitcast, self.float, [bits]);
+    }
+
+    fn unary(Unary op, int a) -> Result<int, Error> {
+        return match op {
+            Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
+            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
+            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, 0x7fffffff, a)),
+            Unary::Sqrt => {
+                self.check_approximate()?;
+                if self.library == 0 {
+                    self.library = self.fresh();
+                }
+                Ok(self.value(Op::ExtInst, self.float, [self.library, 31, a]))
+            },
+            default => Err(Error::Unsupported("a compute shader has no bit counts")),
+        };
+    }
+
+    // SPIR-V leaves a number outside the range of the result undefined.
+    // Convert zero instead and choose the limit from the bits. The range
+    // ends at a power of two, and an infinity is the largest number.
+    fn saturate(Extension e, int kind, int a) -> int {
+        let signed = e == Extension::Signed;
+        let wide = kind == ULONG;
+        let bits = self.to_bits(a);
+        let size = self.value(Op::BitwiseAnd, UINT, [bits, self.constant(UINT, 0x7fffffff)]);
+        let end = self.constant(
+            UINT,
+            if signed && wide {
+                0x5f000000
+            } else if signed {
+                0x4f000000
+            } else if wide {
+                0x5f800000
+            } else {
+                0x4f800000
+            },
+        );
+        // A negative unsigned input has the top bit set and is never below.
+        let tested = if signed {
+            size
+        } else {
+            bits
+        };
+        let inside = self.value(Op::ULess, BOOL, [tested, end]);
+        let safe = self.value(Op::Select, self.float, [inside, a, self.constant(self.float, 0)]);
+        let opcode = if signed {
+            Op::ConvertFToS
+        } else {
+            Op::ConvertFToU
+        };
+        let number = self.value(opcode, kind, [safe]);
+        let zero = self.constant(kind, 0);
+        let negative = self.value(Op::UGreaterEqual, BOOL, [bits, self.constant(UINT, 0x80000000)]);
+        let (low, high) = if !signed {
+            (0, -1)
+        } else if wide {
+            (1 << 63, (1 << 63) ^ -1)
+        } else {
+            (0x80000000, 0x7fffffff)
+        };
+        let limit = self.value(
+            Op::Select,
+            kind,
+            [negative, self.constant(kind, low), self.constant(kind, high)],
+        );
+        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+        let outside = self.value(Op::Select, kind, [invalid, zero, limit]);
+        return self.value(Op::Select, kind, [inside, number, outside]);
+    }
+
+    fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
+        return match op {
+            Conversion::Truncate => Ok(self.value(Op::UConvert, UINT, [a])),
+            Conversion::ZeroExtend => Ok(self.value(Op::UConvert, ULONG, [a])),
+            Conversion::SignExtend => Ok(self.value(Op::SConvert, ULONG, [a])),
+            Conversion::ToBool => Ok(self.truth(kind, a)),
+            Conversion::BoolToI32 => Ok(self.widen(a)),
+            Conversion::Bitcast => {
+                let to = if kind == UINT {
+                    Width::F32
+                } else {
+                    Width::I32
+                };
+                Ok(self.value(Op::Bitcast, self.kind(to)?, [a]))
+            },
+            Conversion::SaturateI32(e) => Ok(self.saturate(e, UINT, a)),
+            Conversion::SaturateI64(e) => Ok(self.saturate(e, ULONG, a)),
+            Conversion::ToF32(e) => {
+                let opcode = if e == Extension::Signed {
+                    Op::ConvertSToF
+                } else {
+                    Op::ConvertUToF
+                };
+                Ok(self.value(opcode, self.kind(Width::F32)?, [a]))
+            },
+            default => Err(
+                Error::Unsupported("a compute shader converts between I32, I64, F32 and Bool only"),
+            ),
+        };
+    }
+
+    // Pointer, alignment. Vulkan requires the natural alignment.
+    fn place(int kind, int address, int offset) -> Result<(int, int), Error> {
+        if kind == BOOL {
+            raise Error::Unsupported("a compute shader loads and stores I32, I64 and F32 only");
+        }
+        if offset != 0 {
+            address = self.value(Op::IAdd, ULONG, [address, self.constant(ULONG, offset)]);
+        }
+        if kind == ULONG {
+            return Ok((self.value(Op::ConvertToPointer, ULONG_POINTER, [address]), 8));
+        }
+        return Ok((self.value(Op::ConvertToPointer, UINT_POINTER, [address]), 4));
+    }
+
+    fn load(int kind, int address, int offset) -> Result<int, Error> {
+        let (pointer, bytes) = self.place(kind, address, offset)?;
+        let held = if kind == self.float {
+            UINT
+        } else {
+            kind
+        };
+        return Ok(self.from_bits(kind, self.value(Op::Load, held, [pointer, 2, bytes]))); // Aligned
+    }
+
+    // The result of a store is the stored value.
+    fn store(int kind, int address, int offset, int id) -> Result<int, Error> {
+        let (pointer, bytes) = self.place(kind, address, offset)?;
+        let held = if kind == self.float {
+            self.to_bits(id)
+        } else {
+            id
+        };
+        self.emit(Op::Store, [pointer, held, 2, bytes]); // Aligned
+        return Ok(id);
+    }
+
+    /// Return the SPIR-V ID of a verified node. ids and types cover the
+    /// values before it.
+    pub fn node(Node node, Vec<int> ids, Vec<Width> types) -> Result<int, Error> {
+        return match node {
+            Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
+            Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
+            Node::Float(op, a, b) => {
+                let _ = self.kind(types[a])?;
+                self.arithmetic(op, ids[a], ids[b])
+            },
+            Node::CompareFloat(op, a, b) => {
+                let _ = self.kind(types[a])?;
+                Ok(self.relation(op, ids[a], ids[b]))
+            },
+            Node::Select(c, yes, no) => {
+                let flag = self.truth(self.kind(types[c])?, ids[c]);
+                Ok(self.value(Op::Select, self.kind(types[yes])?, [flag, ids[yes], ids[no]]))
+            },
+            Node::Convert(op, a) => self.convert(op, self.kind(types[a])?, ids[a]),
+            Node::Unary(op, a) => {
+                let _ = self.kind(types[a])?;
+                self.unary(op, ids[a])
+            },
+            Node::Direct(name, args, w) => self.call(name, args, w, ids, types),
+            Node::Load(w, p) => self.load(self.kind(w)?, ids[p], 0),
+            Node::LoadAt(w, p, offset) => self.load(self.kind(w)?, ids[p], offset),
+            Node::Store(p, a) => self.store(self.kind(types[a])?, ids[p], 0, ids[a]),
+            Node::StoreAt(p, offset, a) => self.store(self.kind(types[a])?, ids[p], offset, ids[a]),
+            default => Err(
+                Error::Unsupported("a compute shader has scalar arithmetic and memory access only"),
+            ),
+        };
+    }
+
+    // The float controls of this module, each with its execution mode. A
+    // module without F32 does not ask for them.
+    fn controls() -> Vec<(Feature, int)> {
+        let list: Vec<(Feature, int)> = Vec::new();
+        if self.float == 0 {
+            return list;
+        }
+        if self.floats.nearest {
+            list.push((Feature::NearestF32, ROUND_NEAREST));
+        }
+        if self.floats.special {
+            list.push((Feature::SpecialF32, KEEP_SPECIAL));
+        }
+        if self.floats.subnormal {
+            list.push((Feature::SubnormalF32, KEEP_SUBNORMAL));
+        }
+        return list;
+    }
+
+    pub fn features() -> Vec<Feature> {
+        let list: Vec<Feature> = [Feature::Int64, Feature::BufferAddress];
+        for (feature, _) in self.controls() {
+            list.push(feature);
+        }
+        return list;
+    }
+
+    pub fn assemble((int, int, int) size) -> Vec<byte> {
+        let head: Vec<int> = [0x07230203, 0x00010500, 0, self.bound, 0];
+        for capability in [1, 11, 5347] { // Shader, Int64, PhysicalStorageBufferAddresses
+            append(head, Op::Capability, [capability]);
+        }
+        let controls = self.controls();
+        for (_, mode) in controls {
+            append(head, Op::Capability, [mode + 5]);
+        }
+        if self.library != 0 {
+            // "GLSL.std.450" with its terminator.
+            append(head, Op::ExtInstImport, [self.library, 0x4c534c47, 0x6474732e, 0x3035342e, 0]);
+        }
+        append(head, Op::MemoryModel, [5348, 1]); // PhysicalStorageBuffer64, GLSL450
+        // GLCompute, then "main" with its terminator.
+        append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
+        let (x, y, z) = size;
+        append(head, Op::ExecutionMode, [MAIN, 17, x, y, z]); // LocalSize
+        for (_, mode) in controls {
+            append(head, Op::ExecutionMode, [MAIN, mode, 32]);
+        }
+        let words = head.len() + self.decorations.len() + self.globals.len() + self.code.len();
+        let out = Code::reserve(words * 4);
+        for section in [head, self.decorations, self.globals, self.code] {
+            for word in section {
+                out.word(word);
+            }
+        }
+        return out.finish();
+    }
+}
