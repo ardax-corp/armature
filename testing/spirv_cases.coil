@@ -245,6 +245,13 @@ fn start(bool single) -> Block {
     return b;
 }
 
+// A function of the same state.
+fn pass() -> Block {
+    let b = Block::new(state(false));
+    b.exit = Exit::Jump(new Edge(1, [0, 1, 2, 3, 4]));
+    return b;
+}
+
 // Any forward edge, and back edges that end once the steps run out.
 fn arbitrary(Random random) -> Graph {
     let n = 4 + random.below(8);
@@ -286,6 +293,8 @@ fn min(int a, int b) -> int {
 shared class Program {
     blocks: Vec<Block>,
     random: Random,
+    // Whether a return gives the hash.
+    hashes: bool,
 }
 
 impl Program {
@@ -334,7 +343,9 @@ impl Program {
                 self.fork(head, body, next, true);
                 self.jump(self.statements(body, depth - 1, head, next), head);
             } else if kind == 4 {
-                let stop = if repeat < 0 {
+                // Functions also return from within loops.
+                let early = repeat < 0 || (self.hashes && self.random.below(2) == 0);
+                let stop = if early {
                     self.reserve()
                 } else if self.random.below(2) == 0 {
                     repeat
@@ -342,10 +353,9 @@ impl Program {
                     leave
                 };
                 self.fork(at, stop, next, true);
-                if repeat < 0 {
+                if early {
                     let b = self.blocks[stop];
-                    let _ = step(b, stop);
-                    finish(b);
+                    self.leave(b, step(b, stop)[2]);
                     self.blocks[stop] = b;
                 }
             } else {
@@ -356,19 +366,34 @@ impl Program {
         return at;
     }
 
-    pub fn build() -> Graph {
+    /// Return the hash if the result is I64. Maybe let another function
+    /// change it first.
+    pub fn finish(Width result, Option<string> callee) -> Graph {
+        self.hashes = result == Width::I64;
         let first = self.reserve();
         let last = self.statements(first, 4, -1, -1);
         let b = self.blocks[last];
-        let _ = step(b, last);
-        finish(b);
+        let now = step(b, last);
+        let hash = now[2];
+        if let Some(name) = callee {
+            hash = b.push(Node::Direct(name, now, Width::I64));
+        }
+        self.leave(b, hash);
         self.blocks[last] = b;
-        return new Graph(self.blocks, Width::Void);
+        return new Graph(self.blocks, result);
+    }
+
+    fn leave(Block b, int hash) {
+        if self.hashes {
+            b.exit = Exit::Return(hash);
+        } else {
+            finish(b);
+        }
     }
 }
 
 fn structured(Random random) -> Graph {
-    return new Program([start(random.single)], random).build();
+    return new Program([start(random.single)], random, false).finish(Width::Void, None);
 }
 
 // Never returns, so it is only validated.
@@ -425,8 +450,8 @@ impl Output {
         return self.add(name, new ComputeShader((8, 1, 1), kernel_inputs()), g);
     }
 
-    /// Random graphs, nested ones first. Fails unless the others include
-    /// both enough accepted and enough rejected ones.
+    /// Random graphs, nested ones first. The only reason to reject one is
+    /// a loop with several entries, and most have none.
     pub fn random(string prefix, bool single, int nested, int count) -> Result<unit, Error> {
         for seed in 0..nested {
             let g = structured(new Random(seed, single));
@@ -439,17 +464,52 @@ impl Output {
                 Ok(_) => {
                     accepted += 1;
                 },
-                Err(Error::Unsupported(_)) => {},
+                Err(Error::Unsupported(reason)) => {
+                    if reason != "a loop in a compute shader has one entry" {
+                        raise Error::Unsupported(reason);
+                    }
+                },
                 Err(e) => {
                     raise e;
                 },
             }
         }
-        if accepted * 5 < count || accepted * 5 > count * 4 {
-            raise Error::Unsupported("the random graphs no longer cover both outcomes");
+        if accepted * 2 < count {
+            raise Error::Unsupported("too few random graphs are accepted");
         }
         return Ok(());
     }
+
+    /// Kernels that call two random functions, one of which calls the other.
+    pub fn calls(int count) -> Result<unit, Error> {
+        for seed in 0..count {
+            let random = new Random(seed, false);
+            let name = "calls_" + seed.show();
+            let inner = new Program([pass()], random, false).finish(Width::I64, None);
+            let outer = new Program([pass()], random, false)
+                .finish(Width::I64, Some(name + "_inner"));
+            self.options.functions = [(name + "_inner", inner), (name + "_outer", outer)];
+            for (symbol, g) in self.options.functions {
+                let _ = self.reference.graph(symbol, g)?;
+            }
+            self.kernel(name, caller([name + "_outer", name + "_inner"]))?;
+        }
+        self.options.functions = Vec::new();
+        return Ok(());
+    }
+}
+
+// Call each function with the state of the one before it.
+fn caller(Vec<string> names) -> Graph {
+    let first = start(false);
+    let b = Block::new(state(false));
+    let hash = 2;
+    for name in names {
+        hash = b.push(Node::Direct(name, [0, 1, hash, 3, 4], Width::I64));
+    }
+    let _ = b.push(Node::StoreAt(0, 504, hash));
+    finish(b);
+    return new Graph([first, b], Width::Void);
 }
 
 fn main() {
@@ -474,6 +534,7 @@ fn main() {
     out.write("endless", kernel, endless())?;
     out.write("deep", kernel, deep())?;
     out.random("", false, 150, 1000)?;
+    out.calls(60)?;
     // Only validated, since the software driver does not promise subnormals.
     out.write("strict_floats", kernel, floats(kernel_params()))?;
     out.options.floats.subnormal = false;
