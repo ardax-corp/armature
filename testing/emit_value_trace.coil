@@ -1,25 +1,48 @@
-use armature::builtins::linux_target;
-use armature::elf::Module;
+use armature::elf::Module as Elf;
+use armature::inline_debug::FramedOutput;
+use armature::ir::Error;
+use armature::macho::Module as Mach;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
 use value_trace::compile;
+
+fn traced(Result<int, Error> result) -> Result<int, string> {
+    return match result {
+        Ok(index) => Ok(index),
+        Err(_) => Err("cannot define traced function"),
+    };
+}
+
+fn apple(Mach m, FramedOutput output) -> Result<Vec<byte>, string> {
+    let id = traced(m.define_framed("follow", output.body))?;
+    return m.finish_debug_inline(output.rows(id), output.scopes(id), output.sites(id));
+}
+
+fn linux(Elf m, FramedOutput output) -> Result<Vec<byte>, string> {
+    let id = traced(m.define_framed("follow", output.body))?;
+    return m.finish_debug_inline(output.rows(id), output.scopes(id), output.sites(id));
+}
+
+fn object(TargetSpec spec) -> Result<Vec<byte>, string> {
+    let output = compile(spec)?;
+    if let Some(cpu) = spec.linux_abi() {
+        return linux(Elf::unwind(cpu), output);
+    }
+    if spec.abi == PlatformAbi::AppleArm64 {
+        return apple(Mach::unwind_arm64(), output);
+    }
+    return apple(Mach::unwind_x86_64(), output);
+}
 
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 2 {
         raise "expected target name";
     }
-    let cpu = linux_target(argv[1])?;
-    let output = compile(cpu)?;
-    let m = Module::unwind(cpu);
-    let id = match m.define_framed("follow", output.body) {
-        Ok(index) => index,
-        Err(_) => {
-            raise "cannot define traced function";
-        },
-    };
-    let bytes = m.finish_debug_inline(output.rows(id), output.scopes(id), output.sites(id))?;
+    let bytes = object(TargetSpec::parse(argv[1])?)?;
     if write_all(stdout(), bytes).is_err() {
         raise "cannot write traced object";
     }

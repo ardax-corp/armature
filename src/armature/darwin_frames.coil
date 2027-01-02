@@ -32,10 +32,13 @@ use armature::x64_unwind::setup;
 use armature::x64_unwind::finish_frame;
 
 fn new_frames(bool arm) -> Frames {
-    if arm {
-        return arm_table();
-    }
-    return table();
+    let frames = if arm {
+        arm_table()
+    } else {
+        table()
+    };
+    frames.apple = true;
+    return frames;
 }
 
 fn enter(Trace trace, bool arm, Code code) {

@@ -57,6 +57,8 @@ class Frames {
     pub personality: int,
     pub handlers: Vec<(int, int)>,
     pub tables: Code,
+    // The functions follow an Apple ABI.
+    pub apple: bool,
     ra: int,
     initial: Vec<byte>,
 }
@@ -86,6 +88,7 @@ impl Frames {
             0,
             Vec::new(),
             Code::reserve(0),
+            false,
             ra,
             initial,
         );

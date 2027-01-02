@@ -5,6 +5,15 @@ use armature::darwin_unwind::arm_function as framed_arm;
 use armature::darwin_unwind::arm_graph as framed_arm_graph;
 use armature::darwin_unwind::x86_function as framed_x86;
 use armature::darwin_unwind::x86_graph as framed_x86_graph;
+use armature::cfi::Frames;
+use armature::darwin_cleanup::apple_profile;
+use armature::elf_unwind::Framed;
+use armature::cleanup_plan::OnUnwind;
+use armature::elf_unwind::Profile;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::elf_unwind::emit_cleanup;
+use armature::elf_unwind::first_arguments;
 use armature::darwin::arm_function;
 use armature::darwin::arm_graph;
 use armature::Artifact;
@@ -26,6 +35,7 @@ use armature::Relocation;
 use armature::RelocKind;
 use armature::object::Unit;
 use armature::object::Definition;
+use armature::object::Text;
 use armature::builtins::x86_function;
 use armature::builtins::x86_graph;
 use armature::graph::Graph;
@@ -33,6 +43,7 @@ use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::object::module_layout;
+use string::from_bytes;
 use string::to_bytes;
 
 const CPU_ARM64 = 0x0100000c;
@@ -71,33 +82,40 @@ class Module {
     unit: Unit,
     compact: bool,
     framed: Vec<int>,
+    // Landing pads, absent without unwind tables. The DWARF rules in
+    // these frames stay unused because every body fits a compact record.
+    frames: Option<Frames>,
+    profile: Option<Profile>,
+    handlers: Vec<(int, int)>,
 }
 
 impl Module {
     pub static fn x86_64() -> Module {
-        return new Module(CPU_X86_64, plain_unit(false), false, Vec::new());
+        return Module::create(CPU_X86_64, plain_unit(false), false);
     }
 
     pub static fn arm64() -> Module {
-        return new Module(CPU_ARM64, plain_unit(true), false, Vec::new());
+        return Module::create(CPU_ARM64, plain_unit(true), false);
     }
 
     pub static fn unwind_x86_64() -> Module {
-        return new Module(
-            CPU_X86_64,
-            Unit::new(1, CPU_X86_64, framed_x86, framed_x86_graph, patch_size),
-            true,
-            Vec::new(),
-        );
+        let unit = Unit::new(1, CPU_X86_64, framed_x86, framed_x86_graph, patch_size);
+        return Module::create(CPU_X86_64, unit, true);
     }
 
     pub static fn unwind_arm64() -> Module {
-        return new Module(
-            CPU_ARM64,
-            Unit::new(4, CPU_ARM64, framed_arm, framed_arm_graph, patch_size),
-            true,
-            Vec::new(),
-        );
+        let unit = Unit::new(4, CPU_ARM64, framed_arm, framed_arm_graph, patch_size);
+        return Module::create(CPU_ARM64, unit, true);
+    }
+
+    static fn create(int cpu, Unit unit, bool compact) -> Module {
+        let module = new Module(cpu, unit, compact, Vec::new(), None, None, Vec::new());
+        if compact {
+            let (frames, profile) = apple_profile(cpu == CPU_ARM64);
+            module.frames = Some(frames);
+            module.profile = Some(profile);
+        }
+        return module;
     }
 
     /// Define initialized storage, returning its section-relative byte offset.
@@ -145,6 +163,70 @@ impl Module {
         };
         let id = body.install(self.unit, name, platform, self.compact)?;
         return Ok(self.record(id));
+    }
+
+    /// Install a body from inspect::compile_unwind_for for this target.
+    pub fn define_framed(string name, Framed body) -> Result<int, Error> {
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let result = body.define(self.unit, frames, name);
+            self.frames = Some(frames);
+            return Ok(self.record(result?));
+        }
+        raise Error::Unsupported("framed bodies require an unwind module");
+    }
+
+    /// Attach cleanup actions to calls in the final graph, except packed calls.
+    /// Release callbacks consume the first I64 argument only during unwind.
+    pub fn graph_cleanup(string name, Graph g, Vec<OnUnwind> actions) -> Result<int, Error> {
+        return self.graph_cleanup_args(name, g, first_arguments(actions));
+    }
+
+    /// Release selected I64 call arguments in the order listed for each
+    /// call. Argument positions are zero-based and must be distinct per call.
+    /// A result buffer takes position zero and cannot be released.
+    pub fn graph_cleanup_args(string name, Graph g, Vec<ReleaseArg> actions) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, actions, Vec::new());
+    }
+
+    /// Release earlier I64 values from the same block, including values
+    /// which have no other use and are not passed to the callee.
+    pub fn graph_cleanup_values(
+        string name,
+        Graph g,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        return self.cleanup_calls(name, g, Vec::new(), values);
+    }
+
+    fn cleanup_calls(
+        string name,
+        Graph g,
+        Vec<ReleaseArg> actions,
+        Vec<ReleaseValue> values,
+    ) -> Result<int, Error> {
+        if actions.len() == 0 && values.len() == 0 {
+            return self.graph(name, g);
+        }
+        if let Some(frames) = self.frames {
+            self.frames = None;
+            let table = frames.tables.offset();
+            let result = emit_cleanup(self.unit, frames, self.profile, name, g, actions, values);
+            self.frames = Some(frames);
+            let id = result?;
+            self.handlers.push((id, table));
+            return Ok(self.record(id));
+        }
+        raise Error::Unsupported("graph cleanup requires an unwind module");
+    }
+
+    fn cleanup_tables() -> Handlers {
+        if self.handlers.len() > 0 {
+            if let Some(frames) = self.frames {
+                return new Handlers(self.handlers, frames.tables.finish());
+            }
+        }
+        return new Handlers(Vec::new(), Vec::new());
     }
 
     pub fn define_frame(string name, Vec<byte> body) -> Result<int, Error> {
@@ -253,6 +335,7 @@ impl Module {
             self.cpu,
             self.unit.functions,
             self.framed,
+            self.cleanup_tables(),
             self.unit.segments,
             debug,
         ) {
@@ -264,7 +347,50 @@ impl Module {
     }
 
     pub fn finish() -> Result<Vec<byte>, Error> {
-        return assemble(self.cpu, self.unit.functions, self.framed, self.unit.segments);
+        return emit_object(
+            self.cpu,
+            self.unit.functions,
+            self.framed,
+            self.cleanup_tables(),
+            self.unit.segments,
+            Vec::new(),
+        );
+    }
+}
+
+// Language-specific data of functions with landing pads, each at its
+// offset in the shared table and in the order of the unwind records.
+class Handlers {
+    pub sites: Vec<(int, int)>,
+    pub bytes: Vec<byte>,
+}
+
+// Each handler adds the personality routine and its table to its record.
+impl Handlers {
+    pub fn count() -> int {
+        return self.sites.len();
+    }
+
+    pub fn name(Vec<Definition> functions, int index) -> Vec<byte> {
+        let (id, _) = self.sites[index];
+        let out = to_bytes("GCC_except_table.");
+        for b in functions[id].name {
+            out.push(b);
+        }
+        return out;
+    }
+}
+
+const PERSONALITY = "__gcc_personality_v0";
+
+// Table symbols follow the other definitions, which moves the imports.
+fn add_handlers(Text text, Handlers handlers, int defined) {
+    if !text.indices.contains(PERSONALITY) {
+        text.imports.push(to_bytes(PERSONALITY));
+    }
+    for i in 0..text.imports.len() {
+        let symbol = from_bytes(text.imports[i]).unwrap_or("");
+        text.indices.insert(symbol, defined + handlers.count() + i);
     }
 }
 
@@ -392,6 +518,7 @@ fn header(
     int strings,
     int length,
     int records,
+    Handlers handlers,
     Payload payload,
     Vec<DebugPart> debug,
     int debug_start,
@@ -401,6 +528,10 @@ fn header(
     } else {
         80
     };
+    let fixed = records + handlers.count() * 2;
+    if handlers.count() > 0 {
+        extra += 80;
+    }
     extra += 80 * (payload.sections.len() + debug.len());
     let start = TEXT_OFFSET + extra;
     out.word(0xfeedfacf);
@@ -462,12 +593,26 @@ fn header(
         out.word(start + offset);
         out.word(3); // 8-byte alignment
         out.word(reloc + count * 8);
-        out.word(records);
+        out.word(fixed);
         out.word(0x02000000); // S_ATTR_DEBUG, consumed by the linker
         zeros(out, 264);
     }
+    if handlers.count() > 0 {
+        let base = out.offset();
+        for b in to_bytes("__gcc_except_tab__TEXT") {
+            out.emit(b as int);
+        }
+        zeros(out, base + 32);
+        let offset = ((size + 7) & -8) + records * 32;
+        out.word(offset);
+        out.word(0);
+        out.word(handlers.bytes.len());
+        out.word(0);
+        out.word(start + offset);
+        zeros(out, base + 80); // byte alignment, no relocations
+    }
 
-    let fixes = reloc + (count + records) * 8;
+    let fixes = reloc + (count + fixed) * 8;
     for part in debug {
         debug_header(out, part, debug_start, start, fixes);
         debug_start += part.bytes.len();
@@ -517,13 +662,15 @@ fn assemble(
     Vec<int> framed,
     Vec<Segment> segments,
 ) -> Result<Vec<byte>, Error> {
-    return emit_object(cpu, functions, framed, segments, Vec::new());
+    let handlers = new Handlers(Vec::new(), Vec::new());
+    return emit_object(cpu, functions, framed, handlers, segments, Vec::new());
 }
 
 fn emit_object(
     int cpu,
     Vec<Definition> functions,
     Vec<int> framed,
+    Handlers handlers,
     Vec<Segment> segments,
     Vec<DebugPart> debug,
 ) -> Result<Vec<byte>, Error> {
@@ -536,6 +683,14 @@ fn emit_object(
         }
     }
     let text = module_layout(functions, order);
+    let tables = functions.len();
+    for segment in order {
+        tables += segment.items.len();
+    }
+    let landing = handlers.count();
+    if landing > 0 {
+        add_handlers(text, handlers, tables);
+    }
     let indices = text.indices;
     let imports = text.imports;
     let starts = text.starts;
@@ -551,6 +706,9 @@ fn emit_object(
         }
     }
     let names = 1;
+    for i in 0..landing {
+        names += handlers.name(functions, i).len() + 2;
+    }
     for f in functions {
         names = names + f.name.len() + 2;
     }
@@ -563,12 +721,15 @@ fn emit_object(
     } else {
         TEXT_OFFSET + 80
     };
+    if landing > 0 {
+        start += 80;
+    }
     start += 80 * (segments.len() + debug.len());
     let compact = (start + size + 7) & -8;
     let used = if records == 0 {
         size
     } else {
-        compact - start + records * 32
+        compact - start + records * 32 + handlers.bytes.len()
     };
     let debug_start = used;
     let debug_fixes = 0;
@@ -583,7 +744,7 @@ fn emit_object(
         }
     }
     let reloc = (start + payload.file + 7) & -8;
-    let symbols = reloc + (count + records) * 8 + debug_fixes;
+    let symbols = reloc + (count + records + landing * 2) * 8 + debug_fixes;
     for segment in payload.sections {
         for fix in segment.pointers {
             if fix.offset > 0x7fffffff {
@@ -592,7 +753,7 @@ fn emit_object(
         }
         symbols += segment.pointers.len() * 8;
     }
-    let total = indices.len();
+    let total = tables + landing + imports.len();
     let strings = symbols + total * 16;
     let end = (strings + names + 7) & -8;
     if size > 0x7fffffff || total > 0x1000000 || end > 0xffffffff {
@@ -606,11 +767,12 @@ fn emit_object(
         reloc,
         count,
         symbols,
-        functions.len() + payload.objects,
+        tables + landing,
         imports.len(),
         strings,
         end - strings,
         records,
+        handlers,
         payload,
         debug,
         debug_start,
@@ -632,19 +794,36 @@ fn emit_object(
     if records > 0 {
         zeros(out, compact);
     }
+    let owner: Vec<int> = Vec::new(); // record to handler, or -1
+    let next = 0;
     for id in framed {
+        let handler = -1;
+        if next < landing {
+            let (function, _) = handlers.sites[next];
+            if function == id {
+                handler = next;
+                next += 1;
+            }
+        }
+        owner.push(handler);
         out.word(starts[id]);
         out.word(0);
         out.word(functions[id].body.len());
         // UNWIND_ARM64_MODE_FRAME or UNWIND_X86_64_MODE_RBP_FRAME.
-        out.word(
-            if cpu == CPU_ARM64 {
-                0x04000000
-            } else {
-                0x01000000
-            },
-        );
-        zeros(out, out.offset() + 16); // no personality or LSDA
+        let mode = if cpu == CPU_ARM64 {
+            0x04000000
+        } else {
+            0x01000000
+        };
+        if handler >= 0 {
+            mode |= 0x40000000; // UNWIND_HAS_LSDA
+        }
+        out.word(mode);
+        // Relocations name the personality routine and LSDA, if any.
+        zeros(out, out.offset() + 16);
+    }
+    for b in handlers.bytes {
+        out.emit(b as int);
     }
     for part in debug {
         for b in part.bytes {
@@ -702,6 +881,12 @@ fn emit_object(
     i = records;
     while i > 0 {
         i = i - 1;
+        if owner[i] >= 0 {
+            out.word(i * 32 + 24);
+            out.word(0x0e000000 | (tables + owner[i])); // external unsigned 64-bit
+            out.word(i * 32 + 16);
+            out.word(0x0e000000 | indices.get_or(PERSONALITY, 0));
+        }
         out.word(i * 32);
         out.word(0x06000001); // unsigned 64-bit local reference to section 1
     }
@@ -733,6 +918,9 @@ fn emit_object(
     } else {
         3
     };
+    if landing > 0 {
+        first += 1;
+    }
     for j in 0..payload.sections.len() {
         for item in payload.sections[j].items {
             out.word(name);
@@ -741,6 +929,17 @@ fn emit_object(
             out.word(0);
             name += item.name.len() + 2;
         }
+    }
+    let table = compact - start + records * 32;
+    for j in 0..landing {
+        // A private external symbol per table, so that the linker keeps
+        // each one with its function. Its name is unique like that one's.
+        let (_, offset) = handlers.sites[j];
+        out.word(name);
+        out.word(0x31f);
+        out.word(table + offset);
+        out.word(0);
+        name += handlers.name(functions, j).len() + 2;
     }
     for imported in imports {
         out.word(name);
@@ -757,6 +956,9 @@ fn emit_object(
         for item in segment.items {
             put_name(out, item.name);
         }
+    }
+    for j in 0..landing {
+        put_name(out, handlers.name(functions, j));
     }
     for imported in imports {
         put_name(out, imported);

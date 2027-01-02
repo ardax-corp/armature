@@ -8,7 +8,7 @@ use armature::Target;
 use armature::call_relocation;
 use armature::builtins::Native;
 use armature::compiled::Body;
-use armature::darwin_frames::new_frames;
+use armature::darwin_cleanup::apple_profile;
 use armature::darwin_frames::function_body;
 use armature::darwin_frames::graph_body;
 use armature::macho::CPU_X86_64;
@@ -388,7 +388,7 @@ impl Module {
         if !unwind {
             return new Module(platform, plain_unit(arm), [], None, None);
         }
-        let frames = new_frames(arm);
+        let (frames, profile) = apple_profile(arm);
         let trace = frames.trace;
         let unit = Unit::new(
             if arm {
@@ -405,7 +405,7 @@ impl Module {
             fn (Graph g) use (trace, arm) => graph_body(trace, arm, g),
             mac_patch_size,
         );
-        return new Module(platform, unit, [], Some(frames), None);
+        return new Module(platform, unit, [], Some(frames), Some(profile));
     }
 
     /// Select an image backend independently of the compilation host.
@@ -560,7 +560,7 @@ impl Module {
         return body.install(self.unit, name, platform, false);
     }
 
-    /// Install a precompiled body and its matching Linux unwind rules.
+    /// Install a precompiled body and its matching unwind rules.
     pub fn define_framed(string name, Framed body) -> Result<int, Error> {
         if self.profile.is_some() {
             if let Some(frames) = self.frames {

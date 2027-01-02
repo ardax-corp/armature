@@ -3,6 +3,9 @@ use armature::Artifact;
 use armature::builtins::Native;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::with_profile;
+use armature::elf_unwind::Profile as FrameProfile;
+use armature::cfi::Frames;
+use armature::darwin_cleanup::apple_profile;
 use armature::elf_unwind::prepare_frame;
 use armature::elf_unwind::scalar;
 use armature::fp::SaveMap;
@@ -27,6 +30,7 @@ use armature::ir::call_inputs;
 use armature::ir::buffer_result;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectFormat;
+use armature::targets::PlatformAbi;
 use armature::inspect_target::Profile;
 use armature::inspect_target::profile;
 use armature::passes::live_until;
@@ -789,6 +793,26 @@ fn frame_signatures(Graph g, Vec<Vec<Width>> types) -> Result<Signatures, string
 /// The target's prologue restarts its trace on every branch-layout retry.
 fn compile_unwind(Native cpu, Graph g, Vec<Statement> points) -> Result<FramedInspection, string> {
     let (_, frames, p) = with_profile(cpu);
+    return compile_frame(cpu, frames, p, g, points);
+}
+
+/// The same for any Linux or macOS target.
+fn compile_unwind_for(
+    TargetSpec spec,
+    Graph g,
+    Vec<Statement> points,
+) -> Result<FramedInspection, string> {
+    let (cpu, frames, p) = frame_target(spec)?;
+    return compile_frame(cpu, frames, p, g, points);
+}
+
+fn compile_frame(
+    Native cpu,
+    Frames frames,
+    FrameProfile p,
+    Graph g,
+    Vec<Statement> points,
+) -> Result<FramedInspection, string> {
     let (m, saves) = prepare_frame(p, p.machine());
     let target = linux_profile(cpu, m, scalar(p, m));
     let types = checked_types(g)?;
@@ -850,4 +874,33 @@ fn compile(TargetSpec spec, Function f, Vec<Point> points) -> Result<Inspection,
         points,
         spec.format() == ObjectFormat::Coff,
     );
+}
+
+/// Frame rules for a framed body of this target, with the Linux ABI that
+/// numbers its registers in the same way.
+fn frame_target(TargetSpec spec) -> Result<(Native, Frames, FrameProfile), string> {
+    spec.check()?;
+    if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
+        let arm = spec.abi == PlatformAbi::AppleArm64;
+        let (frames, p) = apple_profile(arm);
+        return Ok(
+            (
+                if arm {
+                    Native::Aapcs64
+                } else {
+                    Native::SystemV64
+                },
+                frames,
+                p,
+            ),
+        );
+    }
+    if !spec.features.is_empty() || spec.riscv_v {
+        raise "framed bodies use baseline instructions";
+    }
+    if let Some(cpu) = spec.linux_abi() {
+        let (_, frames, p) = with_profile(cpu);
+        return Ok((cpu, frames, p));
+    }
+    raise "framed bodies require a Linux or macOS target";
 }
