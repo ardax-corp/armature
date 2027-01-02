@@ -273,9 +273,9 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-structured integer kernels and compares them with native code on a software
-Vulkan driver. Floats, vectors and a run on a real GPU are open. Start them
-only when a client needs them.
+structured integer and F32 kernels and compares them with native code on a
+software Vulkan driver. Helper calls, narrow memory, vectors, workgroup
+memory and a run on a real GPU are open.
 
 ## Research issue index
 

@@ -555,5 +555,5 @@ loops and arithmetic across both Coil engines and all three Armature targets.
    Cranelift once the bootstrap and release paths no longer depend on it.
 
 The [SPIR-V investigation](docs/design.md#compute-shaders) is independent
-of these milestones. [Integer kernels](docs/spirv.md) run on a software
+of these milestones. [Integer and F32 kernels](docs/spirv.md) run on a software
 Vulkan driver. CPU integration and bootstrap remain the priority.
