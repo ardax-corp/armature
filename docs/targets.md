@@ -545,11 +545,12 @@ A target can reject these functions with `Error::Unsupported` or call
    SP before the call. `stack_bytes` rounds up to a full save word and
    excludes any further padding for call alignment.
 
-   The last seven constructor arguments of `Convention` are
+   The last nine constructor arguments of `Convention` are
    `second_integer_result`, `second_float_result`, `buffer`,
-   `mixed_return`, `stack`, `setup` and `variadic`. Use
-   `ArgumentStack::Words, None, Variadic::Unsupported` for a fixed
-   word-based ABI without [variadic calls](calls.md#variadic-c-calls). Provide the second integer return register
+   `mixed_return`, `stack`, `setup`, `bare`, `variadic` and `vectors`. Use
+   `ArgumentStack::Words, None, None, Variadic::Unsupported, VectorRule::Unsupported`
+   for a fixed word-based ABI without [variadic calls](calls.md#variadic-c-calls)
+   or vectors in signatures. Provide the second integer return register
    or -1 to reject [two-word results](calls.md#two-word-integer-results).
    Classification returns `Location::IntegerPair(low, high)` for these
    results. The registers must be distinct. The mixed allocator keeps
@@ -605,13 +606,19 @@ A target can reject these functions with `Error::Unsupported` or call
 
    To record saves on a fixed-frame target, use
    `scalar_graph::lower_classified_with_saves` with the same arguments
-   and a final `Some(new SaveMap(record))`. Import `armature::fp::SaveMap`.
-   The callback takes `(int pc, Vec<int> regs, int count, int distance)`
-   and returns `unit`. It runs once per emission attempt that saves
-   registers, after all stores and before incoming parameters move.
-   `pc` is a byte offset from the function start. Read the first `count`
-   entries of `regs`. Entry `i` holds the target register number saved at
-   the caller's pre-call SP minus `distance` plus `8 * i`.
+   and a final `Some(new SaveMap(record, record_floats, forget))`. Import
+   `armature::fp::SaveMap`. The first two callbacks take
+   `(int pc, Vec<int> regs, int count, int distance)` and return `unit`.
+   They report integer and floating registers, each only if the function
+   saves some. They run after all stores and before incoming parameters
+   move. `pc` is a byte offset from the function start. Read the first
+   `count` entries of `regs`. Entry `i` holds the target register number
+   saved at the caller's pre-call SP minus `distance` plus `8 * i`.
+
+   A function can [save registers after an early return](design.md#saves-after-an-early-return).
+   Blocks are emitted in graph order, so the saves may not hold in the
+   next block. `forget(pc)` says that no register is saved from there on,
+   and the other callbacks run again where the saves hold once more.
 
    Reset the recorded state in `setup` on each attempt, including branch
    retries. The common epilogue reloads these registers and releases the
@@ -643,6 +650,15 @@ A target can reject these functions with `Error::Unsupported` or call
    return and trap callbacks and set `Abi.link` to -1 if the prologue
    already saves the link. See [Darwin arm64](../src/armature/darwin.coil).
 
+   A [leaf function that uses no stack](design.md#leaf-functions-without-a-frame-record)
+   can do without this sequence. Set `bare` to `Some(new Bare(begin, steady))`
+   from `armature::convention` to allow that. The emitter then calls
+   `begin(code)` instead of `setup(code)`, and the return and trap
+   callbacks must not undo a setup that did not run. Return false from
+   `steady(node)` for each operation whose code moves the stack pointer,
+   even for an instant. A function with such a node keeps its setup. With
+   `None`, every function runs `setup`.
+
    Set `second_float_result` to the second floating return register
    or -1 to reject [double pairs](calls.md#two-double-struct-results).
    Classification returns `Location::FloatPair(first, second)`. Both
@@ -657,7 +673,8 @@ A target can reject these functions with `Error::Unsupported` or call
    for either field order. Use `IntegerPair` for two integer registers in
    declaration order. This requires a valid `second_integer_result`.
    Use `Unsupported` to reject these signatures during classification.
-   If calling `fp::scalar_result` directly, pass the classified
+   If calling `fp::scalar_result` directly, pass the nodes and all value
+   widths of the returning block after the plan, and the classified
    `Signature.result` as its final argument. The shared function and graph
    emitters do this automatically.
 
@@ -771,6 +788,13 @@ A target can reject these functions with `Error::Unsupported` or call
    32 bits of the integer register `cond` and copy the chosen FP register
    into `dst` without changing its bits. The destination can overlap an
    alternative. The flag `wide` is true for F64 and false for F32.
+
+   The last argument, `preserved`, lists floating registers whose low 64
+   bits survive calls, in the order to save them. Leave them out of the
+   volatile mask, the scratches and the ABI registers. The emitter uses
+   them for [values live across calls](calls.md#preserved-registers) in
+   functions without vectors. Pass `[]` if there are none, or if the
+   unwinder in use cannot restore them.
 
    Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,

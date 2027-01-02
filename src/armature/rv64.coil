@@ -1291,6 +1291,7 @@ fn float_target(Machine m) -> FloatTarget {
         MixedReturn::Separate,
         ArgumentStack::Words,
         None,
+        None,
         Variadic::RiscV,
         VectorRule::Words,
     );
@@ -1318,6 +1319,7 @@ fn float_target(Machine m) -> FloatTarget {
         emit_range,
         None,
         fp_choose,
+        [8, 9, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27],
     );
 }
 

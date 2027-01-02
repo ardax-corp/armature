@@ -92,7 +92,9 @@ fn frames(Vec<byte> elf, Vec<byte> image, int base, Vec<int> starts, Vec<int> si
         assert!(read(elf, rela + i * 24, 8) == offset + 8);
         assert!(read(elf, rela + i * 24 + 16, 8) == starts[i]);
         assert!(read(elf, table + offset + 8, 4) == 0);
-        assert!(image[fde + 17] != 0); // first prologue rule after the augmentation length
+        // The first rule after the augmentation length, if the function
+        // has a frame record. The first and the last call nothing.
+        assert!((image[fde + 17] != 0) == (i > 0 && i + 1 < starts.len()));
         for j in 0..n {
             if j < 8 || j >= 12 {
                 assert!(image[fde + j] == elf[table + offset + j]);

@@ -26,11 +26,12 @@ use armature::passes::Inputs;
 use armature::passes::remap_node;
 
 /// Registers that one block can use at a time. Stable registers are part
-/// of the integer count and keep their values across calls.
+/// of the counts of each file and keep their values across calls.
 class Budget {
     pub integer: int,
     pub stable: int,
     pub float: int,
+    pub stable_float: int,
 }
 
 // A value that never needs a register again before the block ends.
@@ -621,7 +622,7 @@ impl Search {
             }
         }
         if call_inputs(self.block.nodes[i]).is_some() {
-            self.shrink(self.budget.stable, 0);
+            self.shrink(self.budget.stable, self.budget.stable_float);
             dying = 0;
         }
         self.define(id, dying, reuse);

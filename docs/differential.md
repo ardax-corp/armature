@@ -146,7 +146,12 @@ offset folding, dead store removal and instruction reordering.
   value to one, so each rounding mode gives its own result. Three load and
   store an 8-byte struct at an address with a scaled index. Two keep twelve
   floats live across a vector add that follows a block of integers. Six build
-  or forward a large struct in a single block.
+  or forward a large struct in a single block. Others change the order of the
+  two words of a result, and rotate floats through a loop with a call so that
+  the target's preserved floating registers run out.
+- Seven fixed cases keep six values live across a division, high product or
+  bit count in a function without calls. These may push registers on x86-64,
+  which the unwind row at each instruction must account for.
 - Further fixed cases cross the limits of short instruction forms one step at
   a time. Spill slots pass 128, 2048 and 32760 bytes, frames pass 2, 4 and
   32 KiB, and RV64 conditional branches pass 4 KiB in both directions.
@@ -204,6 +209,11 @@ If the emitter prefers [split live ranges](design.md#split-live-ranges), both
 checkers examine that plan as well. A [separate comparison](../testing/splits.coil)
 undoes every move and requires the same instructions in the same order, and
 at most one store of each value per block.
+
+Both halves of a [two-word result](design.md#two-word-results) can go
+straight to the nodes that read them. The second checker then treats each
+half as a value of its own from the end of the call. It also tracks the
+original contents of preserved floating registers up to each return.
 
 The address of a large result is tracked like any other integer. Two things
 are left to the execution tests: the copy between that buffer and the result

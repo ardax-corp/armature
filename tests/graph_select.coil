@@ -120,6 +120,6 @@ test("floating selects release their dying conditions in the integer register ba
     let m = machine();
     let t = float_target(m);
     let sig = t.abi.classify(b.params, fp)?;
-    let (plans, _, _, _, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true)?;
+    let (plans, _, _, _, _) = plan_blocks(m, t, g, verify_graph(g)?, sig, true, false)?;
     assert!(plans[0].frame == 0);
 }

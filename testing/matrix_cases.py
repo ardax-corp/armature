@@ -1127,6 +1127,47 @@ def spilled(count):
     return Case([b], I64, [(inputs, bytes(SHARED), "nearest")])
 
 
+def rolling(t, count):
+    """Floats that change places around a loop with a call in each round."""
+    w = I64, I64, I64
+    head = Block([*w, t], roles={"base": 0, "callback": 1})
+    few = head.push("apply", "ltu", 2, head.push("const", I64, 1))
+    values = [head.push("float", "add", 3, head.push("const", t, signed(bits(i / 2, BITS[t]), BITS[t])))
+              for i in range(count)]
+    head.exit = ("branch", few, (1, [3]), (2, [0, 1, 2, *values]))
+    early = Block([t])
+    early.exit = ("return", 0)
+    body = Block([*w, *[t] * count])
+    got = body.push("call", 1, (0, 3), (I64, t), t, -1)
+    less = body.push("apply", "sub", 2, body.push("const", I64, 1))
+    body.push("store", 0, 64, 3 + count - 1)
+    total = body.push("float", "sub", got, 4)
+    row = [*range(4, 3 + count), total]
+    again = body.push("apply", "ne", less, body.push("const", I64, 0))
+    body.exit = ("branch", again, (2, [0, 1, less, *row]), (3, row))
+    done = Block([t] * count)
+    total = 0
+    for v in range(1, count):
+        total = done.push("float", "sub", total, v)
+    done.exit = ("return", total)
+    vectors = [([DATA, CALLBACK, n, bits(1.5, BITS[t])], bytes(SHARED), "nearest") for n in (0, count + 1)]
+    return Case([head, early, body, done], t, vectors)
+
+
+def scratch(kind, op):
+    """A function without calls whose inputs outlive an operation on fixed registers."""
+    b = Block([I64] * 6)
+    if kind == "unary":
+        value = b.push(kind, op, b.push("apply", "add", 0, 3))
+    else:
+        value = b.push(kind, op, 4, 5)
+    for v in range(6):
+        value = b.push("apply", "xor" if v % 2 else "add", value, v)
+    b.exit = ("return", value)
+    vectors = [(list(row), bytes(SHARED), "nearest") for row in ((3, 5, 7, 11, 1 << 62, 13), ((1 << 64) - 1, 0, 1, 2, 9, 0))]
+    return Case([b], I64, vectors)
+
+
 def distant(count, taken):
     """A loop whose branches cross a block of stores that never runs."""
     entry = Block([I64, I64, I32], roles={"base": 0})
@@ -1177,6 +1218,28 @@ def returned(t, forward):
     b.exit = ("return", 0)
     fields = [bits(i + .5, 64) for i in range(len(kinds))]
     return Case([b], t, [([RESULT, CALLBACK, *fields], bytes(SHARED), "nearest")])
+
+
+def crossed(t):
+    """Words of two results that change places on the way to a call and a return."""
+    kinds = FIELDS[t]
+    swap = kinds[0] == kinds[1]
+    b = Block([I64, I64, *kinds], roles={"base": 0, "callback": 1})
+    first = b.push("call", 1, (0, 2, 3), (I64, *kinds), t, -1)
+    second = b.push("call", 1, (0, 3, 2), (I64, *reversed(kinds)), t, -1)
+    rows = [[b.push("word", v, i) for i in (1, 0)][::-1] for v in (first, second)]
+    (a, c), (d, e) = rows
+    if swap:
+        d, e = e, d
+    last = b.push("call", 1, (0, d, e), (I64, *kinds), t, -1)
+    x, y = b.push("word", last, 0), b.push("word", last, 1)
+    if swap:
+        x, y = y, x
+    b.push("store", 0, 64, a)
+    b.push("store", 0, 72, c)
+    b.exit = ("return", b.push("words", x, y))
+    fields = [bits(i + .5, 64) for i in range(2)]
+    return Case([b], t, [([DATA, CALLBACK, *fields], bytes(SHARED), "nearest")])
 
 
 # Total frames around 2 KiB, 4 KiB and 32 KiB: immediate limits and the stack probe.
@@ -1251,6 +1314,8 @@ def fixed():
             yield f"early return, loops {loops}, joins {joins}", early(loops, joins)
     for t in VECTORS:
         yield f"floats across {NAMES[t]}", packed(t, "add")
+    for t in LARGE:
+        yield f"cross {NAMES[t]}", crossed(t)
     for t in BUFFERS:
         yield f"build {NAMES[t]}", returned(t, False)
         yield f"forward {NAMES[t]}", returned(t, True)
@@ -1258,6 +1323,13 @@ def fixed():
         yield f"frame {size}", framed(size)
     for count in SPILLS:
         yield f"spill {count}", spilled(count)
+    # AArch64 preserves 8 floating registers and RV64 12.
+    for t in FLOATS:
+        for count in (2, 6, 20):
+            yield f"roll {count} {NAMES[t]}", rolling(t, count)
+    for op in ("divs", "divu", "rems", "remu", "mulhs", "mulhu"):
+        yield f"scratch {op}", scratch("apply", op)
+    yield "scratch popcount", scratch("unary", "popcount")
     # RV64 conditional branches reach 4 KiB. A store takes one 4-byte instruction.
     for count in range(1000, 1032):
         for taken in (True, False):
