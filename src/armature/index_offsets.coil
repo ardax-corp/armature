@@ -273,6 +273,27 @@ fn has(readonly Vec<int> row, int id) -> bool {
     return false;
 }
 
+// Whether any product has a sum or another product as its operand. Few blocks
+// do, and this look at each operation takes no memory.
+fn worth_a_look(readonly Block b) -> bool {
+    let params = b.params.len();
+    for i in 0..b.nodes.len() {
+        if let Node::Apply(op, x, _) = b.nodes[i] {
+            if (op == Binary::Shl || op == Binary::Mul) && x >= params {
+                if let Node::Apply(inner, _, _) = b.nodes[x - params] {
+                    if inner == Binary::Add ||
+                       inner == Binary::Sub ||
+                       inner == Binary::Mul ||
+                       inner == Binary::Shl {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    return false;
+}
+
 fn rewrite(Block b, Form form, Option<Places> places, int index) -> Option<Block> {
     let first = -1;
     for i in 0..b.nodes.len() {
@@ -340,8 +361,11 @@ fn separate_offsets(Graph g, Form form) -> Graph {
 /// A new operation takes the position of its load or store.
 fn separate_offsets_tracked(Graph g, Form form, Option<Places> places) -> Graph {
     for i in 0..g.blocks.len() {
-        if let Some(changed) = rewrite(g.blocks[i], form, places, i) {
-            g.blocks[i] = changed;
+        let b = g.blocks[i];
+        if worth_a_look(b) {
+            if let Some(changed) = rewrite(b, form, places, i) {
+                g.blocks[i] = changed;
+            }
         }
     }
     return g;
