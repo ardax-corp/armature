@@ -188,8 +188,16 @@ Data addresses exported by the linker are i32 globals. Armature code
 zero-extends them to I64. Pair and wide calls still use the Armature
 signatures above, so a C caller may need a wrapper.
 
+A function that is declared and not defined is the linker's to find, also
+where only its address is taken, in code or in data. An adapter that
+binds one to a module other than `env` makes it an import of the linked
+module under that name. All definitions are visible to other objects.
+After `Module.export_only(names)` only those with these names are, and the
+linked module exports them. Each object can then have functions of its
+own with names that a C library also uses.
+
 Run `scripts/check-wasm-object.sh` after building the library to link
-two independently compiled objects and execute the result. Set `WASM_LD`
+independently compiled objects and execute the result. Set `WASM_LD`
 to a specific `wasm-ld` executable if needed. For example, to link
 the test objects after running that script
 
