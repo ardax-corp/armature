@@ -207,6 +207,7 @@ GENERATORS = {
                        "--release", "--allow-read", batch=50),
     "loops": Loops("vector_counted"),
     "searches": Loops("vector_find"),
+    "pairs": Loops("vector_pairs"),
     "signatures": Signatures(),
     "owners": Owners(),
     "ranges": Ranges(),

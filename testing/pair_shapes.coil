@@ -1,0 +1,215 @@
+// Loops that stop on data and read two arrays or store, for the search
+// loop pass. Every function has the signature from loop_shapes.coil.
+use loop_shapes::{A, B, DST, K, N, at, block, branch, c, element, jump, low, op, open, sext, small, up, zext};
+use search_shapes::{finish, letter, load, until};
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+
+// for (i = 0; i < n; i++) if (a[i] != b[i]) break; return i;
+fn mismatch(int bytes) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = load(b, bytes, Extension::Signed, at(b, A, i, bytes));
+    let y = load(b, bytes, Extension::Signed, at(b, B, i, bytes));
+    return until(b, op(b, Binary::Ne, x, y), i);
+}
+
+fn mismatch_f64() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, Width::F64, A, i);
+    let y = element(b, Width::F64, B, i);
+    return until(b, b.push(Node::CompareFloat(FloatCmp::Ne, x, y)), i);
+}
+
+// memcmp(a, b, n) with pointers and a count that goes down
+fn compare() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    b.end(jump(1, [A, B, N]));
+    let p = b.begin([w, w, w]);
+    b.end(branch(op(b, Binary::Eq, p + 2, c(b, 0)), 3, 2));
+    block(b);
+    let x = letter(b, p);
+    let y = letter(b, p + 1);
+    b.end(branch(op(b, Binary::Eq, x, y), 4, 5));
+    block(b);
+    b.end(Exit::Return(c(b, 0)));
+    block(b);
+    let one = c(b, 1);
+    b.end(
+        jump(
+            1,
+            [
+                op(b, Binary::Add, p, one),
+                op(b, Binary::Add, p + 1, one),
+                op(b, Binary::Sub, p + 2, one),
+            ],
+        ),
+    );
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, zext(b, x), zext(b, y))));
+    return finish(b);
+}
+
+// while ((x = *a) && x == (y = *b)) a++, b++; The loop does not read b when
+// it stops at the end of a.
+fn strings() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    b.end(jump(1, [A, B]));
+    let p = b.begin([w, w]);
+    let x = letter(b, p);
+    b.end(branch(x, 2, 4));
+    block(b);
+    let y = letter(b, p + 1);
+    b.end(branch(op(b, Binary::Eq, x, y), 3, 5));
+    block(b);
+    let one = c(b, 1);
+    b.end(jump(1, [op(b, Binary::Add, p, one), op(b, Binary::Add, p + 1, one)]));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, A, p)));
+    block(b);
+    let difference = op(b, Binary::Sub, zext(b, x), zext(b, y));
+    b.end(Exit::Return(op(b, Binary::Add, difference, c(b, 1000))));
+    return finish(b);
+}
+
+// Stop at k followed by 9.
+fn neighbors() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, Vec::new(), Vec::new());
+    let p = at(b, A, i, 2);
+    let x = load(b, 2, Extension::Unsigned, p);
+    let y = b.push(Node::LoadNarrowAt(Narrow::Half, Extension::Unsigned, Width::I32, p, 2));
+    let first = op(b, Binary::Eq, x, k);
+    let second = op(b, Binary::Eq, y, small(b, 9));
+    return until(b, op(b, Binary::And, first, second), i);
+}
+
+// while ((*d = *a)) d++, a++; return the length
+fn copy_string() -> Result<Graph, Error> {
+    let w = Width::I64;
+    let b = open();
+    b.end(jump(1, [DST, A]));
+    let d = b.begin([w, w]);
+    let x = letter(b, d + 1);
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, d, x));
+    b.end(branch(x, 2, 3));
+    block(b);
+    let one = c(b, 1);
+    b.end(jump(1, [op(b, Binary::Add, d, one), op(b, Binary::Add, d + 1, one)]));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Sub, d, DST)));
+    return finish(b);
+}
+
+// for (i = 0; i < n && a[i] != k; i++) d[i] = a[i];
+fn copy_until(Width w) -> Result<Graph, Error> {
+    let b = open();
+    let k = if w == Width::I32 {
+        low(b, K)
+    } else {
+        K
+    };
+    let i = up(b, Vec::new(), Vec::new());
+    let x = element(b, w, A, i);
+    b.end(branch(op(b, Binary::Eq, x, k), 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    let _ = b.push(Node::Store(at(b, DST, i, width_bytes(w)), x));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// Combine two arrays up to a zero in the first one. The second and the
+// destination are not touched for that element. The index is an I32.
+fn combine() -> Result<Graph, Error> {
+    let b = open();
+    let n = low(b, N);
+    b.end(jump(1, [small(b, 0)]));
+    let i = b.begin([Width::I32]);
+    b.end(branch(op(b, Binary::LtS, i, n), 2, 3));
+    block(b);
+    let wide = sext(b, i);
+    let x = letter(b, op(b, Binary::Add, A, wide));
+    b.end(branch(op(b, Binary::Eq, x, small(b, 0)), 3, 4));
+    block(b);
+    b.end(Exit::Return(zext(b, i)));
+    block(b);
+    let y = letter(b, op(b, Binary::Add, B, wide));
+    let sum = op(b, Binary::Add, op(b, Binary::Xor, x, y), low(b, K));
+    let _ = b.push(Node::StoreNarrow(Narrow::Byte, op(b, Binary::Add, DST, wide), sum));
+    b.end(jump(1, [op(b, Binary::Add, i, small(b, 1))]));
+    return finish(b);
+}
+
+// Add k to the elements of one array up to a negative one.
+fn in_place() -> Result<Graph, Error> {
+    let b = open();
+    let k = low(b, K);
+    let i = up(b, Vec::new(), Vec::new());
+    let p = at(b, DST, i, 4);
+    let x = b.push(Node::Load(Width::I32, p));
+    b.end(branch(op(b, Binary::LtS, x, small(b, 0)), 3, 4));
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    let _ = b.push(Node::Store(p, op(b, Binary::Add, x, k)));
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+// Store the sum before a test of the old destination.
+fn store_first() -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let p = at(b, DST, i, 4);
+    let old = b.push(Node::Load(Width::F32, p));
+    let x = element(b, Width::F32, A, i);
+    let _ = b.push(Node::Store(p, b.push(Node::Float(armature::ir::FloatOp::Add, x, old))));
+    b.end(
+        Exit::Branch(
+            b.push(Node::CompareFloat(FloatCmp::Lt, x, old)),
+            new Edge(4, Vec::new()),
+            new Edge(3, Vec::new()),
+        ),
+    );
+    block(b);
+    b.end(Exit::Return(i));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, i, c(b, 1))]));
+    return finish(b);
+}
+
+/// Loops that the pass must convert, with their C reference names.
+fn shapes() -> Result<Vec<(string, Graph)>, Error> {
+    let list: Vec<(string, Graph)> = [
+        ("mismatch8", mismatch(1)?),
+        ("mismatch16", mismatch(2)?),
+        ("mismatch32", mismatch(4)?),
+        ("mismatch64", mismatch(8)?),
+        ("mismatch_f64", mismatch_f64()?),
+        ("compare", compare()?),
+        ("strings", strings()?),
+        ("neighbors", neighbors()?),
+        ("copy_string", copy_string()?),
+        ("copy_until32", copy_until(Width::I32)?),
+        ("copy_until64", copy_until(Width::I64)?),
+        ("combine", combine()?),
+        ("in_place", in_place()?),
+        ("store_first", store_first()?),
+    ];
+    return Ok(list);
+}
