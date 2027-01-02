@@ -208,8 +208,9 @@ preserve malformed inputs for ordinary compiler diagnostics.
 ELF, Mach-O, COFF and `image::Module` also expose
 `define_compiled(name, body)` directly. Match the ABI, features and
 unwind mode at both ends. Windows always emits unwind records. Darwin
-workers return `Unwind::CompactCfi(rules)` for framed bodies. Mach-O uses
-the fixed compact frame and the JIT uses the per-instruction DWARF rules.
+workers return `Unwind::CompactCfi(saved, rules)` for framed bodies. Mach-O
+uses the compact frame with the saved registers, and the JIT uses the
+per-instruction DWARF rules.
 Linux flat images support the RV64 V profile with explicit opt-in.
 An incompatible body, duplicate
 definition or signature conflict does not consume an ID. The module checks
@@ -2322,7 +2323,9 @@ The [Mach-O example](../examples/macho.coil) uses these constructors.
 Each typed function gets a 32-byte entry in `__LD,__compact_unwind`
 and an eight-byte relocation. The linker converts the records into
 `__TEXT,__unwind_info`. Intel frames save RBP and Apple Silicon frames
-save X29 and X30. As with ELF, raw bodies supplied via `define` and
+save X29 and X30. The record also names the
+[preserved registers](calls.md#preserved-registers) in the frame: RBX and
+R12 to R15, or pairs from X19 to X28 and D8 to D15. As with ELF, raw bodies supplied via `define` and
 `define_artifact` get no inferred metadata.
 Terminal traps retain the frame record so a debugger can walk the stack.
 
@@ -2330,9 +2333,16 @@ To release owners when an exception passes, use `graph_cleanup`,
 `graph_cleanup_args` or `graph_cleanup_values` as
 [on Linux](#protect-a-direct-graph-call). Those functions add
 `__gcc_personality_v0` and a table in `__TEXT,__gcc_except_tab` to their
-record. A record describes one frame for the whole body, so a protected
-function keeps values that cross a call in that frame and never in
-preserved registers. No DWARF fallback is needed. Link with `clang++`.
+record. No DWARF fallback is needed. Link with `clang++`.
+
+A compact record describes one frame for the whole body. Every call and
+trap therefore runs after the saves, or in a function without any. Between
+the frame record and the last save, and after the first reload, the record
+doesn't hold. A profiler that stops there still finds the callers, but not
+the values of their preserved registers. Clang's code has the same limit.
+Armature stores the registers relative to the frame pointer, which lets
+LLDB find them on its own when it stops there. JIT images use
+[DWARF rules](jit.md#walk-the-stack), which are exact at every instruction.
 
 To try the native test on macOS, copy the corresponding object from
 `scripts/check-macho.sh` into `target/` and run

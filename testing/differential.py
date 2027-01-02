@@ -233,10 +233,10 @@ def call_loop(arch, path):
         counts.append(len(traffic))
     # Per call, four stack arguments and a pushed/popped return address
     # on x86, or two stack arguments and a saved/restored link register.
-    # Windows passes six arguments on the stack. Framed code there and on
-    # Apple arm64 has no preserved registers to use, so the four values that
-    # stay live are stored and reloaded around every call.
-    kept = 8 if arch in ("x86_64-windows", "aarch64-macos") else 0
+    # Windows passes six arguments on the stack. Framed code there has no
+    # preserved registers to use, so the four values that stay live are
+    # stored and reloaded around every call.
+    kept = 8 if arch == "x86_64-windows" else 0
     stacked = 6 if arch == "x86_64-windows" else 4 if arch.startswith("x86_64") else 2
     limit = stacked + 2 + kept
     if counts[1] - counts[0] > 7 * limit:

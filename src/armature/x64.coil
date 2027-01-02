@@ -1860,6 +1860,7 @@ fn float_target(Machine m) -> FloatTarget {
         None,
         fp_choose,
         [],
+        None,
     );
 }
 

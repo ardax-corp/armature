@@ -631,7 +631,7 @@ A target can reject these functions with `Error::Unsupported` or call
 
    To record saves on a fixed-frame target, use
    `scalar_graph::lower_classified_with_saves` with the same arguments
-   and a final `Some(new SaveMap(record, record_floats, forget))`. Import
+   and a final `Some(new SaveMap(record, record_floats, forget, false))`. Import
    `armature::fp::SaveMap`. The first two callbacks take
    `(int pc, Vec<int> regs, int count, int distance)` and return `unit`.
    They report integer and floating registers, each only if the function
@@ -644,6 +644,11 @@ A target can reject these functions with `Error::Unsupported` or call
    Blocks are emitted in graph order, so the saves may not hold in the
    next block. `forget(pc)` says that no register is saved from there on,
    and the other callbacks run again where the saves hold once more.
+
+   Pass `true` instead of `false` if one unwind rule must describe the
+   whole body. Then a function that calls anything without the saves keeps
+   them from its start, and a trap saves the registers if necessary and
+   leaves the frame in place. See [macOS](../src/armature/darwin_frames.coil).
 
    Reset the recorded state in `setup` on each attempt, including branch
    retries. The common epilogue reloads these registers and releases the
@@ -819,7 +824,12 @@ A target can reject these functions with `Error::Unsupported` or call
    volatile mask, the scratches and the ABI registers. The emitter uses
    them for [values live across calls](calls.md#preserved-registers) in
    functions without vectors. Pass `[]` if there are none, or if the
-   unwinder in use cannot restore them.
+   unwinder in use cannot restore them. Then pass `None` for `framed`, or
+   `Some(new FramedSaves(multiple, move_all))` to keep the saved registers
+   right below a frame record that `abi.setup` creates.
+   `move_all(code, integers, floats, store)` stores or reloads both counts
+   of registers. The emitter rounds each count up to a multiple of
+   `multiple`, for example 2 for instructions that move a pair.
 
    Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,

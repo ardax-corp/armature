@@ -57,10 +57,54 @@ class Frames {
     pub personality: int,
     pub handlers: Vec<(int, int)>,
     pub tables: Code,
-    // The functions follow an Apple ABI.
-    pub apple: bool,
+    // Present if the functions follow an Apple ABI.
+    pub apple: Option<Compact>,
     ra: int,
     initial: Vec<byte>,
+}
+
+/// Registers that the last emitted body saves, as the low bits of its
+/// compact unwind record. The record holds for the whole body, so the
+/// saves must be complete at every call.
+shared class Compact {
+    arm: bool,
+    pub saved: int,
+}
+
+impl Compact {
+    pub static fn new(bool arm) -> Compact {
+        return new Compact(arm, 0);
+    }
+
+    /// Integer registers in consecutive words. The first one is stored
+    /// 'distance' bytes below the caller's stack pointer.
+    pub fn integers(Vec<int> regs, int count, int distance) {
+        if self.arm {
+            for i in 0..count {
+                // UNWIND_ARM64_FRAME_X19_X20_PAIR and the next four bits
+                self.saved |= 1 << ((regs[i] - 19) / 2);
+            }
+            return;
+        }
+        // UNWIND_X86_64_RBP_FRAME_OFFSET counts words below the record
+        // of RBP and the return address. Each register takes three bits.
+        self.saved = (distance / 8 - 2) << 16;
+        for i in 0..count {
+            let number = if regs[i] == 3 {
+                1
+            } else {
+                regs[i] - 10
+            };
+            self.saved |= number << (3 * i);
+        }
+    }
+
+    pub fn floats(Vec<int> regs, int count) {
+        for i in 0..count {
+            // UNWIND_ARM64_FRAME_D8_D9_PAIR and the next three bits
+            self.saved |= 0x100 << ((regs[i] - 8) / 2);
+        }
+    }
 }
 
 shared class Trace {
@@ -88,7 +132,7 @@ impl Frames {
             0,
             Vec::new(),
             Code::reserve(0),
-            false,
+            None,
             ra,
             initial,
         );

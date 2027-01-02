@@ -1,10 +1,14 @@
 // Landing pads and framed bodies for macOS. scripts/check-macho.sh checks
 // the records and scripts/run-macos-cleanup.sh throws through them.
 use armature::builtins::Native;
+use armature::cache_codec::decode;
+use armature::cache_codec::encode;
 use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_writer::open_cleanup;
+use armature::compile_unit::compile;
+use armature::compiled::Unwind;
 use armature::elf::Module as Elf;
 use armature::graph::Block;
 use armature::graph::Exit;
@@ -21,6 +25,7 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::macho::Module;
 use armature::targets::TargetSpec;
+use saved_registers::build;
 use tests::assert;
 
 fn module(string name, bool tables) -> Module {
@@ -164,4 +169,54 @@ test("framed bodies stay with their platform") {
         let _ = image.define_framed("guarded", apple.body)?;
     }
     assert!(compile_unwind_for(TargetSpec::parse("x86_64-windows")?, guarded(), stops()).is_err());
+}
+
+// The offset of the DW_CFA_offset rule for a register, or -1.
+fn rule(Vec<byte> rules, Vec<int> prefix) -> int {
+    for i in 0..(rules.len() - prefix.len()) {
+        let same = true;
+        for j in 0..prefix.len() {
+            same = same && rules[i + j] as int == prefix[j];
+        }
+        if same {
+            return rules[i + prefix.len()] as int;
+        }
+    }
+    return -1;
+}
+
+test("the compact record and the DWARF rules name the same saved registers") {
+    for name in ["x86_64-macos", "aarch64-macos"] {
+        let body = compile(TargetSpec::parse(name)?, true, build())?;
+        let m = module(name, true);
+        let direct = module(name, true);
+        let _ = m.define_compiled("saves", body)?;
+        let _ = direct.graph("saves", build())?;
+        assert!(m.finish()? == direct.finish()?);
+        if let Unwind::CompactCfi(saved, rules) = body.unwind() {
+            if name == "aarch64-macos" {
+                // X19 to X24 and D8 to D11. X19 follows X29 at CFA - 16.
+                assert!(saved == 0x307);
+                for i in 0..6 {
+                    assert!(rule(rules, [0x80 | (19 + i)]) == 3 + i);
+                }
+                for i in 0..4 {
+                    assert!(rule(rules, [5, 64 + 8 + i]) == 9 + i);
+                }
+            } else {
+                // R15, R14, R13, R12 and RBX from five words below RBP.
+                assert!(saved == ((5 << 16) | 0x14e5));
+                for (i, reg) in [(0, 3), (1, 12), (2, 13), (3, 14), (4, 15)] {
+                    assert!(rule(rules, [0x80 | reg]) == 3 + i);
+                }
+            }
+        } else {
+            assert!(false);
+        }
+        if let Some(copy) = decode(encode(body)) {
+            assert!(copy.unwind() == body.unwind());
+        } else {
+            assert!(false);
+        }
+    }
 }
