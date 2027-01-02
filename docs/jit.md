@@ -1,4 +1,4 @@
-# Run generated functions on Linux, macOS and Windows
+# Run generated functions on Linux, FreeBSD, macOS and Windows
 
 On Linux, start with [the Coil example](../examples/jit.coil) and its
 [typed C bridge](../examples/jit_host.c). From the repository root run
@@ -48,6 +48,14 @@ Run `scripts/check-parallel-image.sh --cross` on x86-64 Linux with GCC
 cross compilers and QEMU. It compares direct and scheduled code, import
 locations and unwind data, then runs a stack walk through generated code
 on x86-64, AArch64 and RV64.
+
+## FreeBSD
+
+Use `x86_64-freebsd` or `aarch64-freebsd`. Build the shared ELF runtime
+from `runtime/linux_jit.c` and `runtime/linux_frames.c` on FreeBSD.
+Link with `-lgcc_s` for frame registration. See
+[`scripts/run-freebsd.sh`](../scripts/run-freebsd.sh) for an example
+that throws through generated code and runs its cleanup.
 
 ## macOS
 

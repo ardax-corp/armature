@@ -1963,10 +1963,10 @@ impl Input {
             if definitions != self.names.len() || self.cleanups.is_some() {
                 raise "bounded groups cannot include imports or cleanup";
             }
-            let cpu = match spec.linux_abi() {
+            let cpu = match spec.host_elf_abi() {
                 Some(value) => value,
                 None => {
-                    raise "bounded groups require a Linux target";
+                    raise "bounded groups require a Linux or FreeBSD target";
                 },
             };
             let session = match image {
@@ -2017,10 +2017,10 @@ impl Input {
             if definitions != self.names.len() || self.cleanups.is_some() {
                 raise "independent leaves cannot include imports or cleanup";
             }
-            let cpu = match spec.linux_abi() {
+            let cpu = match spec.host_elf_abi() {
                 Some(value) => value,
                 None => {
-                    raise "independent leaves require a Linux target";
+                    raise "independent leaves require a Linux or FreeBSD target";
                 },
             };
             // A leaf has no fixups or dependencies on its neighbors. Stream
@@ -2457,8 +2457,8 @@ fn compile_with(
                     raise "invalid image page size";
                 }
             }
-            if destination == Destination::Text && spec.linux_abi().is_none() {
-                raise "closed text requires a Linux target";
+            if destination == Destination::Text && spec.host_elf_abi().is_none() {
+                raise "closed text requires a Linux or FreeBSD target";
             }
             let writer = Image::for_target(spec, (flags & 2) != 0)?;
             image = Some(new Session(writer));

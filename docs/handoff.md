@@ -214,7 +214,7 @@ compile_typed_image(target, symbols, input, count, flags, locations, page)
 
 | Input | Contract |
 | --- | --- |
-| `target` | Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
+| `target` | [FreeBSD](jit.md#freebsd) `x86_64-freebsd` or `aarch64-freebsd`, Linux `x86_64`, `aarch64`, `riscv64`, [`riscv64+v`](jit.md#select-risc-v-vectors-on-linux), [macOS](jit.md#macos) `x86_64-macos` or `aarch64-macos`, and [`x86_64-windows`](jit.md#windows-x64). |
 | `symbols` | Comma-separated definition and import names in signature order, followed by any table names. |
 | `input`, `count` | A trusted, aligned `ptr` to readable host `int64_t` words and the number of words. Keep them unchanged throughout compilation. |
 | `flags` | Combine 1 for optimization, 2 for unwind tables and 4 for the memory extension. Optionally add [a thread budget](#compile-several-functions-in-parallel). Zero selects ordinary emission. |
@@ -279,7 +279,8 @@ by the compiler before starting each guest. These checks use C++ hooks. The publ
 Use `armature_compile_typed_text_v1(target, symbols, input, count, flags)`
 when a host will place a whole group of functions in a single code region.
 It takes the same typed input and returns the same kind of compilation
-handle as [the object interface](#build-a-host). Linux targets are
+handle as [the object interface](#build-a-host). FreeBSD targets are
+`x86_64-freebsd` and `aarch64-freebsd`. Linux targets are
 `x86_64`, `aarch64`, `riscv64` and `riscv64+v`. Both RISC-V profiles
 use LP64D. The last profile enables
 [RVV 1.0](riscv64.md) for vector kernels. Choose it only when the destination
@@ -317,7 +318,7 @@ Use `armature_compile_typed_group_v1(target, symbols, input, count, flags)`
 for a stack bound on each entry into a [closed code region](#copy-position-independent-text-from-c).
 The layout, copy and execution rules above apply. Select plain code (0) or
 optimization (1) and add `ARM_ALLOW_MEMORY` for trusted memory operations.
-This path accepts Linux targets and compiles definitions serially without
+This path accepts Linux and FreeBSD targets and compiles definitions serially without
 unwind tables. Coil callers can use `typed::handoff::compile_typed_group`
 to receive code, entry offsets and stack bounds in definition order.
 
@@ -360,7 +361,7 @@ Only execute code from trusted inputs.
 ## Compile independent leaves from C
 
 Use `armature_compile_typed_leaves_v1(target, symbols, input, count, flags)`
-when each function will be placed independently. The Linux targets, typed
+when each function will be placed independently. The Linux and FreeBSD targets, typed
 signatures and handle lifetime are the same as for [closed text](#copy-position-independent-text-from-c).
 Use flags 0 for plain code or 1 for optimization. Add `ARM_ALLOW_MEMORY`
 only for trusted memory operations. This path streams one function at a

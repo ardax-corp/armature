@@ -18,7 +18,15 @@ const ANDROID_MIN = 28;
 
 const MACOS_MIN = 0x000b0000;
 
+// ELFOSABI_FREEBSD in EI_OSABI. JIT machine tags combine OSABI and e_machine.
+const FREEBSD_OSABI = 9;
+
+const FREEBSD_AMD64 = 0x9003e;
+
+const FREEBSD_ARM64 = 0x900b7;
+
 enum Platform {
+    FreeBsd(Native, Features),
     Linux(Native, bool),
     Android(Native),
     AndroidApi(Native, int),
@@ -45,6 +53,7 @@ impl Platform {
     /// The same ABI without optional instructions.
     pub fn baseline() -> Platform {
         return match self {
+            Platform::FreeBsd(cpu, _) => Platform::FreeBsd(cpu, Features::none()),
             Platform::Tuned(cpu, vector, _) => Platform::Linux(cpu, vector),
             Platform::TunedDesktop(system, _) => desktop_platform(system, Features::none()),
             default => self,
@@ -54,6 +63,7 @@ impl Platform {
     /// Optional scalar instructions that a body for this platform may contain.
     pub fn features() -> Features {
         return match self {
+            Platform::FreeBsd(_, selected) => selected,
             Platform::Tuned(_, _, selected) => selected,
             Platform::TunedDesktop(_, selected) => selected,
             default => Features::none(),

@@ -45,6 +45,8 @@ for typed definitions.
 | `riscv64`, `riscv64+v` | Linux LP64D, [optional vector extension](riscv64.md#opting-into-the-vector-extension) | ELF64 |
 | `x86_64-macos` | macOS x86-64 | Mach-O |
 | `aarch64-macos` | Apple arm64 | Mach-O |
+| [`x86_64-freebsd`](#freebsd) | FreeBSD System V | ELF64 |
+| [`aarch64-freebsd`](#freebsd) | FreeBSD AAPCS64 | ELF64 |
 | [`aarch64-linux-android`](#android) | Android arm64-v8a | ELF64 |
 | [`x86_64-linux-android`](#android) | Android x86_64 | ELF64 |
 | [`aarch64-apple-ios`](#ios-device-and-simulator) | Apple arm64 device | Mach-O |
@@ -106,14 +108,14 @@ The `abi` field fixes the instruction set and object format. Choose
 `WindowsX64` from `PlatformAbi`. The second constructor argument sets
 `riscv_v`. Opening a non-RISC-V target with this feature enabled fails.
 The third selects [optional scalar instructions](cpu-features.md) on Linux, macOS or Windows.
-The fourth is an optional `Deployment`. Use `Some(Deployment::Android)` for Android.
+The fourth is an optional `Deployment`. Use `Some(Deployment::FreeBsd)` for FreeBSD and `Some(Deployment::Android)` for Android.
 For iOS, wrap the previous `IosDeployment` in `Deployment::Ios` or use
 `TargetSpec::ios_arm64`. The old `spec.ios` field is now `spec.ios()`.
 Pass `None` for Linux, Windows and macOS. Prefer
 `TargetSpec::baseline(abi)` for the default platform without extensions.
 Use `os()` and `environment()` to distinguish deployments that share an ABI.
 `linux_abi()` returns the optional `Native` value for Linux record layout
-helpers. Use `elf_abi()` for shared Linux and Android calling conventions.
+helpers. Use `elf_abi()` for shared Linux, FreeBSD and Android calling conventions.
 Use `unaligned_integers()` to decide whether ordinary memory can
 use unaligned 8-, 16-, 32- and 64-bit integer accesses. It gives no
 atomicity guarantee and excludes device memory.
@@ -2169,6 +2171,20 @@ freestanding C caller and callee and execute the linked code in Unicorn.
 The script uses Clang and `ld64.lld` on PATH, falling back to the linker
 in a Rust toolchain. Set `LD64_LLD` to supply a linker path explicitly.
 Object generation itself needs only Coil and the standard library.
+
+## FreeBSD
+
+Select `x86_64-freebsd` for amd64 or `aarch64-freebsd` for arm64.
+Both accept the same scalar feature suffixes as their Linux counterparts.
+Emitting an object requires no sysroot. Link it with the FreeBSD system
+compiler or a cross compiler with a matching sysroot. Objects carry
+`ELFOSABI_FREEBSD` (9), including objects with DWARF unwind tables.
+Compiled bodies and cache records distinguish FreeBSD from Linux.
+
+Run `scripts/check-freebsd.sh` with Clang, LLD, Unicorn and pyelftools
+to link and execute freestanding C callers for both targets. CI runs
+`scripts/run-freebsd.sh` inside each FreeBSD guest to test system linking,
+C++ exception cleanup and [JIT execution](jit.md#freebsd).
 
 ## Android
 

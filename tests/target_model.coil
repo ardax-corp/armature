@@ -39,6 +39,10 @@ test("native models round trip and agree with writer capabilities") {
         "aarch64-apple-ios-sim",
         "aarch64-linux-android",
         "x86_64-linux-android",
+        "x86_64-freebsd",
+        "aarch64-freebsd",
+        "x86_64-freebsd+bmi1",
+        "aarch64-freebsd+lse",
     ] {
         let model = TargetModel::parse(name)?;
         let spec = model.resolve()?;

@@ -69,6 +69,7 @@ an existing spec. The original constructor and target names still work.
 | Destination | Minimum | JIT images and exception cleanup | Object unwind |
 | --- | --- | --- | --- |
 | Linux | `Unspecified` | Yes | DWARF |
+| FreeBSD | `Unspecified` | Yes | DWARF |
 | Windows ARM64 | `Unspecified` | Yes | Windows ARM64 |
 | Windows x64 | `Unspecified` | Yes | Win64 |
 | macOS | `Apple(0x000b0000)` fixed at 11.0 | Yes | Compact |

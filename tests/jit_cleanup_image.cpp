@@ -68,6 +68,11 @@ static void run(const char *path, const Layout &l, bool indirect) {
 }
 
 int main(int argc, char **argv) {
+#if defined(__FreeBSD__) && defined(__aarch64__)
+    assert(armature_jit_machine() == 0x900b7);
+#elif defined(__FreeBSD__) && defined(__x86_64__)
+    assert(armature_jit_machine() == 0x9003e);
+#endif
     constexpr int count = sizeof(layouts) / sizeof(Layout);
     assert(argc == count + 1 && armature_jit_page() == 4096);
     for (int i = 0; i < count; ++i) run(argv[i + 1], layouts[i], i == 1);

@@ -2,6 +2,9 @@
 // The executable bytes are already mapped at base. A NOBITS section
 // records their extent only.
 use armature::Code;
+use armature::compiled::FREEBSD_AMD64;
+use armature::compiled::FREEBSD_ARM64;
+use armature::compiled::FREEBSD_OSABI;
 use armature::image::Plan;
 use armature::image::data_symbol;
 use armature::image::unpack_data;
@@ -39,12 +42,14 @@ fn section(
     quad(out, stride);
 }
 
-/// The ELF machine that describes the instructions of a Linux or macOS image.
+/// The ELF machine that describes the instructions of a Linux, FreeBSD or macOS image.
 fn elf_machine(int machine) -> Result<int, Error> {
     return match machine {
         62 => Ok(62),
         183 => Ok(183),
         243 => Ok(243),
+        FREEBSD_AMD64 => Ok(62),
+        FREEBSD_ARM64 => Ok(183),
         CPU_X86_64 => Ok(62),
         CPU_ARM64 => Ok(183),
         default => {
@@ -61,7 +66,7 @@ fn stride(int machine) -> Result<int, Error> {
     });
 }
 
-/// Build the symbol file for one loaded Linux or macOS image. Function offsets
+/// Build the symbol file for one loaded Linux, FreeBSD or macOS image. Function offsets
 /// are relative to base in definition order, excluding alignment gaps.
 fn encode(
     int machine,
@@ -283,7 +288,12 @@ fn encode_image(
     }
     let out = Code::reserve(strings + string_size + 16 * count);
     out.word(0x464c457f);
-    out.word(0x00010102); // ELFCLASS64, little endian, version 1, System V
+    let osabi = if machine == FREEBSD_AMD64 || machine == FREEBSD_ARM64 {
+        FREEBSD_OSABI
+    } else {
+        0
+    };
+    out.word(0x00010102 | (osabi << 24)); // ELFCLASS64, little endian, current
     quad(out, 0);
     out.word((isa << 16) | 2); // ET_EXEC gives st_value its absolute meaning
     out.word(1);
