@@ -288,6 +288,9 @@ without slots get no frame for that.
 at once into a tail call, so a recursion of such calls takes no stack. The
 frame of the function is gone by then, so the callee may not use an address
 of one of its slots. Functions with release actions or source maps keep their calls.
+To choose for one call, or to end with an indirect call, use
+[`Exit::Tail`](blocks.md#tail-calls) in the graph instead. It always becomes
+a tail call and needs no setting of the module.
 
 Pass the same `Choices` to `wasm_key` when bodies are cached.
 

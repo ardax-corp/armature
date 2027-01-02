@@ -24,6 +24,10 @@ use armature::ir::has_float;
 use armature::ir::is_vector;
 use armature::ir::node_requirements;
 use armature::ir::NodeRequirements;
+use armature::ir::call_inputs;
+use armature::ir::call_result;
+use armature::fp::arrange_mixed;
+use armature::branches::leave_held;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
 use armature::branches::Placements;
@@ -440,6 +444,9 @@ fn graph_requirements(Graph g) -> NodeRequirements {
     }
     let result = NodeRequirements::Plain;
     for block in g.blocks {
+        if let Exit::Tail(_) = block.exit {
+            return NodeRequirements::ScalarAbi;
+        }
         match node_requirements(block.nodes) {
             NodeRequirements::Plain => {},
             NodeRequirements::Kernel => {
@@ -571,8 +578,8 @@ impl MoveSink for EdgeMoves {
 // Whether the function can run without the entry sequence of its target.
 fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
     if let Some(bare) = t.abi.bare {
-        for plan in plans {
-            if plan.fp_live.len() > 0 || plan.gp_live.len() > 0 {
+        for i in 0..plans.len() {
+            if calls_inside(g.blocks[i], plans[i]) {
                 return false;
             }
         }
@@ -646,6 +653,14 @@ fn transfer_words<T: MoveSink>(
     schedule(sink, m, dest, source);
 }
 
+fn without_last<T>(Vec<T> all) -> Vec<T> {
+    let out: Vec<T> = Vec::with_capacity(all.len());
+    for i in 0..all.len() - 1 {
+        out.push(all[i]);
+    }
+    return out;
+}
+
 impl GraphBody for ScalarBody {
     pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame, bool held) {
         scalar_entry(
@@ -687,6 +702,85 @@ impl GraphBody for ScalarBody {
         move_area(code, body.target, body.floats, false);
         return false;
     }
+    pub fn tail(
+        ScalarBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {
+        let t = body.target;
+        let plan = body.plans[index];
+        let node = block.nodes[block.nodes.len() - 1];
+        let (pointer, inputs) = match call_inputs(node) {
+            Some(pair) => pair,
+            None => {
+                raise Error::Unsupported("the last instruction is not a call");
+            },
+        };
+        let jump = match m.tail {
+            Some(value) => value,
+            None => {
+                raise Error::Unsupported("tail calls on this target");
+            },
+        };
+        let symbol = if let Node::Direct(name, _, _) = node {
+            name
+        } else {
+            ""
+        };
+        if let Some(hooks) = t.hooks {
+            if hooks.reserve(symbol) != 0 {
+                raise Error::Unsupported("a tail call leaves no frame to clean up");
+            }
+        }
+        let params: Vec<Width> = Vec::with_capacity(inputs.len());
+        for v in inputs {
+            params.push(widths[v]);
+        }
+        let sig = t.abi.classify(params, call_result(node))?;
+        if sig.stack_bytes > body.entry.stack_bytes {
+            raise Error::Unsupported("tail call needs more stack argument space");
+        }
+        // The callee finds its stack arguments where this function found
+        // its own. All of those are in their homes since the entry.
+        let base = m.abi.aligned(frame + body.kept * 8) + m.abi.entry_bytes;
+        arrange_mixed(code, m, t, widths, plan.gp, plan.regs, pointer, inputs, sig, 0, base, false);
+        let reload = held && !body.restore(code);
+        leave_held(code, m, frame, body.kept, reload);
+        let reg = m.abi.pointer;
+        jump.leave(
+            code,
+            fn (Code out) use (jump, pointer, reg, node, symbol) {
+                if pointer < 0 {
+                    jump.symbol(out, symbol);
+                    return;
+                }
+                if let Node::IndirectAt(
+                    _,
+                    _,
+                    _,
+                    key,
+                    log,
+                ) = node {
+                    out.mark_call(log, key);
+                }
+                jump.address(out, reg);
+            },
+        );
+        if let Some(trace) = body.markers {
+            if let Some(points) = trace.blocks[index] {
+                // End a statement that contains the call.
+                if points.next() == widths.len() {
+                    points.mark(code, widths.len());
+                }
+            }
+        }
+        return Ok(());
+    }
     pub fn instructions(
         ScalarBody body,
         Code code,
@@ -696,6 +790,10 @@ impl GraphBody for ScalarBody {
         Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {
+        if let Exit::Tail(_) = block.exit {
+            let rest = new Block(block.params, without_last(block.nodes), Exit::Unset);
+            return body.instructions(code, m, index, rest, without_last(widths), low);
+        }
         let (start, aligned) = if body.local_bases.len() == 0 {
             (0, 0)
         } else {
@@ -1483,6 +1581,7 @@ fn place_mixed(
         let usable = (gp.available & ~gp.reserved()) | stable;
         let output = match b.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(b.params, g.result, b.nodes, output);
@@ -1757,7 +1856,7 @@ fn emit_with_layout(
     let late = plan.late;
     if let Some(next) = late {
         if let Some(map) = saves {
-            if map.fixed && calls_outside(plans, next.inside) {
+            if map.fixed && calls_outside(g, plans, next.inside) {
                 // Save on entry instead.
                 late = None;
             }
@@ -1808,10 +1907,21 @@ fn emit_with_layout(
     return Ok(artifact);
 }
 
-fn calls_outside(Vec<ScalarPlan> plans, Vec<bool> inside) -> bool {
+// Whether the block calls while the function has its frame.
+fn calls_inside(Block block, ScalarPlan plan) -> bool {
+    // A tail call needs no frame of its own.
+    let calls = if let Exit::Tail(_) = block.exit {
+        1
+    } else {
+        0
+    };
+    // A call has an entry even if it keeps no register alive.
+    return plan.fp_live.len() > calls || plan.gp_live.len() > calls;
+}
+
+fn calls_outside(Graph g, Vec<ScalarPlan> plans, Vec<bool> inside) -> bool {
     for i in 0..plans.len() {
-        // A call has an entry even if it keeps no register alive.
-        if !inside[i] && (plans[i].gp_live.len() > 0 || plans[i].fp_live.len() > 0) {
+        if !inside[i] && calls_inside(g.blocks[i], plans[i]) {
             return true;
         }
     }
@@ -1855,6 +1965,7 @@ fn plan_blocks(
         }
         let output = match block.exit {
             Exit::Return(id) => id,
+            Exit::Tail(id) => id,
             default => -1,
         };
         let f = new Function(block.params, g.result, block.nodes, output);

@@ -126,6 +126,9 @@ fn selected_roots(Machine target, Block block, bool fuse, int low) -> Vec<int> {
         Exit::Return(id) => {
             return [id];
         },
+        Exit::Tail(id) => {
+            return [id];
+        },
         Exit::Trap(reason, site) => {
             return [reason, site];
         },
@@ -224,6 +227,9 @@ fn wanted_uses(Machine target, Block block, bool fuse, int low, Vec<Vec<bool>> w
     }
     match block.exit {
         Exit::Return(id) => {
+            last[id] = end;
+        },
+        Exit::Tail(id) => {
             last[id] = end;
         },
         Exit::Trap(reason, site) => {
@@ -640,6 +646,7 @@ impl LocalAllocator {
             abi.reserved(),
             match block.exit {
                 Exit::Return(id) => id,
+                Exit::Tail(id) => id,
                 default => -1,
             },
             abi.result,
@@ -1220,6 +1227,17 @@ trait GraphBody<T> {
     fn restore(T body, Code code) -> bool {
         return false;
     }
+    // Take the frame down and end with the last call of the block.
+    fn tail(
+        T body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {}
     fn instructions(
         T body,
         Code code,
@@ -1261,6 +1279,18 @@ impl GraphBody for IntegerBody {
     pub fn resume(IntegerBody body, Code code, Machine m, int frame, bool held) {}
     pub fn restore(IntegerBody body, Code code) -> bool {
         return false;
+    }
+    pub fn tail(
+        IntegerBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int frame,
+        bool held,
+    ) -> Result<unit, Error> {
+        raise Error::Unsupported("tail calls need a complete calling convention");
     }
     pub fn instructions(
         IntegerBody body,
@@ -1485,6 +1515,7 @@ fn emit_labeled_body<T: GraphBody>(
                 leave_held(code, target, frame, kept, reload);
                 target.ret(code);
             },
+            Exit::Tail(_) => body.tail(code, target, index, block, types[index], frame, held)?,
             Exit::Trap(reason, site) => {
                 trap_exit(body, code, target, regs, reason, site, frame, kept, held)?;
             },

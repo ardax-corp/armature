@@ -40,6 +40,7 @@ use armature::slp::vectorize_graph;
 use armature::switches::Case;
 use armature::switches::Dispatch;
 use armature::switches::lower_many;
+use armature::tail_calls::tail_fits;
 use armature::targets::Emitter;
 use armature::targets::PlatformAbi;
 use armature::targets::Session;
@@ -411,6 +412,48 @@ impl Reader {
     }
 }
 
+// Whether an argument is in the frame, as lower_calls leaves structs for Windows.
+fn needs_frame(Block b, Vec<int> args) -> bool {
+    for v in args {
+        if v >= b.params.len() {
+            match b.nodes[v - b.params.len()] {
+                Node::StackSlot(_) => {
+                    return true;
+                },
+                Node::AlignedSlot(_, _) => {
+                    return true;
+                },
+                default => {},
+            }
+        }
+    }
+    return false;
+}
+
+// End with a call instead of returning its result, where the ABI allows it.
+fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
+    let own = new Prototype(g.blocks[0].params, g.result);
+    let blocks: Vec<Block> = Vec::new();
+    for b in g.blocks {
+        let n = b.nodes.len() - 1;
+        if let Exit::Return(id) = b.exit {
+            if n >= 0 && id == b.params.len() + n {
+                if let Node::Indirect(_, args, sig) = b.nodes[n] {
+                    let fits = match native {
+                        Some(spec) => tail_fits(spec, own, sig),
+                        None => own.result == sig.result, // WebAssembly needs no room
+                    };
+                    if fits && !needs_frame(b, args) {
+                        b = new Block(b.params, b.nodes, Exit::Tail(id));
+                    }
+                }
+            }
+        }
+        blocks.push(b);
+    }
+    return new Graph(blocks, g.result);
+}
+
 fn variant(Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
@@ -473,12 +516,14 @@ fn main() {
     if argv.len() != 3 {
         raise "expected target and case file";
     }
+    let target: Option<TargetSpec> = None;
     let native: Option<Native> = None;
     let abi: Option<PlatformAbi> = None;
     let out: Emitter = if is_wasm(argv[1].split("+")[0]) {
         web(argv[1].ends_with("+pointers"))
     } else {
         let spec = TargetSpec::parse(argv[1])?;
+        target = Some(spec);
         native = spec.linux_abi();
         abi = Some(spec.abi);
         spec.open(true)?
@@ -493,7 +538,7 @@ fn main() {
             tokens.push(parse_int(token)?);
         }
         let g = match new Reader(tokens, 0, abi).graph() {
-            Ok(graph) => graph,
+            Ok(graph) => with_tail_calls(target, graph),
             Err(e) => {
                 raise "case " + at.show() + " " + e.show();
             },

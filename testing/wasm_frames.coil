@@ -8,6 +8,7 @@ use armature::graph::Graph;
 use armature::ir::Binary;
 use armature::ir::Error;
 use armature::ir::Node;
+use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::wasm::Module;
 use env::args;
@@ -59,6 +60,29 @@ fn turn(string other, int last) -> Graph {
     return new Graph([b, end, on], W);
 }
 
+/// Counts `n` down like `turn`, with calls that are the exits of the graphs: to a
+/// function by its name or its address, with a result of two words.
+fn handed(string other, bool named, int last) -> Graph {
+    let b = Block::new([W]);
+    let slot = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(slot, 0));
+    let n = b.push(Node::Load(W, slot));
+    let done = b.push(Node::Apply(Binary::Eq, n, word(b, 0)));
+    b.exit = Exit::Branch(done, new Edge(1, Vec::new()), new Edge(2, [n]));
+    let end = Block::new(Vec::new());
+    end.exit = Exit::Return(end.push(Node::WideConst(last, 7)));
+    let on = Block::new([W]);
+    let less = on.push(Node::Apply(Binary::Sub, 0, word(on, 1)));
+    let call = if named {
+        on.push(Node::Direct(other, [less], Width::I128))
+    } else {
+        let f = on.push(Node::Address(other));
+        on.push(Node::Indirect(f, [less], new Prototype([W], Width::I128)))
+    };
+    on.exit = Exit::Tail(call);
+    return new Graph([b, end, on], Width::I128);
+}
+
 /// Calls itself until its slot is below `limit`. Gives how many calls there were.
 fn deep() -> Graph {
     let b = Block::new([W]);
@@ -81,12 +105,14 @@ fn made() -> Result<Vec<byte>, Error> {
     let _ = m.graph_cleanup_values("outer", g, actions)?;
     let _ = m.graph("drop", release())?;
     let _ = m.graph("drop_last", release())?;
+    let _ = m.graph("here", handed("there", true, 1))?;
+    let _ = m.graph("there", handed("here", false, 0))?;
     m.tail_calls();
     let _ = m.graph("even", turn("odd", 1))?;
     let _ = m.graph("odd", turn("even", 0))?;
     m.count_calls();
     let _ = m.graph("deep", deep())?;
-    m.export_only(["outer", "even", "deep"]);
+    m.export_only(["outer", "even", "here", "deep"]);
     return m.finish();
 }
 

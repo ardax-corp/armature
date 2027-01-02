@@ -577,6 +577,10 @@ def execute(machine, code, case, args, memory, mode, seed, calls):
                     cpu.reg_write(x86.UC_X86_REG_RAX, buffer)
             elif result != VOID:
                 put(result, machine.returned(result), 0, reply_value(n, result))
+            back = desktop.word(cpu, at) if machine.pushed else cpu.reg_read(link)
+            if result == BOOL and back == STOP:
+                # After a tail call, the callee defines the upper bits.
+                cpu.reg_write(machine.returned(result)[0][0], reply_value(n, result))
         except ValueError as error:
             failures.append(str(error))
             uc.emu_stop()

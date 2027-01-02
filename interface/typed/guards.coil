@@ -134,6 +134,7 @@ fn mapped(Edge e, Vec<int> ids) -> Edge {
 fn finish(Exit exit, Vec<int> ids) -> Exit {
     return match exit {
         Exit::Return(id) => Exit::Return(ids[id]),
+        Exit::Tail(id) => Exit::Tail(ids[id]),
         Exit::Trap(reason, site) => Exit::Trap(ids[reason], ids[site]),
         Exit::TrapAt(reason, site, key, log) => Exit::TrapAt(ids[reason], ids[site], key, log),
         Exit::Jump(e) => Exit::Jump(mapped(e, ids)),
