@@ -129,6 +129,12 @@ them. Select `VectorRule::Registers` there with natural stack packing, add
 both macOS targets to `scripts/export-vector-signatures.sh`, and run the
 same C fixture natively.
 
+**Covered.** [Tail calls](blocks.md#tail-calls) replace the frame of their
+function on every target. `check-graph-runtime.sh tail_calls --cross` runs
+them against C, and the matrix checks the unwind data of their epilogues.
+**Gaps.** Arguments that Windows x64 passes as the address of a copy need an
+ordinary call. The typed C profile has no record for a tail call yet.
+
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
 addend, count and ELF call limits. They also compare RV64 instructions with
@@ -334,7 +340,7 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh`, `check-static-link.sh --cross` |
-| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
+| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-graph-runtime.sh tail_calls --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |

@@ -190,6 +190,9 @@ To show a callback’s signature and address in GDB, add a
 [function pointer type](modules.md#inspect-function-pointers) to
 your DWARF type table.
 
+To end a function with a call instead of returning to it, use a
+[tail call](blocks.md#tail-calls) in a graph.
+
 ### Record callback locations
 
 For a callback with a source position, use
