@@ -1,7 +1,7 @@
 // Emit every loop twice, unchanged and vectorized, followed by a table of
 // random loops. See tests/vector_counted.c for the comparison.
 use loop_shapes::shapes;
-use random_loops::random_loop;
+use random_loops::{random_loop, random_total};
 use armature::counted_loops::vectorize_counted_loops_if;
 use armature::graph::Graph;
 use armature::graph::transform_graph;
@@ -56,7 +56,12 @@ fn main() {
     };
     let found = 0;
     for i in 0..RANDOM {
-        if emit(m, "random" + i.show(), random_loop(seed * RANDOM + i)?)? {
+        let g = if i % 3 == 2 {
+            random_total(seed * RANDOM + i)?
+        } else {
+            random_loop(seed * RANDOM + i)?
+        };
+        if emit(m, "random" + i.show(), g)? {
             found += 1;
         }
     }

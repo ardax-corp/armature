@@ -25,6 +25,7 @@ use armature::ir::two_fields;
 use armature::ir::width_bytes;
 use armature::lane_steps::Lanes;
 use armature::lane_steps::Source;
+use armature::lane_steps::Stage;
 use armature::lane_steps::opposite;
 use armature::lane_steps::repeated_bits;
 use armature::loop_trace::Trace;
@@ -36,6 +37,7 @@ use armature::passes::remap_node;
 use armature::places::Places;
 use armature::vector_lower::fallback;
 use armature::vector_packed::Packing;
+use armature::wide_totals::wide_total;
 
 // Fewer iterations do not repay the setup of a packed loop.
 const SHORTEST = 8;
@@ -60,10 +62,10 @@ class Output {
     pub id: int,
     pub param: int,
     pub join: Join,
-    pub kernel: Kernel,
-    pub sources: Vec<Source>,
-    // Values to test before the packed loop, see `Lanes::assumed`.
-    pub assumed: Vec<(int, bool)>,
+    // The last kernel gives the result. The others write partial results.
+    pub stages: Vec<Stage>,
+    // Elements per kernel, the same for every result of a loop.
+    pub count: int,
 }
 
 class Overlap {
@@ -93,14 +95,16 @@ class Plan {
 impl Plan {
     /// Have the guard test what the lanes of this result assume.
     pub fn require(Output out) {
-        for (id, signed) in out.assumed {
-            let test = (id, 16 / lanes(out.kernel.shape), signed);
-            let known = false;
-            for old in self.exact {
-                known = known || old == test;
-            }
-            if !known {
-                self.exact.push(test);
+        for stage in out.stages {
+            for (id, signed) in stage.assumed {
+                let test = (id, 16 / lanes(stage.kernel.shape), signed);
+                let known = false;
+                for old in self.exact {
+                    known = known || old == test;
+                }
+                if !known {
+                    self.exact.push(test);
+                }
             }
         }
     }
@@ -363,6 +367,30 @@ fn total_join(Trace t, int param) -> Option<Join> {
     return None;
 }
 
+// The size of the elements that a total uses, or of the total itself if it
+// loads none or several sizes.
+fn element_bytes(Trace t, int id, int bytes) -> int {
+    let seen = unmarked(t);
+    mark(t, id, seen);
+    let size = 0;
+    for load in t.arity()..seen.len() {
+        if seen[load] {
+            if let Some(access) = t.access(load) {
+                let (_, _, n) = access;
+                if size != 0 && n != size {
+                    return bytes;
+                }
+                size = n;
+            }
+        }
+    }
+    return if size == 0 || size > bytes {
+        bytes
+    } else {
+        size
+    };
+}
+
 fn build_output(Trace t, int id, int param, Join join, int groups) -> Option<Output> {
     let value = id;
     let element = t.widths[id];
@@ -386,9 +414,35 @@ fn build_output(Trace t, int id, int param, Join join, int groups) -> Option<Out
     if !known {
         return None;
     }
-    if let Some(builder) = Lanes::open(t, element, bytes, param) {
+    let part = if param < 0 {
+        bytes
+    } else {
+        element_bytes(t, id, bytes)
+    };
+    let count = groups * 16 / part;
+    if part < bytes {
+        if let Some(stages) = wide_total(t, param, part, groups) {
+            return Some(new Output(id, param, join, stages, count));
+        }
+    }
+    if let Some(builder) = Lanes::widening(t, element, bytes, part, param) {
         if let Some(kernel) = builder.result(value, groups) {
-            return Some(new Output(id, param, join, kernel, builder.sources, builder.assumed));
+            let stage = new Stage(kernel, builder.sources, builder.assumed);
+            return Some(new Output(id, param, join, [stage], count));
+        }
+    }
+    if param < 0 && bytes < 4 {
+        // The scalar calculation uses I32, so lanes of that size always hold
+        // what a right shift or a comparison needs to know.
+        let size = 2 * bytes;
+        while size <= 4 {
+            if let Some(builder) = Lanes::widening(t, Width::I32, size, bytes, -1) {
+                if let Some(kernel) = builder.merge(value) {
+                    let stage = new Stage(kernel, builder.sources, builder.assumed);
+                    return Some(new Output(id, param, join, [stage], count));
+                }
+            }
+            size *= 2;
         }
     }
     return None;
@@ -552,17 +606,31 @@ fn find_plan(Trace t) -> Option<Plan> {
         if let Some(out) = found {
             // Take up to eight elements per iteration to hide the time to
             // reload the total, if that fits every packed register file.
-            let groups = if single {
-                8 / lanes(out.kernel.shape)
-            } else {
+            let wide = out.count > lanes(out.stages[0].kernel.shape) || out.stages.len() > 1;
+            let groups = if !single {
                 1
+            } else if wide {
+                2
+            } else {
+                8 / out.count
             };
             while groups > 1 {
                 if let Some(more) = build_output(t, update, param, join, groups) {
-                    if more.kernel.steps.len() + more.kernel.inputs <= 14 {
-                        out = more;
-                        p.group = groups * lanes(more.kernel.shape);
-                        break;
+                    let k = more.stages[0].kernel;
+                    // Keep the narrow lanes that one group of a wide total uses.
+                    let fit = if wide {
+                        (more.stages.len() > 1) == (out.stages.len() > 1)
+                    } else {
+                        k.steps.len() + k.inputs <= 14
+                    };
+                    if fit {
+                        for stage in more.stages {
+                            fit = fit && packs(stage.kernel);
+                        }
+                        if fit {
+                            out = more;
+                            break;
+                        }
                     }
                 }
                 groups /= 2;
@@ -587,16 +655,14 @@ fn find_plan(Trace t) -> Option<Plan> {
     for out in late {
         p.outputs.push(out);
     }
-    let count = lanes(p.outputs[0].kernel.shape);
+    p.group = p.outputs[0].count;
     for out in p.outputs {
-        if lanes(out.kernel.shape) != count {
+        if out.count != p.group {
             return None;
         }
     }
-    if p.group == 0 {
-        p.group = count;
-    }
-    if !check_overlaps(t, p, 16 / count) {
+    // Only a single total without stores takes several groups.
+    if stores.len() > 0 && !check_overlaps(t, p, 16 / p.group) {
         return None;
     }
     for out in p.outputs {
@@ -1011,16 +1077,18 @@ fn finish_total(Copy c, int slot, Output out) -> int {
 fn shared_lanes(Plan p) -> Vec<(bool, int, int)> {
     let pool: Vec<(bool, int, int)> = Vec::new();
     for out in p.outputs {
-        let bytes = 16 / lanes(out.kernel.shape);
-        for s in out.sources {
-            let wanted = match s {
-                Source::Repeated(id) => (true, id, bytes),
-                Source::Literal(bits) => (false, bits, bytes),
-                default => (false, 0, 0),
-            };
-            let (_, _, size) = wanted;
-            if size != 0 && lane_index(pool, wanted) < 0 {
-                pool.push(wanted);
+        for stage in out.stages {
+            let bytes = 16 / lanes(stage.kernel.shape);
+            for s in stage.sources {
+                let wanted = match s {
+                    Source::Repeated(id) => (true, id, bytes),
+                    Source::Literal(bits) => (false, bits, bytes),
+                    default => (false, 0, 0),
+                };
+                let (_, _, size) = wanted;
+                if size != 0 && lane_index(pool, wanted) < 0 {
+                    pool.push(wanted);
+                }
             }
         }
     }
@@ -1169,6 +1237,13 @@ fn rewrite(Graph g, Trace t, Plan p, Option<Places> places) -> Graph {
             initial.push(slot);
         }
     }
+    let partials = state.len();
+    for out in p.outputs {
+        for _ in 1..out.stages.len() {
+            state.push(Width::I64);
+            initial.push(setup.push(Node::AlignedSlot(16, 16)));
+        }
+    }
     let saved = state.len();
     if waiting.len() > 0 {
         let slot = setup.push(Node::AlignedSlot(16 * waiting.len(), 16));
@@ -1186,35 +1261,45 @@ fn rewrite(Graph g, Trace t, Plan p, Option<Places> places) -> Graph {
         packed.ids[i] = position[i];
     }
     let slot = totals;
+    let partial = partials;
     for out in p.outputs {
-        let inputs: Vec<int> = Vec::with_capacity(out.sources.len() + 1);
-        let bytes = 16 / lanes(out.kernel.shape);
-        if out.param >= 0 {
-            inputs.push(slot);
-        } else {
-            let (address, offset, _) = t.access(out.id) ?? (0, 0, 0);
-            inputs.push(packed.address(address, offset));
-        }
-        for s in out.sources {
-            inputs
-                .push(
-                    match s {
-                        Source::Element(load, ahead) => {
-                            let (address, offset, _) = t.access(load) ?? (0, 0, 0);
-                            packed.address(address, offset + 16 * ahead)
+        let final = out.stages.len() - 1;
+        for i in 0..out.stages.len() {
+            let stage = out.stages[i];
+            let inputs: Vec<int> = Vec::with_capacity(stage.sources.len() + 1);
+            let bytes = 16 / lanes(stage.kernel.shape);
+            if i < final {
+                inputs.push(partial + i);
+            } else if out.param >= 0 {
+                inputs.push(slot);
+            } else {
+                let (address, offset, _) = t.access(out.id) ?? (0, 0, 0);
+                inputs.push(packed.address(address, offset));
+            }
+            for s in stage.sources {
+                inputs
+                    .push(
+                        match s {
+                            Source::Element(load, ahead) => {
+                                let (address, offset, _) = t.access(load) ?? (0, 0, 0);
+                                packed.address(address, offset + 16 * ahead)
+                            },
+                            Source::Repeated(id) => constants + lane_index(pool, (true, id, bytes)),
+                            Source::Literal(bits) => constants +
+                                                     lane_index(pool, (false, bits, bytes)),
+                            Source::Total => slot,
+                            Source::Partial(from) => partial + from,
                         },
-                        Source::Repeated(id) => constants + lane_index(pool, (true, id, bytes)),
-                        Source::Literal(bits) => constants + lane_index(pool, (false, bits, bytes)),
-                        Source::Total => slot,
-                    },
-                );
+                    );
+            }
+            packed.place = keys[out.id - n];
+            let _ = packed.push(Node::Vector(stage.kernel, inputs));
+            packed.place = place;
         }
+        partial += final;
         if out.param >= 0 {
             slot += 1;
         }
-        packed.place = keys[out.id - n];
-        let _ = packed.push(Node::Vector(out.kernel, inputs));
-        packed.place = place;
     }
     let next: Vec<int> = Vec::with_capacity(state.len());
     for i in 0..state.len() {
@@ -1349,6 +1434,11 @@ fn worthwhile(Kernel k) -> bool {
             }
         }
     }
+    return packs(k);
+}
+
+// Whether the SSE2 and NEON registers hold every value of a kernel.
+fn packs(Kernel k) -> bool {
     return !fallback(k, Packing::Sse2, false) && !fallback(k, Packing::Neon, false);
 }
 
@@ -1387,7 +1477,9 @@ fn vectorize_counted_loops_if_tracked(
             if let Some(p) = find_plan(t) {
                 let accepted = true;
                 for out in p.outputs {
-                    accepted = accepted && select(out.kernel);
+                    for stage in out.stages {
+                        accepted = accepted && select(stage.kernel);
+                    }
                 }
                 if accepted && !is_remainder(input, counts, head) {
                     g = rewrite(g, t, p, places);

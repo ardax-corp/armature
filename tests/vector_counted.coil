@@ -45,7 +45,20 @@ test("every loop shape gets one packed loop, and a second pass adds nothing") {
         let count = kernels(packed).len();
         let expected = if name == "several" {
             3
-        } else if name == "split" || name == "rows" || name == "twice" {
+        } else if name == "gap_sum" ||
+                  name == "dot_s8_32" ||
+                  name == "dot_s8_64" ||
+                  name == "dot_s16_64" {
+            // Two kernels for the terms, and one that widens them.
+            3
+        } else if name == "larger_bytes" {
+            3
+        } else if name == "split" ||
+                  name == "rows" ||
+                  name == "twice" ||
+                  name == "matches" ||
+                  name == "distance" ||
+                  name == "copy_sum" {
             2
         } else if name == "conditional_sum" {
             // Two I64 lanes cannot be ordered quickly on every target.
@@ -174,7 +187,8 @@ fn skipped() -> Result<Graph, Error> {
     return done(b, i);
 }
 
-// Byte sums need more bits than their lanes, both here and as a total.
+// A sum of two bytes needs more bits than the lanes of a stored byte. A
+// wider total takes the sum in wider lanes.
 fn narrow_sum(bool total) -> Result<Graph, Error> {
     let w = Width::I32;
     let b = open();
@@ -207,6 +221,19 @@ fn stride(int change) -> Result<Graph, Error> {
     return done(b, i);
 }
 
+test("bytes that need more bits in between take wider lanes") {
+    for total in [false, true] {
+        let found = kernels(transform_graph(narrow_sum(total)?, vectorize_counted_loops)?);
+        let expected = if total {
+            2
+        } else {
+            1
+        };
+        assert!(found.len() == expected);
+        assert!(found[0].shape == Shape::I16x8);
+    }
+}
+
 test("loops that need more than lane-wise work stay unchanged") {
     assert!(unchanged(recurrence()?)?);
     assert!(unchanged(extra(Node::Direct("tick", Vec::new(), Width::Void))?)?);
@@ -215,8 +242,6 @@ test("loops that need more than lane-wise work stay unchanged") {
     assert!(unchanged(ordered_sum()?)?);
     assert!(unchanged(search()?)?);
     assert!(unchanged(skipped()?)?);
-    assert!(unchanged(narrow_sum(true)?)?);
-    assert!(unchanged(narrow_sum(false)?)?);
     assert!(unchanged(stride(1)?)?);
     assert!(unchanged(stride(-2)?)?);
     // The same loop is legal once its addresses increase by one element.

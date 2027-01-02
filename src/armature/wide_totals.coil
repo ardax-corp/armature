@@ -1,0 +1,162 @@
+// Totals that are wider than the elements they add, such as a 64-bit sum
+// of bytes. The terms are calculated in the narrowest lanes that hold them
+// exactly. A last kernel then joins neighbors until they fill a lane of
+// the total. See docs/counted-loops.md.
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::width_bytes;
+use armature::lane_steps::Lanes;
+use armature::lane_steps::Source;
+use armature::lane_steps::Stage;
+use armature::loop_trace::Trace;
+
+/// What one iteration adds to a total, or subtracts from it. If `cond` is
+/// not -1, it does so only where the condition is `wanted`.
+class Term {
+    pub id: int,
+    pub cond: int,
+    pub wanted: bool,
+    pub negative: bool,
+}
+
+// The caller has checked that only the sum itself uses the total.
+fn plain_term(Trace t, int param, int id) -> Option<Term> {
+    match t.node(id) ?? Node::Const(Width::I64, 0) {
+        Node::Apply(Binary::Add, a, b) => {
+            if a == param {
+                return Some(new Term(b, -1, true, false));
+            }
+            if b == param {
+                return Some(new Term(a, -1, true, false));
+            }
+        },
+        Node::Apply(Binary::Sub, a, b) => {
+            if a == param {
+                return Some(new Term(b, -1, true, true));
+            }
+        },
+        Node::Select(cond, yes, no) => {
+            let updated = if no == param {
+                yes
+            } else {
+                no
+            };
+            if (yes == param || no == param) && updated != param {
+                if let Some(term) = plain_term(t, param, updated) {
+                    if term.cond < 0 {
+                        term.cond = cond;
+                        term.wanted = no == param;
+                        return Some(term);
+                    }
+                }
+            }
+        },
+        default => {},
+    }
+    return None;
+}
+
+// How many terms a lane can add without leaving its range.
+fn room(Trace t, int id, int bytes, bool signed) -> int {
+    let (low, high) = t.range(id);
+    if low > high {
+        return 1;
+    }
+    let size = 1 << (8 * bytes);
+    let least = if signed {
+        -size / 2
+    } else {
+        0
+    };
+    let n = 1;
+    while n < 16 && 2 * n * low >= least && 2 * n * high < size + least {
+        n *= 2;
+    }
+    return n;
+}
+
+fn in_lanes(Trace t, Term term, int total, int bytes, int part, int count) -> Option<Vec<Stage>> {
+    let id = term.id;
+    let signed = false;
+    let width = Width::I32;
+    let low = true;
+    if bytes == 4 {
+        // An extension of any I32 value is exact in I32 lanes.
+        if let Some(Node::Convert(how, x)) = t.node(id) {
+            if t.widths[x] == Width::I32 &&
+               (how == Conversion::SignExtend || how == Conversion::ZeroExtend) {
+                id = x;
+                signed = how == Conversion::SignExtend;
+                low = false;
+            }
+        }
+    }
+    let stages: Vec<Stage> = Vec::new();
+    let parts: Vec<Source> = Vec::new();
+    let from = 0;
+    let each = 0;
+    while from < count {
+        if let Some(lanes) = Lanes::widening(t, width, bytes, part, -1) {
+            lanes.low = low;
+            if low && !lanes.extends(id, false) {
+                signed = true;
+                if !lanes.extends(id, true) {
+                    return None;
+                }
+            }
+            if each == 0 {
+                each = room(t, id, bytes, signed);
+                // Loads need no kernel of their own.
+                if part == bytes && term.cond < 0 && t.access(id).is_some() {
+                    each = 1;
+                }
+                if each > count {
+                    each = count;
+                }
+            }
+            if let Some(k) = lanes.sum(id, term.cond, term.wanted, from, each) {
+                let plain = k.output < k.inputs;
+                if plain {
+                    parts.push(lanes.sources[k.output]);
+                } else {
+                    parts.push(Source::Partial(stages.len()));
+                    stages.push(new Stage(k, lanes.sources, lanes.assumed));
+                }
+            } else {
+                return None;
+            }
+        } else {
+            return None;
+        }
+        from += each;
+    }
+    if let Some(lanes) = Lanes::open(t, t.widths[total], width_bytes(t.widths[total]), total) {
+        if let Some(k) = lanes.fold(parts, bytes, signed, term.negative) {
+            stages.push(new Stage(k, lanes.sources, lanes.assumed));
+            return Some(stages);
+        }
+    }
+    return None;
+}
+
+/// Kernels for `groups` vectors of elements of `part` bytes, where the last
+/// one updates the total. Return None if the total needs its own lanes.
+fn wide_total(Trace t, int total, int part, int groups) -> Option<Vec<Stage>> {
+    if let Some(term) = plain_term(t, total, t.next[total]) {
+        let bytes = part;
+        while bytes < width_bytes(t.widths[total]) {
+            let count = groups * (bytes / part);
+            if let Some(stages) = in_lanes(t, term, total, bytes, part, count) {
+                return if stages.len() > 3 {
+                    None
+                } else {
+                    Some(stages)
+                };
+            }
+            bytes *= 2;
+        }
+    }
+    return None;
+}

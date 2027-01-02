@@ -195,8 +195,9 @@ fn ahead(Copy c, int address, int bytes) -> int {
 // Run a kernel on the block that is `group` blocks ahead.
 fn run(Copy c, State s, Search search, Output out, int dest, int group) -> int {
     let inputs: Vec<int> = [dest];
-    let bytes = 16 / lanes(out.kernel.shape);
-    for source in out.sources {
+    let stage = out.stages[0];
+    let bytes = 16 / lanes(stage.kernel.shape);
+    for source in stage.sources {
         inputs
             .push(
                 match source {
@@ -208,10 +209,11 @@ fn run(Copy c, State s, Search search, Output out, int dest, int group) -> int {
                     Source::Repeated(id) => s.constants + lane_index(s.pool, (true, id, bytes)),
                     Source::Literal(bits) => s.constants + lane_index(s.pool, (false, bits, bytes)),
                     Source::Total => s.mask,
+                    Source::Partial(_) => s.mask,
                 },
             );
     }
-    return c.push(Node::Vector(out.kernel, inputs));
+    return c.push(Node::Vector(stage.kernel, inputs));
 }
 
 /// The lanes that may leave the loop, as an I32 that is zero for none.
@@ -219,7 +221,7 @@ fn stops(Copy c, State s, Search search, Output out) -> int {
     let result = run(c, s, search, out, s.mask, 0);
     let bits = c.push(Node::Load(Width::I32, result));
     if search.passing {
-        let all = c.literal(Width::I32, (1 << lanes(out.kernel.shape)) - 1);
+        let all = c.literal(Width::I32, (1 << lanes(out.stages[0].kernel.shape)) - 1);
         bits = c.apply(Binary::Xor, bits, all);
     }
     return bits;

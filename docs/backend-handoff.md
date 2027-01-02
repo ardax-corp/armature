@@ -219,8 +219,8 @@ value, without a promise about the memory behind the match.
 
 - Loops that stop on data and keep a total, and an overflow check per
   element.
-- Totals wider than their elements, floating-point `Select`, and addresses
-  that move backwards or skip elements.
+- Floating-point `Select`, and addresses that move backwards or skip
+  elements.
 - Chains of vector operations in a function that takes or returns vectors.
   Each vector lives in two I64 registers between operations, so each
   operation builds its inputs in a stack slot first. Every further F32x4
