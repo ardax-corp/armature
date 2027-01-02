@@ -2580,8 +2580,8 @@ candidate is limited to 96 operations, so a large function stays linear.
 
 ### Search loops
 
-[Search loop vectorization](search-loops.md) accepts loops that stop on the
-elements of one array. Time its [fixtures](../testing/search_shapes.coil):
+[Search loop vectorization](search-loops.md) accepts loops that stop on
+loaded data. Time those that [search one array](../testing/search_shapes.coil):
 
 ```sh
 mkdir -p target
@@ -2622,6 +2622,28 @@ Code size in bytes, excluding padding, from scalar to packed:
 | `length` | 33 → 379 | 32 → 388 | 40 → 4252 | 40 → 464 |
 | `letters` | 67 → 1216 | 68 → 812 | 80 → 10768 | 80 → 924 |
 | `less_f32` | 49 → 998 | 52 → 684 | 56 → 1220 | 56 → 752 |
+
+Loops over [two arrays or with stores](../testing/pair_shapes.coil) read
+blocks at any alignment and stop in front of each page. In this run the
+arrays had different alignments and were equal, or were copied whole. Build
+`testing/vector_pairs.coil` and `benchmarks/pair_loops.c` in the same way.
+
+| Loop | 3 elements | 16 | 64 | 1024 | 4096 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `compare`, `memcmp` | 5.0 → 4.7 | 18 → 9.1 | 45 → 19 | 483 → 46 | 1878 → 158 |
+| `strings`, `strcmp` | 5.2 → 6.4 | 25 → 18 | 43 → 20 | 404 → 60 | 1569 → 260 |
+| `copy_string`, `strcpy` | 3.6 → 4.5 | 12 → 19 | 36 → 21 | 329 → 47 | 1258 → 172 |
+| `combine`, two sources | 3.9 → 5.8 | 12 → 13 | 52 → 23 | 625 → 71 | 2381 → 267 |
+| `mismatch32`, I32 | 3.3 → 4.2 | 10 → 12 | 40 → 17 | 684 → 190 | 2801 → 727 |
+| `copy_until32`, I32 | 3.9 → 4.5 | 12 → 12 | 43 → 21 | 622 → 173 | 2533 → 673 |
+| `in_place`, I32 | 3.3 → 4.5 | 11 → 12 | 47 → 22 | 490 → 197 | 1877 → 757 |
+
+| Loop | x86-64 | AArch64 | RV64 baseline | RV64 with V |
+| --- | ---: | ---: | ---: | ---: |
+| `compare` | 53 → 728 | 68 → 652 | 68 → 5196 | 68 → 776 |
+| `strings` | 65 → 775 | 76 → 656 | 92 → 8256 | 92 → 792 |
+| `copy_string` | 40 → 578 | 52 → 544 | 36 → 5164 | 36 → 612 |
+| `combine` | 82 → 1246 | 76 → 936 | 76 → 8320 | 76 → 1060 |
 
 The pass takes up to 2% of the compile time of the
 [cost workloads](costs.md) without a loop, and 10 to 23 µs per function for
