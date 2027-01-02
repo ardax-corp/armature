@@ -10,7 +10,9 @@ use armature::dwarf::Scalar;
 use armature::dwarf::Scope;
 use armature::dwarf::Sections;
 use armature::dwarf::Variable;
+use armature::dwarf::build_parameters;
 use armature::dwarf::encode_jit_info;
+use armature::object::Definition;
 use tests::assert;
 
 fn unit_map() -> DebugInfo {
@@ -90,4 +92,41 @@ test("inline and lexical lists must stay in their owning range") {
         debug.inline_parameters = [new Parameters(0, [arg])];
         assert!(encode(debug, 4096).is_err());
     }
+}
+
+test("each location list of an ELF object is relocated to its own offset") {
+    let list = fn (int start, int register) => Location::Ranges(
+        [new LocationRange(start, start + 4, Location::Register(register))],
+    );
+    let scope = new Scope(
+        0,
+        0,
+        8,
+        [new Variable("x", Scalar::I64, list(0, 0)), new Variable("y", Scalar::I64, list(4, 3))],
+    );
+    let parameters: Vec<Parameters> = [
+        new Parameters(1, [new Variable("z", Scalar::I64, list(0, 5))]),
+    ];
+    let bytes: Vec<byte> = [0, 0, 0, 0, 0, 0, 0, 0];
+    let out = build_parameters(
+        Some((1, 10)),
+        4,
+        [new Definition("one", [], [], bytes), new Definition("two", [], [], bytes)],
+        [new Line(0, 0, "a", 1, 0), new Line(1, 0, "a", 2, 0)],
+        [scope],
+        [],
+        None,
+        parameters,
+    )?;
+    // Each has one 20-byte entry and a 16-byte end.
+    assert!(out.locations.len() == 108);
+    let addends: Vec<int> = [];
+    for i in 0..out.info_rela.len() / 24 {
+        if read(out.info_rela, 24 * i + 12, 4) == 4 {
+            assert!(read(out.info, read(out.info_rela, 24 * i, 8), 4) == 0);
+            addends.push(read(out.info_rela, 24 * i + 16, 8));
+        }
+    }
+    let starts: Vec<int> = [0, 36, 72];
+    assert!(addends == starts);
 }

@@ -1156,7 +1156,6 @@ impl InlineArguments {
 // bounds the site encloses the lexical block. Equal sites form a call chain.
 fn write_children(
     Code info,
-    Fixups ir,
     Vec<Scope> scopes,
     Vec<int> refs,
     int index,
@@ -1231,7 +1230,7 @@ fn write_children(
             } else {
                 info.word(origins.get_or(site.name, 0));
             }
-            ir.add(info, 1, start + lo);
+            locations.fixups.add(info, 1, start + lo);
             quad(info, hi - lo);
             uleb(info, files.get_or(site.path, 0));
             uleb(info, site.line);
@@ -1245,7 +1244,7 @@ fn write_children(
         let scope = scopes[index];
         validate_variables(scope, names, index)?;
         info.emit(4);
-        ir.add(info, 1, start + lo);
+        locations.fixups.add(info, 1, start + lo);
         quad(info, hi - lo);
         write_values(info, scope.variables, refs, 6, locations, lo, hi)?;
         index += 1;
@@ -1647,6 +1646,8 @@ fn write_info(
         }
     }
     let origins: HashMap<string, int> = HashMap::new();
+    // It has the fixups of .debug_info from here on. A class is copied, so what is added to
+    // `ir` or to this one is not in the other.
     let locations = new Locations(Code::reserve(0), ir, stride, 0);
     let unit_start = if let Some(layout) = image {
         layout.base + layout.starts[0]
@@ -1728,13 +1729,12 @@ fn write_info(
                 length = f.body.len();
                 text(info, f.symbol);
             }
-            ir.add(info, 1, start);
+            locations.fixups.add(info, 1, start);
             quad(info, length);
             if children {
                 locations.base = start - unit_start;
                 let (next_scope, next_site) = write_children(
                     info,
-                    ir,
                     scopes,
                     refs,
                     scope,
@@ -1824,7 +1824,7 @@ fn write_info(
             lines.finish(),
             info.finish(),
             lr.finish()?,
-            ir.finish()?,
+            locations.fixups.finish()?,
             locations.data.finish(),
         ),
     );
