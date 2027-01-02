@@ -37,6 +37,7 @@ jobs:
           scripts/check-precision.sh --cross
           scripts/check-cpu-features.sh
           scripts/export-vector-signatures.sh
+          scripts/export-windows-cleanup.sh
           scripts/check-link.sh
           scripts/check-custom-rela.sh
           scripts/check-static-link.sh --cross
@@ -286,6 +287,9 @@ jobs:
       - name: Check Windows graph fixtures
         shell: bash
         run: scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
+      - name: Throw C++ exceptions through generated code
+        shell: bash
+        run: scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
       - uses: actions/download-artifact@v4
         with:
           name: win64-debug

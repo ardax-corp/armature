@@ -4,6 +4,7 @@ use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::verify_graph;
 use armature::ir::Error;
+use armature::ir::Node;
 use armature::ir::Width;
 use armature::passes::remap_args;
 use armature::spirv_flow::Shape;
@@ -14,6 +15,8 @@ use armature::spirv_module::Module;
 use armature::spirv_module::Op;
 use armature::spirv_places::Body;
 use armature::spirv_places::places_in;
+use armature::spirv_vectors::apply_in_memory;
+use armature::spirv_vectors::apply_kernel;
 
 /// Write the blocks of a function after its first label.
 fn write_body(Module m, Body f, int entry, Vec<int> args) -> Result<unit, Error> {
@@ -190,7 +193,19 @@ impl Structure {
         }
         let places = places_in(b.nodes, self.origins[index])?;
         for node in b.nodes {
-            ids.push(self.out.node(node, ids, types, places)?);
+            ids.push(
+                match node {
+                    Node::Map(k, args) => {
+                        let inputs: Vec<int> = Vec::with_capacity(args.len());
+                        for id in args {
+                            inputs.push(ids[id]);
+                        }
+                        apply_kernel(self.out, k, inputs)?
+                    },
+                    Node::Vector(k, args) => apply_in_memory(self.out, k, args, ids, places)?,
+                    default => self.out.node(node, ids, types, places)?,
+                },
+            );
         }
         return match b.exit {
             Exit::Return(v) => {

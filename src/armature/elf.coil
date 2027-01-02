@@ -25,7 +25,7 @@ use armature::elf_unwind::Profile;
 use armature::elf_unwind::Framed;
 use armature::elf_unwind::define_protected;
 use armature::elf_unwind::emit_cleanup;
-use armature::elf_unwind::first_arguments;
+use armature::cleanup_plan::first_arguments;
 pub use armature::cleanup_plan::OnUnwind;
 pub use armature::cleanup_plan::ReleaseArg;
 pub use armature::cleanup_values::ReleaseValue;

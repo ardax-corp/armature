@@ -1,0 +1,105 @@
+// The target-independent half of a graph with protected calls: match the
+// actions to calls, legalize, and collect the sites during emission.
+use armature::Code;
+use armature::cleanup_lower::remap_arguments;
+use armature::cleanup_lower::restore_calls;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_plan::plan;
+use armature::cleanup_sites::Sites;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::plan_values;
+use armature::convention::Signature;
+use armature::fp::CallHooks;
+use armature::fp::CallUses;
+use armature::fp::FloatTarget;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::machine::Machine;
+use armature::scalar_graph::legalize_classified;
+use armature::vector_packed::Packing;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
+
+class Protected {
+    pub graph: Graph,
+    pub types: Vec<Vec<Width>>,
+    pub sites: Sites,
+    pub uses: Option<CallUses>,
+}
+
+/// Exactly one of the two action lists must have entries. Values can name
+/// any earlier local of the block, arguments only what the call passes.
+fn protect(
+    Graph g,
+    Vec<Vec<Width>> types,
+    FloatTarget t,
+    PairRule pairs,
+    Packing packing,
+    Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
+) -> Result<Protected, Error> {
+    let policy = Some(new Policy(t.abi, pairs));
+    if values.len() == 0 {
+        let entries = plan(g, types, actions)?;
+        let (lowered, widths, changed) = legalize_classified(g, types, t, Some(pairs), packing)?;
+        if changed {
+            entries = remap_arguments(g, types, entries, policy)?;
+            g = lowered;
+            types = widths;
+        }
+        return Ok(new Protected(g, types, Sites::new(entries), None));
+    }
+    let (entries, allocation) = plan_values(g, types, values)?;
+    let (lowered, widths, changed) = legalize_classified(
+        allocation,
+        types,
+        t,
+        Some(pairs),
+        packing,
+    )?;
+    if changed {
+        let (body, mapped) = restore_calls(g, types, allocation, lowered, entries, policy)?;
+        entries = mapped;
+        g = body;
+        types = widths;
+        allocation = lowered;
+    }
+    let log = Sites::new(entries);
+    let uses = new CallUses(
+        allocation,
+        fn (Code code, Machine target, Vec<int> gp, int words, int base) use (log) => log.capture(
+            code,
+            target,
+            gp,
+            words,
+            base,
+        ),
+    );
+    return Ok(new Protected(g, types, log, Some(uses)));
+}
+
+/// Close runs after each protected call and can add an instruction to its
+/// range. An emission retry must call sites.begin() first.
+fn call_hooks(Protected body, fn(Code) -> unit close) -> CallHooks {
+    let sites = body.sites;
+    return new CallHooks(
+        fn (int bytes) use (sites) => sites.open(bytes),
+        fn (string name) use (sites) => sites.reserve(name),
+        fn (Code code, Machine target, Signature sig, int base) use (sites) => sites
+            .prepare(code, target, sig, base),
+        fn (Code code, int start, int words) use (sites, close) => end_site(
+            code,
+            sites,
+            close,
+            start,
+            words,
+        ),
+        body.uses,
+    );
+}
+
+fn end_site(Code code, Sites sites, fn(Code) -> unit close, int start, int words) {
+    close(code);
+    sites.record(start, code.offset(), words);
+}

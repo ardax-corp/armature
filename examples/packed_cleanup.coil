@@ -1,5 +1,6 @@
 // Two owners are live only for cleanup. The ninth vector and a double
 // are passed on the stack on both System V x86-64 and Linux AArch64.
+// Windows x64 passes the address of every vector.
 use armature::CallLog;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_writer::CleanupWriter;

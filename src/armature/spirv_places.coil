@@ -11,6 +11,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::verify_kernel;
 use collections::map::HashMap;
 
 // An ordinary number or a device address. Other values index the places.
@@ -81,6 +82,12 @@ fn origin(Node node, Vec<int> row) -> Result<int, Error> {
             [a]
         },
         Node::Unary(_, a) => [a],
+        Node::Join(a, b) => [a, b],
+        Node::Words(a, b) => [a, b],
+        // The result is the destination.
+        Node::Vector(_, args) => {
+            return Ok(row[args[0]]);
+        },
         // Writing an address to memory would lose its place.
         Node::Store(_, a) => [a],
         Node::StoreAt(_, _, a) => [a],
@@ -105,8 +112,9 @@ fn places_in(Vec<Node> nodes, Vec<int> params) -> Result<Vec<int>, Error> {
     return Ok(row);
 }
 
-fn address_of(Node node) -> int {
-    return match node {
+// Whether the node uses a device address.
+fn uses_device(Node node, Vec<int> row) -> Result<bool, Error> {
+    let address = match node {
         Node::Load(_, p) => p,
         Node::LoadAt(_, p, _) => p,
         Node::LoadNarrow(_, _, _, p) => p,
@@ -121,8 +129,21 @@ fn address_of(Node node) -> int {
         Node::StoreAt(p, _, _) => p,
         Node::StoreNarrow(_, p, _) => p,
         Node::StoreNarrowAt(_, p, _, _) => p,
-        default => -1,
+        Node::Vector(k, args) => {
+            // An input without a use is never loaded.
+            let last = verify_kernel(k)?;
+            for i in 0..k.inputs {
+                if last[i] >= 0 && row[args[i + 1]] == PLAIN {
+                    return Ok(true);
+                }
+            }
+            args[0]
+        },
+        default => {
+            return Ok(false);
+        },
     };
+    return Ok(row[address] == PLAIN);
 }
 
 // The places of the block parameters while they are being found. It is
@@ -177,10 +198,7 @@ fn trace(
             let b = blocks[index];
             let row = places_in(b.nodes, origins.of[index])?;
             for node in b.nodes {
-                let address = address_of(node);
-                if address >= 0 && row[address] == PLAIN {
-                    program.addressed = true;
-                }
+                program.addressed = program.addressed || uses_device(node, row)?;
                 if let Node::Direct(name, args, _) = node {
                     let passed: Vec<int> = Vec::new();
                     for id in args {

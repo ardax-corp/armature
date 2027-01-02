@@ -841,6 +841,16 @@ int main(int argc, char **argv) {
                 Interpreter model{group, start};
                 Outcome want = observe([&] { return model.run(index, words); });
                 real = start;
+#ifdef _WIN32
+                // Windows passes a pair as the address of a copy.
+                std::vector<Word> pairs = words;
+                words.clear();
+                for (size_t i = 0, k = 0; i < f.signature.params.size(); ++i) {
+                    bool pair = f.signature.params[i].kind == 7;
+                    words.push_back(pair ? (Word)(std::intptr_t)&pairs[k] : pairs[k]);
+                    k += pair ? 2 : 1;
+                }
+#endif
                 words.resize(6);
                 Outcome got = observe([&] {
                     return entries[index](words[0], words[1], words[2], words[3], words[4], words[5]);
