@@ -14,9 +14,14 @@ use armature::object::Unit;
 use armature::object::artifact_sites;
 use armature::signatures::Signatures;
 
+const ANDROID_MIN = 28;
+
+const MACOS_MIN = 0x000b0000;
+
 enum Platform {
     Linux(Native, bool),
     Android(Native),
+    AndroidApi(Native, int),
     // The same with at least one optional scalar instruction. A body only
     // installs where the destination selected exactly the same features.
     Tuned(Native, bool, Features),
@@ -75,6 +80,14 @@ fn desktop_platform(Desktop system, Features features) -> Platform {
         Desktop::AppleArm64 => Platform::AppleArm64,
         Desktop::WindowsX64 => Platform::WindowsX64,
     };
+}
+
+// Preserve the original cache identity at the default API level.
+fn android_platform(Native cpu, int api) -> Platform {
+    if api == ANDROID_MIN {
+        return Platform::Android(cpu);
+    }
+    return Platform::AndroidApi(cpu, api);
 }
 
 fn linux_platform(Native cpu, bool vector, Features features) -> Platform {
