@@ -77,9 +77,10 @@ Compile work counts the host instructions of a whole build for x86-64.
 | `Level::Full` | 1.52 | 0.85 | 0.85 | 0.88 | 1.04 |
 
 - `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
-  [loop tests at the bottom](rotate-loops.md) and [addresses inside
-  accesses](memory.md#share-an-index-between-accesses) to the scalar passes. Use
-  it while developing, and for code that runs once.
+  [loop tests at the bottom](rotate-loops.md), [addresses inside
+  accesses](memory.md#share-an-index-between-accesses) and [later counter
+  updates](rotate-loops.md#update-a-counter-after-its-last-use) to the scalar
+  passes. Use it while developing, and for code that runs once.
 - `Level::Full` adds every other pass of this library that needs no
   decision from you: vector versions of [counted loops](counted-loops.md)
   and [searches](search-loops.md), [values across blocks and out of
@@ -198,6 +199,7 @@ you pass to `optimize` or `places::transform`.
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |
+| [`updates::delay_updates_tracked`](rotate-loops.md#update-a-counter-after-its-last-use) | Each operation keeps its position. |
 | [`slp::vectorize_graph_tracked`](vectors.md) | Each fused group takes the first load's position. |
 
 Run `dead::remove_dead_values_tracked` after offset folding so unused

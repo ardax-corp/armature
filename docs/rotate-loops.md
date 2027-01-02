@@ -88,3 +88,25 @@ GCC -O2, as a geometric mean with every optional pass enabled.
 
 On the [62 kernels](kernels.md) the same ratio goes from 1.14 to 1.08 on
 x86-64 and from 1.26 to 1.20 on AArch64.
+
+## Update a counter after its last use
+
+A frontend often computes the next index before the load that uses the old
+one. Both values are then needed at the same time, so each round copies one
+of them. `armature::updates::delay_updates` moves an operation with a
+literal operand behind the last use of its other operand:
+
+```text
+next = i + 1                    x = load(p + i)
+x = load(p + i)         →       next = i + 1
+```
+
+Both values can then share a register. The pass leaves an address next to
+its access, a test next to its branch and the two halves of a product next
+to each other, because targets combine them. It doesn't move an operation
+behind a call that takes the old value, as the value would then have to
+survive the call.
+
+Run it after all passes that merge values, such as value reuse and
+[addresses inside accesses](memory.md#share-an-index-between-accesses).
+`updates::delay_updates_tracked` keeps the source position of each operation.

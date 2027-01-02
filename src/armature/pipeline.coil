@@ -18,6 +18,7 @@ use armature::graph::Graph;
 use armature::graph::transform_graph_many;
 use armature::targets::Emitter;
 use armature::targets::TargetSpec;
+use armature::updates::delay_updates_tracked;
 use armature::addresses::address_form;
 use armature::addresses::repeat_addresses_tracked;
 use armature::fold::fold_constants;
@@ -150,6 +151,7 @@ fn tracked_level(Level level, TargetSpec spec) -> Vec<fn(Graph, Option<Places>) 
                 places,
             ),
         );
+    passes.push(delay_updates_tracked);
     passes.push(remove_dead_values_tracked);
     passes.push(reorder_tracked);
     return passes;

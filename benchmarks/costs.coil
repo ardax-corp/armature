@@ -51,6 +51,7 @@ use armature::simplify::propagate_branches;
 use armature::search_loops::vectorize_search_loops;
 use armature::slp::vectorize_graph;
 use armature::targets::TargetSpec;
+use armature::updates::delay_updates;
 use armature::vector_packed::Packing;
 use armature::x64::float_target as x86_floats;
 use clock::mono_nanos;
@@ -83,6 +84,7 @@ fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
         ("counted", vectorize_counted_loops),
         ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
+        ("updates", delay_updates),
         ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),
         ("across", reuse_across_blocks),
