@@ -11,6 +11,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::is_comparison;
+use armature::ir::verify_kernel;
 use collections::map::HashMap;
 
 // An ordinary number or a device address. Other values index the places.
@@ -112,7 +113,7 @@ fn places_in(Vec<Node> nodes, Vec<int> params) -> Result<Vec<int>, Error> {
 }
 
 // Whether the node uses a device address.
-fn uses_device(Node node, Vec<int> row) -> bool {
+fn uses_device(Node node, Vec<int> row) -> Result<bool, Error> {
     let address = match node {
         Node::Load(_, p) => p,
         Node::LoadAt(_, p, _) => p,
@@ -128,19 +129,21 @@ fn uses_device(Node node, Vec<int> row) -> bool {
         Node::StoreAt(p, _, _) => p,
         Node::StoreNarrow(_, p, _) => p,
         Node::StoreNarrowAt(_, p, _, _) => p,
-        Node::Vector(_, args) => {
-            for p in args {
-                if row[p] == PLAIN {
-                    return true;
+        Node::Vector(k, args) => {
+            // An input without a use is never loaded.
+            let last = verify_kernel(k)?;
+            for i in 0..k.inputs {
+                if last[i] >= 0 && row[args[i + 1]] == PLAIN {
+                    return Ok(true);
                 }
             }
-            return false;
+            args[0]
         },
         default => {
-            return false;
+            return Ok(false);
         },
     };
-    return row[address] == PLAIN;
+    return Ok(row[address] == PLAIN);
 }
 
 // The places of the block parameters while they are being found. It is
@@ -195,7 +198,7 @@ fn trace(
             let b = blocks[index];
             let row = places_in(b.nodes, origins.of[index])?;
             for node in b.nodes {
-                program.addressed = program.addressed || uses_device(node, row);
+                program.addressed = program.addressed || uses_device(node, row)?;
                 if let Node::Direct(name, args, _) = node {
                     let passed: Vec<int> = Vec::new();
                     for id in args {

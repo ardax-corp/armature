@@ -486,6 +486,26 @@ test("narrow memory and storage buffers ask for what they use") {
     assert!(requires(both, [Feature::Int64, Feature::BufferAddress]));
 }
 
+// A vector kernel from one storage buffer into another, with a pushed
+// address as its second input.
+fn into_buffer(int second) -> Graph {
+    let k = Kernel::new(Shape::I32x4, 2);
+    k.output = k.push(Step::Apply(Binary::Add, 0, second));
+    let b = Block::new([Width::I64, Width::I64, Width::I64]);
+    let _ = b.push(Node::Vector(k, [0, 1, 2]));
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+test("an address without a use needs no device feature") {
+    let inputs: Vec<Input> = [Input::Buffer(0, 0), Input::Buffer(0, 1), Input::Push];
+    let shader = new ComputeShader((1, 1, 1), inputs);
+    let options = Options::new();
+    assert!(requires(shader.compile(into_buffer(0), options)?, [Feature::Int64]));
+    let both = shader.compile(into_buffer(1), options)?;
+    assert!(requires(both, [Feature::Int64, Feature::BufferAddress]));
+}
+
 test("a storage buffer address stays within its buffer") {
     let options = Options::new();
     let only = "the address of a storage buffer only takes an offset";
