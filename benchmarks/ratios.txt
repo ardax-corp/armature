@@ -2,7 +2,7 @@
 toolkit coil build 0.1.0-361a01b85a429813b139dc39c4279590
 # ratio target metric passes/compiler, geometric mean over the workloads
 ratio x86_64 compile standard/cranelift 2.3848
-ratio x86_64 compile_larger standard/cranelift 1.6482
+ratio x86_64 compile_larger standard/cranelift 1.6483
 ratio x86_64 bytes standard/gcc 1.0909
 ratio x86_64 executed standard/gcc 1.3469
 ratio x86_64 bytes full/gcc 1.2837
@@ -92,20 +92,20 @@ program riscv64 gcc parser 176 986
 program riscv64 gcc matrix 308 1737
 program riscv64 gcc search 136 1345
 # build workload, host instructions of Cranelift
-build arrays 1283957
-build tuples 959238
-build tagged 926123
-build tiny 7463617
-build large 20037610
-build pressure 4031302
-build calls 1874336
-build recursion 578863
-build locals 595275
+build arrays 1283960
+build tuples 959275
+build tagged 926091
+build tiny 7464970
+build large 20037621
+build pressure 4031281
+build calls 1873902
+build recursion 578857
+build locals 595312
 build probe 863580
-build interpreter 2185817
-build sort 1676429
-build parser 849757
-build matrix 963871
+build interpreter 2185822
+build sort 1676434
+build parser 849759
+build matrix 963963
 build search 669132
-build functions64 120733348
-build blocks5000 204123072
+build functions64 120718399
+build blocks5000 204123071
