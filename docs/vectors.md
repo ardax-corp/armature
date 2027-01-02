@@ -82,7 +82,7 @@ or unsigned order at the lane width. For floating-point lanes use
 only `Ne` and `Unordered` are true. Positive and negative zero compare equal.
 
 Each true lane contains all one bits. A false lane contains zero bits.
-Combine integer comparisons with `And`, `Or` and `Xor`. A true floating
+Combine comparisons of any shape with `And`, `Or` and `Xor`. A true floating
 lane has a NaN bit pattern, so extract the mask before doing arithmetic.
 
 To return packed bits from a kernel, set `k.output = k.push(Step::Mask(id))`.
@@ -104,9 +104,10 @@ This example builds an object containing two C-callable functions.
 bytes at each pointer and tests corresponding positions.
 `uint64_t find_byte(const void *p, uint64_t length, uint32_t needle)`
 searches for the low byte of the needle. It returns the first matching
-index or the length on a miss. The graph checks that 16 bytes remain
-before each packed read and scans the tail one byte at a time. A length
-of zero reads nothing.
+index or the length on a miss. The graph tests 64 bytes at a time while
+that many remain, then 16, and scans the tail one byte at a time. It never
+reads outside the given length. To vectorize existing loops of this kind,
+use [the pass for search loops](search-loops.md).
 
 ```coil
 use armature::graph::{Block, Exit, Graph};

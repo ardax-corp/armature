@@ -1,0 +1,213 @@
+// Hashes, checksums and ciphers. The C form of each kernel is in
+// benchmarks/kernels/hashes.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+const H = Width::I32;
+
+fn fnv() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.c(-0x340d631b7bdddcdb)]);
+    b.below(i, 1);
+    let hash = b.mul(b.xor(i + 1, b.wide(b.byte(0, i))), b.c(0x100000001b3));
+    b.again([b.next(i), hash]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn rotate_mix() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.k(0x9e3779b9)]);
+    b.below(i, 1);
+    let hash = b.rotate(b.xor(i + 1, b.load(H, 0, i)), 13);
+    b.again([b.next(i), b.add(b.mul(hash, b.k(5)), b.k(0xe6546b64))]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::Count]);
+}
+
+fn xxhash() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.k(0x24234428), b.k(0x85ebca77), b.k(0), b.k(0x61c8864f)]);
+    b.below(i, 1);
+    let next: Vec<int> = [b.next(i)];
+    for lane in 0..4 {
+        let at = b.add(b.mul(i, b.c(4)), b.c(lane));
+        let word = b.mul(b.load(H, 0, at), b.k(0x85ebca77));
+        next.push(b.mul(b.rotate(b.add(i + 1 + lane, word), 13), b.k(0x9e3779b1)));
+    }
+    b.again(next);
+    let sum = b.rotate(i + 1, 1);
+    for lane in 1..4 {
+        sum = b.add(sum, b.rotate(i + 1 + lane, [1, 7, 12, 18][lane]));
+    }
+    return called(b, sum, true, [Arg::At(0), Arg::Count]);
+}
+
+fn crc_bits() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.k(0xffffffff)]);
+    b.below(i, 1);
+    let j = b.repeat([b.c(0), b.xor(i + 1, b.byte(0, i))]);
+    b.below(j, b.c(8));
+    let half = b.op(Binary::ShrU, j + 1, b.k(1));
+    let mask = b.sub(b.k(0), b.and(j + 1, b.k(1)));
+    b.again([b.next(j), b.xor(half, b.and(mask, b.k(0xedb88320)))]);
+    b.again([b.next(i), j + 1]);
+    return called(b, b.xor(i + 1, b.k(0xffffffff)), true, [Arg::At(0), Arg::Count]);
+}
+
+fn crc_table() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // p, table, n
+    let i = b.repeat([b.c(0), b.k(0xffffffff)]);
+    b.below(i, 2);
+    let index = b.and(b.xor(i + 1, b.byte(0, i)), b.k(255));
+    let word = b.load(H, 1, b.wide(index));
+    b.again([b.next(i), b.xor(b.op(Binary::ShrU, i + 1, b.k(8)), word)]);
+    return called(b, b.xor(i + 1, b.k(0xffffffff)), true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn adler() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W]); // p, n
+    let i = b.repeat([b.c(0), b.k(1), b.k(0)]);
+    b.below(i, 1);
+    let sum = b.add(i + 1, b.byte(0, i));
+    b.again([b.next(i), sum, b.add(i + 2, sum)]);
+    let low = b.op(Binary::RemU, i + 1, b.k(65521));
+    let high = b.op(Binary::Shl, b.op(Binary::RemU, i + 2, b.k(65521)), b.k(16));
+    return called(b, b.or(high, low), true, [Arg::At(0), Arg::Count]);
+}
+
+// Three rotations or shifts of one word.
+fn sigma(Code b, int x, int first, int second, int third, bool shift) -> int {
+    let last = if shift {
+        b.op(Binary::ShrU, x, b.k(third))
+    } else {
+        b.rotate(x, third)
+    };
+    return b.xor(b.xor(b.rotate(x, first), b.rotate(x, second)), last);
+}
+
+fn sha256() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W, W]); // out, state, p, k, n
+    let words = b.push(Node::StackSlot(256));
+    let s = b.repeat([b.c(0)]);
+    b.below(s, b.c(8));
+    b.store(0, s, b.load(H, 1, s));
+    b.again([b.next(s)]);
+    let block = b.repeat([b.c(0)]);
+    b.below(block, 4);
+    let i = b.repeat([b.c(0)]);
+    b.below(i, b.c(16));
+    b.store(words, i, b.load(H, 2, b.add(b.mul(block, b.c(16)), i)));
+    b.again([b.next(i)]);
+    i = b.repeat([b.c(16)]);
+    b.below(i, b.c(64));
+    let x = b.load(H, words, b.sub(i, b.c(15)));
+    let y = b.load(H, words, b.sub(i, b.c(2)));
+    let s0 = sigma(b, x, 25, 14, 3, true);
+    let s1 = sigma(b, y, 15, 13, 10, true);
+    let sum = b.add(b.load(H, words, b.sub(i, b.c(16))), s0);
+    sum = b.add(b.add(sum, b.load(H, words, b.sub(i, b.c(7)))), s1);
+    b.store(words, i, sum);
+    b.again([b.next(i)]);
+    let state: Vec<int> = [b.c(0)];
+    for j in 0..8 {
+        state.push(b.load(H, 0, b.c(j)));
+    }
+    i = b.repeat(state);
+    b.below(i, b.c(64));
+    let a = i + 1;
+    let e = i + 5;
+    let choice = b.xor(b.and(e, e + 1), b.and(b.xor(e, b.k(0xffffffff)), e + 2));
+    let t1 = b.add(b.add(e + 3, sigma(b, e, 26, 21, 7, false)), choice);
+    t1 = b.add(b.add(t1, b.load(H, 3, i)), b.load(H, words, i));
+    let s2 = sigma(b, a, 30, 19, 10, false);
+    let most = b.xor(b.xor(b.and(a, a + 1), b.and(a, a + 2)), b.and(a + 1, a + 2));
+    let t2 = b.add(s2, most);
+    b.again([b.next(i), b.add(t1, t2), a, a + 1, a + 2, b.add(a + 3, t1), e, e + 1, e + 2]);
+    for j in 0..8 {
+        b.store(0, b.c(j), b.add(b.load(H, 0, b.c(j)), i + 1 + j));
+    }
+    b.again([b.next(block)]);
+    return called(
+        b,
+        block,
+        false,
+        [Arg::At(8192), Arg::At(4352), Arg::At(0), Arg::At(4096), Arg::Count],
+    );
+}
+
+fn chacha() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, state, n
+    let block = b.repeat([b.c(0)]);
+    b.below(block, 2);
+    let count = b.add(b.load(H, 1, b.c(12)), b.convert(Conversion::Truncate, block));
+    let state: Vec<int> = [b.c(0)];
+    for j in 0..16 {
+        state
+            .push(
+                if j == 12 {
+                    count
+                } else {
+                    b.load(H, 1, b.c(j))
+                },
+            );
+    }
+    let i = b.repeat(state);
+    b.below(i, b.c(10));
+    let x: Vec<int> = Vec::new();
+    for j in 0..16 {
+        x.push(i + 1 + j);
+    }
+    let quarters = [
+        [0, 4, 8, 12],
+        [1, 5, 9, 13],
+        [2, 6, 10, 14],
+        [3, 7, 11, 15],
+        [0, 5, 10, 15],
+        [1, 6, 11, 12],
+        [2, 7, 8, 13],
+        [3, 4, 9, 14],
+    ];
+    for q in quarters {
+        for (left, right) in [(16, 12), (8, 7)] {
+            x[q[0]] = b.add(x[q[0]], x[q[1]]);
+            x[q[3]] = b.rotate(b.xor(x[q[3]], x[q[0]]), left);
+            x[q[2]] = b.add(x[q[2]], x[q[3]]);
+            x[q[1]] = b.rotate(b.xor(x[q[1]], x[q[2]]), right);
+        }
+    }
+    let next: Vec<int> = [b.next(i)];
+    for value in x {
+        next.push(value);
+    }
+    b.again(next);
+    for j in 0..16 {
+        let first = if j == 12 {
+            count
+        } else {
+            b.load(H, 1, b.c(j))
+        };
+        b.store(0, b.add(b.mul(block, b.c(16)), b.c(j)), b.add(i + 1 + j, first));
+    }
+    b.again([b.next(block)]);
+    return called(b, block, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("fnv1a", fnv),
+        ("rotate_mix", rotate_mix),
+        ("xxhash32_lanes", xxhash),
+        ("crc32_bits", crc_bits),
+        ("crc32_table", crc_table),
+        ("adler32", adler),
+        ("sha256_blocks", sha256),
+        ("chacha20_blocks", chacha),
+    ];
+}

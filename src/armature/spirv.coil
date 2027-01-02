@@ -10,8 +10,9 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::spirv_body::write_body;
-use armature::spirv_module::Callee;
 use armature::spirv_module::Module;
+use armature::spirv_places::PLAIN;
+use armature::spirv_places::trace;
 use collections::map::HashMap;
 pub use armature::spirv_interface::{Feature, FloatRules, Input};
 
@@ -61,19 +62,40 @@ fn build(
 ) -> Result<Shader, Error> {
     check_shader(shader, g)?;
     let called = reachable(g, options.functions)?;
-    let m = Module::new(options.floats);
+    let (places, origins) = memory(shader.inputs);
+    let program = trace(g, types, origins, called)?;
+    // A shader with storage buffers may not need device addresses.
+    let addressed = program.addressed || places.len() == 0;
+    let m = Module::new(options.floats, program.bodies, places, addressed);
     m.declare();
-    for (name, body, _) in called {
-        m.functions.insert(name, new Callee(m.fresh(), body.blocks[0].params, body.result));
-    }
     let entry = m.label();
     let args = m.read_inputs(shader.inputs, g.blocks[0].params)?;
-    write_body(m, g, types, entry, args)?;
-    for (name, body, verified) in called {
-        let (label, params) = m.open_function(name)?;
-        write_body(m, body, verified, label, params)?;
+    write_body(m, program.bodies[0], entry, args)?;
+    for i in 1..program.bodies.len() {
+        let (label, params) = m.open_function(i)?;
+        write_body(m, program.bodies[i], label, params)?;
     }
     return Ok(new Shader(m.assemble(shader.size), m.features()));
+}
+
+// The distinct storage buffers, and which of them each parameter points to.
+fn memory(Vec<Input> inputs) -> (Vec<(int, int)>, Vec<int>) {
+    let places: Vec<(int, int)> = Vec::new();
+    let origins: Vec<int> = Vec::new();
+    for input in inputs {
+        let from = PLAIN;
+        if let Input::Buffer(set, binding) = input {
+            from = 0;
+            while from < places.len() && places[from] != (set, binding) {
+                from += 1;
+            }
+            if from == places.len() {
+                places.push((set, binding));
+            }
+        }
+        origins.push(from);
+    }
+    return (places, origins);
 }
 
 // The functions that a shader calls, directly or through others, in order
@@ -184,6 +206,15 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
             Input::GlobalId(axis) => {
                 if params[i] != Width::I32 || axis < 0 || axis > 2 {
                     raise Error::Unsupported("an invocation ID is I32 along axis 0, 1 or 2");
+                }
+            },
+            Input::Buffer(set, binding) => {
+                if params[i] != Width::I64 ||
+                   set < 0 ||
+                   binding < 0 ||
+                   set > 0xffffffff ||
+                   binding > 0xffffffff {
+                    raise Error::Unsupported("a storage buffer is I64 at a 32-bit set and binding");
                 }
             },
         }

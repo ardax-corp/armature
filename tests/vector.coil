@@ -334,8 +334,11 @@ test("integer and floating-point steps require the corresponding lane type") {
         for target in [Native::SystemV64, Native::Aapcs64] {
             assert!(generate(new Linux(target, Mode::RequireSimd), k).is_ok());
         }
+        // Bits of floating lanes can be combined, for example two masks.
+        let _ = k.push(Step::Apply(Binary::Xor, 0, 1));
+        assert!(verify(k).is_ok());
         let _ = k.push(Step::Apply(Binary::Add, 0, 1));
-        assert!(matches!(Err(Error::MixedWidths(5)), verify(k)));
+        assert!(matches!(Err(Error::MixedWidths(6)), verify(k)));
     }
 }
 

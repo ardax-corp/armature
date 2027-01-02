@@ -1,0 +1,159 @@
+use loop_shapes::{A, B, K, N, SEED, at, block, branch, c, element, jump, low, op, open, small, up, zext};
+use search_shapes::{finish, letter, shapes, until};
+use armature::counted_loops::vectorize_counted_loops;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Kernel;
+use armature::ir::Node;
+use armature::ir::Shape;
+use armature::ir::Step;
+use armature::ir::Width;
+use armature::places::transform;
+use armature::search_loops::vectorize_search_loops;
+use armature::search_loops::vectorize_search_loops_if;
+use armature::search_loops::vectorize_search_loops_tracked;
+use tests::assert;
+
+fn kernels(Graph g) -> Vec<Kernel> {
+    let found: Vec<Kernel> = Vec::new();
+    for b in g.blocks {
+        for node in b.nodes {
+            if let Node::Vector(k, _) = node {
+                found.push(k);
+            }
+        }
+    }
+    return found;
+}
+
+fn unchanged(Graph g) -> Result<bool, Error> {
+    let out = transform_graph(g, vectorize_search_loops)?;
+    return Ok(out.blocks.len() == g.blocks.len() && kernels(out).len() == 0);
+}
+
+test("every search gets masks of one block and of a group, once") {
+    for (name, g) in shapes()? {
+        let packed = transform_graph(g, vectorize_search_loops)?;
+        let found = kernels(packed);
+        if found.len() != 2 || found[0].steps.len() >= found[1].steps.len() {
+            raise name + " has " + found.len().show() + " kernels";
+        }
+        for k in found {
+            assert!(matches!(Step::Mask(_), k.steps[k.output - k.inputs]));
+        }
+        // Neither the scalar loop nor its warm-up is packed again.
+        let again = transform_graph_many(packed, [vectorize_search_loops, vectorize_counted_loops])?;
+        assert!(again.blocks.len() == packed.blocks.len());
+    }
+}
+
+test("the counted loop pass leaves searches alone") {
+    for (_, g) in shapes()? {
+        let out = transform_graph(g, vectorize_counted_loops)?;
+        assert!(out.blocks.len() == g.blocks.len());
+    }
+}
+
+test("a policy sees each kernel and can keep the scalar loop") {
+    for (_, g) in shapes()? {
+        let out = transform_graph(
+            g,
+            fn (Graph x) => vectorize_search_loops_if(
+                x,
+                fn (Kernel k) => k.shape == Shape::I16x8,
+                false,
+            ),
+        )?;
+        let near = kernels(transform_graph(g, vectorize_search_loops)?)[0];
+        assert!((kernels(out).len() > 0) == (near.shape == Shape::I16x8));
+        // Without registers for a group, single blocks remain.
+        let limit = near.inputs;
+        let few = fn (Kernel k) use (limit) => k.inputs <= limit;
+        let short = transform_graph(
+            g,
+            fn (Graph x) use (few) => vectorize_search_loops_if(x, few, false),
+        )?;
+        assert!(kernels(short).len() == 1);
+    }
+}
+
+test("source keys cover every new operation and exit") {
+    for (_, g) in shapes()? {
+        let rows: Vec<Vec<int>> = Vec::new();
+        let key = 0;
+        for b in g.blocks {
+            let row: Vec<int> = Vec::new();
+            while row.len() <= b.nodes.len() {
+                key += 1;
+                row.push(key);
+            }
+            rows.push(row);
+        }
+        let (out, keys) = transform(g, rows, [vectorize_search_loops_tracked])?;
+        assert!(out.blocks.len() == keys.len() && out.blocks.len() > g.blocks.len());
+        for row in keys {
+            for id in row {
+                assert!(id > 0 && id <= key);
+            }
+        }
+    }
+}
+
+// The loop also keeps the last element, which a skipped iteration loses.
+fn remembers() -> Result<Graph, Error> {
+    let b = open();
+    b.end(jump(1, [A, small(b, 0)]));
+    let p = b.begin([Width::I64, Width::I32]);
+    let x = letter(b, p);
+    b.end(branch(x, 2, 3));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, p, c(b, 1)), x]));
+    block(b);
+    b.end(Exit::Return(op(b, Binary::Add, p, zext(b, p + 1))));
+    return finish(b);
+}
+
+// Compare element i of a with a second load, or stop after an effect.
+fn with_second(Node node) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let y = b.push(node);
+    return until(b, op(b, Binary::Eq, element(b, Width::I32, A, i), y), i);
+}
+
+// Every second element, or the array from its end.
+fn stride(int bytes) -> Result<Graph, Error> {
+    let b = open();
+    let i = up(b, Vec::new(), Vec::new());
+    let x = b.push(Node::Load(Width::I32, at(b, A, i, bytes)));
+    return until(b, op(b, Binary::Eq, x, low(b, K)), i);
+}
+
+// for (; x != k; x = x * 5 + 1), with no memory at all
+fn sequence() -> Result<Graph, Error> {
+    let b = open();
+    b.end(jump(1, [SEED]));
+    let x = b.begin([Width::I64]);
+    b.end(branch(op(b, Binary::Ne, x, K), 2, 3));
+    block(b);
+    b.end(jump(1, [op(b, Binary::Add, op(b, Binary::Mul, x, c(b, 5)), c(b, 1))]));
+    block(b);
+    b.end(Exit::Return(x));
+    return finish(b);
+}
+
+test("loops that need more than one array or keep other state stay unchanged") {
+    assert!(unchanged(remembers()?)?);
+    assert!(unchanged(sequence()?)?);
+    assert!(unchanged(stride(8)?)?);
+    assert!(unchanged(stride(-4)?)?);
+    assert!(!unchanged(stride(4)?)?);
+    assert!(unchanged(with_second(Node::Load(Width::I32, B))?)?);
+    assert!(unchanged(with_second(Node::Direct("tick", Vec::new(), Width::I32))?)?);
+    assert!(!unchanged(with_second(Node::Const(Width::I32, 9))?)?);
+}
