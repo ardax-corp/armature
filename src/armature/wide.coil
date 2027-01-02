@@ -373,7 +373,7 @@ fn slots_for(
                 widths.push(w);
             }
         }
-        return Ok(new Slots(widths, positions));
+        return Ok(new Slots(widths, positions, []));
     }
     if has_wide(params) {
         raise Error::Unsupported("I128 arguments need a target pair rule");
