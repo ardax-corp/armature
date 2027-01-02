@@ -561,7 +561,7 @@ fn loaded_width(
     readonly Vec<int> regs,
     int id,
     readonly Width w,
-) -> Width {
+) -> readonly Width {
     return if extends_load(nodes, params, regs, id) {
         Width::I64
     } else {

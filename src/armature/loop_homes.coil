@@ -171,7 +171,7 @@ fn loop_depths(
 }
 
 // Remember the block whose registers the next one takes over.
-fn lead(Vec<int> before, Vec<int> depth, Vec<int> rank, int id, int next) {
+fn lead(Vec<int> before, readonly Vec<int> depth, readonly Vec<int> rank, int id, int next) {
     if next < 0 || rank[next] <= rank[id] {
         return;
     }

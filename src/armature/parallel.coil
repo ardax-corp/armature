@@ -49,11 +49,12 @@ fn group(
     Vec<Isolated> inputs,
 ) -> Vec<Result<Body, Error>> {
     let failure: Option<Error> = None;
+    // A level places the blocks with its last pass.
     let schedule = match plan {
-        Plan::Scalar(_, blocks) => blocks,
+        Plan::Scalar(_, schedule) => schedule,
         default => false,
     };
-    if passes.len() != 0 {
+    if passes.len() > 0 {
         for i in 0..inputs.len() {
             match transform_graph_many(inputs[i].graph, passes) {
                 Ok(g) => {
