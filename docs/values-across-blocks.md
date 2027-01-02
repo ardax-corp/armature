@@ -118,8 +118,8 @@ on the [62 kernels](kernels.md).
 
 | Programs | Target | Without | With | Code bytes |
 | --- | --- | ---: | ---: | ---: |
-| Workloads | x86-64 | 1.220 | 1.196 | 1.179 → 1.185 |
-| Workloads | AArch64 | 1.258 | 1.237 | 1.220 → 1.223 |
-| Workloads | RV64 | 1.169 | 1.145 | 1.120 → 1.115 |
-| Kernels | x86-64 | 1.392 | 1.354 | |
-| Kernels | AArch64 | 1.400 | 1.361 | |
+| Workloads | x86-64 | 1.205 | 1.180 | 1.170 → 1.168 |
+| Workloads | AArch64 | 1.244 | 1.222 | 1.210 → 1.211 |
+| Workloads | RV64 | 1.155 | 1.131 | 1.110 → 1.104 |
+| Kernels | x86-64 | 1.082 | 1.063 | |
+| Kernels | AArch64 | 1.197 | 1.175 | |

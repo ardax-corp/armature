@@ -82,9 +82,9 @@ GCC -O2, as a geometric mean with every optional pass enabled.
 
 | Target | Test at the top | Test at the bottom | Code bytes |
 | --- | ---: | ---: | ---: |
-| x86-64 | 1.26 | 1.22 | 1.12 → 1.18 |
-| AArch64 | 1.30 | 1.26 | 1.16 → 1.22 |
-| RV64 | 1.21 | 1.17 | 1.08 → 1.12 |
+| x86-64 | 1.25 | 1.21 | 1.11 → 1.17 |
+| AArch64 | 1.29 | 1.24 | 1.15 → 1.21 |
+| RV64 | 1.20 | 1.16 | 1.08 → 1.11 |
 
-On the [62 kernels](kernels.md) the same ratio goes from 1.47 to 1.39 on
-x86-64 and from 1.47 to 1.40 on AArch64.
+On the [62 kernels](kernels.md) the same ratio goes from 1.14 to 1.08 on
+x86-64 and from 1.26 to 1.20 on AArch64.
