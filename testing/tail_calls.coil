@@ -89,7 +89,8 @@ fn parity(Emitter m) {
     }
 }
 
-// Every register argument and several on the stack change places.
+// Every register argument and several on the stack change places. One of
+// the two has a frame that hides the stack arguments from short offsets.
 fn rotated(Emitter m) {
     let c = new Chain(words(13), Width::I64);
     for step in [("turn_left", "turn_right", 1), ("turn_right", "turn_left", 5)] {
@@ -100,7 +101,13 @@ fn rotated(Emitter m) {
                 c,
                 fn (Block b) => digest(b, 13),
                 fn (Block b) use (other, by) {
-                    let ids: Vec<int> = [less(b)];
+                    let left = less(b);
+                    if by == 5 {
+                        let far = b.push(Node::StackSlot(40000));
+                        let _ = b.push(Node::StoreAt(far, 39992, left));
+                        left = b.push(Node::LoadAt(Width::I64, far, 39992));
+                    }
+                    let ids: Vec<int> = [left];
                     for i in 0..12 {
                         ids.push((i + by) % 12 + 1);
                     }
