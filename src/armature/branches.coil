@@ -43,8 +43,17 @@ use armature::preserve::spill_bytes;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
-use armature::preserve::enter;
+use armature::late_saves::LateSaves;
+use armature::late_saves::Region;
+use armature::late_saves::save_later;
+use armature::late_saves::find_region;
+use armature::late_saves::may_skip;
+use armature::late_saves::reaches;
+use armature::preserve::close_frame;
 use armature::preserve::leave;
+use armature::preserve::open_frame;
+use armature::preserve::save_kept;
+use armature::stack::load_params;
 use armature::flow::analyze_flow;
 use armature::loops::layout;
 use armature::stack::reload;
@@ -186,6 +195,27 @@ fn branch_roots(
 // A graph exit can have many arguments and both arms can read the same
 // value. Mark their last uses directly, without copying an edge vector.
 fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
+    return wanted_uses(target, block, fuse, low, []);
+}
+
+fn mark_wanted(Edge e, Vec<Vec<bool>> wanted, Vec<int> last, int end) {
+    if wanted.len() == 0 {
+        for id in e.args {
+            last[id] = end;
+        }
+        return;
+    }
+    let row = wanted[e.target];
+    for i in 0..e.args.len() {
+        if row[i] {
+            last[e.args[i]] = end;
+        }
+    }
+}
+
+// Given a table of live block parameters, an argument for a dead one needs
+// no home. An empty table keeps every argument.
+fn wanted_uses(Machine target, Block block, bool fuse, int low, Vec<Vec<bool>> wanted) -> Vec<int> {
     let params = block.params.len();
     let end = params + block.nodes.len();
     let last: Vec<int> = Vec::with_capacity(end);
@@ -204,11 +234,7 @@ fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             last[reason] = end;
             last[site] = end;
         },
-        Exit::Jump(edge) => {
-            for id in edge.args {
-                last[id] = end;
-            }
-        },
+        Exit::Jump(edge) => mark_wanted(edge, wanted, last, end),
         Exit::Branch(cond, yes, no) => {
             let (a, b, c) = branch_roots(target, block, fuse, low, cond, yes, no);
             last[a] = end;
@@ -218,12 +244,8 @@ fn block_uses(Machine target, Block block, bool fuse, int low) -> Vec<int> {
             if c >= 0 {
                 last[c] = end;
             }
-            for id in yes.args {
-                last[id] = end;
-            }
-            for id in no.args {
-                last[id] = end;
-            }
+            mark_wanted(yes, wanted, last, end);
+            mark_wanted(no, wanted, last, end);
         },
         Exit::Unset => {},
     }
@@ -711,6 +733,7 @@ class Placements {
     pub sizes: Vec<int>,
     pub frame: int,
     pub kept: int,
+    pub late: Option<LateSaves>,
     pub live_calls: bool,
 }
 
@@ -764,7 +787,7 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
             largest = frame;
         }
     }
-    return Ok(new Placements(rows, masks, sizes, largest, 0, live_calls));
+    return Ok(new Placements(rows, masks, sizes, largest, 0, None, live_calls));
 }
 
 // Look for a real transfer before constructing loop data for a
@@ -915,6 +938,10 @@ fn plan_for<T: Locations>(T source, Machine target, Graph g) -> Result<Placement
             }
         }
     }
+    if let Some(next) = plan.late {
+        let part = new Region(next.block, next.inside);
+        plan.late = save_later(target, g, part, plan.regs, plan.kept);
+    }
     return Ok(plan);
 }
 
@@ -949,12 +976,12 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
         for id in flow.order {
             tally(scores, plan.saves[id], loops.depth[id] > 0);
         }
-        let removed = preserve_calls(plan, target, scores);
+        let (removed, region) = preserve_region(plan, target, g, flow, scores);
         let free = removed & target.abi.available & ~target.abi.reserved();
         if free != 0 && plan.frame > 0 {
             let largest = plan.sizes[0];
             for id in 1..g.blocks.len() {
-                if plan.sizes[id] > 0 && plan.saves[id].len() == 0 {
+                if plan.sizes[id] > 0 && plan.saves[id].len() == 0 && reaches(region, id) {
                     let extent = reclaim(
                         g,
                         loops,
@@ -976,8 +1003,55 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
             }
             plan.frame = largest;
         }
+        if let Some(part) = region {
+            // The homes of its parameters can still move to other slots.
+            plan.late = Some(new LateSaves(part.block, part.inside, [], []));
+        }
     }
     return Ok(plan);
+}
+
+fn preserve_region(
+    Placements plan,
+    Machine target,
+    Graph g,
+    Flow flow,
+    Vec<int> scores,
+) -> (int, Option<Region>) {
+    let (count, removed) = choose(target.abi, scores, plan.frame);
+    let region: Option<Region> = None;
+    if count > 0 {
+        let busy = saves_any(plan.saves, removed);
+        if may_skip(g, busy) {
+            region = find_region(g, flow, busy);
+        }
+        plan.kept = count;
+        for i in 0..plan.regs.len() {
+            // Other blocks have no call that needs a value in them.
+            if reaches(region, i) {
+                rename(plan.regs[i], plan.saves[i], scores, removed);
+            }
+        }
+    }
+    return (removed, region);
+}
+
+/// Blocks with a call that would save one of the registers.
+fn saves_any(Vec<Vec<int>> saves, int removed) -> Vec<bool> {
+    let busy: Vec<bool> = Vec::with_capacity(saves.len());
+    for row in saves {
+        busy.push(saves_one(row, removed));
+    }
+    return busy;
+}
+
+fn saves_one(Vec<int> saves, int removed) -> bool {
+    for mask in saves {
+        if (mask & removed) != 0 {
+            return true;
+        }
+    }
+    return false;
 }
 
 fn preserve_calls(Placements plan, Machine target, Vec<int> scores) -> int {
@@ -1122,7 +1196,7 @@ fn emit_plan(
         }
     }
     let body = new IntegerBody(plan, emit_nodes);
-    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept);
+    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept, plan.late);
 }
 
 // The driver owns branch layout, fixups, trap exits and the common
@@ -1130,7 +1204,14 @@ fn emit_plan(
 // Home IDs must be unique across files. Conditions and trap operands
 // always use the machine's integer locations.
 trait GraphBody<T> {
-    fn prologue(T body, Code code, Machine m, Block entry, int frame) -> unit {}
+    // Save the preserved registers only if they are held from the start.
+    fn prologue(T body, Code code, Machine m, Block entry, int frame, bool held) -> unit {}
+    // Save them now, or only tell the unwinder that the next instruction
+    // runs with (or without) saved registers.
+    fn save(T body, Code code, Machine m, int frame) -> unit {}
+    fn resume(T body, Code code, Machine m, int frame, bool held) -> unit {}
+    // Restore what the shared epilogue does not know about.
+    fn restore(T body, Code code) -> unit {}
     fn instructions(
         T body,
         Code code,
@@ -1140,7 +1221,16 @@ trait GraphBody<T> {
         Vec<Width> widths,
         int low,
     ) -> Result<unit, Error> {}
-    fn result(T body, Code code, Machine m, int index, int id, Width w) -> unit {}
+    fn result(
+        T body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) -> unit {}
     fn moves(T body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) -> unit {}
 }
 
@@ -1150,9 +1240,18 @@ class IntegerBody {
 }
 
 impl GraphBody for IntegerBody {
-    pub fn prologue(IntegerBody body, Code code, Machine m, Block entry, int frame) {
-        enter(code, m, entry.params, body.plan.regs[0], frame, body.plan.kept);
+    pub fn prologue(IntegerBody body, Code code, Machine m, Block entry, int frame, bool held) {
+        let total = open_frame(code, m, frame, body.plan.kept);
+        if held {
+            save_kept(code, m, frame, body.plan.kept);
+        }
+        load_params(code, m, entry.params, body.plan.regs[0], total);
     }
+    pub fn save(IntegerBody body, Code code, Machine m, int frame) {
+        save_kept(code, m, frame, body.plan.kept);
+    }
+    pub fn resume(IntegerBody body, Code code, Machine m, int frame, bool held) {}
+    pub fn restore(IntegerBody body, Code code) {}
     pub fn instructions(
         IntegerBody body,
         Code code,
@@ -1173,7 +1272,16 @@ impl GraphBody for IntegerBody {
         }
         return Ok(());
     }
-    pub fn result(IntegerBody body, Code code, Machine m, int index, int id, Width w) {
+    pub fn result(
+        IntegerBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) {
         copy_reg(code, m, m.abi.result, body.plan.regs[index][id]);
     }
     pub fn moves(IntegerBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
@@ -1189,9 +1297,10 @@ fn emit_layout<T: GraphBody>(
     Vec<Vec<int>> homes,
     int frame,
     int kept,
+    Option<LateSaves> late,
 ) -> Result<Artifact, Error> {
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
-    return emit_layout_labels(body, target, g, types, homes, frame, kept, labels);
+    return emit_layout_labels(body, target, g, types, homes, frame, kept, late, labels);
 }
 
 // Reuse the branch fixup table as the optional source map. These are
@@ -1204,6 +1313,7 @@ fn emit_layout_labels<T: GraphBody>(
     Vec<Vec<int>> homes,
     int frame,
     int kept,
+    Option<LateSaves> late,
     Vec<int> labels,
 ) -> Result<Artifact, Error> {
     // The first pass records only sites that missed. Replay with those
@@ -1219,6 +1329,7 @@ fn emit_layout_labels<T: GraphBody>(
             homes,
             frame,
             kept,
+            late,
             far,
             labels,
             missed,
@@ -1238,13 +1349,42 @@ fn emit_layout_labels<T: GraphBody>(
     }
 }
 
-fn trap_exit(Code code, Machine target, Vec<int> regs, int reason, int site, int frame, int kept) {
+fn leave_held(Code code, Machine target, int frame, int kept, bool held) {
+    if held {
+        leave(code, target, frame, kept);
+    } else {
+        close_frame(code, target, frame, kept);
+    }
+}
+
+fn with_row(Vec<Vec<int>> rows, int index, Vec<int> row) -> Vec<Vec<int>> {
+    let out: Vec<Vec<int>> = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        out.push(if i == index {
+            row
+        } else {
+            rows[i]
+        });
+    }
+    return out;
+}
+
+fn trap_exit(
+    Code code,
+    Machine target,
+    Vec<int> regs,
+    int reason,
+    int site,
+    int frame,
+    int kept,
+    bool held,
+) {
     let args = target.abi.args;
     if args.len() < 2 {
         raise Error::Unsupported("trap needs two integer argument registers");
     }
     parallel(code, target, args, [regs[reason], regs[site]], target.abi.pointer);
-    leave(code, target, frame, kept);
+    leave_held(code, target, frame, kept, held);
     target.trap(code);
 }
 
@@ -1259,7 +1399,7 @@ fn emit_graph_body<T: GraphBody>(
     bool far,
 ) -> Result<Artifact, Error> {
     let labels: Vec<int> = Vec::with_capacity(g.blocks.len());
-    return emit_labeled_body(body, target, g, types, homes, frame, kept, far, labels, []);
+    return emit_labeled_body(body, target, g, types, homes, frame, kept, None, far, labels, []);
 }
 
 fn emit_labeled_body<T: GraphBody>(
@@ -1270,6 +1410,7 @@ fn emit_labeled_body<T: GraphBody>(
     Vec<Vec<int>> homes,
     int frame,
     int kept,
+    Option<LateSaves> late,
     bool far,
     Vec<int> labels,
     Vec<bool> missed,
@@ -1277,12 +1418,38 @@ fn emit_labeled_body<T: GraphBody>(
     let traps: Vec<(TrapLog, int, int)> = Vec::new();
     let code = Code::reserve(g.blocks.len() * 16);
     // Back edges to block zero land after the external ABI prologue.
-    body.prologue(code, target, g.blocks[0], frame);
+    let held = late.is_none();
+    body.prologue(code, target, g.blocks[0], frame, held);
+    // Edges reach the saving block with its parameters still in registers
+    // that need no save.
+    let targets = homes;
+    if let Some(next) = late {
+        targets = with_row(homes, next.block, next.arrivals);
+    }
     let fixes: Vec<(int, int, bool)> = Vec::new();
     for block in g.blocks {
         let index = labels.len();
         labels.push(code.offset());
         let regs = homes[index];
+        if let Some(next) = late {
+            if next.block == index {
+                if held {
+                    body.resume(code, target, frame, false);
+                }
+                body.save(code, target, frame);
+                let all: Vec<int> = Vec::with_capacity(block.params.len());
+                for id in 0..block.params.len() {
+                    all.push(id);
+                }
+                let arrived = new Edge(index, all);
+                if !unchanged(arrived, next.arrivals, regs) {
+                    body.moves(code, target, arrived, next.arrivals, regs);
+                }
+            } else if next.inside[index] != held {
+                body.resume(code, target, frame, !held);
+            }
+            held = next.inside[index];
+        }
         let low = deferred(target, block, regs);
         body.instructions(code, target, index, block, types[index], low)?;
         match block.exit {
@@ -1291,21 +1458,30 @@ fn emit_labeled_body<T: GraphBody>(
             },
             Exit::Return(id) => {
                 if g.result != Width::Void {
-                    body.result(code, target, index, id, g.result);
+                    body.result(code, target, index, g.blocks[index], types[index], id, g.result);
                 }
-                leave(code, target, frame, kept);
+                if held {
+                    body.restore(code);
+                }
+                leave_held(code, target, frame, kept, held);
                 target.ret(code);
             },
             Exit::Trap(reason, site) => {
-                trap_exit(code, target, regs, reason, site, frame, kept)?;
+                if held {
+                    body.restore(code);
+                }
+                trap_exit(code, target, regs, reason, site, frame, kept, held)?;
             },
             Exit::TrapAt(reason, site, key, log) => {
-                trap_exit(code, target, regs, reason, site, frame, kept)?;
+                if held {
+                    body.restore(code);
+                }
+                trap_exit(code, target, regs, reason, site, frame, kept, held)?;
                 traps.push((log, key, code.offset()));
             },
             Exit::Jump(edge) => {
-                if !unchanged(edge, regs, homes[edge.target]) {
-                    body.moves(code, target, edge, regs, homes[edge.target]);
+                if !unchanged(edge, regs, targets[edge.target]) {
+                    body.moves(code, target, edge, regs, targets[edge.target]);
                 }
                 if edge.target != index + 1 {
                     block_jump(code, target, labels, fixes, edge.target, far, missed)?;
@@ -1315,8 +1491,8 @@ fn emit_labeled_body<T: GraphBody>(
                 // Branch directly when the destination already has its
                 // arguments. Keep the next block on the fallthrough path.
                 let next = index + 1;
-                let direct_yes = unchanged(yes, regs, homes[yes.target]);
-                let direct_no = unchanged(no, regs, homes[no.target]);
+                let direct_yes = unchanged(yes, regs, targets[yes.target]);
+                let direct_no = unchanged(no, regs, targets[no.target]);
                 let direct = direct_yes || direct_no;
                 let take_yes = if direct {
                     direct_yes && (!direct_no || no.target == next)
@@ -1355,7 +1531,7 @@ fn emit_labeled_body<T: GraphBody>(
                     fixes.push((site, taken.target, !far));
                 }
                 if !direct_yes || !direct_no {
-                    body.moves(code, target, fall, regs, homes[fall.target]);
+                    body.moves(code, target, fall, regs, targets[fall.target]);
                 }
                 if !direct || fall.target != next {
                     block_jump(code, target, labels, fixes, fall.target, far, missed)?;
@@ -1364,7 +1540,7 @@ fn emit_labeled_body<T: GraphBody>(
                     if !fix(code, target, site, code.offset(), !far) {
                         raise Error::JumpRange(index);
                     }
-                    body.moves(code, target, taken, regs, homes[taken.target]);
+                    body.moves(code, target, taken, regs, targets[taken.target]);
                     if taken.target != next {
                         block_jump(code, target, labels, fixes, taken.target, far, missed)?;
                     }

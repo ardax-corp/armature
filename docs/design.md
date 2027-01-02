@@ -1732,8 +1732,9 @@ These static counts include both save and restore instructions.
 
 ## Code quality experiments
 
-- [Next-use spill decisions](#next-use-spill-decisions) currently cover
-  single-read inputs in blocks without calls. [Constant rematerialization](#constant-rematerialization)
+- [Split live ranges](#split-live-ranges) choose what leaves a register
+  by its next use, in every function that keeps values on the stack.
+  [Constant rematerialization](#constant-rematerialization)
   can avoid a slot altogether.
 - [Short constants](https://github.com/ardax-corp/armature/issues/10)
   use flag-preserving moves. Loading I64 `-1` takes seven bytes on x86-64
@@ -1860,9 +1861,235 @@ word case took 142 ns before and 128 ns after. The one-element case
 fell from 80 to 66 ns. Compare within each run because the shared host
 gave different baseline timings across runs.
 
+### Split live ranges
+
+A function that keeps any value on the stack, or saves registers around a
+call, is planned a second time. The [rewrite](../src/armature/splitting.coil)
+walks each block with a budget of registers. When they run out, the value
+whose next use is furthest away leaves its register. It is stored at most
+once per block and comes back into a register when it is used again soon
+enough to pay for the load. Otherwise the instruction reads the slot.
+Constants are built again instead of being stored.
+
+The next use can lie in a later block. Distances follow the nearest edge,
+and a use after the current loop counts as further away than any use
+inside it. A value that a loop only passes on therefore waits in memory
+for the whole loop.
+
+The result is an ordinary graph. Two conversions mark each move, and both
+return their input unchanged.
+
+| Node | Preferred home of the result |
+| --- | --- |
+| `Node::Convert(Conversion::Spill, x)` | A stack slot |
+| `Node::Convert(Conversion::Reload, x)` | A register |
+
+Each move defines a new value ID, so a value still has exactly one home
+per ID. Allocation, edge copies, instruction selection and the
+[allocation checkers](differential.md#symbolic-allocation-checks) need no
+second way to describe locations. A move between two names for the same
+slot emits nothing. Both nodes accept any type that fits in one register.
+
+The second plan also treats the callee-saved registers as ordinary
+registers that survive calls. Values that cross a call get them first, and
+what does not fit goes to a slot once instead of being saved around every
+call. Around a loop, values try to return to the register or slot where the
+loop header expects them.
+
+Armature then [estimates both plans](../src/armature/split_homes.coil). A
+memory access costs four times as much as a register copy, and each loop
+level counts eight times. The cheaper plan is emitted, so a function whose
+first plan stays in registers produces the same bytes as before. These
+numbers come from the [cost workloads](costs.md) with no graph passes,
+comparing `69ed885` with this change.
+
+| Target | Workload | Code bytes | Executed stack accesses | Executed instructions |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | `pressure` | 1,659 → 1,038 | 831 → 347 | 1,432 → 1,047 |
+| x86-64 | `calls` | 1,168 → 490 | 647 → 248 | 1,135 → 676 |
+| AArch64 | `pressure` | 1,264 → 800 | 462 → 56 | 1,032 → 594 |
+| AArch64 | `calls` | 1,088 → 488 | 504 → 234 | 1,226 → 641 |
+| RV64 | `pressure` | 1,384 → 900 | 552 → 162 | 1,096 → 695 |
+| RV64 | `calls` | 1,004 → 660 | 490 → 231 | 1,275 → 973 |
+
+The second plan takes compile time. Emission takes 3.2 times as many
+host instructions on `pressure` and 2.1 times on `calls`, and under 1%
+more on `large`, which stays in registers. The time grows in line with
+the number of blocks. A chain of 1,600 blocks that carries 30 values
+takes about five times as long to compile as with the first plan alone.
+
+There is no second plan when it cannot save a memory access. That is the
+case when the first plan has no slots and saves registers for a single
+call outside every loop: each value that the call would destroy needs one
+write and one read in any plan. This covers the common function that ends
+in a call and reads one more value after it. A module of 64 such functions
+with 25 to 37 blocks each compiles with 145 million host instructions
+instead of 745 million, to the same bytes (issue 72).
+
+The first plan is kept in these cases.
+
+- Code compiled with value ranges or with hooks that capture values,
+  because those name the values of the original graph. Compiling the same
+  function with a [value trace](modules.md) can therefore give different
+  code. A line table alone does not change the code.
+- Single-block functions that return an aggregate in floating registers.
+- I128 halves and vectors kept as a pair of registers never move on their
+  own, although other values can make room for them.
+
+### Saves after an early return
+
+A function can test its input and return before the code that needs
+callee-saved registers ([#57](https://github.com/ardax-corp/armature/issues/57)).
+Saving them on entry would make the short path pay for the long one.
+Armature [looks for a block](../src/armature/late_saves.coil) that every path
+to a call passes exactly once and saves the registers there instead. These
+conditions must hold.
+
+- No edge goes from the blocks after the save to a block before it or to
+  the saving block itself. The block is therefore never inside a loop.
+- Some path returns or traps without reaching it.
+
+Values live in volatile registers up to that block. Its parameters arrive
+in registers that need no save, and move to their preserved ones after the
+save. The frame is still reserved on entry with room for the saved words,
+so slots keep one address in the whole function.
+
+Unwind tables record the save where it happens. Blocks are emitted in
+graph order, so a block that runs without the save can follow one that
+runs with it. The tables then mark those registers as unchanged again.
+
+The `recursion` [cost workload](costs.md) makes two recursive calls behind
+an early return. With no graph passes, saving on entry compares as follows.
+
+| Target | Code bytes | Executed stack accesses | Executed instructions |
+| --- | ---: | ---: | ---: |
+| x86-64 | 139 → 139 | 983 → 763 | 2,396 → 2,282 |
+| AArch64 | 196 → 180 | 984 → 764 | 2,775 → 2,390 |
+| RV64 | 232 → 232 | 984 → 764 | 3,107 → 2,885 |
+
+Saves stay on entry when the two paths join again after the calls, in
+code compiled with value ranges or hooks that capture values, and for
+registers that hold loop inputs in functions without calls.
+
+### Registers around internal calls
+
+The [`tuples` and `tiny` workloads](costs.md) call small internal functions.
+Three changes reduce the work around such calls. The tables show code with
+every pass enabled, before and after all three.
+
+| Target | Workload | Code bytes | Executed stack accesses | Executed instructions |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | `tuples` | 290 → 260 | 119 → 73 | 418 → 282 |
+| x86-64 | `tiny` | 1,353 → 1,353 | 389 → 197 | 840 → 552 |
+| AArch64 | `tuples` | 296 → 244 | 120 → 14 | 417 → 287 |
+| AArch64 | `tiny` | 2,192 → 1,424 | 390 → 6 | 866 → 578 |
+| RV64 | `tuples` | 356 → 276 | 120 → 14 | 516 → 298 |
+| RV64 | `tiny` | 2,768 → 1,232 | 390 → 6 | 1,128 → 456 |
+
+Compiling `tuples` on AArch64 and RV64 now allocates about 45% more
+objects, because the emitter compares a plan with preserved floating
+registers. Elsewhere the number grows by less than 8%.
+
+### Floating registers across calls
+
+AArch64 preserves the low 64 bits of eight floating registers and RV64
+preserves twelve floating registers. If the best plan so far keeps a
+floating value in memory, the emitter tries one more plan that may use
+them. It takes that plan only if the estimated cost is lower, including
+the saves on entry and the loads before each return. The saved words share
+the function's frame, and unwind tables record them. They also follow
+[later saves](#saves-after-an-early-return).
+
+A function with a vector in a register does not try this plan. A call may
+change the high half of these registers on AArch64.
+
+### Two-word results
+
+A call that returns two words, such as two I64 values or two F64 values,
+leaves each in its own ABI register. A `Node::Word` node that reads one of
+them names that register's value. The allocator therefore gives the two
+words separate homes as soon as the call ends, and the pair itself has no
+home. Before, the first word of two floats crossed to an integer register
+and back.
+
+This applies when one `Node::Word` at most reads each word and nothing else
+uses the pair. The nodes need not be next to the call. Any other pair keeps
+the older form with both words in fixed banks. In the other direction, a
+return of a final `Node::Words` takes its two inputs from wherever they are.
+
+### Leaf functions without a frame record
+
+With Linux unwind tables, every function used to push a frame record with
+the caller's frame pointer and, on AArch64 and RV64, the return address. In
+`tiny` that was a third of all executed instructions. A function now has no
+record if it
+
+- makes no calls,
+- has no spill slots, local storage or saved registers, and
+- takes no arguments from the stack.
+
+The rules at the start of the table then hold for the whole function, so
+its entry is also shorter. On x86-64, division, high halves of products and
+bit counts can push a register for a few instructions. Functions with these
+operations keep the record, because the distance from the stack pointer to
+the caller's frame would change. Framed macOS functions and Windows
+functions are unchanged.
+
+### A private convention for internal calls
+
+[Issue #31](https://github.com/ardax-corp/armature/issues/31) asked whether
+calls between functions of one module should use their own argument and
+result registers. This table classifies the executed instructions that move
+a word to or from the stack, before frame records were left out. The return
+address that an x86-64 `call` pushes is not listed.
+
+| Target | Workload | Calls | Frame records | Preserved registers | Spills and saves around calls | All instructions |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| x86-64 | `tuples` | 16 | 34 | 6 | 32 | 330 |
+| x86-64 | `tiny` | 96 | 194 | 2 | 0 | 840 |
+| x86-64 | `calls` | 48 | 98 | 14 | 39 | 663 |
+| x86-64 | `recursion` | 109 | 220 | 216 | 108 | 2,282 |
+| x86-64 | `tagged` | 20 | 42 | 4 | 0 | 595 |
+
+Arguments and results already travel in registers, so a private convention
+would mostly change which registers a callee may use. That can save at most
+part of the two rightmost kinds of traffic. Frame records cost more in every
+workload, and leaving them out needs no agreement between caller and callee.
+Armature therefore keeps the platform convention for every function. This
+also keeps any function callable from C and through pointers.
+
+To pass the fields of a record as separate arguments, use a
+[field call](blocks.md#passing-private-fields-to-a-fixed-callee). It gives the
+private copy of the callee another signature under the same convention.
+
+### Records in memory and as fields
+
+These static counts compare a record of I32/F32 pairs that stays in memory
+with the same fields as separate values. They come from the
+[precision fixture](../testing/precision.coil), with the callee included for
+the two calls. Each pair is memory / fields.
+
+| Target | Case | Code bytes | Memory accesses | Register copies |
+| --- | --- | ---: | ---: | ---: |
+| x86-64 | 24 pairs across a callback | 2,968 / 2,072 | 348 / 218 | 31 / 30 |
+| AArch64 | 24 pairs across a callback | 1,520 / 1,232 | 206 / 176 | 73 / 52 |
+| RV64 | 24 pairs across a callback | 1,600 / 1,220 | 226 / 188 | 68 / 33 |
+| x86-64 | Call with one pair | 76 / 46 | 8 / 4 | 2 / 2 |
+| AArch64 | Call with one pair | 80 / 52 | 8 / 4 | 3 / 2 |
+| RV64 | Call with one pair | 100 / 76 | 10 / 6 | 2 / 2 |
+| x86-64 | Call with eight pairs | 442 / 352 | 56 / 34 | 3 / 6 |
+| AArch64 | Call with eight pairs | 332 / 256 | 50 / 24 | 3 / 10 |
+| RV64 | Call with eight pairs | 352 / 296 | 52 / 28 | 2 / 9 |
+
+Separate fields need less code and fewer memory accesses in each case, also
+when there are more of them than registers. The code contains no helper
+calls and no conversion between F32 and F64. The remaining copies on
+AArch64 and RV64 mostly belong to one edge of the first case, which
+reverses the order of all 24 pairs.
+
 ### Next-use spill decisions
 
-The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
+This section describes the first plan. The first step toward [#8](https://github.com/ardax-corp/armature/issues/8)
 uses the next read at block entry. On the spill retry, check whether any
 slot holds successive values. Only then allocate tables proportional to
 the number of slots and parameters. Exclude slots occupied on entry or
@@ -1935,10 +2162,10 @@ shader-specific interface. Reject unsupported graphs and indirect calls
 explicitly. Require device support for each optional width and buffer
 addressing mode, and carry the alignment of memory accesses.
 
-The first useful test would fill a buffer through a device address, validate
-the module with `spirv-val`, run it through coil-vulkan on lavapipe and
-compare every word against a CPU reference. Shader syntax and annotations
-belong to the language frontend. No shader support is available yet.
+The [first experiment](spirv.md) does this for integers. It fills a buffer
+through a device address, validates the module with `spirv-val`, runs it on
+lavapipe from a small C host and compares every word against a CPU
+reference. Shader syntax and annotations belong to the language frontend.
 
 ## Return register measurements
 

@@ -6,6 +6,7 @@ use armature::Artifact;
 use armature::wasm::Module as Wasm;
 use armature::compiled::Body;
 use armature::compiled::Platform;
+use armature::compiled::linux_platform;
 use armature::cfi::Trace;
 use armature::data::Pointer;
 use armature::ir::Function;
@@ -18,10 +19,10 @@ use armature::elf::Module as Elf;
 use armature::coff::Module as Coff;
 use armature::macho::Module as Mach;
 use armature::builtins::Native;
-use armature::builtins::elf_target;
-use armature::Target;
-use armature::builtins::riscv64_elf;
-use armature::rv64::Rv64;
+use armature::features::Feature;
+use armature::native_forms::native_feature;
+use armature::features::Features;
+use armature::features::parse_target;
 
 // Capturing the module by value would give each closure a snapshot.
 // Share the owner so inserts update the same tables without cloning them.
@@ -222,49 +223,126 @@ enum PlatformAbi {
     WindowsX64,
 }
 
+/// Every optional scalar instruction with an encoder for this machine.
+fn available(Native cpu) -> Features {
+    return match cpu {
+        Native::SystemV64 => Features::of(
+            [Feature::Popcnt, Feature::Lzcnt, Feature::Bmi1, Feature::Bmi2],
+        ),
+        Native::Aapcs64 => Features::of([Feature::Lse]),
+        Native::Lp64d => Features::of([Feature::Zba, Feature::Zbb]),
+    };
+}
+
 enum Destination {
     Linux(Elf),
     Apple(Mach),
     Windows(Coff),
 }
 
+fn names() -> Vec<(string, PlatformAbi)> {
+    return [
+        ("x86_64", PlatformAbi::LinuxSystemV),
+        ("aarch64", PlatformAbi::LinuxAapcs64),
+        ("riscv64", PlatformAbi::LinuxLp64d),
+        ("x86_64-macos", PlatformAbi::MacX86_64),
+        ("aarch64-macos", PlatformAbi::AppleArm64),
+        ("x86_64-windows", PlatformAbi::WindowsX64),
+    ];
+}
+
 class TargetSpec {
     pub abi: PlatformAbi,
     pub riscv_v: bool,
+    // Optional scalar instructions, never inferred from the build host.
+    pub features: Features,
 }
 
 impl TargetSpec {
+    pub static fn baseline(PlatformAbi abi) -> TargetSpec {
+        return new TargetSpec(abi, false, Features::none());
+    }
+
+    /// A target name, or a Linux name followed by CPU features in any
+    /// order, such as "riscv64+v+zba+zbb" or "x86_64+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
-        if name == "x86_64" {
-            return Ok(new TargetSpec(PlatformAbi::LinuxSystemV, false));
+        let (base, vector, features) = parse_target(name)?;
+        let found: Option<PlatformAbi> = None;
+        for (label, abi) in names() {
+            if label == base {
+                found = Some(abi);
+            }
         }
-        if name == "aarch64" {
-            return Ok(new TargetSpec(PlatformAbi::LinuxAapcs64, false));
+        let abi = match found {
+            Some(value) => value,
+            None => {
+                raise "unknown architecture";
+            },
+        };
+        let spec = new TargetSpec(abi, vector, features);
+        spec.check()?;
+        return Ok(spec);
+    }
+
+    pub fn with(Feature item) -> TargetSpec {
+        return new TargetSpec(self.abi, self.riscv_v, self.features.with(item));
+    }
+
+    /// Reject instructions which the selected target cannot have. Every
+    /// writer, image, worker and inspection entry point applies this rule.
+    pub fn check() -> Result<unit, string> {
+        if self.riscv_v && self.abi != PlatformAbi::LinuxLp64d {
+            raise "V requires a RISC-V target";
         }
-        if name == "riscv64" || name == "riscv64+v" {
-            return Ok(new TargetSpec(PlatformAbi::LinuxLp64d, name == "riscv64+v"));
+        if self.features.is_empty() {
+            return Ok(());
         }
-        if name == "x86_64-macos" {
-            return Ok(new TargetSpec(PlatformAbi::MacX86_64, false));
+        let cpu = match self.linux_abi() {
+            Some(native) => native,
+            None => {
+                raise "optional CPU features require a Linux target";
+            },
+        };
+        if !available(cpu).covers(self.features) {
+            raise "CPU feature belongs to another architecture";
         }
-        if name == "aarch64-macos" {
-            return Ok(new TargetSpec(PlatformAbi::AppleArm64, false));
+        return Ok(());
+    }
+
+    /// Forced mode. Reject a graph whose counts, byte swaps, rotates,
+    /// minimum, maximum or AND with complement would fall back to a longer
+    /// sequence because the spec lacks the instruction for them.
+    pub fn require_native(Graph g) -> Result<unit, Error> {
+        if let Err(reason) = self.check() {
+            raise Error::Unsupported(reason);
         }
-        if name == "x86_64-windows" {
-            return Ok(new TargetSpec(PlatformAbi::WindowsX64, false));
+        let machine = match self.isa() {
+            Isa::X86_64 => 62,
+            Isa::Aarch64 => 183,
+            Isa::Riscv64 => 243,
+        };
+        for b in g.blocks {
+            for node in b.nodes {
+                if let Some(item) = native_feature(machine, node) {
+                    if !self.features.has(item) {
+                        let name = Features::of([item]).names();
+                        raise Error::Unsupported("no baseline instruction, requires " + name);
+                    }
+                }
+            }
         }
-        raise "unknown architecture";
+        return Ok(());
     }
 
     /// Compare with Body::platform() before installing or reusing a body.
     pub fn platform() -> Platform {
+        if let Some(cpu) = self.linux_abi() {
+            return linux_platform(cpu, self.riscv_v, self.features);
+        }
         return match self.abi {
-            PlatformAbi::LinuxSystemV => Platform::Linux(Native::SystemV64, false),
-            PlatformAbi::LinuxAapcs64 => Platform::Linux(Native::Aapcs64, false),
-            PlatformAbi::LinuxLp64d => Platform::Linux(Native::Lp64d, self.riscv_v),
             PlatformAbi::MacX86_64 => Platform::MacX86_64,
             PlatformAbi::AppleArm64 => Platform::AppleArm64,
-            PlatformAbi::WindowsX64 => Platform::WindowsX64,
+            default => Platform::WindowsX64,
         };
     }
 
@@ -451,9 +529,7 @@ impl TargetSpec {
     }
 
     fn destination(bool tables) -> Result<Destination, string> {
-        if self.riscv_v && self.abi != PlatformAbi::LinuxLp64d {
-            raise "V requires a RISC-V target";
-        }
+        self.check()?;
         if self.abi == PlatformAbi::WindowsX64 {
             return Ok(Destination::Windows(Coff::x86_64()));
         }
@@ -480,24 +556,9 @@ impl TargetSpec {
             },
         };
         if tables {
-            let writer = if self.riscv_v {
-                Elf::rvv_unwind()
-            } else {
-                Elf::unwind(native)
-            };
-            return Ok(Destination::Linux(writer));
+            return Ok(Destination::Linux(Elf::tuned_unwind(native, self.riscv_v, self.features)));
         }
-        let format = match native {
-            Native::SystemV64 => elf_target(Target::SystemV64),
-            Native::Aapcs64 => elf_target(Target::Aapcs64),
-            Native::Lp64d => riscv64_elf(new Rv64(self.riscv_v)),
-        };
-        return match Elf::with_target(format) {
-            Ok(m) => Ok(Destination::Linux(m)),
-            Err(_) => {
-                raise "invalid ELF target";
-            },
-        };
+        return Ok(Destination::Linux(Elf::tuned(native, self.riscv_v, self.features)));
     }
 }
 

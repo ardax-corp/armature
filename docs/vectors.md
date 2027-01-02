@@ -893,11 +893,10 @@ Armature follows the C ABI of each target.
   `LayoutError::WideMember`.
 - [Variadic calls](calls.md) reject vectors in the fixed part, the tail
   and the result.
-- Exceptions can pass through these frames. To
-  [release handles](modules.md#protect-a-packed-simd-call) when a call
-  with a vector argument or result throws, use `Node::PackedDirect` or
-  `Node::PackedCall`. Cleanup actions on other calls in the same graph
-  work as usual.
+- Exceptions can pass through these frames. To release handles when a call
+  with a vector argument or result throws, attach
+  [cleanup actions](modules.md#protect-a-call-that-takes-or-returns-a-vector)
+  as for any other call.
 - On RV64 a call plan declares its symbol with I128 in place of each
   vector. Do not mix a call plan and an ordinary signature for the same
   symbol in one module.

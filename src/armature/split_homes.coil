@@ -1,0 +1,679 @@
+// Plan a graph a second time with split live ranges, then keep whichever
+// plan touches the stack less. Only graphs that access the stack for
+// their own values get here, so register-only code costs nothing extra.
+use armature::addressing::FOLDED;
+use armature::branches::Placements;
+use armature::branches::branch_roots;
+use armature::branches::checked_exit;
+use armature::branches::retry_overflow;
+use armature::branches::wanted_uses;
+use armature::registers::count_live;
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::call_inputs;
+use armature::ir::moves_home;
+use armature::late_saves::LateSaves;
+use armature::late_saves::Region;
+use armature::late_saves::save_later;
+use armature::late_saves::call_region;
+use armature::late_saves::reaches;
+use armature::loop_homes::align_loop_homes;
+use armature::loops::Layout;
+use armature::loops::layout;
+use armature::machine::Machine;
+use armature::preserve::capacity;
+use armature::registers::SpillPolicy;
+use armature::registers::place;
+use armature::registers::saves_registers;
+use armature::registers::guide;
+use armature::spill_homes::align_incoming;
+use armature::spill_homes::incoming_spills;
+use armature::splitting::Budget;
+use armature::splitting::Uses;
+use armature::splitting::beyond;
+use armature::splitting::block_reads;
+use armature::splitting::edges;
+use armature::splitting::live_params;
+use armature::splitting::param_uses;
+use armature::splitting::pass_back;
+use armature::splitting::physical;
+use armature::splitting::split_block;
+use armature::splitting::target_rows;
+use armature::splitting::spread_cold;
+use armature::stack::FIRST_SLOT;
+
+/// A rewritten graph with its types and live block parameters.
+class SplitGraph {
+    pub graph: Graph,
+    pub types: Vec<Vec<Width>>,
+    // The new value ID of each source instruction, in the same order.
+    pub placed: Vec<Vec<int>>,
+    pub live: Vec<Vec<bool>>,
+    // Block parameters that are still needed after some later call.
+    pub lasting: Vec<Vec<bool>>,
+}
+
+// Values read by the last instruction sequence of a block.
+fn end_reads(Machine m, Block b, int low) -> Vec<int> {
+    return match b.exit {
+        Exit::Return(id) => [id],
+        Exit::Trap(reason, site) => [reason, site],
+        Exit::TrapAt(reason, site, _, _) => [reason, site],
+        Exit::Branch(cond, yes, no) => {
+            let (a, b, c) = branch_roots(m, b, true, low, cond, yes, no);
+            let ids: Vec<int> = [a];
+            if b >= 0 {
+                ids.push(b);
+            }
+            if c >= 0 {
+                ids.push(c);
+            }
+            ids
+        },
+        default => Vec::new(),
+    };
+}
+
+fn rows_of(Graph g, bool value) -> Vec<Vec<bool>> {
+    let rows: Vec<Vec<bool>> = Vec::with_capacity(g.blocks.len());
+    for b in g.blocks {
+        let row: Vec<bool> = Vec::with_capacity(b.params.len());
+        for _ in b.params {
+            row.push(value);
+        }
+        rows.push(row);
+    }
+    return rows;
+}
+
+fn has(Vec<Vec<bool>> rows, bool value) -> bool {
+    for row in rows {
+        for found in row {
+            if found == value {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn split_graph(
+    Machine m,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Budget budget,
+    Vec<int> depth,
+    Option<Region> region,
+) -> SplitGraph {
+    // Blocks that run before the saves cannot use the saved registers.
+    let plain = new Budget(
+        budget.integer - budget.stable,
+        0,
+        budget.float - budget.stable_float,
+        0,
+    );
+    let n = g.blocks.len();
+    // Treat every parameter as live first to find those that are not. Their
+    // arguments need no home, so a second round leaves them out.
+    let live = rows_of(g, true);
+    let marks: Vec<Vec<int>> = Vec::with_capacity(n);
+    let uses: Vec<Uses> = Vec::with_capacity(n);
+    let read: Vec<Vec<bool>> = Vec::with_capacity(n);
+    for round in 0..2 {
+        marks.clear();
+        uses.clear();
+        read.clear();
+        for b in g.blocks {
+            let low = checked_exit(m, b, true);
+            let last = wanted_uses(m, b, true, low, live);
+            let found = block_reads(m, b, last, low, end_reads(m, b, low), live);
+            read.push(found.read);
+            marks.push(last);
+            uses.push(found);
+        }
+        live = live_params(g, read);
+        if round == 0 && !has(live, false) {
+            break;
+        }
+    }
+    let cold = rows_of(g, false);
+    let dues = param_uses(g, uses, live, depth);
+    let exits: Vec<Vec<int>> = Vec::with_capacity(n);
+    for i in 0..n {
+        exits.push(beyond(g, i, types[i].len(), dues, live, depth));
+    }
+    let blocks: Vec<Block> = Vec::new();
+    let widths: Vec<Vec<Width>> = Vec::new();
+    let placed: Vec<Vec<int>> = Vec::new();
+    // The first round finds the parameters that should start in memory. The
+    // second one knows where its neighbors expect them.
+    for round in 0..2 {
+        blocks = Vec::with_capacity(n);
+        widths = Vec::with_capacity(n);
+        placed = Vec::with_capacity(n);
+        for i in 0..n {
+            let (part, row) = split_block(
+                if reaches(region, i) {
+                    budget
+                } else {
+                    plain
+                },
+                g.blocks[i],
+                types[i],
+                marks[i],
+                uses[i],
+                exits[i],
+                cold[i],
+                target_rows(g.blocks[i].exit, cold),
+            );
+            cold[i] = row;
+            blocks.push(part.block);
+            widths.push(part.widths);
+            placed.push(part.placed);
+        }
+        if !has(cold, true) {
+            break;
+        }
+        if round == 0 {
+            spread_cold(g, cold, live, read);
+        }
+    }
+    return new SplitGraph(
+        new Graph(blocks, g.result),
+        widths,
+        placed,
+        live,
+        lasting_params(g, marks),
+    );
+}
+
+// A parameter lasts if a call runs before its last use in this block or
+// in a block that receives it.
+fn lasting_params(Graph g, Vec<Vec<int>> last) -> Vec<Vec<bool>> {
+    let rows: Vec<Vec<bool>> = Vec::with_capacity(g.blocks.len());
+    let any = false;
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let params = b.params.len();
+        let call = 0;
+        while call < b.nodes.len() && call_inputs(b.nodes[call]).is_none() {
+            call += 1;
+        }
+        any = any || call < b.nodes.len();
+        let row: Vec<bool> = Vec::with_capacity(params);
+        for id in 0..params {
+            row.push(call < b.nodes.len() && last[i][id] > params + call);
+        }
+        rows.push(row);
+    }
+    let changed = any;
+    while changed {
+        changed = false;
+        let i = g.blocks.len();
+        while i > 0 {
+            i -= 1;
+            for e in edges(g.blocks[i].exit) {
+                changed = pass_back(e, rows, i) || changed;
+            }
+        }
+    }
+    return rows;
+}
+
+// Loop bodies count eight times per level. Saturate deep nests.
+fn block_weight(int depth) -> int {
+    return 1 << (3 * (if depth > 5 {
+        5
+    } else {
+        depth
+    }));
+}
+
+const MEMORY_COST = 4;
+
+fn edge_cost(Edge e, Vec<int> regs, Vec<int> homes) -> int {
+    let cost = 0;
+    if regs.len() == 0 || homes.len() == 0 {
+        return 0;
+    }
+    for i in 0..e.args.len() {
+        let dst = homes[i];
+        let src = regs[e.args[i]];
+        if dst < 0 || src < 0 || dst == src {
+            continue;
+        }
+        if dst < FIRST_SLOT && src < FIRST_SLOT {
+            cost += 1;
+        } else {
+            if dst >= FIRST_SLOT {
+                cost += MEMORY_COST;
+            }
+            if src >= FIRST_SLOT {
+                cost += MEMORY_COST;
+            }
+        }
+    }
+    return cost;
+}
+
+/// Final locations in both register files. A file that no value of a graph
+/// or block uses has no row.
+class Homes {
+    pub integers: Vec<Vec<int>>,
+    pub floats: Vec<Vec<int>>,
+    pub integer_saves: Vec<Vec<int>>,
+    pub float_saves: Vec<Vec<int>>,
+    // Preserved registers of both files that the function saves.
+    pub kept: int,
+    pub late: Option<LateSaves>,
+}
+
+fn at(Vec<int> row, int id) -> int {
+    return if row.len() == 0 {
+        -1
+    } else {
+        row[id]
+    };
+}
+
+fn in_memory(Vec<int> row, int id) -> int {
+    return if at(row, id) >= FIRST_SLOT {
+        MEMORY_COST
+    } else {
+        0
+    };
+}
+
+fn saved_cost(Vec<Vec<int>> rows, int block, int call) -> int {
+    if rows.len() == 0 || rows[block].len() <= call {
+        return 0;
+    }
+    return 2 * MEMORY_COST * count_live(rows[block][call]);
+}
+
+/// Weighted stack accesses and register copies of one plan.
+fn plan_cost(Machine m, Graph g, Homes homes, Vec<int> depth) -> int {
+    let total = 0;
+    let ops: Vec<int> = Vec::new();
+    let none: Vec<int> = Vec::new();
+    for i in 0..g.blocks.len() {
+        let b = g.blocks[i];
+        let gp = homes.integers[i];
+        let fp = if homes.floats.len() == 0 {
+            none
+        } else {
+            homes.floats[i]
+        };
+        let params = b.params.len();
+        let marks = if gp.len() == 0 {
+            fp
+        } else {
+            gp
+        };
+        let cost = 0;
+        let call = 0;
+        for k in 0..b.nodes.len() {
+            let id = params + k;
+            if at(gp, id) == FOLDED || (at(gp, id) == -1 && at(fp, id) == -1) {
+                continue;
+            }
+            if call_inputs(b.nodes[k]).is_some() {
+                cost += saved_cost(homes.integer_saves, i, call);
+                cost += saved_cost(homes.float_saves, i, call);
+                call += 1;
+            }
+            if let Node::Convert(kind, v) = b.nodes[k] {
+                // Both sides can share a slot that no instruction touches.
+                let (row, other) = if at(gp, id) >= 0 {
+                    (gp, fp)
+                } else {
+                    (fp, gp)
+                };
+                if moves_home(kind) && at(row, v) == at(row, id) && at(other, id) < 0 {
+                    continue;
+                }
+            }
+            ops.clear();
+            physical(m, b.nodes, params, id, marks, ops);
+            for v in ops {
+                cost += in_memory(gp, v) + in_memory(fp, v);
+            }
+            cost += in_memory(gp, id) + in_memory(fp, id);
+        }
+        for e in edges(b.exit) {
+            let moves = edge_cost(e, gp, homes.integers[e.target]);
+            if homes.floats.len() > 0 {
+                moves += edge_cost(e, fp, homes.floats[e.target]);
+            }
+            // An edge out of a loop runs as often as the block after it.
+            total += moves * block_weight(
+                if depth[e.target] < depth[i] {
+                    depth[e.target]
+                } else {
+                    depth[i]
+                },
+            );
+        }
+        match b.exit {
+            Exit::Branch(c, _, _) => {
+                cost += in_memory(gp, c);
+            },
+            Exit::Return(_) => {
+                if let Some(next) = homes.late {
+                    if !next.inside[i] {
+                        // Leaves before the saves.
+                        total += cost * block_weight(depth[i]);
+                        continue;
+                    }
+                }
+                cost += homes.kept * MEMORY_COST;
+            },
+            default => {},
+        }
+        total += cost * block_weight(depth[i]);
+    }
+    return total + homes.kept * MEMORY_COST;
+}
+
+fn integer_homes(Placements plan) -> Homes {
+    return new Homes(plan.regs, Vec::new(), plan.saves, Vec::new(), plan.kept, plan.late);
+}
+
+fn prefix_mask(Machine m, int count) -> int {
+    let mask = 0;
+    for i in 0..count {
+        mask |= 1 << m.abi.preserved[i];
+    }
+    return mask;
+}
+
+fn edge_args(Exit exit, int target) -> Vec<int> {
+    return match exit {
+        Exit::Jump(e) => e.args,
+        Exit::Branch(_, yes, no) => if yes.target == target {
+            yes.args
+        } else {
+            no.args
+        },
+        default => Vec::new(),
+    };
+}
+
+fn want_edge(Edge e, int from, Vec<Vec<int>> rows, Vec<int> wants) {
+    if e.target >= from || rows[e.target].len() == 0 {
+        return;
+    }
+    let homes = rows[e.target];
+    for i in 0..e.args.len() {
+        if wants[e.args[i]] < 0 {
+            wants[e.args[i]] = homes[i];
+        }
+    }
+}
+
+/// Homes that the planned neighbors of a block use for its values: the
+/// slots of its inputs in the nearest predecessor, then the homes of loop
+/// headers that it jumps back to.
+fn wanted_homes(Graph g, int id, int from, Vec<Vec<int>> rows) -> Vec<int> {
+    let b = g.blocks[id];
+    let wants = filled(b.params.len() + b.nodes.len(), -1);
+    if from >= 0 && rows[from].len() > 0 {
+        let args = edge_args(g.blocks[from].exit, id);
+        for i in 0..args.len() {
+            if rows[from][args[i]] >= FIRST_SLOT {
+                wants[i] = rows[from][args[i]];
+            }
+        }
+    }
+    for e in edges(b.exit) {
+        want_edge(e, id, rows, wants);
+    }
+    return wants;
+}
+
+/// Values that an edge passes to a parameter needed after a call.
+fn lasting_values(SplitGraph s, int id) -> Vec<bool> {
+    let b = s.graph.blocks[id];
+    let row: Vec<bool> = Vec::with_capacity(s.types[id].len());
+    for _ in s.types[id] {
+        row.push(false);
+    }
+    for e in edges(b.exit) {
+        for i in 0..e.args.len() {
+            if s.lasting[e.target][i] {
+                row[e.args[i]] = true;
+            }
+        }
+    }
+    return row;
+}
+
+// Start each parameter where the nearest planned predecessor left it. The
+// predecessor in the deepest loop wins, since its edge runs most often.
+fn hints(Graph g, int id, int from, Vec<int> previous, int usable) -> Vec<int> {
+    let args = edge_args(g.blocks[from].exit, id);
+    let wanted: Vec<int> = Vec::with_capacity(args.len());
+    for v in args {
+        let loc = at(previous, v);
+        if loc >= 0 && loc < FIRST_SLOT && (usable & (1 << loc)) != 0 {
+            wanted.push(loc);
+            usable &= ~(1 << loc);
+        } else {
+            wanted.push(-1);
+        }
+    }
+    return wanted;
+}
+
+/// Allocate a split graph with a fixed prefix of preserved registers.
+fn place_split(
+    Machine m,
+    SplitGraph s,
+    int kept,
+    Flow flow,
+    Layout loops,
+    Option<Region> region,
+) -> Result<Placements, Error> {
+    let g = s.graph;
+    let n = g.blocks.len();
+    let abi = m.abi;
+    let all = prefix_mask(m, kept);
+    let rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    let saves: Vec<Vec<int>> = Vec::with_capacity(n);
+    let sizes: Vec<int> = Vec::with_capacity(n);
+    let nearest = filled(n, -1);
+    let frame = 0;
+    let used = 0;
+    let live_calls = false;
+    for i in 0..n {
+        let b = g.blocks[i];
+        let stable = if reaches(region, i) {
+            all
+        } else {
+            0
+        };
+        let usable = (abi.available & ~abi.reserved()) | stable;
+        let args = if i == 0 {
+            abi.args
+        } else if nearest[i] >= 0 {
+            hints(g, i, nearest[i], rows[nearest[i]], usable)
+        } else {
+            Vec::new()
+        };
+        let wanted = wanted_homes(g, i, nearest[i], rows);
+        let fuse = true;
+        let lasting = lasting_values(s, i);
+        let regs: Vec<int> = Vec::new();
+        let size = 0;
+        let masks: Vec<int> = Vec::new();
+        while true {
+            let low = checked_exit(m, b, fuse);
+            let last = wanted_uses(m, b, fuse, low, s.live);
+            let near = guide(b.params.len(), b.nodes, last, stable, args, wanted, lasting);
+            let (homes, bytes, calls) = place(
+                b.params.len(),
+                b.nodes,
+                near.inputs,
+                usable,
+                last,
+                SpillPolicy::SlotsAndLiterals,
+                match b.exit {
+                    Exit::Return(id) => id,
+                    default => -1,
+                },
+                abi.result,
+                abi.alignment,
+                abi.frame_limit,
+                abi.args,
+                Some(near),
+            )?;
+            regs = homes;
+            size = bytes;
+            masks = calls;
+            if fuse && retry_overflow(m, b, regs) {
+                fuse = false;
+                continue;
+            }
+            break;
+        }
+        for loc in regs {
+            if loc >= 0 && loc < FIRST_SLOT {
+                used |= 1 << loc;
+            }
+        }
+        for mask in masks {
+            live_calls = live_calls || mask != 0;
+        }
+        if size > frame {
+            frame = size;
+        }
+        rows.push(regs);
+        saves.push(masks);
+        sizes.push(size);
+        let (x, y) = successors(b.exit);
+        for next in [x, y] {
+            if next > i && (nearest[next] < 0 || loops.depth[i] >= loops.depth[nearest[next]]) {
+                nearest[next] = i;
+            }
+        }
+    }
+    while kept > 0 && (used & (1 << abi.preserved[kept - 1])) == 0 {
+        kept -= 1;
+    }
+    if kept > capacity(abi, frame) {
+        raise Error::FrameLimit(0);
+    }
+    let leaf = true;
+    for row in saves {
+        leaf = leaf && row.len() == 0;
+    }
+    if leaf && n > 1 {
+        align_loop_homes(m, g, rows, kept, flow, loops);
+    }
+    if frame > 0 && n > 1 {
+        let incoming = incoming_spills(g);
+        let scratch: Vec<int> = Vec::new();
+        for id in 1..n {
+            let pred = incoming[id];
+            if pred >= 0 && sizes[id] > 0 && sizes[pred] > 0 {
+                align_incoming(g.blocks[pred].exit, id, rows[pred], rows[id], scratch);
+            }
+        }
+    }
+    let late: Option<LateSaves> = None;
+    if let Some(part) = region {
+        if kept > 0 {
+            late = save_later(m, g, part, rows, kept);
+        }
+    }
+    return Ok(new Placements(rows, saves, sizes, frame, kept, late, live_calls));
+}
+
+/// Whether no other plan can save a memory access. A value that is needed
+/// after a call is written and read once in any plan, or the preserved
+/// register that holds it is. A plan without slots that saves registers for
+/// one call, outside every loop, pays no more than that.
+fn saves_once(Graph g, Homes homes) -> bool {
+    let (calls, saving, block) = (0, 0, 0);
+    for i in 0..g.blocks.len() {
+        let integers = homes.integer_saves[i];
+        calls += integers.len();
+        for call in 0..integers.len() {
+            let floats = homes.float_saves.len() > 0 && homes.float_saves[i][call] != 0;
+            if integers[call] != 0 || floats {
+                saving += 1;
+                block = i;
+            }
+        }
+    }
+    if saving != 1 || (homes.kept > 0 && calls > 1) {
+        return false;
+    }
+    for i in block..g.blocks.len() {
+        let (x, y) = successors(g.blocks[i].exit);
+        if (x >= 0 && x <= block) || (y >= 0 && y <= block) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Return a better plan with the graph it belongs to, or none.
+fn improve(
+    Machine m,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Placements plan,
+) -> Result<Option<(Placements, Graph, Vec<Vec<Width>>)>, Error> {
+    let spilled = plan.frame > 0;
+    for masks in plan.saves {
+        spilled = spilled || saves_registers(masks);
+    }
+    if !spilled {
+        return Ok(None);
+    }
+    let first = integer_homes(plan);
+    if plan.frame == 0 && saves_once(g, first) {
+        return Ok(None);
+    }
+    let flow = analyze_flow(g.blocks)?;
+    let loops = layout(flow);
+    let best = plan_cost(m, g, first, loops.depth);
+    let result: Option<(Placements, Graph, Vec<Vec<Width>>)> = None;
+    let most = capacity(m.abi, 0);
+    let region = call_region(g, flow);
+    let free = count_live(m.abi.available & ~m.abi.reserved());
+    // Try again without the extra preserved registers if they were used.
+    let kept = most;
+    while kept >= 0 {
+        let smaller = most > plan.kept;
+        let s = split_graph(m, g, types, new Budget(free + kept, kept, 0, 0), loops.depth, region);
+        if let Ok(next) = place_split(m, s, kept, flow, loops, region) {
+            smaller = next.kept > plan.kept;
+            let cost = plan_cost(m, s.graph, integer_homes(next), loops.depth);
+            if cost < best {
+                best = cost;
+                result = Some((next, s.graph, s.types));
+            }
+        }
+        if region.is_some() && result.is_none() {
+            region = None;
+            continue;
+        }
+        kept = if kept == most && smaller {
+            plan.kept
+        } else {
+            -1
+        };
+    }
+    return Ok(result);
+}

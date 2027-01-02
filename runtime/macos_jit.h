@@ -12,6 +12,7 @@ extern "C" {
  * reservation and serializes its publication, use and retirement. */
 int64_t armature_jit_machine(void); /* Mach CPU type, or zero if unsupported */
 int64_t armature_jit_has_rvv(void); /* zero */
+int64_t armature_jit_features(void); /* zero, baseline code only */
 int64_t armature_jit_page(void);
 
 /* Return a positive address for private zero-filled RW pages. */

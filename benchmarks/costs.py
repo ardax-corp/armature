@@ -22,7 +22,8 @@ import unicorn as u
 from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cost_reference import CASES, LIMIT, MASK, initial, signed
+from cost_reference import CASES, COUNTED, LIMIT, MASK, SCALE, initial, signed
+import ratios
 from report import code_counts
 
 TARGETS = ("x86_64", "aarch64", "riscv64")
@@ -99,7 +100,7 @@ STOP = TOP + 4096
 
 def execute(arch, image, entry, case):
     """Run the image in an emulator and count its instructions and stack accesses."""
-    reference, count, _ = CASES[case]
+    reference, count, _ = (CASES | SCALE)[case]
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         args, result = (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI), x86.UC_X86_REG_RAX
@@ -236,25 +237,31 @@ def callgrind(arch, case, lists, mode, rounds, directory):
     return names, counts
 
 
-def host_instructions(pool, arch, cases, configs, directory):
-    """Count host instructions per build and per stage. Load on the host has no effect."""
+def build_instructions(pool, arch, cases, configs, directory):
+    """Count host instructions per build. Load on the host has no effect."""
     lists = ";".join(",".join(passes) or "none" for passes in configs.values())
-    jobs = {(case, mode): pool.submit(callgrind, arch, case, passes, mode, 2, directory)
-            for case in cases for mode, passes in (("builds", lists), ("stages", ",".join(FULL)))}
-    builds, stages = {}, {}
-    for (case, mode), job in jobs.items():
+    jobs = {case: pool.submit(callgrind, arch, case, lists, "builds", 2, directory) for case in cases}
+    builds = {}
+    for case, job in jobs.items():
+        _, counts = job.result()
+        # A warm-up build and a measured one each start with a clock read.
+        if len(counts) != 3 * len(configs):
+            raise SystemExit(f"{case}: expected three clock reads per build")
+        builds.update({(case, label): n for label, n in zip(configs, counts[2::3], strict=True)})
+    return builds
+
+
+def stage_instructions(pool, arch, cases, directory):
+    passes = ",".join(FULL)
+    jobs = {case: pool.submit(callgrind, arch, case, passes, "stages", 2, directory) for case in cases}
+    stages = {}
+    for case, job in jobs.items():
         names, counts = job.result()
-        if mode == "stages":
-            # Every second part starts at the clock read before a stage.
-            if len(counts) != 2 * len(names):
-                raise SystemExit(f"{case}: expected two clock reads per stage")
-            stages.update({(case, name): n // 2 for name, n in zip(names, counts[1::2])})
-        else:
-            # A warm-up build and a measured one each start with a clock read.
-            if len(counts) != 3 * len(configs):
-                raise SystemExit(f"{case}: expected three clock reads per build")
-            builds.update({(case, label): n for label, n in zip(configs, counts[2::3], strict=True)})
-    return builds, stages
+        # Every second part starts at the clock read before a stage.
+        if len(counts) != 2 * len(names):
+            raise SystemExit(f"{case}: expected two clock reads per stage")
+        stages.update({(case, name): n // 2 for name, n in zip(names, counts[1::2])})
+    return stages
 
 
 def measure_times(arch, cases, configs, samples, directory, runtime):
@@ -409,19 +416,36 @@ def regressions(rows, limits):
     return failures
 
 
+def ratio_failures(pool, rows, cases, directory):
+    """Compare geometric means against the numbers recorded for other compilers."""
+    builds = {}
+    if platform.machine() == "x86_64":
+        counted = build_instructions(pool, "x86_64", [*COUNTED, *cases], {"standard": STANDARD}, directory)
+        builds = {case: n for (case, _), n in counted.items()}
+    programs = {key: (row["text"], row["instructions"]) for key, row in rows.items()}
+    reference, limits = ratios.load()
+    found = ratios.means(programs, builds, reference)
+    same = environment()["coil"] == reference.toolkit
+    # Half the recorded limit must fail, whatever the code costs now.
+    halved = {label: limit / 2 for label, limit in limits.items()}
+    if len(ratios.compare(found, halved, same)) != len(found):
+        raise SystemExit("the limits missed a doubled ratio")
+    return ratios.compare(found, limits, same)
+
+
 def main():
     parser = argparse.ArgumentParser(prog="scripts/bench-costs.sh", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--target", choices=TARGETS,
                         help="time compilation for this target. Programs are timed on a matching host")
-    parser.add_argument("--case", choices=CASES, action="append", help="default: all eight workloads")
+    parser.add_argument("--case", choices=CASES, action="append", help="default: all fifteen workloads")
     parser.add_argument("--samples", type=int, default=5, help="fresh processes per measurement")
     parser.add_argument("--instructions", action="store_true",
                         help="count host instructions with Callgrind instead of taking timings")
     parser.add_argument("--json", type=Path, help="also save every sample and the environment")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true",
-                      help="validate all targets and compare deterministic costs with costs.txt")
+                      help="validate all targets and compare deterministic costs with costs.txt and ratios.txt")
     mode.add_argument("--record", action="store_true", help="replace costs.txt with the current costs")
     args = parser.parse_args()
     if args.samples < 1:
@@ -449,8 +473,14 @@ def main():
             worse = {**limits, key: {**limits[key], "stack_accesses": limits[key]["stack_accesses"] + 1}}
             if len(regressions(worse, limits)) != 1:
                 raise SystemExit("the limits missed an extra stack access")
+            checked = ""
+            if args.check:
+                failures = ratio_failures(pool, kept, cases, directory)
+                if failures:
+                    raise SystemExit("\n".join(failures))
+                checked = ", and so did the ratios against Cranelift and GCC"
             print(f"{len(rows)} programs returned the reference result on {len(TARGETS)} targets. "
-                  f"{len(kept)} sets of size, stack and allocation limits passed.")
+                  f"{len(kept)} sets of size, stack and allocation limits passed{checked}.")
             return
         host = platform.machine()
         arch = args.target or host
@@ -459,7 +489,8 @@ def main():
         rows, _ = inspect_all([arch], cases, configs, directory, limited)
         times = builds = stages = None
         if args.instructions:
-            builds, stages = host_instructions(pool, arch, cases, configs, directory)
+            builds = build_instructions(pool, arch, cases, configs, directory)
+            stages = stage_instructions(pool, arch, cases, directory)
         else:
             times = measure_times(arch, cases, configs, args.samples, directory, arch == host)
     facts = environment()

@@ -1,0 +1,32 @@
+name: SPIR-V
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+# A newer push to main or to a pull request replaces the run before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  # An experiment apart from the native targets, on a CPU Vulkan driver.
+  spirv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COIL_STDLIB: .tools/.deps/stdlib/src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - name: Install the SPIR-V validator and a software Vulkan driver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends spirv-tools libvulkan-dev mesa-vulkan-drivers
+      - run: scripts/check-spirv.sh

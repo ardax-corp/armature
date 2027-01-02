@@ -12,30 +12,43 @@ concurrency:
 permissions:
   contents: read
 jobs:
-  test:
+  # Everything the native jobs link and run, with the checks that produce it.
+  # Keep other checks out of this job: Windows and macOS wait for it.
+  fixtures:
     runs-on: ubuntu-latest
-    env:
-      COIL_STDLIB: .tools/.deps/stdlib/src
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
-      - uses: actions/checkout@v4
-        with:
-          repository: ardax-corp/coil-stdlib
-          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
-          # Coil excludes .deps from project test and doc-example discovery.
-          path: .tools/.deps/stdlib
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
-      - run: scripts/test.sh --cross
-      - run: scripts/check-wasm.sh
-      - run: scripts/check-link.sh
-      - run: scripts/check-precision.sh
-      - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
-      - run: scripts/check-coff.sh
-      - run: scripts/check-windows-jit.sh
+      - uses: ./.github/actions/setup
+      - run: scripts/test.sh --cross objects
+      - name: Check and export objects for Windows, macOS and Linux
+        env:
+          ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
+        run: |
+          scripts/run-checks.py <<'CHECKS'
+          scripts/check-graph-runtime.sh vector_counted --cross
+          scripts/check-macho.sh
+          scripts/check-coff.sh
+          scripts/check-windows-debug.sh
+          scripts/check-macos-jit.sh
+          scripts/check-windows-jit.sh
+          scripts/check-precision.sh --cross
+          scripts/check-link.sh
+          scripts/check-custom-rela.sh
+          scripts/check-static-link.sh --cross
+          scripts/check-atomic-exchange.sh --cross
+          scripts/check-atomics.sh
+          scripts/check-switches.sh --cross
+          scripts/check-vector-reductions.sh --cross
+          scripts/check-variadic.sh --cross
+          scripts/check-graph-runtime.sh large_frames --cross
+          scripts/check-graph-runtime.sh indexed_access --cross
+          scripts/check-graph-runtime.sh vector_compare --cross
+          scripts/check-graph-runtime.sh vector_search --cross
+          scripts/check-graph-runtime.sh select --cross
+          scripts/check-graph-runtime.sh overflow --cross
+          scripts/check-graph-runtime.sh leaf_pressure --cross
+          CHECKS
       - uses: actions/upload-artifact@v4
         with:
           name: win64-fixture
@@ -46,8 +59,6 @@ jobs:
             target/x86_64-windows-precision.o
           if-no-files-found: error
           retention-days: 1
-      - run: scripts/check-macho.sh
-      - run: scripts/check-macos-jit.sh
       - uses: actions/upload-artifact@v4
         with:
           name: macos-fixtures
@@ -61,29 +72,88 @@ jobs:
             target/macho-*-vectors.o
           if-no-files-found: error
           retention-days: 1
-      - name: Install AArch64 and RISC-V emulators and cross compilers
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win64-debug
+          path: |
+            target/armature-debug.dll
+            target/armature-debug.pdb
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: graph-fixtures
+          path: target/graph-fixtures/*.o
+          if-no-files-found: error
+          retention-days: 1
+  units:
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          cross: 'false'
+      - run: scripts/test.sh units:${{ matrix.share }}/2
+  # The next two jobs hold every check whose output no other job needs, and
+  # half of the guide's examples each.
+  codegen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: scripts/test.sh format
+      - name: Check encodings, limits, optimizations and random programs
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user llvm lld gdb gdb-multiarch \
-            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
-      - run: scripts/check-identities.sh --cross
-      - run: scripts/check-acyclic-homes.sh --cross
-      - run: scripts/check-product-pairs.sh
-      - run: scripts/check-fold-wide.sh
-      - run: scripts/check-fold-unary.sh --cross
-      - run: scripts/check-narrow-fields.sh --cross
-      - run: scripts/check-dead-cover.sh --cross
-      - run: scripts/check-image.sh --cross
-      - run: scripts/check-compiled.sh --cross
-      - name: Check persistent compilation and concurrent cache access
+          scripts/run-checks.py <<'CHECKS'
+          scripts/check-matrix.sh --seed 0 --count 200
+          scripts/check-vector-abi.sh --cross
+          scripts/check-encodings.sh
+          scripts/check-branch-limits.sh
+          scripts/check-object-limits.sh
+          scripts/check-cpu-features.sh
+          scripts/differential.sh --seed 0 --count 48
+          scripts/check-identities.sh --cross
+          scripts/check-acyclic-homes.sh --cross
+          scripts/check-product-pairs.sh
+          scripts/check-fold-wide.sh
+          scripts/check-fold-unary.sh --cross
+          scripts/check-narrow-fields.sh --cross
+          scripts/check-dead-cover.sh --cross
+          scripts/check-rvv.sh
+          scripts/check-frame-limits.sh --cross
+          CHECKS
+      - run: scripts/test.sh guide:1/2
+      # One at a time, since these measure.
+      - run: scripts/bench-precision.py --compare-passes --profile release --warmups 0 --repeat 1 --count 2 --iterations 1000
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
+      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
+      - run: scripts/bench-fib.sh 2
+      - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
+      - run: scripts/bench-costs.sh --check
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - name: Check images, caches, JIT, debug information, unwinding and cleanup
         run: |
+          scripts/run-checks.py <<'CHECKS'
+          scripts/check-value-trace.sh --cross
+          scripts/check-jit.sh
+          scripts/check-jit-cleanup.sh --cross
+          scripts/check-image.sh --cross
+          scripts/check-compiled.sh --cross
           scripts/check-cache-files.sh
           scripts/check-cache.sh
           scripts/check-cache-stress.sh
-      - run: scripts/check-parallel-image.sh --cross
-      - run: scripts/check-jit.sh
-      - name: Verify inline frames and local variables across object formats
-        run: |
+          scripts/check-parallel-image.sh --cross
           scripts/check-debug-locals.sh
           scripts/check-debug-inline.sh --cross
           scripts/check-debug-unit.sh --cross
@@ -95,108 +165,36 @@ jobs:
           scripts/check-inspect-graph.sh --cross
           scripts/check-inspect-statements.sh --cross
           scripts/check-inspect-calls.sh --cross
-          scripts/check-windows-debug.sh
           scripts/check-windows-callbacks.sh
           scripts/check-windows-enums.sh
           scripts/check-windows-records.sh
           scripts/check-windows-variants.sh
-      - uses: actions/upload-artifact@v4
-        with:
-          name: win64-debug
-          path: |
-            target/armature-debug.dll
-            target/armature-debug.pdb
-          if-no-files-found: error
-          retention-days: 1
-      - name: Verify JIT symbols, suspended locals and stack walks
-        run: |
           scripts/check-jit-debug.sh
           scripts/check-jit-inspect.sh
-          scripts/check-value-trace.sh --cross
-      - run: scripts/check-jit-cleanup.sh --cross
-      - run: scripts/check-jit-unwind.sh
-      - run: scripts/check-jit-lifetimes.sh
-      - run: scripts/check-owner-paths.sh --cross
-      - run: scripts/check-jit-image.sh --cross
-      - run: scripts/check-unwind.sh --cross
-      - run: scripts/check-cleanup-unwind.sh --cross
-      - run: scripts/check-graph-cleanup.sh --cross
-      - run: scripts/check-pair-cleanup.sh --cross
-      - run: scripts/check-packed-cleanup.sh --cross
-      - run: scripts/check-buffer-cleanup.sh --cross
-      - name: Compare scalarized fields on AArch64 and RV64
-        run: |
-          for arch in aarch64 riscv64; do
-            scripts/run-linux-fixture.sh "$arch" "target/$arch-precision" tests/precision.c "target/$arch-precision.o"
-          done
-      - name: Check custom ELF targets, switches, vector reductions and atomic helpers
-        env:
-          ARMATURE_GRAPH_FIXTURES: target/graph-fixtures
-        run: |
-          scripts/check-custom-rela.sh
-          scripts/check-atomic-exchange.sh --cross
-          scripts/check-atomics.sh
-          scripts/check-switches.sh --cross
-          scripts/check-vector-reductions.sh --cross
-          scripts/check-variadic.sh --cross
-          scripts/check-graph-runtime.sh large_frames --cross
-          scripts/check-graph-runtime.sh indexed_access --cross
-          scripts/check-graph-runtime.sh vector_compare --cross
-          scripts/check-graph-runtime.sh vector_search --cross
-          scripts/check-graph-runtime.sh vector_counted --cross
-          scripts/check-graph-runtime.sh select --cross
-          scripts/check-graph-runtime.sh overflow --cross
-          scripts/check-graph-runtime.sh leaf_pressure --cross
-      - uses: actions/upload-artifact@v4
-        with:
-          name: graph-fixtures
-          path: target/graph-fixtures/*.o
-          if-no-files-found: error
-          retention-days: 1
-      - run: scripts/check-vector-abi.sh --cross
-      - run: scripts/check-rvv.sh
-      - run: scripts/check-encodings.sh
-      - run: scripts/check-branch-limits.sh
-      - run: scripts/check-frame-limits.sh --cross
-      - run: scripts/check-object-limits.sh
-      - run: scripts/differential.sh --seed 0 --count 48
-      - run: scripts/check-matrix.sh --seed 0 --count 200
-      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/compile.coil
-      - run: coil --release --fold-calls off --root "$COIL_STDLIB" benchmarks/typed.coil
-      - run: scripts/bench-fib.sh 2
-      - run: scripts/bench-graphs.sh --allocations --check --samples 1 --nodes 5000
-      - run: scripts/bench-costs.sh --check
+          scripts/check-jit-unwind.sh
+          scripts/check-jit-lifetimes.sh
+          scripts/check-jit-image.sh --cross
+          scripts/check-owner-paths.sh --cross
+          scripts/check-unwind.sh --cross
+          scripts/check-cleanup-unwind.sh --cross
+          scripts/check-graph-cleanup.sh --cross
+          scripts/check-pair-cleanup.sh --cross
+          scripts/check-packed-cleanup.sh --cross
+          scripts/check-vector-cleanup.sh --cross
+          scripts/check-buffer-cleanup.sh --cross
+          CHECKS
+      - run: scripts/test.sh guide:2/2
   # The typed C interface on its own, for compilers in any language.
   typed:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     env:
       ARMATURE_TYPED_FIXTURES: target/typed-fixtures
     steps:
       - uses: actions/checkout@v4
-      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
-      - uses: actions/checkout@v4
-        with:
-          repository: ardax-corp/coil-stdlib
-          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
-          path: .tools/.deps/stdlib
-      - run: echo "COIL_STDLIB=$PWD/.tools/.deps/stdlib/src" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - name: Install emulators and cross compilers
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-user lld gdb \
-            g++-aarch64-linux-gnu libc6-dev-arm64-cross g++-riscv64-linux-gnu libc6-dev-riscv64-cross
-          python3 -m pip install unicorn==2.1.4
+      - uses: ./.github/actions/setup
       - run: scripts/check-interface.sh
       - run: scripts/build-library.sh
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-      - run: scripts/check-typed-wasm.sh
-      - run: scripts/build-coil-wasm.sh && scripts/check-coil-wasm.sh
-      - run: scripts/check-wasm-object.sh
       - run: scripts/check-client.sh --cross
       - run: scripts/check-typed.sh --cross
       - run: scripts/check-closed-text.sh
@@ -212,8 +210,46 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - run: scripts/bench-managed.py --coil-runtime --iterations 100 --warmups 0 --repeat 1
+  # The fixtures of the Windows job, without waiting for a Windows runner.
+  wine:
+    needs: [fixtures, typed]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: win64-*
+          merge-multiple: true
+          path: target
+      - uses: actions/download-artifact@v4
+        with:
+          name: typed-fixtures
+          path: target/typed-fixtures
+      - uses: actions/download-artifact@v4
+        with:
+          name: graph-fixtures
+          path: target/graph-fixtures
+      - name: Install Wine and MinGW
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wine64 g++-mingw-w64-x86-64-posix
+      - run: scripts/check-wine.sh
+  # The one result to look at before a merge. Native runners can be missing
+  # for hours, so the Windows and macOS jobs are not part of it.
+  linux-ok:
+    name: linux ok
+    needs: [fixtures, units, codegen, images, typed, wine]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # A failed or cancelled job skips those that need it. Only success counts.
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'map_values(.result) | ., all(. == "success")' <<< "$RESULTS"
   windows:
-    needs: [test, typed]
+    needs: [fixtures, typed]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -258,7 +294,7 @@ jobs:
           cl /nologo /std:c++17 /EHsc /O2 tests\platform_atomics.cpp /Fe:target\atomic-threads.exe /link target\graph-fixtures\x86_64-windows-atomic-calls.o target\graph-fixtures\x86_64-windows-atomics.o || exit /b 1
       - run: ./target/atomic-threads.exe
   macos:
-    needs: [test, typed]
+    needs: [fixtures, typed]
     strategy:
       # The two runners test different ABIs.
       fail-fast: false

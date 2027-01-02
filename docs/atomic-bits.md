@@ -52,7 +52,8 @@ int claim_flag(uint64_t *flags) {
   comparison supplies the next observed word. Only volatile registers
   are modified.
 - AArch64 Linux and macOS use `ldaxr` and `stlxr`, with a retry on
-  exclusive store failure. No LSE extension is required.
+  exclusive store failure. No LSE extension is required. The
+  [`aarch64+lse`](cpu-features.md) target uses one atomic instruction instead.
 - Linux RV64 requires the explicit `riscv64+a` profile. The helpers use
   `amoand.d.aqrl`, `amoor.d.aqrl` and `amoxor.d.aqrl`. The object
   advertises the A extension.

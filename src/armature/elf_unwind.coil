@@ -9,6 +9,10 @@ use armature::a64::machine as a_machine;
 use armature::rv64::machine as rv_machine;
 use armature::builtins::elf_target;
 use armature::builtins::riscv64_elf;
+use armature::builtins::tuned_elf;
+use armature::builtins::tuned_machine;
+use armature::features::Features;
+use armature::native_forms::native_graph;
 use armature::Target;
 use armature::cfi::Frames;
 use armature::cfi::Step;
@@ -27,6 +31,7 @@ use armature::fp::CallHooks;
 use armature::fp::CallUses;
 use armature::cleanup_values::ReleaseValue;
 use armature::cleanup_values::plan_values;
+use armature::convention::Bare;
 use armature::convention::Signature;
 use armature::fp::SaveMap;
 use armature::graph::Graph;
@@ -44,11 +49,14 @@ use armature::cleanup_lower::remap_arguments;
 use armature::cleanup_lower::restore_calls;
 use armature::vector_packed::Packing;
 use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
 use armature::wide_div::as_graph;
 use armature::x64::full_range as x_range;
+use armature::x64::steady as x_steady;
 use armature::x64::float_target as x_float;
 use armature::a64::full_range as a_range;
 use armature::a64::float_target as a_float;
+use armature::dwarf::uleb;
 use armature::rv64::Rv64;
 use armature::rv64::emit_range as rv_range;
 use armature::rv64::float_target as rv_float;
@@ -65,7 +73,13 @@ shared class Profile {
     pub unshared: fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit,
     pub pairs: PairRule,
     pub packing: Packing,
+    pub steady: fn(Node) -> bool,
+    // Whether the function has a frame record.
+    pub framed: bool,
     pub saved: int,
+    pub saved_floats: int,
+    // The number of the first floating register in unwind tables.
+    pub first_float: int,
 }
 
 fn arm_table() -> Frames {
@@ -135,9 +149,20 @@ fn rv_leave(Trace trace, Code code) {
 }
 
 fn enter(Profile p, Code code) {
-    p.saved = 0;
-    p.trace.begin();
+    begin(p, true);
     p.setup(p.trace, code);
+}
+
+fn always_steady(Node node) -> bool {
+    return true;
+}
+
+// The rules of the table's common entry hold until the function returns.
+fn begin(Profile p, bool framed) {
+    p.framed = framed;
+    p.saved = 0;
+    p.saved_floats = 0;
+    p.trace.begin();
 }
 
 // All three profiles use the encoder numbers for their preserved GPRs
@@ -153,14 +178,20 @@ fn record_saves(Profile p, int pc, Vec<int> regs, int count, int distance) {
     }
 }
 
-fn exit_frame(Profile p, Code code, Code -> unit last) {
-    // Restore the active frame rules at the next block in layout order.
-    p.trace.advance(code.offset());
-    p.trace.rules.emit(0x0a); // DW_CFA_remember_state
-    // The common epilogue has reloaded all registers and released the
-    // spill frame. Switch rules before popping the frame record.
-    let mask = p.saved;
-    let reg = 0;
+// These saves sit below the locals, at any distance that a frame allows.
+fn record_floats(Profile p, int pc, Vec<int> regs, int count, int distance) {
+    p.trace.advance(pc);
+    for i in 0..count {
+        p.trace.rules.emit(0x05); // DW_CFA_offset_extended
+        p.trace.rules.emit(p.first_float + regs[i]);
+        uleb(p.trace.rules, distance / 8 - i);
+        p.saved_floats = p.saved_floats | (1 << regs[i]);
+    }
+}
+
+// The registers hold the values of the caller again.
+fn same_values(Profile p, int mask, int first) {
+    let reg = first;
     while mask != 0 {
         if (mask & 1) != 0 {
             p.trace.rules.emit(0x08); // DW_CFA_same_value
@@ -169,6 +200,30 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
         reg = reg + 1;
         mask = mask >> 1;
     }
+}
+
+// Code that runs before the saves can follow the saving path in the
+// final layout.
+fn forget_saves(Profile p, int pc) {
+    p.trace.advance(pc);
+    same_values(p, p.saved, 0);
+    same_values(p, p.saved_floats, p.first_float);
+    p.saved = 0;
+    p.saved_floats = 0;
+}
+
+fn exit_frame(Profile p, Code code, Code -> unit last) {
+    if !p.framed {
+        last(code);
+        return;
+    }
+    // Restore the active frame rules at the next block in layout order.
+    p.trace.advance(code.offset());
+    p.trace.rules.emit(0x0a); // DW_CFA_remember_state
+    // The common epilogue has reloaded all registers and released the
+    // spill frame. Switch rules before popping the frame record.
+    same_values(p, p.saved, 0);
+    same_values(p, p.saved_floats, p.first_float);
     p.leave(p.trace, code);
     last(code);
     p.trace.advance(code.offset());
@@ -178,6 +233,7 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
 fn scalar(Profile p, Machine m) -> FloatTarget {
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
+    t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
     return t;
 }
 
@@ -197,6 +253,14 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
             count,
             distance,
         ),
+        fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_floats(
+            p,
+            pc,
+            regs,
+            count,
+            distance,
+        ),
+        fn (int pc) use (p) => forget_saves(p, pc),
     );
     return (m, saves);
 }
@@ -247,11 +311,12 @@ fn protected_graph(
     let m = p.machine();
     let t = p.make_float(m);
     let uses: Option<CallUses> = None;
+    let policy = Some(new Policy(t.abi, p.pairs));
     let sites = if values.len() == 0 {
         let entries = plan(g, types, actions)?;
         let (lowered, widths, changed) = legalize_classified(g, types, t, Some(p.pairs), p.packing)?;
         if changed {
-            entries = remap_arguments(g, types, entries)?;
+            entries = remap_arguments(g, types, entries, policy)?;
             g = lowered;
             types = widths;
         }
@@ -266,7 +331,7 @@ fn protected_graph(
             p.packing,
         )?;
         if changed {
-            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries)?;
+            let (body, mapped) = restore_calls(g, types, allocation, lowered, entries, policy)?;
             entries = mapped;
             g = body;
             types = widths;
@@ -439,6 +504,29 @@ fn configure(ElfTarget format, Frames frames, Profile p) -> (ElfTarget, Frames, 
     return (format, frames, p);
 }
 
+/// Select the instruction forms before lowering. Cleanup bodies skip this
+/// step because their protected calls are planned on the original graph.
+fn tuned_body(Profile p, Graph g, Features features) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    return lower(p, native_graph(g, types, features), types);
+}
+
+/// The unwind rules do not depend on the optional instructions.
+fn tuned_profile(Native cpu, bool vector, Features features) -> (ElfTarget, Frames, Profile) {
+    let (format, frames, p) = if cpu == Native::Lp64d {
+        rv_profile(new Rv64(vector))
+    } else {
+        with_profile(cpu)
+    };
+    if !features.is_empty() {
+        p.machine = fn () use (cpu, features) => tuned_machine(cpu, features);
+        format.attributes = tuned_elf(cpu, vector, features).attributes;
+        format.function = fn (Function f) use (p, features) => tuned_body(p, as_graph(f), features);
+        format.graph = fn (Graph g) use (p, features) => tuned_body(p, g, features);
+    }
+    return (format, frames, p);
+}
+
 fn target(Native cpu) -> (ElfTarget, Frames) {
     let (format, frames, _) = with_profile(cpu);
     return (format, frames);
@@ -456,6 +544,10 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             x_range,
             PairRule::Consecutive,
             Packing::Sse2,
+            x_steady,
+            true,
+            0,
+            0,
             0,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
@@ -471,7 +563,11 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             a_range,
             PairRule::Even,
             Packing::Neon,
+            always_steady,
+            true,
             0,
+            0,
+            64,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -496,7 +592,11 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         rv_range,
         PairRule::Split,
         cpu.packing(),
+        always_steady,
+        true,
         0,
+        0,
+        32,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }

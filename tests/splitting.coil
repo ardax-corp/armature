@@ -1,0 +1,421 @@
+use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::branches::LocalAllocator;
+use armature::branches::plan_for;
+use armature::flags::fused;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Binary;
+use armature::ir::Conversion;
+use armature::ir::Error;
+use armature::ir::FloatOp;
+use armature::ir::Function;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::ir::infer;
+use armature::registers::saves_registers;
+use armature::split_homes::improve;
+use armature::split_homes::integer_homes;
+use armature::split_homes::saves_once;
+use armature::split_homes::split_graph;
+use armature::splitting::Budget;
+use armature::stack::FIRST_SLOT;
+use armature::targets::open_target;
+use splits::check_split;
+use banked::check_case as check_mixed;
+use symbolic::check_case;
+use tests::assert;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+/// Instructions of one block that move a value to or from the stack.
+class Traffic {
+    pub stores: int,
+    pub loads: int,
+}
+
+// The split graph with the moves of one block, or none if the emitter
+// keeps the ordinary plan.
+fn traffic(Native t, Graph g, int block) -> Result<Option<Traffic>, Error> {
+    let m = native_machine(t);
+    let plan = plan_for(new LocalAllocator(m), m, g)?;
+    if let Some(better) = improve(m, g, verify_graph(g)?, plan)? {
+        let (next, split, _) = better;
+        if let Err(message) = check_split(g, split) {
+            raise Error::Unsupported(message);
+        }
+        let found = new Traffic(0, 0);
+        let b = split.blocks[block];
+        let row = next.regs[block];
+        for i in 0..b.nodes.len() {
+            if let Node::Convert(_, v) = b.nodes[i] {
+                let dst = row[b.params.len() + i];
+                if dst >= FIRST_SLOT && row[v] != dst {
+                    found.stores += 1;
+                } else if dst >= 0 && dst < FIRST_SLOT && row[v] >= FIRST_SLOT {
+                    found.loads += 1;
+                }
+            }
+        }
+        return Ok(Some(found));
+    }
+    return Ok(None);
+}
+
+fn moved(Native t, Graph g, int block) -> Result<Traffic, Error> {
+    return match traffic(t, g, block)? {
+        Some(found) => Ok(found),
+        None => Err(Error::Unsupported("the ordinary plan was kept")),
+    };
+}
+
+// Issue #8: arguments that wait until the end, with short-lived work in
+// between that needs their registers.
+fn straight(int temporaries) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w, w, w, w, w]);
+    let live: Vec<int> = Vec::new();
+    for i in 0..temporaries {
+        live.push(
+            b.push(
+                Node::Apply(
+                    Binary::Mul,
+                    0,
+                    if i == 0 {
+                        0
+                    } else {
+                        live[i - 1]
+                    },
+                ),
+            ),
+        );
+    }
+    let total = 0;
+    for _ in 0..3 {
+        for v in live {
+            total = b.push(Node::Apply(Binary::Xor, total, v));
+        }
+    }
+    for id in 1..6 {
+        total = b.push(Node::Apply(Binary::Sub, total, id));
+    }
+    b.exit = Exit::Return(total);
+    return new Graph([b], w);
+}
+
+test("an argument that waits leaves its register once for nearer uses") {
+    let g = straight(14);
+    let found = moved(Native::SystemV64, g, 0)?;
+    assert!(found.stores > 0);
+    assert!(found.stores <= 5);
+    // Later code reads the slot directly, or loads the value once.
+    assert!(found.loads <= found.stores);
+    for t in targets() {
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
+test("code that fits in registers keeps its plan") {
+    for t in targets() {
+        let found = traffic(t, straight(2), 0)?;
+        assert!(found.is_none());
+    }
+}
+
+// More loop-carried words than registers. Each is read twice and replaced.
+fn carried(int count) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let params: Vec<Width> = [w];
+    let initial: Vec<int> = [1];
+    for i in 0..count {
+        params.push(w);
+        initial.push(entry.push(Node::LoadAt(w, 0, i * 8)));
+    }
+    entry.exit = Exit::Jump(new Edge(1, initial));
+    let head = Block::new(params);
+    let all: Vec<int> = Vec::new();
+    for i in 0..count + 1 {
+        all.push(i);
+    }
+    let zero = head.push(Node::Const(w, 0));
+    let more = head.push(Node::Apply(Binary::GtS, 0, zero));
+    head.exit = Exit::Branch(more, new Edge(2, all), new Edge(3, all));
+    let body = Block::new(params);
+    let one = body.push(Node::Const(w, 1));
+    let next: Vec<int> = [body.push(Node::Apply(Binary::Sub, 0, one))];
+    for i in 0..count {
+        let mixed = body.push(Node::Apply(Binary::Xor, 1 + (i + 1) % count, 0));
+        next.push(body.push(Node::Apply(Binary::Add, 1 + i, mixed)));
+    }
+    body.exit = Exit::Jump(new Edge(1, next));
+    let done = Block::new(params);
+    let sum = 1;
+    for i in 2..count + 1 {
+        sum = done.push(Node::Apply(Binary::Xor, sum, i));
+    }
+    done.exit = Exit::Return(sum);
+    return new Graph([entry, head, body, done], w);
+}
+
+test("a loop loads and stores each value that does not fit at most once") {
+    let g = carried(26);
+    for t in targets() {
+        let found = moved(t, g, 2)?;
+        assert!(found.loads <= 18);
+        assert!(found.stores <= 18);
+        assert!(check_case(t, g).is_ok());
+        // The loop header only passes values on, so it must not move any.
+        let header = moved(t, g, 1)?;
+        assert!(header.loads == 0);
+        assert!(header.stores == 0);
+    }
+}
+
+// Values that cross many calls, more than the preserved registers hold.
+fn across_calls(int live, int calls) -> Graph {
+    let w = Width::I64;
+    let b = Block::new([w, w]);
+    let values: Vec<int> = Vec::new();
+    for i in 0..live {
+        values.push(b.push(Node::LoadAt(w, 0, i * 8)));
+    }
+    let total = 1;
+    for i in 0..calls {
+        total = b.push(Node::Call(0, [total, values[i % live]], w));
+    }
+    for v in values {
+        total = b.push(Node::Apply(Binary::Add, total, v));
+    }
+    b.exit = Exit::Return(total);
+    return new Graph([b], w);
+}
+
+test("values stay in one home across calls instead of being saved around each") {
+    for t in targets() {
+        let g = across_calls(14, 12);
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        let better = improve(m, g, verify_graph(g)?, plan)?;
+        let held = false;
+        if let Some(found) = better {
+            let (next, _, _) = found;
+            held = !saves_registers(next.saves[0]);
+        }
+        assert!(held);
+        assert!(check_case(t, g).is_ok());
+    }
+}
+
+test("moves between homes keep one-word types and reject pairs") {
+    for w in [Width::Bool, Width::I32, Width::I64, Width::F32, Width::F64] {
+        for kind in [Conversion::Spill, Conversion::Reload] {
+            assert!(infer([w], [Node::Convert(kind, 0)])?[1] == w);
+        }
+    }
+    for w in [Width::I128, Width::I64Pair, Width::I32x4] {
+        assert!(infer([w], [Node::Convert(Conversion::Spill, 0)]).is_err());
+    }
+}
+
+// A block that nothing reaches must not stop the other blocks from
+// keeping their values in registers, or the function from compiling.
+fn with_unreachable(Graph g) -> Graph {
+    let blocks: Vec<Block> = Vec::new();
+    for b in g.blocks {
+        blocks.push(b);
+    }
+    let lost = Block::new(g.blocks[1].params);
+    let all: Vec<int> = Vec::new();
+    for i in 0..lost.params.len() {
+        all.push(i);
+    }
+    lost.exit = Exit::Jump(new Edge(1, all));
+    blocks.push(lost);
+    return new Graph(blocks, g.result);
+}
+
+test("a block that is never reached does not disturb the split") {
+    let g = carried(26);
+    let h = with_unreachable(g);
+    for t in targets() {
+        let plain = moved(t, g, 2)?;
+        let found = moved(t, h, 2)?;
+        assert!(found.loads <= plain.loads + 1);
+        assert!(check_case(t, h).is_ok());
+    }
+    for name in ["x86_64", "aarch64", "riscv64"] {
+        // With unwind tables the emitter plans both register files itself.
+        if let Ok(m) = open_target(name, true) {
+            assert!(m.graph("lost", h).is_ok());
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+// Only the second block has integer values, and it has too many.
+test("a split block can follow one without integer values") {
+    let d = Width::F64;
+    let w = Width::I64;
+    let entry = Block::new([d, d]);
+    entry.exit = Exit::Jump(new Edge(1, [entry.push(Node::Float(FloatOp::Add, 0, 1)), 1]));
+    let b = Block::new([d, d]);
+    let first = b.push(Node::Convert(Conversion::Bitcast, 0));
+    let live: Vec<int> = [first];
+    for i in 1..30 {
+        live.push(b.push(Node::Apply(Binary::Mul, first, live[i - 1])));
+    }
+    let total = first;
+    for _ in 0..2 {
+        for v in live {
+            total = b.push(Node::Apply(Binary::Xor, total, v));
+        }
+    }
+    b.exit = Exit::Return(total);
+    let g = new Graph([entry, b], w);
+    for t in targets() {
+        assert!(check_mixed(t, g).is_ok());
+    }
+}
+
+// Neither block has an integer value to plan, only calls that need the
+// floating ones in memory.
+test("live ranges split in code without integer values") {
+    let d = Width::F64;
+    let entry = Block::new([d]);
+    entry.exit = Exit::Jump(new Edge(1, [0]));
+    let b = Block::new([d]);
+    let x = b.push(Node::Float(FloatOp::Mul, 0, 0));
+    for _ in 0..3 {
+        x = b.push(Node::Direct("probe", [x], d));
+    }
+    b.exit = Exit::Return(b.push(Node::Float(FloatOp::Add, x, 0)));
+    let g = new Graph([entry, b], d);
+    for t in targets() {
+        assert!(check_mixed(t, g).is_ok());
+    }
+    for name in ["x86_64", "aarch64", "riscv64", "x86_64-macos", "x86_64-windows"] {
+        if let Ok(m) = open_target(name, true) {
+            let _ = m.declare("probe", [d], d);
+            assert!(m.graph("caller", g).is_ok());
+        } else {
+            assert!(false);
+        }
+    }
+}
+
+// A block that runs out of registers around instructions that the encoder
+// combines. Sixteen other values stay live across them.
+fn crowded(Block b, fn(Block, int, int) -> int body) -> Graph {
+    let w = Width::I64;
+    let live: Vec<int> = Vec::new();
+    for i in 0..16 {
+        live.push(b.push(Node::LoadAt(w, 0, 64 + i * 8)));
+    }
+    let x = b.push(Node::Load(w, 0));
+    let y = b.push(Node::LoadAt(w, 0, 8));
+    let sum = body(b, x, y);
+    for v in live {
+        sum = b.push(Node::Apply(Binary::Add, sum, v));
+    }
+    sum = b.push(Node::Apply(Binary::Xor, sum, b.push(Node::Apply(Binary::Sub, x, y))));
+    b.exit = Exit::Return(sum);
+    return new Graph([b], w);
+}
+
+fn multiply(Block b, int x, int y) -> int {
+    let high = b.push(Node::Apply(Binary::MulHighU, x, y));
+    let low = b.push(Node::Apply(Binary::Mul, y, x));
+    let _ = b.push(Node::Store(1, low));
+    return b.push(Node::Apply(Binary::Xor, low, high));
+}
+
+fn carry(Block b, int x, int y) -> int {
+    let low = b.push(Node::Apply(Binary::Add, x, y));
+    let out = b.push(Node::Apply(Binary::LtU, low, x));
+    let _ = b.push(Node::Store(1, low));
+    return b.push(
+        Node::Apply(Binary::Add, low, b.push(Node::Convert(Conversion::ZeroExtend, out))),
+    );
+}
+
+test("instructions that an encoder combines stay together") {
+    let w = Width::I64;
+    for t in targets() {
+        for body in [multiply, carry] {
+            let g = crowded(Block::new([w, w]), body);
+            assert!(check_case(t, g).is_ok());
+            let m = native_machine(t);
+            let types = verify_graph(g)?;
+            // Few registers, so that every step has to move a value.
+            for size in 3..9 {
+                let split = split_graph(m, g, types, new Budget(size, 0, 0, 0), [0], None).graph;
+                assert!(check_split(g, split).is_ok());
+                let nodes = split.blocks[0].nodes;
+                let found = 0;
+                for i in 0..nodes.len() {
+                    if fused(nodes, 2, i) > 1 {
+                        found += 1;
+                    }
+                }
+                assert!(found == 1);
+            }
+        }
+    }
+}
+
+// Issue #72: planning again is most of the compile time of a function that
+// keeps a value across its only call, and cannot make it cheaper.
+fn planned_once(Native t, Graph g) -> Result<bool, Error> {
+    let m = native_machine(t);
+    let _ = verify_graph(g)?;
+    let plan = plan_for(new LocalAllocator(m), m, g)?;
+    return Ok(plan.frame == 0 && saves_once(g, integer_homes(plan)));
+}
+
+// Block 1 calls `count` times and then reads its second parameter. It
+// repeats if `again` is set.
+fn reads_after(int count, bool again) -> Graph {
+    let w = Width::I64;
+    let head = Block::new([w, w]);
+    head.exit = Exit::Jump(new Edge(1, [0, 1]));
+    let body = Block::new([w, w]);
+    let value = 0;
+    for _ in 0..count {
+        value = body.push(Node::Direct("step", [value], w));
+    }
+    let sum = body.push(Node::Apply(Binary::Add, value, 1));
+    body.exit = if again {
+        let more = body.push(Node::Apply(Binary::LtU, sum, 1));
+        Exit::Branch(more, new Edge(1, [sum, 1]), new Edge(2, [sum]))
+    } else {
+        Exit::Jump(new Edge(2, [sum]))
+    };
+    let tail = Block::new([w]);
+    tail.exit = Exit::Return(0);
+    return new Graph([head, body, tail], w);
+}
+
+test("issue 72: one save outside loops needs no second plan") {
+    for t in targets() {
+        let g = reads_after(1, false);
+        assert!(planned_once(t, g)?);
+        let m = native_machine(t);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        let better = improve(m, g, verify_graph(g)?, plan)?;
+        assert!(better.is_none());
+    }
+}
+
+// The save would run in every iteration, so another plan can be cheaper.
+test("issue 72: a save in a loop is planned again") {
+    for t in targets() {
+        assert!(!planned_once(t, reads_after(1, true))?);
+    }
+}

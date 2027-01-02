@@ -26,6 +26,7 @@ use armature::ir::node_requirements;
 use armature::ir::NodeRequirements;
 use armature::branches::GraphBody;
 use armature::branches::IntegerBody;
+use armature::branches::Placements;
 use armature::branches::LocalAllocator;
 use armature::branches::plan_for;
 use armature::ir::Node;
@@ -37,6 +38,7 @@ use armature::branches::transfer;
 use armature::branches::schedule;
 use armature::branches::copy_reg;
 use armature::fp::FloatTarget;
+use armature::fp::SOURCE_ONLY;
 use armature::fp::SaveMap;
 use armature::fp::ScalarPlan;
 use armature::fp::scalar_plan;
@@ -57,11 +59,44 @@ use armature::flow::filled;
 use armature::loops::layout;
 use armature::loop_homes::align_loop_homes;
 use armature::spill_homes::align_incoming;
+use armature::split_homes::improve;
+use armature::split_homes::Homes;
+use armature::split_homes::SplitGraph;
+use armature::split_homes::hints;
+use armature::split_homes::lasting_values;
+use armature::split_homes::wanted_homes;
+use armature::split_homes::plan_cost;
+use armature::split_homes::saves_once;
+use armature::split_homes::prefix_mask;
+use armature::split_homes::split_graph;
+use armature::splitting::Budget;
+use armature::branches::wanted_uses;
+use armature::branches::checked_exit;
+use armature::preserve::capacity;
+use armature::wide_div::as_graph;
+use armature::registers::count_live;
+use armature::registers::saves_registers;
+use armature::flow::Flow;
+use armature::fp::plan_near;
+use armature::fp::Hints;
 use armature::spill_homes::incoming_spills;
 use armature::loop_homes::mismatch;
 use armature::loops::Layout;
 use armature::loop_homes::reclaim;
 use armature::loop_homes::reclaim_block;
+use armature::branches::saves_one;
+use armature::fp::FloatArea;
+use armature::fp::move_area;
+use armature::fp::record_saves;
+use armature::fp::save_all;
+use armature::late_saves::LateSaves;
+use armature::late_saves::Region;
+use armature::late_saves::arrive;
+use armature::late_saves::save_later;
+use armature::late_saves::find_region;
+use armature::late_saves::call_region;
+use armature::late_saves::may_skip;
+use armature::late_saves::reaches;
 use armature::preserve::tally;
 use armature::preserve::choose;
 use armature::preserve::rename;
@@ -134,7 +169,8 @@ fn lower_banked(
     Option<fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>, int, int, int) -> unit> unshared,
 ) -> Result<Artifact, Error> {
     let (wide, fp) = width_banks(types);
-    if wide {
+    // A graph that only traps can name a vector result without making one.
+    if wide || is_vector(g.result) {
         let policy: Option<Policy> = None;
         if let Some(rule) = pairs {
             policy = Some(new Policy(make_float(target).abi, rule));
@@ -173,8 +209,65 @@ fn lower_banked(
         return emit_scalar_graph(target, make_float(target), g, types, None, None);
     }
     let plan = plan_for(new LocalAllocator(target), target, g)?;
+    if let Some(better) = improve(target, g, types, plan)? {
+        let (next, split, widths) = better;
+        plan = next;
+        g = split;
+        types = widths;
+    }
     let body = new IntegerBody(plan, emit_nodes);
-    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept);
+    return emit_layout(body, target, g, types, plan.regs, plan.frame, plan.kept, plan.late);
+}
+
+/// Straight-line code whose plan uses the stack. Return better code with
+/// split live ranges, or none if splitting does not help.
+fn emit_split_function(
+    Machine target,
+    Function f,
+    Vec<Width> widths,
+    Vec<int> regs,
+    int frame,
+    Vec<int> saves,
+    int kept,
+    fn(Code, Machine, Vec<Node>, Vec<Width>, Vec<int>, Vec<int>) -> unit emit_nodes,
+) -> Option<Artifact> {
+    if frame == 0 && !saves_registers(saves) {
+        return None;
+    }
+    let plan = new Placements([regs], [saves], [frame], frame, kept, None, saves_registers(saves));
+    if let Ok(Some(better)) = improve(target, as_graph(f), [widths], plan) {
+        let (next, g, types) = better;
+        let body = new IntegerBody(next, emit_nodes);
+        if let Ok(code) = emit_layout(
+            body,
+            target,
+            g,
+            types,
+            next.regs,
+            next.frame,
+            next.kept,
+            next.late,
+        ) {
+            return Some(code);
+        }
+    }
+    return None;
+}
+
+// Emit the function directly first. Only if that leaves values on the
+// stack is it worth planning again as a graph with split live ranges.
+fn emit_float(Machine m, FloatTarget t, Function f, Vec<Width> widths) -> Result<Artifact, Error> {
+    let sig = t.abi.classify(f.params, f.result)?;
+    let (code, spilled) = emit_classified(m, t, f, widths, sig)?;
+    if spilled && result_bytes(sig) == 0 && !captures_values(t) {
+        let g = as_graph(f);
+        if let Ok(plan) = plan_graph(m, t, g, [widths], sig, false, false, false) {
+            if let Ok(Some(_)) = improve_mixed(m, t, g, [widths], sig, plan, false) {
+                return emit_scalar_graph(m, t, g, [widths], None, None);
+            }
+        }
+    }
+    return Ok(code);
 }
 
 // A positional ABI or a fixed unwind frame requires scalar classification
@@ -222,7 +315,7 @@ fn legalize_classified(
 ) -> Result<(Graph, Vec<Vec<Width>>, bool), Error> {
     let wide = false;
     for row in types {
-        if has_wide(row) {
+        if has_wide(row) || is_vector(g.result) {
             let policy: Option<Policy> = None;
             if let Some(rule) = pairs {
                 policy = Some(new Policy(t.abi, rule));
@@ -378,7 +471,11 @@ fn block_target(
     if let Some(full) = unshared {
         let (_, shared) = bank_usage(nodes, widths);
         if !shared {
-            t.integer = full;
+            // Assigning to a parameter also changes the caller's target,
+            // which would hand every volatile register to later blocks.
+            let alone = t;
+            alone.integer = full;
+            return alone;
         }
     }
     return t;
@@ -423,6 +520,20 @@ impl SlotLayout {
             }
         }
     }
+
+    // Return to the value IDs from before the live ranges were split.
+    pub fn rename(SplitGraph split) {
+        for k in 0..self.slots.len() {
+            let (i, id, offset) = self.slots[k];
+            let placed = split.placed[i];
+            for j in 0..placed.len() {
+                if placed[j] == id {
+                    self.slots[k] = (i, split.graph.blocks[i].params.len() + j, offset);
+                    break;
+                }
+            }
+        }
+    }
 }
 
 // Use one location namespace for a simultaneous transfer. Integer
@@ -439,6 +550,9 @@ class ScalarBody {
     pub first_float: int,
     pub local_bases: Vec<(int, int)>,
     pub kept: int,
+    pub floats: FloatArea,
+    // Whether the entry sequence can be left out if nothing is saved.
+    pub leaf: bool,
     pub saves: Option<SaveMap>,
     pub markers: Option<GraphMarkers>,
 }
@@ -451,6 +565,26 @@ impl MoveSink for EdgeMoves {
     pub fn move_value(EdgeMoves sink, Machine m, int dst, int src, int scratch) {
         sink.pairs.push((dst, src));
     }
+}
+
+// Whether the function can run without the entry sequence of its target.
+fn needs_no_setup(FloatTarget t, Graph g, Vec<ScalarPlan> plans) -> bool {
+    if let Some(bare) = t.abi.bare {
+        for plan in plans {
+            if plan.fp_live.len() > 0 || plan.gp_live.len() > 0 {
+                return false;
+            }
+        }
+        for block in g.blocks {
+            for node in block.nodes {
+                if !(bare.steady)(node) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+    return false;
 }
 
 // Transfer uses the reserved integer pointer register to break cycles.
@@ -512,7 +646,7 @@ fn transfer_words<T: MoveSink>(
 }
 
 impl GraphBody for ScalarBody {
-    pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame) {
+    pub fn prologue(ScalarBody body, Code code, Machine m, Block entry, int frame, bool held) {
         scalar_entry(
             code,
             m,
@@ -522,8 +656,24 @@ impl GraphBody for ScalarBody {
             body.plans[0],
             frame,
             body.kept,
+            body.floats,
+            held,
+            body.leaf,
             body.saves,
         );
+    }
+    pub fn save(ScalarBody body, Code code, Machine m, int frame) {
+        save_all(code, m, body.target, frame, body.kept, body.floats, body.saves);
+    }
+    pub fn resume(ScalarBody body, Code code, Machine m, int frame, bool held) {
+        if held {
+            record_saves(code, m, body.target, frame, body.kept, body.floats, body.saves);
+        } else if let Some(map) = body.saves {
+            map.forget(code.offset());
+        }
+    }
+    pub fn restore(ScalarBody body, Code code) {
+        move_area(code, body.target, body.floats, false);
     }
     pub fn instructions(
         ScalarBody body,
@@ -569,8 +719,27 @@ impl GraphBody for ScalarBody {
         }
         return emitted;
     }
-    pub fn result(ScalarBody body, Code code, Machine m, int index, int id, Width w) {
-        scalar_result(code, m, body.target, body.plans[index], id, w, body.entry.result);
+    pub fn result(
+        ScalarBody body,
+        Code code,
+        Machine m,
+        int index,
+        Block block,
+        Vec<Width> widths,
+        int id,
+        Width w,
+    ) {
+        scalar_result(
+            code,
+            m,
+            body.target,
+            body.plans[index],
+            block.nodes,
+            widths,
+            id,
+            w,
+            body.entry.result,
+        );
     }
     pub fn moves(ScalarBody body, Code code, Machine m, Edge edge, Vec<int> regs, Vec<int> homes) {
         let limit = body.first_float + 32;
@@ -652,7 +821,8 @@ fn preserve_loop_inputs(
     Vec<ScalarPlan> plans,
     int frame,
     bool tracked,
-) -> Result<int, Error> {
+    bool movable,
+) -> Result<(int, Option<Region>), Error> {
     let can_save = (t.abi.setup.is_none() || tracked) &&
                    m.abi.preserved.len() != 0 &&
                    frame < m.abi.frame_limit;
@@ -673,7 +843,7 @@ fn preserve_loop_inputs(
             backward = backward || across || a == i || b == i;
         }
         if !leaf && !can_save {
-            return Ok(0);
+            return Ok((0, None));
         }
         if !repeated {
             for mask in plans[i].gp_live {
@@ -690,16 +860,16 @@ fn preserve_loop_inputs(
     }
     if !backward {
         if !repeated {
-            return Ok(0);
+            return Ok((0, None));
         }
-        return Ok(preserve_mixed_calls(m, g, plans, frame, None));
+        return Ok(preserve_mixed_calls(m, g, plans, frame, None, movable));
     }
     if !leaf && seen == 0 {
-        return Ok(0);
+        return Ok((0, None));
     }
     let promote = leaf && can_save && frame > 0 && has_gp_spill(plans);
     if leaf && !promote && (!across || !has_gp_moves(g, plans)) {
-        return Ok(0);
+        return Ok((0, None));
     }
     let flow = analyze_flow(g.blocks)?;
     let loops = layout(flow);
@@ -735,9 +905,9 @@ fn preserve_loop_inputs(
                 plans[i].gp = rows[i];
             }
         }
-        return Ok(kept);
+        return Ok((kept, None));
     }
-    return Ok(preserve_mixed_calls(m, g, plans, frame, Some(loops)));
+    return Ok(preserve_mixed_calls(m, g, plans, frame, Some(loops), movable));
 }
 
 // A bit is eligible only if two saves can occur along the same path or
@@ -749,7 +919,8 @@ fn preserve_mixed_calls(
     Vec<ScalarPlan> plans,
     int frame,
     Option<Layout> loops,
-) -> int {
+    bool movable,
+) -> (int, Option<Region>) {
     let scores = filled(FIRST_SLOT, 0);
     // Bit 32 distinguishes a reachable path with no saves from dead code.
     let incoming = filled(plans.len(), 0);
@@ -796,7 +967,7 @@ fn preserve_mixed_calls(
         }
     }
     if eligible == 0 {
-        return 0;
+        return (0, None);
     }
     for r in 0..FIRST_SLOT {
         if (eligible & (1 << r)) == 0 {
@@ -804,17 +975,32 @@ fn preserve_mixed_calls(
         }
     }
     let (kept, removed) = choose(m.abi, scores, frame);
+    let region: Option<Region> = None;
     if kept > 0 {
+        if movable {
+            let busy: Vec<bool> = Vec::with_capacity(plans.len());
+            for plan in plans {
+                busy.push(saves_one(plan.gp_live, removed));
+            }
+            if may_skip(g, busy) {
+                if let Ok(flow) = analyze_flow(g.blocks) {
+                    region = find_region(g, flow, busy);
+                }
+            }
+        }
         // Rename before building combined homes, including the integer
         // halves of pairs. Edge scheduling sees the final locations.
         for i in 0..plans.len() {
-            rename(plans[i].gp, plans[i].gp_live, scores, removed);
+            if reaches(region, i) {
+                rename(plans[i].gp, plans[i].gp_live, scores, removed);
+            }
         }
         let free = removed & m.abi.available & ~m.abi.reserved();
         if free != 0 && frame > 0 {
             let largest = plans[0].frame;
             for id in 1..plans.len() {
                 if plans[id].frame > 0 &&
+                   reaches(region, id) &&
                    plans[id].gp_live.len() == 0 &&
                    plans[id].fp_live.len() == 0 {
                     let previous = plans[id - 1].gp;
@@ -855,7 +1041,7 @@ fn preserve_mixed_calls(
             }
         }
     }
-    return kept;
+    return (kept, region);
 }
 
 fn captures_values(FloatTarget t) -> bool {
@@ -988,6 +1174,479 @@ fn emit_graph_impl(
     );
 }
 
+// Both register files of a whole graph, before combined edge moves.
+class GraphPlan {
+    pub blocks: Vec<ScalarPlan>,
+    pub spills: int,
+    pub aligned: int,
+    pub frame: int,
+    pub locals: bool,
+    pub kept: int,
+    // Preserved floating registers, saved right after the spill slots.
+    pub floats: int,
+    pub late: Option<LateSaves>,
+}
+
+fn plan_graph(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Signature sig,
+    bool watched,
+    bool tracked,
+    bool movable,
+) -> Result<GraphPlan, Error> {
+    // A deferred comparison can increase peak spill pressure. Locals
+    // and result buffers share the frame across all blocks, so retry
+    // planning the whole graph before emitting any instructions.
+    // Keep private uses in both allocation attempts. Argument placement
+    // and emission still read the original graph.
+    let allocation = g;
+    if let Some(hooks) = t.hooks {
+        if let Some(uses) = hooks.uses {
+            allocation = uses.allocation;
+        }
+    }
+    // A watched branch predicate needs a real home before the terminator.
+    let fuse = !watched;
+    let first = plan_blocks(m, t, allocation, types, sig, fuse, movable);
+    let (plans, cursor, aligned, frame, has_locals) = match first {
+        Err(Error::FrameLimit(id)) => {
+            if !fuse {
+                raise Error::FrameLimit(id);
+            }
+            plan_blocks(m, t, allocation, types, sig, false, movable)?
+        },
+        Err(e) => {
+            raise e;
+        },
+        Ok(plan) => plan,
+    };
+    let (kept, region) = preserve_loop_inputs(m, t, g, plans, frame, tracked, movable)?;
+    if kept > 0 && cursor > 0 {
+        let spills = 0;
+        for plan in plans {
+            if plan.frame > spills {
+                spills = plan.frame;
+            }
+        }
+        // Both spill extents are ABI-aligned. frame_size requires an
+        // alignment divisible by 16 for wide locals or a result buffer,
+        // so shifting both local regions retains their original padding.
+        let removed = cursor - spills;
+        frame -= removed;
+        aligned -= removed;
+        cursor = spills;
+    }
+    align_spills(g, plans, cursor);
+    let late = late_saves(m, g, region, plans, kept);
+    return Ok(new GraphPlan(plans, cursor, aligned, frame, has_locals, kept, 0, late));
+}
+
+fn late_saves(
+    Machine m,
+    Graph g,
+    Option<Region> region,
+    Vec<ScalarPlan> plans,
+    int kept,
+) -> Option<LateSaves> {
+    if let Some(part) = region {
+        let rows: Vec<Vec<int>> = Vec::with_capacity(plans.len());
+        for plan in plans {
+            rows.push(plan.gp);
+        }
+        return save_later(m, g, part, rows, kept);
+    }
+    return None;
+}
+
+fn align_spills(Graph g, Vec<ScalarPlan> plans, int cursor) {
+    let n = g.blocks.len();
+    if cursor > 0 && n > 1 {
+        let incoming = incoming_spills(g);
+        let scratch: Vec<int> = Vec::new();
+        for id in 1..n {
+            let pred = incoming[id];
+            if pred >= 0 && plans[id].frame > 0 && plans[pred].frame > 0 {
+                align_incoming(g.blocks[pred].exit, id, plans[pred].gp, plans[id].gp, scratch);
+            }
+        }
+    }
+}
+
+fn plan_homes(GraphPlan plan) -> Homes {
+    let integers: Vec<Vec<int>> = Vec::with_capacity(plan.blocks.len());
+    let floats: Vec<Vec<int>> = Vec::with_capacity(plan.blocks.len());
+    let integer_saves: Vec<Vec<int>> = Vec::with_capacity(plan.blocks.len());
+    let float_saves: Vec<Vec<int>> = Vec::with_capacity(plan.blocks.len());
+    for p in plan.blocks {
+        integers.push(p.gp);
+        floats.push(p.regs);
+        integer_saves.push(p.gp_live);
+        float_saves.push(p.fp_live);
+    }
+    return new Homes(
+        integers,
+        floats,
+        integer_saves,
+        float_saves,
+        plan.kept + plan.floats,
+        plan.late,
+    );
+}
+
+// Split live ranges if the first plan keeps any value on the stack, and
+// return the new graph with its plan only if that touches the stack less.
+fn improve_mixed(
+    Machine m,
+    FloatTarget t,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Signature sig,
+    GraphPlan plan,
+    bool tracked,
+) -> Result<Option<(GraphPlan, SplitGraph)>, Error> {
+    let spilled = plan.spills > 0;
+    for p in plan.blocks {
+        spilled = spilled || p.spills();
+    }
+    if !spilled {
+        return Ok(None);
+    }
+    let first = plan_homes(plan);
+    if plan.spills == 0 && saves_once(g, first) {
+        return Ok(None);
+    }
+    let flow = analyze_flow(g.blocks)?;
+    let loops = layout(flow);
+    let best = plan_cost(m, g, first, loops.depth);
+    let result: Option<(GraphPlan, SplitGraph)> = None;
+    let most = if t.abi.setup.is_none() || tracked {
+        capacity(m.abi, 0)
+    } else {
+        0
+    };
+    let region = if most > 0 {
+        call_region(g, flow)
+    } else {
+        None
+    };
+    let calls = region;
+    let gp = t.abi.integer;
+    let free = count_live(gp.available & ~gp.reserved());
+    // Try again without the extra preserved registers if they were used.
+    let kept = most;
+    while kept >= 0 {
+        let smaller = most > plan.kept;
+        let s = split_graph(
+            m,
+            g,
+            types,
+            new Budget(free + kept, kept, count_live(t.available), 0),
+            loops.depth,
+            region,
+        );
+        if let Ok(next) = place_mixed(m, t, s, sig, kept, 0, flow, loops, region) {
+            smaller = next.kept > plan.kept;
+            let cost = plan_cost(m, s.graph, plan_homes(next), loops.depth);
+            if cost < best {
+                best = cost;
+                result = Some((next, s));
+            }
+        }
+        if region.is_some() && result.is_none() {
+            region = None;
+            continue;
+        }
+        kept = if kept == most && smaller {
+            plan.kept
+        } else {
+            -1
+        };
+    }
+    let extra = if most > 0 {
+        float_capacity(t, types)
+    } else {
+        0
+    };
+    if extra == 0 {
+        return Ok(result);
+    }
+    // Values in the other file can stay in their own preserved registers.
+    let (ahead, held) = match result {
+        Some(pair) => {
+            let (next, _) = pair;
+            (stores_floats(next), next.kept)
+        },
+        None => (stores_floats(plan), plan.kept),
+    };
+    while ahead {
+        let s = split_graph(
+            m,
+            g,
+            types,
+            new Budget(free + held, held, count_live(t.available) + extra, extra),
+            loops.depth,
+            calls,
+        );
+        if let Ok(next) = place_mixed(m, t, s, sig, held, extra, flow, loops, calls) {
+            if plan_cost(m, s.graph, plan_homes(next), loops.depth) < best {
+                return Ok(Some((next, s)));
+            }
+        }
+        ahead = calls.is_some();
+        calls = None;
+    }
+    return Ok(result);
+}
+
+// Only the low halves of these registers survive a call, so leave them
+// alone if the function keeps any vector.
+fn float_capacity(FloatTarget t, Vec<Vec<Width>> types) -> int {
+    for row in types {
+        for w in row {
+            if is_vector(w) {
+                return 0;
+            }
+        }
+    }
+    return t.preserved.len();
+}
+
+fn stores_floats(GraphPlan plan) -> bool {
+    for p in plan.blocks {
+        if saves_registers(p.fp_live) {
+            return true;
+        }
+        for loc in p.regs {
+            if loc >= FIRST_SLOT {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+fn mask_of(Vec<int> regs, int count) -> int {
+    let mask = 0;
+    for i in 0..count {
+        mask |= 1 << regs[i];
+    }
+    return mask;
+}
+
+fn place_mixed(
+    Machine m,
+    FloatTarget t,
+    SplitGraph s,
+    Signature sig,
+    int kept,
+    int floats,
+    Flow flow,
+    Layout loops,
+    Option<Region> region,
+) -> Result<GraphPlan, Error> {
+    let g = s.graph;
+    let n = g.blocks.len();
+    let gp = t.abi.integer;
+    let all = prefix_mask(m, kept);
+    let all_floats = mask_of(t.preserved, floats);
+    let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
+    let integer_rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    let float_rows: Vec<Vec<int>> = Vec::with_capacity(n);
+    let nearest = filled(n, -1);
+    let used = 0;
+    let used_floats = 0;
+    let leaf = true;
+    let (spills, locals, wide) = (0, 0, 0);
+    for i in 0..n {
+        let b = g.blocks[i];
+        let (stable, stable_floats) = if reaches(region, i) {
+            (all, all_floats)
+        } else {
+            (0, 0)
+        };
+        let usable = (gp.available & ~gp.reserved()) | stable;
+        let output = match b.exit {
+            Exit::Return(id) => id,
+            default => -1,
+        };
+        let f = new Function(b.params, g.result, b.nodes, output);
+        let from = nearest[i];
+        let near = new Hints(
+            stable,
+            stable_floats,
+            if from >= 0 {
+                hints(g, i, from, plans[from].gp, usable)
+            } else {
+                Vec::new()
+            },
+            if from >= 0 {
+                hints(g, i, from, plans[from].regs, t.available | stable_floats)
+            } else {
+                Vec::new()
+            },
+            wanted_homes(g, i, from, integer_rows),
+            wanted_homes(g, i, from, float_rows),
+            lasting_values(s, i),
+        );
+        let inputs = if i == 0 {
+            sig.args
+        } else {
+            Vec::new()
+        };
+        let last = wanted_uses(m, b, true, checked_exit(m, b, true), s.live);
+        let plan = plan_near(m, t, f, s.types[i], inputs, last, Some(near), true)?;
+        if retry_overflow(m, b, plan.gp) {
+            last = wanted_uses(m, b, false, -1, s.live);
+            plan = plan_near(m, t, f, s.types[i], inputs, last, Some(near), true)?;
+        }
+        for loc in plan.gp {
+            if loc >= 0 && loc < FIRST_SLOT {
+                used |= 1 << loc;
+            }
+        }
+        for loc in plan.regs {
+            if loc >= 0 && loc < FIRST_SLOT {
+                used_floats |= 1 << loc;
+            }
+        }
+        leaf = leaf && plan.gp_live.len() == 0 && plan.fp_live.len() == 0;
+        if plan.frame > spills {
+            spills = plan.frame;
+        }
+        locals += plan.local_bytes;
+        wide += plan.aligned_bytes;
+        if locals + wide > m.abi.frame_limit - spills {
+            raise Error::FrameLimit(i);
+        }
+        plans.push(plan);
+        integer_rows.push(plan.gp);
+        float_rows.push(plan.regs);
+        let (x, y) = successors(b.exit);
+        for next in [x, y] {
+            if next > i && (nearest[next] < 0 || loops.depth[i] >= loops.depth[nearest[next]]) {
+                nearest[next] = i;
+            }
+        }
+    }
+    while kept > 0 && (used & (1 << m.abi.preserved[kept - 1])) == 0 {
+        kept -= 1;
+    }
+    while floats > 0 && (used_floats & (1 << t.preserved[floats - 1])) == 0 {
+        floats -= 1;
+    }
+    let (frame, aligned) = frame_size(
+        m,
+        spills + floats * 8,
+        locals,
+        wide + result_bytes(sig),
+        n - 1,
+    )?;
+    if kept > capacity(m.abi, frame) {
+        raise Error::FrameLimit(0);
+    }
+    if leaf && n > 1 {
+        align_loop_homes(m, g, integer_rows, kept, flow, loops);
+        for i in 0..n {
+            plans[i].gp = integer_rows[i];
+        }
+    }
+    align_spills(g, plans, spills);
+    let late = if kept + floats > 0 {
+        late_saves(m, g, region, plans, kept)
+    } else {
+        None
+    };
+    if floats > 0 {
+        if let Some(next) = late {
+            late = None;
+            if let Some(part) = region {
+                let saved = mask_of(t.preserved, floats);
+                if let Some(homes) = arrive(g, part, float_rows, saved, t.available) {
+                    late = Some(new LateSaves(next.block, next.inside, next.arrivals, homes));
+                }
+            }
+        }
+    }
+    return Ok(new GraphPlan(plans, spills, aligned, frame, locals + wide > 0, kept, floats, late));
+}
+
+// One row of locations for both register files. Floating registers follow
+// the last slot, and a value in two words encodes both homes.
+fn combined(Vec<Width> widths, Vec<int> gp, Vec<int> regs, int base) -> Vec<int> {
+    let row: Vec<int> = Vec::with_capacity(widths.len());
+    for w in widths {
+        let id = row.len();
+        if floating(w) || is_vector(w) {
+            let r = regs[id];
+            let loc = if r >= 0 && r < FIRST_SLOT {
+                base + r
+            } else {
+                r
+            };
+            if split_words(w) && loc >= 0 {
+                let limit = base + 32;
+                loc = limit + gp[id] * limit + loc;
+            }
+            row.push(loc);
+        } else {
+            row.push(gp[id]);
+        }
+    }
+    return row;
+}
+
+/// Whether markers only ask for instruction offsets, not for values.
+fn source_only(GraphMarkers trace) -> bool {
+    for block in trace.blocks {
+        if let Some(points) = block {
+            for bound in points.bounds {
+                let (_, until) = bound;
+                if until != SOURCE_ONLY {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// Name the same instructions in a graph with split live ranges, so that a
+// line table does not change the code it describes.
+fn move_markers(GraphMarkers trace, Graph g, SplitGraph split) -> GraphMarkers {
+    let blocks: Vec<Option<Markers>> = Vec::with_capacity(trace.blocks.len());
+    for i in 0..trace.blocks.len() {
+        if let Some(points) = trace.blocks[i] {
+            let params = g.blocks[i].params.len();
+            let placed = split.placed[i];
+            let bounds: Vec<(int, int)> = Vec::with_capacity(points.bounds.len());
+            for bound in points.bounds {
+                let (before, until) = bound;
+                let k = before - params;
+                bounds
+                    .push(
+                        (
+                            if k < 0 {
+                                before
+                            } else if k < placed.len() {
+                                placed[k]
+                            } else {
+                                split.types[i].len()
+                            },
+                            until,
+                        ),
+                    );
+            }
+            blocks.push(Some(new Markers(bounds, points.emit, Vec::new(), Vec::new())));
+        } else {
+            blocks.push(None);
+        }
+    }
+    return new GraphMarkers(blocks, Vec::new());
+}
+
 fn emit_with_layout(
     Machine m,
     FloatTarget t,
@@ -1016,65 +1675,52 @@ fn emit_with_layout(
             if mapped {
                 offsets.push(0);
             }
-            return emit_classified(m, bank, f, types[0], sig);
+            let (code, _) = emit_classified(m, bank, f, types[0], sig)?;
+            return Ok(code);
         }
     }
-    // A deferred comparison can increase peak spill pressure. Locals
-    // and result buffers share the frame across all blocks, so retry
-    // planning the whole graph before emitting any instructions.
-    // Keep private uses in both allocation attempts. Argument placement
-    // and emission still read the original graph.
-    let allocation = g;
-    if let Some(hooks) = t.hooks {
-        if let Some(uses) = hooks.uses {
-            allocation = uses.allocation;
-        }
-    }
-    // A watched branch predicate needs a real home before the terminator.
-    let fuse = markers.is_none() || !watches;
-    // Watched intermediate addresses also need a physical location.
-    if !fuse {
+    // Watched intermediate addresses need a physical location.
+    if markers.is_some() && watches {
         m.indexed = None;
     }
-    let first = plan_blocks(m, t, allocation, types, sig, fuse);
-    let (plans, cursor, aligned, frame, has_locals) = match first {
-        Err(Error::FrameLimit(id)) => {
-            if !fuse {
-                raise Error::FrameLimit(id);
-            }
-            plan_blocks(m, t, allocation, types, sig, false)?
-        },
-        Err(e) => {
-            raise e;
-        },
-        Ok(plan) => plan,
-    };
-    let kept = preserve_loop_inputs(m, t, g, plans, frame, saves.is_some())?;
-    if kept > 0 && cursor > 0 {
-        let spills = 0;
-        for plan in plans {
-            if plan.frame > spills {
-                spills = plan.frame;
-            }
-        }
-        // Both spill extents are ABI-aligned. frame_size requires an
-        // alignment divisible by 16 for wide locals or a result buffer,
-        // so shifting both local regions retains their original padding.
-        let removed = cursor - spills;
-        frame -= removed;
-        aligned -= removed;
-        cursor = spills;
+    // Value ranges and hooks name the values of the original graph. A line
+    // table only names its instructions, which keep their order.
+    let plain = !captures_values(t) && !(watches && layout.is_some());
+    if let Some(trace) = markers {
+        plain = plain && !watches && source_only(trace);
     }
-    if cursor > 0 && n > 1 {
-        let incoming = incoming_spills(g);
-        let scratch: Vec<int> = Vec::new();
-        for id in 1..n {
-            let pred = incoming[id];
-            if pred >= 0 && plans[id].frame > 0 && plans[pred].frame > 0 {
-                align_incoming(g.blocks[pred].exit, id, plans[pred].gp, plans[id].gp, scratch);
+    let renamed: Option<SplitGraph> = None;
+    let active = markers;
+    let plan = plan_graph(
+        m,
+        t,
+        g,
+        types,
+        sig,
+        markers.is_some() && watches,
+        saves.is_some(),
+        plain,
+    )?;
+    if plain {
+        if let Some(better) = improve_mixed(m, t, g, types, sig, plan, saves.is_some())? {
+            let (next, split) = better;
+            plan = next;
+            if let Some(trace) = markers {
+                active = Some(move_markers(trace, g, split));
             }
+            renamed = Some(split);
+            g = split.graph;
+            types = split.types;
         }
     }
+    let plans = plan.blocks;
+    let (cursor, aligned, frame, kept) = (
+        plan.spills + plan.floats * 8,
+        plan.aligned,
+        plan.frame,
+        plan.kept,
+    );
+    let has_locals = plan.locals;
     if let Some(trace) = markers {
         trace.plans = plans;
     }
@@ -1090,39 +1736,68 @@ fn emit_with_layout(
             aligned = aligned + plan.aligned_bytes;
             cursor = cursor + plan.local_bytes;
         }
-        let widths = types[homes.len()];
-        let row: Vec<int> = Vec::with_capacity(widths.len());
-        for w in widths {
-            let id = row.len();
-            if floating(w) || is_vector(w) {
-                let r = plan.regs[id];
-                let loc = if r >= 0 && r < FIRST_SLOT {
-                    base + r
-                } else {
-                    r
-                };
-                if split_words(w) && loc >= 0 {
-                    let limit = base + 32;
-                    loc = limit + plan.gp[id] * limit + loc;
-                }
-                row.push(loc);
-            } else {
-                row.push(plan.gp[id]);
-            }
-        }
-        homes.push(row);
+        homes.push(combined(types[homes.len()], plan.gp, plan.regs, base));
     }
-    let body = new ScalarBody(unshared, t, sig, plans, base, local_bases, kept, saves, markers);
+    let late = plan.late;
+    if let Some(next) = late {
+        let params = g.blocks[next.block].params;
+        let row = combined(
+            params,
+            next.arrivals,
+            if next.floats.len() > 0 {
+                next.floats
+            } else {
+                plans[next.block].regs
+            },
+            base,
+        );
+        late = Some(new LateSaves(next.block, next.inside, row, []));
+    }
+    let body = new ScalarBody(
+        unshared,
+        t,
+        sig,
+        plans,
+        base,
+        local_bases,
+        kept,
+        new FloatArea(plan.floats, plan.spills),
+        needs_no_setup(t, g, plans),
+        saves,
+        active,
+    );
     if mapped {
-        let artifact = emit_layout_labels(body, m, g, types, homes, frame, kept, offsets)?;
+        let artifact = emit_layout_labels(body, m, g, types, homes, frame, kept, late, offsets)?;
         // Wait for the final branch layout. Retries reuse the same frame,
         // including any spill compaction and preserved register prefix.
         if let Some(map) = layout {
             map.capture(g, plans, local_bases, m.abi.aligned(frame + kept * 8));
+            if let Some(split) = renamed {
+                map.rename(split);
+            }
         }
+        copy_ranges(active, markers);
         return Ok(artifact);
     }
-    return emit_layout(body, m, g, types, homes, frame, kept);
+    let artifact = emit_layout(body, m, g, types, homes, frame, kept, late)?;
+    copy_ranges(active, markers);
+    return Ok(artifact);
+}
+
+// Give the results to the markers of the caller.
+fn copy_ranges(Option<GraphMarkers> from, Option<GraphMarkers> to) {
+    if let Some(source) = from {
+        if let Some(trace) = to {
+            for i in 0..source.blocks.len() {
+                if let Some(points) = trace.blocks[i] {
+                    if let Some(found) = source.blocks[i] {
+                        points.ranges = found.ranges;
+                        points.frames = found.frames;
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn plan_blocks(
@@ -1132,6 +1807,7 @@ fn plan_blocks(
     Vec<Vec<Width>> types,
     Signature sig,
     bool fuse,
+    bool forward,
 ) -> Result<(Vec<ScalarPlan>, int, int, int, bool), Error> {
     let n = g.blocks.len();
     let plans: Vec<ScalarPlan> = Vec::with_capacity(n);
@@ -1153,9 +1829,9 @@ fn plan_blocks(
         } else {
             Vec::new()
         };
-        let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, fuse))?;
+        let plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, fuse), forward)?;
         if fuse && retry_overflow(m, block, plan.gp) {
-            plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, false))?;
+            plan = scalar_plan(m, t, f, types[index], incoming, roots(m, block, false), forward)?;
         }
         if plan.frame > frame {
             frame = plan.frame;

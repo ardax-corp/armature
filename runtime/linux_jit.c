@@ -19,6 +19,24 @@
 #endif
 #endif
 
+#if defined(__x86_64__)
+#include <cpuid.h>
+#elif defined(__aarch64__)
+#include <sys/auxv.h>
+#elif defined(__riscv)
+/* Linux 6.4 riscv_hwprobe. Define the ABI for older sysroots. */
+#define HWPROBE_SYSCALL 258
+#define HWPROBE_IMA_EXT_0 4
+#define HWPROBE_ZBA (1ULL << 3)
+#define HWPROBE_ZBB (1ULL << 4)
+struct hwprobe_pair {
+    int64_t key;
+    uint64_t value;
+};
+#endif
+
+enum { ZBA = 1, ZBB = 2, POPCNT = 4, LZCNT = 8, BMI1 = 16, BMI2 = 32, LSE = 64 };
+
 int64_t armature_jit_machine(void) {
 #if defined(__linux__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && __SIZEOF_POINTER__ == 8
 # if defined(__x86_64__)
@@ -44,6 +62,34 @@ int64_t armature_jit_has_rvv(void) {
 #else
     return 0;
 #endif
+}
+
+int64_t armature_jit_features(void) {
+    int64_t found = 0;
+    if (!armature_jit_machine()) return 0;
+#if defined(__x86_64__)
+    /* These only use general registers, so no XSAVE state is involved. */
+    unsigned a, b, c, d;
+    if (__get_cpuid(1, &a, &b, &c, &d) && (c >> 23 & 1)) found |= POPCNT;
+    if (__get_cpuid_count(7, 0, &a, &b, &c, &d)) {
+        if (b >> 3 & 1) found |= BMI1;
+        if (b >> 8 & 1) found |= BMI2;
+    }
+    /* Without this bit the LZCNT encoding silently executes as BSR. */
+    if (__get_cpuid(0x80000001, &a, &b, &c, &d) && (c >> 5 & 1)) found |= LZCNT;
+#elif defined(__aarch64__)
+    if (getauxval(AT_HWCAP) >> 8 & 1) found |= LSE; /* HWCAP_ATOMICS */
+#elif defined(__riscv)
+    /* An empty CPU set asks for extensions common to all online harts.
+     * Older kernels fail the call, and unknown keys come back negative. */
+    struct hwprobe_pair pair = {HWPROBE_IMA_EXT_0, 0};
+    if (!syscall(HWPROBE_SYSCALL, &pair, 1UL, 0UL, (void *)0, 0UL) &&
+        pair.key == HWPROBE_IMA_EXT_0) {
+        if (pair.value & HWPROBE_ZBA) found |= ZBA;
+        if (pair.value & HWPROBE_ZBB) found |= ZBB;
+    }
+#endif
+    return found;
 }
 
 int64_t armature_jit_page(void) {

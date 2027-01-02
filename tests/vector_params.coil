@@ -304,7 +304,7 @@ test("source rows cover the entry words and match ordinary framed output") {
     }
 }
 
-test("unwind cleanup counts vector calls but only protects scalar ones") {
+test("unwind cleanup protects vector calls and counts unprotected ones") {
     let v = Width::F32x4;
     let w = Width::I64;
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
@@ -319,14 +319,22 @@ test("unwind cleanup counts vector calls but only protects scalar ones") {
         let (first, a) = sites[0];
         let (second, c) = sites[1];
         assert!(a == "rotate" && c == "consume" && first < second);
-        for call in [2, 4] {
-            let bad = new ReleaseArg(0, call, 1, "release");
-            assert!(
-                matches!(
-                    Err(Error::Unsupported(_)),
-                    Module::unwind(cpu).graph_cleanup_args("owner", g, [bad]),
-                ),
-            );
+        // Each owner follows the vector argument.
+        let both: Vec<ReleaseArg> = [
+            new ReleaseArg(0, 2, 1, "release"),
+            new ReleaseArg(0, 4, 1, "release"),
+        ];
+        let all = Module::unwind(cpu);
+        let names: Vec<string> = [];
+        for site in all.call_sites(all.graph_cleanup_args("owner", g, both)?)? {
+            let (_, name) = site;
+            names.push(name);
+        }
+        // Both calls use the same frame layout and release, so they share a pad.
+        let expected = ["rotate", "consume", "rotate", "release", "_Unwind_Resume"];
+        assert!(names.len() == expected.len());
+        for i in 0..names.len() {
+            assert!(names[i] == expected[i]);
         }
     }
 }
@@ -406,6 +414,19 @@ test("the allocation checker follows both halves of vectors across calls") {
                     g.blocks[0].exit = Exit::Return(out);
                     assert!(check_case(cpu, g)?);
                 }
+            }
+        }
+    }
+}
+
+test("a graph that only traps can still name any vector result") {
+    let w = Width::I64;
+    for cpu in linux() {
+        for v in [Width::I32x4, Width::F64x2, Width::I8x16, Width::I128] {
+            let g = new Graph([new Block([w, w], Vec::new(), Exit::Trap(0, 1))], v);
+            for tables in [false, true] {
+                let m = open_target(cpu, tables)?;
+                assert!(m.graph("stop", g).is_ok());
             }
         }
     }

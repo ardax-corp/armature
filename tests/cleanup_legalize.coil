@@ -1,8 +1,18 @@
 use armature::CallLog;
 use armature::builtins::Native;
+use armature::builtins::native_machine;
+use armature::a64::float_target as arm;
+use armature::rv64::float_target as riscv;
+use armature::x64::float_target as x86;
+use armature::cleanup_lower::remap_arguments;
 use armature::cleanup_lower::restore_calls;
+use armature::cleanup_plan::plan;
 use armature::cleanup_values::plan_values;
+use armature::ir::call_inputs;
 use armature::wide::expand_graph;
+use armature::wide::expand_graph_for;
+use armature::wide_args::PairRule;
+use armature::wide_args::Policy;
 use armature::dwarf::Line;
 use armature::elf::Module;
 use armature::elf::ReleaseValue;
@@ -309,7 +319,7 @@ test("wide lowering remaps packed cleanup owners and restores both vector call f
     ];
     let (sites, alloc) = plan_values(g, types, actions)?;
     let lowered = expand_graph(alloc, types)?;
-    let (restored, mapped) = restore_calls(g, types, alloc, lowered, sites)?;
+    let (restored, mapped) = restore_calls(g, types, alloc, lowered, sites, None)?;
     let ordinary = expand_graph(g, types)?;
     assert!(restored.blocks[0].nodes == ordinary.blocks[0].nodes);
     assert!(restored.blocks[0].exit == ordinary.blocks[0].exit);
@@ -344,5 +354,152 @@ test("wide lowering remaps packed cleanup owners and restores both vector call f
             let (_, symbol) = calls[i];
             assert!(symbol == symbols[i]);
         }
+    }
+}
+
+fn linux_policies() -> Vec<(Native, Policy)> {
+    return [
+        (
+            Native::SystemV64,
+            new Policy(x86(native_machine(Native::SystemV64)).abi, PairRule::Consecutive),
+        ),
+        (Native::Aapcs64, new Policy(arm(native_machine(Native::Aapcs64)).abi, PairRule::Even)),
+        (Native::Lp64d, new Policy(riscv(native_machine(Native::Lp64d)).abi, PairRule::Split)),
+    ];
+}
+
+test("vector calls keep the ordinary argument slots while their owners are remapped") {
+    let w = Width::I64;
+    let choices: Vec<Width> = [w, Width::I32, Width::F64, Width::F32, Width::I8x16, Width::F64x2];
+    let seed = 11;
+    let moved = 0;
+    for target in linux_policies() {
+        let (cpu, policy) = target;
+        for _ in 0..40 {
+            // Two owners, a function pointer and one value of each type. A
+            // third owner is loaded, and the call receives only some of them.
+            let b = Block::new(
+                [w, w, w, Width::I32, Width::F64, Width::F32, choices[4], choices[5]],
+            );
+            let owner = b.push(Node::Load(w, 0));
+            let params: Vec<Width> = [];
+            let inputs: Vec<int> = [];
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            for _ in 0..(1 + (seed >> 16) % 24) {
+                seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+                let kind = (seed >> 16) % 6;
+                params.push(choices[kind]);
+                inputs
+                    .push(
+                        if kind == 0 {
+                            (seed >> 24) & 1
+                        } else {
+                            kind + 2
+                        },
+                    );
+            }
+            // The last argument is always an owner.
+            params.push(w);
+            inputs.push(1);
+            seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+            let result = choices[(seed >> 16) % 6];
+            let proto = new Prototype(params, result);
+            let direct = b.push(Node::Direct("probe", inputs, result));
+            let log = new CallLog(Vec::new());
+            let indirect = b.push(Node::IndirectAt(2, inputs, proto, 9, log));
+            b.exit = Exit::Return(indirect);
+            let g = new Graph([b], result);
+            let types = verify_graph(g)?;
+            let ordinary = expand_graph_for(g, types, Some(policy))?;
+            let args: Vec<Vec<int>> = [];
+            for node in ordinary.blocks[0].nodes {
+                if let Some(pair) = call_inputs(node) {
+                    let (_, ids) = pair;
+                    args.push(ids);
+                }
+            }
+
+            // Private uses must not change the call that is emitted.
+            let values: Vec<ReleaseValue> = [
+                new ReleaseValue(0, direct, owner, "drop"),
+                new ReleaseValue(0, direct, 0, "drop"),
+                new ReleaseValue(0, indirect, 1, "late_drop"),
+                new ReleaseValue(0, indirect, owner, "late_drop"),
+            ];
+            let (sites, alloc) = plan_values(g, types, values)?;
+            let lowered = expand_graph_for(alloc, types, Some(policy))?;
+            let (restored, mapped) = restore_calls(g, types, alloc, lowered, sites, Some(policy))?;
+            let after = verify_graph(restored)?;
+            assert!(after == verify_graph(ordinary)?);
+            let found: Vec<Vec<int>> = [];
+            for node in restored.blocks[0].nodes {
+                if let Some(pair) = call_inputs(node) {
+                    let (_, ids) = pair;
+                    found.push(ids);
+                }
+            }
+            assert!(found == args && mapped.len() == 2);
+            // Entry slots precede the load, whose ID is the same in both graphs.
+            let (_, _, last) = mapped[1];
+            let (last_owner, _) = last[0];
+            let (loaded, _) = last[1];
+            assert!(last_owner == 1);
+            let at = loaded - restored.blocks[0].params.len();
+            assert!(restored.blocks[0].nodes[at] == Node::Load(w, 0));
+
+            // Argument positions follow the same owner into its ABI slot.
+            let end = inputs.len() - 1;
+            let entries = plan(g, types, [new ReleaseArg(0, indirect, end, "drop")])?;
+            let physical = remap_arguments(g, types, entries, Some(policy))?;
+            let (ordinal, _, owners) = physical[0];
+            let (slot, _) = owners[0];
+            assert!(ordinal == 1 && args[1][slot] == 1);
+            if slot != end {
+                moved += 1;
+            }
+
+            let m = Module::unwind(cpu);
+            let id = m.graph_cleanup_values("values", g, values)?;
+            assert!(log.sites.len() == 1);
+            let calls = m.call_sites(id)?;
+            let (_, name) = calls[0];
+            assert!(calls.len() == 7 && name == "probe");
+            let _ = m.graph_cleanup_args(
+                "arguments",
+                g,
+                [new ReleaseArg(0, direct, end, "drop"), new ReleaseArg(0, indirect, end, "drop")],
+            )?;
+            assert!(!(m.declare("probe", params, result)?));
+        }
+    }
+    // LP64D spends two slots on each vector, and padding on some of them.
+    assert!(moved > 20);
+}
+
+test("vector calls reject owners and values that cleanup cannot protect") {
+    let w = Width::I64;
+    let v = Width::I64x2;
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let b = Block::new([w, v]);
+        let wide = b.push(Node::WideConst(1, 2));
+        let call = b.push(Node::Direct("probe", [1, 0], v));
+        let mixed = b.push(Node::Direct("mixed", [1, wide, 0], v));
+        b.exit = Exit::Return(call);
+        let g = new Graph([b], v);
+        let m = Module::unwind(cpu);
+        let before = m.finish();
+        // A vector is one position, so there is no position for its second word.
+        for bad in [
+            new ReleaseArg(0, call, 0, "drop"),
+            new ReleaseArg(0, call, 2, "drop"),
+            new ReleaseArg(0, mixed, 2, "drop"),
+        ] {
+            assert!(m.graph_cleanup_args("guard", g, [bad]).is_err());
+        }
+        for bad in [new ReleaseValue(0, call, 1, "drop"), new ReleaseValue(0, mixed, 0, "drop")] {
+            assert!(m.graph_cleanup_values("guard", g, [bad]).is_err());
+        }
+        assert!(m.finish() == before);
+        let _ = m.graph_cleanup_args("guard", g, [new ReleaseArg(0, call, 1, "drop")])?;
     }
 }

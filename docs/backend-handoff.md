@@ -73,9 +73,9 @@ An object that parses successfully proves only the first step.
 
 | Destination | Existing path | High-value checks |
 | --- | --- | --- |
-| Linux x86-64 System V | ELF64, SSE2, Linux JIT | Mixed register banks, variadic calls, DWARF and live GDB registrations |
-| Linux AArch64 AAPCS64 | ELF64, NEON, Linux JIT | Indirect results, instruction cache synchronization |
-| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
+| Linux x86-64 System V | ELF64, SSE2, opt-in POPCNT, LZCNT, BMI1 and BMI2, Linux JIT | Mixed register banks, variadic calls, DWARF and live GDB registrations |
+| Linux AArch64 AAPCS64 | ELF64, NEON, opt-in LSE helpers, Linux JIT | Indirect results, instruction cache synchronization |
+| Linux [RV64 LP64D](riscv64.md) | ELF64, opt-in Zba, Zbb, A and V paths | I32 sign extension even for unsigned ABI values, floating argument exhaustion, baseline execution without extensions |
 | macOS Intel and Apple Silicon | Two Mach-O ABIs, native loaders, compact unwind and DWARF | Exercise each ABI separately, especially variadics, unwind fallback, debugger visibility and executable memory policy |
 | Windows x64, experimental | COFF, CodeView, dynamic function tables | Shadow space, positional arguments, stack probes, nonvolatile saves, PDB inspection and native stack walks |
 
@@ -95,7 +95,10 @@ both after any change to IR, passes, allocation or encoding.
 | Harness | Covers |
 | --- | --- |
 | `scripts/differential.sh` | Integer graphs, ordered stores, call pressure, spills and [symbolic allocation checks](differential.md#symbolic-allocation-checks) |
-| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+| `scripts/check-matrix.sh` | [Mixed types](differential.md#mixed-types-traps-and-rounding) including I128 and Bool, checked arithmetic that joins or traps, carry and borrow chains, conversions, four rounding modes, switches, unreachable blocks, slots, two-field structs, vectors by value, structs returned through a buffer, variadic calls, inlining and vectorization. The [allocation checker](differential.md#symbolic-allocation-checks) follows both register files |
+
+A [nightly run](fuzzing.md) of every random generator on new seeds opens an
+issue for each kind of failure.
 
 The [limit checks](differential.md#representable-limits) cover branch reach
 and frame sizes just inside and outside each encodable range, with the
@@ -103,8 +106,6 @@ source, call and unwind positions around branches that grow.
 
 **Audit.** Extend the matrix where evidence is missing.
 
-- Add by-value vector signatures and structs returned through a buffer to
-  random graphs, or record why the dedicated tests are enough.
 - Follow the [floating-point rules for passes](floating.md#what-a-pass-may-change).
   Any relaxation needs an explicit request in the IR.
 - For every new operation cover verification, use enumeration, remapping,
@@ -126,8 +127,7 @@ record layouts and exercise rejection before expanding classification.
 on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
 guide lists both mappings. Extend `VectorRule` with private copies for
 Windows, enable register vectors with natural stack packing for Apple
-Arm64, and run the same C fixture natively. Unwind cleanup still needs a
-packed call node to protect a call that takes or returns a vector.
+Arm64, and run the same C fixture natively.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -210,6 +210,11 @@ checks, narrow elements, several results, totals, minima and maxima.
   below the index limit is readable, because the packed loop reads ahead.
 - Totals wider than their elements, floating-point `Select`, and addresses
   that move backwards or skip elements.
+- Chains of vector operations in a function that takes or returns vectors.
+  Each vector lives in two I64 registers between operations, so each
+  operation builds its inputs in a stack slot first. Every further F32x4
+  addition in a chain takes 11 instructions on x86-64 and AArch64, where
+  one would do. Keep such values in one vector register inside a block.
 - Shifts by one count in all lanes. SSE2 has such an instruction, but
   kernels describe a count per lane.
 
@@ -221,26 +226,31 @@ order when required by scalar semantics. The suspended Coil adapter has
 [loop checks that could be rewritten](../adapters/README.md#what-is-worth-reusing-later)
 against plain graphs, such as stopping before a failing element.
 
-For each additional ISA feature specify a destination flag, baseline
-fallback, forced-mode error, cache identity and runtime availability check.
-Verify baseline code contains no optional instruction. Benchmark small
-inputs including dispatch and tail costs before enabling automatic selection.
+[Optional scalar instructions](cpu-features.md) are available on the three
+Linux targets. macOS and Windows do not accept them yet. Give any further
+feature the same flag, fallback, forced-mode error, cache identity and load
+check, and add it to `scripts/check-cpu-features.sh`.
 
 ### 7. Reduce compilation cost and generated program footprint
 
 **Audit before tuning.** Run `scripts/bench-costs.sh` on the same host
 before and after a change. The [cost baseline](costs.md) covers each stage,
 each graph pass on and off, memory, code size, stack traffic and run time
-for eight workloads. Then consult the [design measurements](design.md),
+for fifteen workloads, and `scripts/bench-compare.sh`
+[compares them](costs.md#compare-with-other-compilers) with Cranelift, GCC
+and Clang. Then consult the [design measurements](design.md),
 [parameter coalescing](coalesce-params.md), [small moves](small-moves.md)
 and [precision costs](precision.md).
 
 - Investigate loop homes, reuse of freed volatile registers, leaf saved
-  registers, next-use spilling and rematerialization. Include save/restore
-  cost and unwind bytes. Check allocation symbolically after changes.
-- Stop saving registers around a call for values that are only passed to
-  block parameters without a home. About 8% of the saves in the random
-  matrix graphs are of this kind.
+  registers and rematerialization. Include save/restore cost and unwind
+  bytes. Check allocation symbolically after changes.
+- [Split live ranges](design.md#split-live-ranges) where the emitter still
+  keeps the first plan: functions with value markers, straight-line
+  functions that return aggregates in floating registers, and vectors kept
+  as two words.
+- Two-word results used outside the block of their call still move
+  [through fixed register banks](design.md#two-word-results).
 - Inspect immediates, indexed addresses, comparison branches, fallthrough,
   jump sizing and redundant copies in final bytes. Retain a cleanup pass
   only when its effect pays for the scan. Verify every affected PC table.
@@ -262,10 +272,10 @@ requirements for new work. Keep the embedding protocol, private cache format and
 metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
-is separate from native readiness. A first experiment would validate a
-restricted integer buffer-fill kernel as SPIR-V, execute it on a software
-Vulkan implementation and compare against a scalar reference. Reject
-unsupported control flow and calls explicitly.
+is separate from native readiness. The [first experiment](spirv.md) compiles
+structured integer kernels and compares them with native code on a software
+Vulkan driver. Floats, vectors and a run on a real GPU are open. Start them
+only when a client needs them.
 
 ## Research issue index
 
@@ -294,6 +304,12 @@ dependencies, cross compilers, QEMU, debugger and platform-specific jobs.
 The [differential guide](differential.md) lists Python dependencies and
 seed replay instructions.
 
+The CI job `linux ok` passes when every Linux job of that workflow has
+passed. Check it before a merge. It includes the Windows fixtures under
+Wine, but not the native Windows and macOS jobs, which can wait for a
+runner. The [SPIR-V workflow](../.github/workflows/spirv.yml) reports
+separately.
+
 ```sh
 export PATH="$PWD/.tools:$PATH"
 scripts/check-docs.sh
@@ -308,12 +324,13 @@ host and toolchain prerequisites.
 
 | Change | Representative checks under `scripts/` |
 | --- | --- |
-| Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh` |
+| Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh`, `check-static-link.sh --cross` |
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
-| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
+| Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh` |
+| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
+| Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |
 
 **Working in parallel.** Assign separate owners to IR and tests, ABI and

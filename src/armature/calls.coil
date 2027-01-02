@@ -5,6 +5,7 @@ use armature::ir::call_inputs;
 use armature::Code;
 use armature::CallLog;
 use armature::machine::Machine;
+use armature::registers::count_live;
 use armature::stack::FIRST_SLOT;
 use armature::stack::adjust;
 use armature::stack::access;
@@ -109,15 +110,6 @@ fn emit_call(
         target.copy(code, dst, abi.result);
     }
     end_call(code, target, overflow, live, words);
-}
-
-fn count_live(int mask) -> int {
-    let count = 0;
-    while mask != 0 {
-        count = count + 1;
-        mask = mask & (mask - 1);
-    }
-    return count;
 }
 
 // The low words hold outgoing stack arguments and any extra register

@@ -125,6 +125,31 @@ common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
 
+Code generation revision 24 keeps floating values in
+[preserved registers](calls.md#preserved-registers) on AArch64 and RV64,
+passes two-word results [straight to their uses](design.md#two-word-results)
+and leaves the frame record out of [small leaf functions](design.md#leaf-functions-without-a-frame-record)
+with unwind tables. Upgrading from revision 23 repopulates both raw and
+scalar entries on every target. The record format stays at 1.
+
+Code generation revision 23 [saves preserved registers later](design.md#saves-after-an-early-return)
+in functions that can return without them. Upgrading from revision 22
+repopulates both raw and scalar entries on every target. The record format
+stays at 1.
+
+Code generation revision 22 [splits live ranges](design.md#split-live-ranges)
+in functions that keep values on the stack. Upgrading from revision 21
+repopulates both raw and scalar entries on every target. The record format
+stays at 1.
+
+Code generation revision 21 fixes two kinds of wrong code. On x86-64 and
+AArch64, packed vector operations could overwrite live F32 and F64 values
+when the graph also had an integer-only block. On those targets and RV64
+with Zba, an 8-byte struct with a floating field used the wrong register
+file at a base plus index address. Upgrading repopulates both raw and
+scalar entries on every target. Rebuild previously linked objects that contain either pattern. The
+record format stays at 1.
+
 Code generation revision 20 breaks false dependencies in x86-64 scalar
 conversions and square roots and omits unnecessary REX prefixes. Upgrading
 from revision 19 repopulates both raw and scalar entries on every target.

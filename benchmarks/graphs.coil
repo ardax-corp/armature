@@ -25,6 +25,7 @@ use armature::graph::generate_graph;
 use armature::branches::LocalAllocator;
 use armature::branches::Placements;
 use armature::branches::plan_for;
+use armature::split_homes::improve;
 use armature::branches::emit_plan;
 use armature::x64::SystemV;
 use armature::a64::Aapcs;
@@ -311,6 +312,19 @@ fn compile(Native t, Graph g) -> Result<Vec<byte>, Error> {
     };
 }
 
+// The plan that the compiler uses, with the graph that it belongs to.
+fn planned(
+    LocalAllocator alloc,
+    Graph g,
+    Vec<Vec<Width>> types,
+) -> Result<(Placements, Graph, Vec<Vec<Width>>), Error> {
+    let plan = plan_for(alloc, alloc.target, g)?;
+    if let Some(better) = improve(alloc.target, g, types, plan)? {
+        return Ok(better);
+    }
+    return Ok((plan, g, types));
+}
+
 fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error> {
     let nodes = 0;
     for b in g.blocks {
@@ -318,17 +332,19 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     }
     let alloc = new LocalAllocator(machine(t));
     let types = verify_graph(g)?;
-    let plan = plan_for(alloc, alloc.target, g)?;
+    let (plan, placed, widths) = planned(alloc, g, types)?;
     let bytes = compile(t, g)?;
     let compiler = match t {
         Native::SystemV64 => GraphCompiler::new(alloc.target, x64_nodes),
         Native::Aapcs64 => GraphCompiler::new(alloc.target, a64_nodes),
         Native::Lp64d => GraphCompiler::new(alloc.target, rv_nodes),
     };
-    if generate_graph(compiler, g)? != bytes {
+    // This helper does not split live ranges.
+    let simple = emit(t, alloc, g, types, plan_for(alloc, alloc.target, g)?)?;
+    if generate_graph(compiler, g)? != simple {
         raise Error::Unsupported("inconsistent reused backend output");
     }
-    let replayed = emit(t, alloc, g, types, plan)?;
+    let replayed = emit(t, alloc, placed, widths, plan)?;
     if replayed != bytes {
         raise Error::Unsupported("inconsistent benchmark output");
     }
@@ -349,14 +365,14 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
     let verified = mono_nanos();
     i = 0;
     while i < rounds {
-        let result = plan_for(alloc, alloc.target, g)?;
+        let (result, _, _) = planned(alloc, g, types)?;
         check = check + result.regs.len();
         i = i + 1;
     }
     let allocated = mono_nanos();
     i = 0;
     while i < rounds {
-        let result = emit(t, alloc, g, types, plan)?;
+        let result = emit(t, alloc, placed, widths, plan)?;
         check = check + result.len();
         i = i + 1;
     }
@@ -396,7 +412,7 @@ fn bench(Native t, Graph g, int rounds) -> Result<(Vec<byte>, Vec<byte>), Error>
         i = i + 1;
     }
     let scheduled = mono_nanos();
-    if check != rounds * (3 * g.blocks.len() + 4 * bytes.len() + ordered.len()) {
+    if check != rounds * (3 * g.blocks.len() + 3 * bytes.len() + simple.len() + ordered.len()) {
         raise Error::Unsupported("inconsistent benchmark output");
     }
     let _ = println(

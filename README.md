@@ -15,6 +15,9 @@ A compiler written in another language can send [typed functions from C](docs/ha
 to an in-process library and receive objects, raw code or loadable images.
 The [example clients](docs/clients.md) show a complete C host and a complete Coil program.
 
+An experimental backend compiles integer graphs to
+[compute shaders](docs/spirv.md) for Vulkan.
+
 See the [backend handoff](docs/backend-handoff.md) for design goals, remaining
 work, research issues and verification steps for contributors.
 
@@ -126,6 +129,7 @@ Its support is suspended. It is not built or tested in CI.
   Optional passes [reuse known loads](docs/graph-forward.md) and
   [remove overwritten private stores](docs/dead-stores.md).
   Compute offsets for [C structs and arrays](docs/memory.md#c-structs-and-arrays) at compile time.
+- Opt in to [POPCNT, BMI, Zba, Zbb and LSE](docs/cpu-features.md) for a known Linux destination.
 - [Register target factories](docs/targets.md#registering-a-target-by-name) and
   supply [custom ELF relocations](docs/targets.md#external-elf-relocations).
 - [Reuse compiled functions](docs/cache.md) between builds with a local
@@ -223,6 +227,11 @@ into C tests. Emulated execution checks all three targets against
 Python references. Tests cover signed boundaries, loops, spilled values,
 stack writes, stack pointer restoration, wide argument lists, overlapping buffers and callback argument order.
 
+Name parts to run less: `format`, `guide` (the examples of the guide),
+`units` and `objects`. `units:1/2` is the first of two shares, also for `guide`. For example
+`scripts/test.sh --cross objects`. To run several other checks at a time, write one
+command per line to `scripts/run-checks.py`.
+
 For macOS cross-linking from Linux, run `scripts/check-macho.sh` with
 Clang, ld64.lld and Unicorn. See the [Mach-O example](docs/modules.md#macos-x86-64).
 
@@ -252,6 +261,9 @@ and displacement boundaries.
 
 The [limit checks](docs/differential.md#representable-limits) run branches,
 frames and relocations just inside and just outside each representable range.
+
+[Fuzzing](docs/fuzzing.md) runs the random generators on new seeds every
+night. Run `scripts/fuzz.py --minutes 10` to do the same locally.
 
 ### Inspect an object
 
@@ -306,7 +318,9 @@ or predict overall application performance.
 
 On Linux, run `scripts/bench-costs.sh` to see what each graph pass costs
 to run and what it saves in code size, stack traffic and run time. See the
-[workloads, baseline and limits](docs/costs.md).
+[workloads, baseline and limits](docs/costs.md). On Linux x86-64, run
+`scripts/bench-compare.sh` to [compare Armature with Cranelift, GCC and
+Clang](docs/costs.md#compare-with-other-compilers) on the same workloads.
 
 On Linux x86-64, run `scripts/bench-precision.py` to measure private field
 promotion and direct call specialization. See the [baseline and measurement

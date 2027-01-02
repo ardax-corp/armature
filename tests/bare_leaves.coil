@@ -1,0 +1,78 @@
+use armature::builtins::Native;
+use armature::elf_unwind::target;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Unary;
+use armature::ir::Width;
+use tests::assert;
+
+const I = Width::I64;
+
+fn targets() -> Vec<Native> {
+    return [Native::SystemV64, Native::Aapcs64, Native::Lp64d];
+}
+
+// Six inputs that stay live across one operation.
+fn leaf(Node node) -> Graph {
+    let b = Block::new([I, I, I, I, I, I]);
+    let value = b.push(node);
+    for v in 0..6 {
+        value = b.push(Node::Apply(Binary::Xor, value, v));
+    }
+    b.exit = Exit::Return(value);
+    return new Graph([b], I);
+}
+
+// Whether the function has unwind rules of its own, and so a frame record.
+fn framed(Native t, Graph g) -> Result<bool, string> {
+    let (format, frames) = target(t);
+    if let Ok(_) = (format.graph)(g) {
+        return Ok(frames.trace.rules.offset() > 0);
+    }
+    raise "expected native code";
+}
+
+test("a function that calls nothing and needs no stack has no frame record") {
+    for t in targets() {
+        assert!(!framed(t, leaf(Node::Apply(Binary::Add, 4, 5)))?);
+        // The next function on the same target starts over.
+        let (format, frames) = target(t);
+        let b = Block::new([I]);
+        b.exit = Exit::Return(b.push(Node::Direct("g", [0], I)));
+        assert!((format.graph)(new Graph([b], I)).is_ok());
+        assert!(frames.trace.rules.offset() > 0);
+        assert!((format.graph)(leaf(Node::Apply(Binary::Add, 4, 5))).is_ok());
+        assert!(frames.trace.rules.offset() == 0);
+        assert!(framed(t, new Graph([b], I))?);
+    }
+}
+
+test("code that pushes registers keeps the frame record on x86-64") {
+    let nodes: Vec<Node> = [
+        Node::Apply(Binary::DivS, 4, 5),
+        Node::Apply(Binary::RemU, 4, 5),
+        Node::Apply(Binary::MulHighU, 4, 5),
+        Node::Unary(Unary::PopCount, 4),
+    ];
+    for node in nodes {
+        for t in targets() {
+            assert!(framed(t, leaf(node))? == (t == Native::SystemV64));
+        }
+    }
+}
+
+test("a stack object, a spill and a stack argument keep the frame record") {
+    for t in targets() {
+        let b = Block::new([I]);
+        let place = b.push(Node::StackSlot(8));
+        let _ = b.push(Node::Store(place, 0));
+        b.exit = Exit::Return(b.push(Node::Load(I, place)));
+        assert!(framed(t, new Graph([b], I))?);
+        let many = Block::new([I, I, I, I, I, I, I, I, I, I]);
+        many.exit = Exit::Return(many.push(Node::Apply(Binary::Add, 0, 9)));
+        assert!(framed(t, new Graph([many], I))?);
+    }
+}

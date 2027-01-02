@@ -73,7 +73,9 @@ fn main() {
             panic "missing table";
         },
     };
-    if writable || size != 16 || lookup.rows.len() != 2 || lookup.rows[1].line != 2 {
+    // The lookup has no frame record, so the address is its first instruction
+    // and replaces the row of the function.
+    if writable || size != 16 || lookup.rows.len() != 1 || lookup.rows[0].line != 2 {
         panic "incorrect table layout or debug rows";
     }
     let loaded = load_debug_lines(lookup.plan, HashMap::new(), ["lookup"], lookup.rows)?;

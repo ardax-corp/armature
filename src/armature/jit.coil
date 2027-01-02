@@ -3,6 +3,7 @@
 use armature::builtins::Native;
 use armature::image::Plan;
 use armature::compiled::Platform;
+use armature::features::Features;
 use armature::targets::PlatformAbi;
 use armature::targets::TargetSpec;
 use armature::macho::CPU_X86_64;
@@ -16,6 +17,7 @@ use collections::map::HashMap;
 extern "armature_jit" {
     fn armature_jit_machine() -> int;
     fn armature_jit_has_rvv() -> int;
+    fn armature_jit_features() -> int;
     fn armature_jit_page() -> int;
     fn armature_jit_reserve(int size) -> int;
     fn armature_jit_publish(int base, int ro, int rw, int size) -> int;
@@ -27,6 +29,8 @@ extern "armature_jit" {
 enum LoadError {
     UnsupportedHost,
     RequiresRvv,
+    // The features this process cannot execute.
+    RequiresFeatures(Features),
     WrongMachine(int, int),
     WrongPage(int, int),
     Link(Error),
@@ -58,7 +62,7 @@ fn host_target() -> Result<TargetSpec, LoadError> {
             raise LoadError::UnsupportedHost;
         },
     };
-    return Ok(new TargetSpec(abi, false));
+    return Ok(TargetSpec::baseline(abi));
 }
 
 /// Baseline code generation platform for this process, including its ABI.
@@ -80,6 +84,12 @@ fn host() -> Result<Native, LoadError> {
 /// Keep host() baseline so vector generation always requires an opt-in.
 fn has_rvv() -> bool {
     return armature_jit_has_rvv() == 1;
+}
+
+/// Optional scalar instructions this process can execute. Add the ones a
+/// JIT wants with TargetSpec::with. host_target() never selects any.
+fn host_features() -> Features {
+    return Features::from_mask(armature_jit_features()).unwrap_or(Features::none());
 }
 
 fn page_size() -> Result<int, LoadError> {
@@ -265,6 +275,10 @@ impl Loaded {
         let rvv = plan.requires_rvv();
         if rvv && !has_rvv() {
             raise LoadError::RequiresRvv;
+        }
+        let missing = plan.required_features().without(host_features());
+        if !missing.is_empty() {
+            raise LoadError::RequiresFeatures(missing);
         }
         let page = page_size()?;
         if plan.page_size() != page {

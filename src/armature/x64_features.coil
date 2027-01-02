@@ -1,0 +1,142 @@
+// Optional x86-64 scalar instructions. Every function returns false when
+// the selected features do not help, and the baseline encoder runs instead.
+use armature::Code;
+use armature::features::Feature;
+use armature::features::Features;
+use armature::ir::Binary;
+use armature::ir::Unary;
+
+// Three-byte VEX with L = 0. The inverted vvvv field names one more source.
+fn vex(Code code, int map, int prefix, int opcode, bool wide, int reg, int extra, int rm) {
+    code.emit(0xc4);
+    code.emit(0x40 | map | ((~reg & 8) << 4) | ((~rm & 8) << 2));
+    code.emit(
+        (if wide {
+            0x80
+        } else {
+            0
+        }) | ((~extra & 15) << 3) | prefix,
+    );
+    code.emit(opcode);
+    code.emit(0xc0 | ((reg & 7) << 3) | (rm & 7));
+}
+
+/// POPCNT, LZCNT and TZCNT define the result for a zero input.
+fn count(Code code, Features cpu, Unary op, bool wide, int dst, int src) -> bool {
+    let opcode = match op {
+        Unary::PopCount => if cpu.has(Feature::Popcnt) {
+            0x0fb8
+        } else {
+            0
+        },
+        Unary::Clz => if cpu.has(Feature::Lzcnt) {
+            0x0fbd
+        } else {
+            0
+        },
+        Unary::Ctz => if cpu.has(Feature::Bmi1) {
+            0x0fbc
+        } else {
+            0
+        },
+        default => 0,
+    };
+    if opcode == 0 {
+        return false;
+    }
+    // The mandatory prefix precedes REX.
+    code.emit(0xf3);
+    code.x86_rr(opcode, dst, src, wide);
+    return true;
+}
+
+/// Shift by a register without moving the count to RCX. Keep the two-byte
+/// legacy form when the operands already satisfy it.
+fn shift(
+    Code code,
+    Features cpu,
+    Binary op,
+    bool wide,
+    int dst,
+    int lhs,
+    int count,
+    bool immediate,
+) -> bool {
+    if !cpu.has(Feature::Bmi2) {
+        return false;
+    }
+    if immediate {
+        // RORX preserves its source. An in-place rotate is already shorter.
+        let mask = if wide {
+            63
+        } else {
+            31
+        };
+        let n = count & mask;
+        if dst == lhs || n == 0 || (op != Binary::RotL && op != Binary::RotR) {
+            return false;
+        }
+        vex(code, 3, 3, 0xf0, wide, dst, 0, lhs);
+        code.emit(
+            if op == Binary::RotL {
+                (-n) & mask
+            } else {
+                n
+            },
+        );
+        return true;
+    }
+    if dst == lhs && count == 1 && dst != 1 {
+        return false;
+    }
+    let prefix = match op {
+        Binary::Shl => 1,
+        Binary::ShrS => 2,
+        Binary::ShrU => 3,
+        default => 0,
+    };
+    if prefix == 0 {
+        return false;
+    }
+    vex(code, 2, prefix, 0xf7, wide, dst, count, lhs);
+    return true;
+}
+
+/// lhs & ~rhs. ANDN complements its first source, which VEX.vvvv names.
+fn and_not(Code code, Features cpu, bool wide, int dst, int lhs, int rhs) {
+    if cpu.has(Feature::Bmi1) {
+        vex(code, 2, 0, 0xf2, wide, dst, rhs, lhs);
+        return;
+    }
+    if lhs == rhs {
+        code.x86_rr(0x33, dst, dst, false);
+    } else if dst == rhs {
+        code.x86_rr(0xf7, 2, dst, wide); // NOT
+        code.x86_rr(0x23, dst, lhs, wide);
+    } else {
+        if dst != lhs {
+            code.x86_rr(0x8b, dst, lhs, wide);
+        }
+        code.x86_rr(0x0b, dst, rhs, wide);
+        code.x86_rr(0x33, dst, rhs, wide);
+    }
+}
+
+/// Baseline minimum and maximum. Both forms only need CMP and CMOV.
+fn extremum(Code code, Binary op, bool wide, int dst, int lhs, int rhs) {
+    if dst == rhs {
+        rhs = lhs;
+        lhs = dst;
+    }
+    if dst != lhs {
+        code.x86_rr(0x8b, dst, lhs, wide);
+    }
+    code.x86_rr(0x3b, dst, rhs, wide);
+    let replace = match op {
+        Binary::MinS => 0x0f4f, // CMOVG
+        Binary::MinU => 0x0f47, // CMOVA
+        Binary::MaxS => 0x0f4c, // CMOVL
+        default => 0x0f42, // CMOVB
+    };
+    code.x86_rr(replace, dst, rhs, wide);
+}

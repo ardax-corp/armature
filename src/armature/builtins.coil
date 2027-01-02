@@ -18,6 +18,18 @@ use armature::Artifact;
 use armature::rv64::machine as rv_machine;
 use armature::rv64::Lp64d;
 use armature::rv64::Rv64;
+use armature::rv64::tuned_machine as rv_tuned;
+use armature::rv64::emit_function_for as rv_emit_function;
+use armature::rv64::emit_graph_for as rv_emit_graph;
+use armature::x64::emit_function_for as x86_emit_function;
+use armature::x64::emit_graph_for as x86_emit_graph;
+use armature::a64::emit_function_for as arm_emit_function;
+use armature::a64::emit_graph_for as arm_emit_graph;
+use armature::features::Features;
+use armature::native_forms::native_graph;
+use armature::native_forms::native_nodes;
+use armature::ir::verify;
+use armature::graph::verify_graph;
 use armature::Target;
 use armature::machine::Machine;
 use armature::graph::Graph;
@@ -115,12 +127,87 @@ enum Native {
     Lp64d,
 }
 
+/// ELF e_machine.
+fn linux_machine(Native cpu) -> int {
+    return match cpu {
+        Native::SystemV64 => 62,
+        Native::Aapcs64 => 183,
+        Native::Lp64d => 243,
+    };
+}
+
 fn native_machine(Native t) -> Machine {
     return match t {
         Native::SystemV64 => x86_machine(),
         Native::Aapcs64 => arm_machine(),
         Native::Lp64d => rv_machine(),
     };
+}
+
+/// One Linux machine with optional instructions. The caller has already
+/// checked that they belong to this architecture.
+fn tuned_machine(Native cpu, Features features) -> Machine {
+    if cpu == Native::Lp64d {
+        return rv_tuned(features);
+    }
+    let m = native_machine(cpu);
+    m.features = features;
+    return m;
+}
+
+fn tuned_function(
+    Native cpu,
+    bool vector,
+    Features features,
+    Function f,
+) -> Result<Artifact, Error> {
+    let widths = verify(f)?;
+    f.nodes = native_nodes(f.nodes, f.params.len(), widths, features);
+    let m = tuned_machine(cpu, features);
+    return match cpu {
+        Native::SystemV64 => x86_emit_function(m, f, widths),
+        Native::Aapcs64 => arm_emit_function(m, f, widths),
+        Native::Lp64d => rv_emit_function(m, new Rv64(vector).packing(), f, widths),
+    };
+}
+
+fn tuned_graph(Native cpu, bool vector, Features features, Graph g) -> Result<Artifact, Error> {
+    let types = verify_graph(g)?;
+    let body = native_graph(g, types, features);
+    let m = tuned_machine(cpu, features);
+    return match cpu {
+        Native::SystemV64 => x86_emit_graph(m, body, types),
+        Native::Aapcs64 => arm_emit_graph(m, body, types),
+        Native::Lp64d => rv_emit_graph(m, new Rv64(vector).packing(), body, types),
+    };
+}
+
+/// The baseline format with optional instructions and, on RISC-V, their
+/// names in the ELF attributes. x86-64 and AArch64 have no ELF property
+/// for a single extension of this kind.
+fn tuned_elf(Native cpu, bool vector, Features features) -> ElfTarget {
+    let target = match cpu {
+        Native::SystemV64 => elf_target(Target::SystemV64),
+        Native::Aapcs64 => elf_target(Target::Aapcs64),
+        Native::Lp64d => riscv64_elf(new Rv64(vector)),
+    };
+    if features.is_empty() {
+        return target;
+    }
+    let function = fn (Function f) use (cpu, vector, features) => tuned_function(
+        cpu,
+        vector,
+        features,
+        f,
+    );
+    let graph = fn (Graph g) use (cpu, vector, features) => tuned_graph(cpu, vector, features, g);
+    target.function = function;
+    target.graph = graph;
+    if cpu == Native::Lp64d {
+        let bytes = new Rv64(vector).attributes_with(features);
+        target.attributes = Some((".riscv.attributes", 0x70000003, bytes));
+    }
+    return target;
 }
 
 fn linux_target(string arch) -> Result<Native, string> {

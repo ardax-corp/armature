@@ -17,6 +17,9 @@ static int64_t machine = 243;
 int64_t test_machine(int64_t id) { return machine = id; }
 int64_t armature_jit_machine(void) { return machine; }
 int64_t armature_jit_has_rvv(void) { ++probes; return enabled; }
+static int64_t features;
+int64_t test_features(int64_t mask) { return features = mask; }
+int64_t armature_jit_features(void) { return features; }
 int64_t armature_jit_page(void) { return sizeof(page); }
 int64_t armature_jit_reserve(int64_t size) {
     assert(!live && size == sizeof(page));

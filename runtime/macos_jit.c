@@ -21,6 +21,10 @@ int64_t armature_jit_has_rvv(void) {
     return 0;
 }
 
+int64_t armature_jit_features(void) {
+    return 0;
+}
+
 int64_t armature_jit_page(void) {
     if (!armature_jit_machine()) return -ENOTSUP;
     long page = sysconf(_SC_PAGESIZE);

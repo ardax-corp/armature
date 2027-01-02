@@ -136,6 +136,8 @@ fn scalar_target(Machine m) -> FloatTarget {
     target.abi.variadic = Variadic::Apple;
     target.abi.vectors = VectorRule::Unsupported;
     target.abi.stack = ArgumentStack::Natural(stack_argument);
+    // Compact unwind entries do not describe these registers.
+    target.preserved = [];
     return target;
 }
 

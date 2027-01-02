@@ -1,4 +1,4 @@
-// Match verified graph call sites to the scalar calls seen by the emitter.
+// Match verified graph call sites to the calls seen by the emitter.
 use armature::graph::Graph;
 use armature::flow::filled;
 use armature::ir::MAX_ARGUMENTS;
@@ -7,6 +7,8 @@ use armature::ir::call_result;
 use armature::ir::record_width;
 use armature::ir::buffer_result;
 use armature::ir::is_packed_call;
+use armature::ir::is_vector;
+use armature::ir::variadic_signature;
 use armature::ir::check_symbol;
 use armature::ir::Error;
 use armature::ir::Node;
@@ -21,7 +23,8 @@ class OnUnwind {
     pub release: string,
 }
 
-/// Release a zero-based argument position if the callee unwinds.
+/// Release a zero-based argument position if the callee unwinds. Count a
+/// vector as one position on every target.
 /// The result buffer occupies slot zero when present and cannot be released.
 /// Actions for one call run in the order supplied by the caller.
 class ReleaseArg {
@@ -80,9 +83,13 @@ fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error
     if args.len() > MAX_ARGUMENTS {
         raise Error::TooManyArguments(args.len());
     }
+    // Lowering splits vectors into words where the ABI does. Variadic calls
+    // have no vector form on any target.
+    let vectors = variadic_signature(node).is_none();
     for arg in args {
-        if !scalar(widths[arg]) {
-            raise Error::Unsupported("unwind cleanup requires scalar arguments");
+        let w = widths[arg];
+        if !scalar(w) && !(vectors && is_vector(w)) {
+            raise Error::Unsupported("unwind cleanup requires scalar or vector arguments");
         }
     }
     // PairPlan lowers aggregate arguments to scalar ABI slots before
@@ -95,7 +102,10 @@ fn check_call(Node node, Vec<int> args, Vec<Width> widths) -> Result<unit, Error
         if args.len() == 0 || widths[args[0]] != Width::I64 {
             raise Error::Unsupported("unwind cleanup requires an I64 result buffer");
         }
-    } else if !scalar(result) && !record_width(result) && result != Width::Void {
+    } else if !scalar(result) &&
+              !record_width(result) &&
+              !(vectors && is_vector(result)) &&
+              result != Width::Void {
         raise Error::Unsupported("unsupported unwind cleanup result");
     }
     return Ok(());
@@ -169,8 +179,8 @@ fn plan(
         }
         check_symbol(action.release)?;
     }
-    // Argument positions describe scalar ABI slots. Vector words are
-    // never individual ABI arguments, so packed calls have no ordinal here.
+    // Argument positions describe whole ABI arguments. A packed call lists
+    // vector words instead, so it has no ordinal here.
     let out: Vec<(int, string, Vec<(int, string)>)> = Vec::with_capacity(sites.len());
     let ordinal = 0;
     let next = 0;
