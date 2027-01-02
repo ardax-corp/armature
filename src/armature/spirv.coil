@@ -1,4 +1,4 @@
-// An experimental integer compute shader backend. It writes a SPIR-V 1.5
+// An experimental compute shader backend. It writes a SPIR-V 1.5
 // module for Vulkan 1.2, so it shares no register allocation, calling
 // convention or object format with the native targets.
 use armature::Artifact;
@@ -11,9 +11,13 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::GraphBackend;
+use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::Conversion;
 use armature::ir::Error;
+use armature::ir::Extension;
+use armature::ir::FloatCmp;
+use armature::ir::FloatOp;
 use armature::ir::Node;
 use armature::ir::Unary;
 use armature::ir::Width;
@@ -29,7 +33,7 @@ use collections::map::HashMap;
 
 /// Where one parameter of the graph comes from.
 enum Input {
-    // The next field of a C struct passed as push constants, I32 or I64.
+    // The next field of a C struct passed as push constants: I32, I64 or F32.
     Push,
     // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
     GlobalId(int),
@@ -43,21 +47,96 @@ class ComputeShader {
     pub inputs: Vec<Input>,
 }
 
+/// What F32 arithmetic has to guarantee. Vulkan leaves the first three
+/// open, and a device supports each of them or not.
+class FloatRules {
+    // Round to nearest, ties to even. Otherwise the device may round to zero.
+    pub nearest: bool,
+    // Keep NaN, infinities and the sign of zero.
+    pub special: bool,
+    // Keep subnormal numbers. Otherwise the device may replace them by zero.
+    pub subnormal: bool,
+    // Accept division and square root with the errors that Vulkan allows.
+    pub approximate: bool,
+}
+
+impl FloatRules {
+    /// The results of the native targets. Rejects division and square root.
+    pub static fn strict() -> FloatRules {
+        return new FloatRules(true, true, true, false);
+    }
+}
+
+/// Something the client has to check or enable before it uses a module.
+enum Feature {
+    Int64,
+    BufferAddress,
+    NearestF32,
+    SpecialF32,
+    SubnormalF32,
+}
+
+impl Feature {
+    /// The member of a Vulkan feature or property structure.
+    pub fn vulkan() -> string {
+        return match self {
+            Feature::Int64 => "shaderInt64",
+            Feature::BufferAddress => "bufferDeviceAddress",
+            Feature::NearestF32 => "shaderRoundingModeRTEFloat32",
+            Feature::SpecialF32 => "shaderSignedZeroInfNanPreserveFloat32",
+            Feature::SubnormalF32 => "shaderDenormPreserveFloat32",
+        };
+    }
+}
+
+/// Choices beyond the interface of a shader.
+class Options {
+    pub floats: FloatRules,
+}
+
+impl Options {
+    pub static fn new() -> Options {
+        return new Options(FloatRules::strict());
+    }
+}
+
+/// A SPIR-V module and what it requires from the device.
+class Shader {
+    pub bytes: Vec<byte>,
+    pub features: Vec<Feature>,
+}
+
+impl ComputeShader {
+    pub fn compile(Graph g, Options options) -> Result<Shader, Error> {
+        return build(self, g, verify_graph(g)?, options);
+    }
+}
+
+fn build(
+    ComputeShader shader,
+    Graph g,
+    Vec<Vec<Width>> types,
+    Options options,
+) -> Result<Shader, Error> {
+    check_shader(shader, g)?;
+    let m = Module::new(options.floats);
+    m.declare();
+    let entry = m.label();
+    let args = m.read_inputs(shader.inputs, g.blocks[0].params)?;
+    let top = new Scope(None, None, None);
+    let body = new Structure(g, types, shape(g)?, m, entry);
+    body.walk(new Tail(0, args, 1), top, 0)?;
+    return Ok(new Shader(m.assemble(shader.size), m.features()));
+}
+
 impl GraphBackend for ComputeShader {
     pub fn emit_graph(
         ComputeShader shader,
         Graph g,
         Vec<Vec<Width>> types,
     ) -> Result<Artifact, Error> {
-        check_shader(shader, g)?;
-        let m = Module::new();
-        m.declare();
-        let entry = m.label();
-        let args = m.read_inputs(shader.inputs, g.blocks[0].params);
-        let top = new Scope(None, None, None);
-        let body = new Structure(g, types, shape(g)?, m, entry);
-        body.walk(new Tail(0, args, 1), top, 0)?;
-        return Ok(new Artifact(m.assemble(shader.size), Vec::new()));
+        let out = build(shader, g, types, Options::new())?;
+        return Ok(new Artifact(out.bytes, Vec::new()));
     }
 }
 
@@ -87,8 +166,13 @@ fn check_shader(ComputeShader shader, Graph g) -> Result<unit, Error> {
                 if pushed > MAX_PUSHED {
                     raise Error::Unsupported("too many push constants in a compute shader");
                 }
-                if params[i] != Width::I32 && params[i] != Width::I64 {
-                    raise Error::Unsupported("a push constant is I32 or I64");
+                match params[i] {
+                    Width::I32 => {},
+                    Width::I64 => {},
+                    Width::F32 => {},
+                    default => {
+                        raise Error::Unsupported("a push constant is I32, I64 or F32");
+                    },
                 }
             },
             Input::GlobalId(axis) => {
@@ -131,8 +215,20 @@ const PUSH_CONSTANT = 9;
 
 const PHYSICAL = 5349;
 
+// Decorations.
+const NO_CONTRACTION = 42;
+
+// Execution modes of the float controls. The capability is five higher.
+const KEEP_SUBNORMAL = 4459;
+
+const KEEP_SPECIAL = 4461;
+
+const ROUND_NEAREST = 4462;
+
 // Instructions, by their number in the SPIR-V specification.
 enum Op {
+    ExtInstImport = 11,
+    ExtInst = 12,
     MemoryModel = 14,
     EntryPoint = 15,
     ExecutionMode = 16,
@@ -140,6 +236,7 @@ enum Op {
     TypeVoid = 19,
     TypeBool = 20,
     TypeInt = 21,
+    TypeFloat = 22,
     TypeVector = 23,
     TypeStruct = 30,
     TypePointer = 32,
@@ -156,14 +253,23 @@ enum Op {
     Decorate = 71,
     MemberDecorate = 72,
     CompositeExtract = 81,
+    ConvertFToU = 109,
+    ConvertFToS = 110,
+    ConvertSToF = 111,
+    ConvertUToF = 112,
     UConvert = 113,
     SConvert = 114,
     ConvertToPointer = 120,
+    Bitcast = 124,
     IAdd = 128,
+    FAdd = 129,
     ISub = 130,
+    FSub = 131,
     IMul = 132,
+    FMul = 133,
     UDiv = 134,
     SDiv = 135,
+    FDiv = 136,
     LogicalEqual = 164,
     LogicalNotEqual = 165,
     LogicalOr = 166,
@@ -180,6 +286,12 @@ enum Op {
     SLess = 177,
     ULessEqual = 178,
     SLessEqual = 179,
+    FEqual = 180,
+    FNotEqual = 183, // Also true for unordered operands.
+    FLess = 184,
+    FGreater = 186,
+    FLessEqual = 188,
+    FGreaterEqual = 190,
     ShiftRight = 194,
     ShiftRightSigned = 195,
     ShiftLeft = 196,
@@ -194,15 +306,6 @@ enum Op {
     BranchConditional = 250,
     Return = 253,
     Unreachable = 255,
-}
-
-fn value_type(Width w) -> Result<int, Error> {
-    return match w {
-        Width::I32 => Ok(UINT),
-        Width::I64 => Ok(ULONG),
-        Width::Bool => Ok(BOOL),
-        default => Err(Error::Unsupported("a compute shader has I32, I64 and Bool values only")),
-    };
 }
 
 fn comparison(Binary op) -> Op {
@@ -220,6 +323,9 @@ fn comparison(Binary op) -> Op {
     };
 }
 
+// The bits of positive infinity. A larger magnitude is NaN.
+const INFINITY = 0x7f800000;
+
 // The module sections that depend on the graph. Everything else is fixed.
 shared class Module {
     bound: int,
@@ -229,6 +335,11 @@ shared class Module {
     interface: Vec<int>,
     words: HashMap<int, int>,
     longs: HashMap<int, int>,
+    singles: HashMap<int, int>,
+    floats: FloatRules,
+    // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
+    float: int,
+    library: int,
 }
 
 fn append(Vec<int> out, int opcode, Vec<int> operands) {
@@ -247,7 +358,7 @@ fn extend(Vec<int> list, Vec<int> rest) -> Vec<int> {
 }
 
 impl Module {
-    pub static fn new() -> Module {
+    pub static fn new(FloatRules floats) -> Module {
         return new Module(
             FIRST_FREE,
             Vec::new(),
@@ -256,6 +367,10 @@ impl Module {
             Vec::new(),
             HashMap::new(),
             HashMap::new(),
+            HashMap::new(),
+            floats,
+            0,
+            0,
         );
     }
 
@@ -302,20 +417,40 @@ impl Module {
         self.emit(Op::Function, [VOID, MAIN, 0, SIGNATURE]);
     }
 
+    pub fn kind(Width w) -> Result<int, Error> {
+        return match w {
+            Width::I32 => Ok(UINT),
+            Width::I64 => Ok(ULONG),
+            Width::Bool => Ok(BOOL),
+            Width::F32 => {
+                if self.float == 0 {
+                    self.float = self.fresh();
+                    self.define(Op::TypeFloat, [self.float, 32]);
+                }
+                Ok(self.float)
+            },
+            default => Err(
+                Error::Unsupported("a compute shader has I32, I64, F32 and Bool values only"),
+            ),
+        };
+    }
+
     /// Constants are declared once, in order of first use.
     pub fn constant(int kind, int n) -> int {
         let known = if kind == ULONG {
             self.longs
+        } else if kind == self.float {
+            self.singles
         } else {
             self.words
         };
         // Bool shares the table of 32-bit numbers below zero.
         let key = if kind == BOOL {
             -1 - n
-        } else if kind == UINT {
-            n & 0xffffffff
-        } else {
+        } else if kind == ULONG {
             n
+        } else {
+            n & 0xffffffff
         };
         if let Some(id) = known.get(key) {
             return id;
@@ -334,6 +469,9 @@ impl Module {
         } else if kind == UINT {
             self.define(Op::Constant, [UINT, id, key]);
             self.words.insert(key, id);
+        } else if kind == self.float {
+            self.define(Op::Constant, [kind, id, key]);
+            self.singles.insert(key, id);
         } else {
             self.define(Op::Constant, [ULONG, id, n & 0xffffffff, (n >> 32) & 0xffffffff]);
             self.longs.insert(key, id);
@@ -369,7 +507,7 @@ impl Module {
         return self.variable(PUSH_CONSTANT, record);
     }
 
-    pub fn read_inputs(Vec<Input> inputs, Vec<Width> params) -> Vec<int> {
+    pub fn read_inputs(Vec<Input> inputs, Vec<Width> params) -> Result<Vec<int>, Error> {
         let fields: Vec<int> = Vec::new();
         let indexed = false;
         for i in 0..inputs.len() {
@@ -400,9 +538,9 @@ impl Module {
         }
         let args: Vec<int> = Vec::with_capacity(inputs.len());
         let next = 0;
-        for input in inputs {
+        for i in 0..inputs.len() {
             args.push(
-                match input {
+                match inputs[i] {
                     Input::GlobalId(axis) => self.value(
                         Op::CompositeExtract,
                         UINT,
@@ -418,12 +556,12 @@ impl Module {
                         let index = self.constant(UINT, next);
                         next += 1;
                         let field = self.value(Op::AccessChain, pointer, [record, index]);
-                        self.value(Op::Load, kind, [field])
+                        self.from_bits(self.kind(params[i])?, self.value(Op::Load, kind, [field]))
                     },
                 },
             );
         }
-        return args;
+        return Ok(args);
     }
 
     fn binary(Binary op, int kind, int a, int b) -> Result<int, Error> {
@@ -549,6 +687,155 @@ impl Module {
         return self.value(Op::Select, kind, [by_zero, self.constant(kind, -1), quotient]);
     }
 
+    // Memory holds an F32 as I32, so that loads and stores keep every bit.
+    fn from_bits(int kind, int id) -> int {
+        return if kind == self.float {
+            self.value(Op::Bitcast, kind, [id])
+        } else {
+            id
+        };
+    }
+
+    fn to_bits(int id) -> int {
+        return self.value(Op::Bitcast, UINT, [id]);
+    }
+
+    // One rounding per operation, as on the native targets.
+    fn rounded(int opcode, int a, int b) -> int {
+        let id = self.value(opcode, self.float, [a, b]);
+        self.decorate(Op::Decorate, [id, NO_CONTRACTION]);
+        return id;
+    }
+
+    fn check_approximate() -> Result<unit, Error> {
+        if !self.floats.approximate {
+            raise Error::Unsupported("Vulkan does not round a division or square root correctly");
+        }
+        return Ok(());
+    }
+
+    fn arithmetic(FloatOp op, int a, int b) -> Result<int, Error> {
+        let opcode = match op {
+            FloatOp::Add => Op::FAdd,
+            FloatOp::Sub => Op::FSub,
+            FloatOp::Mul => Op::FMul,
+            FloatOp::Div => {
+                self.check_approximate()?;
+                Op::FDiv
+            },
+        };
+        return Ok(self.rounded(opcode, a, b));
+    }
+
+    // Test for NaN on the bits. That works without any float control.
+    fn not_a_number(int id) -> int {
+        let size = self.value(
+            Op::BitwiseAnd,
+            UINT,
+            [self.to_bits(id), self.constant(UINT, 0x7fffffff)],
+        );
+        return self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+    }
+
+    fn relation(FloatCmp op, int a, int b) -> int {
+        let opcode = match op {
+            FloatCmp::Eq => Op::FEqual,
+            FloatCmp::Ne => Op::FNotEqual,
+            FloatCmp::Lt => Op::FLess,
+            FloatCmp::Le => Op::FLessEqual,
+            FloatCmp::Gt => Op::FGreater,
+            FloatCmp::Ge => Op::FGreaterEqual,
+            default => {
+                let either = self.value(
+                    Op::LogicalOr,
+                    BOOL,
+                    [self.not_a_number(a), self.not_a_number(b)],
+                );
+                return if op == FloatCmp::Unordered {
+                    either
+                } else {
+                    self.value(Op::LogicalNot, BOOL, [either])
+                };
+            },
+        };
+        return self.value(opcode, BOOL, [a, b]);
+    }
+
+    // Signs are bits, so that NaN and subnormal operands keep the others.
+    fn sign(int opcode, int mask, int a) -> int {
+        let bits = self.value(opcode, UINT, [self.to_bits(a), self.constant(UINT, mask)]);
+        return self.value(Op::Bitcast, self.float, [bits]);
+    }
+
+    fn unary(Unary op, int a) -> Result<int, Error> {
+        return match op {
+            Unary::Not => Ok(self.value(Op::LogicalNot, BOOL, [a])),
+            Unary::FloatNeg => Ok(self.sign(Op::BitwiseXor, 0x80000000, a)),
+            Unary::FloatAbs => Ok(self.sign(Op::BitwiseAnd, 0x7fffffff, a)),
+            Unary::Sqrt => {
+                self.check_approximate()?;
+                if self.library == 0 {
+                    self.library = self.fresh();
+                }
+                Ok(self.value(Op::ExtInst, self.float, [self.library, 31, a]))
+            },
+            default => Err(Error::Unsupported("a compute shader has no bit counts")),
+        };
+    }
+
+    // SPIR-V leaves a number outside the range of the result undefined.
+    // Convert zero instead and choose the limit from the bits. The range
+    // ends at a power of two, and an infinity is the largest number.
+    fn saturate(Extension e, int kind, int a) -> int {
+        let signed = e == Extension::Signed;
+        let wide = kind == ULONG;
+        let bits = self.to_bits(a);
+        let size = self.value(Op::BitwiseAnd, UINT, [bits, self.constant(UINT, 0x7fffffff)]);
+        let end = self.constant(
+            UINT,
+            if signed && wide {
+                0x5f000000
+            } else if signed {
+                0x4f000000
+            } else if wide {
+                0x5f800000
+            } else {
+                0x4f800000
+            },
+        );
+        // A negative unsigned input has the top bit set and is never below.
+        let tested = if signed {
+            size
+        } else {
+            bits
+        };
+        let inside = self.value(Op::ULess, BOOL, [tested, end]);
+        let safe = self.value(Op::Select, self.float, [inside, a, self.constant(self.float, 0)]);
+        let opcode = if signed {
+            Op::ConvertFToS
+        } else {
+            Op::ConvertFToU
+        };
+        let number = self.value(opcode, kind, [safe]);
+        let zero = self.constant(kind, 0);
+        let negative = self.value(Op::UGreaterEqual, BOOL, [bits, self.constant(UINT, 0x80000000)]);
+        let (low, high) = if !signed {
+            (0, -1)
+        } else if wide {
+            (1 << 63, (1 << 63) ^ -1)
+        } else {
+            (0x80000000, 0x7fffffff)
+        };
+        let limit = self.value(
+            Op::Select,
+            kind,
+            [negative, self.constant(kind, low), self.constant(kind, high)],
+        );
+        let invalid = self.value(Op::UGreater, BOOL, [size, self.constant(UINT, INFINITY)]);
+        let outside = self.value(Op::Select, kind, [invalid, zero, limit]);
+        return self.value(Op::Select, kind, [inside, number, outside]);
+    }
+
     fn convert(Conversion op, int kind, int a) -> Result<int, Error> {
         return match op {
             Conversion::Truncate => Ok(self.value(Op::UConvert, UINT, [a])),
@@ -556,33 +843,63 @@ impl Module {
             Conversion::SignExtend => Ok(self.value(Op::SConvert, ULONG, [a])),
             Conversion::ToBool => Ok(self.truth(kind, a)),
             Conversion::BoolToI32 => Ok(self.widen(a)),
-            default => Err(Error::Unsupported("a compute shader converts integers only")),
+            Conversion::Bitcast => {
+                let to = if kind == UINT {
+                    Width::F32
+                } else {
+                    Width::I32
+                };
+                Ok(self.value(Op::Bitcast, self.kind(to)?, [a]))
+            },
+            Conversion::SaturateI32(e) => Ok(self.saturate(e, UINT, a)),
+            Conversion::SaturateI64(e) => Ok(self.saturate(e, ULONG, a)),
+            Conversion::ToF32(e) => {
+                let opcode = if e == Extension::Signed {
+                    Op::ConvertSToF
+                } else {
+                    Op::ConvertUToF
+                };
+                Ok(self.value(opcode, self.kind(Width::F32)?, [a]))
+            },
+            default => Err(
+                Error::Unsupported("a compute shader converts between I32, I64, F32 and Bool only"),
+            ),
         };
     }
 
     // Pointer, alignment. Vulkan requires the natural alignment.
     fn place(int kind, int address, int offset) -> Result<(int, int), Error> {
         if kind == BOOL {
-            raise Error::Unsupported("a compute shader loads and stores I32 and I64 only");
+            raise Error::Unsupported("a compute shader loads and stores I32, I64 and F32 only");
         }
         if offset != 0 {
             address = self.value(Op::IAdd, ULONG, [address, self.constant(ULONG, offset)]);
         }
-        if kind == UINT {
-            return Ok((self.value(Op::ConvertToPointer, UINT_POINTER, [address]), 4));
+        if kind == ULONG {
+            return Ok((self.value(Op::ConvertToPointer, ULONG_POINTER, [address]), 8));
         }
-        return Ok((self.value(Op::ConvertToPointer, ULONG_POINTER, [address]), 8));
+        return Ok((self.value(Op::ConvertToPointer, UINT_POINTER, [address]), 4));
     }
 
     fn load(int kind, int address, int offset) -> Result<int, Error> {
         let (pointer, bytes) = self.place(kind, address, offset)?;
-        return Ok(self.value(Op::Load, kind, [pointer, 2, bytes])); // Aligned
+        let held = if kind == self.float {
+            UINT
+        } else {
+            kind
+        };
+        return Ok(self.from_bits(kind, self.value(Op::Load, held, [pointer, 2, bytes]))); // Aligned
     }
 
     // The result of a store is the stored value.
     fn store(int kind, int address, int offset, int id) -> Result<int, Error> {
         let (pointer, bytes) = self.place(kind, address, offset)?;
-        self.emit(Op::Store, [pointer, id, 2, bytes]); // Aligned
+        let held = if kind == self.float {
+            self.to_bits(id)
+        } else {
+            id
+        };
+        self.emit(Op::Store, [pointer, held, 2, bytes]); // Aligned
         return Ok(id);
     }
 
@@ -590,24 +907,60 @@ impl Module {
     /// values before it.
     pub fn node(Node node, Vec<int> ids, Vec<Width> types) -> Result<int, Error> {
         return match node {
-            Node::Const(w, n) => Ok(self.constant(value_type(w)?, n)),
-            Node::Apply(op, a, b) => self.binary(op, value_type(types[a])?, ids[a], ids[b]),
-            Node::Select(c, yes, no) => {
-                let flag = self.truth(value_type(types[c])?, ids[c]);
-                Ok(self.value(Op::Select, value_type(types[yes])?, [flag, ids[yes], ids[no]]))
+            Node::Const(w, n) => Ok(self.constant(self.kind(w)?, n)),
+            Node::Apply(op, a, b) => self.binary(op, self.kind(types[a])?, ids[a], ids[b]),
+            Node::Float(op, a, b) => {
+                let _ = self.kind(types[a])?;
+                self.arithmetic(op, ids[a], ids[b])
             },
-            Node::Convert(op, a) => self.convert(op, value_type(types[a])?, ids[a]),
-            Node::Unary(Unary::Not, a) => Ok(self.value(Op::LogicalNot, BOOL, [ids[a]])),
-            Node::Load(w, p) => self.load(value_type(w)?, ids[p], 0),
-            Node::LoadAt(w, p, offset) => self.load(value_type(w)?, ids[p], offset),
-            Node::Store(p, a) => self.store(value_type(types[a])?, ids[p], 0, ids[a]),
-            Node::StoreAt(p, offset, a) => self.store(value_type(types[a])?, ids[p], offset, ids[a]),
+            Node::CompareFloat(op, a, b) => {
+                let _ = self.kind(types[a])?;
+                Ok(self.relation(op, ids[a], ids[b]))
+            },
+            Node::Select(c, yes, no) => {
+                let flag = self.truth(self.kind(types[c])?, ids[c]);
+                Ok(self.value(Op::Select, self.kind(types[yes])?, [flag, ids[yes], ids[no]]))
+            },
+            Node::Convert(op, a) => self.convert(op, self.kind(types[a])?, ids[a]),
+            Node::Unary(op, a) => {
+                let _ = self.kind(types[a])?;
+                self.unary(op, ids[a])
+            },
+            Node::Load(w, p) => self.load(self.kind(w)?, ids[p], 0),
+            Node::LoadAt(w, p, offset) => self.load(self.kind(w)?, ids[p], offset),
+            Node::Store(p, a) => self.store(self.kind(types[a])?, ids[p], 0, ids[a]),
+            Node::StoreAt(p, offset, a) => self.store(self.kind(types[a])?, ids[p], offset, ids[a]),
             default => Err(
-                Error::Unsupported(
-                    "a compute shader has scalar integer arithmetic and memory access only",
-                ),
+                Error::Unsupported("a compute shader has scalar arithmetic and memory access only"),
             ),
         };
+    }
+
+    // The float controls of this module, each with its execution mode. A
+    // module without F32 does not ask for them.
+    fn controls() -> Vec<(Feature, int)> {
+        let list: Vec<(Feature, int)> = Vec::new();
+        if self.float == 0 {
+            return list;
+        }
+        if self.floats.nearest {
+            list.push((Feature::NearestF32, ROUND_NEAREST));
+        }
+        if self.floats.special {
+            list.push((Feature::SpecialF32, KEEP_SPECIAL));
+        }
+        if self.floats.subnormal {
+            list.push((Feature::SubnormalF32, KEEP_SUBNORMAL));
+        }
+        return list;
+    }
+
+    pub fn features() -> Vec<Feature> {
+        let list: Vec<Feature> = [Feature::Int64, Feature::BufferAddress];
+        for (feature, _) in self.controls() {
+            list.push(feature);
+        }
+        return list;
     }
 
     pub fn assemble((int, int, int) size) -> Vec<byte> {
@@ -616,11 +969,22 @@ impl Module {
         for capability in [1, 11, 5347] { // Shader, Int64, PhysicalStorageBufferAddresses
             append(head, Op::Capability, [capability]);
         }
+        let controls = self.controls();
+        for (_, mode) in controls {
+            append(head, Op::Capability, [mode + 5]);
+        }
+        if self.library != 0 {
+            // "GLSL.std.450" with its terminator.
+            append(head, Op::ExtInstImport, [self.library, 0x4c534c47, 0x6474732e, 0x3035342e, 0]);
+        }
         append(head, Op::MemoryModel, [5348, 1]); // PhysicalStorageBuffer64, GLSL450
         // GLCompute, then "main" with its terminator.
         append(head, Op::EntryPoint, extend([5, MAIN, 0x6e69616d, 0], self.interface));
         let (x, y, z) = size;
         append(head, Op::ExecutionMode, [MAIN, 17, x, y, z]); // LocalSize
+        for (_, mode) in controls {
+            append(head, Op::ExecutionMode, [MAIN, mode, 32]);
+        }
         let words = head.len() + self.decorations.len() + self.globals.len() + self.code.len();
         let out = Code::reserve(words * 4);
         for section in [head, self.decorations, self.globals, self.code] {
@@ -769,7 +1133,7 @@ impl Structure {
             raise Error::Unsupported("too many branches to one shader block");
         }
         for i in 0..j.params.len() {
-            let kind = value_type(self.graph.blocks[j.block].params[i])?;
+            let kind = self.out.kind(self.graph.blocks[j.block].params[i])?;
             let operands: Vec<int> = [kind, j.params[i]];
             for (from, args) in j.sources {
                 operands.push(args[i]);
@@ -860,7 +1224,7 @@ impl Structure {
         let types = self.types[index];
         let ids: Vec<int> = Vec::with_capacity(types.len());
         for i in 0..params.len() {
-            let _ = value_type(types[i])?;
+            let _ = self.out.kind(types[i])?;
             ids.push(params[i]);
         }
         for node in b.nodes {
@@ -873,7 +1237,7 @@ impl Structure {
             },
             Exit::Jump(e) => Ok(Some(self.arguments(e, ids))),
             Exit::Branch(c, yes, no) => {
-                let flag = self.out.truth(value_type(types[c])?, ids[c]);
+                let flag = self.out.truth(self.out.kind(types[c])?, ids[c]);
                 // Arms that only meet further out still pass through here.
                 let target = self.shape.meets[index];
                 if target < 0 {
