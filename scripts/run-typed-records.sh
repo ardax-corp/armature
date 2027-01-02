@@ -61,6 +61,19 @@ for flags in 0 3; do
         done
     fi
 done
+if [[ $arch == *-macos ]]; then
+    # Owners released by landing pads while a C++ exception passes.
+    for group in throwing conditional pair_cleanup managed_pairs; do
+        src="tests/typed_$group.cpp"
+        if [[ $group == pair_cleanup ]]; then src=tests/pair_cleanup.cpp; fi
+        for flags in 2 3; do
+            output="$fixtures/$arch-unwind_$group-$flags.exe"
+            "${cxx[@]}" -std=c++17 -O2 -Wall -Wextra -Werror -fomit-frame-pointer -DPAIR_TYPED "$src" \
+                "$fixtures/$arch-unwind_$group-$flags.o" -o "$output"
+            run "$output"
+        done
+    done
+fi
 if [[ ${3:-} == --direct ]]; then
     for name in extern_bool extern_integers extern_void extern_ptr direct_handles direct_arrays direct_reads direct_writes direct_elements direct_owned direct_borrow_joins direct_replace direct_keep direct_returned direct_live direct_live_checked direct_live_multi direct_live_branch direct_live_nested; do
         output="$fixtures/$arch-$name.exe"

@@ -6,6 +6,7 @@ use armature::ir::Conversion;
 use armature::ir::Node;
 use armature::ir::Width;
 use armature::ir::infer;
+use armature::ir::is_comparison;
 use armature::ir::narrow_bytes;
 use armature::ir::width_bytes;
 use armature::flow::successors;
@@ -373,6 +374,21 @@ impl Trace {
             }
         }
         return None;
+    }
+
+    /// Whether the value can only be zero or one.
+    pub fn is_flag(int id) -> bool {
+        if self.widths[id] == Width::Bool {
+            return true;
+        }
+        return match self.node(id) ?? Node::Const(Width::I64, 0) {
+            Node::Apply(op, a, b) => is_comparison(op) ||
+                                     ((op == Binary::And || op == Binary::Or) &&
+                                      self.is_flag(a) &&
+                                      self.is_flag(b)),
+            Node::Convert(Conversion::BoolToI32, _) => true,
+            default => false,
+        };
     }
 
     /// Base address, displacement and byte count of a load or store.

@@ -1,9 +1,9 @@
-use armature::builtins::{Native, linux_target};
 use env::args;
-use armature::elf::Module;
-use armature::elf::OnUnwind;
-use armature::elf::ReleaseArg;
-use armature::elf::ReleaseValue;
+use armature::cleanup_plan::OnUnwind;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
+use armature::cleanup_writer::open_cleanup;
 use armature::ir::Binary;
 use armature::ir::FloatOp;
 use armature::ir::Prototype;
@@ -14,33 +14,42 @@ use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::ir::Node;
 use armature::ir::Width;
+use armature::targets::TargetSpec;
 use armature::vector::Kernel;
 use armature::vector::Shape;
 use armature::vector::Step;
 use io::stdout;
 use io::sync::write_all;
 
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
+    };
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
-    let cpu = if argv.len() == 1 {
-        Native::SystemV64
+    let name = if argv.len() == 1 {
+        "x86_64"
     } else if argv.len() == 2 {
-        match linux_target(argv[1]) {
-            Ok(target) => target,
-            Err(message) => {
-                raise Error::Unsupported(message);
-            },
-        }
+        argv[1]
     } else {
         raise Error::BadBody;
     };
-    let m = Module::unwind(cpu);
+    let m = open(name)?;
     let w = Width::I64;
     let b = Block::new([w, w]);
     let first = b.push(Node::Direct("step", [0, 1], w));
     let second = b.push(Node::Direct("step", [0, first], w));
     b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, second, 1)));
-    let _ = m.graph_cleanup(
+    let _ = (m.graph)(
         "process",
         new Graph([b], w),
         [new OnUnwind(0, first, "drop_first"), new OnUnwind(0, second, "drop_second")],
@@ -56,7 +65,7 @@ fn main() {
     yes.exit = Exit::Return(id);
     let no = Block::new([w, w]);
     no.exit = Exit::Return(no.push(Node::Direct("step", [0, 1], w)));
-    let _ = m.graph_cleanup(
+    let _ = (m.graph)(
         "choose",
         new Graph([entry, yes, no], w),
         [new OnUnwind(1, id, "drop_first")],
@@ -66,7 +75,7 @@ fn main() {
     let batch = Block::new([w, w, w, w, w, w]);
     let result = batch.push(Node::Direct("batch_step", [5, 1, 0, 4, 3, 2], w));
     batch.exit = Exit::Return(result);
-    let _ = m.graph_cleanup_args(
+    let _ = (m.graph_args)(
         "batch",
         new Graph([batch], w),
         [
@@ -106,7 +115,7 @@ fn main() {
         } else {
             "via_name"
         };
-        let _ = m.graph_cleanup_args(
+        let _ = (m.graph_args)(
             name,
             new Graph([block], d),
             [
@@ -130,7 +139,7 @@ fn main() {
     for i in 0..owners.len() {
         drops.push(new ReleaseValue(0, probe, owners[owners.len() - 1 - i], "drop_value"));
     }
-    let _ = m.graph_cleanup_values("pressure", new Graph([pressure], w), drops)?;
+    let _ = (m.graph_values)("pressure", new Graph([pressure], w), drops)?;
     // All 25 inputs are live together, exceeding both native SIMD banks.
     // The scalar expansion and the I128 addition each change local IDs.
     let remap = Block::new([w, w, w]);
@@ -161,12 +170,12 @@ fn main() {
     let index = remap.push(Node::Word(quotient, 0));
     let guarded = remap.push(Node::Direct("probe", [index], w));
     remap.exit = Exit::Return(remap.push(Node::Apply(Binary::Xor, guarded, other)));
-    let _ = m.graph_cleanup_values(
+    let _ = (m.graph_values)(
         "remapped",
         new Graph([remap], w),
         [new ReleaseValue(0, guarded, owner, "drop_remapped")],
     )?;
-    if write_all(stdout(), m.finish()).is_err() {
+    if write_all(stdout(), (m.object.code.finish)()?).is_err() {
         raise Error::Unsupported("write failed");
     }
 }

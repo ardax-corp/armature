@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Link Darwin objects with LLD and run their code without a Mac.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PWD/.tools:$PATH"
@@ -8,6 +9,12 @@ if ! command -v "$linker" >/dev/null && [[ -z ${LD64_LLD:-} ]] && command -v rus
     linker="$(rustc --print target-libdir)/../bin/gcc-ld/ld64.lld"
 fi
 roots=(--fold-calls off --root src --root "${COIL_STDLIB:-../coil-stdlib/src}")
+builds=()
+for name in graph buffer pair; do
+    coil package "${roots[@]}" "examples/${name}_cleanup.coil" -o "target/emit-macho-$name" &
+    builds+=($!)
+done
+for build in "${builds[@]}"; do wait "$build"; done
 for arch in x86_64 arm64; do
     prefix="target/macho-$arch"
     flags=(-target "$arch-apple-macos11" -ffreestanding -fno-stack-protector -O2)
@@ -32,4 +39,11 @@ for arch in x86_64 arm64; do
     "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -e _run_macho \
         -o "$prefix-linked" "$prefix-c.o" "$prefix.o" "$prefix-vectors.o" "${extra[@]}" "${imports[@]}"
     python3 tests/macho.py "$prefix.o" "$prefix-linked" "$arch"
+    # scripts/run-macos-cleanup.sh throws through these objects on a Mac.
+    for name in graph buffer pair; do
+        "target/emit-macho-$name" "$target" >"$prefix-$name-cleanup.o"
+        python3 tests/macho_cleanup.py "$prefix-$name-cleanup.o"
+        "$linker" -arch "$arch" -platform_version macos 11.0 11.0 -dylib -undefined dynamic_lookup \
+            -o "$prefix-$name-cleanup.dylib" "$prefix-$name-cleanup.o"
+    done
 done

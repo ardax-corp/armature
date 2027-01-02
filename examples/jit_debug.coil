@@ -1,6 +1,6 @@
-// Run under GDB with scripts/check-jit-debug.sh. Only the outer function
+// Run under GDB with scripts/check-jit-debug.sh, or under LLDB on Linux
+// and macOS with scripts/check-jit-lldb.sh. Only the outer function
 // is callable through Loaded, but both functions should have symbols.
-use armature::builtins::Native;
 use armature::dwarf::DebugInfo;
 use armature::dwarf::Field;
 use armature::dwarf::Type;
@@ -18,10 +18,12 @@ use armature::ir::Node;
 use armature::ir::Width;
 use armature::jit::LoadError;
 use armature::jit::Loaded;
-use armature::jit::host;
+use armature::jit::host_target;
 use armature::jit::page_size;
 use armature::jit_debug::load_debug_info;
 use armature::jit_debug::load_debug_with_data;
+use armature::targets::Isa;
+use armature::targets::TargetSpec;
 use collections::map::HashMap;
 use io::sync::println;
 
@@ -30,8 +32,13 @@ extern "jit_debug_host" {
     fn jit_test_checkpoint() -> int;
 }
 
-fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
-    let m = Module::unwind(cpu);
+fn build(TargetSpec spec, int page) -> Result<(Plan, int, DebugInfo), Error> {
+    let m = match Module::for_target(spec, true) {
+        Ok(module) => module,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
     let w = Width::I64;
     let outer = Function::new([w], w);
     let last = outer.push(Node::Address("armature_test_last"));
@@ -61,14 +68,14 @@ fn build(Native cpu, int page) -> Result<(Plan, int, DebugInfo), Error> {
     let distance = plan.entry("armature_test_local")? - plan.entry("armature_test_entry")?;
     // Point each entry at the statement that builds that function.
     let path = "examples/jit_debug.coil";
-    let rows: Vec<Line> = [new Line(entry_id, 0, path, 36, 5), new Line(local_id, 0, path, 43, 5)];
+    let rows: Vec<Line> = [new Line(entry_id, 0, path, 43, 5), new Line(local_id, 0, path, 50, 5)];
     // At entry the arguments and return address still occupy the ABI
     // locations. Restrict the description to the entry PC, before any
     // generated prologue can change them. These are DWARF register IDs.
-    let (step, input, address, callback_reg, saved) = match cpu {
-        Native::SystemV64 => (1, 5, 4, 1, Location::Relative(7, 0)), // RDI, RSI, RDX, [RSP]
-        Native::Aapcs64 => (4, 0, 1, 2, Location::Register(30)), // X0, X1, X2, LR
-        Native::Lp64d => (4, 10, 11, 12, Location::Register(1)), // A0, A1, A2, RA
+    let (step, input, address, callback_reg, saved) = match spec.isa() {
+        Isa::X86_64 => (1, 5, 4, 1, Location::Relative(7, 0)), // RDI, RSI, RDX, [RSP]
+        Isa::Aarch64 => (4, 0, 1, 2, Location::Register(30)), // X0, X1, X2, LR
+        Isa::Riscv64 => (4, 10, 11, 12, Location::Register(1)), // A0, A1, A2, RA
     };
     let info = DebugInfo::new(rows);
     // The second argument points to armature_test_last in this mapping.
@@ -133,7 +140,7 @@ fn check(Loaded code, int distance, int x) -> Result<unit, LoadError> {
 }
 
 fn main() {
-    let (plan, distance, info) = match build(host()?, page_size()?) {
+    let (plan, distance, info) = match build(host_target()?, page_size()?) {
         Ok(layout) => layout,
         Err(error) => {
             raise LoadError::Link(error);

@@ -80,6 +80,8 @@ shared class Profile {
     pub saved_floats: int,
     // The number of the first floating register in unwind tables.
     pub first_float: int,
+    // One fixed frame must describe the whole body, including its traps.
+    pub compact: bool,
 }
 
 fn arm_table() -> Frames {
@@ -233,7 +235,9 @@ fn exit_frame(Profile p, Code code, Code -> unit last) {
 fn scalar(Profile p, Machine m) -> FloatTarget {
     let t = p.make_float(m);
     t.abi.setup = Some(fn (Code code) use (p) => enter(p, code));
-    t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
+    if !p.compact {
+        t.abi.bare = Some(new Bare(fn (Code code) use (p) => begin(p, false), p.steady));
+    }
     return t;
 }
 
@@ -244,7 +248,9 @@ fn prepare_frame(Profile p, Machine m) -> (Machine, SaveMap) {
     let ret = m.ret;
     let trap = m.trap;
     m.ret = fn (Code code) use (p, ret) => exit_frame(p, code, ret);
-    m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
+    if !p.compact {
+        m.trap = fn (Code code) use (p, trap) => exit_frame(p, code, trap);
+    }
     let saves = new SaveMap(
         fn (int pc, Vec<int> regs, int count, int distance) use (p) => record_saves(
             p,
@@ -378,6 +384,7 @@ fn first_arguments(Vec<OnUnwind> actions) -> Vec<ReleaseArg> {
 /// Keep only ABI signatures, never the graph or the emitter's mutable trace.
 class Framed {
     relocation: int,
+    apple: bool,
     artifact: Artifact,
     rules: Vec<byte>,
     params: Vec<Width>,
@@ -393,6 +400,7 @@ impl Framed {
         }
         return new Framed(
             frames.relocation,
+            frames.apple,
             artifact,
             frames.trace.rules.finish(),
             params,
@@ -402,8 +410,9 @@ impl Framed {
     }
 
     pub fn define(Unit unit, Frames frames, string name) -> Result<int, Error> {
-        // Each supported Linux ABI uses a distinct PC-relative relocation.
-        if self.relocation != frames.relocation {
+        // Each Linux ABI uses a distinct PC-relative relocation. Apple
+        // targets share two of them but not the calling convention.
+        if self.relocation != frames.relocation || self.apple != frames.apple {
             raise Error::Unsupported("unwind target mismatch");
         }
         let id = unit.define_typed_artifact(
@@ -549,6 +558,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             0,
+            false,
         );
         return configure(elf_target(Target::SystemV64), frames, p);
     }
@@ -568,6 +578,7 @@ fn with_profile(Native cpu) -> (ElfTarget, Frames, Profile) {
             0,
             0,
             64,
+            false,
         );
         return configure(elf_target(Target::Aapcs64), frames, p);
     }
@@ -597,6 +608,7 @@ fn rv_profile(Rv64 cpu) -> (ElfTarget, Frames, Profile) {
         0,
         0,
         32,
+        false,
     );
     return configure(riscv64_elf(cpu), frames, p);
 }
