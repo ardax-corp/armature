@@ -250,6 +250,12 @@ fn step(Code out, Step v) {
             out.emit(4);
             number(out, a);
         },
+        Step::Shift(op, a, count) => {
+            out.emit(5);
+            out.emit(binary_tag(op));
+            number(out, a);
+            number(out, count);
+        },
         Step::Permute(a, order) => {
             out.emit(2);
             number(out, a);

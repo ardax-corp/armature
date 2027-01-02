@@ -328,9 +328,13 @@ of the run time.
 | `max_i32` | 9.6 | 6.4 | 17.4 | One pass order. See below |
 | `blur_u8` | 9.3 | 8.4 | 17.5 | Bytes widened, added and narrowed in a packed loop |
 | `blend_u8` | 8.0 | 8.8 | 14.3 | As `blur_u8`, with products |
-| `rotate_shifts` | 7.7 | 7.9 | 3.6 | Packed shifts by a constant on x86-64. See below |
 | `power_f32` | 6.6 | 5.7 | 9.6 | Loads of interleaved pairs |
-| `absolute_shifts` | 6.5 | 7.1 | 4.2 | As `rotate_shifts` |
+
+The times and the table of families are from before kernels could
+[shift all lanes by one count](vectors.md#shift-all-lanes-by-one-count).
+Since then `full` executes 15% to 60% of the earlier instructions on seven of
+the bit kernels on x86-64. `rotate_shifts` and `absolute_shifts` left the
+table: they went from 7.9 and 7.1 times the better compiler to 1.7.
 
 Some gaps show on one target or under one rule only:
 
@@ -342,7 +346,7 @@ Some gaps show on one target or under one rule only:
   `matmul_f32` 3.5, against 1.6, 1.0 and 1.6 with strict ones. A float total needs the
   client's permission to change the order of additions.
 
-Three causes cost many kernels a little or a few a lot:
+Two causes cost many kernels a little or a few a lot:
 
 - **Loads are forwarded before equal values are merged.** Two loads
   from the same element stay apart if each computes its address. With
@@ -352,11 +356,6 @@ Three causes cost many kernels a little or a few a lot:
   and 3.3%. `max_i32` then falls to a fifth, because the
   loop pass recognizes the maximum. No kernel gets worse. See
   [issue #79](https://github.com/ardax-corp/armature/issues/79).
-- **Packed shifts on x86-64 fall back to one lane at a time,** even by a
-  constant, for which SSE2 has an instruction. `full` is therefore slower
-  than `standard` on `popcount_masks`, `byte_swap_shifts`, `parity_folds`
-  and `bit_reverse_masks`, up to 2.5 times. See
-  [issue #80](https://github.com/ardax-corp/armature/issues/80).
 - **Scalar code is 1.6 times behind GCC's.** Addresses are multiplied out
   at each access and loops test at the top.
 

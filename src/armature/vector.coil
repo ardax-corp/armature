@@ -106,6 +106,7 @@ fn expand(Kernel k, Vec<int> last) -> Function {
     // Share the two shift literals across every narrow lane and step.
     let mask = -1;
     let pad = -1;
+    let amount = -1;
     let zero = -1;
     let id = 0;
     while id < last.len() {
@@ -164,6 +165,22 @@ fn expand(Kernel k, Vec<int> last) -> Function {
                             } else {
                                 f.push(Node::Apply(op, x, y))
                             }
+                        },
+                        Step::Shift(op, a, count) => {
+                            // Put the sign bit of a narrow lane at bit 31 before
+                            // shifting right, as above.
+                            let x = ids[a * n + i];
+                            if stride < 4 && op != Binary::Shl {
+                                if pad < 0 {
+                                    pad = f.push(Node::Const(Width::I32, 32 - stride * 8));
+                                }
+                                x = f.push(Node::Apply(Binary::Shl, x, pad));
+                                count += 32 - stride * 8;
+                            }
+                            if i == 0 {
+                                amount = f.push(Node::Const(w, count));
+                            }
+                            f.push(Node::Apply(op, x, amount))
                         },
                         Step::Float(op, a, b) => f.push(
                             Node::Float(op, ids[a * n + i], ids[b * n + i]),
@@ -260,6 +277,9 @@ fn word_steps(Kernel k, Vec<int> last) -> bool {
             Step::Float(_, _, _) => {
                 return false;
             },
+            Step::Shift(_, _, _) => {
+                return false;
+            },
             Step::Apply(op, _, _) => {
                 if op != Binary::And && op != Binary::Or && op != Binary::Xor {
                     return false;
@@ -297,6 +317,7 @@ fn append_words<T: Sink>(T sink, Kernel k, Vec<int> inputs, Vec<int> last) -> in
 // decides whether a join is needed.
 fn run_word_steps<T: Sink>(T sink, Kernel k, Vec<int> ids, Vec<int> last) -> (int, int) {
     let half = lanes(k.shape) / 2;
+    let amount = -1;
     let zero = -1;
     for id in k.inputs..last.len() {
         if last[id] < 0 {
@@ -319,6 +340,12 @@ fn run_word_steps<T: Sink>(T sink, Kernel k, Vec<int> ids, Vec<int> last) -> (in
                 },
                 Step::Permute(a, order) => {
                     ids[at] = ids[2 * a + order[part * half] / half];
+                },
+                Step::Shift(op, a, count) => {
+                    if part == 0 {
+                        amount = sink.append_node(Node::Const(Width::I64, count));
+                    }
+                    ids[at] = sink.append_node(Node::Apply(op, ids[2 * a + part], amount));
                 },
                 // Excluded by word_steps.
                 Step::Float(_, _, _) => {},

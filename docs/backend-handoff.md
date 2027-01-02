@@ -221,8 +221,9 @@ value, without a promise about the memory behind the match.
   operation builds its inputs in a stack slot first. Every further F32x4
   addition in a chain takes 11 instructions on x86-64 and AArch64, where
   one would do. Keep such values in one vector register inside a block.
-- Shifts by one count in all lanes. SSE2 has such an instruction, but
-  kernels describe a count per lane.
+- Shifts of 32- and 64-bit lanes by a count that is known only at run time,
+  on x86-64. SSE2 can shift all lanes by a count from a register, but
+  kernels describe only literal counts or a count per lane.
 
 Select one missed loop shape from a measured workload. Prove dependencies
 and memory bounds, then compare scalar and packed output for zero length, partial vectors,
