@@ -199,12 +199,14 @@ enum Terminator {
     Jump(Edge),
     Branch(int, Edge, Edge),
     TrapAt(int, int, int),
+    Tail(int),
 }
 
 fn freeze_exit(Exit v) -> Terminator {
     return match v {
         Exit::Unset => Terminator::Unset,
         Exit::Return(id) => Terminator::Return(id),
+        Exit::Tail(id) => Terminator::Tail(id),
         Exit::Trap(reason, site) => Terminator::Trap(reason, site),
         Exit::Jump(edge) => Terminator::Jump(edge),
         Exit::Branch(cond, yes, no) => Terminator::Branch(cond, yes, no),
@@ -216,6 +218,7 @@ fn thaw_exit(Terminator v, TrapLog log) -> Exit {
     return match v {
         Terminator::Unset => Exit::Unset,
         Terminator::Return(id) => Exit::Return(id),
+        Terminator::Tail(id) => Exit::Tail(id),
         Terminator::Trap(reason, site) => Exit::Trap(reason, site),
         Terminator::Jump(edge) => Exit::Jump(edge),
         Terminator::Branch(cond, yes, no) => Exit::Branch(cond, yes, no),

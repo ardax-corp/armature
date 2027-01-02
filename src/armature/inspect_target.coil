@@ -22,7 +22,7 @@ use armature::a64::machine as arm_machine;
 use armature::a64::float_target as arm_scalar;
 use armature::darwin::scalar_target as apple_scalar;
 use armature::darwin::framed_target;
-use armature::darwin::return_frame;
+use armature::darwin::leave_frame;
 use armature::darwin::trap_frame;
 use armature::rv64::tuned_machine as rv_machine;
 use armature::rv64::float_target as rv_scalar;
@@ -137,7 +137,7 @@ fn profile(TargetSpec spec, bool calls) -> Result<Profile, string> {
         let t = if calls {
             m.abi.entry_bytes = 16;
             m.abi.link = -1;
-            m.ret = return_frame;
+            m.leave_with(leave_frame);
             m.trap = trap_frame;
             framed_target(m)
         } else {

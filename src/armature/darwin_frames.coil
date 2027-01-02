@@ -7,10 +7,10 @@ use armature::a64::full_range as arm_range;
 use armature::cfi::Frames;
 use armature::cfi::Trace;
 use armature::darwin::scalar_target;
-use armature::darwin::return_frame as arm_return;
+use armature::darwin::leave_frame as arm_leave_frame;
 use armature::darwin::setup_frame as arm_setup_frame;
 use armature::x64::setup_frame;
-use armature::x64::return_frame;
+use armature::x64::leave_frame;
 use armature::elf_unwind::arm_setup;
 use armature::elf_unwind::arm_leave;
 use armature::elf_unwind::arm_table;
@@ -88,14 +88,15 @@ fn lower(
         float_target(m)
     };
     if let Some(trace) = capture {
-        let ret = m.ret;
-        m.ret = fn (Code code) use (trace, arm, ret) => leave(trace, arm, code, ret);
+        m.leave_with(
+            fn (Code code, Code -> unit last) use (trace, arm) => leave(trace, arm, code, last),
+        );
         target.abi.setup = Some(fn (Code code) use (trace, arm) => enter(trace, arm, code));
     } else if arm {
-        m.ret = arm_return;
+        m.leave_with(arm_leave_frame);
         target.abi.setup = Some(arm_setup_frame);
     } else {
-        m.ret = return_frame;
+        m.leave_with(leave_frame);
         target.abi.setup = Some(setup_frame);
     }
     if arm {

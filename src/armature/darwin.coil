@@ -149,8 +149,12 @@ fn setup_frame(Code code) {
 }
 
 fn return_frame(Code code) {
+    leave_frame(code, fn (Code out) => out.word(0xd65f03c0));
+}
+
+fn leave_frame(Code code, Code -> unit last) {
     code.word(0xa8c17bfd); // LDP X29, X30, [SP], #16
-    code.word(0xd65f03c0);
+    last(code);
 }
 
 fn trap_frame(Code code) {
@@ -187,7 +191,7 @@ fn lower_with_trap(
     if calls {
         m.abi.entry_bytes = 16;
         m.abi.link = -1;
-        m.ret = return_frame;
+        m.leave_with(leave_frame);
         m.trap = fault;
     }
     return lower_classified(

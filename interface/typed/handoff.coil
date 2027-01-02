@@ -240,6 +240,7 @@ fn exit_error(Error error) -> string {
         Error::InvalidLocal(_, v) => "unknown terminator value " + v.show(),
         Error::WrongResult => "wrong return type",
         Error::InvalidCondition(_) => "expected Bool or I32 condition",
+        Error::InvalidTail(_, _) => "a tail call must end its block",
         Error::InvalidTrapOperand(_, v) => "expected I64 trap operand at value " + v.show(),
         default => "invalid terminator",
     };

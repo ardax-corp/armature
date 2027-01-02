@@ -513,6 +513,11 @@ fn expand_block_tracked(
     let words = vector_words(policy);
     let slots: Vec<int> = [];
     let last: Vec<int> = [];
+    let tail = if let Exit::Tail(_) = source.exit {
+        source.nodes.len() - 1
+    } else {
+        -1
+    };
     for i in 0..source.nodes.len() {
         // Flush before skipping consumed nodes so a fused load/map/store
         // belongs to the first load. An alias emits nothing.
@@ -589,6 +594,14 @@ fn expand_block_tracked(
                 lo[pointer]
             };
             let next = lowered_call(node, ptr, args, layout.widths, words);
+            if i == tail {
+                if layout.addressed.len() > 0 {
+                    raise Error::Unsupported("tail call with a vector passed by address");
+                }
+                lo.push(out.push(next));
+                hi.push(-1);
+                continue;
+            }
             if result == Width::I128 || is_vector(result) {
                 let (low, high) = halves(out, out.push(next));
                 lo.push(low);
@@ -616,6 +629,7 @@ fn expand_block_tracked(
         }
     }
     let exit = match source.exit {
+        Exit::Tail(v) => Exit::Tail(lo[v]),
         Exit::Return(v) => {
             let value = lo[v];
             if hi[v] >= 0 {

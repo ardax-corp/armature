@@ -1,0 +1,60 @@
+// Ask before building a graph that ends with a call.
+use armature::convention::Convention;
+use armature::inspect_target::pair_rule;
+use armature::inspect_target::profile;
+use armature::ir::Error;
+use armature::ir::Prototype;
+use armature::ir::Width;
+use armature::ir::two_fields;
+use armature::ir::record_width;
+use armature::targets::PlatformAbi;
+use armature::targets::TargetSpec;
+use armature::wide::result_type;
+use armature::wide::slots_for;
+use armature::wide::vector_words;
+use armature::wide_args::Policy;
+use armature::win64_record::with_destination;
+
+/// Whether a function with the first signature can end with a call to one
+/// with the second, as Exit::Tail does. The results must be the same, and
+/// the stack arguments must fit where the caller received its own. If not,
+/// make an ordinary call and return its result.
+fn tail_fits(TargetSpec spec, Prototype caller, Prototype callee) -> bool {
+    if caller.result != callee.result {
+        return false;
+    }
+    if let Ok(target) = profile(spec, true) {
+        let policy = match pair_rule(spec) {
+            Some(rule) => new Policy(target.scalar.abi, rule),
+            None => {
+                return false;
+            },
+        };
+        let windows = spec.abi == PlatformAbi::WindowsX64;
+        if let Ok(own) = stack_space(policy, windows, caller) {
+            if let Ok(next) = stack_space(policy, windows, callee) {
+                let (room, _) = own;
+                let (needed, copies) = next;
+                return !copies && needed <= room;
+            }
+        }
+    }
+    return false;
+}
+
+// Bytes of stack arguments, and whether some argument is the address of
+// a copy in the frame of the caller.
+fn stack_space(Policy policy, bool windows, Prototype sig) -> Result<(int, bool), Error> {
+    let params = sig.params;
+    let result = sig.result;
+    if windows && two_fields(result) {
+        params = with_destination(params);
+        result = Width::IndirectResult;
+    } else if windows && record_width(result) {
+        result = Width::I64;
+    }
+    let slots = slots_for(Some(policy), params, result)?;
+    let output = result_type(result, vector_words(Some(policy)));
+    let layout = policy.abi.classify(slots.widths, output)?;
+    return Ok((layout.stack_bytes, slots.addressed.len() > 0));
+}

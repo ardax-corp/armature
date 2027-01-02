@@ -260,16 +260,27 @@ fn lower_pairs(Graph g) -> Result<Option<Graph>, Error> {
         // Never forward a hidden buffer, which may alias caller storage.
         let forward_id = -1;
         if !hidden {
-            if let Exit::Return(value) = b.exit {
+            if let Exit::Tail(value) = b.exit {
+                forward_id = value;
+            } else if let Exit::Return(value) = b.exit {
                 if returns_record_call(b.nodes, b.params.len(), value, g.result) {
                     forward_id = value;
                 }
             }
         }
+        // A tail call writes its pair straight to the destination.
+        let tail = -1;
+        if hidden {
+            if let Exit::Tail(value) = b.exit {
+                tail = value;
+            }
+        }
         let buffer = -1;
         for node in b.nodes {
             let mapped = remap_node(node, ids);
-            if record_call(mapped) {
+            if ids.len() == tail {
+                ids.push(receive_pair(out, mapped, g.result, 0, true)?);
+            } else if record_call(mapped) {
                 let w = call_result(mapped);
                 // Both words become SSA values immediately, so calls in
                 // this block can share one aligned result buffer.

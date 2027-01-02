@@ -86,15 +86,18 @@ fn collect_queries(
 }
 
 fn append_body(Builder out, Graph body, int start, Vec<int> args) -> int {
-    return append_traced(out, body, start, args, None);
+    return append_traced(out, body, start, args, None, false);
 }
 
+// In place of a tail call the body keeps its own tail calls. Elsewhere
+// they become ordinary calls.
 fn append_traced(
     Builder out,
     Graph body,
     int start,
     Vec<int> args,
     Option<ValueMap> values,
+    bool tail,
 ) -> int {
     let resume = start + body.blocks.len();
     let targets: Vec<int> = Vec::with_capacity(body.blocks.len());
@@ -117,6 +120,11 @@ fn append_traced(
             cursor = collect_queries(map.body, cursor, block, 0, ids, map.result);
         }
         let exit = rewrite_exit(b.exit, ids, Vec::new());
+        if let Exit::Tail(v) = exit {
+            if !tail {
+                exit = Exit::Return(v);
+            }
+        }
         if let Exit::Return(v) = exit {
             if body.result == Width::Void {
                 out.end(Exit::Jump(new Edge(resume, Vec::new())));
@@ -234,6 +242,8 @@ fn expand(
     for block in body.blocks {
         if let Exit::Return(_) = block.exit {
             returns = true;
+        } else if let Exit::Tail(_) = block.exit {
+            returns = true;
         }
     }
     if !returns {
@@ -260,6 +270,7 @@ fn expand(
         }
         let start = targets[index] + 1;
         let removed = 0;
+        let exit = b.exit;
         for node in b.nodes {
             if let Node::Direct(symbol, args, _) = node {
                 if symbol == name {
@@ -277,8 +288,15 @@ fn expand(
                         );
                         removed = ids.len();
                     }
-                    let result = append_traced(out, body, start, remap_args(args, ids), pending);
-                    ids.push(result);
+                    let tail = false;
+                    if let Exit::Tail(id) = exit {
+                        if id == ids.len() {
+                            tail = true;
+                            exit = Exit::Return(id);
+                        }
+                    }
+                    let inner = remap_args(args, ids);
+                    ids.push(append_traced(out, body, start, inner, pending, tail));
                     start = start + body.blocks.len() + 1;
                     continue;
                 }
@@ -288,7 +306,7 @@ fn expand(
         if let Some(map) = pending {
             cursor = collect_queries(map.caller, cursor, index, removed, ids, map.result);
         }
-        out.end(redirect(rewrite_exit(b.exit, ids, Vec::new()), targets));
+        out.end(redirect(rewrite_exit(exit, ids, Vec::new()), targets));
         index = index + 1;
     }
     let procedure = out.finish(caller.result);
