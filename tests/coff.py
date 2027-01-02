@@ -13,11 +13,11 @@ def saved_bytes(info):
     version, prologue, count, frame = info[:4]
     if version != 1 or frame != 5:
         return None
-    # Codes come in reverse. The prologue starts with a push of RBP and ends
-    # with the instruction that sets it, below the saved registers.
+    # Codes come in reverse. The prologue starts with a push of RBP. It sets
+    # RBP below the saved registers and stores XMM registers only after that.
     codes = [(info[i], info[i + 1]) for i in range(4, 4 + 2 * count, 2)]
-    assert codes[-1] == (1, 0x50) and (prologue, 3) in codes, codes
-    depth, i = 0, 0
+    assert codes[-1] == (1, 0x50) and codes[0][0] == prologue, codes
+    depth, i, framed = 0, 0, False
     while i < len(codes) - 1:
         operation, operand = codes[i][1] & 15, codes[i][1] >> 4
         if operation == 0:
@@ -25,10 +25,13 @@ def saved_bytes(info):
         elif operation == 2:
             depth += 8 * operand + 8
         elif operation == 8:
+            assert not framed, codes
             i += 1  # The offset of a saved XMM register.
         else:
-            assert operation == 3, codes
+            assert operation == 3 and not depth, codes
+            framed = True
         i += 1
+    assert framed, codes
     return depth
 
 

@@ -2867,16 +2867,16 @@ function currently spends one stack word on the saved RBP, including
 leaf functions. A terminal trap keeps the saved RBP for stack walking.
 
 A function that keeps values in [preserved registers](calls.md#preserved-registers)
-saves all of them before it sets RBP, because the system can only describe
-saves in the prologue.
+saves all of them in the prologue, because the system can only describe
+saves there.
 
 ```asm
 push rbp
 push rbx                     ; RBX, RSI, RDI, R12 to R15
 push rsi
 sub  rsp, 16                 ; only with XMM registers
-movaps [rsp], xmm6
 mov  rbp, rsp
+movaps [rsp], xmm6           ; after RBP is set, as Windows requires
 ```
 
 Its record has one unwind code for each instruction. Functions with the same
@@ -2889,8 +2889,8 @@ For an inspection compiled for `x86_64-windows`, use
 `armature::coff::Module::x86_64()` and call
 `m.define_frame_artifact(name, inspected.artifact)`. This keeps relocations
 and writes the same unwind record as a typed definition. It checks for
-an Armature prologue, from `push rbp` to `mov rbp, rsp`, with only the
-register saves above in between.
+an Armature prologue: `push rbp`, `mov rbp, rsp` and only the register
+saves above.
 The caller must ensure the frame remains valid and all exits follow the
 Win64 frame convention. The generic `define` and `define_artifact` methods
 accept opaque machine code and omit unwind records. For dynamically loaded bytes the host still

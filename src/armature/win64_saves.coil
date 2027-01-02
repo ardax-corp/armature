@@ -1,14 +1,15 @@
 // Preserved registers of Windows x64 functions, and the unwind codes that
 // describe them. The unwinder restores registers only if the fixed prologue
-// saves them, so a function saves all of them before it sets RBP:
+// saves them, so a function saves all of them there:
 //
 //     push rbp
 //     push rbx, rsi, ...
 //     sub  rsp, n            ; XMM registers and alignment
-//     movaps [rsp + 16 i], xmm6 + i
 //     mov  rbp, rsp
+//     movaps [rsp + 16 i], xmm6 + i
 //
-// RBP then points below the saves. Everything relative to it, such as the
+// The system requires that RBP is set before anything is stored at an offset.
+// RBP points below the saves. Everything relative to it, such as the
 // slots that termination handlers read, stays where it is without them.
 // Object and image writers read the codes from these instructions. No other
 // record of the saves has to travel with a compiled body.
@@ -84,10 +85,10 @@ fn enter(Code code, int integers, int floats) {
     if bytes > 0 {
         frame_change(code, bytes, true);
     }
-    move_floats(code, floats, true);
     code.emit(0x48);
     code.emit(0x89);
     code.emit(0xe5); // mov rbp, rsp
+    move_floats(code, floats, true);
 }
 
 // RSP equals RBP here. The final addition and pops form an epilogue that
@@ -121,6 +122,20 @@ fn peek(Vec<byte> body, int at, int size) -> int {
     return value;
 }
 
+/// The length of MOVAPS [RSP + offset], XMM at this place, or zero if
+/// another instruction is there.
+fn float_store(Vec<byte> body, int at, int reg, int offset) -> int {
+    let code = Code::reserve(16);
+    scaled_address(code, 0x0f29, false, 4, reg, -1, 0, offset);
+    let expected = code.finish();
+    for i in 0..expected.len() {
+        if peek(body, at + i, 1) != expected[i] as int {
+            return 0;
+        }
+    }
+    return expected.len();
+}
+
 /// The start of an UNWIND_INFO record: version, flags, prologue length, code
 /// count, frame register and the codes. Return none for another prologue.
 fn prologue_info(Vec<byte> body, int flags) -> Option<Vec<int>> {
@@ -130,7 +145,11 @@ fn prologue_info(Vec<byte> body, int flags) -> Option<Vec<int>> {
     // Operation and operand in prologue order, with the offset after it.
     let codes: Vec<Vec<int>> = [[1 | 5 << 12]]; // PUSH_NONVOL RBP
     let at = 1;
+    let room = 0;
     while peek(body, at, 3) != 0xe58948 {
+        if room > 0 {
+            return None; // Only one allocation follows the pushes.
+        }
         let first = peek(body, at, 1);
         let long = first == 0x41;
         let opcode = if long {
@@ -153,64 +172,43 @@ fn prologue_info(Vec<byte> body, int flags) -> Option<Vec<int>> {
             codes.push([at | reg << 12]);
             continue;
         }
-        let bytes = -1;
         if peek(body, at, 3) == 0xec8348 {
-            bytes = peek(body, at + 3, 1);
+            room = peek(body, at + 3, 1);
+            if room > 127 {
+                return None; // The processor extends the sign.
+            }
             at += 4;
         } else if peek(body, at, 3) == 0xec8148 {
-            bytes = peek(body, at + 3, 4);
+            room = peek(body, at + 3, 4);
             at += 7;
         }
-        if bytes >= 0 {
-            if bytes == 0 || (bytes & 7) != 0 || bytes >= 1024 {
-                return None;
-            }
-            if bytes <= 128 {
-                codes.push([at | 0x200 | (bytes / 8 - 1) << 12]); // ALLOC_SMALL
-            } else {
-                codes.push([at | 0x100, bytes / 8]); // ALLOC_LARGE
-            }
-            continue;
-        }
-        // MOVAPS [RSP + offset], XMM6 to XMM15
-        let modrm = peek(body, at + 3, 1);
-        if (first != 0x40 && first != 0x44) ||
-           peek(body, at + 1, 2) != 0x290f ||
-           (modrm & 7) != 4 ||
-           peek(body, at + 4, 1) != 0x24 {
+        if room <= 0 || (room & 7) != 0 || room >= 1024 {
             return None;
         }
-        let reg = (modrm >> 3) & 7 | (first & 4) << 1;
-        let mode = modrm >> 6;
-        let offset = if mode == 0 {
-            0
-        } else if mode == 1 {
-            peek(body, at + 5, 1)
+        if room <= 128 {
+            codes.push([at | 0x200 | (room / 8 - 1) << 12]); // ALLOC_SMALL
         } else {
-            peek(body, at + 5, 4)
-        };
-        at += if mode == 0 {
-            5
-        } else if mode == 1 {
-            6
-        } else {
-            9
-        };
-        if reg < 6 ||
-           mode == 3 ||
-           offset < 0 ||
-           (mode == 1 && offset > 127) ||
-           (offset & 15) != 0 ||
-           offset >= 1024 {
-            return None;
+            codes.push([at | 0x100, room / 8]); // ALLOC_LARGE
         }
-        codes.push([at | 0x800 | reg << 12, offset / 16]); // SAVE_XMM128
     }
     at += 3;
+    codes.push([at | 0x300]); // SET_FPREG, offset zero
+    // The allocation holds XMM6 and the registers after it.
+    let floats = room / 16;
+    if floats > 10 {
+        return None;
+    }
+    for i in 0..floats {
+        let length = float_store(body, at, 6 + i, 16 * i);
+        if length == 0 {
+            return None;
+        }
+        at += length;
+        codes.push([at | 0x800 | (6 + i) << 12, i]); // SAVE_XMM128
+    }
     if at > 255 {
         return None;
     }
-    codes.push([at | 0x300]); // SET_FPREG, offset zero
     let words: Vec<int> = [];
     let i = codes.len() - 1;
     while i >= 0 {

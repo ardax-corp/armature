@@ -24,6 +24,10 @@ typedef struct {
     word floats[20];
 } registers;
 static registers pattern __attribute__((aligned(16)));
+enum { TRAP = 0x100 };
+// TRAP stops the processor after each instruction from the call on.
+__attribute__((used)) word traps __asm__("traps");
+static int armed, steps;
 
 // Load the pattern, call the function and store the registers it returns with.
 extern word *with_pattern(callback, int64_t, word *, double *, hold, const registers *, registers *);
@@ -71,6 +75,10 @@ __asm__(".text\n"
         "movaps 176(%rax), %xmm13\n"
         "movaps 192(%rax), %xmm14\n"
         "movaps 208(%rax), %xmm15\n"
+        "mov traps(%rip), %rax\n"
+        "pushfq\n"
+        "or %rax, (%rsp)\n"
+        "popfq\n"
         "call *304(%rsp)\n"
         "mov 320(%rsp), %rcx\n"
         "mov %rbx, (%rcx)\n"
@@ -120,6 +128,42 @@ static void step(CONTEXT *ctx, DWORD64 expected) {
     RtlVirtualUnwind(UNW_FLAG_NHANDLER, image, ctx->Rip, entry, ctx, &handler, &establisher, NULL);
 }
 
+// The caller's registers after one step from a place in the tested function.
+static void recovered(CONTEXT *ctx) {
+    step(ctx, (DWORD64)current);
+    word integers[] = {ctx->Rbx, ctx->Rsi, ctx->Rdi, ctx->R12, ctx->R13, ctx->R14, ctx->R15};
+    if (memcmp(integers, pattern.integers, sizeof integers)) abort();
+    if (memcmp(&ctx->Xmm6, pattern.floats, sizeof pattern.floats)) abort();
+    DWORD64 image;
+    PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx->Rip, &image, NULL);
+    if (!entry || image + entry->BeginAddress != (DWORD64)with_pattern) abort();
+}
+
+// Unwind before every instruction, also where the prologue or an epilogue
+// has run only in part.
+static LONG CALLBACK stop(PEXCEPTION_POINTERS info) {
+    if (info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP) return EXCEPTION_CONTINUE_SEARCH;
+    static DWORD64 stack, frame;
+    CONTEXT *ctx = info->ContextRecord;
+    DWORD64 image;
+    PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx->Rip, &image, NULL);
+    int inside = entry && image + entry->BeginAddress == (DWORD64)current;
+    if (inside) {
+        armed = 0;
+        CONTEXT outer = *ctx;
+        recovered(&outer);
+        if (ctx->Rip == (DWORD64)current) {
+            stack = ctx->Rsp + 8;
+            frame = ctx->Rbp;
+        }
+        if (outer.Rsp != stack || outer.Rbp != frame) abort();
+        steps++;
+    }
+    // Skip the callee, which arms the flag again before it returns.
+    ctx->EFlags = inside || armed ? ctx->EFlags | TRAP : ctx->EFlags & ~(DWORD)TRAP;
+    return EXCEPTION_CONTINUE_EXECUTION;
+}
+
 static word *run(hold f, callback g, int64_t n, word *words, double *doubles) {
     registers after __attribute__((aligned(16)));
     for (unsigned i = 0; i < sizeof pattern / 8; i++)
@@ -143,13 +187,11 @@ __attribute__((noinline)) static word reply(word n, word *words) {
     CONTEXT ctx;
     RtlCaptureContext(&ctx);
     step(&ctx, (DWORD64)reply);
-    step(&ctx, (DWORD64)current);
-    word integers[] = {ctx.Rbx, ctx.Rsi, ctx.Rdi, ctx.R12, ctx.R13, ctx.R14, ctx.R15};
-    if (memcmp(integers, pattern.integers, sizeof integers)) abort();
-    if (memcmp(&ctx.Xmm6, pattern.floats, sizeof pattern.floats)) abort();
-    DWORD64 image;
-    PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(ctx.Rip, &image, NULL);
-    if (!entry || image + entry->BeginAddress != (DWORD64)with_pattern) abort();
+    recovered(&ctx);
+    if (traps) {
+        armed = 1;
+        __asm__ volatile("pushfq\n\torq $0x100, (%%rsp)\n\tpopfq" ::: "cc", "memory");
+    }
 #endif
     return n * 3 + 1;
 }
@@ -172,13 +214,23 @@ static int check(hold f, unsigned words, unsigned doubles) {
         }
         current = f;
         calls = 0;
+#if defined(_WIN32)
+        traps = n == 4 ? TRAP : 0;
+        steps = 0;
+#endif
         if (run(f, reply, n, actual, x) != actual || calls != (word)n) return 1;
+#if defined(_WIN32)
+        if (traps && steps < 30) return 1;
+#endif
         if (memcmp(actual, expected, sizeof actual) || memcmp(x, y, sizeof x)) return 1;
     }
     return 0;
 }
 
 int main(void) {
+#if defined(_WIN32)
+    if (!AddVectoredExceptionHandler(1, stop)) return 1;
+#endif
 #define CHECK(w, d) if (check(hold_##w##_##d, w, d)) { puts(#w " words, " #d " doubles"); return 1; }
     SHAPES(CHECK)
     return 0;

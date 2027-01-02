@@ -1975,8 +1975,9 @@ registers that hold loop inputs in functions without calls.
 
 Windows x64 finds saved registers through unwind codes, and each code names
 one instruction of the prologue. Saves therefore can't move to a later block
-there. Armature pushes the registers and stores the XMM registers before it
-sets RBP ([#83](https://github.com/ardax-corp/armature/issues/83)).
+there. Armature pushes the integer registers, sets RBP and then stores the
+XMM registers ([#83](https://github.com/ardax-corp/armature/issues/83)).
+Windows requires this order for stores at an offset.
 
 - RBP stays below the saves, so the offset of every slot from RBP is the same
   with and without them. Termination handlers rely on that.
