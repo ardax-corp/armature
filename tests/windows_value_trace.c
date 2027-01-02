@@ -6,6 +6,7 @@
 // come from the listing in testing/value_trace.coil, independently of the
 // scopes that the compiler emitted.
 #include <windows.h>
+#include <oaidl.h>
 #include <dbghelp.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -19,6 +20,19 @@ BOOL IMAGEAPI SymQueryInlineTrace(HANDLE, DWORD64, DWORD, DWORD64, DWORD64, PDWO
 BOOL IMAGEAPI SymFromInlineContext(HANDLE, DWORD64, ULONG, PDWORD64, PSYMBOL_INFO);
 BOOL IMAGEAPI SymGetLineFromInlineContext(HANDLE, DWORD64, ULONG, DWORD64, PDWORD, PIMAGEHLP_LINE64);
 BOOL IMAGEAPI SymSetScopeFromInlineContext(HANDLE, ULONG64, ULONG);
+BOOL IMAGEAPI SymEnumSymbolsEx(HANDLE, ULONG64, PCSTR, PSYM_ENUMERATESYMBOLS_CALLBACK, PVOID, DWORD);
+#endif
+#ifdef __MINGW32__
+#define SYMBOL_ID(symbol) ((symbol)->info)
+#else
+#define SYMBOL_ID(symbol) ((symbol)->Index)
+#endif
+#ifndef SYMENUM_OPTIONS_INLINE
+#define SYMENUM_OPTIONS_DEFAULT 1
+#define SYMENUM_OPTIONS_INLINE 2
+#endif
+#ifndef SYMFLAG_NULL
+#define SYMFLAG_NULL 0x80000
 #endif
 
 #define CHECK(expr) do { if (!(expr)) { \
@@ -39,8 +53,9 @@ static DWORD64 base, start, end, place;
 static binary follow;
 static values want[LINES];
 static int shown[LINES], suspended[2], stops, homes, steps, armed;
-// Wine's DbgHelp files the constants of a lexical block under the module.
-static int constants;
+// Wine's DbgHelp files the constants of a lexical block under the module
+// and has no SymEnumSymbolsEx.
+static int wine;
 static CONTEXT caller;
 
 static void expect(int64_t x, int64_t y) {
@@ -81,8 +96,15 @@ static BOOL CALLBACK variable(PSYMBOL_INFO symbol, ULONG size, PVOID user) {
     reader *out = user;
     int64_t value;
     int home;
+    // A variable of an inline frame is listed without a location outside
+    // its ranges. Wine gives it the register -1 there.
+    if (symbol->Flags & SYMFLAG_NULL || symbol->Register == (ULONG)-1) return TRUE;
     if (symbol->Flags & SYMFLAG_CONSTANT) {
-        value = (int64_t)symbol->Value;
+        // SYMBOL_INFO has a Value only for constants outside functions.
+        VARIANT constant = {0};
+        CHECK(SymGetTypeInfo(process, symbol->ModBase, SYMBOL_ID(symbol), TI_GET_VALUE, &constant));
+        CHECK(V_VT(&constant) == VT_I2);
+        value = V_I2(&constant);
         home = CONSTANT;
     } else if (symbol->Flags & SYMFLAG_REGREL) {
         value = *(const int64_t *)(intptr_t)(reg(out->ctx, symbol->Register) + (int64_t)symbol->Address);
@@ -132,7 +154,10 @@ static DWORD inspect(const CONTEXT *ctx, DWORD64 pc, int *visible) {
     CHECK(!line.LineNumber || strstr(line.FileName, "value_trace.c"));
     CHECK((line.LineNumber > 20) == (depth == 1));
     reader out = {ctx, {0}};
-    CHECK(SymEnumSymbols(process, 0, "*", variable, &out));
+    // Without the option, Microsoft's DbgHelp leaves out inline frames.
+    CHECK(wine ? SymEnumSymbols(process, 0, "*", variable, &out)
+               : SymEnumSymbolsEx(process, 0, "*", variable, &out,
+                                  SYMENUM_OPTIONS_DEFAULT | SYMENUM_OPTIONS_INLINE));
     *visible = out.found.names != 0;
     if (*visible) CHECK(!memcmp(&out.found, &want[line.LineNumber], sizeof(values)));
     return line.LineNumber;
@@ -233,11 +258,11 @@ __declspec(noinline) static int trace(int64_t x, int64_t y) {
         // A stop covers one marker. The variables of a statement with a call
         // stay visible until the call returns.
         int calls = line == 6 || line == 12;
-        if (line == 3 && !constants) continue;
+        if (line == 3 && wine) continue;
         CHECK(want[line].names ? calls ? shown[line] > 2 : shown[line] == 1 : !shown[line]);
     }
     CHECK(stops == 2 && suspended[0] == 6 && suspended[1] == 12);
-    CHECK(homes == (REGISTER | MEMORY | (constants ? CONSTANT : 0)));
+    CHECK(homes == (REGISTER | MEMORY | (wine ? 0 : CONSTANT)));
     return steps;
 }
 
@@ -254,7 +279,7 @@ int main(void) {
     char path[MAX_PATH];
     DWORD length = GetModuleFileNameA(dll, path, MAX_PATH);
     CHECK(length && length < MAX_PATH);
-    constants = !GetProcAddress(GetModuleHandleA("ntdll.dll"), "wine_get_version");
+    wine = !memcmp((const char *)GetModuleHandleA("dbghelp.dll") + 64, "Wine builtin DLL", 16);
     process = GetCurrentProcess();
     SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME | SYMOPT_EXACT_SYMBOLS |
                   SYMOPT_FAIL_CRITICAL_ERRORS | SYMOPT_NO_PROMPTS);

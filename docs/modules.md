@@ -2821,6 +2821,12 @@ Use `m.finish_typed_debug_info(info, signatures)?` to include
   indices for `info.inline_parameters`. Both accept [register and memory
   ranges](#windows-x64-arguments-and-moving-locals). A lexical block
   matching an inline interval belongs to its innermost call.
+- Windows debuggers show the variables of a lexical block inside an inline
+  call in the frame of the physical function. The writer therefore writes
+  them directly in the call and uses the block only to limit their ranges.
+  A debugger lists such a variable during the whole call and gives it no
+  value outside its block. A constant that does not hold throughout the
+  call has no value at all, because CodeView cannot limit its range.
 - Leave `info.metadata` and `info.subprograms` at their defaults.
   Use `info.types` for [pointers](#windows-x64-data-and-function-pointers).
   Each inline annotation record must fit in 61,440 bytes.
