@@ -1,3 +1,4 @@
+use armature::dwarf::CompilationUnit;
 use armature::elf::Module as Elf;
 use armature::inline_debug::FramedOutput;
 use armature::ir::Error;
@@ -18,7 +19,9 @@ fn traced(Result<int, Error> result) -> Result<int, string> {
 
 fn apple(Mach m, FramedOutput output) -> Result<Vec<byte>, string> {
     let id = traced(m.define_framed("follow", output.body))?;
-    return m.finish_debug_inline(output.rows(id), output.scopes(id), output.sites(id));
+    // Apple's linker skips an object whose unit has no directory.
+    let unit = new CompilationUnit("value_trace.c", "/trace", "armature", 12); // DW_LANG_C99
+    return m.finish_debug_unit(unit, output.rows(id), output.scopes(id), output.sites(id));
 }
 
 fn linux(Elf m, FramedOutput output) -> Result<Vec<byte>, string> {

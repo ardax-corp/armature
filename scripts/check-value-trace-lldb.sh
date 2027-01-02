@@ -30,6 +30,10 @@ ar rcs "$work/libarmature_jit.a" "$work"/*.o
 wait "$emit"
 "$work/emit" "$target" >"$work/follow.o"
 cc "${flags[@]}" tests/value_trace.c "$work/follow.o" -o "$work/object"
+if [[ $(uname -s) == Darwin ]]; then
+    # LLDB finds the object through the linker's debug map.
+    nm -ap "$work/object" | grep "OSO.*/follow.o"
+fi
 
 for mode in object jit; do
     # LLDB reads JIT images on macOS only after this setting.

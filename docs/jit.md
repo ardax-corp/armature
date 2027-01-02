@@ -108,10 +108,12 @@ to check it on your Mac.
 
 For a custom loader, publish before registering frames. If
 `plan.frame_offset()` is nonzero, pass `base + plan.frame_offset()` to
-`armature_jit_register_frames`. Darwin registers each function description
-entry separately, using the shared common information entry for initial
-rules. Keep the whole mapping live through deregistration at the same
-address. Release it only after deregistration succeeds.
+`armature_jit_register_frames`. From macOS 14 the loader answers the
+system unwinder's own question for the tables of an address, with a Mach
+header for each image. Cleanup on Apple Silicon needs that header: the
+unwinder crashes when a landing pad belongs to a function from
+`__register_frame`. Older systems get each function description entry that
+way, which is enough for stack walks.
 
 ## Windows x64
 
