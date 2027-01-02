@@ -419,6 +419,26 @@ fn shift(Code code, int group, bool wide, int dst, int lhs, int count, bool imme
         code.x86_rr(0x8b, 11, count, true);
         count = 11;
     }
+    if immediate && group == 4 && dst != lhs && count >= 1 && count <= 3 {
+        // One address computation replaces a copy and a shift.
+        if count == 1 {
+            scaled_address(code, 0x8d, wide, lhs, dst, lhs, 0, 0);
+            return;
+        }
+        // A SIB byte with base 5 and mode 0 has a displacement but no base.
+        code.emit(
+            0x40 | (if wide {
+                8
+            } else {
+                0
+            }) | ((dst >> 3) << 2) | ((lhs >> 3) << 1),
+        );
+        code.emit(0x8d);
+        code.emit(((dst & 7) << 3) | 4);
+        code.emit((count << 6) | ((lhs & 7) << 3) | 5);
+        code.word(0);
+        return;
+    }
     if dst != lhs {
         code.x86_rr(0x8b, dst, lhs, wide);
     }

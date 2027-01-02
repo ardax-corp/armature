@@ -123,6 +123,10 @@ same for the optimization levels and `define_level`. Update the corresponding
 golden keys in `tests/cache_key.coil`. Superseded files become unreachable
 without migration.
 
+Scalar revision 7 turns multiplications by a power of two into shifts.
+Upgrading from scalar revision 6 repopulates `define_scalar` entries and
+leaves raw graph keys unchanged.
+
 Scalar revision 6 folds constant offsets into accesses before promoting
 slots, and [ignores unused addresses](typed.md#promoting-stack-fields-to-ssa)
 while promoting. Upgrading from scalar revision 4 repopulates
@@ -138,6 +142,10 @@ Scalar revision 3 adds [load forwarding](graph-forward.md) before
 common subexpression elimination with either slot promotion setting.
 Upgrading from scalar revision 2 repopulates `define_scalar` entries.
 This scalar revision alone leaves raw graph keys unchanged.
+
+Code generation revision 31 shifts left by one, two or three with LEA on
+x86-64 when the operand is still needed. Upgrading from revision 30
+repopulates both raw and scalar entries on every target.
 
 Code generation revision 30 keeps more values of a
 [loop of one block](design.md#split-live-ranges) where the next round

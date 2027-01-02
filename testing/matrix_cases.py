@@ -909,7 +909,7 @@ class Rounds:
         if self.blocks:
             self.rng.shuffle(names)
         self.b = Block([I64] * len(names), roles={n: i for i, n in enumerate(names) if n in ("base", "callback")})
-        self.b.names, self.b.place = names, len(self.blocks)
+        self.b.names, self.b.place, self.b.shared = names, len(self.blocks), []
         self.env = {n: i for i, n in enumerate(names)}
         self.blocks.append(self.b)
         return self.b
@@ -927,9 +927,21 @@ class Rounds:
     def address(self):
         rng, b = self.rng, self.b
         base = self.env["base"]
-        if rng.randrange(4) == 0:
-            at = b.push("apply", "and", self.value(), b.push("const", I64, 1))
-            return b.push("apply", "add", base, b.push("apply", "shl", at, b.push("const", I64, 3))), 0
+        if rng.randrange(3) == 0:
+            # Offsets up to 16, and room for a displacement. Accesses of one
+            # block often share the product or the whole sum.
+            if b.shared and rng.randrange(3):
+                offset, sums = rng.choice(b.shared)
+            else:
+                k = rng.randrange(1, 4)
+                index = b.push("apply", "and", self.value(), b.push("const", I64, 16 >> k))
+                offset = b.push("apply", "shl", index, b.push("const", I64, k)) if rng.randrange(2) else \
+                    b.push("apply", "mul", *rng.sample((index, b.push("const", I64, 1 << k)), 2))
+                sums = []
+                b.shared.append((offset, sums))
+            if not sums or rng.randrange(2):
+                sums.append(b.push("apply", "add", *rng.sample((base, offset), 2)))
+            return rng.choice(sums), rng.choice((0, 0, 8))
         if rng.randrange(4) == 0:
             return b.push("apply", "add", base, b.push("const", I64, 8)), rng.choice((-8, 0))
         return base, 8 * rng.randrange(4)

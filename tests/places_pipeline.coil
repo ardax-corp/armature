@@ -130,11 +130,11 @@ test("an optimization level makes the same graph with and without source positio
             }
             rows.push(row);
         }
+        let spec = TargetSpec::parse("x86_64")?;
         for level in [Level::Fast, Level::Full] {
-            let plain = transform_graph_many(graph, level_graphs(level))?;
-            let (out, ids) = transform(graph, rows, tracked_level(level))?;
+            let plain = transform_graph_many(graph, level_graphs(level, spec))?;
+            let (out, ids) = transform(graph, rows, tracked_level(level, spec))?;
             // A cache key covers the whole graph.
-            let spec = TargetSpec::parse("x86_64")?;
             assert!(key(spec, false, "", out) == key(spec, false, "", plain));
             assert!(ids.len() == out.blocks.len());
             for i in 0..out.blocks.len() {

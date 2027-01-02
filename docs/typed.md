@@ -584,6 +584,10 @@ For graphs, use `reduce_graph_divisions` from the same module after
 The divisor must be a `Node::Const` in the same block. Run
 [constant folding](#integer-constant-folding) first to expose more literals.
 The pass also handles zero and ±1 with the total arithmetic rules above.
+It turns a multiplication by a literal power of two into a left shift, which
+is faster and can become [part of an address](memory.md#indexed-array-access).
+A multiplication next to the high half of the same product stays, because
+one instruction computes both.
 It preserves explicit trap paths and remaps value IDs, including arguments
 to calls and outgoing edges.
 

@@ -34,14 +34,14 @@ BUILDER, COUNTER, RUNNER = "target/bench-costs", "target/count-costs", "target/r
 
 STANDARD = ("fold", "branches", "jumps", "merge", "divisions", "reuse", "dead", "schedule")
 # pipeline::level_graphs(Level::Fast) and Level::Full. The vector loop passes
-# need the loop's original shape, with each element read once. Offset folding exposes private fields to
-# slot promotion and dead-store elimination. Slot promotion leaves empty
-# blocks, and a rotated loop needs its blocks merged.
+# need the loop's original shape, with each element read once. Offset folding
+# exposes private fields to slot promotion and dead-store elimination. Slot
+# promotion leaves empty blocks, and a rotated loop needs its blocks merged.
 FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "rotate", "merge:3",
-        "divisions", "reuse", "dead", "schedule")
+        "divisions", "reuse", "addresses", "dead", "schedule")
 FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
         "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions",
-        "reuse", "stores", "coalesce", "slp", "dead", "schedule")
+        "reuse", "stores", "coalesce", "slp", "addresses", "dead", "schedule")
 LIMITED = ("none", "standard", "fast", "full")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.

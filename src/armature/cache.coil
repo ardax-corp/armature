@@ -177,7 +177,7 @@ impl Cache {
                 } else {
                     self.misses += 1;
                     if passes.len() == 0 && plan != Plan::Raw {
-                        passes = make_passes(plan);
+                        passes = make_passes(plan, spec);
                     }
                     let body = emit(spec, tables, plan, passes, isolate(g))?;
                     let _ = self.publish(id, body);

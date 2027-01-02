@@ -1,0 +1,126 @@
+use tests::assert;
+use armature::addresses::Form;
+use armature::addresses::address_form;
+use armature::addresses::repeat_addresses;
+use armature::addressing::match_address;
+use armature::dead::remove_dead_values;
+use armature::division::reduce_graph_divisions;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::graph::transform_graph_many;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Narrow;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::targets::TargetSpec;
+
+const W = Width::I64;
+
+// Add a[i] and b[i], with the offset of the element computed once.
+fn two_arrays(Width element, int size, int displacement) -> Graph {
+    let b = Block::new([W, W, W]);
+    let scale = b.push(Node::Const(W, size));
+    let offset = b.push(Node::Apply(Binary::Mul, 2, scale));
+    let p = b.push(Node::Apply(Binary::Add, 0, offset));
+    let q = b.push(Node::Apply(Binary::Add, 1, offset));
+    let x = b.push(Node::LoadAt(element, p, displacement));
+    let y = b.push(Node::LoadAt(element, q, displacement));
+    let _ = b.push(Node::StoreAt(p, displacement, y));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, y)));
+    return new Graph([b], element);
+}
+
+// The shifts of all accesses that an encoder combines with their address.
+fn combined(Graph g, Form form) -> Result<string, Error> {
+    let found = "";
+    let out = transform_graph_many(
+        g,
+        [
+            reduce_graph_divisions,
+            fn (Graph g) use (form) => repeat_addresses(g, form),
+            remove_dead_values,
+        ],
+    )?;
+    let b = out.blocks[0];
+    for i in 0..b.nodes.len() {
+        if let Some(a) = match_address(b.nodes, b.params.len(), b.params.len() + i) {
+            found = found + a.shift.show();
+        }
+    }
+    return Ok(found);
+}
+
+test("each access gets the address arithmetic that the target can combine with it") {
+    assert!(combined(two_arrays(W, 8, 0), Form::Scaled)? == "333");
+    assert!(combined(two_arrays(W, 8, 0), Form::Sized)? == "333");
+    assert!(combined(two_arrays(Width::I32, 4, 0), Form::Sized)? == "222");
+    // AArch64 scales an index only by the size of the access. The shift stays
+    // in a register. The first sum directly after it remains one as well.
+    assert!(combined(two_arrays(Width::I32, 8, 0), Form::Scaled)? == "333");
+    assert!(combined(two_arrays(Width::I32, 8, 0), Form::Sized)? == "300");
+    // It also has no form with an index and a displacement.
+    assert!(combined(two_arrays(W, 8, 16), Form::Scaled)? == "333");
+    let kept = two_arrays(W, 8, 16);
+    assert!(repeat_addresses(kept, Form::Sized).blocks[0].nodes == kept.blocks[0].nodes);
+    assert!(repeat_addresses(kept, Form::Plain).blocks[0].nodes == kept.blocks[0].nodes);
+}
+
+test("an address that something else reads stays in its register") {
+    let g = two_arrays(W, 8, 0);
+    let b = g.blocks[0];
+    // The sum is also the result.
+    b.exit = Exit::Return(5);
+    g.blocks[0] = b;
+    assert!(combined(g, Form::Scaled)? == "0");
+    // A store of its own address.
+    let c = Block::new([W, W]);
+    let p = c.push(Node::Apply(Binary::Add, 0, 1));
+    let _ = c.push(Node::Store(p, p));
+    c.exit = Exit::Return(c.push(Node::Load(W, p)));
+    let own = new Graph([c], W);
+    assert!(repeat_addresses(own, Form::Scaled).blocks[0].nodes == c.nodes);
+}
+
+test("an address that is already next to its access stays as it is") {
+    let b = Block::new([W, W]);
+    let three = b.push(Node::Const(W, 3));
+    let offset = b.push(Node::Apply(Binary::Shl, 1, three));
+    let p = b.push(Node::Apply(Binary::Add, 0, offset));
+    b.exit = Exit::Return(b.push(Node::Load(W, p)));
+    let g = new Graph([b], W);
+    assert!(repeat_addresses(g, Form::Scaled).blocks[0].nodes == b.nodes);
+}
+
+test("products with a power of two become shifts unless a high half needs them") {
+    for (n, shift) in [(2, 1), (8, 3), (1 << 40, 40), (-1 << 63, 63)] {
+        let b = Block::new([W]);
+        let k = b.push(Node::Const(W, n));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, k, 0)));
+        let out = transform_graph_many(
+            new Graph([b], W),
+            [reduce_graph_divisions, remove_dead_values],
+        )?;
+        assert!(out.blocks[0].nodes[0] == Node::Const(W, shift));
+        assert!(out.blocks[0].nodes[1] == Node::Apply(Binary::Shl, 0, 1));
+    }
+    for n in [0, 1, 3, -8] {
+        let b = Block::new([W]);
+        let k = b.push(Node::Const(W, n));
+        b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, 0, k)));
+        assert!(reduce_graph_divisions(new Graph([b], W)).blocks[0].nodes == b.nodes);
+    }
+    let b = Block::new([W]);
+    let k = b.push(Node::Const(W, 8));
+    let low = b.push(Node::Apply(Binary::Mul, 0, k));
+    let high = b.push(Node::Apply(Binary::MulHighS, 0, k));
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Xor, low, high)));
+    assert!(reduce_graph_divisions(new Graph([b], W)).blocks[0].nodes == b.nodes);
+}
+
+test("targets state which addresses they compute") {
+    assert!(address_form(TargetSpec::parse("x86_64-windows")?) == Form::Scaled);
+    assert!(address_form(TargetSpec::parse("aarch64-macos")?) == Form::Sized);
+    assert!(address_form(TargetSpec::parse("riscv64+zba")?) == Form::Plain);
+}

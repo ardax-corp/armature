@@ -7,6 +7,8 @@ use kernels::corpus::kernel;
 use armature::a64::float_target as arm_floats;
 use armature::branches::LocalAllocator;
 use armature::branches::plan_for;
+use armature::addresses::address_form;
+use armature::addresses::repeat_addresses;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
 use armature::cache::Cache;
@@ -63,7 +65,8 @@ use text::{Searchable, Text};
 
 const IMAGE_BASE = 0x40000000;
 
-fn known_passes() -> Vec<(string, Graph -> Graph)> {
+fn known_passes(TargetSpec spec) -> Vec<(string, Graph -> Graph)> {
+    let form = address_form(spec);
     return [
         ("fold", fold_graph_constants),
         ("branches", propagate_branches),
@@ -80,14 +83,15 @@ fn known_passes() -> Vec<(string, Graph -> Graph)> {
         ("counted", vectorize_counted_loops),
         ("searches", vectorize_search_loops),
         ("slp", vectorize_graph),
+        ("addresses", fn (Graph g) use (form) => repeat_addresses(g, form)),
         ("rotate", rotate_loops),
         ("across", reuse_across_blocks),
         ("hoist", hoist_loop_values),
     ];
 }
 
-fn find_pass(string wanted) -> Result<Graph -> Graph, string> {
-    for (name, pass) in known_passes() {
+fn find_pass(TargetSpec spec, string wanted) -> Result<Graph -> Graph, string> {
+    for (name, pass) in known_passes(spec) {
         if name == wanted {
             return Ok(pass);
         }
@@ -101,14 +105,14 @@ class Selection {
 }
 
 // The library's own lists catch a stale pass order in the Python driver.
-fn select_passes(string names) -> Result<Selection, string> {
+fn select_passes(TargetSpec spec, string names) -> Result<Selection, string> {
     let labels: Vec<string> = Vec::new();
     let passes: Vec<Graph -> Graph> = Vec::new();
     if names.starts_with("library") {
         passes = if names == "library full" {
-            level_graphs(Level::Full)
+            level_graphs(Level::Full, spec)
         } else if names == "library fast" {
-            level_graphs(Level::Fast)
+            level_graphs(Level::Fast, spec)
         } else {
             scalar_graphs(false)
         };
@@ -122,7 +126,7 @@ fn select_passes(string names) -> Result<Selection, string> {
         for name in names.split(",") {
             labels.push(name);
             // A second run of a pass has a label of its own, like merge:2.
-            passes.push(find_pass(name.split(":")[0])?);
+            passes.push(find_pass(spec, name.split(":")[0])?);
         }
     }
     return Ok(new Selection(labels, passes));
@@ -338,7 +342,7 @@ fn main() {
     }
     // Only "builds" accepts several lists, separated by semicolons.
     let lists = argv[3].split(";");
-    let selection = select_passes(lists[0])?;
+    let selection = select_passes(spec, lists[0])?;
     let labels = selection.labels;
     let passes = selection.passes;
     let bytes: Vec<byte> = Vec::new();
@@ -372,7 +376,7 @@ fn main() {
         lines.push("growth " + (peak - before).show());
     } else if mode == "builds" {
         for i in 0..lists.len() {
-            let choice = select_passes(lists[i])?;
+            let choice = select_passes(spec, lists[i])?;
             // The first build may fill pools that later builds reuse.
             let start = 0;
             for _ in 0..2 {

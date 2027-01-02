@@ -6,6 +6,7 @@ use armature::ir::Function;
 use armature::ir::Width;
 use armature::ir::Binary;
 use armature::ir::is_division;
+use armature::flags::halves;
 use armature::graph::Block;
 use armature::graph::Graph;
 use armature::places::Places;
@@ -115,6 +116,43 @@ fn lower(Block out, Binary op, int x, Width w, int d) -> int {
     return q;
 }
 
+// A product and its high half compile to one instruction if they stay
+// together, as in a multiplication that checks for overflow.
+fn paired(Vec<Node> nodes, int i) -> bool {
+    return (i > 0 && halves(nodes[i - 1], nodes[i])) ||
+           (i + 1 < nodes.len() && halves(nodes[i], nodes[i + 1]));
+}
+
+/// The value, width and shift of a product with two, four, eight and so on.
+/// A shift is faster, and an address can include a small one.
+fn shifted(Vec<Node> nodes, int params, int i) -> Option<(int, Width, int)> {
+    if let Node::Apply(Binary::Mul, a, b) = nodes[i] {
+        for (x, factor) in [(a, b), (b, a)] {
+            if factor >= params {
+                // The same test as for an unsigned divisor.
+                if let Some(item) = literal_divisor(nodes[factor - params], Binary::DivU) {
+                    let (w, n) = item;
+                    let rest = if w == Width::I32 {
+                        n & 4294967295
+                    } else {
+                        n
+                    };
+                    if rest == 0 || rest == 1 || paired(nodes, i) {
+                        return None;
+                    }
+                    let shift = 0;
+                    while (rest & 1) == 0 {
+                        rest = rest >> 1;
+                        shift += 1;
+                    }
+                    return Some((x, w, shift));
+                }
+            }
+        }
+    }
+    return None;
+}
+
 // A reducible divisor must be defined earlier in the same block. Avoid
 // constructing candidate tuples or an output block on the common miss.
 fn first_match(Vec<Node> nodes, int params) -> int {
@@ -124,6 +162,9 @@ fn first_match(Vec<Node> nodes, int params) -> int {
                 if literal_divisor(nodes[divisor - params], op).is_some() {
                     return i;
                 }
+            }
+            if op == Binary::Mul && shifted(nodes, params, i).is_some() {
+                return i;
             }
         }
     }
@@ -151,6 +192,14 @@ fn rewrite_tracked(Block b, int first, Option<Places> places, int index) -> Bloc
                 if let Some(item) = literal_divisor(b.nodes[divisor - params], op) {
                     let (w, d) = item;
                     ids.push(lower(out, op, ids[a], w, d));
+                    continue;
+                }
+            }
+            if op == Binary::Mul {
+                if let Some(item) = shifted(b.nodes, params, i) {
+                    let (x, w, shift) = item;
+                    let count = out.push(Node::Const(w, shift));
+                    ids.push(out.push(Node::Apply(Binary::Shl, ids[x], count)));
                     continue;
                 }
             }

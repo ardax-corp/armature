@@ -40,7 +40,7 @@ fn main() {
 
 ## Start from an optimization level
 
-`level_graphs(level)` returns a complete list for graphs, including the
+`level_graphs(level, spec)` returns a complete list for graphs, including the
 final [block order](blocks.md). Use it instead of `scalar_graphs` unless you
 need your own order.
 
@@ -48,6 +48,7 @@ need your own order.
 use armature::graph::{Block, Exit, Graph, transform_graph_many};
 use armature::ir::{Binary, Node, Width};
 use armature::pipeline::{Level, level_graphs};
+use armature::targets::{PlatformAbi, TargetSpec};
 
 fn main() {
     let w = Width::I64;
@@ -56,7 +57,8 @@ fn main() {
     let _ = b.push(Node::Store(slot, 0));
     let x = b.push(Node::Load(w, slot));
     b.exit = Exit::Return(b.push(Node::Apply(Binary::Add, x, x)));
-    let g = transform_graph_many(new Graph([b], w), level_graphs(Level::Fast))?;
+    let spec = TargetSpec::baseline(PlatformAbi::LinuxAapcs64);
+    let g = transform_graph_many(new Graph([b], w), level_graphs(Level::Fast, spec))?;
     // Only the addition is left.
     if g.blocks[0].nodes.len() != 1 {
         raise armature::ir::Error::BadBody;
@@ -70,12 +72,13 @@ Compile work counts the host instructions of a whole build for x86-64.
 
 | Level | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Code bytes, x86-64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| no passes | 0.85 | 1.08 | 1.08 | 1.09 | 1.08 |
-| `Level::Fast` | 1.08 | 0.91 | 0.91 | 0.91 | 0.99 |
-| `Level::Full` | 1.51 | 0.87 | 0.88 | 0.88 | 1.05 |
+| no passes | 0.82 | 1.10 | 1.14 | 1.13 | 1.11 |
+| `Level::Fast` | 1.09 | 0.89 | 0.89 | 0.91 | 0.97 |
+| `Level::Full` | 1.52 | 0.85 | 0.85 | 0.88 | 1.04 |
 
-- `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa)
-  and [loop tests at the bottom](rotate-loops.md) to the scalar passes. Use
+- `Level::Fast` adds [stack field promotion](typed.md#promoting-stack-fields-to-ssa),
+  [loop tests at the bottom](rotate-loops.md) and [addresses inside
+  accesses](memory.md#share-an-index-between-accesses) to the scalar passes. Use
   it while developing, and for code that runs once.
 - `Level::Full` adds every other pass of this library that needs no
   decision from you: vector versions of [counted loops](counted-loops.md)
@@ -83,15 +86,15 @@ Compile work counts the host instructions of a whole build for x86-64.
   loops](values-across-blocks.md), [overwritten stores](dead-stores.md),
   [repeated parameters](coalesce-params.md) and [neighbouring
   operations](vectors.md#automatic-straight-line-vectorization). On the
-  [62 kernels](kernels.md) it executes 23% fewer instructions than the
-  scalar passes on x86-64 and 32% fewer on AArch64, with 61% and 41% more
+  [62 kernels](kernels.md) it executes 24% fewer instructions than the
+  scalar passes on x86-64 and 33% fewer on AArch64, with 63% and 43% more
   code.
 
 Both promote private stack slots, so read about [which slots stay in
 memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
 calls, because only you know the other functions.
 [Inline](blocks.md#inlining-direct-calls) before you run a level. Use
-`tracked_level(level)` to
+`tracked_level(level, spec)` to
 [keep source positions](#preserve-source-positions-through-optimization),
 and `define_level` to run a level on [compiler
 threads](parallel-scalar.md) or behind a [cache](cache.md#skip-scalar-passes-on-a-hit).
@@ -159,7 +162,7 @@ changes the call's node number, but the call still points to line 8.
 2. Choose `armature::pipeline::tracked_graphs(false)` for the same pass
    order as `scalar_graphs(false)`. Pass `true` to promote private slots.
    Append `armature::loops::reorder_tracked` for loop scheduling. Or
-   choose `tracked_level(level)`, which already ends with it.
+   choose `tracked_level(level, spec)`, which already ends with it.
 3. Call `optimize(input, passes)?` and use the returned map for inlining
    and compilation. Plan watches using the optimized graph's value IDs.
    Optimization rejects maps that already contain inline spans or watch
@@ -191,6 +194,7 @@ you pass to `optimize` or `places::transform`.
 | [`counted_loops::vectorize_counted_loops_tracked`](counted-loops.md#keep-source-positions) | Each packed kernel takes the position of its store or total. |
 | [`search_loops::vectorize_search_loops_tracked`](search-loops.md#keep-source-positions) | Each packed kernel takes the position of a test on loaded data. |
 | [`vector_reductions::vectorize_reductions_tracked`](vector-reductions.md#debug-a-vectorized-reduction) | The packed reduction takes the accumulator operation's position. |
+| [`addresses::repeat_addresses_tracked`](memory.md#share-an-index-between-accesses) | A repeated operation takes the position of its load or store. |
 | [`rotate::rotate_loops_tracked`](rotate-loops.md) | The copied test keeps its position and the jump back loses its own. |
 | [`global::reuse_across_blocks_tracked`](values-across-blocks.md) | A replaced operation loses its position. A decided branch keeps the one of its test. |
 | [`global::hoist_loop_values_tracked`](values-across-blocks.md) | An operation in front of a loop keeps its position. |

@@ -23,11 +23,11 @@ enum Plan {
     Level(Level),
 }
 
-fn pipeline(Plan plan) -> Vec<Graph -> Graph> {
+fn pipeline(Plan plan, TargetSpec spec) -> Vec<Graph -> Graph> {
     return match plan {
         Plan::Raw => Vec::new(),
         Plan::Scalar(slots, _) => scalar_graphs(slots),
-        Plan::Level(level) => level_graphs(level),
+        Plan::Level(level) => level_graphs(level, spec),
     };
 }
 
@@ -58,7 +58,7 @@ class Batch {
 
 fn lower(Batch batch) -> Vec<Result<Body, Error>> {
     let results: Vec<Result<Body, Error>> = Vec::new();
-    let passes = pipeline(batch.plan);
+    let passes = pipeline(batch.plan, batch.spec);
     for input in batch.inputs {
         let result = emit(batch.spec, batch.tables, batch.plan, passes, input.isolated());
         results.push(result);
@@ -153,7 +153,7 @@ fn run(
         raise Error::Unsupported("expected a positive compiler thread count");
     }
     let n = functions.len();
-    let passes = pipeline(plan);
+    let passes = pipeline(plan, spec);
     if workers == 1 || n < 2 {
         return sequential(plan, passes, spec, tables, functions, 0, n, define);
     }

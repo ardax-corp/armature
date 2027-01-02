@@ -451,12 +451,12 @@ fn with_tail_calls(Option<TargetSpec> native, Graph g) -> Graph {
     return new Graph(blocks, g.result);
 }
 
-fn variant(Graph g, int kind) -> Result<Graph, Error> {
+fn variant(TargetSpec spec, Graph g, int kind) -> Result<Graph, Error> {
     if kind == 0 {
         return Ok(g);
     }
     if kind == 2 {
-        return transform_graph_many(g, level_graphs(Level::Full));
+        return transform_graph_many(g, level_graphs(Level::Full, spec));
     }
     let passes = scalar_graphs(false);
     passes.push(coalesce_params);
@@ -464,7 +464,7 @@ fn variant(Graph g, int kind) -> Result<Graph, Error> {
     return transform_graph_many(g, passes);
 }
 
-fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
+fn emit(TargetSpec spec, Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
     if g.blocks.len() == 1 {
         let b = g.blocks[0];
         if let Exit::Return(id) = b.exit {
@@ -475,7 +475,7 @@ fn emit(Emitter out, string name, Graph g, int kind) -> Result<int, Error> {
             return out.function(name, f);
         }
     }
-    return out.graph(name, variant(g, kind)?);
+    return out.graph(name, variant(spec, g, kind)?);
 }
 
 fn report(string message) {
@@ -534,7 +534,7 @@ fn main() {
         };
         for kind in 0..3 {
             let name = "c" + at.show() + "_" + kind.show();
-            match variant(g, kind) {
+            match variant(spec, g, kind) {
                 Ok(optimized) => {
                     if let Some(target) = native {
                         if let Err(message) = check_case(target, optimized) {
@@ -548,7 +548,7 @@ fn main() {
                     continue;
                 },
             }
-            if let Err(e) = emit(out, name, g, kind) {
+            if let Err(e) = emit(spec, out, name, g, kind) {
                 report(name + " emit " + e.show());
             }
         }
