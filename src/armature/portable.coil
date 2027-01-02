@@ -206,6 +206,8 @@ const JUMP = 4;
 
 const BRANCH = 5;
 
+const TAIL = 6;
+
 /// A graph that can cross a worker boundary without transferring mutable
 /// state. This in-memory representation is not a serialized file format.
 /// It is flat because every object that two threads can see costs atomic
@@ -233,6 +235,10 @@ fn write_exit(Exit v, Vec<int> out) {
         },
         Exit::Return(id) => {
             out.push(RETURN);
+            out.push(id);
+        },
+        Exit::Tail(id) => {
+            out.push(TAIL);
             out.push(id);
         },
         Exit::Trap(reason, site) => {
@@ -314,6 +320,9 @@ impl Reader {
         let first = self.next();
         if tag == RETURN {
             return Exit::Return(first);
+        }
+        if tag == TAIL {
+            return Exit::Tail(first);
         }
         if tag == BRANCH {
             let yes = self.edge();

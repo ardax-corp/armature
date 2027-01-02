@@ -56,6 +56,8 @@ use armature::ir::Extension;
 use armature::graph::GraphBackend;
 use armature::graph::Graph;
 use armature::machine::Machine;
+use armature::machine::TailJump;
+use armature::machine::leave_bare;
 use armature::machine::Abi;
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::Code;
@@ -458,6 +460,11 @@ fn divide(
 fn direct_call(Code code, readonly Machine target, string symbol) {
     code.relocate(RelocKind::ArmCall26, symbol, 0);
     code.word(0x94000000);
+}
+
+fn direct_jump(Code code, string symbol) {
+    code.relocate(RelocKind::ArmCall26, symbol, 0);
+    code.word(0x14000000); // B
 }
 
 fn emit_constant(Code code, int dst, readonly Node node) {
@@ -1006,6 +1013,7 @@ fn machine() -> Machine {
         Some(indexed_memory),
         Some(overflow_branch),
         Features::none(),
+        Some(new TailJump(leave_bare, jump_reg, direct_jump)),
     );
 }
 
@@ -1143,6 +1151,10 @@ fn ret(Code code) {
 
 fn call_reg(Code code, int reg) {
     code.word(0xd63f0000 | (reg << 5));
+}
+
+fn jump_reg(Code code, int reg) {
+    code.word(0xd61f0000 | (reg << 5)); // BR
 }
 
 fn fits(readonly Binary op, int n) -> bool {

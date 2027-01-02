@@ -652,6 +652,44 @@ test("per-lane shifts use NEON and SSE2 at every integer width") {
     assert!(matches!(Err(Error::MixedWidths(2)), verify(floats)));
 }
 
+test("shifts by one count stay packed and reject counts outside the lane") {
+    let automatic = new Linux(Native::SystemV64, Mode::Auto);
+    let packed = new Linux(Native::SystemV64, Mode::RequireSimd);
+    let win = new PlatformValue(PlatformAbi::WindowsX64);
+    for (bits, shape) in [
+        (8, Shape::I8x16),
+        (16, Shape::I16x8),
+        (32, Shape::I32x4),
+        (64, Shape::I64x2),
+    ] {
+        for op in [Binary::Shl, Binary::ShrU, Binary::ShrS] {
+            for count in [0, 1, bits - 1] {
+                let k = Kernel::new(shape, 1);
+                k.output = k.push(Step::Shift(op, 0, count));
+                assert!(generate(automatic, k)? == generate(packed, k)?);
+                assert!(generate(new ByValue(Native::SystemV64), k).is_ok());
+                assert!(generate(new ByValue(Native::Aapcs64), k).is_ok());
+                assert!(generate(win, k).is_ok());
+                for shared in [false, true] {
+                    assert!(!needs_expansion([Node::Vector(k, [0, 1])], Packing::Sse2, shared));
+                    assert!(!needs_expansion([Node::Vector(k, [0, 1])], Packing::Neon, shared));
+                }
+            }
+            for count in [-1, bits] {
+                let k = Kernel::new(shape, 1);
+                k.output = k.push(Step::Shift(op, 0, count));
+                assert!(matches!(Err(Error::InvalidOperand(1, _)), verify(k)));
+            }
+        }
+        let k = Kernel::new(shape, 1);
+        k.output = k.push(Step::Shift(Binary::Add, 0, 1));
+        assert!(matches!(Err(Error::Unsupported(_)), verify(k)));
+    }
+    let floats = Kernel::new(Shape::F32x4, 1);
+    floats.output = floats.push(Step::Shift(Binary::ShrU, 0, 1));
+    assert!(matches!(Err(Error::MixedWidths(1)), verify(floats)));
+}
+
 test("Win64 vector leaves never clobber nonvolatile SIMD registers") {
     let win = new PlatformValue(PlatformAbi::WindowsX64);
     for shape in [Shape::I8x16, Shape::I16x8, Shape::I32x4, Shape::I64x2] {

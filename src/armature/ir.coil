@@ -435,6 +435,8 @@ enum Step {
     Float(FloatOp, int, int),
     Permute(int, Vec<int>),
     CompareFloat(FloatCmp, int, int),
+    // Shift every lane by the same literal count, which is less than its bits.
+    Shift(Binary, int, int),
     // Terminal extraction. Low bit i holds the sign of lane i.
     Mask(int),
 }
@@ -473,6 +475,7 @@ fn vector_operands(readonly Step step) -> (int, int) {
         Step::Float(_, a, b) => (a, b),
         Step::Permute(a, _) => (a, -1),
         Step::CompareFloat(_, a, b) => (a, b),
+        Step::Shift(_, a, _) => (a, -1),
         Step::Mask(a) => (a, -1),
     };
 }
@@ -548,6 +551,17 @@ fn verify_kernel(readonly Kernel k) -> Result<Vec<int>, Error> {
                    op != Binary::ShrU &&
                    op != Binary::ShrS {
                     raise Error::Unsupported("vector operation");
+                }
+            },
+            Step::Shift(op, _, count) => {
+                if floating {
+                    raise Error::MixedWidths(id);
+                }
+                if !is_shift(op) {
+                    raise Error::Unsupported("vector shift");
+                }
+                if count < 0 || count >= 128 / n {
+                    raise Error::InvalidOperand(id, count);
                 }
             },
             Step::Permute(_, order) => {
@@ -830,6 +844,7 @@ enum Error {
     NotDominating(int, int),
     InvalidTrapOperand(int, int),
     InvalidCondition(int),
+    InvalidTail(int, int),
     JumpRange(int),
     InvalidOperand(int, int),
     MixedWidths(int),
@@ -922,6 +937,24 @@ fn call_result(readonly Node node) -> Width {
             _,
         ) => proto.result,
         default => Width::I64,
+    };
+}
+
+/// Whether a graph can end with this call. Variadic and packed vector
+/// calls need work after they return.
+fn tail_call(readonly Node node) -> bool {
+    return match node {
+        Node::Direct(_, _, _) => true,
+        Node::Call(_, _, _) => true,
+        Node::Indirect(_, _, _) => true,
+        Node::IndirectAt(
+            _,
+            _,
+            _,
+            _,
+            _,
+        ) => true,
+        default => false,
     };
 }
 

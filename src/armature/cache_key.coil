@@ -252,6 +252,12 @@ fn step(Code out, Step v) {
             out.emit(4);
             number(out, a);
         },
+        Step::Shift(op, a, count) => {
+            out.emit(5);
+            out.emit(binary_tag(op));
+            number(out, a);
+            number(out, count);
+        },
         Step::Permute(a, order) => {
             out.emit(2);
             number(out, a);
@@ -527,6 +533,10 @@ fn terminator(Code out, Exit v) {
             number(out, reason);
             number(out, site);
             number(out, key);
+        },
+        Exit::Tail(id) => {
+            out.emit(6);
+            number(out, id);
         },
     }
 }

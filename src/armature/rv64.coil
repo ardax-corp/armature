@@ -56,6 +56,8 @@ use string::to_bytes;
 use armature::machine::Abi;
 use armature::machine::BUILTIN_FRAME_LIMIT;
 use armature::machine::Machine;
+use armature::machine::TailJump;
+use armature::machine::leave_bare;
 use armature::ir::Backend;
 use armature::ir::Function;
 use armature::ir::Width;
@@ -189,6 +191,7 @@ fn machine() -> Machine {
         None,
         Some(overflow_branch),
         Features::none(),
+        Some(new TailJump(leave_bare, jump_reg, direct_jump)),
     );
 }
 
@@ -354,6 +357,10 @@ fn ret(Code code) {
 
 fn call_reg(Code code, int reg) {
     i_type(code, 0x67, 1, reg, 0);
+}
+
+fn jump_reg(Code code, int reg) {
+    i_type(code, 0x67, 0, reg, 0);
 }
 
 // RV64 expresses greater-than and less-or-equal with reversed sources.
@@ -608,6 +615,13 @@ fn direct_call(Code code, readonly Machine target, string symbol) {
     code.relocate(RelocKind::RvCallPair, symbol, 0);
     code.word(0x97); // auipc ra, 0
     code.word(0x80e7); // jalr ra, ra, 0
+}
+
+// The linker may relax the pair, so both must name the same register.
+fn direct_jump(Code code, string symbol) {
+    code.relocate(RelocKind::RvCallPair, symbol, 0);
+    code.word(0x317); // auipc t1, 0
+    code.word(0x30067); // jalr zero, t1, 0
 }
 
 fn emit_constant(Code code, int dst, readonly Node node) {

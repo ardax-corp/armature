@@ -45,11 +45,17 @@ fn leaves(Exit exit) -> bool {
 fn calling(Graph g) -> Vec<bool> {
     let busy: Vec<bool> = Vec::with_capacity(g.blocks.len());
     for b in g.blocks {
-        let found = false;
+        let calls = 0;
         for node in b.nodes {
-            found = found || call_inputs(node).is_some();
+            if call_inputs(node).is_some() {
+                calls += 1;
+            }
         }
-        busy.push(found);
+        // Nothing outlives a tail call.
+        if let Exit::Tail(_) = b.exit {
+            calls -= 1;
+        }
+        busy.push(calls > 0);
     }
     return busy;
 }

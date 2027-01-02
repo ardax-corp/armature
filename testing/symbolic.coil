@@ -617,6 +617,7 @@ fn check_with(
     }
     match b.exit {
         Exit::Return(x) => read(cells, regs, x)?,
+        Exit::Tail(_) => {},
         Exit::Trap(r, s) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, [])?,
         Exit::TrapAt(r, s, _, _) => check_edge(t, new Edge(0, [r, s]), regs, cells, args, [])?,
         Exit::Jump(e) => check_edge(t, e, regs, cells, args, plans)?,

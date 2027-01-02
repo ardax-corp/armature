@@ -38,7 +38,8 @@ example, `Scalar::Vector(Lane::I16)` displays eight signed lanes and
 `Scalar::Vector(Lane::U16)` displays the same bits as unsigned values.
 
 For integer shapes, `Step::Apply` takes `Binary::Add`, `Sub`, `Mul`, `And`, `Or`,
-`Xor`, [comparisons](#comparisons-and-lane-masks) or [per-lane shifts](#per-lane-integer-shifts). Arithmetic wraps
+`Xor`, [comparisons](#comparisons-and-lane-masks) or [per-lane shifts](#per-lane-integer-shifts). Use
+[`Step::Shift`](#shift-all-lanes-by-one-count) for a count that is the same in every lane. Arithmetic wraps
 independently in each lane. For example,
 `Step::Apply(Binary::Mul, 0, 1)` on `Shape::I16x8` keeps the low 16 bits
 of each of eight products. Signed and unsigned inputs give the same low bits.
@@ -139,6 +140,42 @@ RVV can pack a comparison predicate directly. Scalar expansion implements
 the same bit order on baseline RV64 and when registers are scarce.
 See [the guard-page test](../tests/vector_search.c) and
 [the comparison matrix](../tests/vector_compare.c).
+
+### Shift all lanes by one count
+
+Use `Step::Shift(op, values, count)` when every lane moves by the same
+number of bits, known when you build the kernel. `op` is `Binary::Shl`,
+`Binary::ShrU` or `Binary::ShrS`, and `count` is a plain number from 0 to
+one less than the lane's bits. The verifier rejects any other count with
+`Error::InvalidOperand`, and a floating-point shape with
+`Error::MixedWidths`.
+
+This kernel swaps the two bytes of eight 16-bit words:
+
+```coil
+use armature::builtins::Native;
+use armature::ir::Binary;
+use armature::vector::{Kernel, Shape, Step, generate};
+use armature::vector_native::{Linux, Mode};
+
+fn main() {
+    let k = Kernel::new(Shape::I16x8, 1);
+    let high = k.push(Step::Shift(Binary::Shl, 0, 8));
+    let low = k.push(Step::Shift(Binary::ShrU, 0, 8));
+    k.output = k.push(Step::Apply(Binary::Or, high, low));
+    let bytes = generate(new Linux(Native::SystemV64, Mode::RequireSimd), k)?;
+}
+```
+
+Prefer it to a vector of equal counts. NEON shifts any lanes with one
+instruction, RISC-V V with one for each 31 bits, and SSE2 with one for 16-,
+32- and 64-bit lanes. On SSE2, bytes need up to six instructions and a
+64-bit right shift with sign fill needs five. Those two also need one
+scratch register. WebAssembly has one instruction for every width. Kernels
+with this step stay packed in `Mode::Auto`.
+
+[This test](../tests/vector_shift.c) compares every count at every width
+with C. The [lowering](design.md#packed-integer-shifts) has the sequences.
 
 ### Per-lane integer shifts
 
@@ -332,7 +369,8 @@ integer lane widths support wrapping multiplication. I16x8 uses
 `PMULLW` directly. Live I8x16, I32x4 or I64x2 products reserve XMM4
 and XMM5 for intermediate results, leaving four registers for inputs
 and other values. Per-lane shifts reserve XMM3–5, leaving
-three registers for live values. Unused inputs and dead steps do not consume registers.
+three registers for live values. A shift of all lanes by one count
+reserves at most XMM4. Unused inputs and dead steps do not consume registers.
 A mixed-half I16x8 permutation reserves XMM4. Other I16x8
 permutations need no scratch register. Byte permutations use up to
 three scratch registers (XMM3–5). The scheduler rejects by-value
@@ -670,8 +708,8 @@ expression cannot use the packed implementation.
 
 | Linux target | Packed operations | Packed input limit |
 | --- | --- | ---: |
-| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 5 |
-| `Native::Aapcs64` | NEON arithmetic, logic, comparisons, masks, per-lane shifts and all permutations | 7 |
+| `Native::SystemV64` | SSE2 arithmetic, logic, comparisons, masks, shifts and all permutations | 5 |
+| `Native::Aapcs64` | NEON arithmetic, logic, comparisons, masks, shifts and all permutations | 7 |
 | `Native::Lp64d` | Scalar only | — |
 
 For [RISC-V V 1.0](riscv64.md#opting-into-the-vector-extension), pass

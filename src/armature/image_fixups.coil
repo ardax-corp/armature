@@ -39,7 +39,8 @@ fn x86(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
         raise Error::BadRelocation;
     }
     if kind == RelocKind::X86Call32 {
-        if (out.read_word(at - 1) & 255) != 0xe8 {
+        // CALL, or JMP for a tail call.
+        if (out.read_word(at - 1) & 254) != 0xe8 {
             raise Error::BadRelocation;
         }
     } else {
@@ -67,7 +68,8 @@ fn arm(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
     let first = out.read_word(at);
     if kind == RelocKind::ArmCall26 {
         let delta = target - at;
-        if first != 0x94000000 ||
+        // BL, or B for a tail call.
+        if (first & 0x7fffffff) != 0x14000000 ||
            ((at | target) & 3) != 0 ||
            delta < -134217728 ||
            delta >= 134217728 {
@@ -99,7 +101,8 @@ fn rv(Code out, int at, RelocKind kind, int target) -> Result<unit, Error> {
     let first = out.read_word(at);
     let second = out.read_word(at + 4);
     if kind == RelocKind::RvCallPair {
-        if first != 0x97 || second != 0x80e7 {
+        // AUIPC and JALR through ra, or through t1 for a tail call.
+        if (first != 0x97 || second != 0x80e7) && (first != 0x317 || second != 0x30067) {
             raise Error::BadRelocation;
         }
     } else if kind == RelocKind::RvGotPair {

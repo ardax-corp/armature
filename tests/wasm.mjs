@@ -71,3 +71,23 @@ new Int32Array(f.memory.buffer, 32, 4).set([0, 10, 2, 1]);
 new Int32Array(f.memory.buffer, 48, 4).set([1, 2, 1, 3]);
 assert.equal(f.signs(32n, 32n, 48n), 32n);
 assert.deepEqual([...new Int32Array(f.memory.buffer, 32, 4)], [9, 0, 0, 0]);
+
+// Shift all lanes by three less than their bits.
+const bytes = [0x81, 0x7f, 0xff, 0x01, 0x80, 0xfe, 0x35, 0xca, 0, 1, 2, 3, 4, 5, 6, 0x87];
+for (const bits of [8, 16, 32, 64]) {
+    const lanes = new DataView(f.memory.buffer, 32, 16);
+    const count = BigInt(bits - 3);
+    const read = signed => Array.from({ length: 128 / bits }, (_, i) => {
+        let lane = 0n;
+        for (let j = bits / 8; j-- > 0;) lane = lane << 8n | BigInt(lanes.getUint8(i * bits / 8 + j));
+        return signed ? BigInt.asIntN(bits, lane) : lane;
+    });
+    for (const [op, shift] of [
+        ["Shl", n => n << count], ["ShrU", n => n >> count], ["ShrS", n => n >> count],
+    ]) {
+        bytes.forEach((n, i) => lanes.setUint8(i, n));
+        const expected = read(op === "ShrS").map(n => BigInt.asUintN(bits, shift(n)));
+        f[`shift${bits}${op}`](32n, 32n);
+        assert.deepEqual(read(false), expected, `shift ${bits} ${op}`);
+    }
+}

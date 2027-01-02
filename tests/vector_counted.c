@@ -46,6 +46,10 @@ ACCESS(d, double)
     }
 MAP(scale32, 32, get_32(a, i) * (uint32_t)k + get_32(b, i))
 MAP(scale64, 64, get_64(a, i) * k + get_64(b, i))
+MAP(folded32, 32, (get_32(a, i) >> 9) + (get_32(a, i) << 7 ^ (uint32_t)((int32_t)get_32(b, i) >> 3)))
+MAP(folded64, 64, (get_64(a, i) >> 9) + (get_64(a, i) << 7 ^ (uint64_t)((int64_t)get_64(b, i) >> 3)))
+MAP(varied32, 32, get_32(a, i) >> (get_32(b, i) & 31))
+MAP(varied64, 64, get_64(a, i) >> (get_64(b, i) & 63))
 MAP(cipher, 8, get_8(a, i) ^ get_8(b, i) ^ (uint8_t)k)
 MAP(upper, 8, get_8(a, i) - (get_8(a, i) >= 97 && get_8(a, i) <= 122 ? 32 : 0))
 #define upper_signed_c upper_c
@@ -170,7 +174,7 @@ static uint64_t twice_c(ARGS) {
     X(min_unsigned, 4, 0) X(max_unsigned, 4, 0) X(count, 4, 0)                    \
     X(conditional_sum, 8, 0) X(bottom, 8, 0) X(several, 4, 0) X(fill, 2, 0)       \
     X(stencil, 4, 0) X(rows, 4, 0) X(split, 4, 0) X(wrapping, 4, 0)            \
-    X(twice, 4, 0)
+    X(twice, 4, 0) X(folded32, 4, 0) X(folded64, 8, 0) X(varied32, 4, 0) X(varied64, 8, 0)
 #define DECLARE(name, size, fp) extern loop name, name##_scalar;
 SHAPES(DECLARE)
 #define ROW(name, size, fp) {#name, name, name##_scalar, name##_c, size, fp},

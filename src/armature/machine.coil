@@ -72,6 +72,19 @@ class Condition {
     pub literal: bool,
 }
 
+/// How a function ends with a call in place of a return. leave does all
+/// that Machine.ret does before its last instruction, then runs the given
+/// callback. The address is never in a preserved register.
+class TailJump {
+    pub leave: fn(Code, fn(Code) -> unit) -> unit,
+    pub address: fn(Code, int) -> unit,
+    pub symbol: fn(Code, string) -> unit,
+}
+
+fn leave_bare(Code code, Code -> unit last) {
+    last(code);
+}
+
 // One descriptor per compilation, shared by all blocks.
 class Machine {
     pub abi: Abi,
@@ -99,6 +112,19 @@ class Machine {
     // Optional instructions the built-in encoders may use. Custom targets
     // with their own encoders pass Features::none().
     pub features: Features,
+    // None rejects tail calls. Replace its leave together with ret.
+    pub tail: Option<TailJump>,
+}
+
+impl Machine {
+    /// Use the same epilogue before a return and before a tail call.
+    pub fn leave_with(fn(Code, fn(Code) -> unit) -> unit leave) {
+        let ret = self.ret;
+        self.ret = fn (Code code) use (leave, ret) => leave(code, ret);
+        if let Some(jump) = self.tail {
+            self.tail = Some(new TailJump(leave, jump.address, jump.symbol));
+        }
+    }
 }
 
 impl Inputs for Machine {

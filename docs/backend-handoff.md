@@ -127,6 +127,12 @@ record layouts and exercise rejection before expanding classification.
 on all six ABIs. Structs that contain a vector and vectors in variadic
 calls are still rejected.
 
+**Covered.** [Tail calls](blocks.md#tail-calls) replace the frame of their
+function on every target. `check-graph-runtime.sh tail_calls --cross` runs
+them against C, and the matrix checks the unwind data of their epilogues.
+**Gaps.** Arguments that Windows x64 passes as the address of a copy need an
+ordinary call. The typed C profile has no record for a tail call yet.
+
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
 addend, count and ELF call limits. They also compare RV64 instructions with
@@ -220,8 +226,9 @@ value, without a promise about the memory behind the match.
   operation builds its inputs in a stack slot first. Every further F32x4
   addition in a chain takes 11 instructions on x86-64 and AArch64, where
   one would do. Keep such values in one vector register inside a block.
-- Shifts by one count in all lanes. SSE2 has such an instruction, but
-  kernels describe a count per lane.
+- Shifts of 32- and 64-bit lanes by a count that is known only at run time,
+  on x86-64. SSE2 can shift all lanes by a count from a register, but
+  kernels describe only literal counts or a count per lane.
 
 Select one missed loop shape from a measured workload. Prove dependencies
 and memory bounds, then compare scalar and packed output for zero length, partial vectors,
@@ -330,7 +337,7 @@ host and toolchain prerequisites.
 | Change | Representative checks under `scripts/` |
 | --- | --- |
 | Branches, frames and object writers | `check-branch-limits.sh`, `check-frame-limits.sh --cross`, `check-object-limits.sh`, `check-static-link.sh --cross` |
-| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
+| ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-graph-runtime.sh tail_calls --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
 | Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
