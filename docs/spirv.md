@@ -2,8 +2,9 @@
 
 `armature::spirv` is an experiment. It compiles a [graph](blocks.md) of
 integers, floats and vectors to a SPIR-V compute shader for Vulkan 1.2. It is a
-separate backend and does not affect native code. It has run on Mesa's CPU
-driver (lavapipe) only, not on a GPU.
+separate backend and does not affect native code. Its tests run on Mesa's CPU
+driver (lavapipe). They have also run once on a GPU, a Radeon RX 7900 XT with
+Mesa 26.3, where all but the inexact operations matched native code.
 
 ## Example
 
@@ -397,15 +398,17 @@ result can be `Void`. Calls by address and calls of unknown names are rejected.
 scripts/check-spirv.sh
 ```
 
-This needs the packages `spirv-tools`, `libvulkan-dev` and
-`mesa-vulkan-drivers`, but no GPU. It validates each module, runs it from
-the [C host](../tests/spirv_run.c) and compares the whole buffer with a
-native x86-64 function compiled from the same graph. The fill kernel is also
-compared with plain C. The cases are every integer and float operation on
+This needs the packages `spirv-tools`, `libvulkan-dev`,
+`mesa-vulkan-drivers` and `vulkan-validationlayers`, but no GPU. It validates
+each module, runs it from the [C host](../tests/spirv_run.c) and compares the
+whole buffer with a native x86-64 function compiled from the same graph. The
+validation layer checks that the host enables each feature a module needs.
+A fill, a matrix product, a blur with early exits and a prefix sum over a
+workgroup are also compared with plain C. The cases are every integer and float operation on
 boundary values, the same for each vector shape, 500 nested programs, 90 with
 calls, and several hundred random graphs with any control flow that has
-single-entry loops. Part of them use bytes and halves, carry a float or vector, or use
-storage buffers in place of addresses. Kernels with barriers and atomic
+single-entry loops. Part of them use bytes and halves, carry a float or
+vector, or use storage buffers in place of addresses. Kernels with barriers and atomic
 operations run natively as coroutines, in two orders. A workgroup has 32
 invocations there, because the driver runs up to 16 in lockstep, which would
 hide a missing barrier.
@@ -413,3 +416,10 @@ Arithmetic NaNs are replaced before the comparison. The driver does not
 promise to keep subnormals, so modules that ask for it are only validated.
 The others must match native code that either keeps all subnormals or
 treats them all as zero.
+
+To try a GPU, `scripts/check-spirv.sh --bundle DIR` also leaves the shaders
+and the host in `DIR`. On an x86-64 Linux machine with a Vulkan driver,
+`DIR/run.sh` runs them on the first GPU, or on the one whose name contains
+its argument. It skips shaders that need a missing feature and lists each
+difference. Kernels named `float_ratios`, `float_quotients` and `double_` may
+differ in the last bits, because Vulkan allows that.

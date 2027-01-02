@@ -30,6 +30,8 @@ use spirv_memory::{bits, narrow, pair, pair_hash, stir};
 use string::to_bytes;
 
 // Each invocation of the generated kernels owns 64 words of the buffer.
+use spirv_work::{blur, product};
+
 const ROW = 512;
 
 // The invocation ID, then the buffer address, element count and seed.
@@ -630,6 +632,9 @@ fn main() {
         out.add("group_exchange_" + seed.show(), group, exchange(callee))?;
     }
     out.options.functions = Vec::new();
+    out.kernel("work_product", product(kernel_params(), false))?;
+    out.kernel("work_product_lanes", product(kernel_params(), true))?;
+    out.kernel("work_blur", blur(kernel_params()))?;
     out.kernel("float_all", floats(kernel_params()))?;
     out.random("float_", Kind::Single, 100, 300)?;
     out.options.floats.approximate = true;

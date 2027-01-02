@@ -28,5 +28,5 @@ jobs:
       - name: Install the SPIR-V validator and a software Vulkan driver
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends spirv-tools libvulkan-dev mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends spirv-tools libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers
       - run: scripts/check-spirv.sh
