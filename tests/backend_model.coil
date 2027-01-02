@@ -1,0 +1,76 @@
+use armature::backend::Descriptor;
+use armature::backend::host_spec;
+use armature::backend::image_identity;
+use armature::targets::catalog;
+use armature::targets::TargetSpec;
+use armature::targets::Capabilities;
+use armature::targets::UnwindFormat;
+use armature::cache_codec::encode;
+use armature::cache_codec::decode;
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Graph;
+use armature::graph::Exit;
+use armature::ir::Width;
+use armature::image::Module as Image;
+use armature::cleanup_writer::open_cleanup;
+use tests::assert;
+
+test("catalog entries agree across workers, objects, images and loaders") {
+    let entry = Block::new([Width::I64]);
+    entry.exit = Exit::Return(0);
+    let g = new Graph([entry], Width::I64);
+    let keys: Vec<string> = Vec::new();
+    for (name, isa, os, env, minimum) in catalog() {
+        let spec = TargetSpec::parse(name)?;
+        let backend = Descriptor::resolve(spec)?;
+        assert!(backend.model.isa == isa && backend.model.os == os);
+        assert!(backend.model.environment == env && backend.model.minimum == minimum);
+        let caps = backend.capabilities;
+        assert!(caps.objects && caps.integers);
+        assert!(backend.registers(false).is_ok() && backend.registers(true).is_ok());
+        assert!(backend.pairs().is_some());
+        assert!(caps.cleanup == open_cleanup(spec).is_ok());
+        let id = image_identity(backend.platform);
+        assert!(caps.jit == id.is_some());
+        if let Some(loader) = id {
+            assert!(loader.isa == isa);
+            let host = host_spec(loader.machine);
+            assert!(host.is_some());
+            if let Some(local) = host {
+                assert!(local.platform() == backend.platform);
+            }
+        }
+        let digest = key(spec, false, "", g);
+        for previous in keys {
+            assert!(previous != digest);
+        }
+        keys.push(digest);
+        for tables in [false, true] {
+            let body = compile(spec, tables, g)?;
+            assert!(body.platform() == backend.platform);
+            assert!(body.artifact().bytes.len() % backend.instruction_bytes() == 0);
+            let decoded = decode(encode(body));
+            assert!(decoded.is_some());
+            if let Some(copy) = decoded {
+                let object = spec.open_compiled(tables)?;
+                assert!(object.define_compiled("identity", copy)? == 0);
+                assert!(Image::for_target(spec, tables).is_ok() == caps.jit);
+                if let Some(loader) = id {
+                    let image = Image::for_target(spec, tables)?;
+                    assert!(image.define_compiled("identity", copy)? == 0);
+                    let plan = image.debug_plan(4096)?;
+                    assert!(plan.machine() == loader.machine);
+                }
+            }
+        }
+    }
+}
+
+test("unregistered loaders and undeclared backend features are disabled") {
+    assert!(host_spec(0).is_none());
+    let c = Capabilities::disabled(UnwindFormat::Dwarf);
+    assert!(!c.integers && !c.floating && !c.i128 && !c.variadic && !c.aggregates);
+    assert!(!c.objects && !c.debug && !c.jit && !c.cleanup && !c.atomics && !c.simd);
+}

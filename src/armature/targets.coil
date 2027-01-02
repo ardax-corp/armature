@@ -24,6 +24,7 @@ use armature::elf::Module as Elf;
 use armature::coff::Module as Coff;
 use armature::macho::Module as Mach;
 use armature::builtins::Native;
+use armature::builtins::linux_machine;
 use armature::features::Feature;
 use armature::native_forms::native_feature;
 use armature::features::Features;
@@ -314,6 +315,50 @@ class Capabilities {
     pub simd: bool,
     pub tls: bool,
     pub pic: bool,
+    pub integers: bool,
+    pub floating: bool,
+    pub i128: bool,
+    pub variadic: bool,
+    pub aggregates: bool,
+    pub objects: bool,
+    pub debug: bool,
+}
+
+impl Capabilities {
+    pub static fn disabled(UnwindFormat unwind) -> Capabilities {
+        return new Capabilities(
+            false,
+            unwind,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+            false,
+        );
+    }
+
+    /// The common scalar subset implemented by the three original encoders.
+    pub static fn scalar(UnwindFormat unwind, bool host) -> Capabilities {
+        let caps = Capabilities::disabled(unwind);
+        caps.jit = host;
+        caps.cleanup = host;
+        caps.integers = true;
+        caps.floating = true;
+        caps.i128 = true;
+        caps.variadic = true;
+        caps.aggregates = true;
+        caps.pic = true;
+        caps.objects = true;
+        caps.debug = true;
+        return caps;
+    }
 }
 
 /// An editable description. Resolve it before passing it to a backend.
@@ -358,6 +403,30 @@ class TargetSpec {
     // Optional scalar instructions, never inferred from the build host.
     pub features: Features,
     pub deployment: Option<Deployment>,
+}
+
+/// Built-in native profiles shared by parsing, host lookup and conformance tests.
+fn catalog() -> Vec<(string, Isa, OperatingSystem, Environment, Minimum)> {
+    let native = Environment::Native;
+    let none = Minimum::Unspecified;
+    let mac = Minimum::Apple(MACOS_MIN);
+    let ios = Minimum::Apple(0x000e0000);
+    let android = Minimum::AndroidApi(ANDROID_MIN);
+    return [
+        ("x86_64", Isa::X86_64, OperatingSystem::Linux, native, none),
+        ("aarch64", Isa::Aarch64, OperatingSystem::Linux, native, none),
+        ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
+        ("x86_64-freebsd", Isa::X86_64, OperatingSystem::FreeBsd, native, none),
+        ("aarch64-freebsd", Isa::Aarch64, OperatingSystem::FreeBsd, native, none),
+        ("x86_64-macos", Isa::X86_64, OperatingSystem::MacOS, native, mac),
+        ("aarch64-macos", Isa::Aarch64, OperatingSystem::MacOS, native, mac),
+        ("aarch64-windows", Isa::Aarch64, OperatingSystem::Windows, native, none),
+        ("x86_64-windows", Isa::X86_64, OperatingSystem::Windows, native, none),
+        ("aarch64-linux-android", Isa::Aarch64, OperatingSystem::Android, native, android),
+        ("x86_64-linux-android", Isa::X86_64, OperatingSystem::Android, native, android),
+        ("aarch64-apple-ios", Isa::Aarch64, OperatingSystem::Ios, native, ios),
+        ("aarch64-apple-ios-sim", Isa::Aarch64, OperatingSystem::Ios, Environment::Simulator, ios),
+    ];
 }
 
 impl TargetSpec {
@@ -505,16 +574,35 @@ impl TargetSpec {
     }
 
     pub fn capabilities() -> Capabilities {
-        let os = self.os();
-        let desktop = os == OperatingSystem::FreeBsd ||
-                      os == OperatingSystem::Linux ||
-                      os == OperatingSystem::MacOS ||
-                      os == OperatingSystem::Windows;
-        let unwind = self.unwind_format();
-        // RV64 A is a separate atomic-helper profile. Scalar vector fallback
-        // does not imply a hardware SIMD instruction set.
-        let rv = self.isa() == Isa::Riscv64;
-        return new Capabilities(desktop, unwind, desktop, !rv, !rv || self.riscv_v, false, true);
+        // Each OS opts into loading. Each ISA opts into code generation.
+        let host = match self.os() {
+            OperatingSystem::Linux => true,
+            OperatingSystem::MacOS => true,
+            OperatingSystem::Windows => true,
+            OperatingSystem::FreeBsd => true,
+            OperatingSystem::Ios => false,
+            OperatingSystem::Android => false,
+        };
+        return match self.isa() {
+            Isa::X86_64 => {
+                let caps = Capabilities::scalar(self.unwind_format(), host);
+                caps.atomics = true;
+                caps.simd = true;
+                caps
+            },
+            Isa::Aarch64 => {
+                let caps = Capabilities::scalar(self.unwind_format(), host);
+                caps.atomics = true;
+                caps.simd = true;
+                caps
+            },
+            Isa::Riscv64 => {
+                let caps = Capabilities::scalar(self.unwind_format(), host);
+                // A is a separate helper profile.
+                caps.simd = self.riscv_v;
+                caps
+            },
+        };
     }
 
     pub static fn baseline(PlatformAbi abi) -> TargetSpec {
@@ -581,33 +669,7 @@ impl TargetSpec {
     /// such as "riscv64+v+zba+zbb" or "x86_64-windows+popcnt+bmi1".
     pub static fn parse(string name) -> Result<TargetSpec, string> {
         let (base, vector, features) = parse_target(name)?;
-        let native = Environment::Native;
-        let none = Minimum::Unspecified;
-        let mac = Minimum::Apple(MACOS_MIN);
-        let ios = Minimum::Apple(0x000e0000);
-        let android = Minimum::AndroidApi(ANDROID_MIN);
-        let profiles = [
-            ("x86_64", Isa::X86_64, OperatingSystem::Linux, native, none),
-            ("aarch64", Isa::Aarch64, OperatingSystem::Linux, native, none),
-            ("riscv64", Isa::Riscv64, OperatingSystem::Linux, native, none),
-            ("x86_64-freebsd", Isa::X86_64, OperatingSystem::FreeBsd, native, none),
-            ("aarch64-freebsd", Isa::Aarch64, OperatingSystem::FreeBsd, native, none),
-            ("x86_64-macos", Isa::X86_64, OperatingSystem::MacOS, native, mac),
-            ("aarch64-macos", Isa::Aarch64, OperatingSystem::MacOS, native, mac),
-            ("aarch64-windows", Isa::Aarch64, OperatingSystem::Windows, native, none),
-            ("x86_64-windows", Isa::X86_64, OperatingSystem::Windows, native, none),
-            ("aarch64-linux-android", Isa::Aarch64, OperatingSystem::Android, native, android),
-            ("x86_64-linux-android", Isa::X86_64, OperatingSystem::Android, native, android),
-            ("aarch64-apple-ios", Isa::Aarch64, OperatingSystem::Ios, native, ios),
-            (
-                "aarch64-apple-ios-sim",
-                Isa::Aarch64,
-                OperatingSystem::Ios,
-                Environment::Simulator,
-                ios,
-            ),
-        ];
-        for (label, isa, os, env, minimum) in profiles {
+        for (label, isa, os, env, minimum) in catalog() {
             if label == base {
                 let spec = TargetSpec::native(isa, os, env, minimum)?;
                 spec.riscv_v = vector;
@@ -657,11 +719,7 @@ impl TargetSpec {
         if self.features.is_empty() {
             return Ok(());
         }
-        let cpu = match self.isa() {
-            Isa::X86_64 => Native::SystemV64,
-            Isa::Aarch64 => Native::Aapcs64,
-            Isa::Riscv64 => Native::Lp64d,
-        };
+        let cpu = self.encoder();
         if !available(cpu).covers(self.features) {
             raise "CPU feature belongs to another architecture";
         }
@@ -675,11 +733,7 @@ impl TargetSpec {
         if let Err(reason) = self.check() {
             raise Error::Unsupported(reason);
         }
-        let machine = match self.isa() {
-            Isa::X86_64 => 62,
-            Isa::Aarch64 => 183,
-            Isa::Riscv64 => 243,
-        };
+        let machine = linux_machine(self.encoder());
         for b in g.blocks {
             for node in b.nodes {
                 if let Some(item) = native_feature(machine, node) {
@@ -720,13 +774,23 @@ impl TargetSpec {
     }
 
     pub fn isa() -> Isa {
-        return match self.convention() {
-            CallingConvention::SystemV => Isa::X86_64,
-            CallingConvention::Aapcs64 => Isa::Aarch64,
-            CallingConvention::Lp64d => Isa::Riscv64,
-            CallingConvention::AppleArm64 => Isa::Aarch64,
-            CallingConvention::WinArm64 => Isa::Aarch64,
-            CallingConvention::Win64 => Isa::X86_64,
+        return match self.abi {
+            PlatformAbi::LinuxSystemV => Isa::X86_64,
+            PlatformAbi::MacX86_64 => Isa::X86_64,
+            PlatformAbi::WindowsX64 => Isa::X86_64,
+            PlatformAbi::LinuxAapcs64 => Isa::Aarch64,
+            PlatformAbi::AppleArm64 => Isa::Aarch64,
+            PlatformAbi::WindowsArm64 => Isa::Aarch64,
+            PlatformAbi::LinuxLp64d => Isa::Riscv64,
+        };
+    }
+
+    /// Legacy encoder key. Never infer the OS or calling convention from it.
+    pub fn encoder() -> Native {
+        return match self.isa() {
+            Isa::X86_64 => Native::SystemV64,
+            Isa::Aarch64 => Native::Aapcs64,
+            Isa::Riscv64 => Native::Lp64d,
         };
     }
 

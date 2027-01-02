@@ -50,6 +50,22 @@ enum Desktop {
 }
 
 impl Platform {
+    /// Instruction encoding only. The full Platform remains the cache identity.
+    pub fn encoding() -> Option<Native> {
+        return match self.baseline() {
+            Platform::FreeBsd(cpu, _) => Some(cpu),
+            Platform::Linux(cpu, _) => Some(cpu),
+            Platform::Android(cpu) => Some(cpu),
+            Platform::AndroidApi(cpu, _) => Some(cpu),
+            Platform::AppleArm64 => Some(Native::Aapcs64),
+            Platform::WindowsArm64 => Some(Native::Aapcs64),
+            Platform::IosArm64(_, _) => Some(Native::Aapcs64),
+            Platform::MacX86_64 => Some(Native::SystemV64),
+            Platform::WindowsX64 => Some(Native::SystemV64),
+            default => None,
+        };
+    }
+
     /// The same ABI without optional instructions.
     pub fn baseline() -> Platform {
         return match self {

@@ -1,13 +1,12 @@
 // Ask before building a graph that ends with a call.
 use armature::convention::Convention;
-use armature::inspect_target::pair_rule;
-use armature::inspect_target::profile;
+use armature::backend::Descriptor;
 use armature::ir::Error;
 use armature::ir::Prototype;
 use armature::ir::Width;
 use armature::ir::two_fields;
 use armature::ir::record_width;
-use armature::targets::PlatformAbi;
+use armature::targets::CallingConvention;
 use armature::targets::TargetSpec;
 use armature::wide::result_type;
 use armature::wide::slots_for;
@@ -23,14 +22,20 @@ fn tail_fits(TargetSpec spec, Prototype caller, Prototype callee) -> bool {
     if caller.result != callee.result {
         return false;
     }
-    if let Ok(target) = profile(spec, true) {
-        let policy = match pair_rule(spec) {
+    let backend = match Descriptor::resolve(spec) {
+        Ok(value) => value,
+        Err(_) => {
+            return false;
+        },
+    };
+    if let Ok(target) = backend.registers(true) {
+        let policy = match backend.pairs() {
             Some(rule) => new Policy(target.scalar.abi, rule),
             None => {
                 return false;
             },
         };
-        let windows = spec.abi == PlatformAbi::WindowsX64;
+        let windows = backend.model.convention == CallingConvention::Win64;
         if let Ok(own) = stack_space(policy, windows, caller) {
             if let Ok(next) = stack_space(policy, windows, callee) {
                 let (room, _) = own;
