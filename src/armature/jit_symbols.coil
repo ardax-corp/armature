@@ -54,13 +54,11 @@ fn elf_machine(int machine) -> Result<int, Error> {
 }
 
 fn stride(int machine) -> Result<int, Error> {
-    return Ok(
-        if elf_machine(machine)? == 62 {
-            1
-        } else {
-            4
-        },
-    );
+    return Ok(if elf_machine(machine)? == 62 {
+        1
+    } else {
+        4
+    });
 }
 
 /// Build the symbol file for one loaded Linux or macOS image. Function offsets

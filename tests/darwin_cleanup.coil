@@ -74,7 +74,9 @@ fn listed(Vec<string> names, string wanted) -> bool {
 }
 
 fn stops() -> Vec<Statement> {
-    return [new Statement(0, new Point(2, "guarded.c", 1, 1, [new Watch(1, "index", Scalar::I64)]), 2)];
+    return [
+        new Statement(0, new Point(2, "guarded.c", 1, 1, [new Watch(1, "index", Scalar::I64)]), 2),
+    ];
 }
 
 test("rejected cleanup leaves a macOS object unchanged") {
@@ -88,8 +90,16 @@ test("rejected cleanup leaves a macOS object unchanged") {
         let _ = m.function("leaf", leaf)?;
         let before = m.finish()?;
         assert!(!contains(before, "__gcc_except_tab"));
-        assert!(m.graph_cleanup_values("guarded", guarded(), [new ReleaseValue(0, 2, 2, "release")]).is_err());
-        assert!(m.graph_cleanup_args("guarded", guarded(), [new ReleaseArg(0, 2, 5, "release")]).is_err());
+        assert!(
+            m
+                .graph_cleanup_values("guarded", guarded(), [new ReleaseValue(0, 2, 2, "release")])
+                .is_err(),
+        );
+        assert!(
+            m
+                .graph_cleanup_args("guarded", guarded(), [new ReleaseArg(0, 2, 5, "release")])
+                .is_err(),
+        );
         assert!(m.graph_cleanup("guarded", guarded(), [new OnUnwind(0, 3, "release")]).is_err());
         assert!(m.finish()? == before);
         // Without actions this is an ordinary definition.

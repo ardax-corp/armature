@@ -102,7 +102,7 @@ at the first call. Programs without the hardened runtime need no entitlement.
 
 CI runs the signed program on both architectures. GitHub's Macs do not
 enforce the hardened runtime, so the refusal itself is
-[not tested there yet](https://github.com/ardax-corp/armature/issues/ISSUE).
+[not tested there yet](https://github.com/ardax-corp/armature/issues/88).
 Run `target/check-macos-jit unentitled` after signing without entitlements
 to check it on your Mac.
 

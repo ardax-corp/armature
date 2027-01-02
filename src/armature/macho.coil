@@ -43,8 +43,7 @@ use armature::ir::Function;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::object::module_layout;
-use string::from_bytes;
-use string::to_bytes;
+use string::{from_bytes, to_bytes};
 
 const CPU_ARM64 = 0x0100000c;
 
