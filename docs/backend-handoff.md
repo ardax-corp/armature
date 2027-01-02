@@ -124,10 +124,10 @@ Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
 **Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux ABIs. Apple Arm64 and Windows x64 reject them, and the
-guide lists both mappings. Extend `VectorRule` with private copies for
-Windows, enable register vectors with natural stack packing for Apple
-Arm64, and run the same C fixture natively.
+on the three Linux ABIs, Windows x64 and Intel macOS. Apple Arm64 rejects
+them. Select `VectorRule::Registers` there with natural stack packing, add
+both macOS targets to `scripts/export-vector-signatures.sh`, and run the
+same C fixture natively.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
