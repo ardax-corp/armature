@@ -3,14 +3,11 @@
 // convention or object format with the native targets.
 use armature::Artifact;
 use armature::Code;
-use armature::flow::Flow;
-use armature::flow::analyze_flow;
-use armature::flow::filled;
-use armature::flow::successors;
 use armature::graph::Edge;
 use armature::graph::Exit;
 use armature::graph::Graph;
 use armature::graph::GraphBackend;
+use armature::flow::filled;
 use armature::graph::verify_graph;
 use armature::ir::Binary;
 use armature::ir::Conversion;
@@ -24,11 +21,11 @@ use armature::ir::Width;
 use armature::ir::is_comparison;
 use armature::ir::is_division;
 use armature::ir::is_shift;
-use armature::loops::Cycles;
-use armature::loops::Layout;
-use armature::loops::cycles;
-use armature::loops::layout;
 use armature::passes::remap_args;
+use armature::spirv_flow::Shape;
+use armature::spirv_flow::shape;
+use armature::spirv_flow::structured;
+use armature::spirv_flow::unstructured;
 use collections::map::HashMap;
 
 /// Where one parameter of the graph comes from.
@@ -92,11 +89,18 @@ impl Feature {
 /// Choices beyond the interface of a shader.
 class Options {
     pub floats: FloatRules,
+    // The graphs that Node::Direct can call, by name.
+    pub functions: Vec<(string, Graph)>,
 }
 
 impl Options {
     pub static fn new() -> Options {
-        return new Options(FloatRules::strict());
+        return new Options(FloatRules::strict(), Vec::new());
+    }
+
+    /// Let the shader and its other functions call a graph by name.
+    pub fn define(string name, Graph g) {
+        self.functions.push((name, g));
     }
 }
 
@@ -119,14 +123,93 @@ fn build(
     Options options,
 ) -> Result<Shader, Error> {
     check_shader(shader, g)?;
+    let called = reachable(g, options.functions)?;
     let m = Module::new(options.floats);
     m.declare();
+    for (name, body) in called {
+        m.functions.insert(name, new Callee(m.fresh(), body.blocks[0].params, body.result));
+    }
     let entry = m.label();
     let args = m.read_inputs(shader.inputs, g.blocks[0].params)?;
+    write_body(m, g, types, entry, args)?;
+    for (name, body) in called {
+        let (label, params) = m.open_function(name)?;
+        write_body(m, body, verify_graph(body)?, label, params)?;
+    }
+    return Ok(new Shader(m.assemble(shader.size), m.features()));
+}
+
+fn write_body(
+    Module m,
+    Graph g,
+    Vec<Vec<Width>> types,
+    int entry,
+    Vec<int> args,
+) -> Result<unit, Error> {
+    if let Some(next) = structured(g)? {
+        g = next;
+        types = verify_graph(g)?;
+    }
     let top = new Scope(None, None, None);
     let body = new Structure(g, types, shape(g)?, m, entry);
     body.walk(new Tail(0, args, 1), top, 0)?;
-    return Ok(new Shader(m.assemble(shader.size), m.features()));
+    m.emit(Op::FunctionEnd, Vec::new());
+    return Ok(());
+}
+
+// The functions that a shader calls, directly or through others, in order
+// of discovery. SPIR-V has no recursion.
+fn reachable(Graph g, Vec<(string, Graph)> functions) -> Result<Vec<(string, Graph)>, Error> {
+    let known: HashMap<string, int> = HashMap::new();
+    for i in 0..functions.len() {
+        let (name, _) = functions[i];
+        if let Some(_) = known.get(name) {
+            raise Error::DuplicateSymbol;
+        }
+        known.insert(name, i);
+    }
+    let found: Vec<(string, Graph)> = Vec::new();
+    // Callees that are still to be visited, per open function. A function is
+    // unseen, open or done: 0, 1 or 2.
+    let state = filled(functions.len(), 0);
+    let open: Vec<(int, Vec<int>)> = [(-1, callees(g, known)?)];
+    while let Some(top) = open.pop() {
+        let (id, rest) = top;
+        if let Some(next) = rest.pop() {
+            open.push((id, rest));
+            if state[next] == 1 {
+                raise Error::Unsupported("a compute shader has no recursion");
+            }
+            if state[next] == 0 {
+                state[next] = 1;
+                found.push(functions[next]);
+                let (_, body) = functions[next];
+                open.push((next, callees(body, known)?));
+            }
+        } else if id >= 0 {
+            state[id] = 2;
+        }
+    }
+    return Ok(found);
+}
+
+fn callees(Graph g, HashMap<string, int> known) -> Result<Vec<int>, Error> {
+    let list: Vec<int> = Vec::new();
+    for b in g.blocks {
+        for node in b.nodes {
+            if let Node::Direct(name, _, _) = node {
+                match known.get(name) {
+                    Some(i) => list.push(i),
+                    None => {
+                        raise Error::Unsupported(
+                            "a compute shader calls a function without a body",
+                        );
+                    },
+                }
+            }
+        }
+    }
+    return Ok(list);
 }
 
 impl GraphBackend for ComputeShader {
@@ -245,7 +328,9 @@ enum Op {
     ConstantFalse = 42,
     Constant = 43,
     Function = 54,
+    FunctionParameter = 55,
     FunctionEnd = 56,
+    FunctionCall = 57,
     Variable = 59,
     Load = 61,
     Store = 62,
@@ -305,6 +390,7 @@ enum Op {
     Branch = 249,
     BranchConditional = 250,
     Return = 253,
+    ReturnValue = 254,
     Unreachable = 255,
 }
 
@@ -326,6 +412,13 @@ fn comparison(Binary op) -> Op {
 // The bits of positive infinity. A larger magnitude is NaN.
 const INFINITY = 0x7f800000;
 
+// A function besides the entry point.
+class Callee {
+    pub id: int,
+    pub params: Vec<Width>,
+    pub result: Width,
+}
+
 // The module sections that depend on the graph. Everything else is fixed.
 shared class Module {
     bound: int,
@@ -336,6 +429,9 @@ shared class Module {
     words: HashMap<int, int>,
     longs: HashMap<int, int>,
     singles: HashMap<int, int>,
+    pub functions: HashMap<string, Callee>,
+    // Function types by their operands, since SPIR-V wants each only once.
+    signatures: Vec<(Vec<int>, int)>,
     floats: FloatRules,
     // IDs of the F32 type and of GLSL.std.450, or 0 until something uses them.
     float: int,
@@ -368,6 +464,8 @@ impl Module {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
             floats,
             0,
             0,
@@ -433,6 +531,81 @@ impl Module {
                 Error::Unsupported("a compute shader has I32, I64, F32 and Bool values only"),
             ),
         };
+    }
+
+    // The result of a Void call is never read, so any type does.
+    fn result_kind(Width w) -> Result<int, Error> {
+        return if w == Width::Void {
+            Ok(VOID)
+        } else {
+            self.kind(w)
+        };
+    }
+
+    fn signature(Callee f) -> Result<int, Error> {
+        let operands: Vec<int> = [self.result_kind(f.result)?];
+        for w in f.params {
+            operands.push(self.kind(w)?);
+        }
+        for (known, id) in self.signatures {
+            if known == operands {
+                return Ok(id);
+            }
+        }
+        let id = if operands.len() == 1 && f.result == Width::Void {
+            SIGNATURE
+        } else {
+            let id = self.fresh();
+            self.define(Op::TypeFunction, extend([id], operands));
+            id
+        };
+        self.signatures.push((operands, id));
+        return Ok(id);
+    }
+
+    fn callee(string name) -> Result<Callee, Error> {
+        return match self.functions.get(name) {
+            Some(f) => Ok(f),
+            None => Err(Error::BadSymbol),
+        };
+    }
+
+    /// Start a function. Return the label of its first block and its parameters.
+    pub fn open_function(string name) -> Result<(int, Vec<int>), Error> {
+        let f = self.callee(name)?;
+        self.emit(Op::Function, [self.result_kind(f.result)?, f.id, 0, self.signature(f)?]);
+        let params: Vec<int> = Vec::with_capacity(f.params.len());
+        for w in f.params {
+            params.push(self.value(Op::FunctionParameter, self.kind(w)?, Vec::new()));
+        }
+        return Ok((self.label(), params));
+    }
+
+    fn call(
+        string name,
+        Vec<int> args,
+        Width result,
+        Vec<int> ids,
+        Vec<Width> types,
+    ) -> Result<int, Error> {
+        let f = self.callee(name)?;
+        let same = args.len() == f.params.len() && result == f.result;
+        let operands: Vec<int> = [f.id];
+        for i in 0..args.len() {
+            same = same && types[args[i]] == f.params[i];
+            operands.push(ids[args[i]]);
+        }
+        if !same {
+            raise Error::SignatureMismatch(name);
+        }
+        let id = self.value(Op::FunctionCall, self.result_kind(result)?, operands);
+        return Ok(
+            if result == Width::Void {
+                self.constant(ULONG, 0)
+            } else {
+                id
+            },
+        );
     }
 
     /// Constants are declared once, in order of first use.
@@ -926,6 +1099,7 @@ impl Module {
                 let _ = self.kind(types[a])?;
                 self.unary(op, ids[a])
             },
+            Node::Direct(name, args, w) => self.call(name, args, w, ids, types),
             Node::Load(w, p) => self.load(self.kind(w)?, ids[p], 0),
             Node::LoadAt(w, p, offset) => self.load(self.kind(w)?, ids[p], offset),
             Node::Store(p, a) => self.store(self.kind(types[a])?, ids[p], 0, ids[a]),
@@ -964,7 +1138,6 @@ impl Module {
     }
 
     pub fn assemble((int, int, int) size) -> Vec<byte> {
-        self.emit(Op::FunctionEnd, Vec::new());
         let head: Vec<int> = [0x07230203, 0x00010500, 0, self.bound, 0];
         for capability in [1, 11, 5347] { // Shader, Int64, PhysicalStorageBufferAddresses
             append(head, Op::Capability, [capability]);
@@ -994,83 +1167,6 @@ impl Module {
         }
         return out.finish();
     }
-}
-
-// What structured control flow needs to know about the graph.
-class Shape {
-    // Edges into each block, without the back edges of loops.
-    pub incoming: Vec<int>,
-    // For a loop header, the only block its loop leaves to, or -1.
-    pub exits: Vec<int>,
-    pub header: Vec<bool>,
-    // The block where the arms of a branch meet again, or -1.
-    pub meets: Vec<int>,
-}
-
-fn unstructured() -> Error {
-    return Error::Unsupported("control flow is not structured");
-}
-
-// Each loop may continue at one place outside its body.
-fn mark_exits(Layout plan, int from, int to, Vec<int> exits) -> Result<unit, Error> {
-    let h = plan.header[from];
-    while h >= 0 {
-        let inside = plan.position[to] >= plan.position[h] && plan.position[to] < plan.limit[h];
-        if inside {
-            break;
-        }
-        if exits[h] >= 0 && exits[h] != to {
-            raise Error::Unsupported("a loop in a compute shader leaves to one block");
-        }
-        exits[h] = to;
-        h = plan.outer[h];
-    }
-    return Ok(());
-}
-
-fn shape(Graph g) -> Result<Shape, Error> {
-    let flow = analyze_flow(g.blocks)?;
-    if let Cycles::MultipleEntries = cycles(flow) {
-        raise Error::Unsupported("a loop in a compute shader has one entry");
-    }
-    let plan = layout(flow);
-    let n = g.blocks.len();
-    let incoming = filled(n, 0);
-    let exits = filled(n, -1);
-    let header: Vec<bool> = Vec::with_capacity(n);
-    for i in 0..n {
-        header.push(plan.header[i] == i);
-    }
-    incoming[0] = 1;
-    for from in flow.order {
-        let (yes, no) = successors(g.blocks[from].exit);
-        for to in [yes, no] {
-            if to < 0 {
-                continue;
-            }
-            if !flow.dominates(to, from) {
-                incoming[to] += 1;
-            }
-            mark_exits(plan, from, to, exits)?;
-        }
-    }
-    let meets = filled(n, -1);
-    for b in flow.order {
-        let p = flow.parent[b];
-        if b == 0 || incoming[b] < 2 {
-            continue;
-        }
-        // The exit of a loop is not where a branch inside that loop meets.
-        let h = plan.header[p];
-        if h >= 0 && exits[h] == b {
-            continue;
-        }
-        if meets[p] >= 0 {
-            raise unstructured();
-        }
-        meets[p] = b;
-    }
-    return Ok(new Shape(incoming, exits, header, meets));
 }
 
 // Control on its way to a block, standing for some of its incoming edges.
@@ -1231,8 +1327,12 @@ impl Structure {
             ids.push(self.out.node(node, ids, types)?);
         }
         return match b.exit {
-            Exit::Return(_) => {
-                self.out.emit(Op::Return, Vec::new());
+            Exit::Return(v) => {
+                if self.graph.result == Width::Void {
+                    self.out.emit(Op::Return, Vec::new());
+                } else {
+                    self.out.emit(Op::ReturnValue, [ids[v]]);
+                }
                 Ok(None)
             },
             Exit::Jump(e) => Ok(Some(self.arguments(e, ids))),

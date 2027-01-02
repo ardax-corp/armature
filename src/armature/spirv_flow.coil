@@ -1,0 +1,438 @@
+// Structured control flow for compute shaders. SPIR-V wants every branch to
+// declare one block where its paths meet, and every loop one block where it
+// continues. This finds those blocks, and adds them where a graph lacks them.
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::flow::successors;
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Node;
+use armature::ir::Width;
+use armature::loops::Cycles;
+use armature::loops::Layout;
+use armature::loops::cycles;
+use armature::loops::layout;
+use collections::sort_by;
+
+fn single_entries(Graph g) -> Result<Flow, Error> {
+    let flow = analyze_flow(g.blocks)?;
+    if let Cycles::MultipleEntries = cycles(flow) {
+        raise Error::Unsupported("a loop in a compute shader has one entry");
+    }
+    return Ok(flow);
+}
+
+// What structured control flow needs to know about the graph.
+class Shape {
+    // Edges into each block, without the back edges of loops.
+    pub incoming: Vec<int>,
+    // For a loop header, the only block its loop leaves to, or -1.
+    pub exits: Vec<int>,
+    pub header: Vec<bool>,
+    // The block where the arms of a branch meet again, or -1.
+    pub meets: Vec<int>,
+}
+
+fn unstructured() -> Error {
+    return Error::Unsupported("control flow is not structured");
+}
+
+// Each loop continues at one place outside its body.
+fn mark_exits(Layout plan, int from, int to, Vec<int> exits) -> Result<unit, Error> {
+    let h = plan.header[from];
+    while h >= 0 {
+        let inside = plan.position[to] >= plan.position[h] && plan.position[to] < plan.limit[h];
+        if inside {
+            break;
+        }
+        if exits[h] >= 0 && exits[h] != to {
+            raise unstructured();
+        }
+        exits[h] = to;
+        h = plan.outer[h];
+    }
+    return Ok(());
+}
+
+fn shape(Graph g) -> Result<Shape, Error> {
+    let flow = single_entries(g)?;
+    let plan = layout(flow);
+    let n = g.blocks.len();
+    let incoming = filled(n, 0);
+    let exits = filled(n, -1);
+    let header: Vec<bool> = Vec::with_capacity(n);
+    for i in 0..n {
+        header.push(plan.header[i] == i);
+    }
+    incoming[0] = 1;
+    for from in flow.order {
+        let (yes, no) = successors(g.blocks[from].exit);
+        for to in [yes, no] {
+            if to < 0 {
+                continue;
+            }
+            if !flow.dominates(to, from) {
+                incoming[to] += 1;
+            }
+            mark_exits(plan, from, to, exits)?;
+        }
+    }
+    let meets = filled(n, -1);
+    for b in flow.order {
+        let p = flow.parent[b];
+        if b == 0 || incoming[b] < 2 {
+            continue;
+        }
+        // The exit of a loop is not where a branch inside that loop meets.
+        let h = plan.header[p];
+        if h >= 0 && exits[h] == b {
+            continue;
+        }
+        if meets[p] >= 0 {
+            raise unstructured();
+        }
+        meets[p] = b;
+    }
+    return Ok(new Shape(incoming, exits, header, meets));
+}
+
+// Edges that have to meet in one block before they part again.
+class Group {
+    // The blocks that the edges lead to.
+    pub targets: Vec<int>,
+}
+
+fn add(Vec<int> list, int n) -> Vec<int> {
+    for known in list {
+        if known == n {
+            return list;
+        }
+    }
+    list.push(n);
+    return list;
+}
+
+fn lists(int n) -> Vec<Vec<int>> {
+    let all: Vec<Vec<int>> = Vec::with_capacity(n);
+    for _ in 0..n {
+        all.push(Vec::new());
+    }
+    return all;
+}
+
+/// Give each loop one exit and each branch one block to meet in, where the
+/// graph does not have them. Paths to different places then meet in a new
+/// block, which follows a number that they carry. None if nothing is missing.
+fn structured(Graph g) -> Result<Option<Graph>, Error> {
+    let changed = false;
+    let limit = g.blocks.len() * 20 + 1000;
+    while true {
+        let flow = single_entries(g)?;
+        let plan = layout(flow);
+        let (owners, targets) = match split_loops(g, flow, plan) {
+            Some(found) => found,
+            None => match split_branches(g, flow, plan) {
+                Some(found) => found,
+                None => {
+                    return Ok(
+                        if changed {
+                            Some(g)
+                        } else {
+                            None
+                        },
+                    );
+                },
+            },
+        };
+        g = gather(g, flow, owners, targets);
+        changed = true;
+        if g.blocks.len() > limit {
+            raise unstructured();
+        }
+    }
+}
+
+fn inside(Layout plan, int block, int header) -> bool {
+    let at = plan.position[block];
+    return at >= plan.position[header] && at < plan.limit[header];
+}
+
+// Loops with several exits. Take those without such a loop inside. Return
+// the owner of each block that belongs to one, and the targets per owner.
+fn split_loops(Graph g, Flow flow, Layout plan) -> Option<(Vec<int>, Vec<Vec<int>>)> {
+    let n = g.blocks.len();
+    let targets = lists(n);
+    for from in flow.order {
+        let (yes, no) = successors(g.blocks[from].exit);
+        for to in [yes, no] {
+            let h = plan.header[from];
+            while to >= 0 && h >= 0 && !inside(plan, to, h) {
+                targets[h] = add(targets[h], to);
+                h = plan.outer[h];
+            }
+        }
+    }
+    // Inner headers come later in the order than outer ones.
+    let busy = filled(n, 0);
+    let any = false;
+    for i in 0..flow.order.len() {
+        let h = flow.order[flow.order.len() - 1 - i];
+        if plan.header[h] != h {
+            continue;
+        }
+        if busy[h] == 0 && targets[h].len() > 1 {
+            busy[h] = 1;
+            any = true;
+        } else {
+            targets[h] = Vec::new();
+        }
+        let outer = plan.outer[h];
+        if busy[h] > 0 && outer >= 0 {
+            busy[outer] = 2;
+        }
+    }
+    if !any {
+        return None;
+    }
+    let owners = filled(n, -1);
+    for b in flow.order {
+        let h = plan.header[b];
+        while h >= 0 && busy[h] != 1 {
+            h = plan.outer[h];
+        }
+        owners[b] = h;
+    }
+    return Some((owners, targets));
+}
+
+// Whether a child of a block in the dominator tree is in its region.
+fn belongs(Layout plan, Vec<int> incoming, int b, int child) -> bool {
+    let h = plan.header[b];
+    return incoming[child] < 2 && (h < 0 || inside(plan, child, h));
+}
+
+// The region of a branch is what it dominates, up to the blocks where its
+// paths meet and within its loop. Find the branches whose region leads to
+// several places, apart from the exit and the next round of the loop. Take
+// those outside of every other such region.
+fn split_branches(Graph g, Flow flow, Layout plan) -> Option<(Vec<int>, Vec<Vec<int>>)> {
+    let n = g.blocks.len();
+    let incoming = filled(n, 0);
+    let exits = filled(n, -1);
+    for from in flow.order {
+        let (yes, no) = successors(g.blocks[from].exit);
+        for to in [yes, no] {
+            if to < 0 {
+                continue;
+            }
+            if !flow.dominates(to, from) {
+                incoming[to] += 1;
+            }
+            let h = plan.header[from];
+            while h >= 0 && !inside(plan, to, h) {
+                exits[h] = to;
+                h = plan.outer[h];
+            }
+        }
+    }
+    let targets = lists(n);
+    for from in flow.order {
+        let (yes, no) = successors(g.blocks[from].exit);
+        for to in [yes, no] {
+            if to < 0 || flow.dominates(to, from) || incoming[to] < 2 {
+                continue;
+            }
+            let last = flow.rank[flow.parent[to]];
+            let b = from;
+            let child = -1;
+            while flow.rank[b] >= last {
+                let h = plan.header[b];
+                if h >= 0 && exits[h] == to {
+                    // Nothing in this loop sees the edge.
+                    child = h;
+                } else {
+                    let (_, other) = successors(g.blocks[b].exit);
+                    if other >= 0 && (child < 0 || belongs(plan, incoming, b, child)) {
+                        let known = targets[b].len();
+                        targets[b] = add(targets[b], to);
+                        if targets[b].len() == known {
+                            break;
+                        }
+                    }
+                    child = b;
+                }
+                if child == 0 {
+                    break;
+                }
+                b = flow.parent[child];
+            }
+        }
+    }
+    let owners = filled(n, -1);
+    let any = false;
+    for b in flow.order {
+        let p = flow.parent[b];
+        let owner = owners[p];
+        if b == 0 ||
+           (owner >= 0 && plan.header[owner] >= 0 && !inside(plan, b, plan.header[owner])) ||
+           (owner == p && incoming[b] > 1) {
+            owner = -1;
+        }
+        if owner < 0 && targets[b].len() > 1 {
+            owner = b;
+            any = true;
+        }
+        owners[b] = owner;
+    }
+    return if any {
+        Some((owners, targets))
+    } else {
+        None
+    };
+}
+
+// The parameters of a block that leads to several others. Only one of them
+// is next, so they share the parameters of equal width.
+class Slots {
+    pub widths: Vec<Width>,
+    // For each target, the slot of each of its parameters.
+    pub places: Vec<Vec<int>>,
+}
+
+fn share(Graph g, Vec<int> targets) -> Slots {
+    let widths: Vec<Width> = Vec::new();
+    let places: Vec<Vec<int>> = Vec::new();
+    for t in targets {
+        let used: Vec<bool> = Vec::new();
+        for _ in widths {
+            used.push(false);
+        }
+        let place: Vec<int> = Vec::new();
+        for w in g.blocks[t].params {
+            let slot = 0;
+            while slot < widths.len() && (used[slot] || widths[slot] != w) {
+                slot += 1;
+            }
+            if slot == widths.len() {
+                widths.push(w);
+                used.push(false);
+            }
+            used[slot] = true;
+            place.push(slot);
+        }
+        places.push(place);
+    }
+    return new Slots(widths, places);
+}
+
+// Redirect the edges from the blocks of each owner to its targets.
+fn gather(Graph g, Flow flow, Vec<int> owners, Vec<Vec<int>> targets) -> Graph {
+    let blocks = g.blocks;
+    let first = filled(targets.len(), -1);
+    let slots: Vec<Slots> = Vec::with_capacity(targets.len());
+    let count = blocks.len();
+    for owner in 0..targets.len() {
+        let list: Vec<int> = Vec::new();
+        if owners[owner] == owner {
+            // In the order of the graph, so that a target may lead to a later one.
+            list = sort_by(targets[owner], fn (int t) use (flow) => flow.rank[t]);
+        }
+        targets[owner] = list;
+        slots.push(share(g, list));
+        if list.len() > 0 {
+            first[owner] = count;
+            count += list.len() - 1;
+        }
+    }
+    for from in flow.order {
+        let owner = owners[from];
+        if owner < 0 {
+            continue;
+        }
+        let b = blocks[from];
+        let list = targets[owner];
+        let plan = slots[owner];
+        let start = first[owner];
+        // Edges to other blocks stay as they are.
+        let exit = match b.exit {
+            Exit::Jump(e) => {
+                let (grown, edge) = redirect(b, e, list, plan, start);
+                b = grown;
+                Exit::Jump(edge)
+            },
+            Exit::Branch(c, yes, no) => {
+                let (once, left) = redirect(b, yes, list, plan, start);
+                let (twice, right) = redirect(once, no, list, plan, start);
+                b = twice;
+                Exit::Branch(c, left, right)
+            },
+            default => b.exit,
+        };
+        b.exit = exit;
+        blocks[from] = b;
+    }
+    for owner in 0..targets.len() {
+        let list = targets[owner];
+        for i in 0..list.len() - 1 {
+            blocks.push(follow(list, slots[owner], first[owner], i));
+        }
+    }
+    return new Graph(blocks, g.result);
+}
+
+// The block may need constants for the number and for unused parameters.
+fn redirect(Block b, Edge e, Vec<int> list, Slots slots, int start) -> (Block, Edge) {
+    let index = 0;
+    while index < list.len() && list[index] != e.target {
+        index += 1;
+    }
+    if index == list.len() {
+        return (b, e);
+    }
+    let args: Vec<int> = [b.push(Node::Const(Width::I32, index))];
+    for _ in slots.widths {
+        args.push(-1);
+    }
+    let place = slots.places[index];
+    for i in 0..place.len() {
+        args[place[i] + 1] = e.args[i];
+    }
+    for i in 0..slots.widths.len() {
+        if args[i + 1] < 0 {
+            args[i + 1] = b.push(Node::Const(slots.widths[i], 0));
+        }
+    }
+    return (b, new Edge(start, args));
+}
+
+// Go to target i or try the next one. The last block has two targets.
+fn follow(Vec<int> list, Slots slots, int first, int i) -> Block {
+    let params: Vec<Width> = [Width::I32];
+    let all: Vec<int> = [0];
+    for w in slots.widths {
+        params.push(w);
+        all.push(all.len());
+    }
+    let b = Block::new(params);
+    let here = b.push(Node::Apply(Binary::Eq, 0, b.push(Node::Const(Width::I32, i))));
+    let rest = if i + 2 == list.len() {
+        toward(list, slots, i + 1)
+    } else {
+        new Edge(first + i + 1, all)
+    };
+    b.exit = Exit::Branch(here, toward(list, slots, i), rest);
+    return b;
+}
+
+fn toward(Vec<int> list, Slots slots, int index) -> Edge {
+    let args: Vec<int> = Vec::new();
+    for slot in slots.places[index] {
+        args.push(slot + 1);
+    }
+    return new Edge(list[index], args);
+}

@@ -19,6 +19,7 @@ use armature::spirv::ComputeShader;
 use armature::spirv::Feature;
 use armature::spirv::Input;
 use armature::spirv::Options;
+use armature::spirv_flow::structured;
 
 // Execution is covered by scripts/check-spirv.sh. These tests need no driver.
 
@@ -268,7 +269,12 @@ test("reject values and operations outside the scalar subset") {
     let values = "a compute shader has I32, I64, F32 and Bool values only";
     let memory = "a compute shader loads and stores I32, I64 and F32 only";
     let proto = new Prototype([Width::I64], Width::I64);
-    assert!(rejected(block([Node::Direct("helper", [1], Width::I64)]), scalar));
+    assert!(
+        rejected(
+            block([Node::Direct("helper", [1], Width::I64)]),
+            "a compute shader calls a function without a body",
+        ),
+    );
     assert!(rejected(block([Node::Call(1, [2], Width::I64)]), scalar));
     assert!(rejected(block([Node::Indirect(1, [2], proto)]), scalar));
     assert!(rejected(block([Node::Address("table")]), scalar));
@@ -288,27 +294,108 @@ test("reject values and operations outside the scalar subset") {
     assert!(rejected(new Graph([b], Width::Void), "a compute shader cannot trap"));
 }
 
-test("reject control flow without a structured form") {
+test("control flow without a structured form gets one") {
     // A diamond, a loop with a break and a continue, and a loop without an exit.
-    assert!(generate_graph(shader(), routes([(2, 3), (4, 4), (4, 4), (0, 0)])).is_ok());
-    assert!(generate_graph(shader(), routes([(2, 5), (3, 5), (1, 4), (1, 1), (0, 0)])).is_ok());
-    assert!(generate_graph(shader(), routes([(1, 1)])).is_ok());
-    // Both arms of a branch may also leave the loop around it.
-    let breaks = routes([(2, 3), (4, 5), (4, 5), (1, 1), (0, 0)]);
-    assert!(generate_graph(shader(), breaks).is_ok());
-    // Both arms reach blocks 4 and 5 on their own.
-    let crossed = routes([(2, 3), (4, 5), (4, 5), (0, 0), (0, 0)]);
-    assert!(rejected(crossed, "control flow is not structured"));
-    // One side of a short-circuit test skips the block where the other meets.
-    let skipped = routes([(3, 2), (3, 4), (5, 5), (5, 5), (0, 0)]);
-    assert!(rejected(skipped, "control flow is not structured"));
-    // Block 3 leaves two nested branches at once.
-    let jumped = routes([(2, 6), (3, 4), (5, 6), (5, 5), (6, 6), (0, 0)]);
-    assert!(rejected(jumped, "control flow is not structured"));
+    let simple = [
+        routes([(2, 3), (4, 4), (4, 4), (0, 0)]),
+        routes([(2, 5), (3, 5), (1, 4), (1, 1), (0, 0)]),
+        routes([(1, 1)]),
+        // Both arms of a branch may also leave the loop around it.
+        routes([(2, 3), (4, 5), (4, 5), (1, 1), (0, 0)]),
+    ];
+    for g in simple {
+        assert!(matches!(None, structured(g)?));
+        assert!(generate_graph(shader(), g).is_ok());
+    }
+    let tangled = [
+        // Both arms reach blocks 4 and 5 on their own.
+        routes([(2, 3), (4, 5), (4, 5), (0, 0), (0, 0)]),
+        // One side of a short-circuit test skips the block where the other meets.
+        routes([(3, 2), (3, 4), (5, 5), (5, 5), (0, 0)]),
+        // Block 3 leaves two nested branches at once.
+        routes([(2, 6), (3, 4), (5, 6), (5, 5), (6, 6), (0, 0)]),
+        // A loop that returns early.
+        routes([(2, 3), (1, 4), (0, 0), (0, 0)]),
+        // The inner of two loops leaves both, or starts a new outer round.
+        routes([(2, 5), (3, 1), (2, 4), (5, 5), (0, 0)]),
+    ];
+    for g in tangled {
+        let next = structured(g)?;
+        match next {
+            Some(fixed) => {
+                assert!(matches!(None, structured(fixed)?));
+            },
+            None => {
+                assert!(false);
+            },
+        }
+        assert!(generate_graph(shader(), g).is_ok());
+    }
     let entries = routes([(2, 3), (3, 3), (2, 4), (0, 0)]);
     assert!(rejected(entries, "a loop in a compute shader has one entry"));
-    let exits = routes([(2, 3), (1, 4), (0, 0), (0, 0)]);
-    assert!(rejected(exits, "a loop in a compute shader leaves to one block"));
+}
+
+// A function of one I32 that returns it or what it gets from a callee.
+fn helper(string callee) -> Graph {
+    let b = Block::new([Width::I32]);
+    b.exit = Exit::Return(
+        if callee == "" {
+            0
+        } else {
+            b.push(Node::Direct(callee, [0], Width::I32))
+        },
+    );
+    return new Graph([b], Width::I32);
+}
+
+fn unsupported(Graph g, Options options, string reason) -> bool {
+    return match shader().compile(g, options) {
+        Err(Error::Unsupported(message)) => message == reason,
+        default => false,
+    };
+}
+
+test("a shader contains each function that it reaches once") {
+    let g = block(
+        [
+            Node::Direct("first", [0], Width::I32),
+            Node::Direct("second", [3], Width::I32),
+            Node::Direct("first", [4], Width::I32),
+        ],
+    );
+    let options = Options::new();
+    options.define("first", helper("second"));
+    options.define("second", helper(""));
+    options.define("unused", helper("missing"));
+    let bytes = compiled(g, options)?;
+    assert!(count(bytes, 54, Vec::new()) == 3);
+    assert!(count(bytes, 57, Vec::new()) == 4);
+    // One type for both functions, one for the entry point.
+    assert!(count(bytes, 33, Vec::new()) == 2);
+}
+
+test("reject calls that a shader cannot make") {
+    let g = block([Node::Direct("first", [0], Width::I32)]);
+    let options = Options::new();
+    options.define("first", helper("second"));
+    options.define("second", helper("first"));
+    assert!(unsupported(g, options, "a compute shader has no recursion"));
+    options.functions = [("first", helper("first"))];
+    assert!(unsupported(g, options, "a compute shader has no recursion"));
+    options.functions = [("first", helper("second"))];
+    assert!(unsupported(g, options, "a compute shader calls a function without a body"));
+    options.functions = [("first", helper("")), ("first", helper(""))];
+    assert!(matches!(Err(Error::DuplicateSymbol), shader().compile(g, options)));
+    options.functions = [("first", helper(""))];
+    for node in [
+        Node::Direct("first", [0], Width::I64),
+        Node::Direct("first", [1], Width::I32),
+        Node::Direct("first", [0, 0], Width::I32),
+    ] {
+        assert!(
+            matches!(Err(Error::SignatureMismatch(_)), shader().compile(block([node]), options)),
+        );
+    }
 }
 
 test("nested control flow is limited, a long sequence is not") {
