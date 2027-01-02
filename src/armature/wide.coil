@@ -9,6 +9,7 @@ use armature::ir::buffer_result;
 use armature::ir::call_inputs;
 use armature::ir::call_result;
 use armature::convention::VectorRule;
+use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::wide_args::Slots;
 use armature::wide_args::plan;
@@ -321,6 +322,15 @@ fn vector_words(Option<Policy> policy) -> bool {
     return false;
 }
 
+fn has_pair(Vec<Width> widths) -> bool {
+    for w in widths {
+        if w == Width::I128 {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn has_vector(Vec<Width> widths) -> bool {
     for w in widths {
         if is_vector(w) {
@@ -340,7 +350,9 @@ fn slots_for(Option<Policy> policy, Vec<Width> params, Width result) -> Result<S
         raise Error::Unsupported("vector values in this calling convention");
     }
     if let Some(target) = policy {
-        return Ok(plan(target, params, buffer_result(result)));
+        if target.pairs != PairRule::Unsupported || !has_pair(params) {
+            return Ok(plan(target, params, buffer_result(result)));
+        }
     }
     if has_wide(params) {
         raise Error::Unsupported("I128 arguments need a target pair rule");
@@ -349,7 +361,7 @@ fn slots_for(Option<Policy> policy, Vec<Width> params, Width result) -> Result<S
     while indices.len() < params.len() {
         indices.push(indices.len());
     }
-    return Ok(new Slots(params, indices));
+    return Ok(new Slots(params, indices, []));
 }
 
 fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params, bool words) -> Node {
@@ -398,7 +410,9 @@ fn lowered_call(Node node, int pointer, Vec<int> args, Vec<Width> params, bool w
 
 fn edge(Block out, Edge e, Vec<int> lo, Vec<int> hi, Slots entry) -> Edge {
     if e.target == 0 {
-        return new Edge(0, entry.arguments(out, e.args, lo, hi));
+        // Both edges of a branch store before it, so they share no copies.
+        let copies: Vec<int> = [];
+        return new Edge(0, entry.arguments(out, e.args, lo, hi, copies));
     }
     let args: Vec<int> = Vec::new();
     for id in e.args {
@@ -453,9 +467,17 @@ fn expand_block_tracked(
     let out = Block::new(params);
     if first {
         let pos = 0;
-        for w in source.params {
+        let used = 0;
+        for index in 0..source.params.len() {
+            let w = source.params[index];
             let slot = entry.positions[pos];
             pos = pos + 1;
+            if used < entry.addressed.len() && entry.addressed[used] == index {
+                used = used + 1;
+                lo.push(out.push(Node::Load(Width::I64, slot)));
+                hi.push(out.push(Node::LoadAt(Width::I64, slot, 8)));
+                continue;
+            }
             if is_vector(params[slot]) {
                 let (low, high) = halves(out, slot);
                 lo.push(low);
@@ -559,14 +581,14 @@ fn expand_block_tracked(
                 source_types.push(widths[id]);
             }
             let result = widths[lo.len()];
-            let slots = slots_for(policy, source_types, call_result(node))?;
-            let args = slots.arguments(out, inputs, lo, hi);
+            let layout = slots_for(policy, source_types, call_result(node))?;
+            let args = layout.arguments(out, inputs, lo, hi, slots);
             let ptr = if pointer < 0 {
                 -1
             } else {
                 lo[pointer]
             };
-            let next = lowered_call(node, ptr, args, slots.widths, words);
+            let next = lowered_call(node, ptr, args, layout.widths, words);
             if result == Width::I128 || is_vector(result) {
                 let (low, high) = halves(out, out.push(next));
                 lo.push(low);

@@ -46,6 +46,7 @@ use armature::wide_args::PairRule;
 use armature::wide_args::Policy;
 use armature::wide_args::plan;
 use armature::win64::scalar_target as windows;
+use armature::win64::target as win_machine;
 use armature::word_args::Argument;
 use armature::x64::float_target as x86;
 use banked::check_case;
@@ -53,6 +54,13 @@ use tests::{assert, matches};
 
 fn linux() -> Vec<string> {
     return ["x86_64", "aarch64", "riscv64"];
+}
+
+// The targets whose ordinary signatures accept vectors.
+fn targets() -> Vec<string> {
+    let all = linux();
+    all.push("x86_64-windows");
+    return all;
 }
 
 fn forward(Vec<Width> params, Width result, bool indirect) -> Graph {
@@ -95,6 +103,86 @@ test("SysV and AAPCS64 share one floating bank between vectors and scalars") {
         }
         assert!(stacked.stack_bytes == 64);
         assert!(matches!(Location::Integer(_), stacked.args[12]));
+    }
+}
+
+test("Win64 passes a vector as the address of an aligned copy in its position") {
+    let v = Width::F32x4;
+    let d = Width::F64;
+    let w = Width::I64;
+    let rule = new Policy(windows(win_machine()).abi, PairRule::Unsupported);
+    assert!(rule.abi.vectors == VectorRule::References);
+    let layout = plan(rule, [v, d, w, v, v], false);
+    let physical: Vec<Width> = [w, d, w, w, w];
+    let addressed: Vec<int> = [0, 3, 4];
+    assert!(layout.widths == physical && layout.addressed == addressed);
+    let sig = rule.abi.classify(layout.widths, v)?;
+    assert!(sig.args[0] == Location::Integer(1) && sig.args[1] == Location::Float(1));
+    assert!(sig.args[3] == Location::Integer(9) && sig.args[4] == Location::Stack(32));
+    assert!(sig.result == Location::Float(0));
+    // Only the address may reach the scalar classifier.
+    assert!(rule.abi.classify([v], w).is_err());
+    // I128 has no rule of its own.
+    let wide: Vec<Vec<Width>> = [[Width::I128, w], [v, Width::I128]];
+    for params in wide {
+        let g = forward(params, w, false);
+        let types = verify_graph(g)?;
+        assert!(matches!(Err(Error::Unsupported(_)), expand_graph_for(g, types, Some(rule))));
+    }
+}
+
+test("every by-address argument of a Win64 call has its own fresh copy") {
+    let v = Width::I32x4;
+    let w = Width::I64;
+    let b = Block::new([v, w, v]);
+    for _ in 0..3 {
+        // The same value twice still needs two copies.
+        let _ = b.push(Node::Direct("consume", [0, 2, 0, 1, 2], w));
+    }
+    let more = b.push(Node::Direct("again", [], Width::I32));
+    b.exit = Exit::Branch(more, new Edge(0, [2, 1, 0]), new Edge(0, [0, 1, 0]));
+    let g = new Graph([b], w);
+    let rule = new Policy(windows(win_machine()).abi, PairRule::Unsupported);
+    let out = expand_graph_for(g, verify_graph(g)?, Some(rule))?;
+    let _ = verify_graph(out)?;
+    let block = out.blocks[0];
+    // For each node, the calls before its latest store to the two halves.
+    let written: Vec<int> = [];
+    let calls = 0;
+    for node in block.nodes {
+        written.push(-1);
+        if let Node::Store(p, _) = node {
+            if p >= 3 && matches!(Node::AlignedSlot(16, 16), block.nodes[p - 3]) {
+                written[p - 3] = calls;
+            }
+        }
+        if let Node::Direct(name, args, _) = node {
+            if name != "consume" {
+                continue;
+            }
+            let seen: Vec<int> = [];
+            for at in [0, 1, 2, 4] {
+                let p = args[at];
+                assert!(matches!(Node::AlignedSlot(16, 16), block.nodes[p - 3]));
+                assert!(written[p - 3] == calls);
+                for other in seen {
+                    assert!(other != p);
+                }
+                seen.push(p);
+            }
+            calls += 1;
+        }
+    }
+    assert!(calls == 3);
+    if let Exit::Branch(_, yes, no) = block.exit {
+        for at in [0, 2] {
+            for other in [0, 2] {
+                assert!(yes.args[at] != no.args[other]);
+            }
+        }
+        assert!(yes.args[0] != yes.args[2] && no.args[0] != no.args[2]);
+    } else {
+        raise "expected a branch";
     }
 }
 
@@ -183,9 +271,8 @@ test("an arm64 result buffer leaves every argument register to the pairs") {
 test("conventions without a vector rule reject arguments, results and calls") {
     let v = Width::F64x2;
     let w = Width::I64;
-    assert!(windows(native_machine(Native::SystemV64)).abi.vectors == VectorRule::Unsupported);
     assert!(apple(native_machine(Native::Aapcs64)).abi.vectors == VectorRule::Unsupported);
-    for arch in ["x86_64-windows", "aarch64-macos"] {
+    for arch in ["aarch64-macos"] {
         let spec = TargetSpec::parse(arch)?;
         for tables in [false, true] {
             let parameter = Block::new([v, w]);
@@ -270,7 +357,7 @@ test("cached and frozen bodies keep vector signatures") {
     let params: Vec<Width> = [Width::I64, Width::F32x4, Width::F64, Width::I8x16];
     for indirect in [false, true] {
         let g = forward(params, Width::I64x2, indirect);
-        for arch in linux() {
+        for arch in targets() {
             for tables in [false, true] {
                 let body = compile(TargetSpec::parse(arch)?, tables, g)?;
                 assert!(body.params() == params && body.result() == Width::I64x2);
@@ -348,7 +435,7 @@ test("signatures distinguish vector lane types and respect the argument limit") 
     for _ in 0..257 {
         many.push(Width::F32x4);
     }
-    for arch in linux() {
+    for arch in targets() {
         let spec = TargetSpec::parse(arch)?;
         assert!(compile(spec, false, forward(many, Width::I64, false)).is_err());
     }
@@ -363,7 +450,7 @@ test("a vector parameter can return to the entry block") {
     let done = Block::new([v]);
     done.exit = Exit::Return(0);
     let g = new Graph([entry, done], v);
-    for arch in linux() {
+    for arch in targets() {
         for tables in [false, true] {
             assert!(compile(TargetSpec::parse(arch)?, tables, g).is_ok());
         }
@@ -384,7 +471,7 @@ test("inlining a body with vector parameters and results keeps its lane types") 
             assert!(!matches!(Node::Direct(_, _, _), node));
         }
     }
-    for arch in ["x86_64", "aarch64", "riscv64"] {
+    for arch in targets() {
         assert!(compile(TargetSpec::parse(arch)?, false, g).is_ok());
     }
     body.blocks[0].params[0] = Width::I8x16;

@@ -15,6 +15,8 @@ enum PairRule {
     Split,
     // Consecutive registers, no backfill after a pair overflows.
     Whole,
+    // No I128 by value. The vector rule of the convention still applies.
+    Unsupported,
 }
 
 class Policy {
@@ -23,15 +25,26 @@ class Policy {
 }
 
 // A vector in a register slot keeps its width and has a single position.
+// A vector behind a pointer has the single position of that pointer.
 // Every other 16-byte value takes two consecutive word positions.
 class Slots {
     pub widths: Vec<Width>,
     pub positions: Vec<int>,
+    // Source parameters passed by address, in order.
+    pub addressed: Vec<int>,
 }
 
 impl Slots {
     // Padding has no source ID. Use a single shared zero for every hole.
-    pub fn arguments(Block out, Vec<int> ids, Vec<int> lo, Vec<int> hi) -> Vec<int> {
+    // Copies holds 16-byte slots of this block that nothing reads later. The
+    // callee may overwrite its copies, so store all of them for each call.
+    pub fn arguments(
+        Block out,
+        Vec<int> ids,
+        Vec<int> lo,
+        Vec<int> hi,
+        Vec<int> copies,
+    ) -> Vec<int> {
         let values: Vec<int> = Vec::with_capacity(self.widths.len());
         let pad = -1;
         if self.widths.len() != self.positions.len() {
@@ -41,9 +54,22 @@ impl Slots {
             values.push(pad);
         }
         let i = 0;
-        for id in ids {
+        let used = 0;
+        for argument in 0..ids.len() {
+            let id = ids[argument];
             let slot = self.positions[i];
             i = i + 1;
+            if used < self.addressed.len() && self.addressed[used] == argument {
+                if used == copies.len() {
+                    copies.push(out.push(Node::AlignedSlot(16, 16)));
+                }
+                let copy = copies[used];
+                used = used + 1;
+                let _ = out.push(Node::Store(copy, lo[id]));
+                let _ = out.push(Node::StoreAt(copy, 8, hi[id]));
+                values[slot] = copy;
+                continue;
+            }
             if is_vector(self.widths[slot]) {
                 let pair = out.push(Node::Words(lo[id], hi[id]));
                 values[slot] = out.push(Node::Reinterpret(self.widths[slot], pair));
@@ -80,7 +106,13 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
     let spare = -1;
     let widths: Vec<Width> = Vec::with_capacity(params.len());
     let positions: Vec<int> = Vec::with_capacity(params.len());
-    for w in params {
+    let addressed: Vec<int> = [];
+    for index in 0..params.len() {
+        let w = params[index];
+        if abi.vectors == VectorRule::References && is_vector(w) {
+            addressed.push(index);
+            w = Width::I64;
+        }
         let vector = is_vector(w);
         if w == Width::I128 || (vector && split) {
             if policy.pairs == PairRule::Even && gp < limit && gp % 2 != 0 {
@@ -140,5 +172,5 @@ fn plan(Policy policy, Vec<Width> params, bool indirect) -> Slots {
         positions.push(widths.len());
         widths.push(w);
     }
-    return new Slots(widths, positions);
+    return new Slots(widths, positions, addressed);
 }
