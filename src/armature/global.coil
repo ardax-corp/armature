@@ -7,6 +7,7 @@ use armature::flow::Flow;
 use armature::flow::complete_flow;
 use armature::flow::filled;
 use armature::flow::reverse_order;
+use armature::flow::successors;
 use armature::graph::Block;
 use armature::graph::Edge;
 use armature::graph::Exit;
@@ -1346,6 +1347,17 @@ fn number_values(Graph g, Flow flow) -> Values {
     );
 }
 
+// Whether any edge closes a loop.
+fn goes_back(Graph g, readonly Vec<int> rank) -> bool {
+    for b in 0..g.blocks.len() {
+        let (x, y) = successors(g.blocks[b].exit);
+        if (x >= 0 && rank[x] <= rank[b]) || (y >= 0 && rank[y] <= rank[b]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn run(Graph g, Option<Places> places, bool hoist) -> Graph {
     if g.blocks.len() < 2 {
         return g;
@@ -1357,6 +1369,9 @@ fn run(Graph g, Option<Places> places, bool hoist) -> Graph {
         },
     };
     if order.len() != g.blocks.len() {
+        return g;
+    }
+    if hoist && !goes_back(g, rank) {
         return g;
     }
     let v = number_values(g, complete_flow(g.blocks, order, rank, starts));
@@ -1521,7 +1536,8 @@ fn reuse_across_blocks_tracked(Graph g, Option<Places> places) -> Graph {
     return run(g, places, false);
 }
 
-/// The same, and compute values that do not change in front of their loop.
+/// The same for functions with a loop, and compute values that do not change
+/// in front of their loop.
 /// Use it after the loops test at the bottom, so that more loads run in
 /// every round. Schedule the blocks afterwards.
 fn hoist_loop_values(Graph g) -> Graph {
