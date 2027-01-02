@@ -8,17 +8,19 @@ use armature::ir::FloatOp;
 use armature::ir::Kernel;
 use armature::ir::Shape;
 use armature::ir::Step;
+use armature::ir::Width;
 use armature::ir::is_comparison;
 use armature::ir::is_shift;
 use armature::ir::lanes;
 use armature::ir::vector_operands;
 use armature::ir::verify_kernel;
-use armature::spirv_module::INFINITY;
 use armature::spirv_module::Module;
 use armature::spirv_module::Op;
 use armature::spirv_module::UINT;
 use armature::spirv_module::comparison;
 use armature::spirv_module::float_comparison;
+use armature::spirv_module::infinity;
+use armature::spirv_module::largest;
 
 /// How a kernel holds its values: a number of vectors with some lanes each.
 class Form {
@@ -33,11 +35,8 @@ class Form {
     pub words: int,
 }
 
-// F32 lanes stay words except inside an operation. That keeps every bit.
+// Float lanes stay integers except inside an operation. That keeps every bit.
 fn form(Module m, Shape shape) -> Result<Form, Error> {
-    if shape == Shape::F64x2 {
-        raise Error::Unsupported("a compute shader has no F64 or struct values");
-    }
     let count = lanes(shape);
     let bytes = 16 / count;
     let wide = if count < 4 {
@@ -224,24 +223,33 @@ fn integer(Module m, Form f, Binary op, int a, int b) -> int {
     return m.value(opcode, f.kind, [a, b]);
 }
 
+fn float_lane(Module m, Form f) -> Result<int, Error> {
+    return m.kind(if f.bytes == 8 {
+        Width::F64
+    } else {
+        Width::F32
+    });
+}
+
 fn single(Module m, Form f, FloatOp op, int a, int b) -> Result<int, Error> {
-    let kind = m.vector(m.single()?, f.lanes);
+    let lane = float_lane(m, f)?;
+    let kind = m.vector(lane, f.lanes);
     let x = m.value(Op::Bitcast, kind, [a]);
     let y = m.value(Op::Bitcast, kind, [b]);
-    return Ok(m.value(Op::Bitcast, f.kind, [m.arithmetic(op, kind, x, y)?]));
+    return Ok(m.value(Op::Bitcast, f.kind, [m.arithmetic(op, lane, kind, x, y)?]));
 }
 
 fn relation(Module m, Form f, FloatCmp op, int a, int b) -> Result<int, Error> {
     if let Some(opcode) = float_comparison(op) {
-        let kind = m.vector(m.single()?, f.lanes);
+        let kind = m.vector(float_lane(m, f)?, f.lanes);
         let x = m.value(Op::Bitcast, kind, [a]);
         let y = m.value(Op::Bitcast, kind, [b]);
         return Ok(lane_mask(m, f, m.value(opcode, f.flags, [x, y])));
     }
     let found: Vec<int> = Vec::with_capacity(2);
     for v in [a, b] {
-        let size = m.value(Op::BitwiseAnd, f.kind, [v, splat(m, f, 0x7fffffff)]);
-        found.push(m.value(Op::UGreater, f.flags, [size, splat(m, f, INFINITY)]));
+        let size = m.value(Op::BitwiseAnd, f.kind, [v, splat(m, f, largest(f.element))]);
+        found.push(m.value(Op::UGreater, f.flags, [size, splat(m, f, infinity(f.element))]));
     }
     let flags = m.value(Op::LogicalOr, f.flags, found);
     if op == FloatCmp::Ordered {

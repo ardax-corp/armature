@@ -4,7 +4,8 @@ use armature::ir::Width;
 
 /// Where one parameter of the graph comes from.
 enum Input {
-    // The next field of a C struct passed as push constants: I32, I64 or F32.
+    // The next field of a C struct passed as push constants: I32, I64,
+    // F32 or F64.
     Push,
     // gl_GlobalInvocationID along axis 0, 1 or 2, as I32.
     GlobalId(int),
@@ -16,7 +17,7 @@ enum Input {
     // I64. Only loads and stores from addresses based on it may use it.
     Buffer(int, int),
     // The start of memory that the invocations of a workgroup share, as I64:
-    // an array of this many I32, I64 or F32. It starts with any contents.
+    // an array of this many I32, I64, F32 or F64. It starts with any contents.
     Workgroup(Width, int),
 }
 
@@ -43,7 +44,7 @@ enum Operation {
     AtomicMaxU,
 }
 
-/// What F32 arithmetic has to guarantee. Vulkan leaves the first three
+/// What F32 and F64 arithmetic has to guarantee. Vulkan leaves the first three
 /// open, and a device supports each of them or not.
 class FloatRules {
     // Round to nearest, ties to even. Otherwise the device may round to zero.
@@ -52,12 +53,13 @@ class FloatRules {
     pub special: bool,
     // Keep subnormal numbers. Otherwise the device may replace them by zero.
     pub subnormal: bool,
-    // Accept division and square root with the errors that Vulkan allows.
+    // Accept the errors that Vulkan allows in division, square root and all
+    // arithmetic on F64.
     pub approximate: bool,
 }
 
 impl FloatRules {
-    /// The results of the native targets. Rejects division and square root.
+    /// The results of the native targets. Rejects what cannot promise them.
     pub static fn strict() -> FloatRules {
         return new FloatRules(true, true, true, false);
     }
@@ -76,6 +78,10 @@ enum Feature {
     NearestF32,
     SpecialF32,
     SubnormalF32,
+    Float64,
+    NearestF64,
+    SpecialF64,
+    SubnormalF64,
 }
 
 impl Feature {
@@ -93,6 +99,10 @@ impl Feature {
             Feature::NearestF32 => "shaderRoundingModeRTEFloat32",
             Feature::SpecialF32 => "shaderSignedZeroInfNanPreserveFloat32",
             Feature::SubnormalF32 => "shaderDenormPreserveFloat32",
+            Feature::Float64 => "shaderFloat64",
+            Feature::NearestF64 => "shaderRoundingModeRTEFloat64",
+            Feature::SpecialF64 => "shaderSignedZeroInfNanPreserveFloat64",
+            Feature::SubnormalF64 => "shaderDenormPreserveFloat64",
         };
     }
 }

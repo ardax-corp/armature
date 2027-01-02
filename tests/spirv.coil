@@ -273,7 +273,7 @@ test("a conversion to an integer never sees a number out of range") {
 
 test("reject values and operations outside the scalar subset") {
     let other = "a compute shader has only arithmetic, memory access and calls";
-    let values = "a compute shader has no F64 or struct values";
+    let values = "a compute shader has no value of this width";
     let memory = "a compute shader has no Bool in memory";
     let proto = new Prototype([Width::I64], Width::I64);
     assert!(
@@ -295,11 +295,7 @@ test("reject values and operations outside the scalar subset") {
     ] {
         assert!(rejected(block([wide, node]), "a compute shader has no I128 arithmetic"));
     }
-    let halves = Kernel::new(Shape::F64x2, 1);
-    halves.output = halves.push(Step::Float(FloatOp::Add, 0, 0));
-    assert!(rejected(block([Node::Load(Width::F64x2, 1)]), values));
-    assert!(rejected(block([Node::Vector(halves, [1, 2])]), values));
-    assert!(rejected(block([Node::Const(Width::F64, 0)]), values));
+    assert!(rejected(block([Node::Load(Width::F32Pair, 1)]), values));
     assert!(rejected(block([Node::Load(Width::Bool, 1)]), memory));
     let b = open();
     b.exit = Exit::Trap(1, 2);
@@ -622,6 +618,67 @@ test("float lanes follow the rules of F32") {
     assert!(requires(shader().compile(g, options)?, [Feature::Int64, Feature::BufferAddress]));
 }
 
+// Two F64 and one operation on them.
+fn double(Node node) -> Graph {
+    let b = open();
+    let _ = b.push(Node::Load(Width::F64, 1));
+    let _ = b.push(Node::Load(Width::F64, 2));
+    let _ = b.push(node);
+    finish(b);
+    return new Graph([b], Width::Void);
+}
+
+test("F64 arithmetic needs consent, and the rest does not") {
+    let reason = "Vulkan does not promise the precision of F64";
+    let options = Options::new();
+    let loose = Options::new();
+    loose.floats.approximate = true;
+    for node in [
+        Node::Float(FloatOp::Add, 3, 4),
+        Node::Float(FloatOp::Mul, 3, 4),
+        Node::Convert(Conversion::Demote, 3),
+        Node::Convert(Conversion::ToF64(Extension::Signed), 1),
+        Node::Convert(Conversion::SaturateI32(Extension::Signed), 3),
+    ] {
+        assert!(rejected(double(node), reason));
+        assert!(shader().compile(double(node), loose).is_ok());
+    }
+    let k = Kernel::new(Shape::F64x2, 2);
+    k.output = k.push(Step::Float(FloatOp::Add, 0, 1));
+    assert!(rejected(block([Node::Vector(k, [1, 1, 2])]), reason));
+    for node in [
+        Node::CompareFloat(FloatCmp::Lt, 3, 4),
+        Node::CompareFloat(FloatCmp::Ordered, 3, 4),
+        Node::Unary(Unary::FloatNeg, 3),
+        Node::Convert(Conversion::Bitcast, 3),
+        Node::Store(1, 4),
+    ] {
+        let out = shader().compile(double(node), options)?;
+        assert!(
+            requires(
+                out,
+                [
+                    Feature::Int64,
+                    Feature::BufferAddress,
+                    Feature::Float64,
+                    Feature::NearestF64,
+                    Feature::SpecialF64,
+                    Feature::SubnormalF64,
+                ],
+            ),
+        );
+        assert!(count(out.bytes, 17, [10]) == 1);
+        assert!(count(out.bytes, 16, [10, 4462, 64]) == 1);
+    }
+    // Two widths share each capability but not the execution mode.
+    let both = shader().compile(double(Node::Convert(Conversion::Demote, 3)), loose)?;
+    assert!(both.features.len() == 9);
+    assert!(count(both.bytes, 17, [4467]) == 1);
+    for width in [32, 64] {
+        assert!(count(both.bytes, 16, [10, 4462, width]) == 1);
+    }
+}
+
 // The workgroup position, then memory of four I64 and of four I32.
 fn group() -> ComputeShader {
     return new ComputeShader(
@@ -731,7 +788,7 @@ test("workgroup memory keeps its element size") {
         (Width::I32, 0x40000000),
         (Width::I64, 0x20000000),
         (Width::Bool, 4),
-        (Width::F64, 4),
+        (Width::I128, 4),
     ] {
         let inputs: Vec<Input> = [Input::LocalId(0), Input::Workgroup(w, n), Input::Push];
         let wrong = new ComputeShader((1, 1, 1), inputs);
