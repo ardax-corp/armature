@@ -1,9 +1,12 @@
-// GDB JIT readers take an in-memory ELF file. The executable bytes are
-// already mapped at base. A NOBITS section records their extent only.
+// GDB and LLDB read an in-memory ELF file for JIT code, on macOS as well.
+// The executable bytes are already mapped at base. A NOBITS section
+// records their extent only.
 use armature::Code;
 use armature::image::Plan;
 use armature::image::data_symbol;
 use armature::image::unpack_data;
+use armature::macho::CPU_ARM64;
+use armature::macho::CPU_X86_64;
 use armature::dwarf::Sections;
 use armature::dwarf::quad;
 use armature::dwarf::text;
@@ -36,18 +39,31 @@ fn section(
     quad(out, stride);
 }
 
-fn stride(int machine) -> Result<int, Error> {
+/// The ELF machine that describes the instructions of a Linux or macOS image.
+fn elf_machine(int machine) -> Result<int, Error> {
     return match machine {
-        62 => Ok(1),
-        183 => Ok(4),
-        243 => Ok(4),
+        62 => Ok(62),
+        183 => Ok(183),
+        243 => Ok(243),
+        CPU_X86_64 => Ok(62),
+        CPU_ARM64 => Ok(183),
         default => {
-            raise Error::Unsupported("unknown Linux JIT architecture");
+            raise Error::Unsupported("unknown JIT architecture");
         },
     };
 }
 
-/// Build the symbol file for one loaded Linux image. Function offsets
+fn stride(int machine) -> Result<int, Error> {
+    return Ok(
+        if elf_machine(machine)? == 62 {
+            1
+        } else {
+            4
+        },
+    );
+}
+
+/// Build the symbol file for one loaded Linux or macOS image. Function offsets
 /// are relative to base in definition order, excluding alignment gaps.
 fn encode(
     int machine,
@@ -161,6 +177,7 @@ fn encode_image(
         }
     }
     let alignment = stride(machine)?;
+    let isa = elf_machine(machine)?;
     let functions = names.len();
     let count = functions + data.len();
     if functions == 0 ||
@@ -270,12 +287,12 @@ fn encode_image(
     out.word(0x464c457f);
     out.word(0x00010102); // ELFCLASS64, little endian, version 1, System V
     quad(out, 0);
-    out.word((machine << 16) | 2); // ET_EXEC gives st_value its absolute meaning
+    out.word((isa << 16) | 2); // ET_EXEC gives st_value its absolute meaning
     out.word(1);
     quad(out, 0); // no process entry
     quad(out, 0); // no program headers
     quad(out, 64);
-    out.word(if machine == 243 {
+    out.word(if isa == 243 {
         4
     } else {
         0

@@ -35,7 +35,7 @@ static void use(char *p) {
     sys_icache_invalidate(p, P);
     show(p);
     T(((fn)p)(41) == 42);
-    p[3 * P]++; T(p[3 * P] == 4);
+    int v = p[3 * P]; p[3 * P]++; T(p[3 * P] == v + 1);
     pthread_t t; void *r; T(!pthread_create(&t, 0, other, p)); T(!pthread_join(t, &r)); T(r == (void *)8);
     T(p[3 * P + 1] == 9);
 }
@@ -72,7 +72,10 @@ static void h(void) { // does toggling a thread make published text writable?
 #endif
     *(volatile char *)p = *(volatile char *)p; puts("    WRITE TO TEXT SUCCEEDED"); }
 static void i(void) { char *p = get(RW, 0); fill(p); T(!mprotect(p, P, PROT_READ)); int r = mprotect(p, P, RX); printf("    rx %d errno %d\n", r, errno); fflush(stdout); T(!r); T(((fn)p)(41) == 42); }
+extern void *__gcc_personality_v0;
+#include <dlfcn.h>
 int main(void) {
+    printf("personality %p\n", dlsym(RTLD_DEFAULT, "__gcc_personality_v0"));
     P = sysconf(_SC_PAGESIZE);
     struct { const char *name; void (*run)(void); } all[] = {
         {"anon rw to rx", a}, {"jit rw to rx", b}, {"jit rw to r to rx", b2}, {"jit rw to rwx", c}, {"jit rwx, data protected", d},

@@ -20,4 +20,10 @@ jobs:
           cp plain jit; codesign -f -s - -o runtime --entitlements probe/allow-jit.plist jit
           cp plain unsigned; codesign -f -s - -o runtime --entitlements probe/allow-unsigned-executable-memory.plist unsigned
           for p in plain hard jit unsigned; do echo "=== $p"; codesign -d -v $p 2>&1 | grep flags || true; ./$p || true; done
-      - run: lldb --version; lldb -b -o 'settings show plugin.jit-loader.gdb.enable' -o 'help settings'
+      - uses: ardax-corp/coil-lang/.github/actions/setup-coil@main
+      - uses: actions/checkout@v4
+        with:
+          repository: ardax-corp/coil-stdlib
+          ref: 0181c4aae53defaa0413aa197f5f6ce87e059b40
+          path: .tools/.deps/stdlib
+      - run: COIL_STDLIB=$PWD/.tools/.deps/stdlib/src scripts/check-jit-lldb.sh
