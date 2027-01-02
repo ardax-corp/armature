@@ -55,6 +55,14 @@ the shared memory by 16 pages at startup. Allow enough space for every
 worker. Startup traps if the allocation fails. Stacks are permanent
 allocations, so reuse worker instances for long-running programs.
 
+A producer that allocates the stacks itself calls `Module.given_stacks()`.
+The first instance then has the static stack of a module without threads,
+and the instance of a thread has none until `wasi_thread_start` calls
+[`wasm_threads::use_stack`](../src/armature/wasm_threads.coil) with the
+bounds of one. The same file has the bodies for atomic operations on
+words and for `memory.atomic.wait32` and `notify`, to resolve through an
+[adapter](#optional-runtime-adapters).
+
 The producer supplies `wasi_thread_start(i32, i32) -> void`. The host
 implements `wasi.thread-spawn(i32) -> i32` when requested. A worker
 instantiates the same module with the same shared memory and calls

@@ -102,6 +102,8 @@ class Module {
     choices: Choices,
     // The names it exports, nothing for all.
     exported: Option<HashMap<string, bool>>,
+    // Whether the producer gives each thread its stack.
+    gives_stacks: bool,
 }
 
 impl Module {
@@ -127,6 +129,7 @@ impl Module {
             arch,
             Choices::new(),
             None,
+            false,
         );
     }
 
@@ -151,6 +154,14 @@ impl Module {
     /// vouches that it gets no address of one. Needs an engine with tail calls.
     pub fn tail_calls() {
         self.choices.tails = true;
+    }
+
+    /// Leaves the stacks of threads to the producer. The first instance has the static one of
+    /// a module without threads. Any other one has none until `wasi_thread_start` has called
+    /// `armature::wasm_threads::use_stack`, before anything that needs a frame. A thread then
+    /// takes no memory that stays when it ends.
+    pub fn given_stacks() {
+        self.gives_stacks = true;
     }
 
     /// Exports only the definitions, data and table with these names, and the memory
@@ -568,7 +579,8 @@ impl Module {
                 initialized += 1;
             }
         }
-        let pages = if stack && !threads {
+        let grows = threads && !self.gives_stacks;
+        let pages = if stack && !grows {
             1 + STACK_PAGES
         } else {
             1
@@ -588,7 +600,7 @@ impl Module {
             raise Error::Unsupported("static storage exceeds wasm32 memory");
         }
         let minimum = (end + 65535) >> 16;
-        let start = threads && (stack || guard > 0);
+        let start = threads && (stack && grows || guard > 0);
         let count = self.names.len();
         let definitions = if start {
             count + 1
@@ -825,7 +837,7 @@ impl Module {
             }
         }
         if start {
-            blob(code, start_body(self.storage, base, guard, stack));
+            blob(code, start_body(self.storage, base, guard, stack && grows));
         }
         section(out, 10, code);
         if let Some(layout) = self.trace {
