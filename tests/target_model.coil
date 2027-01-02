@@ -1,0 +1,121 @@
+use armature::targets::TargetSpec;
+use armature::targets::TargetModel;
+use armature::targets::CallingConvention;
+use armature::targets::Minimum;
+use armature::targets::Environment;
+use armature::targets::OperatingSystem;
+use armature::targets::Isa;
+use armature::targets::ByteOrder;
+use armature::targets::ObjectFormat;
+use armature::targets::UnwindFormat;
+use armature::cache_codec::encode;
+use armature::cache_codec::decode;
+use armature::cache_key::key;
+use armature::compile_unit::compile;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::ir::Width;
+use armature::image::Module as Image;
+use armature::cleanup_writer::open_cleanup;
+use armature::features::Feature;
+use armature::features::Features;
+use tests::assert;
+
+test("native models round trip and agree with writer capabilities") {
+    for name in [
+        "x86_64",
+        "x86_64+popcnt",
+        "aarch64",
+        "aarch64+lse",
+        "riscv64",
+        "riscv64+v+zba",
+        "x86_64-macos",
+        "aarch64-macos+lse",
+        "x86_64-windows+bmi1",
+        "aarch64-apple-ios",
+        "aarch64-apple-ios-sim",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
+    ] {
+        let model = TargetModel::parse(name)?;
+        let spec = model.resolve()?;
+        let original = TargetSpec::parse(name)?;
+        assert!(spec.platform() == original.platform());
+        assert!(model.pointer_bits == 64 && model.byte_order == ByteOrder::Little);
+        let caps = spec.capabilities();
+        assert!(caps.jit == Image::for_target(spec, true).is_ok());
+        assert!(caps.cleanup == open_cleanup(spec).is_ok());
+        assert!(caps.pic && !caps.tls);
+        assert!(caps.simd == (name != "riscv64"));
+        assert!(caps.atomics == (model.isa != Isa::Riscv64));
+        assert!(spec.open_object(true).is_ok());
+        if model.format == ObjectFormat::MachO {
+            assert!(caps.unwind == UnwindFormat::Compact);
+        } else if model.format == ObjectFormat::Coff {
+            assert!(caps.unwind == UnwindFormat::Win64);
+        } else {
+            assert!(caps.unwind == UnwindFormat::Dwarf);
+        }
+    }
+}
+
+test("invalid native layouts and cross-platform combinations fail before emission") {
+    let model = TargetModel::parse("aarch64")?;
+    assert!(model.convention == CallingConvention::Aapcs64);
+    model.pointer_bits = 32;
+    assert!(model.resolve().is_err());
+    model.pointer_bits = 64;
+    model.byte_order = ByteOrder::Big;
+    assert!(model.resolve().is_err());
+    model.byte_order = ByteOrder::Little;
+    model.convention = CallingConvention::SystemV;
+    assert!(model.resolve().is_err());
+    model.convention = CallingConvention::Aapcs64;
+    model.format = ObjectFormat::Coff;
+    assert!(model.resolve().is_err());
+    model.format = ObjectFormat::Elf64;
+    model.environment = Environment::Simulator;
+    assert!(model.resolve().is_err());
+    model.environment = Environment::Native;
+    model.os = OperatingSystem::Android;
+    assert!(model.resolve().is_err());
+    model.minimum = Minimum::AndroidApi(27);
+    assert!(model.resolve().is_err());
+    model.minimum = Minimum::AndroidApi(28);
+    let android = model.resolve()?;
+    assert!(android.android());
+    model.features = Features::of([Feature::Lse]);
+    assert!(model.resolve().is_err());
+    let mac = TargetModel::parse("aarch64-macos")?;
+    assert!(mac.minimum == Minimum::Apple(0x000b0000));
+    mac.minimum = Minimum::Apple(0x000c0000);
+    assert!(mac.resolve().is_err());
+}
+
+test("Android API levels isolate cached bodies and match the ELF destination") {
+    let entry = Block::new([Width::I64]);
+    entry.exit = Exit::Return(0);
+    let g = new Graph([entry], Width::I64);
+    for name in ["aarch64-linux-android", "x86_64-linux-android"] {
+        let model = TargetModel::parse(name)?;
+        assert!(model.minimum == Minimum::AndroidApi(28));
+        let base = model.resolve()?;
+        model.minimum = Minimum::AndroidApi(35);
+        let newer = model.resolve()?;
+        for tables in [false, true] {
+            assert!(key(base, tables, "", g) != key(newer, tables, "", g));
+            let out = newer.open_compiled(tables)?;
+            assert!(out.define_compiled("id", compile(base, tables, g)?).is_err());
+            let bytes = encode(compile(newer, tables, g)?);
+            let restored = decode(bytes);
+            assert!(restored.is_some());
+            if let Some(body) = restored {
+                assert!(body.platform() == newer.platform());
+                assert!(out.define_compiled("id", body)? == 0);
+                let object = out.object.code.finish()?;
+                assert!(object.len() > 0);
+            }
+        }
+    }
+}

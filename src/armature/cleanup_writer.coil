@@ -10,6 +10,8 @@ use armature::graph::Graph;
 use armature::ir::Error;
 use armature::macho::Module as Mach;
 use armature::targets::ObjectWriter;
+use armature::targets::ObjectFormat;
+use armature::targets::Isa;
 use armature::targets::PlatformAbi;
 use armature::targets::Session;
 use armature::targets::TargetSpec;
@@ -61,14 +63,14 @@ fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
 /// Open an object module with unwind tables.
 fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     spec.check()?;
-    if spec.ios.is_some() {
-        raise "cleanup is not available on iOS";
+    if !spec.capabilities().cleanup {
+        raise "cleanup is not available on mobile targets";
     }
-    if spec.abi == PlatformAbi::WindowsX64 {
+    if spec.format() == ObjectFormat::Coff {
         return Ok(windows(Coff::tuned(spec.features)));
     }
-    let arm = spec.abi == PlatformAbi::AppleArm64;
-    if arm || spec.abi == PlatformAbi::MacX86_64 {
+    let arm = spec.isa() == Isa::Aarch64;
+    if spec.format() == ObjectFormat::MachO {
         return Ok(apple(Mach::tuned(arm, true, spec.features), spec.abi));
     }
     let cpu = match spec.linux_abi() {

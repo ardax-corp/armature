@@ -17,7 +17,8 @@ use armature::elf_unwind::tuned_profile;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::signatures::Signatures;
-use armature::targets::PlatformAbi;
+use armature::targets::ObjectFormat;
+use armature::targets::Isa;
 use armature::targets::TargetSpec;
 use armature::win64::tuned_graph;
 
@@ -33,7 +34,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         raise Error::Unsupported(reason);
     }
     let platform = spec.platform();
-    if let Some(cpu) = spec.linux_abi() {
+    if let Some(cpu) = spec.elf_abi() {
         if tables {
             let (format, frames, _) = tuned_profile(cpu, spec.riscv_v, spec.features);
             return emit(platform, format.graph, Unwind::Plain, Some(frames), input);
@@ -41,8 +42,8 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         let format = tuned_elf(cpu, spec.riscv_v, spec.features);
         return emit(platform, format.graph, Unwind::Plain, None, input);
     }
-    if spec.abi == PlatformAbi::MacX86_64 || spec.abi == PlatformAbi::AppleArm64 {
-        let arm = spec.abi == PlatformAbi::AppleArm64;
+    if spec.format() == ObjectFormat::MachO {
+        let arm = spec.isa() == Isa::Aarch64;
         let features = spec.features;
         if tables {
             // Workers need only the per-function rule stream. The final
@@ -59,7 +60,7 @@ fn compile_isolated(TargetSpec spec, bool tables, Isolated input) -> Result<Body
         };
         return emit(platform, lower, Unwind::Plain, None, input);
     }
-    if spec.abi == PlatformAbi::WindowsX64 {
+    if spec.format() == ObjectFormat::Coff {
         let features = spec.features;
         let lower = fn (Graph g) use (features) => tuned_graph(features, g);
         return emit(platform, lower, Unwind::Win64, None, input);

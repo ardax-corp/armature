@@ -32,6 +32,8 @@ test("target callbacks share definitions, signatures and one unwind table") {
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
@@ -85,7 +87,7 @@ test("target properties come from the destination ABI and explicit features") {
         assert!(spec.linux_abi().is_some() == (format == ObjectFormat::Elf64));
         assert!(spec.unaligned_integers() == (isa != Isa::Riscv64));
         assert!(spec.riscv_v == (name == "riscv64+v"));
-        let explicit = new TargetSpec(spec.abi, spec.riscv_v, spec.features, spec.ios);
+        let explicit = new TargetSpec(spec.abi, spec.riscv_v, spec.features, spec.deployment);
         let a = explicit.open(false)?;
         let b = open_target(name, false)?;
         let f = Function::new([Width::I64], Width::I64);
@@ -110,6 +112,8 @@ test("object callbacks share names, raw function IDs and storage across snapshot
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
@@ -197,6 +201,8 @@ test("vector call plans select the platform route and keep logical types") {
         "x86_64",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
@@ -269,6 +275,8 @@ test("vector callback logs identify the final caller instruction on every native
         "x86_64",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",
@@ -358,6 +366,8 @@ test("local snapshots share target definitions and preserve ordinary output afte
         "riscv64+v",
         "x86_64-macos",
         "aarch64-macos",
+        "aarch64-linux-android",
+        "x86_64-linux-android",
         "aarch64-apple-ios",
         "aarch64-apple-ios-sim",
         "x86_64-windows",

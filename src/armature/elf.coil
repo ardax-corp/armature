@@ -32,6 +32,8 @@ pub use armature::cleanup_values::ReleaseValue;
 use armature::builtins::Native;
 use armature::compiled::Body;
 use armature::compiled::Platform;
+use armature::compiled::ANDROID_MIN;
+use armature::compiled::android_platform;
 use armature::compiled::linux_platform;
 use armature::features::Features;
 use armature::rv64::Rv64;
@@ -871,6 +873,27 @@ impl Module {
             patch_size,
         );
         return new Module(target, unit, None, None, None, compiled);
+    }
+
+    /// Android shares the ELF instruction and relocation encoders with Linux.
+    pub static fn android(Native cpu, bool tables) -> Result<Module, string> {
+        return Module::android_api(cpu, ANDROID_MIN, tables);
+    }
+
+    pub static fn android_api(Native cpu, int api, bool tables) -> Result<Module, string> {
+        if api < ANDROID_MIN || api > 0x7fffffff {
+            raise "invalid Android API level";
+        }
+        if cpu == Native::Lp64d {
+            raise "unsupported Android architecture";
+        }
+        let m = if tables {
+            Module::unwind(cpu)
+        } else {
+            Module::tuned(cpu, false, Features::none())
+        };
+        m.compiled = Some(android_platform(cpu, api));
+        return Ok(m);
     }
 
     /// Linux ELF64 with a frame pointer and DWARF unwind information.

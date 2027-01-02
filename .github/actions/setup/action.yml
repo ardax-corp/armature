@@ -20,7 +20,7 @@ runs:
       with:
         python-version: '3.12'
     - shell: bash
-      run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6
+      run: python3 -m pip install unicorn==2.1.4 capstone==5.0.6 pyelftools==0.32
     - if: inputs.cross == 'true'
       shell: bash
       run: |
