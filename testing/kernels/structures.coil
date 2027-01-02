@@ -1,0 +1,175 @@
+// Tables, searches, sorting steps and bit sets. The C form of each kernel is
+// in benchmarks/kernels/structures.c.
+use armature::graph::Graph;
+use armature::ir::Binary;
+use armature::ir::Error;
+use armature::ir::Width;
+use kernels::code::{Arg, Code, called, open};
+
+const W = Width::I64;
+
+const H = Width::I32;
+
+fn probe() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // table, keys, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 2);
+    let key = b.load(H, 1, i);
+    let slot = b.repeat([b.op(Binary::ShrU, b.mul(key, b.k(0x9e3779b1)), b.k(22))]);
+    b.need(b.op(Binary::Ne, b.load(H, 0, b.mul(b.wide(slot), b.c(2))), key));
+    b.need(b.op(Binary::Ne, b.load(H, 0, b.mul(b.wide(slot), b.c(2))), b.k(0)));
+    b.again([b.and(b.add(slot, b.k(1)), b.k(1023))]);
+    let value = b.load(H, 0, b.next(b.mul(b.wide(slot), b.c(2))));
+    b.again([b.next(i), b.add(i + 1, b.wide(value))]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(8192), Arg::Count]);
+}
+
+fn binary_search() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // sorted, keys, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 2);
+    let key = b.load(H, 1, i);
+    let low = b.repeat([b.c(0), b.c(1024)]);
+    b.need(b.op(Binary::LtS, low, low + 1));
+    let middle = b.op(Binary::ShrU, b.add(low, low + 1), b.c(1));
+    b.when(b.op(Binary::LtU, b.load(H, 0, middle), key));
+    b.otherwise([b.next(middle), low + 1]);
+    let range = b.join([low, middle]);
+    b.again([range, range + 1]);
+    b.again([b.next(i), b.add(i + 1, low)]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+fn partition() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, H, W]); // out, p, pivot, n
+    let i = b.repeat([b.c(0), b.c(0), 3]); // index, low, high
+    b.below(i, 3);
+    let x = b.load(H, 1, i);
+    b.when(b.op(Binary::LtS, x, 2));
+    b.store(0, i + 1, x);
+    b.otherwise([b.next(i + 1), i + 2]);
+    let high = b.sub(i + 2, b.c(1));
+    b.store(0, high, x);
+    let ends = b.join([i + 1, high]);
+    b.again([b.next(i), ends, ends + 1]);
+    return called(b, i + 1, true, [Arg::At(4096), Arg::At(0), Arg::Word(H, 0), Arg::Count]);
+}
+
+fn heap_replace() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // heap, p, n
+    let z = b.repeat([b.c(0)]);
+    b.below(z, b.c(63));
+    b.store(0, z, b.k(0));
+    b.again([b.next(z)]);
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let x = b.load(H, 1, i);
+    let at = b.repeat([b.c(0)]);
+    b.below(b.add(b.mul(at, b.c(2)), b.c(2)), b.c(63));
+    let left = b.next(b.mul(at, b.c(2)));
+    let smaller = b.op(Binary::LtU, b.load(H, 0, b.next(left)), b.load(H, 0, left));
+    let child = b.pick(smaller, b.next(left), left);
+    b.need(b.op(Binary::GtU, x, b.load(H, 0, child)));
+    b.store(0, at, b.load(H, 0, child));
+    b.again([child]);
+    b.store(0, at, x);
+    b.again([b.next(i)]);
+    return called(b, b.load(H, 0, b.c(0)), true, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn histogram() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // counts, p, n
+    let z = b.repeat([b.c(0)]);
+    b.below(z, b.c(256));
+    b.store(0, z, b.k(0));
+    b.again([b.next(z)]);
+    let i = b.repeat([b.c(0)]);
+    b.below(i, 2);
+    let value = b.wide(b.byte(1, i));
+    b.store(0, value, b.add(b.load(H, 0, value), b.k(1)));
+    b.again([b.next(i)]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn prefix_sum() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W]); // out, p, n
+    let i = b.repeat([b.c(0), b.k(0)]);
+    b.below(i, 2);
+    let sum = b.add(i + 1, b.load(H, 1, i));
+    b.store(0, i, sum);
+    b.again([b.next(i), sum]);
+    return called(b, i, false, [Arg::At(4096), Arg::At(0), Arg::Count]);
+}
+
+fn intersect() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, a, b, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 3);
+    let both = b.and(b.load(W, 1, i), b.load(W, 2, i));
+    b.store(0, i, both);
+    b.again([b.next(i), b.or(i + 1, both)]);
+    return called(b, i + 1, true, [Arg::At(8192), Arg::At(0), Arg::At(4096), Arg::Count]);
+}
+
+// Copy what is left of one input. The other one ends at n.
+fn rest(Code b, int from, int start) {
+    let i = b.repeat([start]);
+    b.below(i, 3);
+    b.store(0, b.add(i, 3), b.load(H, from, i));
+    b.again([b.next(i)]);
+}
+
+fn merge() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, W, W]); // out, a, b, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 3);
+    b.below(i + 1, 3);
+    let x = b.load(H, 1, i);
+    let y = b.load(H, 2, i + 1);
+    b.when(b.op(Binary::LtS, y, x));
+    b.store(0, b.add(i, i + 1), y);
+    b.otherwise([i, b.next(i + 1)]);
+    b.store(0, b.add(i, i + 1), x);
+    let ends = b.join([b.next(i), i + 1]);
+    b.again([ends, ends + 1]);
+    rest(b, 1, i);
+    rest(b, 2, i + 1);
+    return called(b, 3, false, [Arg::At(4096), Arg::At(0), Arg::At(2048), Arg::Count]);
+}
+
+fn filtered_sum() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W, W, H, W]); // keys, values, limit, n
+    let i = b.repeat([b.c(0), b.c(0)]);
+    b.below(i, 3);
+    b.when(b.op(Binary::LtS, b.load(H, 0, i), 2));
+    b.otherwise([b.add(i + 1, b.wide_signed(b.load(H, 1, i)))]);
+    let sum = b.join([i + 1]);
+    b.again([b.next(i), sum]);
+    return called(b, i + 1, true, [Arg::At(0), Arg::At(4096), Arg::Word(H, 0), Arg::Count]);
+}
+
+fn list_sum() -> Result<Vec<(string, Graph)>, Error> {
+    let b = open([W]); // nodes
+    let at = b.repeat([b.k(0), b.c(0)]);
+    let value = b.load(H, 0, b.next(b.mul(b.wide(at), b.c(2))));
+    let sum = b.add(at + 1, b.wide(value));
+    let next = b.load(H, 0, b.mul(b.wide(at), b.c(2)));
+    b.need(b.op(Binary::Ne, next, b.k(0)));
+    b.again([next, sum]);
+    return called(b, sum, true, [Arg::At(0)]);
+}
+
+fn kernels() -> Vec<(string, () -> Result<Vec<(string, Graph)>, Error>)> {
+    return [
+        ("hash_probe", probe),
+        ("binary_search", binary_search),
+        ("partition_i32", partition),
+        ("heap_replace", heap_replace),
+        ("histogram_u8", histogram),
+        ("prefix_sum_u32", prefix_sum),
+        ("intersect_u64", intersect),
+        ("merge_i32", merge),
+        ("filtered_sum", filtered_sum),
+        ("list_sum", list_sum),
+    ];
+}

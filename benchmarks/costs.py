@@ -22,7 +22,7 @@ import unicorn as u
 from unicorn import arm64_const as arm, riscv_const as rv, x86_const as x86
 
 sys.path.insert(0, str(Path(__file__).parent))
-from cost_reference import CASES, COUNTED, LIMIT, MASK, SCALE, initial, signed
+from cost_reference import CASES, COUNTED, MASK, SCALE, initial
 import ratios
 from report import code_counts
 
@@ -98,9 +98,11 @@ BASE, DATA, TOP, STACK = 0x40000000, 0x50000000, 0x60000000, 65536
 STOP = TOP + 4096
 
 
-def execute(arch, image, entry, case):
-    """Run the image in an emulator and count its instructions and stack accesses."""
-    reference, count, _ = (CASES | SCALE)[case]
+def emulate(arch, name, image, entry, data, count):
+    """Call `run(data, count)` and count its instructions and stack accesses.
+
+    Return the counts, the unsigned result and the final contents of `data`.
+    """
     if arch == "x86_64":
         cpu = u.Uc(u.UC_ARCH_X86, u.UC_MODE_64)
         args, result = (x86.UC_X86_REG_RDI, x86.UC_X86_REG_RSI), x86.UC_X86_REG_RAX
@@ -114,10 +116,9 @@ def execute(arch, image, entry, case):
         cpu.reg_write(rv.UC_RISCV_REG_MSTATUS, 3 << 13)  # Enable F and D.
         args, result = (rv.UC_RISCV_REG_A0, rv.UC_RISCV_REG_A1), rv.UC_RISCV_REG_A0
         sp, pc, link = rv.UC_RISCV_REG_SP, rv.UC_RISCV_REG_PC, rv.UC_RISCV_REG_RA
-    data = initial(case)
     cpu.mem_map(BASE, (len(image) + 4095) & -4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
     cpu.mem_write(BASE, image)
-    cpu.mem_map(DATA, LIMIT, u.UC_PROT_READ | u.UC_PROT_WRITE)
+    cpu.mem_map(DATA, len(data), u.UC_PROT_READ | u.UC_PROT_WRITE)
     cpu.mem_write(DATA, bytes(data))
     cpu.mem_map(TOP - STACK, STACK, u.UC_PROT_READ | u.UC_PROT_WRITE)
     cpu.mem_map(STOP, 4096, u.UC_PROT_READ | u.UC_PROT_EXEC)
@@ -145,14 +146,21 @@ def execute(arch, image, entry, case):
     try:
         cpu.emu_start(BASE + entry, STOP, count=10_000_000)
     except u.UcError as error:
-        raise RuntimeError(f"{arch} {case}: {error} at {cpu.reg_read(pc):#x}") from None
+        raise RuntimeError(f"{arch} {name}: {error} at {cpu.reg_read(pc):#x}") from None
     if cpu.reg_read(pc) != STOP or cpu.reg_read(sp) != TOP:
-        raise SystemExit(f"{arch} {case}: did not return with a balanced stack")
+        raise SystemExit(f"{arch} {name}: did not return with a balanced stack")
+    counts = {"stack_accesses": accesses, "stack_depth": TOP - lowest, "instructions": instructions}
+    return counts, cpu.reg_read(result) & MASK, bytes(cpu.mem_read(DATA, len(data)))
+
+
+def execute(arch, image, entry, case):
+    reference, count, _ = (CASES | SCALE)[case]
+    data = initial(case)
+    counts, result, final = emulate(arch, case, image, entry, data, count)
     expected = reference(data, count)
-    if cpu.reg_read(result) & MASK != expected or cpu.mem_read(DATA, LIMIT) != data:
-        raise SystemExit(f"{arch} {case}: wrong result {cpu.reg_read(result) & MASK:#x}, "
-                         f"expected {expected:#x}")
-    return {"stack_accesses": accesses, "stack_depth": TOP - lowest, "instructions": instructions}
+    if result != expected or final != data:
+        raise SystemExit(f"{arch} {case}: wrong result {result:#x}, expected {expected:#x}")
+    return counts
 
 
 def allocations(arch, case, passes, path, code):
@@ -213,13 +221,19 @@ def native(case, path, entry, rounds, directory):
     """Time one process on the build host and check its result."""
     reference, _, count = CASES[case]
     data = initial(case)
+    result, final, elapsed = time_image(RUNNER, path, entry, data, count, rounds, directory)
+    if result != reference(data, count) or final != data:
+        raise SystemExit(f"{case}: wrong native result")
+    return elapsed
+
+
+def time_image(runner, path, entry, data, count, rounds, directory):
+    """Return the unsigned result, the final data and the nanoseconds per call."""
     buffer = directory / "data"
     buffer.write_bytes(data)
-    out = subprocess.check_output([RUNNER, path, str(entry), buffer, str(count), str(rounds)], text=True)
+    out = subprocess.check_output([runner, path, str(entry), buffer, str(count), str(rounds)], text=True)
     result, elapsed = out.split()
-    if int(result) != signed(reference(data, count)) or buffer.read_bytes() != data:
-        raise SystemExit(f"{case}: wrong native result")
-    return float(elapsed)
+    return int(result) & MASK, buffer.read_bytes(), float(elapsed)
 
 
 def callgrind(arch, case, lists, mode, rounds, directory):
