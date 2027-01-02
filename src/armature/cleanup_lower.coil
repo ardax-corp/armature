@@ -76,7 +76,7 @@ fn place_arguments(
     for arg in args {
         params.push(types[arg]);
     }
-    let slots = slots_for(policy, params, call_result(node))?;
+    let slots = slots_for(policy, params, call_result(node), false)?;
     let words = vector_words(policy);
     let first: Vec<int> = Vec::with_capacity(args.len());
     let next = 0;
