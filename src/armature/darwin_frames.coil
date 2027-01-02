@@ -3,6 +3,7 @@
 // record is and which registers it saves. The same bytes serve JIT images,
 // where the trace gives the DWARF rules of each instruction.
 use armature::Artifact;
+use armature::Code;
 use armature::a64::full_range as arm_range;
 use armature::a64::machine as arm_machine;
 use armature::cfi::Compact;
@@ -17,6 +18,7 @@ use armature::elf_unwind::arm_table;
 use armature::elf_unwind::tuned_body;
 use armature::features::Features;
 use armature::fp::FloatTarget;
+use armature::fp::FramedSaves;
 use armature::graph::Graph;
 use armature::ir::Error;
 use armature::ir::Function;
@@ -36,10 +38,33 @@ fn tuned(Machine m, Features features) -> Machine {
     return m;
 }
 
-fn paired_target(Machine m) -> FloatTarget {
+fn arm_target(Machine m) -> FloatTarget {
     let target = scalar_target(m);
-    target.pairs = Some(saved_pairs);
+    target.framed = Some(new FramedSaves(2, saved_pairs));
     return target;
+}
+
+// LLDB reads the prologue to find saved registers between two calls. It
+// understands a store relative to RBP, but none relative to RSP.
+fn x64_target(Machine m) -> FloatTarget {
+    let target = float_target(m);
+    target.framed = Some(new FramedSaves(1, saved_words));
+    return target;
+}
+
+fn saved_words(Code code, int kept, int floats, bool store) {
+    let preserved = [3, 12, 13, 14, 15];
+    for i in 0..kept {
+        let reg = preserved[i];
+        code.emit(0x48 | (reg >> 3 << 2));
+        code.emit(if store {
+            0x89
+        } else {
+            0x8b
+        });
+        code.emit(0x45 | (reg & 7) << 3); // [RBP + disp8]
+        code.emit(-8 * (i + 1) & 255);
+    }
 }
 
 /// The caller installs each body in the returned table, and the profile
@@ -58,7 +83,7 @@ fn apple_profile(bool arm, Features features) -> (Frames, Profile) {
             frames.trace,
             arm_setup,
             arm_leave,
-            paired_target,
+            arm_target,
             arm_range,
             PairRule::Whole,
             Packing::Neon,
@@ -75,7 +100,7 @@ fn apple_profile(bool arm, Features features) -> (Frames, Profile) {
             frames.trace,
             setup,
             finish_frame,
-            float_target,
+            x64_target,
             x_range,
             PairRule::Consecutive,
             Packing::Sse2,

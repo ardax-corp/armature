@@ -2340,8 +2340,9 @@ trap therefore runs after the saves, or in a function without any. Between
 the frame record and the last save, and after the first reload, the record
 doesn't hold. A profiler that stops there still finds the callers, but not
 the values of their preserved registers. Clang's code has the same limit.
-JIT images use [DWARF rules](jit.md#walk-the-stack), which are exact
-at every instruction.
+Armature stores the registers relative to the frame pointer, which lets
+LLDB find them on its own when it stops there. JIT images use
+[DWARF rules](jit.md#walk-the-stack), which are exact at every instruction.
 
 To try the native test on macOS, copy the corresponding object from
 `scripts/check-macho.sh` into `target/` and run

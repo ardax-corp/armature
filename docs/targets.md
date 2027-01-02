@@ -799,10 +799,12 @@ A target can reject these functions with `Error::Unsupported` or call
    volatile mask, the scratches and the ABI registers. The emitter uses
    them for [values live across calls](calls.md#preserved-registers) in
    functions without vectors. Pass `[]` if there are none, or if the
-   unwinder in use cannot restore them. Then pass `None` for `pairs`, or a
-   callback `(code, integers, floats, store)` that stores or reloads both
-   counts of registers in pairs, right below a frame record that
-   `abi.setup` creates. The emitter rounds both counts up to even numbers.
+   unwinder in use cannot restore them. Then pass `None` for `framed`, or
+   `Some(new FramedSaves(multiple, move_all))` to keep the saved registers
+   right below a frame record that `abi.setup` creates.
+   `move_all(code, integers, floats, store)` stores or reloads both counts
+   of registers. The emitter rounds each count up to a multiple of
+   `multiple`, for example 2 for instructions that move a pair.
 
    Pass `None` for `hooks` for ordinary scalar lowering. To reserve private storage
    around non-packed calls, set `hooks` to `Some(new CallHooks(reserve,

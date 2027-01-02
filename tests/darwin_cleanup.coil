@@ -204,10 +204,10 @@ test("the compact record and the DWARF rules name the same saved registers") {
                     assert!(rule(rules, [5, 64 + 8 + i]) == 9 + i);
                 }
             } else {
-                // RBX, R12, R13, R14 and R15 from six words below RBP.
-                assert!(saved == ((6 << 16) | 0x58d1));
+                // R15, R14, R13, R12 and RBX from five words below RBP.
+                assert!(saved == ((5 << 16) | 0x14e5));
                 for (i, reg) in [(0, 3), (1, 12), (2, 13), (3, 14), (4, 15)] {
-                    assert!(rule(rules, [0x80 | reg]) == 8 - i);
+                    assert!(rule(rules, [0x80 | reg]) == 3 + i);
                 }
             }
         } else {

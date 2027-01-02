@@ -66,24 +66,19 @@ def saves(code, arm):
             return bits
         words += 2
         bits |= 1 << (high - kind[0]) // 2 + kind[1]
-    # MOV [RSP + d], reg for each register in ascending slots, below RBP.
+    # MOV [RBP - d], reg for the next lower word below RBP each time. The
+    # record lists the registers from the lowest word up.
     numbers = {3: 1, 12: 2, 13: 3, 14: 4, 15: 5}
-    at, size = 4, 0
+    at, count = 4, 0
     if code[at:at + 3] in (b"\x48\x83\xec", b"\x48\x81\xec"):
-        wide = code[at + 1] == 0x81
-        size = int.from_bytes(code[at + 3:at + (7 if wide else 4)], "little")
-        at += 7 if wide else 4
-    first = count = 0
-    while code[at] in (0x48, 0x4C) and code[at + 1] == 0x89 and code[at + 2] & 7 == 4 and code[at + 3] == 0x24:
+        at += 7 if code[at + 1] == 0x81 else 4
+    while code[at] in (0x48, 0x4C) and code[at + 1] == 0x89 and code[at + 2] & 0xC7 == 0x45:
         reg = code[at + 2] >> 3 & 7 | (8 if code[at] == 0x4C else 0)
-        mode = code[at + 2] >> 6
-        place = int.from_bytes(code[at + 4:at + 4 + (0, 1, 4)[mode]], "little")
-        if reg not in numbers or count and place != first + 8 * count:
+        if reg not in numbers or code[at + 3] != 256 - 8 * (count + 1):
             break
-        first = first if count else place
-        bits |= numbers[reg] << 3 * count
-        count, at = count + 1, at + 4 + (0, 1, 4)[mode]
-    return bits | (size - first) // 8 << 16 if count else 0
+        bits = bits << 3 | numbers[reg]
+        count, at = count + 1, at + 4
+    return bits | count << 16
 
 
 def check(path):

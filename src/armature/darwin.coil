@@ -20,6 +20,7 @@ use armature::graph::GraphBackend;
 use armature::graph::generate_graph_artifact;
 use armature::machine::Machine;
 use armature::fp::FloatTarget;
+use armature::fp::FramedSaves;
 use armature::convention::Variadic;
 use armature::convention::VectorRule;
 use armature::convention::ArgumentStack;
@@ -179,7 +180,7 @@ fn trap_frame(Code code) {
 fn framed_target(Machine m) -> FloatTarget {
     let target = scalar_target(m);
     target.abi.setup = Some(setup_frame);
-    target.pairs = Some(saved_pairs);
+    target.framed = Some(new FramedSaves(2, saved_pairs));
     return target;
 }
 

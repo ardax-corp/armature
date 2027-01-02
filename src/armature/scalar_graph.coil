@@ -45,7 +45,7 @@ use armature::fp::scalar_plan;
 use armature::fp::frame_size;
 use armature::fp::place_local;
 use armature::ir::local_slot;
-use armature::fp::paired;
+use armature::fp::rounded;
 use armature::fp::result_bytes;
 use armature::fp::emit_classified;
 use armature::fp::scalar_entry;
@@ -680,8 +680,8 @@ impl GraphBody for ScalarBody {
         };
     }
     pub fn restore(ScalarBody body, Code code) -> bool {
-        if let Some(move_pairs) = body.target.pairs {
-            move_pairs(code, body.kept, body.floats.count, false);
+        if let Some(framed) = body.target.framed {
+            (framed.move_all)(code, body.kept, body.floats.count, false);
             return true;
         }
         move_area(code, body.target, body.floats, false);
@@ -1252,7 +1252,7 @@ fn plan_graph(
         cursor = spills;
     }
     align_spills(g, plans, cursor);
-    kept = paired(t, kept);
+    kept = rounded(t, kept);
     let late = late_saves(m, g, region, plans, kept);
     return Ok(new GraphPlan(plans, cursor, aligned, frame, has_locals, kept, 0, late));
 }
@@ -1550,10 +1550,10 @@ fn place_mixed(
     while floats > 0 && (used_floats & (1 << t.preserved[floats - 1])) == 0 {
         floats -= 1;
     }
-    kept = paired(t, kept);
-    floats = paired(t, floats);
+    kept = rounded(t, kept);
+    floats = rounded(t, floats);
     let bytes = floats * 8;
-    let (frame, aligned) = if t.pairs.is_some() {
+    let (frame, aligned) = if t.framed.is_some() {
         // The floating registers end the frame, next to the integers.
         let (size, start) = frame_size(m, spills, locals, wide + result_bytes(sig), n - 1)?;
         (size + bytes, start)
@@ -1730,7 +1730,7 @@ fn emit_with_layout(
         }
     }
     let plans = plan.blocks;
-    let (area, cursor) = if t.pairs.is_some() {
+    let (area, cursor) = if t.framed.is_some() {
         (plan.frame - plan.floats * 8, plan.spills)
     } else {
         (plan.spills, plan.spills + plan.floats * 8)
