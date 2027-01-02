@@ -1,9 +1,11 @@
+use armature::loop_homes::edge_to;
 use armature::loop_homes::reclaim;
 use armature::ir::Error;
 use armature::graph::verify_graph;
 use armature::ir::FloatOp;
 use armature::ir::Conversion;
 use armature::ir::Extension;
+use armature::scalar_graph::align_registers;
 use armature::scalar_graph::plan_blocks;
 use armature::scalar_graph::preserve_loop_inputs;
 use armature::x64::float_target as x86;
@@ -14,7 +16,6 @@ use armature::branches::Placements;
 use armature::branches::placements;
 use armature::branches::plan_for;
 use armature::branches::plan_leaf;
-use armature::branches::plan_leaf_full;
 use armature::builtins::Native;
 use armature::builtins::native_machine;
 use armature::flow::analyze_flow;
@@ -35,50 +36,30 @@ use leaf_cases::{mixed, optimize, pressure};
 use symbolic::check_case;
 use tests::{assert, matches};
 
-// Each run must start from fresh rows: both planners change register
-// assignments and compact the spill slots in place.
-fn leaf_plans(Graph g, Native cpu, bool allow_saves) -> Result<(Placements, Placements), Error> {
+fn leaf_plan(Graph g, Native cpu, bool allow_saves) -> Result<Placements, string> {
     let m = native_machine(cpu);
     if !allow_saves {
         m.abi.preserved = Vec::new();
     }
-    let fast = placements(new LocalAllocator(m), g)?;
-    let full = placements(new LocalAllocator(m), g)?;
-    plan_leaf(fast, m, g)?;
-    plan_leaf_full(full, m, g, analyze_flow(g.blocks)?)?;
-    return Ok((fast, full));
-}
-
-fn compare_leaf(Graph g, Native cpu, bool allow_saves) -> Result<Placements, string> {
-    let (fast, full) = match leaf_plans(g, cpu, allow_saves) {
-        Ok(plans) => plans,
+    let plan = match placements(new LocalAllocator(m), g) {
+        Ok(plan) => plan,
         Err(_) => {
-            raise "leaf planning failed";
+            raise "register allocation failed";
         },
     };
-    assert!(!fast.live_calls && !full.live_calls);
-    assert!(fast.kept == full.kept && fast.frame == full.frame);
-    assert!(fast.sizes == full.sizes);
-    for i in 0..g.blocks.len() {
-        assert!(fast.regs[i] == full.regs[i], "different homes in block " + i.show());
-        assert!(fast.saves[i] == full.saves[i]);
+    if let Err(_) = plan_leaf(plan, m, g) {
+        raise "leaf planning failed";
     }
-    return Ok(fast);
+    assert!(!plan.live_calls);
+    return Ok(plan);
 }
 
-test("integer leaf plans match full flow analysis with and without spill promotion") {
-    let raw = mixed()?;
-    let scheduled = optimize(mixed()?);
+test("leaf plans move spilled values to preserved registers where that is allowed") {
     let crowded = optimize(pressure()?);
-    let reverse: Vec<int> = [0, 6, 5, 4, 3, 2, 1];
-    let reversed = apply_order(scheduled, reverse, reverse);
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
-        for g in [raw, scheduled, reversed] {
-            let _ = compare_leaf(g, cpu, true)?;
-            let _ = compare_leaf(g, cpu, false)?;
-        }
-        let promoted = compare_leaf(crowded, cpu, true)?;
-        let spilled = compare_leaf(crowded, cpu, false)?;
+        let promoted = leaf_plan(crowded, cpu, true)?;
+        let spilled = leaf_plan(crowded, cpu, false)?;
+        assert!(check_case(cpu, crowded).is_ok());
         if cpu == Native::SystemV64 {
             assert!(promoted.kept > 0 && promoted.frame > 0);
             assert!(spilled.kept == 0 && spilled.frame > promoted.frame);
@@ -115,7 +96,8 @@ test("numeric RPO proof stops at sixteen reachable blocks") {
         }
         let g = new Graph(blocks, w);
         let _ = verify_graph(g)?;
-        let _ = compare_leaf(g, Native::SystemV64, true)?;
+        let _ = leaf_plan(g, Native::SystemV64, true)?;
+        assert!(check_case(Native::SystemV64, g).is_ok());
     }
 }
 
@@ -210,6 +192,131 @@ test("issue 35 keeps all five invariant arguments in place on every internal edg
     }
 }
 
+// The sum of n words from p. A negative word is replaced by the result of
+// a second loop, which needs two registers more than the other blocks.
+fn rare_loop() -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let none = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, none, none]));
+    let head = Block::new([w, w, w, w]); // p, n, index, sum
+    let more = head.push(Node::Apply(Binary::LtS, 2, 1));
+    head.exit = Exit::Branch(more, new Edge(2, [0, 1, 2, 3]), new Edge(5, [3]));
+    let body = Block::new([w, w, w, w]);
+    let three = body.push(Node::Const(w, 3));
+    let offset = body.push(Node::Apply(Binary::Shl, 2, three));
+    let x = body.push(Node::Load(w, body.push(Node::Apply(Binary::Add, 0, offset))));
+    let zero = body.push(Node::Const(w, 0));
+    let low = body.push(Node::Apply(Binary::LtS, x, zero));
+    body.exit = Exit::Branch(low, new Edge(3, [0, 1, 2, 3, x, zero]), new Edge(4, [x, 0, 1, 2, 3]));
+    let rare = Block::new([w, w, w, w, w, w]);
+    let end = rare.push(Node::Const(w, 0));
+    let still = rare.push(Node::Apply(Binary::LtS, 4, end));
+    let up = rare.push(Node::Apply(Binary::Add, 4, rare.push(Node::Const(w, 1))));
+    let total = rare.push(Node::Apply(Binary::Add, 5, 4));
+    rare.exit = Exit::Branch(
+        still,
+        new Edge(3, [0, 1, 2, 3, up, total]),
+        new Edge(4, [5, 0, 1, 2, 3]),
+    );
+    let join = Block::new([w, w, w, w, w]);
+    let sum = join.push(Node::Apply(Binary::Add, 4, 0));
+    let next = join.push(Node::Apply(Binary::Add, 3, join.push(Node::Const(w, 1))));
+    join.exit = Exit::Jump(new Edge(1, [1, 2, next, sum]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, head, body, rare, join, done], w);
+}
+
+test("issue 108 keeps the values of a loop in place around a crowded inner loop") {
+    let g = rare_loop();
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        for i in 0..4 {
+            let home = plan.regs[1][i];
+            assert!(home >= 0 && home < FIRST_SLOT);
+            assert!(plan.regs[2][i] == home && plan.regs[3][i] == home);
+            assert!(plan.regs[4][i + 1] == home);
+        }
+    }
+}
+
+// The largest of n words from p. Either the comparison leads to the end of
+// the round on both sides, or an empty block lies between.
+fn largest(bool between) -> Graph {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let none = entry.push(Node::Const(w, 0));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, none, none]));
+    let head = Block::new([w, w, w, w]); // p, n, index, largest
+    let three = head.push(Node::Const(w, 3));
+    let offset = head.push(Node::Apply(Binary::Shl, 2, three));
+    let x = head.push(Node::Load(w, head.push(Node::Apply(Binary::Add, 0, offset))));
+    let more = head.push(Node::Apply(Binary::GtS, x, 3));
+    let take = if between {
+        new Edge(3, [x, 2, 1, 0])
+    } else {
+        new Edge(2, [x, 2, 1, 0])
+    };
+    head.exit = Exit::Branch(more, take, new Edge(2, [3, 2, 1, 0]));
+    let next = Block::new([w, w, w, w]); // largest, index, n, p
+    let step = next.push(Node::Apply(Binary::Add, 1, next.push(Node::Const(w, 1))));
+    let again = next.push(Node::Apply(Binary::LtS, step, 2));
+    next.exit = Exit::Branch(again, new Edge(1, [3, 2, step, 0]), new Edge(4, [0]));
+    let arm = Block::new([w, w, w, w]);
+    arm.exit = Exit::Jump(new Edge(2, [0, 1, 2, 3]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    return new Graph([entry, head, next, arm, done], w);
+}
+
+test("a value that a round may replace returns to the header in its register") {
+    for between in [false, true] {
+        let g = largest(between);
+        for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+            let m = native_machine(cpu);
+            let plan = plan_for(new LocalAllocator(m), m, g)?;
+            let head = plan.regs[1];
+            let next = plan.regs[2];
+            assert!(next[0] == head[3] && next[1] == head[2]);
+            assert!(next[2] == head[1] && next[3] == head[0]);
+            assert!(check_case(cpu, g).is_ok());
+        }
+    }
+}
+
+test("the blocks before a call in a loop use the preserved registers of its values") {
+    let w = Width::I64;
+    let entry = Block::new([w, w]);
+    let seed = entry.push(Node::Const(w, 7));
+    entry.exit = Exit::Jump(new Edge(1, [0, 1, seed]));
+    let head = Block::new([w, w, w]); // value, count, sum
+    let zero = head.push(Node::Const(w, 0));
+    let more = head.push(Node::Apply(Binary::GtS, 1, zero));
+    head.exit = Exit::Branch(more, new Edge(2, [0, 1, 2]), new Edge(3, [2]));
+    let body = Block::new([w, w, w]);
+    let sum = body.push(Node::Direct("tick", [0, 2], w));
+    let left = body.push(Node::Apply(Binary::Sub, 1, body.push(Node::Const(w, 1))));
+    let next = body.push(Node::Apply(Binary::Add, 0, body.push(Node::Const(w, 16))));
+    body.exit = Exit::Jump(new Edge(1, [next, left, sum]));
+    let done = Block::new([w]);
+    done.exit = Exit::Return(0);
+    let g = new Graph([entry, head, body, done], w);
+    for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
+        let m = native_machine(cpu);
+        let plan = plan_for(new LocalAllocator(m), m, g)?;
+        assert!(plan.kept == 2);
+        for i in 0..2 {
+            let home = plan.regs[2][i];
+            assert!(home == m.abi.preserved[0] || home == m.abi.preserved[1]);
+            assert!(plan.regs[1][i] == home);
+        }
+        assert!(plan.regs[1][2] == plan.regs[2][2]);
+        assert!(check_case(cpu, g).is_ok());
+    }
+}
+
 test("a duplicated entry argument can diverge while two carried values swap") {
     let w = Width::I64;
     let entry = Block::new([w, w, w, w]);
@@ -228,7 +335,6 @@ test("a duplicated entry argument can diverge while two carried values swap") {
     done.exit = Exit::Return(done.push(Node::Apply(Binary::Add, diff, 2)));
     let g = new Graph([entry, head, body, done], w);
     for cpu in [Native::SystemV64, Native::Aapcs64, Native::Lp64d] {
-        let _ = compare_leaf(g, cpu, true)?;
         let m = native_machine(cpu);
         let plan = plan_for(new LocalAllocator(m), m, g)?;
         assert!(plan.regs[1][1] != plan.regs[1][2]);
@@ -271,6 +377,7 @@ test("integer homes align in a mixed loop without extra saves or changes to the 
         let (plans, _, _, frame, _) = plan_blocks(m, t, g, widths, sig, true, false)?;
         let fp = plans[2].regs;
         let (kept, _) = preserve_loop_inputs(m, t, g, plans, frame, false, false)?;
+        align_registers(m, g, plans, kept, None);
         assert!(kept == 0 && frame == 0 && plans[2].regs == fp);
         assert!(plans[1].gp[0] == plans[2].gp[1]);
         assert!(plans[1].gp[1] == plans[2].gp[0]);
@@ -335,6 +442,21 @@ test("call-free loop blocks reclaim vacated registers without changing the frame
             assert!(spills(plan.regs[id]) < spills(old.regs[id]));
         }
         assert!(check_case(cpu, g).is_ok());
+    }
+}
+
+test("the edge between two blocks is empty unless the first one leads to the second") {
+    let jump = Exit::Jump(new Edge(1, [0, 2]));
+    let branch = Exit::Branch(0, new Edge(1, [1]), new Edge(2, [0, 2]));
+    for (exit, target, count) in [
+        (jump, 1, 2),
+        (jump, 2, 0),
+        (branch, 1, 1),
+        (branch, 2, 2),
+        (branch, 3, 0),
+        (Exit::Return(0), 1, 0),
+    ] {
+        assert!(edge_to(exit, target).args.len() == count);
     }
 }
 

@@ -1485,25 +1485,60 @@ uses its edge arguments directly as liveness roots. A conditional reserves
 room for both outgoing lists and up to two comparison operands, or the
 two inputs and wrapped result of a fused overflow test.
 
-### Register assignments across loop edges
+### Register assignments across blocks
 
-For [#35](https://github.com/ardax-corp/armature/issues/35), the final
-leaf graph plan aligns integer registers across blocks in natural loops.
-It visits reachable blocks in reverse postorder. At each join it prefers
-an already visited predecessor with the greatest loop depth. This gives
-both arms of a branch a common starting assignment even when one arm is
-far away in the emitted layout.
+The allocator assigns registers one block at a time. `align_homes` then
+renames the integer registers of each block, so that a value which several
+blocks pass on unchanged stays in one register. It started with loops in
+leaf functions ([#35](https://github.com/ardax-corp/armature/issues/35))
+and now covers every graph
+([#108](https://github.com/ardax-corp/armature/issues/108)).
 
-An incoming register can supply at most one parameter. The allocator
-keeps unclaimed registers where possible and assigns the remaining
+It visits the blocks in reverse postorder, which the passes already
+number them in, and gives each block the registers of the last block in
+front of it. Behind an inner loop that is a block of the loop, whose edge
+runs most often.
+
+An incoming register can supply at most one parameter. The renaming keeps
+unclaimed registers where possible and assigns the remaining
 values distinct free registers. It applies the same rename to all uses
 of each physical register in that block. Reusing the original live ranges
-avoids another allocation pass. It uses a scratch table of 32 register
-numbers across the graph. Only registers already available to the
-function can be selected, including registers saved during spill
-promotion. Neither the external entry nor the floating-point bank changes.
-When the mapping cannot fit, the original assignments stand. Parallel
-copies still handle conflicting join inputs and changing recurrences.
+avoids another allocation pass. Only registers already available to the
+function can be selected, including registers that it saves for values
+that live across calls or that had been spilled. Neither the external
+entry nor the floating-point bank changes. Parallel copies still handle
+conflicting join inputs and changing recurrences.
+
+One kind of parameter does not follow the block in front. In a search for
+the largest element, a branch picks the new element or the largest so far,
+and the block behind it passes the choice back to the header. This block
+takes the register of the header, if one of the two values is in it already.
+Otherwise the result would move in every round instead of only when a larger
+element turns up. That halves the instructions of `argmax_f32` in the
+[kernels](kernels.md) and saves 14% in `utf8_sequences`.
+
+Calls limit the choice:
+
+- A block with a call keeps its volatile registers, because the arguments,
+  the result and the saves around the call depend on them. It only exchanges
+  preserved registers with each other.
+- Blocks that run before the preserved registers are saved don't use those.
+- In a loop with a call, the values that live across the call are in
+  preserved registers in its block. The blocks between the header and the
+  call take the registers of the block behind them instead. Otherwise these
+  values would move to the preserved registers and back in every round.
+
+Instructions executed per call before and after, with the standard passes
+(`scripts/bench-costs.sh`):
+
+| Workload | x86-64 | AArch64 | RV64 |
+| --- | ---: | ---: | ---: |
+| `sort`, two nested loops | 4,298 → 3,359 | 4,505 → 3,566 | 4,567 → 3,599 |
+| `probe`, a hash table | 1,572 → 1,165 | 1,758 → 1,345 | 1,843 → 1,459 |
+| `tagged`, a loop with a call | 615 → 565 | 461 → 459 | 503 → 429 |
+| `calls`, calls in a loop | 530 → 520 | 495 → 485 | 635 → 625 |
+
+No other workload of the scorecard executes more instructions than before.
 
 The `mixed` benchmark forwards five invariant arguments through a loop
 with a branch and a join. None of these arguments changes register on

@@ -3,11 +3,9 @@ use armature::flow::reverse_order;
 use armature::flow::complete_flow;
 use armature::loops::simple_region;
 use armature::loops::ordered_region;
-use armature::loop_homes::align_region;
-use armature::loop_homes::align_loop_homes;
+use armature::loop_homes::align_homes;
 use armature::spill_homes::align_incoming;
 use armature::spill_homes::incoming_spills;
-use armature::loop_homes::mismatch;
 use armature::loop_homes::reclaim;
 use armature::overflow::candidate;
 use armature::ir::buffer_result;
@@ -797,83 +795,62 @@ fn placements<T: Locations>(T source, Graph g) -> Result<Placements, Error> {
     return Ok(new Placements(rows, masks, sizes, largest, 0, None, live_calls));
 }
 
-// Look for a real transfer before constructing loop data for a
-// register-only graph. A self edge cannot benefit from a permutation.
-fn needs_alignment(Graph g, Vec<Vec<int>> regs) -> bool {
-    for i in 0..g.blocks.len() {
-        match g.blocks[i].exit {
-            Exit::Jump(e) => {
-                if e.target != i && mismatch(e, regs[i], regs[e.target]) {
-                    return true;
-                }
-            },
-            Exit::Branch(_, a, b) => {
-                if (a.target != i && mismatch(a, regs[i], regs[a.target])) ||
-                   (b.target != i && mismatch(b, regs[i], regs[b.target])) {
-                    return true;
-                }
-            },
-            default => {},
-        }
+fn calling(Placements plan) -> Vec<bool> {
+    let calls: Vec<bool> = Vec::with_capacity(plan.saves.len());
+    for masks in plan.saves {
+        calls.push(masks.len() > 0);
     }
-    return false;
+    return calls;
 }
 
+/// No value is live across a call. Slots that a loop uses move to
+/// preserved registers if there is no call at all.
 fn plan_leaf(Placements plan, Machine target, Graph g) -> Result<unit, Error> {
-    let backward = false;
-    let multiple = false;
-    for i in 0..g.blocks.len() {
-        if plan.saves[i].len() != 0 {
-            return Ok(());
-        }
-        if !multiple {
+    let calls = calling(plan);
+    if plan.frame > 0 {
+        let backward = false;
+        let leaf = true;
+        for i in 0..g.blocks.len() {
             let (a, b) = successors(g.blocks[i].exit);
-            multiple = (a >= 0 && a < i) || (b >= 0 && b < i);
-            backward = backward || multiple || a == i || b == i;
+            backward = backward || (a >= 0 && a <= i) || (b >= 0 && b <= i);
+            leaf = leaf && !calls[i];
+        }
+        let limit = capacity(target.abi, plan.frame);
+        if leaf && backward && limit > 0 {
+            promote_leaf(plan, target, loop_slots(plan, g, limit)?);
         }
     }
-    if !backward {
-        return Ok(());
-    }
-    let limit = if plan.frame > 0 {
-        capacity(target.abi, plan.frame)
-    } else {
-        0
-    };
-    if limit == 0 && (!multiple || !needs_alignment(g, plan.regs)) {
-        return Ok(());
-    }
+    align_homes(target, g, plan.regs, plan.kept, calls, None);
+    return Ok(());
+}
+
+/// The most slots that a block in a loop uses, up to the limit.
+fn loop_slots(Placements plan, Graph g, int limit) -> Result<int, Error> {
+    let count = 0;
     // If every block is reachable in numeric RPO, order and rank
     // coincide. No predecessor counts or DFS stack are needed.
-    let (head, end) = ordered_region(g.blocks);
-    let (header, tail, order, rank) = if head >= 0 {
-        let ids: Vec<int> = Vec::with_capacity(g.blocks.len());
-        for i in 0..g.blocks.len() {
-            ids.push(i);
-        }
-        (head, end, ids, ids)
-    } else {
-        let (order, rank, starts) = reverse_order(g.blocks)?;
-        let (h, t) = simple_region(g.blocks, order, rank);
-        if h < 0 {
-            return plan_leaf_full(plan, target, g, complete_flow(g.blocks, order, rank, starts));
-        }
-        (h, t, order, rank)
-    };
-    let count = 0;
-    if limit > 0 {
+    let (header, tail) = ordered_region(g.blocks);
+    if header >= 0 {
         for i in header..tail + 1 {
-            count = needed_slots(plan, order[i], count, limit);
-            if count == limit {
-                break;
-            }
+            count = needed_slots(plan, i, count, limit);
         }
-        promote_leaf(plan, target, count);
+        return Ok(count);
     }
-    if header < tail {
-        align_region(target, g, plan.regs, count, order, rank, header, tail);
+    let (order, rank, starts) = reverse_order(g.blocks)?;
+    let (first, last) = simple_region(g.blocks, order, rank);
+    if first >= 0 {
+        for i in first..last + 1 {
+            count = needed_slots(plan, order[i], count, limit);
+        }
+        return Ok(count);
     }
-    return Ok(());
+    let loops = layout(complete_flow(g.blocks, order, rank, starts));
+    for id in order {
+        if loops.depth[id] > 0 {
+            count = needed_slots(plan, id, count, limit);
+        }
+    }
+    return Ok(count);
 }
 
 fn needed_slots(Placements plan, int id, int count, int limit) -> int {
@@ -887,31 +864,6 @@ fn needed_slots(Placements plan, int id, int count, int limit) -> int {
         }
     }
     return count;
-}
-
-fn plan_leaf_full(Placements plan, Machine target, Graph g, Flow flow) -> Result<unit, Error> {
-    let limit = if plan.frame > 0 {
-        capacity(target.abi, plan.frame)
-    } else {
-        0
-    };
-    let loops = layout(flow);
-    if limit == 0 {
-        align_loop_homes(target, g, plan.regs, 0, flow, loops);
-        return Ok(());
-    }
-    let count = 0;
-    for id in flow.order {
-        if loops.depth[id] > 0 {
-            count = needed_slots(plan, id, count, limit);
-            if count == limit {
-                break;
-            }
-        }
-    }
-    promote_leaf(plan, target, count);
-    align_loop_homes(target, g, plan.regs, count, flow, loops);
-    return Ok(());
 }
 
 fn promote_leaf(Placements plan, Machine target, int count) {
@@ -1010,6 +962,7 @@ fn assign_homes<T: Locations>(T source, Machine target, Graph g) -> Result<Place
             }
             plan.frame = largest;
         }
+        align_homes(target, g, plan.regs, plan.kept, calling(plan), region);
         if let Some(part) = region {
             // The homes of its parameters can still move to other slots.
             plan.late = Some(new LateSaves(part.block, part.inside, [], []));
