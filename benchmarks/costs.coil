@@ -30,6 +30,7 @@ use armature::graph::transform_graph_many;
 use armature::graph::validate_graph;
 use armature::graph::verify_graph;
 use armature::image::Module;
+use armature::inline_small::inline_small;
 use armature::ir::Error;
 use armature::ir::Width;
 use armature::jumps::bypass_jumps;
@@ -325,6 +326,23 @@ fn peak_kib() -> Result<int, string> {
     raise "expected VmHWM from Linux /proc/self/status";
 }
 
+// A list can start with inline:SIZE, which works on the whole module.
+fn expanded(
+    Vec<(string, Graph)> functions,
+    string list,
+) -> Result<(Vec<(string, Graph)>, string), string> {
+    if !list.starts_with("inline:") {
+        return Ok((functions, list));
+    }
+    let names = list.split(",");
+    let size = parse_int(names[0].split(":")[1])?;
+    let rest = list.slice(names[0].len() + 1, list.len()).unwrap_or("");
+    return match inline_small(functions, size) {
+        Ok(result) => Ok((result, rest)),
+        Err(_) => Err("cannot inline"),
+    };
+}
+
 fn main() {
     let argv = args().unwrap_or(Vec::new());
     if argv.len() != 7 {
@@ -353,6 +371,10 @@ fn main() {
     }
     // Only "builds" accepts several lists, separated by semicolons.
     let lists = argv[3].split(";");
+    let source = functions;
+    let (chosen, rest) = expanded(functions, lists[0])?;
+    functions = chosen;
+    lists[0] = rest;
     let selection = select_passes(spec, lists[0])?;
     let labels = selection.labels;
     let passes = selection.passes;
@@ -387,12 +409,14 @@ fn main() {
         lines.push("growth " + (peak - before).show());
     } else if mode == "builds" {
         for i in 0..lists.len() {
-            let choice = select_passes(spec, lists[i])?;
+            let (_, passes_only) = expanded(Vec::new(), lists[i])?;
+            let choice = select_passes(spec, passes_only)?;
             // The first build may fill pools that later builds reuse.
             let start = 0;
             for _ in 0..2 {
                 start = mono_nanos();
-                bytes = match build(spec, functions, choice.passes) {
+                let (ready, _) = expanded(source, lists[i])?;
+                bytes = match build(spec, ready, choice.passes) {
                     Ok(object) => object,
                     Err(_) => {
                         raise "build failed";

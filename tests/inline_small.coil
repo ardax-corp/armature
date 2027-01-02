@@ -1,0 +1,104 @@
+use armature::graph::Block;
+use armature::graph::Edge;
+use armature::graph::Exit;
+use armature::graph::Graph;
+use armature::inline_small::GROWTH;
+use armature::inline_small::inline_small;
+use armature::inline_small::plan_inlining;
+use armature::ir::Binary;
+use armature::ir::Node;
+use armature::ir::Width;
+use tests::assert;
+
+const W = Width::I64;
+
+// Passes the sum of its argument and a literal to each callee in turn. Each
+// link is two operations and its block is one more.
+fn chain(Vec<string> callees) -> Graph {
+    let b = Block::new([W]);
+    let x = 0;
+    for name in callees {
+        let k = b.push(Node::Const(W, 3));
+        x = b.push(Node::Direct(name, [b.push(Node::Apply(Binary::Add, x, k))], W));
+    }
+    b.exit = Exit::Return(x);
+    return new Graph([b], W);
+}
+
+fn calls(Graph g) -> int {
+    let count = 0;
+    for b in g.blocks {
+        for node in b.nodes {
+            if let Node::Direct(_, _, _) = node {
+                count += 1;
+            }
+        }
+    }
+    return count;
+}
+
+fn leaf() -> Graph {
+    let b = Block::new([W]);
+    b.exit = Exit::Return(b.push(Node::Apply(Binary::Mul, 0, 0)));
+    return new Graph([b], W);
+}
+
+test("callees are complete before their callers take them") {
+    let module: Vec<(string, Graph)> = [
+        ("top", chain(["middle", "middle"])),
+        ("middle", chain(["leaf"])),
+        ("leaf", leaf()),
+    ];
+    let steps: Vec<(int, int)> = [(1, 2), (0, 1)];
+    assert!(plan_inlining(module, 16) == steps);
+    for (_, g) in inline_small(module, 16)? {
+        assert!(calls(g) == 0);
+    }
+}
+
+test("a body above the limit stays a call, also after it has grown") {
+    let module: Vec<(string, Graph)> = [
+        ("top", chain(["middle"])),
+        ("middle", chain(["leaf"])),
+        ("leaf", leaf()),
+    ];
+    // The leaf has two operations, and the middle has five with it.
+    let steps: Vec<(int, int)> = [(1, 2)];
+    assert!(plan_inlining(module, 4) == steps);
+    assert!(plan_inlining(module, 1).len() == 0);
+}
+
+test("a function takes one level of its own calls, and a cycle ends") {
+    let twice: Vec<(string, Graph)> = [("walk", chain(["walk", "walk"]))];
+    let steps: Vec<(int, int)> = [(0, 0)];
+    assert!(plan_inlining(twice, 16) == steps);
+    let out = inline_small(twice, 16)?;
+    let (_, walk) = out[0];
+    assert!(calls(walk) == 4);
+    // The first one found takes the other, which keeps its call.
+    let pair: Vec<(string, Graph)> = [("even", chain(["odd"])), ("odd", chain(["even"]))];
+    let taken: Vec<(int, int)> = [(0, 1), (0, 0)];
+    assert!(plan_inlining(pair, 16) == taken);
+    let _ = inline_small(pair, 16)?;
+}
+
+test("a caller stops growing") {
+    let names: Vec<string> = Vec::new();
+    for _ in 0..GROWTH {
+        names.push("leaf");
+    }
+    let module: Vec<(string, Graph)> = [("top", chain(names)), ("leaf", leaf())];
+    assert!(plan_inlining(module, 16).len() == 0);
+}
+
+test("private memory and unknown functions stay calls") {
+    let b = Block::new([W]);
+    let p = b.push(Node::StackSlot(8));
+    let _ = b.push(Node::Store(p, 0));
+    b.exit = Exit::Return(b.push(Node::Load(W, p)));
+    let module: Vec<(string, Graph)> = [
+        ("top", chain(["slot", "elsewhere"])),
+        ("slot", new Graph([b], W)),
+    ];
+    assert!(plan_inlining(module, 16).len() == 0);
+}

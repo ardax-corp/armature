@@ -95,8 +95,8 @@ Compile work counts the host instructions of a whole build for x86-64.
 
 Both promote private stack slots, so read about [which slots stay in
 memory](typed.md#promoting-stack-fields-to-ssa) first. Neither inlines
-calls, because only you know the other functions.
-[Inline](blocks.md#inlining-direct-calls) before you run a level. Use
+calls, because only you know the other functions. [Inline small
+functions](blocks.md#choose-small-callees-by-size) before you run a level. Use
 `tracked_level(level, target)` to
 [keep source positions](#preserve-source-positions-through-optimization),
 and `define_level` to run a level on [compiler

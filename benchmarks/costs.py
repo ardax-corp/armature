@@ -42,7 +42,7 @@ FAST = ("fold", "branches", "jumps", "merge", "offsets", "slots", "jumps:2", "ro
 FULL = ("fold", "branches", "jumps", "merge", "reuse:2", "counted", "searches", "offsets",
         "slots", "jumps:2", "across", "merge:2", "rotate", "merge:3", "hoist", "merge:4", "divisions",
         "reuse", "stores", "coalesce", "slp", "addresses", "updates", "dead", "schedule")
-LIMITED = ("none", "standard", "fast", "full")
+LIMITED = ("none", "standard", "fast", "full", "inlined")
 OPTIONAL = tuple(name for name in FULL if name not in STANDARD and ":" not in name)
 # What an optional pass needs to have an effect.
 NEEDS = {"slots": {"offsets", "jumps:2"}, "stores": {"offsets"}, "rotate": {"merge:3"},
@@ -63,6 +63,7 @@ def configurations():
         result["+" + name] = tuple(p for p in FULL if p in STANDARD or p in extra)
     result["fast"] = FAST
     result["full"] = FULL
+    result["inlined"] = ("inline:16", *FULL)
     return result
 
 
