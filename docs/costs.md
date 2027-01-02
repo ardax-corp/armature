@@ -133,29 +133,29 @@ geometric means over the fifteen workloads.
 
 | Without | Compile work | Executed, x86-64 | Executed, AArch64 | Executed, RV64 | Bytes, x86-64 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| fold | 0.995 | 1.035 | 1.020 | 1.033 | 1.035 |
-| branches | 0.995 | 1.008 | 1.007 | 1.013 | 1.007 |
-| jumps | 1.000 | 1.000 | 1.000 | 1.000 | 1.000 |
-| merge | 1.000 | 1.004 | 1.002 | 1.004 | 1.009 |
-| counted | 0.940 | 1.032 | 1.028 | 1.008 | 0.944 |
-| searches | 0.872 | 0.987 | 0.990 | 1.000 | 0.882 |
-| separate | 0.993 | 1.000 | 1.000 | 1.000 | 1.000 |
-| offsets | 1.046 | 1.066 | 1.067 | 1.064 | 1.077 |
-| slots | 1.007 | 1.043 | 1.043 | 1.044 | 1.027 |
-| across | 0.935 | 1.003 | 1.004 | 1.004 | 1.000 |
-| rotate | 0.962 | 1.052 | 1.042 | 1.066 | 0.950 |
-| hoist | 0.924 | 1.008 | 1.007 | 1.006 | 0.984 |
-| indices | 0.981 | 1.010 | 1.005 | 1.025 | 0.986 |
-| masks | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
-| divisions | 0.980 | 1.030 | 1.076 | 1.031 | 1.018 |
+| fold | 0.992 | 1.035 | 1.020 | 1.033 | 1.035 |
+| branches | 0.992 | 1.008 | 1.007 | 1.013 | 1.007 |
+| jumps | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| merge | 0.989 | 1.004 | 1.002 | 1.004 | 1.009 |
+| counted | 0.936 | 1.032 | 1.028 | 1.008 | 0.944 |
+| searches | 0.870 | 0.987 | 0.990 | 1.000 | 0.882 |
+| separate | 0.992 | 1.000 | 1.000 | 1.000 | 1.000 |
+| offsets | 1.052 | 1.066 | 1.067 | 1.064 | 1.077 |
+| slots | 1.008 | 1.043 | 1.043 | 1.044 | 1.027 |
+| across | 0.931 | 1.003 | 1.004 | 1.004 | 1.000 |
+| rotate | 0.956 | 1.052 | 1.042 | 1.066 | 0.950 |
+| hoist | 0.919 | 1.008 | 1.007 | 1.006 | 0.984 |
+| indices | 0.985 | 1.010 | 1.005 | 1.025 | 0.986 |
+| masks | 0.995 | 1.000 | 1.000 | 1.000 | 1.000 |
+| divisions | 0.982 | 1.030 | 1.076 | 1.031 | 1.018 |
 | reciprocals | 0.993 | 1.001 | 0.997 | 0.992 | 0.995 |
-| reuse | 0.995 | 1.016 | 1.024 | 1.029 | 1.035 |
+| reuse | 0.975 | 1.016 | 1.024 | 1.029 | 1.035 |
 | stores | 0.996 | 1.000 | 1.000 | 1.000 | 1.000 |
-| coalesce | 0.993 | 1.000 | 1.000 | 1.000 | 1.002 |
-| slp | 0.997 | 1.000 | 1.000 | 1.000 | 1.000 |
-| addresses | 0.983 | 1.021 | 1.021 | 1.000 | 1.013 |
-| dead | 0.992 | 1.011 | 1.003 | 1.002 | 1.004 |
-| updates | 0.981 | 1.009 | 1.003 | 1.002 | 1.001 |
+| coalesce | 0.992 | 1.000 | 1.000 | 1.000 | 1.002 |
+| slp | 0.998 | 1.000 | 1.000 | 1.000 | 1.000 |
+| addresses | 0.982 | 1.021 | 1.021 | 1.000 | 1.013 |
+| dead | 0.982 | 1.011 | 1.003 | 1.002 | 1.004 |
+| updates | 0.979 | 1.009 | 1.003 | 1.002 | 1.001 |
 
 The names are those of the [pass list](../benchmarks/costs.py). Most passes
 help a few programs a lot: without `offsets` the `locals` workload executes
@@ -198,7 +198,7 @@ bytes, stack accesses and instructions it saves on the same workload.
 
 The target for compile work was 1.5 times Cranelift's instructions over the
 scorecard and no workload above 2. The larger inputs are at 1.6, down from 2.6.
-The fifteen small workloads are at 2.3, down from 3.1, and these profiles show
+The fifteen small workloads are at 2.4, down from 3.1, and these profiles show
 why. They are Callgrind counts of a `standard` build, without reading the
 input.
 
