@@ -1,7 +1,7 @@
 # Compute shaders
 
 `armature::spirv` is an experiment. It compiles a [graph](blocks.md) of
-integers and F32 to a SPIR-V compute shader for Vulkan 1.2. It is a
+integers, F32 and vectors to a SPIR-V compute shader for Vulkan 1.2. It is a
 separate backend and does not affect native code. It has run on Mesa's CPU
 driver (lavapipe) only, not on a GPU.
 
@@ -82,16 +82,18 @@ more than 16383 push constants, the limit of SPIR-V itself.
   and conversions. See [floating point](#floating-point).
 - Loads and stores of I32, I64, F32, bytes and halves at naturally aligned
   addresses, which may lie in [storage buffers](#storage-buffers).
+- [Vectors](#vectors) of integers and F32, and I128 values without
+  arithmetic.
 - [Calls](#calls) of other graphs.
 - A `Void` result.
 
 Everything else returns `Error::Unsupported`. This includes traps,
-symbols, stack slots, F64, vectors and I128.
+symbols, stack slots, F64 and I128 arithmetic.
 
 Bytes need the device feature `storageBuffer8BitAccess`, and halves
 `storageBuffer16BitAccess`. `compile` lists either in `features` only if the
-shader uses it. Devices without 8- and 16-bit registers work too, because the
-values in between are I32 or I64.
+shader uses it. Arithmetic on these values needs no further feature, because
+it happens in I32 or I64.
 
 Accesses are neither atomic nor ordered between invocations. Let each
 invocation write its own elements.
@@ -137,6 +139,46 @@ buffer. A function that gets addresses into different buffers appears in the
 module once for each of them. A shader that accesses memory only through
 storage buffers does not need `bufferDeviceAddress`. Several inputs may name
 the same buffer, and buffers may overlap.
+
+## Vectors
+
+[Vector kernels](vectors.md) work in shaders, both as `Node::Map` on values
+and as `Node::Vector` on memory. All shapes except `F64x2` compile. This
+shader doubles four words and replaces those above a limit by all ones.
+
+```coil
+use armature::graph::{Block, Exit, Graph};
+use armature::ir::{Binary, Kernel, Node, Shape, Step, Width};
+use armature::spirv::{ComputeShader, Input, Options};
+
+fn main() {
+    let k = Kernel::new(Shape::I32x4, 2);
+    let doubled = k.push(Step::Apply(Binary::Add, 0, 0));
+    let above = k.push(Step::Apply(Binary::GtU, doubled, 1));
+    k.output = k.push(Step::Apply(Binary::Or, doubled, above));
+
+    let b = Block::new([Width::I64, Width::I64]);
+    let values = b.push(Node::Load(Width::I32x4, 0));
+    let limits = b.push(Node::Load(Width::I32x4, 1));
+    let _ = b.push(Node::Store(0, b.push(Node::Map(k, [values, limits]))));
+    b.exit = Exit::Return(b.push(Node::Const(Width::I64, 0)));
+
+    let shader = new ComputeShader((1, 1, 1), [Input::Push, Input::Push]);
+    let module = shader.compile(new Graph([b], Width::Void), Options::new())?;
+}
+```
+
+- Vector and I128 memory must be aligned to four bytes at least, also for
+  lanes of one or two bytes.
+- Lanes of one byte need the device feature `shaderInt8`, and lanes of two
+  bytes `shaderInt16`. They become SPIR-V vectors of four components each.
+- F32 lanes follow the same [rules](#floating-point) as single values.
+- I128 and I64 pairs can be loaded, stored, selected, split and passed
+  around. Arithmetic on I128 returns `Error::Unsupported`.
+
+One invocation of a shader usually runs on one lane of the device. A vector
+kernel therefore saves no time by itself. Use it to share a graph with native
+code, and prefer one element per invocation in graphs written for a shader.
 
 ## Floating point
 
@@ -245,8 +287,8 @@ fn main() {
 The module contains each function that the shader reaches, usually once.
 [Storage buffers](#storage-buffers) can need more copies. Functions
 can call each other, but not themselves, because SPIR-V has no recursion.
-Parameters and results are I32, I64, F32 or Bool, and a result can be
-`Void`. Calls by address and calls of unknown names are rejected.
+Parameters and results are I32, I64, F32, Bool, I128 or vectors, and a
+result can be `Void`. Calls by address and calls of unknown names are rejected.
 
 ## Checks
 
@@ -259,9 +301,10 @@ This needs the packages `spirv-tools`, `libvulkan-dev` and
 the [C host](../tests/spirv_run.c) and compares the whole buffer with a
 native x86-64 function compiled from the same graph. The fill kernel is also
 compared with plain C. The cases are every integer and F32 operation on
-boundary values, 350 nested programs, 90 with calls, and several hundred
-random graphs with any control flow that has single-entry loops. Part of them
-use bytes and halves, or storage buffers in place of addresses.
+boundary values, the same for each vector shape, 450 nested programs, 90 with
+calls, and several hundred random graphs with any control flow that has
+single-entry loops. Part of them use bytes and halves, carry a vector, or use
+storage buffers in place of addresses.
 Arithmetic NaNs are replaced before the comparison. The driver does not
 promise to keep subnormals, so modules that ask for it are only validated.
 The others must match native code that either keeps all subnormals or

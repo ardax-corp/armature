@@ -1,0 +1,113 @@
+// Structured control flow for a linear order of blocks. Loops are contiguous
+// in that order, so every jump forward can leave a `block` that ends at its
+// target, and every jump back repeats the `loop` that starts there.
+use armature::flow::Flow;
+use armature::flow::analyze_flow;
+use armature::flow::filled;
+use armature::graph::Block;
+use armature::graph::Exit;
+use armature::ir::Error;
+use armature::loops::Layout;
+use armature::loops::layout;
+
+/// Positions in the order. A branch to a loop goes to its start, a branch
+/// to any other scope to its end.
+class Scope {
+    pub start: int,
+    pub end: int,
+    pub repeats: bool,
+}
+
+class Structure {
+    pub order: Vec<int>,
+    pub position: Vec<int>,
+    // The scopes that start at each position, outermost first.
+    pub opens: Vec<Vec<Scope>>,
+    // Control flow with a cycle of several entries has no such scopes.
+    pub regular: bool,
+}
+
+// Maximal disjoint intervals, each behind the one below it. A scope that
+// starts inside one of them starts with it instead.
+fn enclose(Vec<(int, int)> closed, int start, int end) -> int {
+    while closed.len() > 0 {
+        let (first, last) = closed[closed.len() - 1];
+        if last <= start {
+            break;
+        }
+        if first < start {
+            start = first;
+        }
+        let _ = closed.pop();
+    }
+    closed.push((start, end));
+    return start;
+}
+
+fn sources(Vec<Block> blocks, Layout plan) -> Vec<int> {
+    let n = plan.order.len();
+    let first = filled(n, -1);
+    for p in 0..n {
+        let (a, b) = match blocks[plan.order[p]].exit {
+            Exit::Jump(e) => (plan.position[e.target], -1),
+            Exit::Branch(_, yes, no) => (plan.position[yes.target], plan.position[no.target]),
+            default => (-1, -1),
+        };
+        for t in [a, b] {
+            // The next block needs no branch.
+            if t > p + 1 && first[t] < 0 {
+                first[t] = p;
+            }
+        }
+    }
+    return first;
+}
+
+fn structure(Vec<Block> blocks) -> Result<Structure, Error> {
+    let plan = layout(analyze_flow(blocks)?);
+    let n = plan.order.len();
+    let opens: Vec<Vec<Scope>> = Vec::with_capacity(n);
+    for _ in 0..n {
+        opens.push(Vec::new());
+    }
+    let regular = true;
+    for id in plan.order {
+        regular = regular && !plan.irreducible[id];
+    }
+    if !regular {
+        return Ok(new Structure(plan.order, plan.position, opens, regular));
+    }
+    // The loops that end at each position, inner ones first.
+    let ends: Vec<Vec<int>> = Vec::with_capacity(n + 1);
+    for _ in 0..n + 1 {
+        ends.push(Vec::new());
+    }
+    for k in 0..n {
+        let p = n - 1 - k;
+        let id = plan.order[p];
+        if plan.header[id] == id {
+            ends[plan.limit[id]].push(p);
+        }
+    }
+    let first = sources(blocks, plan);
+    let starts = filled(n, -1);
+    let closed: Vec<(int, int)> = Vec::new();
+    for t in 0..n {
+        for start in ends[t] {
+            let _ = enclose(closed, start, t);
+        }
+        if first[t] >= 0 {
+            starts[t] = enclose(closed, first[t], t);
+        }
+    }
+    for k in 0..n + 1 {
+        let t = n - k;
+        if t < n && starts[t] >= 0 {
+            opens[starts[t]].push(new Scope(starts[t], t, false));
+        }
+        for start in ends[t] {
+            opens[start].push(new Scope(start, t, true));
+        }
+    }
+    return Ok(new Structure(plan.order, plan.position, opens, true));
+}

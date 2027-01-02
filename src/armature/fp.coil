@@ -81,12 +81,14 @@ class CallUses {
 /// local uses, since their vector words have no scalar ABI slots. Reserve returns a
 /// word count (zero skips prepare and record). Pointer calls use "".
 /// Prepare runs after argument placement, with the first reserved slot
-/// above the outgoing stack arguments. Record gets the half-open range
-/// of the actual call instruction sequence.
+/// above the outgoing stack arguments. Record runs right after the call
+/// with the offset where its instruction sequence starts and the words that
+/// this call reserved below the frame. Open gets the bytes of that frame.
 class CallHooks {
+    pub open: fn(int) -> unit,
     pub reserve: fn(string) -> int,
     pub prepare: fn(Code, Machine, Signature, int) -> unit,
-    pub record: fn(int, int) -> unit,
+    pub record: fn(Code, int, int) -> unit,
     pub uses: Option<CallUses>,
 }
 
@@ -930,6 +932,9 @@ fn scalar_entry(
         begin(code);
     }
     let total = open_frame(code, m, frame, kept);
+    if let Some(hooks) = t.hooks {
+        hooks.open(total);
+    }
     if held {
         save_all(code, m, t, frame, kept, area, saves);
     }
@@ -988,7 +993,8 @@ fn scalar_entry(
         id = 0;
         for arg in sig.args {
             let loc = gp[id];
-            if loc >= 0 {
+            // The loop above imported both halves of each vector.
+            if loc >= 0 && !is_vector(widths[id]) {
                 if let Location::Stack(off) = arg {
                     let dst = if loc >= FIRST_SLOT {
                         m.abi.pointer
@@ -2152,7 +2158,7 @@ fn mixed_call(
     }
     if extra > 0 {
         if let Some(hooks) = t.hooks {
-            hooks.record(start, code.offset());
+            hooks.record(code, start, words);
         }
     }
     // Capture the result before restoring any live ABI result register.
@@ -2490,7 +2496,7 @@ fn packed_call(
     }
     if extra > 0 {
         if let Some(hooks) = t.hooks {
-            hooks.record(start, code.offset());
+            hooks.record(code, start, words);
         }
     }
     if regs[id] >= 0 {

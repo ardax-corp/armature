@@ -1,3 +1,4 @@
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -20,7 +21,7 @@ extern "C" Triple buffer_step(H x1, H x2, H x3, H x4, H x5, H x6, H x7, H x8, H 
 }
 
 extern "C" void drop_buffer_owner(H owner) noexcept {
-    assert(fail && calls == 1 && std::uncaught_exceptions() == 1);
+    assert(fail && calls == 1 && releasing(true));
     if (indirect) {
         assert(!drops && owner == (a ^ c));
     } else {
@@ -42,7 +43,7 @@ static bool fail;
 static unsigned drops;
 
 extern "C" void drop_hfa(Token value) noexcept {
-    assert(value == owner && !drops && std::uncaught_exceptions() == 1);
+    assert(value == owner && !drops && releasing(true));
     ++drops;
 }
 

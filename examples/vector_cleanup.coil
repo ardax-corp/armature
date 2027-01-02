@@ -1,11 +1,11 @@
 // Protect ordinary calls that take and return vectors by value. The
 // arguments exhaust both register banks and leave an owner on the stack.
 use armature::CallLog;
-use armature::builtins::Native;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_writer::CleanupWriter;
+use armature::cleanup_writer::open_cleanup;
 use armature::dwarf::Line;
-use armature::elf::Module;
-use armature::elf::ReleaseArg;
-use armature::elf::ReleaseValue;
 use armature::graph::Block;
 use armature::graph::Exit;
 use armature::graph::Graph;
@@ -13,6 +13,7 @@ use armature::ir::Error;
 use armature::ir::Node;
 use armature::ir::Prototype;
 use armature::ir::Width;
+use armature::targets::TargetSpec;
 use env::args;
 use io::stdout;
 use io::sync::write_all;
@@ -55,11 +56,11 @@ fn guard(int line) -> Guard {
     return new Guard(new Graph([b], v), first, second, log);
 }
 
-fn emit(Module m) -> Result<Vec<byte>, Error> {
+fn emit(CleanupWriter m) -> Result<Vec<byte>, Error> {
     // By argument position: in a register, in a position that LP64D moves
     // past the preceding vector words, and on the stack after a vector.
     let g = guard(42);
-    let id = m.graph_cleanup_args(
+    let id = (m.graph_args)(
         "guard_arguments",
         g.graph,
         [
@@ -73,7 +74,7 @@ fn emit(Module m) -> Result<Vec<byte>, Error> {
     )?;
     // By local value, including an owner that the callee never receives.
     let h = guard(43);
-    let other = m.graph_cleanup_values(
+    let other = (m.graph_values)(
         "guard_values",
         h.graph,
         [
@@ -96,9 +97,28 @@ fn emit(Module m) -> Result<Vec<byte>, Error> {
         let (line, offset) = log.sites[0];
         rows.push(new Line(body, offset, "vector.coil", line, 1));
     }
-    return match m.finish_debug(rows) {
+    let lines = match m.object.code.lines {
+        Some(writer) => writer,
+        None => {
+            raise Error::Unsupported("line tables");
+        },
+    };
+    return match (lines.finish_debug)(rows) {
         Ok(object) => Ok(object),
         Err(reason) => Err(Error::Unsupported(reason)),
+    };
+}
+
+fn open(string name) -> Result<CleanupWriter, Error> {
+    let target = match TargetSpec::parse(name) {
+        Ok(value) => value,
+        Err(message) => {
+            raise Error::Unsupported(message);
+        },
+    };
+    return match open_cleanup(target) {
+        Ok(writer) => Ok(writer),
+        Err(message) => Err(Error::Unsupported(message)),
     };
 }
 
@@ -107,16 +127,7 @@ fn main() {
     if argv.len() != 2 {
         raise Error::BadBody;
     }
-    let cpu = if argv[1] == "x86_64" {
-        Native::SystemV64
-    } else if argv[1] == "aarch64" {
-        Native::Aapcs64
-    } else if argv[1] == "riscv64" {
-        Native::Lp64d
-    } else {
-        raise Error::Unsupported("expected x86_64, aarch64 or riscv64");
-    };
-    if write_all(stdout(), emit(Module::unwind(cpu))?).is_err() {
+    if write_all(stdout(), emit(open(argv[1])?)?).is_err() {
         raise Error::Unsupported("write failed");
     }
 }

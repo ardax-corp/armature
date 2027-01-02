@@ -124,10 +124,8 @@ Repeat on native Windows and both macOS ABIs. Record exact unsupported
 record layouts and exercise rejection before expanding classification.
 
 **Gap.** [Ordinary signatures accept vectors](vectors.md#vectors-in-ordinary-signatures)
-on the three Linux ABIs, Windows x64 and Intel macOS. Apple Arm64 rejects
-them. Select `VectorRule::Registers` there with natural stack packing, add
-both macOS targets to `scripts/export-vector-signatures.sh`, and run the
-same C fixture natively.
+on all six ABIs. Structs that contain a vector and vectors in variadic
+calls are still rejected.
 
 **Covered.** The [object checks](differential.md#representable-limits) link
 all three formats with local, external, read-only and writable symbols at the
@@ -172,13 +170,14 @@ and JIT images.
 breakpoints, parameters, moving locals, unavailable values, inline frames
 and line stepping. Check prologues, epilogues and multiple exits.
 
-**Gap.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
-handle explicit owners on Linux and macOS, in objects and JIT images. Extend
-protected calls to Windows. First prove a native stack walk through the frame.
-Then throw through direct and indirect calls with stack arguments, local
-owners and buffered results. Verify cleanup order, exactly-once release
-and propagation to the original catcher. A normal return must skip the
-exception path. Test explicit traps, runtime error returns, debugger
+**Covered.** [Cleanup landing pads](modules.md#release-a-resource-during-linux-unwinding)
+on Linux and macOS and [termination handlers](modules.md#release-owners-on-windows)
+on Windows release explicit owners, in objects and JIT images.
+
+**Audit.** For every new kind of protected call, throw through
+direct and indirect calls with stack arguments, local owners and buffered
+results. Verify cleanup order, exactly-once release and propagation to the
+original catcher. A normal return must skip the exception path. Test explicit traps, runtime error returns, debugger
 walks and system exception cleanup independently.
 
 ### 5. Harden image loading and JIT lifetimes
@@ -281,9 +280,8 @@ metadata independently versioned.
 
 **Optional research.** The [compute shader proposal](design.md#compute-shaders)
 is separate from native readiness. The [first experiment](spirv.md) compiles
-integer and F32 kernels and compares them with native code on a
-software Vulkan driver. Vectors, workgroup memory and a run on a real GPU
-are open.
+integer, F32 and vector kernels and compares them with native code on a
+software Vulkan driver. Workgroup memory and a run on a real GPU are open.
 
 ## Research issue index
 
@@ -336,7 +334,7 @@ host and toolchain prerequisites.
 | ABI, SIMD and RV64 | `check-variadic.sh --cross`, `check-vector-abi.sh --cross`, `check-graph-runtime.sh vector_counted --cross`, `check-rvv.sh` |
 | Source locations and cleanup | `check-debug-locals.sh`, `check-debug-inline.sh --cross`, `check-value-trace.sh --cross`, `check-cleanup-unwind.sh --cross`, `check-vector-cleanup.sh --cross`, `check-owner-paths.sh --cross`, `check-typed-owners.sh --cross` |
 | Images and JIT | `check-image.sh --cross`, `check-jit-image.sh --cross`, `check-jit-unwind.sh`, `check-jit-debug.sh`, `check-jit-lifetimes.sh` |
-| Platform loaders | `check-macos-jit.sh`, `check-windows-jit.sh`, `check-wine.sh` after the scripts that write its fixtures |
+| Platform loaders and Windows exceptions | `check-macos-jit.sh`, `check-windows-jit.sh`, `export-windows-cleanup.sh`, `check-wine.sh` after the scripts that write its fixtures |
 | Reuse and worker jobs | `check-cache.sh`, `check-cache-files.sh`, `check-cache-stress.sh`, `check-parallel-image.sh --cross` |
 | Compute shaders | `check-spirv.sh` |
 | Cost regression smoke test | `bench-costs.sh --check`, `bench-graphs.sh --allocations --check --samples 1 --nodes 5000` |

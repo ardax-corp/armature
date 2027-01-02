@@ -127,7 +127,6 @@ test("a cleanup writer matches the module that it wraps") {
         let _ = (writer.graph_values)("owned", guarded(), release)?;
         assert!((writer.object.code.finish)()? == m.finish()?);
     }
-    assert!(open_cleanup(TargetSpec::parse("x86_64-windows")?).is_err());
 }
 
 test("macOS images bind the unwinder only for protected calls") {

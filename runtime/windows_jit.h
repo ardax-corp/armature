@@ -28,7 +28,8 @@ int64_t armature_jit_publish(int64_t base, int64_t ro, int64_t rw, int64_t size)
 
 /* Address points to the image planner's read-only Windows unwind header:
  * u32 record count, u32 header RVA, 8 bytes of shared UNWIND_INFO, then
- * sorted RUNTIME_FUNCTION entries. Entries are trusted, image-relative
+ * sorted RUNTIME_FUNCTION entries, then the UNWIND_INFO of functions with
+ * termination handlers. Entries are trusted, image-relative
  * and remain mapped at the same address until deregistration succeeds.
  * Register before the first call. Deregister after the last frame exits. */
 int64_t armature_jit_register_frames(int64_t address);

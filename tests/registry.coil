@@ -16,6 +16,19 @@ fn demo(bool tables) -> Result<ObjectWriter, string> {
 
 test("target registration is local and duplicate names cannot change a writer") {
     let targets = TargetRegistry::new();
+    for target in [
+        "wasm32",
+        "wasm32-unknown-unknown",
+        "wasm32-wasip1",
+        "wasm32-wasip1-threads",
+        "wasm32-object",
+        "wasm32-unknown-emscripten",
+    ] {
+        assert!(targets.open(target, false).is_ok());
+        assert!(targets.open(target, true).is_err());
+        assert!(targets.open_object(target, false).is_ok());
+        assert!(targets.register(target, demo).is_err());
+    }
     for invalid in ["", "a\0b", "x86_64", "riscv64+v", "x86_64-macos", "x86_64-windows"] {
         assert!(targets.register(invalid, demo).is_err());
     }

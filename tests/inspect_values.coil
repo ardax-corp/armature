@@ -377,7 +377,9 @@ test("CodeView source constraints apply only to Windows inspection targets") {
         assert!(compile(elf, f, [invalid]).is_ok());
     }
     assert!(compile(win, f, [new Point(1, "f.coil", 0xffffff, 65535, [x])]).is_ok());
-    assert!(compile(new TargetSpec(elf.abi, true, Features::none()), f, [point(1, [x])]).is_err());
+    assert!(
+        compile(new TargetSpec(elf.abi, true, Features::none(), None), f, [point(1, [x])]).is_err(),
+    );
 }
 
 test("debug stops preserve the comparison before a select and the selected value afterward") {

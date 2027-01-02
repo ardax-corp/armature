@@ -4,6 +4,7 @@
 use armature::cleanup_plan::OnUnwind;
 use armature::cleanup_plan::ReleaseArg;
 use armature::cleanup_values::ReleaseValue;
+use armature::coff::Module as Coff;
 use armature::elf::Module as Elf;
 use armature::graph::Graph;
 use armature::ir::Error;
@@ -12,6 +13,7 @@ use armature::targets::ObjectWriter;
 use armature::targets::PlatformAbi;
 use armature::targets::Session;
 use armature::targets::TargetSpec;
+use armature::targets::coff_object;
 use armature::targets::elf_object;
 use armature::targets::macho_object;
 
@@ -24,6 +26,21 @@ class CleanupWriter {
     pub graph_args: fn(string, Graph, Vec<ReleaseArg>) -> Result<int, Error>,
     /// Release earlier values. See Module.graph_cleanup_values.
     pub graph_values: fn(string, Graph, Vec<ReleaseValue>) -> Result<int, Error>,
+}
+
+fn windows(Coff writer) -> CleanupWriter {
+    let m = new Session(writer);
+    return new CleanupWriter(
+        coff_object(m),
+        PlatformAbi::WindowsX64,
+        fn (string name, Graph g, Vec<OnUnwind> a) use (m) => m.writer.graph_cleanup(name, g, a),
+        fn (string name, Graph g, Vec<ReleaseArg> a) use (m) => m
+            .writer
+            .graph_cleanup_args(name, g, a),
+        fn (string name, Graph g, Vec<ReleaseValue> a) use (m) => m
+            .writer
+            .graph_cleanup_values(name, g, a),
+    );
 }
 
 fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
@@ -41,9 +58,15 @@ fn apple(Mach writer, PlatformAbi abi) -> CleanupWriter {
     );
 }
 
-/// Open a Linux or macOS object module with unwind tables.
+/// Open an object module with unwind tables.
 fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     spec.check()?;
+    if spec.ios.is_some() {
+        raise "cleanup is not available on iOS";
+    }
+    if spec.abi == PlatformAbi::WindowsX64 {
+        return Ok(windows(Coff::tuned(spec.features)));
+    }
     let arm = spec.abi == PlatformAbi::AppleArm64;
     if arm || spec.abi == PlatformAbi::MacX86_64 {
         return Ok(apple(Mach::tuned(arm, true, spec.features), spec.abi));
@@ -51,7 +74,7 @@ fn open_cleanup(TargetSpec spec) -> Result<CleanupWriter, string> {
     let cpu = match spec.linux_abi() {
         Some(native) => native,
         None => {
-            raise "cleanup requires a Linux or macOS target";
+            raise "this target has no cleanup";
         },
     };
     let m = new Session(Elf::tuned_unwind(cpu, spec.riscv_v, spec.features));

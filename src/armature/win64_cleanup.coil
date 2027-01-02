@@ -1,0 +1,283 @@
+// Release owners when an exception passes a Windows x64 function.
+//
+// The system unwinder has no landing pads that resume. It calls a
+// termination handler instead, a small function that receives the frame
+// pointer of the interrupted function and returns. Handlers follow the body
+// in its definition and share the frame layout of every other function.
+// __C_specific_handler selects them from a table of address ranges.
+use armature::Artifact;
+use armature::Code;
+use armature::cfi::Cleanup;
+use armature::cfi::valid_cleanups;
+use armature::cleanup_graph::call_hooks;
+use armature::cleanup_graph::protect;
+use armature::cleanup_plan::ReleaseArg;
+use armature::cleanup_plan::plan;
+use armature::cleanup_sites::Sites;
+use armature::cleanup_values::ReleaseValue;
+use armature::cleanup_values::plan_values;
+use armature::features::Features;
+use armature::graph::Graph;
+use armature::graph::verify_graph;
+use armature::ir::Error;
+use armature::ir::Width;
+use armature::ir::call_result;
+use armature::ir::two_fields;
+use armature::machine::Machine;
+use armature::object::Definition;
+use armature::object::Unit;
+use armature::scalar_graph::emit_scalar_graph;
+use armature::vector_packed::Packing;
+use armature::vector_packed::win_inline;
+use armature::wide_args::PairRule;
+use armature::win64::scalar_target;
+use armature::win64::tuned_target;
+use armature::win64_record::LoweredPairs;
+use armature::win64_record::map_pairs;
+use armature::x64::return_frame;
+use armature::x64::setup_frame;
+use armature::x64::win_full_range;
+
+/// The only import that unwind tables refer to.
+const HANDLER = "__C_specific_handler";
+
+/// A definition whose body ends with its termination handlers.
+class Guard {
+    pub id: int,
+    pub regions: Vec<Cleanup>,
+}
+
+impl Guard {
+    /// The body without handlers. They follow it in the order of first use.
+    pub fn size() -> int {
+        return self.regions[0].landing;
+    }
+}
+
+fn begin(Sites sites, Code code) {
+    sites.begin();
+    setup_frame(code);
+}
+
+// A call can be the last instruction before the epilogue. The unwinder takes
+// a return address there for a finished function and skips its handler, so
+// one NOP keeps the return address inside the range of the call.
+fn close(Code code) {
+    code.emit(0x90);
+}
+
+// RDX is the frame pointer of the function. Distance counts the words from
+// the first owner slot up to it.
+fn emit_handler(
+    Code code,
+    Machine m,
+    int distance,
+    Vec<string> releases,
+    fn(Code, Machine, string) -> unit call,
+) {
+    setup_frame(code);
+    // Home area of the release calls, the frame pointer and alignment.
+    m.frame(code, 48, true);
+    m.stack(code, 2, 5, true);
+    for i in 0..releases.len() {
+        m.stack(code, 1, 5, false);
+        // MOV RCX, [RCX - displacement]
+        code.emit(0x48);
+        code.emit(0x8b);
+        code.emit(0x89);
+        code.word((i - distance) * 8 & 0xffffffff);
+        call(code, m, releases[i]);
+    }
+    m.frame(code, 48, false);
+    return_frame(code);
+}
+
+fn first(Vec<ReleaseArg> actions, Graph g, LoweredPairs lowered) -> Vec<ReleaseArg> {
+    let moved: Vec<ReleaseArg> = Vec::with_capacity(actions.len());
+    for action in actions {
+        let block = g.blocks[action.block];
+        let node = block.nodes[action.value - block.params.len()];
+        // The hidden buffer of a 16-byte result comes first.
+        let shift = if two_fields(call_result(node)) {
+            1
+        } else {
+            0
+        };
+        let call = lowered.calls[action.block][action.value];
+        moved.push(new ReleaseArg(action.block, call, action.argument + shift, action.release));
+    }
+    return moved;
+}
+
+fn second(Vec<ReleaseValue> actions, LoweredPairs lowered) -> Vec<ReleaseValue> {
+    let moved: Vec<ReleaseValue> = Vec::with_capacity(actions.len());
+    for action in actions {
+        let call = lowered.calls[action.block][action.value];
+        let owner = lowered.values[action.block][action.owner];
+        moved.push(new ReleaseValue(action.block, call, owner, action.release));
+    }
+    return moved;
+}
+
+fn protected_graph(
+    Features features,
+    Graph g,
+    Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
+) -> Result<(Artifact, Vec<Cleanup>), Error> {
+    let types = verify_graph(g)?;
+    if let Some(lowered) = map_pairs(g)? {
+        // Report errors with the locals of the caller's graph.
+        if values.len() == 0 {
+            let _ = plan(g, types, actions)?;
+            actions = first(actions, g, lowered);
+        } else {
+            let _ = plan_values(g, types, values)?;
+            values = second(values, lowered);
+        }
+        g = lowered.graph;
+        types = verify_graph(g)?;
+    }
+    let m = tuned_target(features);
+    let t = scalar_target(m);
+    let packing = Packing::Custom(win_inline);
+    let body = protect(g, types, t, PairRule::Unsupported, packing, actions, values)?;
+    let sites = body.sites;
+    t.abi.setup = Some(fn (Code code) use (sites) => begin(sites, code));
+    t.hooks = Some(call_hooks(body, close));
+    let output = emit_scalar_graph(m, t, body.graph, body.types, None, Some(win_full_range))?;
+    return sites
+        .append(output, m, t.direct, fn (int base, int depth) => depth - base, emit_handler);
+}
+
+/// Define a graph and the actions of its protected calls. Signature changes
+/// stay private until the whole definition is accepted.
+fn define_guarded(
+    Unit unit,
+    Features features,
+    string name,
+    Graph g,
+    Vec<ReleaseArg> actions,
+    Vec<ReleaseValue> values,
+) -> Result<Guard, Error> {
+    let pending = unit.graph_signatures(name, g)?;
+    let params: Vec<Width> = [Width::I64];
+    for action in actions {
+        unit.stage_call(pending, action.release, params, Width::Void)?;
+    }
+    for value in values {
+        unit.stage_call(pending, value.release, params, Width::Void)?;
+    }
+    let (body, regions) = protected_graph(features, g, actions, values)?;
+    if !valid_cleanups(regions, body.bytes.len()) {
+        raise Error::BadBody;
+    }
+    let id = unit.define_with_dependency(name, body, HANDLER)?;
+    unit.commit_signatures(pending);
+    return Ok(new Guard(id, regions));
+}
+
+/// A 32-bit field holds an offset from the start of its target. The writer
+/// adds the image-relative address of the target.
+enum Target {
+    Function(int),
+    Handler,
+    Info,
+}
+
+class Field {
+    pub at: int,
+    pub target: Target,
+    pub offset: int,
+}
+
+/// UNWIND_INFO records, and the RUNTIME_FUNCTION rows in address order.
+class Tables {
+    pub info: Code,
+    pub info_fields: Vec<Field>,
+    pub rows: Code,
+    pub row_fields: Vec<Field>,
+}
+
+impl Tables {
+    /// Turn every field into an offset from the start of an image.
+    pub fn resolve(fn(Field) -> int address) {
+        patch(self.info, self.info_fields, address);
+        patch(self.rows, self.row_fields, address);
+    }
+
+    pub fn range(int id, int start, int end, int info) {
+        let at = self.rows.offset();
+        self.row_fields.push(new Field(at, Target::Function(id), start));
+        self.row_fields.push(new Field(at + 4, Target::Function(id), end));
+        self.row_fields.push(new Field(at + 8, Target::Info, info));
+        self.rows.word(start);
+        self.rows.word(end);
+        self.rows.word(info);
+    }
+
+    pub fn scopes(Guard guard) -> int {
+        let at = self.info.offset();
+        self.info.word(0x05020411); // UNW_FLAG_UHANDLER
+        self.info.word(0x50010304);
+        self.info_fields.push(new Field(at + 8, Target::Handler, 0));
+        self.info.word(0);
+        self.info.word(guard.regions.len());
+        for region in guard.regions {
+            // A zero jump target marks a termination handler.
+            for offset in [region.start, region.end, region.landing] {
+                self
+                    .info_fields
+                    .push(new Field(self.info.offset(), Target::Function(guard.id), offset));
+                self.info.word(offset);
+            }
+            self.info.word(0);
+        }
+        return at;
+    }
+
+    // Calls share handlers, which appear in the order of their first use.
+    pub fn handlers(Guard guard, int end) {
+        let last = guard.size();
+        for region in guard.regions {
+            if region.landing > last {
+                self.range(guard.id, last, region.landing, 0);
+                last = region.landing;
+            }
+        }
+        self.range(guard.id, last, end, 0);
+    }
+}
+
+fn patch(Code data, Vec<Field> fields, fn(Field) -> int address) {
+    for field in fields {
+        data.replace_word(field.at, address(field));
+    }
+}
+
+/// Framed lists function IDs in order, including those of all guards.
+fn windows_tables(Vec<Definition> functions, Vec<int> framed, Vec<Guard> guards) -> Tables {
+    let count = framed.len() + guards.len();
+    let out = new Tables(
+        Code::reserve(8 + 32 * guards.len()),
+        [],
+        Code::reserve(12 * count),
+        Vec::with_capacity(3 * count),
+    );
+    // UNWIND_INFO v1. Reverse prologue order, offsets after each instruction.
+    out.info.word(0x05020401); // RBP, two codes, prologue length four
+    out.info.word(0x50010304); // SET_FPREG at 4, PUSH_NONVOL RBP at 1
+    let next = 0;
+    for id in framed {
+        let size = functions[id].body.len();
+        if next < guards.len() && guards[next].id == id {
+            let guard = guards[next];
+            next += 1;
+            out.range(id, 0, guard.size(), out.scopes(guard));
+            out.handlers(guard, size);
+        } else {
+            out.range(id, 0, size, 0);
+        }
+    }
+    return out;
+}

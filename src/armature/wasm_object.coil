@@ -1,0 +1,348 @@
+// WebAssembly tool conventions, linking metadata version 2. Symbol
+// indices for functions match their original function indices. Every
+// instruction immediate patched by the linker occupies five bytes.
+use armature::Code;
+use armature::data::Segment;
+use armature::data::alignment_log;
+use armature::dwarf::uleb;
+use armature::dwarf::sleb;
+use armature::ir::Error;
+use armature::wasm_binary::append;
+use armature::wasm_binary::blob;
+use armature::wasm_binary::section;
+use armature::wasm_body::Body;
+use armature::wasm_body::Fixup;
+use collections::map::HashMap;
+use string::to_bytes;
+
+const FUNCTION_INDEX = 0;
+
+const TABLE_SLEB = 1;
+
+const TABLE_I32 = 2;
+
+const MEMORY_SLEB = 4;
+
+const MEMORY_I32 = 5;
+
+const TYPE_INDEX = 6;
+
+const GLOBAL_INDEX = 7;
+
+class Patch {
+    pub kind: int,
+    pub offset: int,
+    pub symbol: int,
+    pub addend: int,
+}
+
+fn name(Code c, string value) {
+    blob(c, to_bytes(value));
+}
+
+fn padded(Code c, int value) {
+    for _ in 0..4 {
+        c.emit(value | 128);
+        value = value >> 7;
+    }
+    c.emit(value & 127);
+}
+
+fn relocations(Code out, string label, int section_id, Vec<Patch> patches) {
+    if patches.len() == 0 {
+        return;
+    }
+    let c = Code::reserve(32);
+    name(c, label);
+    uleb(c, section_id);
+    uleb(c, patches.len());
+    for patch in patches {
+        c.emit(patch.kind);
+        uleb(c, patch.offset);
+        uleb(c, patch.symbol);
+        if patch.kind == MEMORY_SLEB || patch.kind == MEMORY_I32 {
+            sleb(c, patch.addend);
+        }
+    }
+    section(out, 0, c);
+}
+
+fn required<T>(Option<T> item) -> Result<T, Error> {
+    if let Some(value) = item {
+        return Ok(value);
+    }
+    raise Error::UnresolvedRelocations;
+}
+
+fn relocatable(
+    Vec<string> imports,
+    HashMap<string, string> aliases,
+    Vec<string> definitions,
+    int visible,
+    HashMap<string, Vec<byte>> types,
+    HashMap<string, Body> bodies,
+    Segment storage,
+    Vec<byte> indirect,
+    int sites,
+    bool table,
+    bool stack,
+) -> Result<Vec<byte>, Error> {
+    let out = Code::reserve(128);
+    out.word(0x6d736100);
+    out.word(1);
+    let functions = imports.len() + definitions.len();
+    let sp = functions + storage.items.len();
+    let symbols = Code::reserve(32);
+    uleb(symbols, sp + if stack {
+        2
+    } else {
+        0
+    });
+    let ids: HashMap<string, int> = HashMap::new();
+    let signatures = Code::reserve(64);
+    uleb(signatures, functions + sites);
+    let hosts = Code::reserve(64);
+    let extras = 1;
+    if table {
+        extras += 1;
+    }
+    if stack {
+        extras += 1;
+    }
+    uleb(hosts, imports.len() + extras);
+    let decls = Code::reserve(32);
+    uleb(decls, definitions.len());
+    for index in 0..functions {
+        let imported = index < imports.len();
+        let symbol = if imported {
+            imports[index]
+        } else {
+            definitions[index - imports.len()]
+        };
+        let _ = ids.insert(symbol, index);
+        append(signatures, required(types.get(symbol))?);
+        symbols.emit(0);
+        symbols
+            .emit(
+                if imported {
+                    16
+                } else if index >= imports.len() + visible {
+                    2 // Private runtime adapter, local to this object.
+                } else {
+                    0
+                },
+            );
+        uleb(symbols, index);
+        if imported {
+            name(hosts, "env");
+            name(hosts, aliases.get(symbol) ?? symbol);
+            hosts.emit(0);
+            uleb(hosts, index);
+        } else {
+            name(
+                symbols,
+                if index >= imports.len() + visible {
+                    "," + symbol
+                } else {
+                    symbol
+                },
+            );
+            uleb(decls, index);
+        }
+    }
+    append(signatures, indirect);
+    section(out, 1, signatures);
+    name(hosts, "env");
+    name(hosts, "__linear_memory");
+    hosts.emit(2);
+    hosts.emit(0);
+    uleb(hosts, (storage.size + 65535) >> 16);
+    if table {
+        name(hosts, "env");
+        name(hosts, "__indirect_function_table");
+        hosts.emit(1);
+        hosts.emit(0x70);
+        hosts.emit(0);
+        uleb(hosts, definitions.len() + 1);
+    }
+    if stack {
+        name(hosts, "env");
+        name(hosts, "__stack_pointer");
+        hosts.emit(3);
+        hosts.emit(0x7f);
+        hosts.emit(1);
+    }
+    section(out, 2, hosts);
+    section(out, 3, decls);
+    let code_id = 3;
+    if table {
+        let elems = Code::reserve(16);
+        elems.emit(1);
+        elems.emit(0);
+        elems.emit(0x41);
+        elems.emit(1);
+        elems.emit(11);
+        uleb(elems, definitions.len());
+        for i in 0..definitions.len() {
+            uleb(elems, imports.len() + i);
+        }
+        section(out, 9, elems);
+        code_id += 1;
+    }
+    for i in 0..storage.items.len() {
+        let item = storage.items[i];
+        let _ = ids.insert(item.symbol, functions + i);
+        symbols.emit(1);
+        symbols.emit(0);
+        blob(symbols, item.name);
+        uleb(symbols, i);
+        symbols.emit(0);
+        uleb(symbols, item.size);
+    }
+    if stack {
+        if ids.contains("__stack_pointer") || ids.contains("__stack_low") {
+            raise Error::DuplicateSymbol;
+        }
+        // wasm-ld supplies a mutable pointer and a data symbol for its lower bound.
+        symbols.emit(2);
+        symbols.emit(16);
+        symbols.emit(0);
+        symbols.emit(1);
+        symbols.emit(16);
+        name(symbols, "__stack_low");
+    }
+    let code = Code::reserve(64);
+    uleb(code, definitions.len());
+    let patches: Vec<Patch> = Vec::new();
+    let next_type = functions;
+    for symbol in definitions {
+        let body = required(bodies.get(symbol))?;
+        let source = body.code.finish();
+        let linked = Code::reserve(source.len());
+        let start = 0;
+        let first = patches.len();
+        for (offset, fix) in body.calls {
+            let stop = match fix {
+                Fixup::Address(_) => offset - 1,
+                Fixup::Global(1) => offset - 1,
+                default => offset,
+            };
+            for i in start..stop {
+                linked.emit(source[i] as int);
+            }
+            start = offset;
+            match fix {
+                Fixup::Location(_) => {
+                    raise Error::Unsupported("object source maps");
+                },
+                Fixup::Direct(target) => {
+                    let id = required(ids.get(target))?;
+                    patches.push(new Patch(FUNCTION_INDEX, linked.offset(), id, 0));
+                    padded(linked, id);
+                },
+                Fixup::Cleanup(target) => {
+                    let id = required(ids.get(target))?;
+                    patches.push(new Patch(FUNCTION_INDEX, linked.offset(), id, 0));
+                    padded(linked, id);
+                },
+                Fixup::Indirect(_, _) => {
+                    patches.push(new Patch(TYPE_INDEX, linked.offset(), next_type, 0));
+                    padded(linked, next_type);
+                    next_type += 1;
+                },
+                Fixup::Address(target) => {
+                    let id = required(ids.get(target))?;
+                    linked.emit(0x41);
+                    let kind = if id < functions {
+                        TABLE_SLEB
+                    } else {
+                        MEMORY_SLEB
+                    };
+                    patches.push(new Patch(kind, linked.offset(), id, 0));
+                    padded(linked, 0);
+                    linked.emit(0xad); // zero-extend the linked wasm32 address
+                },
+                Fixup::Global(index) => {
+                    start += 1;
+                    if index == 1 {
+                        linked.emit(0x41);
+                        patches.push(new Patch(MEMORY_SLEB, linked.offset(), sp + 1, 0));
+                    } else {
+                        patches.push(new Patch(GLOBAL_INDEX, linked.offset(), sp, 0));
+                    }
+                    padded(linked, 0);
+                },
+            }
+        }
+        for i in start..source.len() {
+            linked.emit(source[i] as int);
+        }
+        uleb(code, linked.offset());
+        for i in first..patches.len() {
+            patches[i].offset += code.offset();
+        }
+        append(code, linked.finish());
+    }
+    section(out, 10, code);
+    let linking = Code::reserve(64);
+    name(linking, "linking");
+    linking.emit(2);
+    linking.emit(8);
+    blob(linking, symbols.finish());
+    let pointers: Vec<Patch> = Vec::new();
+    if storage.items.len() > 0 {
+        let info = Code::reserve(32);
+        let data = Code::reserve(32);
+        uleb(info, storage.items.len());
+        uleb(data, storage.items.len());
+        let next = 0;
+        for item in storage.items {
+            let prefix = if item.bytes.len() == 0 {
+                ".bss."
+            } else {
+                ".data."
+            };
+            name(info, prefix + item.symbol);
+            uleb(info, alignment_log(storage.alignment));
+            info.emit(0);
+            data.emit(0);
+            data.emit(0x41);
+            sleb(data, (item.offset << 32) >> 32);
+            data.emit(11);
+            uleb(data, item.size);
+            while next < storage.pointers.len() {
+                let fix = storage.pointers[next];
+                if fix.offset >= item.offset + item.size {
+                    break;
+                }
+                let id = required(ids.get(fix.symbol))?;
+                if fix.addend < -2147483648 ||
+                   fix.addend > 2147483647 ||
+                   (id < functions && fix.addend != 0) {
+                    raise Error::BadRelocation;
+                }
+                let kind = if id < functions {
+                    TABLE_I32
+                } else {
+                    MEMORY_I32
+                };
+                pointers
+                    .push(
+                        new Patch(kind, data.offset() + fix.offset - item.offset, id, fix.addend),
+                    );
+                next += 1;
+            }
+            append(data, item.bytes);
+            for _ in item.bytes.len()..item.size {
+                data.emit(0);
+            }
+        }
+        section(out, 11, data);
+        linking.emit(5);
+        blob(linking, info.finish());
+    }
+    section(out, 0, linking);
+    relocations(out, "reloc.CODE", code_id, patches);
+    relocations(out, "reloc.DATA", code_id + 1, pointers);
+    return Ok(out.finish());
+}

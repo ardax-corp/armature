@@ -2,6 +2,7 @@
 // are ordinary SSA uses until the final layout, never ABI arguments.
 use armature::elf::Module;
 use armature::image::Module as Image;
+use armature::coff::Module as Coff;
 use armature::macho::Module as Mach;
 use armature::elf::ReleaseValue;
 use armature::graph::Block;
@@ -15,6 +16,7 @@ use armature::targets::Session;
 use armature::targets::TargetSpec;
 use armature::targets::ObjectWriter;
 use armature::targets::PlatformAbi;
+use armature::targets::coff_object;
 use armature::targets::elf_object;
 use armature::targets::macho_object;
 use typed::handles::{Handles, OWNER};
@@ -24,7 +26,9 @@ use collections::map::HashMap;
 const PREFIX = ",unwind:";
 
 enum Destination {
+    Wasm,
     Elf(Session<Module>),
+    Windows(Session<Coff>),
     Apple(Session<Mach>),
     Image(Session<Image>),
 }
@@ -36,6 +40,13 @@ shared class CleanupCalls {
     tags: HashMap<string, (Node, int)>,
 }
 
+/// Symbols that protected calls refer to on some platform.
+fn reserved(string name) -> bool {
+    return name == "_Unwind_Resume" ||
+           name == "__gcc_personality_v0" ||
+           name == "__C_specific_handler";
+}
+
 impl CleanupCalls {
     static fn validate(
         TargetSpec spec,
@@ -45,14 +56,36 @@ impl CleanupCalls {
         Handles h,
         int definitions,
     ) -> Result<unit, string> {
-        if spec.abi == PlatformAbi::WindowsX64 {
-            raise "handle cleanup requires a Linux or macOS target";
+        if spec.ios.is_some() {
+            raise "handle cleanup is not available on iOS";
         }
         for name in names {
-            if name == "_Unwind_Resume" || name == "__gcc_personality_v0" {
+            if reserved(name) {
                 raise "reserved handle cleanup symbol " + name;
             }
         }
+        CleanupCalls::check_release(release, names, signatures, h, definitions)?;
+        return Ok(());
+    }
+
+    pub static fn wasm(
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<CleanupCalls, string> {
+        CleanupCalls::check_release(release, names, signatures, h, definitions)?;
+        return Ok(new CleanupCalls(release, names[release], Destination::Wasm, HashMap::new()));
+    }
+
+    static fn check_release(
+        int release,
+        Vec<string> names,
+        Vec<Prototype> signatures,
+        Handles h,
+        int definitions,
+    ) -> Result<unit, string> {
         if definitions < 0 ||
            release < definitions ||
            release >= names.len() ||
@@ -90,8 +123,10 @@ impl CleanupCalls {
             Destination::Elf(new Session(module))
         } else if spec.abi == PlatformAbi::AppleArm64 {
             Destination::Apple(new Session(Mach::unwind_arm64()))
-        } else {
+        } else if spec.abi == PlatformAbi::MacX86_64 {
             Destination::Apple(new Session(Mach::unwind_x86_64()))
+        } else {
+            Destination::Windows(new Session(Coff::tuned(spec.features)))
         };
         return Ok(new CleanupCalls(release, names[release], writer, HashMap::new()));
     }
@@ -118,6 +153,9 @@ impl CleanupCalls {
     pub fn object_writer() -> Result<ObjectWriter, string> {
         if let Destination::Elf(session) = self.destination {
             return Ok(elf_object(session));
+        }
+        if let Destination::Windows(session) = self.destination {
+            return Ok(coff_object(session));
         }
         if let Destination::Apple(session) = self.destination {
             return Ok(macho_object(session));
@@ -231,7 +269,11 @@ impl CleanupCalls {
 
     pub fn emit(string name, Graph g, Vec<ReleaseValue> actions) -> Result<int, string> {
         let result = match self.destination {
+            Destination::Wasm => {
+                raise "expected native cleanup writer";
+            },
             Destination::Elf(session) => session.writer.graph_cleanup_values(name, g, actions),
+            Destination::Windows(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Apple(session) => session.writer.graph_cleanup_values(name, g, actions),
             Destination::Image(session) => session.writer.graph_cleanup_values(name, g, actions),
         };
@@ -243,10 +285,14 @@ impl CleanupCalls {
         };
     }
 
-    // Landing pads follow the body and have no producer source position.
+    // Landing pads and termination handlers follow the body and have no producer source position.
     pub fn debug_order(int id, Vec<(string, int)> order) -> Result<Vec<(string, int)>, string> {
         let sites = match self.destination {
+            Destination::Wasm => {
+                raise "expected native cleanup writer";
+            },
             Destination::Elf(session) => session.writer.symbol_sites(id)?,
+            Destination::Windows(session) => session.writer.symbol_sites(id)?,
             Destination::Apple(session) => session.writer.symbol_sites(id)?,
             Destination::Image(session) => session.writer.symbol_sites(id)?,
         };

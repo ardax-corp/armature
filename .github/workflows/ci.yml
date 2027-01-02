@@ -37,6 +37,7 @@ jobs:
           scripts/check-precision.sh --cross
           scripts/check-cpu-features.sh
           scripts/export-vector-signatures.sh
+          scripts/export-windows-cleanup.sh
           scripts/check-link.sh
           scripts/check-custom-rela.sh
           scripts/check-static-link.sh --cross
@@ -119,6 +120,7 @@ jobs:
       - name: Check encodings, limits, optimizations and random programs
         run: |
           scripts/run-checks.py <<'CHECKS'
+          scripts/check-wasm.sh
           scripts/check-matrix.sh --seed 0 --count 200
           scripts/check-vector-abi.sh --cross
           scripts/check-encodings.sh
@@ -206,6 +208,12 @@ jobs:
       - uses: ./.github/actions/setup
       - run: scripts/check-interface.sh
       - run: scripts/build-library.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: scripts/check-typed-wasm.sh
+      - run: scripts/build-coil-wasm.sh && scripts/check-coil-wasm.sh
+      - run: scripts/check-wasm-object.sh
       - run: scripts/check-client.sh --cross
       - run: scripts/check-typed.sh --cross
       - run: scripts/check-closed-text.sh
@@ -279,6 +287,9 @@ jobs:
       - name: Check Windows graph fixtures
         shell: bash
         run: scripts/run-graph-fixtures.sh x86_64-windows target/graph-fixtures
+      - name: Throw C++ exceptions through generated code
+        shell: bash
+        run: scripts/run-windows-cleanup.sh target/graph-fixtures target/typed-fixtures
       - uses: actions/download-artifact@v4
         with:
           name: win64-debug

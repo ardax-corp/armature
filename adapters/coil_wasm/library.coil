@@ -1,0 +1,103 @@
+// Optional Wasm-only C library. Keep handle allocation, copying and
+// release in the same library as the compiler that created the result.
+use coil_wasm::runtime::runtime;
+use typed::handoff::compile_wasm_with;
+use typed::host::Compilation;
+use typed::host::HostCache;
+
+extern fn armature_error_v1(Compilation result) -> string {
+    return result.diagnostic;
+}
+
+extern fn armature_size_v1(Compilation result) -> int {
+    return result.object.len();
+}
+
+extern fn armature_copy_v1(Compilation result, ptr output, int capacity) -> int {
+    return result.copy(output, capacity);
+}
+
+extern fn armature_compile_typed_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return Compilation::from(
+        compile_wasm_with(runtime(), target, symbols, input, count, flags, None, None),
+    );
+}
+
+extern fn armature_compile_typed_debug_v1(
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    string locations,
+) -> Compilation {
+    return Compilation::from(
+        compile_wasm_with(runtime(), target, symbols, input, count, flags, Some(locations), None),
+    );
+}
+
+extern fn armature_cache_new_v1(int bytes) -> HostCache {
+    return HostCache::new(bytes);
+}
+
+extern fn armature_cache_clear_v1(HostCache host) {
+    host.clear();
+}
+
+extern fn armature_cache_size_v1(HostCache host) -> int {
+    return host.size();
+}
+
+extern fn armature_cache_hits_v1(HostCache host) -> int {
+    return host.cache.hits;
+}
+
+extern fn armature_cache_misses_v1(HostCache host) -> int {
+    return host.cache.misses;
+}
+
+extern fn armature_cache_write_failures_v1(HostCache host) -> int {
+    return host.cache.write_failures;
+}
+
+extern fn armature_compile_typed_cached_v1(
+    HostCache host,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+) -> Compilation {
+    return Compilation::from(
+        compile_wasm_with(runtime(), target, symbols, input, count, flags, None, Some(host.cache)),
+    );
+}
+
+extern fn armature_compile_typed_debug_cached_v1(
+    HostCache host,
+    string target,
+    string symbols,
+    ptr input,
+    int count,
+    int flags,
+    string locations,
+) -> Compilation {
+    return Compilation::from(
+        compile_wasm_with(
+            runtime(),
+            target,
+            symbols,
+            input,
+            count,
+            flags,
+            Some(locations),
+            Some(host.cache),
+        ),
+    );
+}

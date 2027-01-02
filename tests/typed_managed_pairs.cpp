@@ -1,6 +1,7 @@
 // Managed pairs keep the platform's C struct layout. Equal handle bits may
 // still carry distinct release obligations.
 #undef NDEBUG
+#include "unwinding.h"
 #include <cassert>
 #include <cstdint>
 #include <exception>
@@ -60,7 +61,7 @@ extern "C" H inspect_pair(H x, H y) {
 }
 
 extern "C" void drop_managed(H h) noexcept {
-    assert(std::uncaught_exceptions() == (fail == None ? 0 : 1));
+    assert(releasing(fail != None));
     if (path != Imported) {
         assert(calls && drops < 3);
         released[drops++] = h;
