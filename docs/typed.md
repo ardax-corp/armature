@@ -967,9 +967,9 @@ Each block starts fresh. Calls end reuse to avoid keeping additional
 values live across calls. Loads, stores, stack allocations, symbol
 addresses, floating-point arithmetic and numeric float conversions
 stay separate.
-A 64-entry table bounds lookup storage for the whole graph. Collisions
-can evict a candidate, so the pass may leave some duplicates. It builds
-an ID map only for blocks where it finds a match. A 64-bit mask tracks
+The lookup table grows with the largest block and links values that share
+a slot, so every repeated expression of a block is found whatever IDs its
+operands have. The pass builds an ID map only for blocks where it finds a match. A 64-bit mask tracks
 possible literal operands. A mask hit still requires a check of the
 actual value and width. Binary operations remap their two operands
 before lookup so a successful match needs no temporary instruction.
