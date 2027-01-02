@@ -211,12 +211,26 @@ static void visit_frames(const uint8_t *p, int64_t size, void (*visit)(const voi
     }
 }
 
+#if defined(__aarch64__)
+static int has_personality(const uint8_t *p, int64_t size) {
+    for (const uint8_t *end = p + size; p < end; p += (size_t)word(p) + 4) {
+        /* The augmentation string of a CIE follows its version. */
+        if (!word(p + 4) && memchr(p + 9, 'P', strnlen((const char *)p + 9, word(p) - 5))) return 1;
+    }
+    return 0;
+}
+#endif
+
 int64_t armature_jit_register_frames(int64_t address) {
     int64_t size = check_frames(address);
     if (size < 0) return size;
     const uint8_t *first = (const uint8_t *)(uintptr_t)address;
     pthread_once(&once, start_finding);
     if (!forget_sections) {
+#if defined(__aarch64__)
+        /* Landing in this code would crash, so the image must not load. */
+        if (has_personality(first, size)) return -ENOTSUP;
+#endif
         visit_frames(first, size, __register_frame);
         return 0;
     }
